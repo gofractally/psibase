@@ -855,3 +855,34 @@ listed in `../psinode-http/NOTES.md`, "Where a query runs".
   (`commitSubjective` returning false) with a real service retrying; the
   state reset is ported from reading.
 
+
+## Block production in the fork database (plan T23; branch `rust-node-produce`)
+
+`fork_db.rs`, the section marked T23, is the production side of
+`ForkDb.hpp`: `set_prover` / `sign` (`CheckedProver`, `prover.rs`: "No key
+found for ..." unless the claim names no service), `start_block`
+(`BlockContext::new` on the head's revision, `start`, `call_start_block`),
+`abort_block`, `finish_block` (`write_revision` with the node's prover and
+the claim the head names for this producer, `set_head`, the new header
+state and the block with its proof; "Produced block"), `fits_in_block`,
+`push_transaction` (the proofs against the state at the start of the
+block, with `call_preverify`'s tokens and `set_proof_watchdog_limit`; then
+`BlockContext::push_transaction` with undo), `next_transaction`
+(`call_next_transaction` in a write session on the block's database).
+`async_switch_fork` keeps a pending block when it is better than every
+other head (the three conditions of `ForkDb.hpp:1068-1088`).
+`on_state_checksum` signs as `me` and returns the signature; `commit`
+leaves it in `state_signatures_made` for the node to broadcast.
+
+Different from the C++: `finish_block` has no `makeData` argument (the
+caller sets the `auxConsensusData` of the stored block with
+`set_produced_block_data`); `push_transaction` never defers (no
+`deferUncompiledCode`); UI events of the produced block are not kept.
+How it is driven, and every result: `../psinode/NOTES.md`, "Production".
+
+`get_block_id` (not production, changed with it): the cache of
+irreversible block ids now also holds block 1, whose id is zero; it used
+to take a zero id for "not found" and read and unpacked block 2 (the boot
+block) at every call for block 1, which a node serving a peer that synced
+from genesis makes at every new head. `../psinode/NOTES.md`, "Production",
+"Different from the C++", 9.

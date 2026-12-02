@@ -26,3 +26,27 @@ impl Prover for FixedProver {
         Ok(self.proof.clone())
     }
 }
+
+/// C++ `CheckedProver`: fails if it cannot produce a proof, unless the claim
+/// names no service (a chain whose producers have no key). `next` is the
+/// node's prover (`psinode-prover`'s `CompoundProver`, through the node);
+/// `None` is a node without keys.
+pub struct CheckedProver {
+    pub next: Option<std::rc::Rc<dyn Prover>>,
+}
+
+impl Prover for CheckedProver {
+    fn prove(&self, data: &[u8], claim: &Claim) -> Result<Vec<u8>> {
+        let result = match &self.next {
+            Some(next) => next.prove(data, claim)?,
+            None => Vec::new(),
+        };
+        if result.is_empty() && claim.service != psibase::AccountNumber::default() {
+            return Err(crate::error::Error::msg(format!(
+                "No key found for {}",
+                psio::to_ijson(claim)
+            )));
+        }
+        Ok(result)
+    }
+}

@@ -12,7 +12,7 @@ use crate::block_context::BlockContext;
 use crate::db::{ConstRevisionPtr, Database, WriterPtr};
 use crate::error::{check, Error, Result};
 use crate::header_validation::{copy_services, update_services};
-use crate::prover::{FixedProver, Prover};
+use crate::prover::{CheckedProver, FixedProver, Prover};
 use crate::system_context::SystemContext;
 use crate::verify_prover::VerifyProver;
 use psibase as nt;
@@ -809,7 +809,8 @@ pub type TestExecutor = Box<dyn Fn(&BlockHeaderState, &SignedBlock) -> Result<Co
 /// C++; a consensus failure stops everything.
 pub type OnAcceptBlock<'a> = &'a mut dyn FnMut(&mut ForkDb, &BlockHeaderState) -> ForkResult<()>;
 
-/// C++ `ForkDb`, without block production.
+/// C++ `ForkDb`. Block production (plan T23) is the section "Block
+/// production" below.
 ///
 /// Single-threaded like everything in this crate: the states are owned
 /// here and handed out as references or clones; callers name blocks by id.
@@ -827,6 +828,21 @@ pub struct ForkDb {
     /// C++ `blocknet::self` as `onCommit` sees it: the producer this node
     /// signs state checksums as. A node that does not produce has none.
     me: AccountNumber,
+    // ---- T23: block production ----
+    /// C++ `ForkDb::prover` (a `CheckedProver` around the node's keys).
+    prover: CheckedProver,
+    /// C++ `ForkDb::blockContext`: the block being built, if this node is
+    /// the leader.
+    block_context: Option<Rc<BlockContext>>,
+    /// C++ `proofWatchdogLimit` (`proof-timeout-ms`): how long the proof of
+    /// a transaction taken from the queue may run. Admission policy only.
+    proof_watchdog_limit: Option<std::time::Duration>,
+    /// The state signatures this node made when a block with a scheduled
+    /// snapshot became irreversible (`blocknet::load_producers`' commit
+    /// callback multicasts each; here the node takes them after `commit`).
+    pub state_signatures_made: Vec<(Checksum256, StateChecksum, nt::StateSignature)>,
+    pub blocks_produced: u64,
+    // ---- end T23 ----
     test_executor: Option<TestExecutor>,
     /// Ids of irreversible blocks read from the block log
     /// ([`ForkDb::get_block_id`]). Not in the C++, which reads and unpacks
@@ -869,6 +885,11 @@ impl ForkDb {
             by_order_index: BTreeMap::new(),
             by_blocknum_index: BTreeMap::new(),
             me: AccountNumber::default(),
+            prover: CheckedProver { next: None },
+            block_context: None,
+            proof_watchdog_limit: None,
+            state_signatures_made: Vec::new(),
+            blocks_produced: 0,
             test_executor: None,
             block_id_cache: RefCell::new(BTreeMap::new()),
             last_rejected: None,
@@ -1117,14 +1138,22 @@ impl ForkDb {
         };
         let db = Database::new(self.system_context.shared_database.clone(), revision);
         let _session = db.start_read()?;
+        let mut found = true;
         let id = if let Some(next) = db.kv_get::<Block, _>(DbId::BlockLog, &num.wrapping_add(1))? {
             next.header.previous
         } else if let Some(block) = db.kv_get::<Block, _>(DbId::BlockLog, &num)? {
             BlockInfo::new(block.header).blockId
         } else {
+            found = false;
             Checksum256::default()
         };
-        if num < self.commit_index && id != Checksum256::default() {
+        // (`found`, not "the id is not zero": block 1, the state before
+        // genesis, has the zero id, and it is what a peer that synced from
+        // genesis and never sent a block is at (`last_received`). Without
+        // this every new head unpacked the genesis block once per such
+        // peer: 0.27 s per block on a producer with one C++ follower,
+        // measured; T23.)
+        if num < self.commit_index && found {
             let mut cache = self.block_id_cache.borrow_mut();
             if cache.len() >= 4096 {
                 cache.clear();
@@ -1246,11 +1275,12 @@ impl ForkDb {
         }
     }
 
-    /// C++ `async_switch_fork` without a block being built: makes the best
-    /// viable block the head, executing what has not been executed.
-    /// Returns the new head if the head changed (the C++ `callback`).
+    /// C++ `async_switch_fork`: makes the best viable block the head,
+    /// executing what has not been executed. Returns the new head if the
+    /// head changed (the C++ `callback`).
     pub fn async_switch_fork(&mut self, on_accept_block: OnAcceptBlock<'_>) -> ForkResult<Option<BlockInfo>> {
         let original_head = self.head;
+        let original_order = self.head_state().order();
         loop {
             let limit: BlockOrder = (
                 self.current_term.wrapping_add(1),
@@ -1262,6 +1292,32 @@ impl ForkDb {
                 return Err(ForkError::ConsensusFailure);
             };
             let new_head = *new_head;
+            // T23: Also consider the block currently being built, if it exists
+            if let Some(bc) = &self.block_context {
+                let pending: BlockOrder = {
+                    let current = bc.current.borrow();
+                    (current.header.term, current.header.blockNum, Checksum256::default())
+                };
+                if
+                // We should always abandon an unbooted chain
+                !bc.need_genesis_action.get()
+                    // If the previous head block is no longer viable, we need
+                    // to abort the pending block regardless of block ordering.
+                    && self.by_order_index.contains_key(&original_order)
+                    // The block id of the pending block is still unknown. Only
+                    // keep the pending block if it is definitely better than
+                    // new_head.
+                    && self.states[&new_head].order() < pending
+                {
+                    if original_head != self.head {
+                        // We were already on this fork, so we know that it's
+                        // definitely good.
+                        let res = self.try_set_head(original_head, on_accept_block)?;
+                        debug_assert!(res);
+                    }
+                    return Ok(None);
+                }
+            }
             if self.try_set_head(new_head, on_accept_block)? {
                 break;
             }
@@ -1474,15 +1530,18 @@ impl ForkDb {
 
     /// The `onCommit` callback `blocknet::load_producers` installs
     /// (`blocknet.hpp:603-617`): a block with a scheduled snapshot gets its
-    /// state checksum computed and recorded. A producer also signs it and
-    /// broadcasts the signature; that part needs a prover and is plan T23.
+    /// state checksum computed and recorded. A producer also signs it; the
+    /// signature is left in `state_signatures_made` for the node to
+    /// multicast (T23).
     fn on_commit(&mut self, state: &BlockHeaderState) -> ForkResult<()> {
         if self.should_make_snapshot(state)? {
             log::info!(target: "chain", "{}: Calculating state checksum", block_text(&state.info.header, state.block_id()));
             let revision = state.revision.clone().ok_or_else(|| Error::msg("no state"))?;
             let checksum = build_state_checksum(&self.system_context, &revision)?;
             self.checksums_computed += 1;
-            self.on_state_checksum(state.block_id(), &checksum)?;
+            if let Some(sig) = self.on_state_checksum(state.block_id(), &checksum)? {
+                self.state_signatures_made.push((*state.block_id(), checksum, sig));
+            }
         }
         Ok(())
     }
@@ -1700,9 +1759,13 @@ impl ForkDb {
     /// block's state. Signatures that were received for another checksum
     /// stay in `other`, and a weak threshold of them is a consensus failure.
     ///
-    /// The C++ also signs as `me` if `me` is a producer of the block; that
-    /// needs a prover (plan T21, T23) and is not done: nothing is returned.
-    pub fn on_state_checksum(&mut self, id: &Checksum256, checksum: &StateChecksum) -> ForkResult<()> {
+    /// If `me` is a producer of the block, this node signs the checksum
+    /// (T23) and the new signature is returned, for the node to broadcast.
+    pub fn on_state_checksum(
+        &mut self,
+        id: &Checksum256,
+        checksum: &StateChecksum,
+    ) -> ForkResult<Option<nt::StateSignature>> {
         let revision = self
             .system_context
             .shared_database
@@ -1738,11 +1801,26 @@ impl ForkDb {
             }
         }
         // Add my signature
-        if producers.get_claim(self.me).is_some() {
-            log::warn!(target: "chain", "{text}: this node is a producer of the block but cannot sign its state checksum");
+        let mut inserted = None;
+        if let Some(claim) = producers.get_claim(self.me) {
+            let state = row.state.as_mut().expect("set above");
+            if !state.signatures.iter().any(|s| s.account == self.me) {
+                let sig = self.prover.prove(
+                    psibase::snapshot::StateSignatureInfo::new(checksum).as_ref(),
+                    &claim,
+                )?;
+                let signature = nt::StateSignature {
+                    account: self.me,
+                    claim,
+                    rawData: sig,
+                };
+                state.signatures.push(signature.clone());
+                inserted = Some(signature);
+            }
         }
         self.write_snapshot_row(&row)?;
-        self.verify_state_checksum(&text, &row, &producers, ChecksumLog::Always)
+        self.verify_state_checksum(&text, &row, &producers, ChecksumLog::Always)?;
+        Ok(inserted)
     }
 
     // This can lag significantly behind irreversibility, so we can't rely
@@ -1906,6 +1984,244 @@ impl ForkDb {
         prover.prove(data, claim)?;
         Ok(())
     }
+
+    // ---- T23: block production (ForkDb.hpp:1733-1747, :1968-2110, :2300-2307) ----
+
+    /// The node's keys (C++: the `prover` argument of the constructor).
+    pub fn set_prover(&mut self, prover: Rc<dyn Prover>) {
+        self.prover = CheckedProver { next: Some(prover) };
+    }
+
+    /// C++ `setProofWatchdogLimit`. Admission policy only; never changes
+    /// consensus proof verification.
+    pub fn set_proof_watchdog_limit(&mut self, limit: std::time::Duration) -> Result<()> {
+        check(!limit.is_zero(), "proof watchdog limit must be positive")?;
+        self.proof_watchdog_limit = Some(limit);
+        Ok(())
+    }
+
+    /// C++ `ForkDb::sign`: the proof of `claim` over `data` by this node's
+    /// keys; an error if it holds no key for the claim.
+    pub fn sign(&self, data: &[u8], claim: &Claim) -> Result<Vec<u8>> {
+        self.prover.prove(data, claim)
+    }
+
+    /// C++ `start_block`.
+    /// \pre no pending block
+    pub fn start_block(
+        &mut self,
+        time: psibase::BlockTime,
+        producer: AccountNumber,
+        term: psibase::TermNum,
+        irreversible: BlockNum,
+    ) -> Result<()> {
+        debug_assert!(self.block_context.is_none());
+        let bc = BlockContext::new(
+            &self.system_context,
+            self.get_head_revision(),
+            self.writer.clone(),
+            true,
+        )?;
+        bc.start(Some(time), producer, term, irreversible)?;
+        bc.call_start_block()?;
+        self.block_context = Some(bc);
+        Ok(())
+    }
+
+    /// C++ `abort_block`.
+    pub fn abort_block(&mut self) {
+        self.block_context = None;
+    }
+
+    /// C++ `getBlockContext`.
+    pub fn get_block_context(&self) -> Option<&Rc<BlockContext>> {
+        self.block_context.as_ref()
+    }
+
+    /// C++ `isProducing`.
+    pub fn is_producing(&self) -> bool {
+        self.block_context.is_some()
+    }
+
+    /// C++ `finish_block`, without `makeData`: the block is stored without
+    /// `auxConsensusData`; the caller, which has the consensus state, adds
+    /// it with [`ForkDb::set_produced_block_data`] before anything reads
+    /// the block. `None`: no block was produced (and there is no pending
+    /// block any more).
+    pub fn finish_block(&mut self) -> Option<BlockHeaderState> {
+        let bc = self.block_context.take()?;
+        if bc.need_genesis_action.get() {
+            return None;
+        }
+        let result = (|| -> Result<BlockHeaderState> {
+            let head = self.head_state().clone();
+            let producer = bc.current.borrow().header.producer;
+            // If we're not a valid producer for the next block, then
+            // we shouldn't have started block production.
+            let claim = head
+                .get_next_producer_claim(producer)
+                .ok_or_else(|| Error::msg("not a producer of the next block"))?;
+            // If the head block is changed, the pending block needs to be
+            // cancelled.
+            check(
+                bc.current.borrow().header.previous == *head.block_id(),
+                "the pending block does not follow the head block",
+            )?;
+            let (revision, id) =
+                bc.write_revision(&self.prover, &claim, Some(&head.get_next_auth_revision()?))?;
+            self.system_context
+                .shared_database
+                .set_head(&self.writer, revision.clone())?;
+            let block = bc.current.borrow().clone();
+            let info = BlockInfo {
+                header: block.header.clone(),
+                blockId: id,
+            };
+            let state = BlockHeaderState::next(
+                &self.system_context,
+                &self.writer,
+                &head,
+                info,
+                Some(revision.clone()),
+            )?;
+            self.by_order_index.insert(state.order(), id);
+            self.by_blocknum_index.insert(state.block_num(), id);
+            self.states.insert(id, state.clone());
+            self.head = id;
+            let proof = {
+                let db = Database::new(self.system_context.shared_database.clone(), revision);
+                let _session = db.start_read()?;
+                db.kv_get::<Vec<u8>, _>(DbId::BlockProof, &block.header.blockNum)?
+                    .unwrap_or_default()
+            };
+            let text = block_text(&block.header, &id);
+            self.blocks.insert(
+                id,
+                StoredBlock::from_block(SignedBlock {
+                    block,
+                    signature: proof,
+                    auxConsensusData: None,
+                }),
+            );
+            self.blocks_produced += 1;
+            log::info!(target: "block", "{text}: Produced block");
+            Ok(state)
+        })();
+        match result {
+            Ok(state) => Some(state),
+            Err(e) => {
+                log::error!(target: "chain", "{e}");
+                None
+            }
+        }
+    }
+
+    /// The `makeData(head)` of C++ `finish_block`: the `auxConsensusData`
+    /// of the block this node just produced.
+    pub fn set_produced_block_data(&mut self, id: &Checksum256, data: Option<Vec<u8>>) {
+        if data.is_none() {
+            return;
+        }
+        if let Some(stored) = self.blocks.get(id) {
+            let mut block = (*stored.block).clone();
+            block.auxConsensusData = data;
+            self.blocks.insert(*id, StoredBlock::from_block(block));
+        }
+    }
+
+    /// Whether the block being produced may take this transaction as well
+    /// (ConfigRow::maxBlockSize). False means it belongs in the next block.
+    /// A transaction no block can take (BlockContext::fitsAlone) is not
+    /// made to wait either: pushTransaction fails it.
+    pub fn fits_in_block(&self, trx: &SignedTransaction) -> bool {
+        match &self.block_context {
+            Some(bc) => bc.fits(trx) || !bc.fits_alone(trx),
+            None => false,
+        }
+    }
+
+    /// C++ `ForkDb::pushTransaction`: applies a transaction from the
+    /// producer's queue to the block being produced. What became of it
+    /// (applied, failed) reaches whoever waits through the transaction
+    /// callbacks. The C++ returns the transaction if it was deferred
+    /// (service code not compiled yet); this node compiles where it runs
+    /// and never defers, so the result is always `None`.
+    pub fn push_transaction(&mut self, trx: SignedTransaction) -> Result<Option<SignedTransaction>> {
+        let Some(bc) = self.block_context.clone() else {
+            return Err(Error::msg("no block is being produced"));
+        };
+        let revision_at_block_start = self.get_head_revision();
+        if bc.need_genesis_action.get() {
+            // trace.error = "Node is not connected to any psibase network."
+            return Ok(None);
+        }
+        let claims = psio::pssz::try_from_pssz_trusted::<psibase::Transaction>(trx.transaction.bytes())
+            .map_err(|e| Error::msg(format!("invalid transaction: {e}")))?
+            .claims
+            .len();
+        check(
+            trx.proofs.len() == claims,
+            "proofs and claims must have same size",
+        )?;
+        if !bc.fits_alone(&trx) {
+            // No block can take it. It is failed here, with a trace
+            // for whoever waits on it, instead of being held for a
+            // block it will not fit either (gofractally/psibase#2319).
+            let id = psibase::sha256(trx.transaction.bytes());
+            let error = format!(
+                "transaction is {} bytes with its proofs; a block holds at most {} (maxBlockSize)",
+                BlockContext::block_bytes(&trx),
+                u64::from(bc.max_block_size.get()).wrapping_sub(bc.start_bytes.get()),
+            );
+            log::info!(target: "chain", "Transaction failed: {error} {}", id_text(&id));
+            let trace = TransactionTrace {
+                action_traces: Vec::new(),
+                error: Some(error.into()),
+            };
+            bc.call_on_transaction(&id, &trace)?;
+            return Ok(None);
+        }
+        let proof_bc = BlockContext::new_read_only(&self.system_context, revision_at_block_start)?;
+        let time = bc.current.borrow().header.time;
+        proof_bc.start(Some(time), AccountNumber::default(), 0, 0)?;
+        if !trx.proofs.is_empty() {
+            let verify_tokens = bc.call_preverify(&trx)?;
+            let shared: Rc<SignedTransaction> = Rc::new(trx.clone());
+            for (i, token) in verify_tokens.iter().enumerate().take(trx.proofs.len()) {
+                let (_trace, result) = proof_bc.verify_proof_limited(
+                    &shared,
+                    i,
+                    self.proof_watchdog_limit,
+                    Some(&bc),
+                    token,
+                );
+                if result.is_err() {
+                    // The trace has the error and the rejection was
+                    // notified ("Don't give a false positive").
+                    return Ok(None);
+                }
+            }
+        }
+        // A failure is in the trace, and the rejection was notified.
+        let (_trace, _result) = bc.push_transaction(trx, true, true);
+        Ok(None)
+    }
+
+    /// C++ `ForkDb::nextTransaction`.
+    pub fn next_transaction(&mut self) -> Result<Option<SignedTransaction>> {
+        let Some(bc) = self.block_context.clone() else {
+            return Ok(None);
+        };
+        if bc.need_genesis_action.get() {
+            return Ok(None);
+        }
+        let session = bc.db.start_write(self.writer.clone())?;
+        let result = bc.call_next_transaction()?;
+        session.commit()?;
+        Ok(result)
+    }
+
+    // ---- end T23 ----
 
     fn read_head(&self, revision: &ConstRevisionPtr) -> Result<BlockInfo> {
         let db = Database::new(self.system_context.shared_database.clone(), revision.clone());

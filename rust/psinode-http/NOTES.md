@@ -474,3 +474,15 @@ them by those headers alone.
 * **`push_boot` on a node that produces**, the key endpoints with keys.
 * That the reference build is the commit named above (its tree may have
   had uncommitted changes when it was built).
+
+## In a node that produces (branch `rust-node-produce`)
+
+Nothing in this crate changed. The node (`../psinode/src/producer.rs`,
+`install_native_endpoints`) replaces three of the native defaults when it
+builds its `HttpConfig`: `push_boot` (the node's `push_boot`: `psibase
+boot` works against it), `GET /native/admin/keys` (the claims of the
+node's keys) and `POST /native/admin/keys` (a new software key, or one
+given as `rawData`; the `key` lines of the config file are rewritten). The
+PKCS #11 endpoints keep the defaults. And it adds the `nextTransaction`
+callback beside the callbacks `Node::new` installs. `../psinode/NOTES.md`,
+"Production".

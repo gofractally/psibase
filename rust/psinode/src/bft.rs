@@ -1,6 +1,7 @@
-//! C++ `libraries/net/include/psibase/bft.hpp`, as a node that does not
-//! vote runs it: everything that decides which block is the head and which
-//! is irreversible.
+//! C++ `libraries/net/include/psibase/bft.hpp`: everything that decides
+//! which block is the head and which is irreversible, and (plan T25) what a
+//! producer does: prepare, commit, view changes and their timers,
+//! leadership.
 //!
 //! Ported: `set_producers`; the leader rule and the irreversibility proof
 //! of a block (`on_accept_block_header`, `validate_aux_consensus_data`,
@@ -11,11 +12,27 @@
 //! `get_subtree_from_leader`, `validate_view_change`); `on_accept_block`;
 //! `post_send_block`; `send_all_view_changes`; the four message handlers.
 //!
-//! Not ported (plan T25), because each needs this node to be a producer:
-//! signing anything (`do_prepare`, `do_commit`, `sync_current_term`,
-//! `make_view_change`), the view-change timer (`start_timer`,
-//! `increase_view`; `maybe_start_timer` still records the term it would
-//! have started the timer for), becoming leader, `makeBlockData`.
+//! The producer's side (plan T25): `do_prepare`, `do_commit`,
+//! `can_prepare`, `can_commit`, `is_forbidden_fork`, `sync_current_term`,
+//! `make_view_change`, `is_view_outdated`, `on_key_update`, the view-change
+//! timer (`start_timer`, `increase_view`) and the 30 s retry of a view
+//! change that could not be signed, becoming and ceasing to be leader
+//! (`set_producer_view`), `load_prepares`, `makeBlockData`,
+//! `on_produce_block`.
+//!
+//! One difference in order from the C++: `on_accept_block` is called by the
+//! fork database while it executes a fork, and the C++ prepares each block
+//! there, before the next one is executed. Here the fork database is
+//! borrowed at that point, so the blocks are noted
+//! (`BftState::accepted`) and prepared when the fork switch returns
+//! ([`Node::bft_after_accept_blocks`]): the same prepares, after the last
+//! block of the fork instead of between its blocks.
+//!
+//! **What a BFT producer keeps on disk to prevent equivocation: nothing,
+//! as the C++.** `best_confirm` (the best block this node prepared or
+//! committed, which `is_forbidden_fork` consults) and `best_prepared` are
+//! members of the consensus object (`bft.hpp:318-319`) and start empty in
+//! a new process. See NOTES.md, "Production".
 
 use crate::blocknet::ProducerState;
 use crate::cft::producers_text;
@@ -155,10 +172,21 @@ pub struct BftState {
     /// block is received, it requires the subtree to be re-evaluated
     pub pending_blocks: Vec<Checksum256>,
     pub best_prepared: BlockOrder,
-    /// What this node itself confirmed: nothing, ever.
+    /// The best block this node itself prepared or committed.
     pub best_confirm: BlockOrder,
     /// C++ `_ready_term`, initially `-1`.
     pub ready_term: TermNum,
+    // ---- T25 ----
+    /// C++ `_new_term_timer`: when it expires, and the term it was started
+    /// in.
+    pub new_term_timer: Option<(std::time::Instant, TermNum)>,
+    /// C++ `_timeout`, 10 s; times 1.5 each time the timer expires without
+    /// a block committed in the term.
+    pub timeout: std::time::Duration,
+    /// C++ `_sync_term_timer`.
+    pub sync_term_timer: Option<std::time::Instant>,
+    /// Blocks the fork database executed, for `bft_after_accept_blocks`.
+    pub accepted: Vec<Checksum256>,
 }
 
 impl Default for BftState {
@@ -170,6 +198,10 @@ impl Default for BftState {
             best_prepared: (0, 0, Checksum256::default()),
             best_confirm: (0, 0, Checksum256::default()),
             ready_term: TermNum::MAX,
+            new_term_timer: None,
+            timeout: std::time::Duration::from_secs(10),
+            sync_term_timer: None,
+            accepted: Vec::new(),
         }
     }
 }
@@ -181,9 +213,10 @@ fn is_committed(bft: &BftState, state: &BlockHeaderState) -> bool {
 }
 
 /// C++ `bft::on_accept_block` over `cft::on_accept_block`: what the fork
-/// database calls for each block it has executed. (A producer would also
-/// prepare the block here.)
+/// database calls for each block it has executed. A producer also prepares
+/// the block: [`Node::bft_after_accept_blocks`].
 pub(crate) fn on_accept_block(chain: &mut ForkDb, bft: &mut BftState, state: &BlockHeaderState) -> ForkResult<()> {
+    bft.accepted.push(*state.block_id());
     // cft
     if state.producers.algorithm == ConsensusAlgorithm::Cft {
         chain.commit(state.info.header.commitNum)?;
@@ -221,7 +254,7 @@ impl Node {
     /// not BFT to `cft`.
     pub(crate) fn set_producers(&mut self, prods: (Rc<ProducerSet>, Option<Rc<ProducerSet>>)) -> ForkResult<()> {
         if prods.0.algorithm != ConsensusAlgorithm::Bft {
-            // _new_term_timer.cancel()
+            self.bft.new_term_timer = None;
             self.bft.producer_views[0].clear();
             self.bft.producer_views[1].clear();
             return self.cft_set_producers(prods);
@@ -231,7 +264,11 @@ impl Node {
             .is_none_or(|p| p.algorithm != ConsensusAlgorithm::Bft);
         if start_bft {
             log::info!(target: "consensus", "Switching consensus: BFT");
-            // Base::cancel(): the CFT timers. (A candidate becomes a follower.)
+            // Base::cancel()
+            self.cft_cancel();
+            if self.state == ProducerState::Candidate {
+                self.state = ProducerState::Follower;
+            }
         }
         let new_producers = self.active_producers[0]
             .as_ref()
@@ -260,18 +297,28 @@ impl Node {
         }
         self.active_producers = [Some(prods.0), prods.1];
         if self.is_producer(self.self_) {
-            return Err(other(
-                "this node is named as a producer; voting is not implemented",
-            ));
+            if self.state == ProducerState::Nonvoting || self.state == ProducerState::Unknown {
+                log::info!(target: "consensus", "Node is active producer");
+                self.state = ProducerState::Follower;
+                self.maybe_start_timer();
+                // If we became a producer due to renaming ourselves, instead
+                // of because the producer set changed, this might not have
+                // been set previously.
+                need_view_sync = true;
+            } else if start_bft {
+                self.maybe_start_timer();
+            }
         } else if self.state != ProducerState::Shutdown {
             if self.state != ProducerState::Nonvoting {
                 log::info!(target: "consensus", "Node is non-voting");
+                self.bft.new_term_timer = None;
+                self.stop_leader("Stopping block production");
+                self.drop_deferred_transactions();
             }
             self.state = ProducerState::Nonvoting;
         }
         if need_view_sync {
-            // sync_current_term(): this node has no key to sign a view
-            // change with, and its own view is never outdated.
+            self.sync_current_term()?;
             self.multicast(&Message::RequestView(RequestViewMessage {}));
         }
         Ok(())
@@ -600,6 +647,7 @@ impl Node {
                 .set_subtree(state.block_id(), "view change from current leader");
         }
         self.bft.pending_blocks.clear();
+        let mut best_view_change: Option<(ViewChangeMessage, BlockHeaderState)> = None;
         for i in 0..2 {
             let messages: Vec<Option<ViewChangeMessage>> = self.bft.producer_views[i]
                 .iter()
@@ -607,20 +655,35 @@ impl Node {
                 .map(|view| view.best_message.as_ref().map(|(_, m)| m.clone()))
                 .collect();
             for msg in messages {
-                // (A leader keeps the best of these, loads its prepares and
-                // announces its own view; a node that does not vote only
-                // learns which blocks it is waiting for.)
                 let check_state = match &msg {
                     Some(msg) => self.get_subtree_from_view_change(msg)?,
                     None => None,
                 };
-                if check_state.is_none() {
-                    log::debug!(target: "consensus", "Cannot find subtree associated with view change");
+                match (check_state, msg) {
+                    (Some(check_state), Some(msg)) => {
+                        if best_view_change
+                            .as_ref()
+                            .is_none_or(|(best, _)| best.by_best_prepared() < msg.by_best_prepared())
+                        {
+                            best_view_change = Some((msg, check_state));
+                        }
+                    }
+                    _ => {
+                        log::debug!(target: "consensus", "Cannot find subtree associated with view change");
+                    }
                 }
             }
         }
         self.bft.pending_blocks.sort();
         self.bft.pending_blocks.dedup();
+        if let Some((msg, state)) = best_view_change {
+            if self.bft_is_leader() {
+                // TODO (C++): We should not assume that state corresponds to
+                // best_message
+                self.load_prepares(&state, &msg)?;
+                self.sync_current_term()?;
+            }
+        }
         let commit_index = self.chain.commit_index();
         let mut root = self
             .chain
@@ -645,7 +708,7 @@ impl Node {
         new_term
     }
 
-    pub(crate) fn set_view(&mut self, term: TermNum) {
+    pub(crate) fn set_view(&mut self, term: TermNum) -> ForkResult<()> {
         if term > self.current_term {
             let leader = self.active_producers[0]
                 .as_ref()
@@ -653,8 +716,11 @@ impl Node {
             log::info!(target: "consensus", "view change: term={term} leader={}", leader.map(|l| l.to_string()).unwrap_or_default());
             self.current_term = term;
             self.chain.set_term(term);
-            // (A producer announces its view: sync_current_term.)
+            if self.state == ProducerState::Leader || self.state == ProducerState::Follower {
+                self.sync_current_term()?;
+            }
         }
+        Ok(())
     }
 
     /// Whether `lhs` is an older view change of its producer than `rhs`:
@@ -683,12 +749,12 @@ impl Node {
         prod: AccountNumber,
         claim: &Claim,
         msg: Option<(&SignedMessage<ViewChangeMessage>, &ViewChangeMessage)>,
-    ) -> bool {
+    ) -> ForkResult<bool> {
         if self.bft.producer_views[group].is_empty() {
-            return false;
+            return Ok(false);
         }
         let Some(producers) = self.active_producers[group].clone() else {
-            return false;
+            return Ok(false);
         };
         let mut result = false;
         if let Some(idx) = producers.get_index_with_claim(prod, claim) {
@@ -707,11 +773,27 @@ impl Node {
                     result = true;
                 }
             }
-            // (A follower that is the leader of a ready term starts
-            // producing here, and a leader that no longer is stops.)
+            if self.state == ProducerState::Follower {
+                if self.bft_is_leader() {
+                    if self.is_term_ready_now()? {
+                        self.state = ProducerState::Leader;
+                        log::info!(target: "consensus", "Starting block production for term {} as {}", self.current_term, self.self_);
+                        self.start_leader()?;
+                    } else {
+                        log::debug!(target: "consensus", "Cannot start block production");
+                    }
+                }
+            } else if self.state == ProducerState::Leader
+                && (!self.bft_is_leader() || !self.is_term_ready_now()?)
+            {
+                self.stop_leader("Stopping block production");
+                self.drop_deferred_transactions();
+                self.state = ProducerState::Follower;
+                self.switch_fork()?;
+            }
             self.maybe_start_timer();
         }
-        result
+        Ok(result)
     }
 
     fn set_producer_view(
@@ -720,16 +802,17 @@ impl Node {
         prod: AccountNumber,
         claim: &Claim,
         msg: Option<(&SignedMessage<ViewChangeMessage>, &ViewChangeMessage)>,
-    ) -> bool {
-        let r0 = self.set_producer_view_group(0, term, prod, claim, msg);
-        let r1 = self.set_producer_view_group(1, term, prod, claim, msg);
-        r0 || r1
+    ) -> ForkResult<bool> {
+        let r0 = self.set_producer_view_group(0, term, prod, claim, msg)?;
+        let r1 = self.set_producer_view_group(1, term, prod, claim, msg)?;
+        Ok(r0 || r1)
     }
 
-    fn do_view_change(&mut self, producer: AccountNumber, claim: &Claim, term: TermNum) {
-        if self.set_producer_view(term, producer, claim, None) {
-            self.check_view_change_threshold();
+    fn do_view_change(&mut self, producer: AccountNumber, claim: &Claim, term: TermNum) -> ForkResult<()> {
+        if self.set_producer_view(term, producer, claim, None)? {
+            self.check_view_change_threshold()?;
         }
+        Ok(())
     }
 
     fn maybe_start_timer(&mut self) {
@@ -744,7 +827,7 @@ impl Node {
             {
                 self.bft.ready_term = self.current_term;
                 log::debug!(target: "consensus", "Starting consensus timer for term {}", self.current_term);
-                // start_timer(): only a leader or follower runs it.
+                self.start_timer();
             }
         }
     }
@@ -769,12 +852,13 @@ impl Node {
             .max(self.current_term)
     }
 
-    fn check_view_change_threshold(&mut self) {
+    fn check_view_change_threshold(&mut self) -> ForkResult<()> {
         let new_term = self.skip_advanced_leaders(self.minimum_viable_view());
         if new_term > self.current_term {
-            self.set_view(new_term);
+            self.set_view(new_term)?;
             self.maybe_start_timer();
         }
+        Ok(())
     }
 
     fn on_prepare(
@@ -784,14 +868,18 @@ impl Node {
         signer: &Claim,
         msg: &SignedMessage<PrepareMessage>,
     ) -> ForkResult<()> {
-        if self.confirm(state, producer, signer, ConfirmType::Prepare, Some(msg), None)? && state.order() > self.bft.best_prepared {
-            self.bft.best_prepared = state.order();
-            self.set_view(state.info.header.term);
-            // Fork switch handled by caller. It cannot be handled
-            // here because we might already by in the process of
-            // switching forks
+        if self.confirm(state, producer, signer, ConfirmType::Prepare, Some(msg), None)? {
+            if state.order() > self.bft.best_prepared {
+                self.bft.best_prepared = state.order();
+                self.set_view(state.info.header.term)?;
+                // Fork switch handled by caller. It cannot be handled
+                // here because we might already by in the process of
+                // switching forks
+            }
+            if self.can_commit(state)? {
+                self.do_commit(state, producer)?;
+            }
         }
-        // (A producer that can commit the block does so here.)
         Ok(())
     }
 
@@ -857,12 +945,11 @@ impl Node {
                 self.verify_commit(state)?;
                 // This is possible if we receive the commits before the
                 // corresponding prepares
-                self.set_view(state.info.header.term);
+                self.set_view(state.info.header.term)?;
                 self.chain
                     .set_subtree(state.block_id(), "committed by a quorum of producers")?;
-            } else {
-                // (true: the view-change timer restarts.)
-                self.chain.commit(state.block_num())?;
+            } else if self.chain.commit(state.block_num())? {
+                self.start_timer();
             }
             if state.order() > self.bft.best_prepared {
                 self.bft.best_prepared = state.order();
@@ -913,7 +1000,7 @@ impl Node {
             self.chain.set_block_data(committed.block_id(), aux.to_vec())?;
         }
         // Ensure that the committed block is a candidate for the best block
-        self.set_view(committed.info.header.term);
+        self.set_view(committed.info.header.term)?;
         if !self.chain.in_best_chain(&committed.xid()) {
             self.verify_commit(&committed)?;
             // fork switch will be handled by the caller
@@ -925,9 +1012,8 @@ impl Node {
             // Signal to on_accept_block that it should commit this block
             // as soon as it is applied.
             entry.committed_by_block = true;
-        } else {
-            // (true: the view-change timer restarts.)
-            self.chain.commit(data.blockNum)?;
+        } else if self.chain.commit(data.blockNum)? {
+            self.start_timer();
         }
         if committed.order() > self.bft.best_prepared {
             self.bft.best_prepared = committed.order();
@@ -975,7 +1061,7 @@ impl Node {
             return Ok(());
         }
         self.validate_producer(&state.producers, state.next_producers.as_ref(), data.producer, &data.signer)?;
-        self.do_view_change(data.producer, &data.signer, state.info.header.term);
+        self.do_view_change(data.producer, &data.signer, state.info.header.term)?;
         self.on_prepare(&state, data.producer, &data.signer, msg)
     }
 
@@ -992,7 +1078,7 @@ impl Node {
             return Ok(());
         }
         self.validate_producer(&state.producers, state.next_producers.as_ref(), data.producer, &data.signer)?;
-        self.do_view_change(data.producer, &data.signer, state.info.header.term);
+        self.do_view_change(data.producer, &data.signer, state.info.header.term)?;
         self.on_commit(&state, data.producer, &data.signer, msg)?;
         self.switch_fork()
     }
@@ -1004,8 +1090,8 @@ impl Node {
         data: &ViewChangeMessage,
     ) -> ForkResult<()> {
         let saved_term = self.current_term;
-        if self.set_producer_view(data.term, data.producer, &data.signer, Some((msg, data))) {
-            self.check_view_change_threshold();
+        if self.set_producer_view(data.term, data.producer, &data.signer, Some((msg, data)))? {
+            self.check_view_change_threshold()?;
             self.set_root()?;
             self.switch_fork()?;
             // If this is a new view, notify our peers
@@ -1039,5 +1125,406 @@ impl Node {
                 self.async_send(peer, &Message::ViewChange(msg));
             }
         }
+    }
+}
+
+// ---- T25: the producer's side ----
+impl Node {
+    /// C++ `is_leader()`: whether this node leads the current term.
+    pub(crate) fn bft_is_leader(&self) -> bool {
+        if let Some(p0) = &self.active_producers[0] {
+            if let Some(idx) = p0.get_index(self.self_) {
+                return idx == self.current_term as usize % p0.size();
+            }
+        }
+        self.is_sole_producer()
+    }
+
+    /// C++ `is_term_ready()`: a quorum of producers are believed to be in
+    /// the current term.
+    fn is_term_ready_now(&self) -> ForkResult<bool> {
+        Ok(self.get_subtree_from_leader()?.is_some())
+    }
+
+    /// C++ `start_timer`.
+    fn start_timer(&mut self) {
+        if self.state == ProducerState::Follower || self.state == ProducerState::Leader {
+            self.bft.new_term_timer =
+                Some((std::time::Instant::now() + self.bft.timeout, self.current_term));
+        }
+    }
+
+    /// The callback of `_new_term_timer`.
+    fn on_new_term_timer(&mut self, old_term: TermNum) -> ForkResult<()> {
+        if old_term == self.current_term {
+            let committed = self.chain.get_block_by_num(self.chain.commit_index())?;
+            if committed.is_none_or(|b| b.block.block.header.term < self.current_term) {
+                // If we have not committed a block in the current term,
+                // increase the block timer
+                self.bft.timeout = self.bft.timeout * 3 / 2;
+                log::info!(target: "consensus", "Increased consensus timeout to {} ms", self.bft.timeout.as_millis());
+            }
+            self.increase_view()?;
+        }
+        Ok(())
+    }
+
+    /// C++ `increase_view`.
+    fn increase_view(&mut self) -> ForkResult<()> {
+        let threshold = self.bft.producer_views[0].len() * 2 / 3 + 1;
+        let n = self.bft.producer_views[0]
+            .iter()
+            .filter(|v| v.term >= self.current_term)
+            .count();
+        if n >= threshold {
+            let term = self.skip_advanced_leaders(self.current_term + 1);
+            self.set_view(term)?;
+        }
+        Ok(())
+    }
+
+    /// C++ `make_view_change(state)`.
+    fn make_view_change_for(&self, state: &BlockHeaderState) -> ViewChangeMessage {
+        let mut result = ViewChangeMessage {
+            term: self.current_term,
+            producer: self.self_,
+            signer: Claim::default(),
+            best_prepared: *state.block_id(),
+            best_prepared_term: state.info.header.term,
+            prepares: Vec::new(),
+            nextPrepares: None,
+        };
+        let next_bft = state
+            .next_producers
+            .as_ref()
+            .filter(|next| next.algorithm == ConsensusAlgorithm::Bft);
+        if next_bft.is_some() {
+            result.nextPrepares = Some(Vec::new());
+        }
+        if let Some(info) = self.bft.confirmations.get(state.block_id()) {
+            for msg in &info.prepares {
+                let Ok(data) = msg.unpack() else {
+                    continue;
+                };
+                if state.producers.get_claim(data.producer).as_ref() == Some(&data.signer) {
+                    result.prepares.push(ProducerConfirm {
+                        producer: data.producer,
+                        signature: msg.signature.clone(),
+                    });
+                }
+                if let (Some(next), Some(next_prepares)) = (next_bft, &mut result.nextPrepares) {
+                    if next.get_claim(data.producer).as_ref() == Some(&data.signer) {
+                        next_prepares.push(ProducerConfirm {
+                            producer: data.producer,
+                            signature: msg.signature.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        result.prepares.sort_by_key(|c| c.producer);
+        if let Some(next_prepares) = &mut result.nextPrepares {
+            next_prepares.sort_by_key(|c| c.producer);
+        }
+        result
+    }
+
+    /// C++ `make_view_change()`.
+    fn make_view_change(&self) -> ViewChangeMessage {
+        let id = order_to_xid(&self.bft.best_prepared).id;
+        match self.chain.get_state(&id) {
+            Some(state) if *state.block_id() != Checksum256::default() => self.make_view_change_for(state),
+            // The absence of a state implies that a better block has been
+            // committed (The fact that this block has been prepared
+            // prevents it from being forked out by a worse block)
+            // Therefore at least 2f+1 producers have seen a better prepared
+            // block
+            // Therefore this view change will not be chosen
+            // Therefore the list of prepares is not needed
+            _ => ViewChangeMessage {
+                term: self.current_term,
+                producer: self.self_,
+                signer: Claim::default(),
+                best_prepared: id,
+                best_prepared_term: 0,
+                prepares: Vec::new(),
+                nextPrepares: None,
+            },
+        }
+    }
+
+    /// C++ `sync_current_term`: sign and multicast this node's view change;
+    /// retry in 30 s if it could not be signed.
+    pub(crate) fn sync_current_term(&mut self) -> ForkResult<()> {
+        let mut view_change = self.make_view_change();
+        for k in self.for_each_key() {
+            view_change.signer = k;
+            match self.sign_message(&view_change) {
+                Ok(msg) => {
+                    match self.set_producer_view(
+                        view_change.term,
+                        view_change.producer,
+                        &view_change.signer,
+                        Some((&msg, &view_change)),
+                    ) {
+                        Ok(_) => {}
+                        Err(ForkError::ConsensusFailure) => return Err(ForkError::ConsensusFailure),
+                        Err(ForkError::Other(e)) => {
+                            log::warn!(target: "consensus", "Failed to send update view: {e}");
+                            continue;
+                        }
+                    }
+                    self.multicast(&Message::ViewChange(msg));
+                }
+                Err(e) => log::warn!(target: "consensus", "Failed to send update view: {e}"),
+            }
+        }
+        if self.is_view_outdated() {
+            self.bft.sync_term_timer =
+                Some(std::time::Instant::now() + std::time::Duration::from_secs(30));
+        }
+        Ok(())
+    }
+
+    // If we were unable to sign for a view change, producer_views
+    // might not match current_term.
+    fn is_view_outdated(&self) -> bool {
+        for group in 0..2 {
+            if let Some(producers) = &self.active_producers[group] {
+                if !self.bft.producer_views[group].is_empty() {
+                    if let Some(idx) = producers.get_index(self.self_) {
+                        if self.bft.producer_views[group]
+                            .get(idx)
+                            .is_some_and(|v| v.term != self.current_term)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// C++ `on_key_update`.
+    pub(crate) fn on_key_update(&mut self) -> ForkResult<()> {
+        if self.is_view_outdated() {
+            self.sync_current_term()?;
+        }
+        Ok(())
+    }
+
+    /// C++ `load_prepares(state, msg)`.
+    /// \pre the msg has been validated, including all prepare signatures
+    fn load_prepares(&mut self, state: &BlockHeaderState, msg: &ViewChangeMessage) -> ForkResult<()> {
+        let load = |node: &mut Node, prods: &ProducerSet, prepares: &[ProducerConfirm]| -> ForkResult<()> {
+            for confirm in prepares {
+                let Some(claim) = prods.get_claim(confirm.producer) else {
+                    return Err(other("Not a valid producer"));
+                };
+                let original = PrepareMessage {
+                    block_id: *state.block_id(),
+                    producer: confirm.producer,
+                    signer: claim.clone(),
+                };
+                let signed = SignedMessage::new(&original, confirm.signature.clone());
+                node.on_prepare(state, confirm.producer, &claim, &signed)?;
+            }
+            Ok(())
+        };
+        load(self, &state.producers, &msg.prepares)?;
+        if let (Some(next_prepares), Some(next)) = (&msg.nextPrepares, &state.next_producers) {
+            load(self, next, next_prepares)?;
+        }
+        Ok(())
+    }
+
+    /// C++ `is_forbidden_fork`.
+    fn is_forbidden_fork(&self, state: &BlockHeaderState) -> bool {
+        // If we have not confirmed anything, there are no restrictions
+        let best = order_to_xid(&self.bft.best_confirm);
+        if best.id == Checksum256::default() {
+            return false;
+        }
+        // If the block does not fork, then we can confirm it
+        if self.chain.in_best_chain(&state.xid()) && self.chain.in_best_chain(&best) {
+            return false;
+        }
+        // Forks are allowed on a new term
+        self.bft.best_confirm.0 >= state.info.header.term
+    }
+
+    // track best committed, best prepared, best prepared on different fork
+    fn can_prepare(&self, state: &BlockHeaderState) -> ForkResult<bool> {
+        if self.state != ProducerState::Leader && self.state != ProducerState::Follower {
+            return Ok(false);
+        }
+        if state.producers.algorithm != ConsensusAlgorithm::Bft {
+            return Ok(false);
+        }
+        if state.info.header.term != self.current_term
+            || self.active_producers[0]
+                .as_ref()
+                .is_none_or(|p| p.algorithm != ConsensusAlgorithm::Bft)
+            || !self.is_term_ready_now()?
+        {
+            return Ok(false);
+        }
+        // CFT joint producers should not prepare
+        if state
+            .next_producers
+            .as_ref()
+            .is_some_and(|next| next.algorithm != ConsensusAlgorithm::Bft)
+            && !state.producers.is_producer(self.self_)
+        {
+            return Ok(false);
+        }
+        Ok(!self.is_forbidden_fork(state))
+    }
+
+    fn can_commit(&self, state: &BlockHeaderState) -> ForkResult<bool> {
+        if self.state != ProducerState::Leader && self.state != ProducerState::Follower {
+            return Ok(false);
+        }
+        if state.producers.algorithm != ConsensusAlgorithm::Bft {
+            return Ok(false);
+        }
+        if state.info.header.term != self.current_term
+            || self.active_producers[0]
+                .as_ref()
+                .is_none_or(|p| p.algorithm != ConsensusAlgorithm::Bft)
+            || !self.is_term_ready_now()?
+        {
+            return Ok(false);
+        }
+        Ok(!self.is_forbidden_fork(state))
+    }
+
+    /// C++ `do_prepare`.
+    fn do_prepare(&mut self, state: &BlockHeaderState) -> ForkResult<()> {
+        let id = *state.block_id();
+        debug_assert!(self.chain.in_best_chain(&state.xid()));
+        if state.order() > self.bft.best_confirm {
+            self.bft.best_confirm = state.order();
+        }
+        for key in self.for_each_key_of(state) {
+            let prepare = PrepareMessage {
+                block_id: id,
+                producer: self.self_,
+                signer: key.clone(),
+            };
+            let result = (|| -> ForkResult<()> {
+                let message = self.sign_message(&prepare).map_err(ForkError::Other)?;
+                // (Rust only: the record the live test reads.)
+                log::debug!(target: "consensus", "Signed prepare: term={} id={}", state.info.header.term, crate::node::hex(&id));
+                self.on_prepare(state, self.self_, &key, &message)?;
+                self.multicast_producers_after_block(&id, &Message::Prepare(message))
+            })();
+            match result {
+                Ok(()) => {}
+                Err(ForkError::ConsensusFailure) => return Err(ForkError::ConsensusFailure),
+                Err(ForkError::Other(e)) => log::warn!(target: "consensus", "Failed to prepare: {e}"),
+            }
+        }
+        Ok(())
+    }
+
+    /// C++ `do_commit`.
+    fn do_commit(&mut self, state: &BlockHeaderState, _producer: AccountNumber) -> ForkResult<()> {
+        let id = *state.block_id();
+        if state.order() > self.bft.best_confirm {
+            self.bft.best_confirm = state.order();
+        }
+        for key in self.for_each_key_of(state) {
+            let commit = CommitMessage {
+                block_id: id,
+                producer: self.self_,
+                signer: key.clone(),
+            };
+            let result = (|| -> ForkResult<()> {
+                let message = self.sign_message(&commit).map_err(ForkError::Other)?;
+                log::debug!(target: "consensus", "Signed commit: term={} id={}", state.info.header.term, crate::node::hex(&id));
+                self.on_commit(state, self.self_, &key, &message)?;
+                self.multicast_producers_after_block(&id, &Message::Commit(message))
+            })();
+            match result {
+                Ok(()) => {}
+                Err(ForkError::ConsensusFailure) => return Err(ForkError::ConsensusFailure),
+                Err(ForkError::Other(e)) => log::warn!(target: "consensus", "Failed to commit: {e}"),
+            }
+        }
+        Ok(())
+    }
+
+    /// C++ `makeBlockData`: the `auxConsensusData` of a block this node
+    /// produced.
+    pub(crate) fn make_block_data(&mut self, state: &BlockHeaderState) -> ForkResult<Option<Vec<u8>>> {
+        if state.producers.algorithm == ConsensusAlgorithm::Bft {
+            // This may be empty if the last committed block is not BFT.
+            // In that case, the block data is never required, because
+            // a block that changes consensus cannot come before the
+            // current consensus goes live.
+            let id = self.chain.get_block_id(state.info.header.commitNum)?;
+            Ok(self.chain.get_block_data(&id)?)
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// C++ `bft::on_produce_block`, after `Base::on_produce_block`.
+    pub(crate) fn bft_on_produce_block(&mut self, state: &BlockHeaderState) -> ForkResult<()> {
+        if self.can_prepare(state)? {
+            self.do_prepare(state)?;
+        }
+        Ok(())
+    }
+
+    /// The end of C++ `bft::on_accept_block` ("if we can confirm the block,
+    /// send confirmation") for the blocks the fork database executed since
+    /// the last call. See the module text for the difference in order.
+    pub(crate) fn bft_after_accept_blocks(&mut self) -> ForkResult<()> {
+        let accepted = std::mem::take(&mut self.bft.accepted);
+        if self.state != ProducerState::Leader && self.state != ProducerState::Follower {
+            return Ok(());
+        }
+        for id in accepted {
+            let Some(state) = self.chain.get_state(&id).cloned() else {
+                continue;
+            };
+            if self.chain.in_best_chain(&state.xid()) && self.can_prepare(&state)? {
+                self.do_prepare(&state)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn bft_cancel_timers(&mut self) {
+        self.bft.new_term_timer = None;
+        self.bft.sync_term_timer = None;
+    }
+
+    pub(crate) fn bft_next_deadline(&self) -> Option<std::time::Instant> {
+        match (self.bft.new_term_timer.map(|t| t.0), self.bft.sync_term_timer) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    pub(crate) fn bft_on_deadline(&mut self) -> ForkResult<()> {
+        let now = std::time::Instant::now();
+        if let Some((at, old_term)) = self.bft.new_term_timer {
+            if at <= now {
+                self.bft.new_term_timer = None;
+                self.on_new_term_timer(old_term)?;
+            }
+        }
+        if self.bft.sync_term_timer.is_some_and(|at| at <= now) {
+            self.bft.sync_term_timer = None;
+            log::info!(target: "consensus", "Trying to sync current term");
+            if self.is_view_outdated() {
+                self.sync_current_term()?;
+            }
+        }
+        Ok(())
     }
 }

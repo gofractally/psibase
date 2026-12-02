@@ -19,7 +19,12 @@ pub const NOT_IMPLEMENTED: &str = "not implemented in psinode-rs yet";
 
 /// The options of the C++ `psinode` that `psinode-rs` acts on. Everything
 /// else that is given is reported.
-pub const IMPLEMENTED: [&str; 8] = [
+pub const IMPLEMENTED: [&str; 11] = [
+    // T23: the node produces blocks as `producer`, signs with the keys of
+    // `key`, and bounds the proofs of queued transactions.
+    "producer",
+    "key",
+    "proof-timeout-ms",
     "database-cache-policy",
     "database-max-size",
     "database-min-free-space",
@@ -70,6 +75,11 @@ pub struct Settings {
     pub status_interval: u64,
     pub reconnect_seconds: u64,
     pub stop_at_block: Option<u32>,
+    /// T23: `producer` (a name that is no account name is no producer, as
+    /// in the C++: the null account)
+    pub producer: psibase::AccountNumber,
+    /// T23: `proof-timeout-ms`
+    pub proof_timeout_ms: u64,
     /// The options that were given and are not acted on, each as the text
     /// that follows [`NOT_IMPLEMENTED`] in the log
     pub not_implemented: Vec<String>,
@@ -142,18 +152,6 @@ impl Settings {
                         }
                     }
                 }
-                "key" => not_implemented.push(
-                    "key (the keys are read and checked; the node does not sign)".to_string(),
-                ),
-                // A name that is no account name is no producer, as in the C++.
-                "producer" => {
-                    if startup.config.host.producer != psibase::AccountNumber::new(0) {
-                        not_implemented.push(format!(
-                            "producer = {} (the node does not produce blocks)",
-                            options.producer
-                        ));
-                    }
-                }
                 "passphrase-file" | "database-template" => {
                     let value = if name == "passphrase-file" {
                         &options.passphrase_file
@@ -201,6 +199,8 @@ impl Settings {
             status_interval: options.rust.status_interval,
             reconnect_seconds: options.rust.reconnect_seconds,
             stop_at_block: options.rust.stop_at_block,
+            producer: startup.config.host.producer,
+            proof_timeout_ms: options.proof_timeout_ms,
             not_implemented,
         })
     }

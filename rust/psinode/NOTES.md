@@ -8,7 +8,10 @@ each had for a crate named `rust/psinode`, and adds what integrating them
 did (branch `rust-node-integrate`): the binary runs with the real
 configuration, recovers after SIGKILL, and, after the merge of
 `rust-node-http`, **serves HTTP while it syncs** ("The HTTP server in the
-node"; the server's own notes are `../psinode-http/NOTES.md`). The logger and config file notes are `../psinode-config/NOTES.md`,
+node"; the server's own notes are `../psinode-http/NOTES.md`). Since
+branch `rust-node-produce` it also **produces**: it boots a chain, produces
+and signs blocks, and is a voting producer under CFT and BFT beside C++
+producers ("Production", plan T23 to T25). The logger and config file notes are `../psinode-config/NOTES.md`,
 the keys' `../psinode-prover/NOTES.md`, the storage layer's
 `../psinode-storage/NOTES.md`, the execution layer's and the fork
 database's `../psinode-native/NOTES.md`, the peer link's
@@ -68,10 +71,13 @@ name `psinode-options`, not `psinode`, in its `Cargo.toml`.
 | `src/status.rs` | the status report, the status endpoint of a node without HTTP (a `Subsystem`), the state dump | (new) |
 | `src/node.rs` | `Node`: the one object the C++ composes from mixins; the receive path of `routing_base` (dispatch, signature verification, "an error disconnects the peer") | `node.hpp`, `routing_base.hpp:102-219`, `peer_manager.hpp` as seen from above |
 | `src/shortest_path_routing.rs` | the whole class: neighbour, route, source and selected tables, feasibility, retraction, seqno requests and their cache, `RequestRoutes`, envelopes (to this node; forwarded, with `validate_message`), deferred delivery, the broadcast forms, `incrementSeqno` and its timer | `shortest_path_routing.hpp` |
+| `src/producer.rs` | block production: `start_leader` and the block timer, the transaction loop, `push_boot`, `set_producer_id`, `for_each_key`, signing a message, the producer broadcast forms, the producer socket and `WasmProducerMessage`, the native endpoints `push_boot` and `keys`, the node's deadlines. "Production" | `blocknet.hpp:256-280`, `:603-702`, `:739-999`, `:1388-1399`; `message_serializer.hpp`; `shortest_path_routing.hpp:232-262`; `main.cpp:1949-1959`, `:2101-2254` |
 | `src/blocknet.rs` | connection states *start* and *ready*: the hello exchange, receiving blocks, sending blocks, `update_last_received`, `switch_fork`, `reset_producers`, `on_fork_switch`, `do_gc`, `peer_has_block`, state checksum messages | `blocknet.hpp:382-533`, `:1007-1191` |
 | `src/snapshot.rs`, `src/load_snapshot.rs`, `src/bin/psinode-rs-load-snapshot.rs`, `../psinode-native/src/fork_db_snapshot.rs`, `tests/snapshot.rs` | snapshots: the fast-forward and snapshot connection states, `light_verify`, a snapshot file into a database, the tool (`psibase load-snapshot`'s native equivalent). "Snapshots (plan T26)" | `blocknet.hpp` (the four snapshot states), `programs/snapshot/load-snapshot.cpp`, `LightValidator.hpp` |
-| `src/cft.rs` | what a node that does not vote runs: `set_producers`, `update_term`, `on_accept_block_header`, `on_accept_block`, the checks of the three message handlers | `cft.hpp:122-221`, `:259-305`, `:344-368`, `:486-586` |
-| `src/bft.rs` | what a node that does not vote runs: `set_producers`, the leader rule, irreversibility proofs, prepare / commit bookkeeping, views, `set_root`, `post_send_block`, the four message handlers | `bft.hpp` except signing, timers and leadership |
+| `src/cft.rs` | the whole of CFT: `set_producers`, `update_term`, `on_accept_block_header`, `on_accept_block`, the election timer and the adaptive timeout, `request_vote`, votes, `match_index`, the follower's confirm, the three message handlers | `cft.hpp`, `random_timer.hpp`, `auto_timeout.hpp` |
+| `src/bft.rs` | the whole of BFT: `set_producers`, the leader rule, irreversibility proofs, prepare / commit bookkeeping and signing, `is_forbidden_fork`, views and this node's view change, becoming and ceasing to be leader, the timers, `set_root`, `makeBlockData`, `post_send_block`, the four message handlers | `bft.hpp` |
+| `../psinode-native/src/fork_db.rs` (production) | `start_block`, `abort_block`, `finish_block`, `push_transaction`, `fits_in_block`, `next_transaction`, `sign`, the pending block in `async_switch_fork`, `on_state_checksum` signing as `me`; `block_context.rs`: `call_next_transaction`, `verify_proof_limited` | `ForkDb.hpp:1051-1099`, `:1733-1747`, `:1774-1840`, `:1968-2110`; `BlockContext.cpp:323-401`, `:898-945` |
+| `tests/bft_producer.rs` | a BFT producer driven by scripted peers: what it signs | plan T25 acceptance |
 | `../psinode-native/src/fork_db.rs` | `ForkDb`: blocks and header states by id, head, irreversible block, fork choice, `insert`, `erase`, `set_subtree`, `blacklist_subtree`, `async_switch_fork`, `trySetHead`, `execute_fork`, `execute_block`, `commit` with the commit callback, `gc`, `get_common_ancestor`, `is_ancestor`, `in_best_chain`, block data rows, `getProducers`, the three `verify` overloads, `on_state_checksum`, `on_state_signature`, `should_make_snapshot`, `verify_state_checksum`, reload of `[irreversible, head]` from the store | `ForkDb.hpp:824-1305`, `:1502-1731`, `:1749-1967`, `:2163-2374` |
 | `../psinode-options/src/program_options.rs` | the command line reader, the variables map, the help formatter, the error texts | `boost::program_options` (`cmdline.cpp`, `options_description.cpp`, `value_semantic.cpp`, `variables_map.cpp`) |
 | `../psinode-options/src/options.rs` | the options of psinode with their defaults and checks; `byte_size`, `Timeout`, `MountArg`; `parse` (C++ `parse_args` and the code around it); the options of `psinode-rs` only; `AdminOptions` (x-admin's reading of `host`, `peer`, `p2p`) | `main.cpp:54-300`, `:2401-2700`; `packages/local/XAdmin/src/XAdmin.cpp:230-310`, `:636-700` |
@@ -84,7 +90,7 @@ name `psinode-options`, not `psinode`, in its `Cargo.toml`.
 | `tests/routing.rs`, unit tests in `shortest_path_routing.rs` | `test_shortest_path_routing.cpp`, ported | plan T16 acceptance |
 | `../psinode-native/tests/fork_db.rs` | fork choice, commit, pruning | plan T14 acceptance |
 | `../psinode-options/tests/cpp_corpus.rs`, `cpp_help.rs` | the corpus and the help through the library | plan T22 acceptance |
-| `live/sync_live.py` | the M1 gate against live C++ nodes, and SIGKILL recovery | plan T17 acceptance |
+| `live/sync_live.py` | the M1 gate against live C++ nodes, and SIGKILL recovery; the production phases `produce`, `produce-dev`, `produce-cft`, `produce-bft` | plan T17, T23, T24, T25 acceptance |
 | `../psinode-options/capture/config_check.py`, `config_corpus.py`, `../psinode-options/fixtures/` | the differential check of the options against a running C++ node, its corpus, what one run recorded | plan T22 acceptance |
 | `../psinode-difftest/src/bin/ws_relay.rs` (extended) | mutate mode: `--corrupt KIND@N` | plan T17 acceptance 6 |
 
@@ -132,6 +138,15 @@ perl -e 'alarm 1500; exec @ARGV' $L --phase cluster
 perl -e 'alarm 1500; exec @ARGV' $L --phase through --through-blocks 120 --rs-trace
 perl -e 'alarm 1500; exec @ARGV' $L --phase kill    --before-seconds 90 --seed 20261202
 perl -e 'alarm 1300; exec @ARGV' $L --phase http    --time-limit 1200
+# Production (T23 to T25): the Rust node boots and produces; C++ nodes
+# follow it; Rust and C++ producers in one CFT / BFT set. produce needs
+# psinode-replay beside psinode-rs (`cargo build --offline -p psinode-replay`).
+perl -e 'alarm 1500; exec @ARGV' $L --phase produce --follow-seconds 60
+perl -e 'alarm 1500; exec @ARGV' $L --phase produce-dev
+perl -e 'alarm 1500; exec @ARGV' $L --phase produce-cft
+perl -e 'alarm 1500; exec @ARGV' $L --phase produce-bft
+# The scripted-peer test of a BFT producer (offline, a second):
+(cd rust/psinode-vm && cargo test --offline -p psinode --test bft_producer)
 # The Rust nodes of these phases serve HTTP with the node-local services
 # of $B (the script sets PSINODE_RS_PREFIX=$B for them).
 
@@ -198,17 +213,17 @@ option that only has its default is not reported.
 | `--peer URL`, `--peer=URL`; `peer = URL` in the file | the peers the node stays connected to. These are service options in the C++ too: x-admin reads them and gives them to x-peers. Here the same reading (`options::AdminOptions`: the command line's peers hide the file's) feeds the outgoing connector. A unix socket path, `host:port`, `http://host:port` (`psinode_net::PeerUrl`, C++ `XPeers::connect`); `https` has no TLS connector plugged in and fails to connect |
 | `--vm-engine`, `PSIBASE_VM_ENGINE` | `wasmtime` or an error, as in a C++ build with that one engine |
 | `-h`, `--help`; `-V`, `--version` | the C++ text, on standard error, exit status 1 |
-| `-k`, `--key` | read by `psinode-prover` (a `ClaimKey` JSON object or a WIF string; a bad one is the C++ error). Each key is checked when the node starts: it must prove its own claim (`run::check_keys`: the prover signs, the native verifier of `psinode-prover` checks). Then **reported**: the node does not sign. Block and state signatures of *other* nodes are verified by the chain's verify services, as in the C++ (a consensus rule), not by `psinode-prover` |
-| `-p`, `--producer` | **reported** if it is an account name (a text that is not one is no producer, silently, as in the C++): the node does not produce |
+| `-k`, `--key` | read by `psinode-prover` (a `ClaimKey` JSON object or a WIF string; a bad one is the C++ error). Each key is checked when the node starts: it must prove its own claim (`run::check_keys`: the prover signs, the native verifier of `psinode-prover` checks). The node signs with them: blocks, state checkpoints, consensus messages ("Production"). `POST /native/admin/keys` adds one and rewrites the `key` lines of the config file. Block and state signatures of *other* nodes are verified by the chain's verify services, as in the C++ (a consensus rule), not by `psinode-prover` |
+| `-p`, `--producer` | the producer name (a text that is not an account name is no producer, silently, as in the C++). With it the node boots a chain (`push_boot`), produces when it is the leader, and votes under CFT and BFT ("Production") |
+| `proof-timeout-ms` | how long the proof of a transaction taken from the queue may run (`ForkDb::set_proof_watchdog_limit`) |
 | `--p2p`, `p2p = on` | **reported** when on: no incoming peer connections |
-| `mount`, `passphrase-file`, `pkcs11-module`, `tls-trustfile`, `tls-cert`, `tls-key`, `proof-timeout-ms`, `max-websockets`, `socket-lag-budget`, `ui-events`, `transaction-traces`, `usage-metering`, `usage-trusted-proxy`, `usage-max-records`, `usage-retention-base`, `usage-retention-per-unit`, `usage-retention-max`, `usage-window`, `usage-flush-interval`, `--debug-services` / `PSIBASE_DEBUG_SERVICES` | **reported** (`passphrase-file` only when not empty). Their values are still checked as the C++ checks them: a bad one is the C++ error and the node does not start |
+| `mount`, `passphrase-file`, `pkcs11-module`, `tls-trustfile`, `tls-cert`, `tls-key`, `max-websockets`, `socket-lag-budget`, `ui-events`, `transaction-traces`, `usage-metering`, `usage-trusted-proxy`, `usage-max-records`, `usage-retention-base`, `usage-retention-per-unit`, `usage-retention-max`, `usage-window`, `usage-flush-interval`, `--debug-services` / `PSIBASE_DEBUG_SERVICES` | **reported** (`passphrase-file` only when not empty). Their values are still checked as the C++ checks them: a bad one is the C++ error and the node does not start |
 | any other `--option`, positional argument or config file key | a service option. x-admin stops the C++ node on one it does not know ("Unknown option: ..."), and so does `psinode-rs`, with the same line at `error` and exit status 1 |
 
 So **accepted and not implemented**, complete list for a node with its
-local services: `producer`, `key` (beyond loading and checking),
-`passphrase-file`, TLS `listen`, `mount`, `tls-trustfile`, `tls-cert`,
-`tls-key`, `pkcs11-module`, `service-threads`, `proof-timeout-ms`,
-`max-websockets`, `socket-lag-budget`, `ui-events`, `transaction-traces`,
+local services: `passphrase-file`, TLS `listen`, `mount`, `tls-trustfile`,
+`tls-cert`, `tls-key`, `pkcs11-module` (the node signs with software keys
+only), `service-threads`, `max-websockets`, `socket-lag-budget`, `ui-events`, `transaction-traces`,
 `usage-metering`, `usage-trusted-proxy`, `usage-max-records`,
 `usage-retention-base`, `usage-retention-per-unit`, `usage-retention-max`,
 `usage-window`, `usage-flush-interval`, `debug-services`, and the service
@@ -526,9 +541,10 @@ in every phase ("Results of the HTTP merge").
 is the node's to do): TLS (`server::TlsAcceptor` is a trait nobody fills);
 `mount` and file replies; `socketOpen`; the log stream
 `/native/admin/log`; the hand-over of a WebSocket to the peer manager
-(`/p2p`); UI events; usage metering; the key endpoints (they answer "this
-node holds no keys": the node's keys of `--key` are not given to the HTTP
-side); `push_boot` (answers "this node does not produce blocks");
+(`/p2p`); UI events; usage metering; the PKCS #11 key endpoints
+(`keys/devices`, `keys/unlock`, `keys/lock` answer as a node without a
+module; `GET` and `POST /native/admin/keys` and `push_boot` are wired
+since T23: "Production");
 `on_host_config` (a configuration change through x-admin changes the idle
 timeout and nothing else: the config file is not rewritten, loggers and
 listeners are not reloaded); restart.
@@ -1508,9 +1524,10 @@ existing crate; nothing in one was "fixed".
   The protocol is symmetric after the WebSocket upgrade, and the sender
   never depends on who dialled, so nothing is expected to change; but it
   was not run.
-* **A Rust producer signing state checksums** (`on_state_checksum` signs
-  as `me` in the C++): needs a prover and block production (plan T21,
-  T23). The Rust node records what others sign.
+* (Done since, with T23: a Rust producer signs state checksums; C++ nodes
+  verified every one of them and `create-snapshot` of a Rust producer's
+  directory is byte-identical to that of its C++ followers'.
+  "Production".)
 * **A snapshot taken while the chain is in joint consensus** (the sender
   then sends every header after the change started;
   `prevAuthServices` of the loaded node): from reading; no run produced
@@ -2409,67 +2426,515 @@ snapshot loaded on top of old state) are in `../psinode-native/NOTES.md`,
   platform allows on Linux (the limit differs), and `https://` with a real
   certificate.
 
+## Production (plan T23, T24, T25)
+
+`psinode-rs --producer <name> --key <key>` boots a chain, produces blocks,
+takes transactions over HTTP, signs blocks and state checkpoints, and is
+a voting producer under CFT and under BFT. The code is the C++ code with
+the C++ names; this section says where each part is, how it is driven, and
+what is different.
+
+### Where things are
+
+| What | Here | C++ |
+|---|---|---|
+| a block being built: `start_block`, `abort_block`, `finish_block`, `push_transaction`, `fits_in_block`, `next_transaction`, `sign`; the pending block in fork choice; the state checksum signed as `me` | `../psinode-native/src/fork_db.rs` ("T23" section, `async_switch_fork`, `on_state_checksum`) | `ForkDb.hpp:1051-1099`, `:1733-1747`, `:1774-1840`, `:1968-2110`, `:2300-2307` |
+| `callNextTransaction`, `verifyProof` with a time limit (`proof-timeout-ms`) | `../psinode-native/src/block_context.rs` (`call_next_transaction`, `verify_proof_limited`); `callStartBlock`, `pushTransaction`, `fits`, `fitsAlone`, `callPreverify` were there already | `BlockContext.cpp:171-194`, `:323-401`, `:898-982` |
+| `CheckedProver` ("No key found for ...") | `../psinode-native/src/prover.rs` | `Prover.cpp:67-75` |
+| the block timer and the loop that fills a block, `push_boot`, `set_producer_id`, `for_each_key`, `async_shutdown`; signing a message; `multicast_producers`; the producer socket (socket 0) and `WasmProducerMessage`; the node's keys as the execution layer's prover; `push_boot` and the key endpoints | `src/producer.rs` | `blocknet.hpp:256-280`, `:603-702`, `:739-999`, `:1388-1399`; `message_serializer.hpp:27-34`; `shortest_path_routing.hpp:232-262`; `ForkDb::recvMessage`; `main.cpp:1949-1959`, `:2101-2123`, `:2145-2254` |
+| CFT: the election timer (`RandomTimer`, `AutoTimeout`), `request_vote`, votes, `match_index`, the follower's `ConfirmMessage` | `src/cft.rs` (the whole of `cft.hpp`) | `cft.hpp`, `random_timer.hpp`, `auto_timeout.hpp` |
+| BFT: prepare, commit, `is_forbidden_fork`, the view change of this node (`sync_current_term`, `make_view_change`), becoming and ceasing to be leader, the view-change timer, `makeBlockData` | `src/bft.rs` ("T25" section and the marked places) | `bft.hpp:545-568`, `:861-1018`, `:1088-1143`, `:1198-1446` |
+| the `consensus()` calls of blocknet in mixin order; a leader whose head changed | `src/blocknet.rs` (`reset_producers`, `consensus_on_fork_switch`, `on_produce_block`, `consensus_on_accept_block`) | `blocknet.hpp:1118-1149` |
+| the loop: deadlines, one transaction per pass, what callbacks post | `src/run.rs` (marked `T23`) | the io context of `main.cpp` |
+
+### The production loop and its timing
+
+A node is leader exactly when it has a block being built
+(`ProducerState::Leader`, `ForkDb::is_producing`).
+
+* **`start_leader`** (`blocknet.hpp:739-804`): the block's time is the
+  later of the head block's time (truncated to the second) plus one second
+  and the current wall time floored to the second; the block timer is set
+  to that time plus one second; `ForkDb::start_block(time, self, term,
+  commit_index)` makes the block context on the head's state, `start`s it
+  and runs `callStartBlock` (the synthesized `transact::startBlock`
+  transaction); then the transaction loop is scheduled.
+* **The block timer** (`Node::on_block_timer`): `finish_block`
+  (`writeRevision` with the node's prover and the claim the head names for
+  this producer, `setHead`, the new `BlockHeaderState`, the block with its
+  proof into the fork database, "Produced block"); then, in the C++ order,
+  `start_leader` for the next block first, `set_producers` if the block
+  carries a new consensus, `on_produce_block` (CFT: the leader's own match
+  index, which commits at once for a sole producer; BFT: prepare),
+  `on_fork_switch` (the block goes to every ready peer), `set_producers`
+  again if the block ends joint consensus, `on_producer_change`, gc.
+* **The transaction loop** (`Node::process_transactions`,
+  `blocknet.hpp:933-988`): one transaction per pass of the run loop, after
+  everything else that is ready (the C++ posts itself to the io context
+  after each transaction). The transaction is the one held because it did
+  not fit the last block, or the next one `r-transact` hands out through
+  the `nextTransaction` callback (`callNextTransaction`, in a write session
+  on the block's database, so that the queue position is part of the
+  block's state). `fitsInBlock`; then `ForkDb::pushTransaction`: proofs
+  and claims must match in number, a transaction no block can hold is
+  failed with a trace, the proofs are verified against the state at the
+  start of the block (with the `preverify` tokens and `proof-timeout-ms`),
+  and the transaction runs in the block with undo. What became of it
+  reaches the waiting HTTP request through the transaction callbacks.
+* **Timers** are deadlines in the node's state (`Node::next_deadline`,
+  `Node::on_deadline`): the block timer on the system clock; the election
+  timer and the two BFT timers on the monotonic clock. The run loop sleeps
+  until the earliest.
+* **What callbacks post** in the C++ is done once per pass of the loop
+  (`Node::flush_production`): "transactions available" (the database's
+  `nextTransaction` callback sets a flag), a key update, the messages
+  services sent on socket 0, and the state signatures made by `commit`
+  (also sent right before every gc, see "Different from the C++").
+
+### From HTTP to a block
+
+`POST /push_transaction?wait_for=...` on `transact.<host>` is served by
+`r-transact` like any query: it checks the transaction, posts a
+speculative run (the run queue), stores the transaction as pending in the
+node-local database and, as a producer, hands it out when the node calls
+`next` (`RTransact.cpp`); nothing of this is native. Natively the node
+gives it (1) the `nextTransaction` callback flag and `callNextTransaction`,
+(2) `callPreverify` and the proof verification, (3) the execution in the
+pending block, (4) `callOnTransaction` for the applied or failed
+transaction, which is where `r-transact` answers `wait_for=applied`, and
+`callOnBlock` / the commit for `wait_for=final`, (5) socket 0: a pending
+transaction is forwarded to the other producers as a signed
+`WasmProducerMessage` (one per key of this producer), and a received one
+is given to `x-http::recv` (`Node::recv_wasm_producer`).
+
+`POST /native/admin/push_boot` (what `psibase boot` sends) is
+`Node::push_boot`: a block at the current second with the boot
+transactions (none may have a proof), which becomes block 2; the answers
+"no producer name set", "chain is already booted", "Transactions in boot
+block may not have proofs", "Failed to produce boot block" are the C++
+texts. After it the node is the sole producer, elects itself (term 1) and
+produces block 3.
+
+### Signing
+
+The keys are `psinode-prover`'s `CompoundProver` of `--key` (and of keys
+made through `POST /native/admin/keys`, which also rewrites the `key`
+lines of the config file as the C++ does). The fork database has them as
+its `CheckedProver`; it signs
+
+* a block: `BlockSignatureInfo` of the block id, by the claim the head
+  block's producer schedule has for this producer
+  (`getNextProducerClaim`);
+* a state checkpoint: `StateSignatureInfo` of the checksum, when a block
+  with a scheduled snapshot becomes irreversible and this node is a
+  producer of that block (`on_state_checksum`); the signature goes into
+  the `SnapshotRow` and to every neighbour as a `StateChecksumMessage`;
+* consensus messages (`sign_message`): `[type] ‖ pssz(message)`, one
+  message per key this producer has in the current and the pending
+  producer set (`for_each_key`).
+
+The Rust signatures are deterministic (RFC 6979); every one of them in the
+live runs was verified by C++ nodes through the chain's verify services.
+
+### What a producer persists, and why
+
+Nothing beyond what a follower persists. In particular:
+
+* **CFT**: the term and `voted_for` are in memory; after a restart the
+  term is the head block's term and the vote is empty (`cft.hpp:100`,
+  `blocknet.hpp:618`). A restarted node can therefore vote twice in a term
+  it had voted in before it stopped. The C++ is the same.
+* **BFT**: `best_confirm` (the best block this node prepared or committed,
+  which `is_forbidden_fork` consults before every prepare and commit) and
+  `best_prepared` are members of the consensus object (`bft.hpp:318-319`)
+  and start empty in a new process; nothing in `libraries/net` writes to
+  the database except `setBlockData` (the commits of a block, for
+  `auxConsensusData`). So what keeps a restarted BFT producer from
+  signing a prepare that conflicts with one it signed before the restart
+  is only that it prepares blocks of the *current* term's leader in its
+  best chain: a conflict needs a leader that produced two chains in one
+  term. The Rust node does exactly this and no more.
+* A block is in the store (`setHead`) before it is sent to any peer, so a
+  producer that is killed never comes back without a block it had sent.
+
+### Different from the C++
+
+1. **A transaction that needs code this node has not compiled is not
+   deferred** (`deferUncompiledCode`, `TransactionDeferred`,
+   `WasmCache::onCompilesFinished`): the Rust node compiles where it runs,
+   on the execution thread. The deferral lists of `blocknet` exist and stay
+   empty. This costs time in the block that first runs a new service, not
+   a different result. The speculative-compile policy of `WasmCache` is
+   not ported.
+2. **The state signature of a checkpoint is sent after `commit` returns**
+   (before the next gc, and at the end of the pass of the loop), not from
+   inside `commit`. Sending it later than gc is wrong: the block is then
+   no longer in the best-chain index, `peer_has_block` says no, and the
+   message waits for a block that was sent long ago (found in the first
+   live run: followers verified 2 of 84 checkpoints).
+3. **A BFT producer prepares the blocks of a fork after the fork switch**,
+   not between the execution of two blocks (`bft.rs`, module text).
+4. **`start_leader` that fails** (the block cannot be started) leaves the
+   node leader without a block and tries again when the block timer
+   expires; in the C++ the exception leaves the handler.
+5. **`finish_block` does not take `makeData`**: the node computes the
+   `auxConsensusData` right after and puts it into the stored block
+   (`set_produced_block_data`) before anything reads it.
+6. **`push_boot` reaches the node through a loan** (`producer::NodeLoan`):
+   the HTTP server's callbacks are made before the node exists, so the
+   loop lends the node to each HTTP job.
+7. UI events of produced blocks are not kept (T27); usage metering of
+   `WasmProducerMessage` is not done (T28).
+8. `pkcs11-module` and `passphrase-file` are still read and reported: the
+   node signs with software keys only.
+9. **The id of block 1 is cached** (`ForkDb::get_block_id`,
+   `../psinode-native/src/fork_db.rs`). A peer that synced from genesis
+   and never sent a block is at `last_received = (zero id, 1)`; at every
+   new head `on_fork_switch` asks for the common ancestor of that, which
+   reads block 2 from the block log and unpacks it to learn that block 1
+   is the zero id. Block 2 is the boot block: megabytes. Measured on a
+   Rust producer with one C++ follower (debug build): 0.27 s per block
+   between the commit and the block leaving, every block. The cache of
+   irreversible ids that the follower work added skipped exactly this id
+   (it took "zero" for "unknown"). With it cached the block leaves in the
+   millisecond of the commit. The C++ unpacks it each time
+   (`ForkDb.hpp`, `get_block_id`); a release build takes less, the cost
+   is there. Found because the delay made the window of "In the C++", 2,
+   wide enough to be hit by 2 of 16 SIGKILLs.
+
+### Judgment calls (2026-12-02, nobody to ask)
+
+1. **The Rust producers dial.** The listener is T20, on another branch.
+   In the live phases a Rust node is given `--peer <socket of each C++
+   node>`; in the mixed clusters a C++ node that does not produce (the
+   hub) connects everybody, and two Rust producers talk through it
+   (routing envelopes). The acceptance text asks for a C++ node "dialled
+   by" the Rust node for this reason.
+2. **`psinode-http` and `psinode-net` are not touched** (the T20 worker
+   has them). The `nextTransaction` callback is added by wrapping the
+   callbacks the HTTP crate installed (`producer::watch_next_transaction`);
+   the native endpoints are given to `HttpConfig` through one line in
+   `src/http.rs` and a thread-local set by `run.rs`
+   (`producer::set_http_hooks`), so that `Http::prepare` keeps its
+   signature; `push_boot` reaches the node through a loan
+   (`producer::NodeLoan`: a pointer that is valid while the loop runs one
+   HTTP job; the one `unsafe` block of the crate's production code).
+3. **Nothing is persisted that the C++ does not persist** (votes,
+   `best_confirm`), and a stored state signature is not sent again after
+   a restart: the brief says to find what the C++ persists and do exactly
+   that. It persists nothing.
+4. **`verifyMsig` stays as the C++ has it** (one producer repeated is
+   accepted in a received proof). What a Rust producer makes
+   (`save_commit_data`, `make_view_change`) has each producer once.
+5. **Software keys only**: `pkcs11-module` and `passphrase-file` stay on
+   the reported list; `keys/devices`, `keys/unlock`, `keys/lock` answer as
+   a node without a module.
+6. **No deferral of uncompiled code** (the C++ producer defers a
+   transaction rather than wait for a compile): the Rust node has one
+   execution thread and compiles on it; the result of the transaction is
+   the same, the block that first runs a new service is slower.
+7. **Acceptance 2 is two chains**, one produced by each kind of node from
+   the same boot and the same script, compared answer by answer with five
+   named chain-specific values masked; not one chain with two producers
+   (a transaction cannot be applied twice).
+8. **Two lines of the log are the Rust node's own**: `Signed prepare:
+   term=N id=...` and `Signed commit: ...` at debug on the consensus
+   channel, which the live phase reads to check what a producer signed.
+9. **The live phases end the mixed clusters by restarting every producer
+   without a producer name**, so that all nodes converge on one block
+   before states are compared (producers that are stopped one after
+   another end on different blocks).
+10. **The C++ tests the plan names for M3 / M4 were not run** against the
+    Rust producer (they connect nodes with `POST /connect`, T20); the
+    live phases cover boot, block signing, consensus changes and shutdown
+    with the same harness class (`programs/psinode/tests/psinode.py`
+    `Node` with `psinode-rs` as its executable).
+
+### The producer roles, as implemented
+
+**Sole producer** (`is_sole_producer`): the election timer is skipped
+(`randomize_timer` calls `request_vote` at once), the node wins its own
+election (term + 1 at every start), and every block commits when it is
+produced (`on_produce_block` -> `update_match_index(self)`; the header
+carries `commitNum = blockNum`). The election timer of a sole leader that
+expires because the thread was busy re-arms and nothing else.
+
+**CFT** (`cft.rs`). Follower: on every accepted header of the current or a
+higher term the election timer restarts (a random time in `[T, 2T]`, `T`
+adaptive from 3 s, times 1.5 when it expires while a quorum is reachable,
+at most 5 min); a new head in the current term above the commit index is
+confirmed to its producer (`ConfirmMessage`, one per key); a
+`RequestVoteRequest` is granted if the node has not voted for another
+candidate in the term and the candidate's `(last_log_term,
+last_log_index)` is not behind the node's head, and always answered.
+Candidate: `request_vote` (term + 1, vote for itself, multicast to the
+producers), leader with more than half of the current set and a threshold
+of the pending set. Leader: `match_index` per producer and group; the
+commit index is the threshold-th highest, the minimum over both groups in
+joint consensus; it travels in the next block's header. A higher term in
+any message or header: adopt it, forget the vote, a leader stops producing
+and switches fork.
+
+**BFT** (`bft.rs`). The leader of term `t` is the producer at index `t % n`
+in account order. A producer that executes a block of the current term
+whose term is ready (the leader's view change is known, a quorum of each
+group is in the term with a best-prepared block not better than the
+leader's) and that does not conflict with what it confirmed in this or a
+later term (`is_forbidden_fork`) signs a `PrepareMessage` (one per key);
+on a quorum of prepares it signs a `CommitMessage`; on a quorum of commits
+the block is irreversible and the commits are stored as its block data,
+which the next produced block carries as `auxConsensusData`
+(`makeBlockData`). The view-change timer (10 s, times 1.5 each time it
+expires without a block committed in the term) runs once a quorum is in
+the current term; when it expires and a quorum is at the term the node
+moves to the next term whose leader has not moved on, signs its view
+change (term, best prepared block with its prepares) and multicasts it;
+a view change that could not be signed is retried every 30 s
+(`_sync_term_timer`) and when a key is added. A follower that is the
+leader of a ready term starts producing; a leader that is not, stops.
+
+**Joint consensus** is in the two producer groups everywhere
+(`active_producers[0]`, `[1]`): votes, match indexes, prepares and commits
+are counted per group; a producer in both groups with two keys signs with
+each (`for_each_key`). Run live: 1 -> 3 CFT producers, CFT -> BFT, three
+BFT sets, BFT -> CFT, each with Rust producers in the old and the new set.
+
+### Results (2026-12-02, final binary; logs `/tmp/psinode-rs-prod-build/live-fin-*.log`)
+
+All with `live/sync_live.py` against the frozen C++ reference, every node
+on a unix socket, the Rust node a debug build. A Rust node has no listener
+(T20 is another branch): **it dials the C++ nodes** (`--peer`); two Rust
+producers reach each other through a C++ node that does not produce (the
+hub). The numbers are those of the last run of each phase, all with the
+same binary (the earlier runs, and what each found, are in `PROGRESS.md`).
+
+**`--phase produce --follow-seconds 60 --seed 20261211`: 39 checks, 0
+failed.** By acceptance item:
+
+1. *A C++ node validates every block of a chain booted and produced by the
+   Rust node.* `psibase boot` (Minimal, Explorer, AuthSig, TokenUsers)
+   against the Rust node's `push_boot`; then the `single` activity through
+   its HTTP: 171 steps, 0 failed (accounts, a transaction signed by an
+   account key, a package install, token actions, 20 transfers, 8
+   transactions that must fail, the native conformance cases, an endless
+   loop, **a producer key rotation**: two changes of consensus, blocks
+   signed from the first on). C++ node 1, dialled before the boot,
+   followed from genesis: 141 blocks accepted with the ids the Rust
+   producer logged, none rejected, nothing above info in its log, **110
+   of 110 state checksums verified against the Rust producer's
+   signature**. States byte-identical: the Rust producer's own dump, its
+   database read by the C++ `psitest`, C++ node 1 and C++ node 2 (1,257
+   rows, 38,769,108 bytes); `psibase create-snapshot` of the three
+   directories byte-identical (39,524,074 bytes; the file has the signed
+   checkpoint).
+2. *The same transactions to a C++ producer.* The same activity on a C++
+   producer of a second chain booted the same way: the same 163 steps
+   pushed transactions in the same order; **the last answer of each of the
+   163 is the same** (HTTP status and trace), 92 of them refused or failed
+   transactions. Five kinds of value in a trace are of the chain and not
+   of the node and are masked (how many, both sides together): the
+   transaction itself as the data of the root action and of `exectrx`
+   (320), what `transact::currentblock` returns (462), the measured CPU
+   time in `getcputime` / `usecpu...` (142), the transaction id in
+   `verifysys` (2), the size of the status row in `kvNotify` (146; "In
+   the C++", 6). Packing: on each chain every applied transaction (71) is
+   in exactly one block, none of the 93 refused or failed is in any; they
+   are in the chain in push order; and each is in the block that was open
+   while the node answered the push (block N is open between the
+   "Produced block" lines of N-1 and N). So which block holds a
+   transaction follows from when it was pushed: Rust 71 transactions in
+   14 blocks (at most 12 in one), C++ 71 in 12 (at most 17): the Rust
+   node, a debug build that executes on one thread, takes longer per
+   push, so the same pushes spread over more blocks.
+3. *The psibase command line* (frozen reference) against the Rust
+   producer: `boot`, `create` (an account, an account with a key, a
+   transaction signed with that key), `install` (twice), `push` (a token
+   transfer from an action file), `list`: all exit 0. **`--phase
+   produce-dev`: 13 checks, 0 failed**: `psibase boot` with no package
+   named (the 70 dev packages) and `--block-key` against a Rust producer
+   started with `--key` and against a C++ producer; the Rust producer's
+   dev chain is byte-identical on its C++ follower (4,511 rows,
+   61,844,758 bytes); every psibase command has the same exit status and
+   last line on both (the dev chain refuses what needs `root`'s
+   authorization: on both). `psibase boot` took 54 s against the Rust
+   node and 15 s against the C++ node.
+4. *The chain replays.* C++ node 2 started empty when the chain was 72
+   blocks long, its only peer the Rust producer: synced from genesis in
+   4 s, then followed; same ids, same state, same snapshot file as above;
+   it verified the 66 checkpoints of the blocks produced from its start
+   on (a signed checksum is broadcast once). `psinode-replay` on
+   `create-snapshot --blocks` of the Rust producer's directory: 137
+   blocks, 329 transactions, 108 block signatures verified, block ids,
+   signed checksum and state equal.
+5. *kill -9 mid-production*, twice, at a random moment of a block: the
+   restart recovered the store, read a head not behind the last block it
+   had logged as produced, elected itself (term + 1) and produced on;
+   over 141 blocks and 3 starts never two blocks at one height; both C++
+   nodes ended on its last block. SIGTERM mid-production: exit status 0
+   in 0.15 s. Over all runs of the phase: 18 SIGKILLs of a producer, 18
+   recoveries.
+
+Seen in two of the earlier runs and understood, not a failure of the
+node: a producer that is killed after it has stored its signature of a
+state checkpoint and before the message has left never sends that
+signature ("In the C++", 2); the follower then has one checkpoint
+computed and not verified, and the script says which.
+
+**`--phase produce-cft`: 45 checks, 0 failed.** CFT sets [ra,ca,cb] ->
+[ra,rb,ca] -> [ra,rb,rc] (r: Rust, c: C++), each change pushed to a
+producer and made by joint consensus. Five leaders stopped, each time
+the others elected one and 4 more blocks were there after 7 to 15 s:
+Rust -> C++ (term 1 -> 2), C++ -> C++ (2 -> 3), Rust -> C++ (4 -> 5),
+C++ -> Rust (5 -> 7: one election failed first), Rust -> Rust (7 -> 8);
+in the other runs also C++ -> Rust at once. A transaction pushed to a
+producer that is not the leader reached the leader where the two are
+neighbours (C++ -> Rust leader, Rust -> C++ leader). After every stop
+the others' irreversible block passed the head of that moment. At the
+end the 3 Rust producers, the 2 C++ producers and the hub were on block
+113 with the same 110 committed blocks, their state byte-identical (1,054
+rows, 35,358,705 bytes), each had verified 42 to 44 state checksums
+signed by the three producers, and no C++ node had logged anything above
+info about a peer, a block or consensus except "Wrong message type" ("In
+the C++", 5). Blocks of the final chain by producer: ra 36, rb 26, ca 20,
+rc 16, cb 14.
+
+**`--phase produce-bft --seed 20261212`: 72 checks, 0 failed.** CFT
+[ra,ca,cb] -> BFT [ra,ca,cb,cc] -> BFT [ra,rb,ca,cb] -> BFT
+[ra,rb,rc,ca] -> CFT [ra,rb,ca]: four changes of consensus after the
+first, each a joint consensus with Rust producers in the old and the new
+set. View changes: four BFT leaders stopped (two Rust, two C++), each
+time term + 1, the next producer in account order led (Rust or C++) and
+4 more blocks were there after 14 s (the 10 s timer); then a CFT
+election. SIGKILL of a Rust producer that did not lead, mid-round, in
+each of the three BFT sets: it came back, caught up, the chain went on.
+Irreversibility passed the head on the hub and on every running producer
+after every step. At the end all 7 nodes on block 151 with the same 148
+committed blocks, state byte-identical (1,081 rows, 35,359,577 bytes),
+59 to 63 state checksums verified on each. Blocks of the final chain by
+producer: ra 71, ca 26, cb 14, rb 14, rc 13, cc 12. **What the Rust
+producers signed**, from their logs over all starts: ra 88 prepares and
+83 commits, rb 64 and 63, rc 38 and 34; never two different blocks at one
+height in one term. (Four runs of the phase in all; in the other three:
+106/97, 74/73, 38/33 and similar; six leaders stopped in one of them.)
+
+**`tests/bft_producer.rs`** (offline, scripted peers): the node is
+producer `b` of a BFT set of four, the test is the three others. It
+prepares the leader's block and commits it on a quorum of prepares; when
+the leader sends a second block at the same height and term (which becomes
+the head: it is the greater block) the node does not prepare it, and does
+not prepare or commit it when the three others have prepared and committed
+it (the block still becomes irreversible for it: three commits are a
+quorum); when the others move to the next term with that block as their
+best prepared, the node follows and prepares the new leader's block on
+that fork.
+
+**The earlier phases** with the same binary, all checks passed: `single`
+32, `bad` 34, `cluster` 17, `through` 7, `kill` 22, `http` 4, `snapshot`
+64, `snapshot-cluster` 34 (numbers in `PROGRESS.md`, "Production"). The
+capture replays (7) and the snapshot tests (8) pass with it; clippy
+`-D warnings` is clean for `psinode` and `psinode-native`.
+
+### In the C++ (reproduced as it is; found while porting production)
+
+1. **A producer keeps nothing on disk about what it voted for or signed**
+   ("What a producer persists"). A CFT producer that restarts within a
+   term can vote again in that term; a BFT producer that restarts has no
+   `best_confirm`.
+2. **A state signature that was stored and not sent is never sent.**
+   `on_state_checksum` returns the signature (which `load_producers`'
+   commit callback then broadcasts) only when it adds it to the
+   `SnapshotRow` (`ForkDb.hpp:1818-1839`). A producer that stops between
+   the write and the send finds its signature in the row after the
+   restart and broadcasts nothing; with one producer the checkpoint then
+   stays unverified on every other node. Seen in 2 of 16 SIGKILLs of the
+   Rust producer while that window was 0.27 s wide ("Different from the
+   C++", 9); it is the rest of the handler now, as in the C++, which has
+   the same order of operations.
+3. **After a restart a producer computes again the checksum of every
+   block it still has a revision for** (its irreversible block is then
+   the oldest of them; "In the C++", the node, above): a Rust producer
+   logged 193 "Calculating state checksum" for 112 checkpoints over three
+   starts. Nothing is signed twice.
+4. **A node that syncs later never verifies the checkpoints of the blocks
+   it missed**: a signed checksum is multicast once, when its block
+   becomes irreversible.
+5. **An envelope with a `WasmProducerMessage` for another producer is
+   dropped by a C++ router** with a warning, "Wrong message type" (review
+   notes, 6a). In the mixed clusters every C++ node logged it, for
+   envelopes from C++ producers (`to cb: wasm prod: producer=ca`, at the
+   hub) as for envelopes from Rust producers. So a pending transaction is
+   forwarded between producers that are neighbours only. The Rust router
+   does the same.
+6. **The status row is bigger for one block more than the pending
+   consensus explains**: during block N+1 `head` is the header of block
+   N with its `newConsensus`. Visible to services as the row's size
+   (`transact::kvNotify`), which is how it was found (run 5 of `produce`).
+7. `start_leader` lets an exception of `start_block` leave the timer
+   handler; `ForkDb::pushTransaction` lets "proofs and claims must have
+   same size" leave `process_transactions`. (Here: logged, and the loop
+   goes on.)
+8. `verifyMsig` accepts one producer's signature repeated (review notes,
+   0): kept. A Rust producer's own proofs (`save_commit_data`) hold each
+   producer once, in account order, so nothing it produces depends on it.
+
+### Not verified
+
+* A listener: no C++ node ever connected *to* a Rust producer; two Rust
+  producers were never neighbours. So forwarding of pending transactions
+  between two Rust producers was not seen working (through a C++ hub it
+  cannot: item 5 above).
+* Production under load: the plan's workloads W1 to W3 "under load",
+  `test_txqueue.py`, `block_size_limit.py`, `test_usage.py`,
+  `cross_engine.py` were not run. The pushes of the phases are serial; a
+  block held at most 15 pushed transactions. `maxBlockSize` (a held
+  transaction, `fitsAlone`) and the event limit were not reached in a
+  produced block (the event limit case of the conformance set fails the
+  transaction in its trial run).
+* The C++ unit tests of consensus (`test_cft_consensus.cpp`,
+  `test_bft_consensus.cpp`, the fuzz harnesses) are not ported (the frozen
+  reference has no `libraries/net/test`); `tests/bft_producer.rs` is three
+  cases of that kind.
+* A fork: no live run produced two chains (a partition, two leaders).
+  `async_switch_fork` with a pending block and `reset_producers`' "Pending
+  block aborted because the head block changed" ran only as far as the
+  elections and view changes of the phases exercised them.
+* A BFT producer that is byzantine (a leader that signs two blocks) only
+  in `tests/bft_producer.rs`, not live.
+* PKCS #11 keys and the secrets file in the node; a key added over HTTP
+  was used by the phases (`POST /native/admin/keys`), the rewritten config
+  file was not compared with the C++ node's.
+* Release builds, Linux, x86-64; a power loss (SIGKILL only).
+* More than one key per producer (`for_each_key` with two claims).
+
 ## What the next tasks need
 
-In the owner's order. From reading the plan, the C++ and the code of the
-three merged pieces; nothing here was tried.
+In the owner's order. Item 1 is done ("Production"); what it left is
+listed there under "Not verified" and here.
 
-### 1. Block production (T23), then voting (T24, T25)
+### 1. Block production (T23), voting (T24, T25): done
 
-What exists: `producer` and `key` are read (and reported); the keys are a
-`psinode_prover::CompoundProver` in `Options::keys`, each checked at start;
-`Node::self_` is the null account; `blocknet.rs` says "Not ported: block
-production"; `cft.rs` and `bft.rs` are "what a node that does not vote
-runs"; the run queue and the HTTP path that accepts a transaction exist
-(`psinode-http`, `psinode-native::run_queue`); `push_boot` answers "this
-node does not produce blocks".
+What is left of the three tasks:
 
-What it needs, in the order it can be built:
-
-1. **A producing `BlockContext` driven by the loop.** `ForkDb` validates
-   (`execute_block` with a `FixedProver` of the block's signature); it has
-   no `start_block` / `finish_block` pair that makes a block. Port
-   `ForkDb::start_block`, `push_transaction` / the `next_transaction`
-   callback of `DatabaseCallbacks` (the HTTP crate leaves it `None`),
-   `finish_block` (`writeRevision` with the node's prover, the block's
-   signature) from `ForkDb.hpp:1735` and `:1968-2010`. The watchdog now
-   exists for `setMaxCpuTime` in that context.
-2. **The producing half of `blocknet.rs`**: `start_leader` / `stop_leader`,
-   the block timer (`_block_timer`), the loop that fills a block
-   (`blocknet.hpp:739-970`), `on_produce_block`, and sending the block to
-   every ready peer. The loop's
-   timers are a 200 ms tick (`Node::poll_timers`); production wants the
-   deadline-driven arm the run queue's wake-up already has
-   (`http_wake`-style: sleep until `Node::next_timer()`).
-3. **Keys in the node.** `Settings` must carry the prover (`options.keys`)
-   and `producer` into `Node` (`self_`), and the secrets file
-   (`psinode-prover::Secrets`, `passphrase-file`, `PSIBASE_PASSPHRASE`) and
-   PKCS #11 modules must be loaded as `main.cpp:1752-1880` does; the key
-   endpoints of the HTTP server (`HttpConfig::get_keys`, `new_key`,
-   `unlock_keyring`, `get_pkcs11_tokens`) must be given closures over that
-   prover instead of `with_native_defaults()`; a key added over HTTP
-   rewrites the config file (`psinode_options::config::rewrite_keys` is
-   ready and tested against the C++).
-4. **`push_boot` and the transaction queue.** `HttpConfig::push_boot` gets
-   a closure that boots through the producing context; pending transactions
-   are `r-transact`'s (a service) and reach the producer through
-   `next_transaction`.
-5. **Single-producer CFT first** (a chain of one producer commits its own
-   blocks: `cft.rs` needs `start_leader` on `set_producers` when the node
-   is the only producer), which is the plan's T23 gate: the roles of M1
-   reversed, with `live/sync_live.py`'s comparisons pointing the other way.
-6. **Voting** (T24: elections, `random_timer`, `RequestVote`; T25:
-   prepare / commit / view-change signing, `proof-timeout-ms`): the other
-   halves of `cft.hpp` and `bft.hpp`. The C++ mock-timer tests
-   (`test_consensus.cpp`) need the `Chain` trait that "Deviations", 1, puts
-   off: cut it along `Node`'s use of `self.chain` when these are ported.
-   Decide first whether `bft.rs` keeps reproducing the `verifyMsig` defect
-   ("In the C++", 1) once the Rust node *signs*.
-
-Also touched: `settings::IMPLEMENTED` (`producer`, `key`,
-`passphrase-file`, `pkcs11-module`, `proof-timeout-ms` leave the reported
-list), the status report (it has no "producing" state), and the config
-check's expectations for the 4 "accepted, then the node fails" entries.
+1. The C++ tests the plan names and that were not run against the Rust
+   producer: `test_psibase.py`, `test_txqueue.py`, `block_size_limit.py`,
+   `test_usage.py`, `cross_engine.py` with the Rust node as an engine
+   (they start nodes with `connect`, which needs T20, and several need
+   `service-threads` and usage metering); the consensus unit tests and
+   fuzz harnesses (`libraries/net/test`, on mock timers: they need the
+   `Chain` trait cut along `Node`'s use of `self.chain`).
+2. The deferral of a transaction whose code is not compiled
+   (`deferUncompiledCode`) and the speculative-compile policy of
+   `WasmCache`: the Rust producer compiles on the execution thread, inside
+   the block.
+3. PKCS #11 and the secrets file in the node (`pkcs11-module`,
+   `passphrase-file`, `keys/unlock`, `keys/lock`, `keys/devices`): the
+   library is `psinode-prover`; the node signs with software keys.
+4. With T20: Rust producers as neighbours of each other and of C++ nodes
+   that connect to them; `sync_live.py`'s hub then becomes optional.
+5. A decision for the owner, not a task: whether a producer should persist
+   its vote (CFT) and `best_confirm` (BFT), and send a stored state
+   signature again after a restart. The C++ does neither ("Production",
+   "In the C++").
 
 ### 2. Incoming peers through x-peers and a listener (T20)
 
@@ -2482,9 +2947,10 @@ it will change.
 
 Branch `rust-node-snapshot` is merged ("Snapshots (plan T26)", "Results of
 the snapshot merge"). What is left of T26 is in that section's "Not
-verified" and in the plan: the node *making* a snapshot file and *signing*
-a state checkpoint (it verifies and relays them; signing needs the prover
-of T23), and truncating its block log. What the two other tasks should
+verified" and in the plan: the node *making* a snapshot file (the C++
+`psibase create-snapshot` reads a Rust producer's directory and writes the
+file its C++ followers' directories give: "Production") and truncating
+its block log. Signing a state checkpoint is done (T23). What the two other tasks should
 know about it: `initialize_database` (the node-local services) runs at the
 first start of a database that `psinode-rs-load-snapshot` made, which the
 live phases exercise (a loaded directory is then started with HTTP on);

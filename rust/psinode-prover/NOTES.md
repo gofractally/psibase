@@ -358,3 +358,18 @@ by the node after a restart.
   the block signer and should be re-checked with `capture/prover_check.py`.
 * The passphrase and PINs are held in ordinary `String`s; private keys are
   zeroized by the `ecdsa` crate, PEM/DER buffers that held them are not.
+
+## In the node (branch `rust-node-produce`, plan T23)
+
+Nothing in this crate changed. `psinode-rs` now signs with the
+`CompoundProver` of its `--key` options: blocks, state checkpoints and the
+consensus messages of CFT and BFT (`../psinode/src/producer.rs`,
+`NodeProver`; the fork database wraps it in its own `CheckedProver`, the
+C++ "No key found for ..."). `POST /native/admin/keys` makes a
+`SoftwareProver` (generated, or from `rawData`), adds it, and rewrites the
+config file's `key` lines with `psinode_options::config::rewrite_keys`.
+Every signature of the live production runs was verified by C++ nodes
+through the chain's verify services (thousands of block signatures, state
+signatures, votes, prepares, commits and view changes; none refused).
+PKCS #11 provers and the secrets file are still not used by the node.
+`../psinode/NOTES.md`, "Production".

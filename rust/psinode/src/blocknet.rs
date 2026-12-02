@@ -6,8 +6,8 @@
 //! `switch_fork`, `reset_producers`, `on_fork_switch`, `do_gc`,
 //! `peer_has_block`, the state checksum messages.
 //!
-//! Not ported (plan T23): block production (`start_leader`, `push_boot`,
-//! the transaction loop). Snapshot transfer (plan T26: the fast-forward and
+//! Block production (plan T23: `start_leader`, `push_boot`, the transaction
+//! loop) is in `producer.rs`. Snapshot transfer (plan T26: the fast-forward and
 //! snapshot connection states) is in `snapshot.rs`.
 
 use crate::node::{hex, other, same_ptr, Node};
@@ -16,8 +16,8 @@ use psinode_native::fork_db::{ForkResult, ProducerSet, Xid};
 use psinode_net::{BlockMessage, ExtendedBlockId, HelloRequest, Message, PeerId, StateChecksumMessage};
 use std::rc::Rc;
 
-/// C++ `blocknet::producer_state`. This node is `Unknown` until the
-/// producers are loaded and `Nonvoting` from then on.
+/// C++ `blocknet::producer_state`. Invariant: there is a pending block
+/// exactly when the state is `Leader`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProducerState {
     Unknown,
@@ -317,8 +317,9 @@ impl Node {
     }
 
     /// C++ `load_producers`. (The commit callback it installs is
-    /// `ForkDb::on_commit`; the producer socket and the transaction queue
-    /// are for producers.)
+    /// `ForkDb::on_commit` and `Node::publish_state_signatures`; the
+    /// producer socket is `Node::install_producer_socket`; the
+    /// `nextTransaction` callback is installed by the loop, `run.rs`.)
     pub(crate) fn load_producers(&mut self) -> ForkResult<()> {
         self.chain.set_me(self.self_);
         self.current_term = self.chain.get_head().term;
@@ -497,7 +498,7 @@ impl Node {
     }
 
     /// This should be called after the head block is updated
-    pub(crate) fn reset_producers(&mut self, _head: &BlockInfo) -> ForkResult<()> {
+    pub(crate) fn reset_producers(&mut self, head: &BlockInfo) -> ForkResult<()> {
         let producers = self.chain.get_producers();
         if !same_ptr(&Some(producers.0.clone()), &self.active_producers[0])
             || !same_ptr(&producers.1, &self.active_producers[1])
@@ -505,7 +506,42 @@ impl Node {
             self.set_producers(producers)?;
             self.on_producer_change();
         }
+        // T23
+        if self.state == ProducerState::Leader
+            && self
+                .chain
+                .get_block_context()
+                .is_none_or(|bc| bc.current.borrow().header.previous != head.blockId)
+        {
+            self.stop_leader("Pending block aborted because the head block changed");
+            self.start_leader()?;
+        }
         Ok(())
+    }
+
+    // ---- T23: the consensus() calls of blocknet, in the order the C++
+    // mixins run them (bft, then cft, then blocknet) ----
+
+    /// C++ `consensus().on_fork_switch(new_head)`.
+    pub(crate) fn consensus_on_fork_switch(&mut self, new_head: &BlockHeader) -> ForkResult<()> {
+        self.cft_on_fork_switch(new_head);
+        self.blocknet_on_fork_switch(new_head)
+    }
+
+    /// C++ `consensus().on_produce_block(state)`.
+    pub(crate) fn on_produce_block(&mut self, state: &psinode_native::fork_db::BlockHeaderState) -> ForkResult<()> {
+        // cft (Base of bft) runs first: `Base::on_produce_block(state)`
+        self.cft_on_produce_block(state.block_num())?;
+        self.bft_on_produce_block(state)
+    }
+
+    /// C++ `consensus().on_accept_block(state)` where the node calls it
+    /// itself (`push_boot`). The fork database calls
+    /// `bft::on_accept_block` for the blocks it executes.
+    pub(crate) fn consensus_on_accept_block(&mut self, state: &psinode_native::fork_db::BlockHeaderState) -> ForkResult<()> {
+        let Node { chain, bft, .. } = self;
+        crate::bft::on_accept_block(chain, bft, state)?;
+        self.bft_after_accept_blocks()
     }
 
     /// This should be called after any operation that might change the head
@@ -515,19 +551,27 @@ impl Node {
             let Node { chain, bft, .. } = self;
             chain.async_switch_fork(&mut |chain, state| crate::bft::on_accept_block(chain, bft, state))?
         };
+        // T25: what a BFT producer does for each block that was executed
+        // (prepare it), now that the fork database is not borrowed.
+        self.bft_after_accept_blocks()?;
         if let Some(head) = head {
             log::debug!(target: "consensus", "block {} {}: New head block", head.header.blockNum, hex(&head.blockId));
             self.reset_producers(&head)?;
             // consensus().on_fork_switch: `cft::on_fork_switch` confirms the
-            // head to its producer if this node is a CFT follower (it never
-            // is), then the block distribution.
-            self.blocknet_on_fork_switch(&head.header)?;
+            // head to its producer if this node is a CFT follower, then the
+            // block distribution.
+            self.consensus_on_fork_switch(&head.header)?;
             self.do_gc()?;
         }
         Ok(())
     }
 
     pub(crate) fn do_gc(&mut self) -> ForkResult<()> {
+        // T23: the state signatures this node made in `commit` go out
+        // before the blocks they are about leave the fork database (the
+        // C++ sends them from inside `commit`: `peer_has_block` must still
+        // see the block as part of the best chain).
+        self.publish_state_signatures()?;
         for id in self.chain.gc()? {
             // consensus().on_erase_block
             self.bft.confirmations.remove(&id);

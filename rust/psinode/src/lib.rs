@@ -13,10 +13,11 @@
 //! |---|---|
 //! | [`node`] | `node.hpp`, the receive path of `routing_base.hpp`, the glue of `programs/psinode/main.cpp` |
 //! | [`shortest_path_routing`] | `shortest_path_routing.hpp` |
-//! | [`blocknet`] | `blocknet.hpp` (no production) |
+//! | [`blocknet`] | `blocknet.hpp`: the distribution of blocks |
+//! | [`producer`] | `blocknet.hpp`: block production, the transaction loop, `push_boot`; what a producer signs and sends |
 //! | [`load_snapshot`] | `programs/snapshot/load-snapshot.cpp`, `LightValidator.hpp`: a snapshot file into a database |
 //! | [`snapshot`] | `blocknet.hpp`: the fast-forward and snapshot connection states; `light_verify` |
-//! | [`cft`] | `cft.hpp`, what a node that does not vote runs |
+//! | [`cft`] | `cft.hpp` |
 //! | [`bft`] | `bft.hpp`, what a node that does not vote runs |
 //! | [`run`] | `main.cpp` `run`: the database, the loop, the subsystems |
 //! | [`http`] | the HTTP server (`psinode-http`) as a part of the run loop: `main.cpp:1716-1749`, `:2356-2393` |
@@ -34,6 +35,7 @@ pub mod http;
 pub mod logging;
 pub mod load_snapshot;
 pub mod node;
+pub mod producer;
 pub mod run;
 pub mod settings;
 pub mod shortest_path_routing;

@@ -66,8 +66,8 @@ pub struct Node {
     pub routing: RoutingState,
 
     // blocknet
-    /// C++ `blocknet::self`: this node's producer name. Always the null
-    /// account in this milestone: the node does not produce or vote.
+    /// C++ `blocknet::self`: this node's producer name (`--producer`); the
+    /// null account for a node that does not produce or vote.
     pub self_: AccountNumber,
     pub active_producers: [Option<Rc<ProducerSet>>; 2],
     pub current_term: TermNum,
@@ -81,6 +81,11 @@ pub struct Node {
 
     /// T26: what the snapshot states of the connections own (snapshot.rs).
     pub snapshot: crate::snapshot::SnapshotStates,
+
+    /// T23: the producer's state (producer.rs).
+    pub production: crate::producer::ProductionState,
+    /// T23: a consensus failure where no result reaches the loop.
+    pub(crate) production_failure: bool,
 }
 
 /// C++ `ProducerSet::operator==` (defaulted): the algorithm, the producers
@@ -116,7 +121,16 @@ impl Node {
     /// C++ `node(ctx, system, prover)` then `set_producer_id` and
     /// `load_producers` (`main.cpp:1948-1959`).
     pub fn new(chain: ForkDb) -> ForkResult<Node> {
-        let mut node = Node {
+        let mut node = Node::unloaded(chain);
+        node.load_producers()?;
+        Ok(node)
+    }
+
+    /// The node before `load_producers` (T23: a producer is given its keys
+    /// and its name first, `main.cpp:1949-1959`; see
+    /// `producer.rs`, `Node::new_producer`).
+    pub(crate) fn unloaded(chain: ForkDb) -> Node {
+        Node {
             chain,
             actions: VecDeque::new(),
             connected: Vec::new(),
@@ -130,9 +144,9 @@ impl Node {
             bft: BftState::default(),
             stats: Stats::default(),
             snapshot: Default::default(),
-        };
-        node.load_producers()?;
-        Ok(node)
+            production: Default::default(),
+            production_failure: false,
+        }
     }
 
     // ---- routing_base.hpp: sending ----
@@ -323,11 +337,12 @@ impl Node {
             }
             Message::WasmProducer(msg) => {
                 if self.verify_signature(peer, &msg, None) {
-                    // C++ `blocknet::recv(WasmProducerMessage)` hands the
-                    // data to the `x-http` service on the producer socket.
-                    // A node without local services has nobody to give it
-                    // to (plan 4.9: a node that never produces can drop it).
-                    log::debug!(target: "p2p", "[peer {peer}] wasm producer message dropped: no local services");
+                    // T23. C++ `blocknet::recv(WasmProducerMessage)` hands
+                    // the data to the `x-http` service on the producer
+                    // socket. A node without local services has nobody to
+                    // give it to.
+                    let data = msg.unpack().map_err(|e| other(e.to_string()))?;
+                    self.recv_wasm_producer(&data);
                 }
                 Ok(())
             }

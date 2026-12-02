@@ -83,7 +83,27 @@ consensus rule as the network runs it, or needs your decision.
    with a stored revision** (every block with a state checkpoint keeps one),
    not the block that was irreversible: seen on both nodes. Details and four
    smaller items: `rust/psinode/NOTES.md`, "In the C++".
-7. Small: `create-snapshot` leaves a partial file when it fails;
+6b. **A producer keeps nothing on disk about what it voted for or
+   signed** (found while porting production, 2026-12-02). CFT: the term
+   and `voted_for` are in memory (`cft.hpp:100`); after a restart the term
+   is the head block's and the vote is empty, so a producer that restarts
+   within a term can vote twice in it. BFT: `best_confirm`, which
+   `is_forbidden_fork` consults before every prepare and commit, is a
+   member (`bft.hpp:319`) and empty in a new process. The Rust producer
+   does exactly the same; say if it should persist them instead (it would
+   then refuse things a restarted C++ producer signs). And **a state
+   signature that was stored and not yet sent when the producer stopped is
+   never sent** (`ForkDb.hpp:1818-1839` returns it only when it is new):
+   with one producer that checkpoint stays unverified on every other node.
+   Seen once in 12 SIGKILLs of the Rust producer. (`rust/psinode/NOTES.md`,
+   "Production", "In the C++".)
+7. Small: a node that serves a peer which synced from genesis and never
+   sent a block reads and unpacks block 2 (the boot block, megabytes) at
+   every new head, to learn that block 1 has the zero id
+   (`blocknet::on_fork_switch` -> `get_common_ancestor(last_received)` ->
+   `get_block_id(1)`); the Rust node did the same (0.27 s per block in a
+   debug build, measured on a producer) and now caches it;
+   `create-snapshot` leaves a partial file when it fails;
    `push_transaction?wait_for=applied` returns before the next push sees the
    effect; `psibase install` with no package source exits 0.
 
@@ -185,9 +205,22 @@ Details and the capture that shows each are in `rust/psinode/NOTES.md` and
   have. **The services are not told the node's peers** (x-peers would try
   to open the connections itself and cannot): until T20, `GET /peers` on
   the Rust node is empty.
-- **Keys given with `--key` are checked and then unused** (the node does not
-  sign): each must prove its own claim at start. Other nodes' signatures are
-  still verified by the chain's verify services.
+- **The node signs with the keys of `--key`** (software keys; a key can be
+  added through `POST /native/admin/keys`, which rewrites the config file's
+  `key` lines). Each must prove its own claim at start. Other nodes'
+  signatures are still verified by the chain's verify services. PKCS #11
+  modules and the secrets file are read and reported, not used.
+- **Production (branch `rust-node-produce`, 2026-12-02): the Rust producers
+  dial.** There is no listener yet (T20, another branch), so in every live
+  run a Rust producer was given the C++ nodes as `--peer`, and in the mixed
+  clusters a C++ node that does not produce connects everybody; two Rust
+  producers talk through it. Nothing of `psinode-http` or `psinode-net`
+  was changed; `push_boot` reaches the node through a pointer that the run
+  loop lends to each HTTP job (`producer::NodeLoan`, one `unsafe` block).
+  A producer does not defer a transaction whose code is not compiled (the
+  C++ does): it compiles on the execution thread. Nothing is persisted
+  that the C++ does not persist (item 6b above). The complete list:
+  `rust/psinode/NOTES.md`, "Production", "Judgment calls".
 - **Where the C++ behaviour is a defect (items 0, 0a above) the Rust node
   does the same**, so that both accept and reject the same blocks.
 
@@ -218,14 +251,17 @@ Details and the capture that shows each are in `rust/psinode/NOTES.md` and
 | T15 peer link | done | `rust/psinode-net/NOTES.md` |
 | T09 native functions, T10 contexts, T11 block context, T12 auth and verify, T13 replay (milestone M0) | done | four C++ chains (383 blocks) replay to the C++ state: 291 signed state checksums, 8,200 rows, 173 transaction traces, 114 native-function cases equal; `rust/psinode-native/NOTES.md` |
 | T14 fork database, T16 sync and follower-side consensus, T17 the node binary (**milestone M1: reached**) | done | `psinode-rs`, started with the C++ command line and config file, syncs from live C++ nodes and follows them. Last runs (2026-12-02, integrated binary): 380 block ids and 1,485 rows equal to a C++ producer after catch-up, two SIGTERM restarts and 130 s of following (lag 0 blocks); `psibase create-snapshot` of its directory byte-identical to the producer's; through CFT, BFT, a view change, CFT and an election with the same 55 commits in the same order as a C++ follower; the same reason and the same action as a C++ node for five kinds of corrupted block; a C++ node synced 328 blocks through it. **SIGKILL**: with psitri `e52df935` a killed node recovers its store on restart: 20 kills per run (5 mid-sync and 5 mid-follow, for `database-sync` none and for flush), two runs, every restart resumed from a head not behind the last it had reported and both nodes ended byte-identical to the C++ producer (362 block ids, 1,419 rows), their stores readable by the C++ `psitest`. `rust/psinode/NOTES.md`, `rust/psinode/PROGRESS.md` |
-| T21 provers and keys | done as a library (`rust/psinode-prover`) | signatures cross-verified with the C++; key files and the secrets file read both ways; the node loads and checks `--key` values and does not sign yet (T23) |
+| T21 provers and keys | done as a library (`rust/psinode-prover`) | signatures cross-verified with the C++; key files and the secrets file read both ways; the node signs with `--key` values (T23: every block signature, state signature and consensus message of the live production runs was verified by C++ nodes) |
 | T22 logging, configuration, command line | done as libraries (`rust/psinode-options`, `rust/psinode-config`) and used by the node | `--help` byte-identical; 301 command lines and config files taken or refused as by the C++ (160 host configurations equal, 120 of 122 messages equal), also through the node's binary; 83 config files rewritten byte-identically; log lines identical. Not done: the plan's acceptance through a Rust node's own x-admin (`test_config.py`, `test_shutdown.py`), which needs T19; file name patterns and rotation of the file logger |
 | M1 limits | open | no listener (a C++ node cannot connect *to* it; it connects out to both sides); no snapshot transfer; no fork occurred in any live run; the gate was run at the brief's size (hundreds of blocks, minutes), not the plan's (2,000 blocks, 30 minutes); SIGKILL was tested as a process kill, not as a power loss, and only for `database-sync` none and flush; a full store was not tried; everything on arm64 macOS |
 | Integration of the node with the configuration (branch `rust-node-integrate`) | done | one `rust/psinode`; every C++ option read, those without a subsystem named in the log; the run loop takes subsystems (`run::Subsystem`, `NodeHandle`) |
 | T18 sockets, run queue, watchdog; T19 local services and the HTTP server | done and **merged into the node** (2026-12-02) | one `psinode-rs` syncs and serves: the node-local services are installed as the C++ installs them, requests execute on the node thread between blocks. `http_diff.py` with that binary: 446 of 449 answers equal to a C++ node's on a stopped state (the 3 others are one PSIO wording); **716 of 726 while both nodes follow a live producer** over 114 blocks, compared at equal `Psibase-Block` (the others: that wording, and `GET /peers`, below). The live gate with HTTP listening and local services installed: single 32, bad 34, cluster 17, through 7, kill 22 (20 SIGKILLs), all checks passed, objective state still byte-identical to the C++ nodes'. `rust/psinode/NOTES.md`, "The HTTP server in the node", "Results of the HTTP merge" |
-| HTTP limits | open | queries run on the execution thread (`service-threads` is read and reported; a service that never returns from a query stops the node); x-peers on the Rust node knows no peer (`GET /peers` is `[]`, `POST /connect` fails: the node connects to its peers natively, `socketOpen` is not ported), so the services' configuration document is written without the peers; TLS, mounts and files, the log stream, UI events, usage metering, the key endpoints and `push_boot` are not wired; a configuration change through x-admin changes only the HTTP idle timeout (the config file is not rewritten, loggers and listeners are not reloaded); subjective state of the unified node was not compared with a C++ node's |
-| **Next** (the owner's order) | | 1. **Block production (T23)**, then voting (T24, T25). 2. **Incoming peers through x-peers and a listener (T20)**: the WebSocket hand-over (`socketEnableP2P`), which also closes the `/peers` difference. 3. Snapshots (T26) are merged. What the first two need from the node: `rust/psinode/NOTES.md`, "What the next tasks need". Beside these: thread-capable storage handles so that queries leave the execution thread (`rust/psinode/NOTES.md`, "Threads") |
+| HTTP limits | open | queries run on the execution thread (`service-threads` is read and reported; a service that never returns from a query stops the node); x-peers on the Rust node knows no peer (`GET /peers` is `[]`, `POST /connect` fails: the node connects to its peers natively, `socketOpen` is not ported), so the services' configuration document is written without the peers; TLS, mounts and files, the log stream, UI events and usage metering are not wired (`push_boot` and the key endpoints are, since T23; the PKCS #11 ones answer as a node without a module); a configuration change through x-admin changes only the HTTP idle timeout (the config file is not rewritten, loggers and listeners are not reloaded); subjective state of the unified node was not compared with a C++ node's |
+| **Next** (the owner's order) | | 1. Block production and voting (T23 to T25): done on branch `rust-node-produce`, rows below. 2. **Incoming peers through x-peers and a listener (T20)**: the WebSocket hand-over (`socketEnableP2P`), which also closes the `/peers` difference. 3. Snapshots (T26) are merged. What the first two need from the node: `rust/psinode/NOTES.md`, "What the next tasks need". Beside these: thread-capable storage handles so that queries leave the execution thread (`rust/psinode/NOTES.md`, "Threads") |
 | T20 incoming peers, peers through x-peers | **not started** (asked for on 2026-12-02 and not begun) | the design from reading the C++ and the hooks waiting in the Rust tree: `rust/psinode/NOTES.md`, "Peers through services (T20)". Until then: the Rust node dials out natively, has no `/p2p` hand-over, and `GET /peers` on it is empty |
 | T26 snapshots | merged (2026-12-02, `rust-node-snapshot` `6782456b2`) | snapshot files load as with the C++ tool and corrupted ones are refused with the same words; snapshots received from and served to C++ nodes; with the unified binary and the frozen reference: `snapshot` 64 of 64, `snapshot-cluster` 34 of 34 checks. Not there: making a snapshot file, signing a checkpoint (needs T23) |
 | C++ reference | frozen | `/Users/dlarimer/psibase-cpp-reference` (a copy of the build tree of 2026-12-02 14:48); every script and note names it |
-| T23 to T25 | not started | |
+| T23 block production (**milestone M3: reached for a sole producer**) | done (branch `rust-node-produce`, 2026-12-02) | `psinode-rs -p a` boots a chain (`psibase boot` of the frozen reference against its `push_boot`), produces on the second, takes transactions over HTTP, signs blocks and state checkpoints. `sync_live.py --phase produce`, last run: 39 checks, 0 failed. A C++ node dialled before the boot followed from genesis: 141 blocks, none rejected, 110 of 110 signed state checksums verified, state and `create-snapshot` byte-identical (1,257 rows; 39,524,074 bytes); a second C++ node synced the whole chain from the Rust producer later; `psinode-replay` equal. The capture's `single` activity (171 steps, a producer key rotation, failing transactions, an endless loop) on the Rust producer and on a C++ producer of a second chain: the last answer of each of 163 pushing steps equal (five chain-specific values masked, each named). Two SIGKILLs mid-production per run (18 in all): recovered, no block lost, no second block at a height; SIGTERM 0.15 s. `--phase produce-dev`: the 70 dev packages and a block signing key, 13 checks, 0 failed, the same psibase command results as against a C++ producer |
+| T24 CFT as a producer | done | `--phase produce-cft`: CFT sets [ra,ca,cb] -> [ra,rb,ca] -> [ra,rb,rc] (r: Rust, c: C++): 45 checks, 0 failed. Five leaders stopped per run: Rust -> C++ elected, C++ -> Rust elected, Rust -> Rust, C++ -> C++; every node committed the same blocks; state byte-identical on all six |
+| T25 BFT as a producer, joint consensus (**milestone M4: reached in mixed clusters; the C++ consensus unit tests are not ported**) | done | `--phase produce-bft`: CFT -> BFT with 1, 2, 3 Rust producers of 4 -> CFT: 72 checks, 0 failed (four runs: 74, 76 and 72 checks, by how many leaders and victims a run had). Four to six view changes per run (Rust and C++ leaders stopped), SIGKILL of a Rust producer mid-round two or three times, five consensus changes; all 7 nodes on one block with byte-identical state; from the logs no Rust producer signed two blocks at one height in one term (last run: 88/83, 64/63, 38/34 prepares/commits). `tests/bft_producer.rs`: a producer and three scripted peers, the conflicting-block rule |
+| Production limits | open | no listener (Rust producers dial; two Rust producers are never neighbours); the plan's C++ tests (`test_psibase.py`, `test_txqueue.py`, `block_size_limit.py`, `test_usage.py`, `cross_engine.py`) and consensus unit tests / fuzzers not run or ported; serial pushes only (no load); no fork occurred live; PKCS #11 keys not used by the node; no deferral of uncompiled code; debug builds on arm64 macOS only. `rust/psinode/NOTES.md`, "Production", "Not verified" |

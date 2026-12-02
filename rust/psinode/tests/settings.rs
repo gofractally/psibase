@@ -127,7 +127,6 @@ fn every_option_is_acted_on_or_named() {
             "debug-services",
             "host",
             "http-timeout",
-            "key",
             "listen",
             "listen",
             "max-websockets",
@@ -135,8 +134,6 @@ fn every_option_is_acted_on_or_named() {
             "p2p",
             "passphrase-file",
             "pkcs11-module",
-            "producer",
-            "proof-timeout-ms",
             "service-threads",
             "socket-lag-budget",
             "tls-cert",
@@ -155,7 +152,11 @@ fn every_option_is_acted_on_or_named() {
         ]
     );
     assert!(settings.not_implemented.contains(&"listen = 127.0.0.1:8080 (no HTTP server: the installation has no share/psibase/packages; a unix socket serves GET /native/admin/status)".to_string()));
-    assert!(settings.not_implemented.contains(&"producer = prod (the node does not produce blocks)".to_string()));
+    // T23: the node produces as `producer`, signs with `key`, and bounds
+    // the proofs of queued transactions by `proof-timeout-ms`.
+    assert_eq!(settings.producer, "prod".parse().unwrap());
+    assert_eq!(settings.proof_timeout_ms, 100);
+    assert!(!settings.not_implemented.iter().any(|text| text.starts_with("producer") || text.starts_with("key")));
 }
 
 #[test]

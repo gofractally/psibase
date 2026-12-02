@@ -94,6 +94,8 @@ impl Http {
         let status = Rc::new(RefCell::new(String::from("{}")));
         let mut http = HttpConfig::new(options.http_timeout.0, system.shared_database.is_slow())
             .with_native_defaults();
+        // T23: push_boot and the key endpoints of a node that produces.
+        crate::producer::install_native_endpoints(&mut http);
         http.extra_get.push((STATUS_TARGET, {
             let status = status.clone();
             Box::new(move |_| status.borrow().clone().into_bytes())

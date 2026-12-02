@@ -9,7 +9,8 @@ node (a config file in its database directory with a logger section, the
 same command line, `--peer` for its peers); it connects to the C++ nodes,
 syncs, follows, is stopped and restarted, and is compared with them.
 
-  sync_live.py --build <C++ build tree> --phase single|bad|cluster|through|kill|http|snapshot|snapshot-cluster [options]
+  sync_live.py --build <C++ build tree> --phase single|bad|cluster|through|kill|http|snapshot|snapshot-cluster|
+                                                produce|produce-dev|produce-cft|produce-bft [options]
 
 Phases (one chain each; run them one at a time, each under a time limit):
 
@@ -62,6 +63,35 @@ Phases (one chain each; run them one at a time, each under a time limit):
            needs a BFT irreversibility proof; the file is loaded by both
            tools; a Rust node receives a snapshot from a C++ node; C++
            nodes receive one from Rust nodes; create-snapshot at the end.
+
+  produce  (plan T23) A chain booted and produced by a Rust node
+           (`psinode-rs -p a`, driven through its HTTP like a C++ node:
+           `psibase boot`, push_transaction, the key endpoint). It dials
+           two C++ nodes: one follows from genesis, one starts late and
+           syncs the whole chain. The capture's `single` activity
+           (accounts, a signed transaction, a package, transfers, a
+           producer key rotation, failing transactions, the native
+           conformance cases, an endless loop), the psibase command line,
+           SIGKILL twice mid-production, SIGTERM. At the end: block ids,
+           signed state checksums, state rows and `create-snapshot` files
+           compared; `psinode-replay` of the chain; then the same activity
+           on a C++ producer of a second chain and every answer compared.
+  produce-dev  (plan T23) `psibase boot` with the dev packages and a block
+           signing key against a Rust producer and against a C++ producer,
+           a C++ follower behind each, and the same psibase commands
+           against both.
+  produce-cft  (plan T24) Rust (r*) and C++ (c*) producers in one CFT
+           set: [ra,ca,cb], then [ra,rb,ca], then [ra,rb,rc]. A C++ node
+           that does not produce is the hub every producer is connected
+           to. In each set the leader is stopped (a Rust one and a C++ one
+           where the set has both), the others elect a leader, it comes
+           back. Committed chains, state and the logs compared at the end.
+  produce-bft  (plan T25) CFT [ra,ca,cb], then BFT with four producers of
+           which 1, 2, then 3 are Rust, then CFT [ra,rb,ca]. In each BFT
+           set a Rust producer is killed with SIGKILL mid-round and
+           restarted, and the leader is stopped (a view change). Also
+           checked from the Rust producers' logs: what each signed (one
+           block per height and term).
 
 Every child is killed by PID however the script ends; at the end the script
 lists any process whose command line names the scratch directory and fails
@@ -736,6 +766,1103 @@ class Live(cc.Capture):
                 self.note('%s: %s' % (n.hostname, line[:260]))
 
         self.save(scenario, cluster, [rs1, rs2] + ([rs3] if rs3 else []))
+
+    # ---- Rust producers (plan T23 to T25) -----------------------------------
+
+    def step(self, name, fn, required=False, fails=False):
+        """As the capture's, and the name of the step is kept for the
+        record of the pushes it makes."""
+        self.current_step = name
+        try:
+            return super().step(name, fn, required=required, fails=fails)
+        finally:
+            self.current_step = None
+
+    def record_pushes(self, node):
+        super().record_pushes(node)
+        inner = node.push_transaction
+
+        def push(trx, keys=[], wait_for='applied'):
+            before = len(self.traces)
+            started = time.time()
+            try:
+                return inner(trx, keys, wait_for)
+            finally:
+                for entry in self.traces[before:]:
+                    entry['step'] = getattr(self, 'current_step', None)
+                    entry['started'] = started
+                    entry['answered'] = time.time()
+        node.push_transaction = push
+
+    def rs_producer(self, cluster, name, peers=(), extra=(), start=True):
+        """A psinode-rs process that produces as `name`, driven through the
+        C++ test harness's Node (programs/psinode/tests/psinode.py): the
+        same command line as a C++ node (`-p name`), its HTTP on the unix
+        socket. It dials its peers (`--peer`)."""
+        argv = []
+        for peer in peers:
+            argv += ['--peer', peer]
+        argv += ['--reconnect-seconds', '1', '--artifacts', self.rs_artifacts] + list(extra)
+        node = psinode.Node(executable=self.psinode_rs, dir=os.path.join(cluster.dir, name), hostname=name,
+                            producer=name, log_filter=cc.LOG_FILTER, log_format=LOG_FORMAT,
+                            env={'PSINODE_RS_PREFIX': self.build}, extra_args=argv, start=start)
+        cluster.nodes[name] = node
+        node.psibase = self.psibase
+        node.is_rust = True
+        self.record_pushes(node)
+        return node
+
+    def node_log(self, node):
+        with open(node.logpath, errors='replace') as f:
+            return f.read()
+
+    def produced(self, node):
+        """{blockNum: id} of every "Produced block" line of a node's log."""
+        ids = {}
+        for m in re.finditer(r'\]: Produced block[^0-9A-F\n]*([0-9A-F]{64})\s*$', self.node_log(node), re.M):
+            ids.setdefault(int(m.group(1)[:8], 16), []).append(m.group(1))
+        return ids
+
+    def rs_complaints(self, node):
+        return [line for line in self.node_log(node).splitlines()
+                if re.search(r'\] \[(warning|error|critical)\]', line) and NOT_IMPLEMENTED not in line]
+
+    def sigterm(self, node, name=None, timeout=30):
+        """SIGTERM and wait; the seconds it took, and the exit status."""
+        t = time.time()
+        node.child.send_signal(signal.SIGTERM)
+        try:
+            node.child.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            node.child.kill()
+            node.child.wait()
+            return None, timeout
+        took = time.time() - t
+        self.stop_seconds.append((name or node.hostname, round(took, 2)))
+        return node.child.returncode, took
+
+    def scripted_activity(self, a, tag):
+        """The capture's `single` scenario from the boot on, on node `a`.
+        Returns (key1, key2). Everything pushed through the harness is in
+        self.traces with its step."""
+        self.step('boot %s' % self.args.packages, lambda: a.boot(packages=self.args.packages), required=True)
+        self.step('root uses auth-any',
+                  lambda: a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
+        key1 = self.new_key(a)
+        self.step('producer a gets a key (cft)',
+                  lambda: a.set_producers([{'name': 'a', 'auth': key1}], algorithm='cft'), required=True)
+        self.step('setSnapTime 1',
+                  lambda: a.push_action('transact', 'transact', 'setSnapTime', {'seconds': 1}), required=True)
+        self.workload(a)
+        key2 = self.new_key(a)
+
+        def rotate():
+            last = None
+            for _ in range(10):
+                try:
+                    return a.set_producers([{'name': 'a', 'auth': key2}], algorithm='cft')
+                except psinode.TransactionError as e:
+                    last = e
+                    time.sleep(2)
+            raise last
+        if not self.args.no_conformance:
+            self.failures(a, key1)
+            self.conformance(a)
+            # A transaction that never ends (plan T18, T23: setMaxCpuTime
+            # in a producer): the node must answer and go on producing.
+            self.loop_service(a)
+            self.raw_action(a, 'loopercap', 'loopercap', 'run', name='fails: an endless loop', fails=True)
+            self.step('blocks after the endless loop', lambda: self.wait_blocks(a, 3, timeout=30))
+        self.step('producer a changes its key', rotate)
+        self.step('blocks after the key change', lambda: self.wait_blocks(a, 4))
+        self.workload(a, suffix='b')
+        return key1, key2
+
+    def compare_pushes(self, rs_traces, cpp_traces, rs_keys, cpp_keys, out):
+        """Acceptance 2: the same steps pushed to the Rust producer and to
+        a C++ producer (two chains booted the same way). For every step the
+        last answer of each is compared: HTTP status, and the trace without
+        the times of its actions and with each producer's own keys named
+        alike. Earlier answers of a step are its retries (a push runs on
+        the head state, which can be a block behind the push before it)."""
+        import http_diff
+
+        masked = {}
+        sizes = []
+
+        def mask(node):
+            """What in a trace is of the chain it ran on and not of the
+            node that ran it (two chains booted at different times):
+            1. the data of the root action (transact's processTransaction)
+               and of r-transact's `exectrx`: the pushed transaction
+               itself, with its tapos (expiration, reference block);
+            2. what `transact::currentblock` returns: the block header;
+            3. `verifysys`: its data has the transaction's id;
+            4. `cpu-limit::getcputime` and the `usecpu...` call that
+               follows: the CPU time the node measured (subjective data);
+            5. `transact::kvNotify` for the status row (native database,
+               a key of 3 bytes): the size of the row. From the block N
+               that changes the producers until N is irreversible (N, N+1,
+               N+2 for a sole producer) the row holds the pending
+               consensus, and during block N+1 also N's header with its
+               `newConsensus` (as `head`). Which pushes run in which of
+               those blocks is timing (report: `status_row_sizes`); the
+               rows themselves are objective state, which the C++
+               followers of the Rust producer hold byte for byte.
+            """
+            action = node.get('action')
+            if not isinstance(action, dict):
+                return
+            service, method = action.get('service'), action.get('method', '')
+            if method == 'exectrx' or (service == 'transact' and action.get('sender') == '' and method in ('', 'processTransaction')):
+                action['rawData'] = '<the transaction>'
+                masked['the transaction'] = masked.get('the transaction', 0) + 1
+            if (service, method) == ('transact', 'currentblock') and 'rawRetval' in node:
+                node['rawRetval'] = '<the block header>'
+                masked['currentblock'] = masked.get('currentblock', 0) + 1
+            if method == 'verifysys' and isinstance(action.get('rawData'), str):
+                action['rawData'] = action['rawData'][:8] + '<the transaction id>' + action['rawData'][72:]
+                masked['verifysys'] = masked.get('verifysys', 0) + 1
+            if (service, method) == ('cpu-limit', 'getcputime') and 'rawRetval' in node:
+                node['rawRetval'] = '<cpu time>'
+                masked['cpu time'] = masked.get('cpu time', 0) + 1
+            if method.startswith('usecpu') and isinstance(action.get('rawData'), str):
+                action['rawData'] = action['rawData'][:-16] + '<cpu time>'
+            if method == 'kvnotify' and isinstance(action.get('rawData'), str) and action['rawData'][18:34] == '0200000003000000':
+                sizes.append(int.from_bytes(bytes.fromhex(action['rawData'][-8:]), 'little'))
+                action['rawData'] = action['rawData'][:-16] + '<size of the status row>'
+                masked['status row size'] = masked.get('status row size', 0) + 1
+
+        def walk(value):
+            if isinstance(value, dict):
+                mask(value)
+                for v in value.values():
+                    walk(v)
+            elif isinstance(value, list):
+                for v in value:
+                    walk(v)
+
+        def normal(entry, keys):
+            body = entry.get('trace')
+            if body is not None:
+                body = http_diff.without_times(body)
+                walk(body)
+            text = json.dumps(body, sort_keys=True) if body is not None else 'TEXT ' + entry.get('text', '')
+            for i, key in enumerate(keys):
+                text = re.sub(re.escape(key['rawData']), '<key %d>' % (i + 1), text, flags=re.I)
+            return entry['status'], text
+
+        def by_step(traces):
+            steps = {}
+            order = []
+            for entry in traces:
+                name = entry.get('step')
+                if name not in steps:
+                    order.append(name)
+                steps.setdefault(name, []).append(entry)
+            return steps, order
+        with open(os.path.join(out, 'pushes.json'), 'w') as f:
+            json.dump({'rust': rs_traces, 'cpp': cpp_traces, 'rust_keys': rs_keys, 'cpp_keys': cpp_keys}, f)
+        rs_steps, rs_order = by_step(rs_traces)
+        cpp_steps, cpp_order = by_step(cpp_traces)
+        if rs_order != cpp_order:
+            self.note('steps only on the Rust side: %s; only on the C++ side: %s'
+                      % ([n for n in rs_order if n not in cpp_steps][:6], [n for n in cpp_order if n not in rs_steps][:6]))
+        self.check(rs_order == cpp_order, 'the same %d steps pushed transactions to the Rust producer and to the C++ producer, in the same order' % len(rs_order))
+        equal, different, retries = 0, [], []
+        lines = []
+        row_sizes = {'rust': [], 'cpp': []}
+
+        def run_lengths(values):
+            out = []
+            for v in values:
+                if out and out[-1][0] == v:
+                    out[-1][1] += 1
+                else:
+                    out.append([v, 1])
+            return out
+        for name in rs_order:
+            if name not in cpp_steps:
+                continue
+            r, c = rs_steps[name], cpp_steps[name]
+            del sizes[:]
+            nr = normal(r[-1], rs_keys)
+            row_sizes['rust'] += sizes
+            del sizes[:]
+            nc = normal(c[-1], cpp_keys)
+            row_sizes['cpp'] += sizes
+            if nr == nc:
+                equal += 1
+            else:
+                different.append(name)
+                lines.append('DIFFERENT: %s\n  Rust: %s %s\n  C++:  %s %s' % (name, nr[0], nr[1][:3000], nc[0], nc[1][:3000]))
+            if len(r) != len(c):
+                retries.append((name, len(r), len(c)))
+        failing = sum(1 for name in rs_order if rs_steps[name][-1].get('trace') is None or rs_steps[name][-1]['trace'].get('error'))
+        with open(os.path.join(out, 'push-diff.txt'), 'w') as f:
+            f.write('%d steps, %d equal, %d different; %d of them end in a refused or failed transaction\n' % (len(rs_order), equal, len(different), failing))
+            f.write('steps with a different number of attempts (retries): %s\n' % retries)
+            f.write('\n'.join(lines) + '\n')
+        self.check(not different and equal > 0,
+                   'the last answer of each of %d steps is the same from the Rust producer and from the C++ producer (status and trace; %d of them refused or failed transactions)%s'
+                   % (equal + len(different), failing, '' if not different else '; different: %s' % different[:6]))
+        if retries:
+            self.note('steps that were retried a different number of times (timing): %s' % retries[:8])
+        # The status row's size as the pushes saw it, in push order, as
+        # (size, how many pushes in a row).
+        rl = {k: run_lengths(v) for k, v in row_sizes.items()}
+        self.note('the size of the status row as the pushes saw it, as (size, pushes in a row): Rust %s, C++ %s' % (rl['rust'], rl['cpp']))
+        self.report['status_row_sizes'] = rl
+        self.note('masked in the traces as the chain\'s and not the node\'s (both sides together): %s' % masked)
+        self.report['pushes'] = {'steps': len(rs_order), 'equal': equal, 'different': different, 'failing': failing, 'retries': retries,
+                                 'masked': masked}
+
+    def packing(self, what, node, snapshot_path, traces):
+        """Where the pushed transactions are in a producer's chain.
+
+        `snapshot_path`: `psibase create-snapshot --blocks` of the
+        producer's directory (the block log is database 3). For every
+        transaction pushed through the harness: the block that holds its
+        bytes, if any. Checked: a transaction whose answer has no error is
+        in exactly one block, one that was refused or failed is in none;
+        the transactions are in the chain in the order they were pushed;
+        and each is in the block that was open while the node answered it
+        (block N is open from the log line "Produced block" of N-1 to that
+        of N): which block a transaction is in follows from when it was
+        pushed and from nothing else."""
+        import psibase
+        import psio
+        blocks = sorted((int.from_bytes(key, 'big'), value) for db, key, value in read_dump(snapshot_path) if db == 3)
+        finished = {}
+        for m in re.finditer(r'^\[(\S+)\][^\n]*\]: Produced block[^0-9A-F\n]*([0-9A-F]{64})\s*$', self.node_log(node), re.M):
+            finished[int(m.group(2)[:8], 16)] = parse_time(m.group(1))
+        placed, missing, extra, out_of_order, off_time = [], [], [], [], []
+        last = (0, 0)
+        per_block = {}
+        for entry in traces:
+            signed = psio.from_pssz(psibase.SignedTransaction, bytes.fromhex(entry['packed']))
+            body = bytes(signed.transaction)
+            found = [(num, value.find(body)) for num, value in blocks if body in value]
+            applied = entry.get('trace') is not None and entry['trace'].get('error') is None
+            if applied and len(found) != 1:
+                missing.append((entry.get('step'), len(found)))
+                continue
+            if not applied:
+                if found:
+                    extra.append((entry.get('step'), found[0][0]))
+                continue
+            num, offset = found[0]
+            placed.append(num)
+            per_block[num] = per_block.get(num, 0) + 1
+            if (num, offset) < last:
+                out_of_order.append(entry.get('step'))
+            last = (num, offset)
+            opened, closed = finished.get(num - 1), finished.get(num)
+            if opened is not None and closed is not None and not (opened - 0.3 <= entry['answered'] and entry['started'] <= closed + 0.3):
+                off_time.append((entry.get('step'), num, round(entry['started'] - opened, 2), round(entry['answered'] - closed, 2)))
+        self.check(not missing and not extra,
+                   '%s: each of %d pushed transactions that were applied is in exactly one block, none of the %d refused or failed ones is in a block%s'
+                   % (what, len(placed), len(traces) - len(placed) - len(missing), '' if not (missing or extra) else ' (missing %s, extra %s)' % (missing[:4], extra[:4])))
+        self.check(not out_of_order, '%s: the transactions are in the chain in the order they were pushed%s'
+                   % (what, '' if not out_of_order else ' (not: %s)' % out_of_order[:4]))
+        self.check(not off_time, '%s: every transaction is in the block that was open while the node answered the push (%d transactions in %d blocks, at most %d in one)%s'
+                   % (what, len(placed), len(per_block), max(per_block.values()) if per_block else 0, '' if not off_time else ' (not: %s)' % off_time[:4]))
+        return {'applied': len(placed), 'blocks': len(per_block), 'most_in_one_block': max(per_block.values()) if per_block else 0,
+                'histogram': sorted(((k, list(per_block.values()).count(k)) for k in set(per_block.values())))}
+
+    # ---- phase: produce (plan T23) -------------------------------------------
+
+    def produce_phase(self):
+        """A chain booted and produced by a Rust node.
+
+        C++ node b (empty) is dialled by the Rust producer a before the
+        boot and follows from genesis; C++ node x (empty) is started late
+        and syncs the whole chain from a. The capture's `single` activity
+        runs on a (through its HTTP: `psibase boot`, push_transaction, the
+        key endpoint, the psibase command line). a is killed with SIGKILL
+        twice mid-production and restarted. The same activity then runs on
+        a C++ producer of a second chain, and the answers are compared. At
+        the end every node stops at one block and the states are compared."""
+        scenario = 'produce'
+        out = os.path.join(self.out, scenario)
+        os.makedirs(os.path.join(out, 'logs'), exist_ok=True)
+        sys.path.insert(0, os.path.join(RUST, 'psinode-http', 'live'))
+        cluster = self.cluster(scenario)
+        b = self.cpp_node(cluster)                  # '1': follows from genesis
+        x = self.cpp_node(cluster, start=False)     # '2': syncs the whole chain later
+        a = self.rs_producer(cluster, 'a', peers=[b.socketpath, x.socketpath])
+        self.say('produce: the Rust producer boots the chain')
+        key1, key2 = self.scripted_activity(a, 'rs')
+        rs_traces, self.traces = self.traces, []
+        rs_steps_done, self.steps = self.steps, []
+        failed_steps = [st for st in rs_steps_done if not st['ok']]
+        self.check(not failed_steps, 'the activity on the Rust producer ran (%d steps, %d failed)' % (len(rs_steps_done), len(failed_steps)))
+        for st in failed_steps[:8]:
+            self.note('failed step: %s: %s' % (st['step'], st.get('error', '')[:300]))
+        self.report['steps_rs'] = rs_steps_done
+        self.check(self.head(b) is not None and self.head(b)['blockNum'] >= self.head(a)['blockNum'] - 2,
+                   'C++ node b follows the Rust producer (b at %s, a at %s)' % (self.head(b) and self.head(b)['blockNum'], self.head(a)['blockNum']))
+
+        # ---- the psibase command line against the Rust producer ----
+        source = os.path.join(self.build, 'share', 'psibase', 'packages')
+
+        def cli(what, argv, **kw):
+            def run():
+                r = a.run_psibase(argv, check=False, capture_output=True, text=True, **kw)
+                if r.returncode != 0:
+                    raise Exception('exit %d: %s' % (r.returncode, (r.stdout + r.stderr)[-400:]))
+                return r
+            ok = self.step(what, run) is not None
+            self.check(ok, 'psibase command line against the Rust producer: %s' % what)
+        cli('create an account', ['create'] + a.node_args() + ['-i', 'frankcli'])
+        cli('install a package (Nop or the next that is not installed)',
+            ['install', '-y'] + a.node_args() + ['--package-source=' + source, 'Kvtests'])
+        actions = os.path.join(self.work, scenario, 'transfer.json')
+        with open(actions, 'w') as f:
+            json.dump([{'sender': 'alice', 'service': 'tokens', 'method': 'credit',
+                        'data': {'token_id': 1, 'debitor': 'bob', 'amount': {'value': 4242}, 'memo': 'psibase push'}}], f)
+        cli('push a token transfer (an action file)', ['push'] + a.node_args() + [actions])
+        cli('list the installed packages', ['list'] + a.node_args())
+        self.step('a token transfer after the command line', lambda: a.push_action(
+            'alice', 'tokens', 'credit', {'token_id': 1, 'debitor': 'bob', 'amount': {'value': 4243}, 'memo': 'after the cli'}))
+        self.traces = []
+
+        # ---- kill -9 mid-production, twice ----
+        import random
+        rng = random.Random(self.args.seed or int(time.time()))
+        kills = []
+        for i in range(2):
+            self.transfers(a, 2, 'before kill %d' % i)
+            head_before = self.head(a)['blockNum']
+            produced_before = self.produced(a)
+            time.sleep(rng.uniform(0.0, 1.0))
+            killed_at = time.time()
+            a.child.kill()
+            a.child.wait()
+            a.session.close()
+            log_len = len(self.node_log(a))
+            t = time.time()
+            a.start()
+            restarted = time.time() - t
+            text = self.node_log(a)[log_len:]
+            m = re.search(r'\]: Read head block ([0-9A-F]{64})\s*$', text, re.M)
+            read_head = int(m.group(1)[:8], 16) if m else None
+            last_produced = max(produced_before)
+            self.step('blocks after kill %d' % i, lambda: self.wait_blocks(a, 3, timeout=60))
+            kills.append({'at': killed_at, 'head_reported': head_before, 'last_produced': last_produced, 'read_head': read_head,
+                          'recovering': 'recovering' in text, 'restart_seconds': round(restarted, 1)})
+            self.check(read_head is not None and read_head >= head_before,
+                       'SIGKILL %d mid-production: the restart read head %s (last head reported over HTTP %d, last block it logged as produced %d), %s, and it produces again'
+                       % (i, read_head, head_before, last_produced, 'recovered its store' if 'recovering' in text else 'no recovery was needed'))
+            self.check(read_head is not None and read_head >= last_produced,
+                       'SIGKILL %d: no block it had produced (and so could have sent) is missing from its store after the restart (stored head %s, last produced %d)' % (i, read_head, last_produced))
+        self.report['kills'] = kills
+        self.traces = []
+        self.steps = []
+
+        # ---- a C++ node syncs the whole chain from the Rust producer ----
+        self.say('produce: C++ node x starts empty; its only peer is the Rust producer')
+        x.start()
+        t0 = time.time()
+        want = self.head(a)['blockNum']
+        try:
+            self.wait_head(x, want, timeout=600)
+            self.check(True, 'C++ node x synced %d blocks from genesis from the Rust producer in %.0f s' % (want - 1, time.time() - t0))
+        except Exception as e:
+            self.check(False, 'C++ node x synced from genesis from the Rust producer: %s' % str(e)[:200])
+        self.say('produce: %d s of transfers' % self.args.follow_seconds)
+        self.follow(a, self.args.follow_seconds)
+        follow_failed = [st for st in self.steps if not st['ok']]
+        self.check(not follow_failed, '%d transfers while both C++ nodes follow, %d failed' % (len(self.steps), len(follow_failed)))
+        self.steps = []
+        self.traces = []
+
+        # ---- the end: one block for everybody ----
+        self.step('setSnapTime off',
+                  lambda: a.push_action('transact', 'transact', 'setSnapTime', {'seconds': 1000000}), required=True)
+        self.step('blocks', lambda: self.wait_blocks(a, 5), required=True)
+        for n in (b, x):
+            try:
+                self.wait_head(n, self.head(a)['blockNum'], timeout=120)
+            except Exception as e:
+                self.note('%s catching up: %s' % (n.hostname, str(e)[:200]))
+        complaints = {n.hostname: self.cpp_complaints(n) for n in (b, x)}
+        code, took = self.sigterm(a)
+        a.session.close()
+        self.check(code == 0 and took < 5, 'SIGTERM mid-production: the Rust producer exited with status %s in %.2f s' % (code, took))
+        produced = self.produced(a)
+        final = max(produced)
+        twice = [n for n, ids in produced.items() if len(set(ids)) > 1]
+        self.check(not twice, 'the Rust producer never produced two different blocks at one height over %d blocks and 3 starts%s'
+                   % (len(produced), '' if not twice else ' (heights %s)' % twice[:5]))
+        for n in (b, x):
+            self.stable_head(lambda n=n: self.head(n), seconds=3, timeout=40)
+        heads = {n.hostname: self.head(n) for n in (b, x)}
+        for n in (b, x):
+            n.shutdown()
+        for child in self.children:
+            self.stop(child)
+        ids_a = {n: ids[-1] for n, ids in produced.items()}
+        rs_log = self.node_log(a)
+        for n in (b, x):
+            ids = self.cpp_ids(n)
+            common = sorted(set(ids) & set(ids_a))
+            differ = [h for h in common if ids[h] != ids_a[h]]
+            self.check(heads[n.hostname] is not None and heads[n.hostname]['blockNum'] == final and len(common) > 0 and not differ,
+                       'C++ node %s accepted %d blocks with the ids the Rust producer logged (blocks %d..%d) and ended on its last block %d%s'
+                       % (n.hostname, len(common), common[0] if common else 0, common[-1] if common else 0, final,
+                          '' if not differ else '; first difference at block %d' % differ[0]))
+            log = self.cpp_log(n)
+            rejected = [line for line in log.splitlines() if re.search(r'\] \[(warning|error|critical|fatal)\]', line)
+                        and ('[block]' in line or 'does not match' in line or 'Consensus failure' in line)]
+            self.check(not rejected, 'C++ node %s rejected no block (%d such lines)' % (n.hostname, len(rejected)))
+            for line in rejected[:5]:
+                self.note('%s: %s' % (n.hostname, line[:300]))
+            # A signed checksum is broadcast once, when its block becomes
+            # irreversible: a node that syncs later (x) computes the
+            # checksums of the old blocks and has no signature to compare
+            # them with (C++ producers do the same). So: every checksum of
+            # a block that was produced while the node was connected.
+            calculated = set(int(i[:8], 16) for i in re.findall(r'Calculating state checksum ([0-9A-F]{64})', log))
+            verified_ids = set(int(i[:8], 16) for i in re.findall(r'Verified state checksum ([0-9A-F]{64})', log))
+            # For x: from the first checkpoint it verified on (it was
+            # connected by then), which must be within a few blocks of its
+            # start.
+            if n is b:
+                since = 0
+            else:
+                since = min(verified_ids) if verified_ids else 0
+                self.check(verified_ids and since <= want + 8,
+                           'C++ node %s verified its first signed checkpoint at block %s (it was started when the producer was at %d)' % (n.hostname, since, want))
+            unverified = sorted(h for h in calculated - verified_ids if h >= since)
+            # A producer that is killed after it stored its signature of a
+            # checkpoint and before the message left never sends it: after
+            # the restart the signature is in its row already, and only a
+            # new signature is broadcast (ForkDb.hpp:1818-1839, the same in
+            # the C++). Told apart from a defect by the producer's own log:
+            # it verified the checkpoint before the kill and has no
+            # "Sending message: state checksum" for it.
+            lost = [h for h in unverified
+                    if any(k['last_produced'] <= h + 1 <= k['read_head'] + 1 for k in kills)
+                    and not re.search(r'Sending message: state checksum: id=%08X' % h, rs_log)]
+            if lost:
+                self.note('checkpoint of block %s: signed and stored by the producer, which was killed before it sent the signature (never sent, as in the C++)' % lost)
+            unverified = [h for h in unverified if h not in lost]
+            verified, computed = len(verified_ids), len(calculated)
+            failures = len(re.findall(r'Consensus failure', log))
+            self.check(verified > 0 and not unverified and failures == 0,
+                       'C++ node %s computed %d state checksums and verified %d against the one the Rust producer signed: every one of a block from %d on%s; 0 consensus failures'
+                       % (n.hostname, computed, verified, max(since, min(calculated) if calculated else 0),
+                          '' if not unverified else ' EXCEPT %s' % unverified[:6]))
+            self.report.setdefault('checksums', {})[n.hostname] = {'computed': computed, 'verified': verified}
+            p2p = [line for line in complaints[n.hostname] if '[p2p]' in line or '[peer ' in line or '[consensus]' in line or '[block]' in line or '[chain]' in line]
+            # The producer was killed with SIGKILL: a C++ node that was
+            # writing to it at that moment says so.
+            def at_a_kill(line):
+                m = re.match(r'\[(\S+)\]', line)
+                t = parse_time(m.group(1)) if m else None
+                return (t is not None and re.search(r'Broken pipe|Connection reset|End of file', line)
+                        and any(abs(t - k['at']) < 3 for k in kills))
+            lost_link = [line for line in p2p if at_a_kill(line)]
+            p2p = [line for line in p2p if line not in lost_link]
+            self.check(not p2p, 'C++ node %s logged nothing above info about a peer, a block or consensus (%d lines above info in all%s)'
+                       % (n.hostname, len(complaints[n.hostname]),
+                          '' if not lost_link else '; %d of them the connection that broke when the producer was killed: %s' % (len(lost_link), lost_link[0][-40:])))
+            for line in complaints[n.hostname][:6]:
+                self.note('%s: %s' % (n.hostname, line[:260]))
+        self.report['rs_producer'] = {
+            'produced': len(produced), 'final': final,
+            'checksums_signed': len(re.findall(r'Calculating state checksum', rs_log)),
+            'complaints': self.rs_complaints(a)[:20]}
+        self.note('the Rust producer: %d blocks produced, %d state checksums computed and signed; lines above info: %d'
+                  % (len(produced), self.report['rs_producer']['checksums_signed'], len(self.rs_complaints(a))))
+        for line in self.rs_complaints(a)[:8]:
+            self.note('a: ' + line[:260])
+
+        # ---- state, row for row ----
+        dump_a = os.path.join(out, 'a.statedump')
+        self.note(self.rs_dump_dir(a.dir, dump_a))
+        dump_a_cpp = os.path.join(out, 'a.by-cpp.statedump')
+        self.cpp_statedump(a.dir, dump_a_cpp)
+        ok, rows, text = self.compare_dumps("the Rust producer's database read by the C++ psitest, against its own dump", dump_a_cpp, dump_a)
+        self.check(ok, text)
+        for n in (b, x):
+            path = os.path.join(out, n.hostname + '.statedump')
+            self.cpp_statedump(n.dir, path)
+            ok, rows, text = self.compare_dumps('the Rust producer against C++ node %s' % n.hostname, path, dump_a)
+            self.check(ok, text)
+            self.report.setdefault('rows', {})[n.hostname] = rows
+        import hashlib
+        digests = {}
+        for name, directory in (('a', a.dir), ('1', b.dir), ('2', x.dir)):
+            path = os.path.join(out, name + '.snapshot')
+            try:
+                self.create_snapshot(b, directory, path)
+                with open(path, 'rb') as f:
+                    data = f.read()
+                digests[name] = (len(data), hashlib.sha256(data).hexdigest())
+                os.remove(path)
+            except Exception as e:
+                digests[name] = 'failed: %s' % str(e)[-300:]
+        self.report['create_snapshot'] = {k: (v if isinstance(v, str) else list(v)) for k, v in digests.items()}
+        for name in ('1', '2'):
+            self.check(isinstance(digests['a'], tuple) and digests[name] == digests['a'],
+                       "`psibase create-snapshot` of C++ node %s's directory is byte-identical to that of the Rust producer's (%s)"
+                       % (name, digests['a'] if isinstance(digests['a'], str) else '%d bytes, sha256 %s...' % (digests['a'][0], digests['a'][1][:16])))
+
+        # ---- the chain replays: psinode-replay from genesis ----
+        replay = os.path.join(self.tools, 'psinode-replay')
+        if os.path.exists(replay):
+            snap = os.path.join(out, 'a.blocks.snapshot')
+            try:
+                self.create_snapshot(b, a.dir, snap, blocks=True)
+                r = subprocess.run([replay, '--quiet', '--artifacts', self.rs_artifacts, snap, dump_a_cpp],
+                                   capture_output=True, text=True, timeout=900)
+                tail = (r.stdout + r.stderr).strip().splitlines()[-3:]
+                self.check(r.returncode == 0, 'psinode-replay executed the chain the Rust node produced from genesis (its snapshot with the block log, %d blocks) and found block ids, signed checksums and state equal: %s'
+                           % (final - 1, ' | '.join(tail)[:300]))
+                self.report['packing_rust'] = self.packing('the Rust producer', a, snap, rs_traces)
+                os.remove(snap)
+            except Exception as e:
+                self.check(False, 'psinode-replay of the chain the Rust node produced: %s' % str(e)[:300])
+        else:
+            self.note('%s is not built: the chain was not replayed with it' % replay)
+        self.save(scenario, cluster, [])
+        shutil.copyfile(a.logpath, os.path.join(out, 'logs', 'node-a.log'))
+
+        # ---- the same activity on a C++ producer of a second chain ----
+        self.say('produce: the same activity on a C++ producer (a second chain)')
+        self.traces = []
+        self.steps = []
+        ref = self.cluster(scenario + '-ref')
+        ca = self.cpp_node(ref, 'a')
+        ckey1, ckey2 = self.scripted_activity(ca, 'cpp')
+        cpp_traces, self.traces = self.traces, []
+        cpp_failed = [st for st in self.steps if not st['ok']]
+        self.note('the activity on the C++ producer: %d steps, %d failed' % (len(self.steps), len(cpp_failed)))
+        rs_failed_names = sorted(st['step'] for st in failed_steps)
+        self.check(sorted(st['step'] for st in cpp_failed) == rs_failed_names,
+                   'the same steps failed on both producers (%s)' % (rs_failed_names or 'none'))
+        self.steps = []
+        # (A snapshot with the block log ends at the newest signed
+        # checkpoint: let the last transfers get behind one.)
+        self.wait_blocks(ca, 5)
+        ca.shutdown()
+        self.compare_pushes(rs_traces, cpp_traces, [key1, key2], [ckey1, ckey2], out)
+        try:
+            snap = os.path.join(out, 'ref.blocks.snapshot')
+            self.create_snapshot(ca, ca.dir, snap, blocks=True)
+            self.report['packing_cpp'] = self.packing('the C++ producer', ca, snap, cpp_traces)
+            os.remove(snap)
+            self.note('transactions per block (count of blocks by number of pushed transactions in them): Rust %s, C++ %s'
+                      % (self.report.get('packing_rust', {}).get('histogram'), self.report['packing_cpp']['histogram']))
+        except Exception as e:
+            self.check(False, 'where the transactions are in the C++ producer\'s chain: %s' % str(e)[:300])
+        self.save(scenario + '-ref', ref, [])
+        with open(os.path.join(out, 'report.json'), 'w') as f:
+            json.dump({'checks': self.checks, 'report': self.report}, f, indent=1, sort_keys=True, default=str)
+
+    # ---- phase: produce-dev (plan T23) ---------------------------------------
+
+    def produce_dev_phase(self):
+        """`psibase boot` with the dev packages (no package named: the 70
+        of DevDefault) and `--block-key`, against a Rust producer that was
+        started with `--key`, and against a C++ producer started the same
+        way; a C++ node follows each. Then the same psibase commands
+        against both, and their exit statuses compared. (On the dev chain
+        `root` does not use auth-any: commands that need its authorization
+        are refused by the chain, on both.)"""
+        scenario = 'produce-dev'
+        out = os.path.join(self.out, scenario)
+        os.makedirs(os.path.join(out, 'logs'), exist_ok=True)
+        source = '--package-source=' + os.path.join(self.build, 'share', 'psibase', 'packages')
+
+        def run(kind):
+            cluster = self.cluster('%s-%s' % (scenario, kind))
+            keyfile = os.path.join(self.work, '%s-%s.key' % (scenario, kind))
+            r = subprocess.run([self.psibase, 'key', 'generate'], capture_output=True, text=True, timeout=30, check=True)
+            wif = r.stdout.strip().split()[-1]
+            with open(keyfile, 'w') as f:
+                f.write(wif + '\n')
+            b = self.cpp_node(cluster)
+            if kind == 'rust':
+                a = self.rs_producer(cluster, 'a', peers=[b.socketpath], extra=['--key', wif])
+            else:
+                a = self.cpp_node(cluster, 'a', extra_args=['--key', wif])
+                b.connect(a)
+            results = []
+            t = time.time()
+            r = subprocess.run([self.psibase, 'boot'] + a.node_args() + ['-p', 'a', '--block-key', keyfile],
+                               capture_output=True, text=True, timeout=900)
+            self.check(r.returncode == 0, '%s producer: `psibase boot -p a --block-key <key>` with the dev packages: exit %d in %.0f s%s'
+                       % (kind, r.returncode, time.time() - t, '' if r.returncode == 0 else ' ' + (r.stdout + r.stderr)[-300:]))
+            # `psibase boot` returns when the node has taken the boot
+            # transactions; a C++ node is still applying them then. Wait
+            # until the list of installed packages has stopped growing.
+            count, since = -1, time.time()
+            deadline = time.time() + 300
+            while time.time() < deadline:
+                try:
+                    n = len(a.graphql('packages', '{ installed(first: 200) { edges { node { name } } } }')['installed']['edges'])
+                except Exception:
+                    n = 0
+                if n != count:
+                    count, since = n, time.time()
+                elif n > 0 and time.time() - since > 6:
+                    break
+                time.sleep(1)
+            results.append(('packages installed', count, ''))
+            self.note('%s producer: %d packages installed %.0f s after the boot command started' % (kind, count, time.time() - t))
+            prods = a.graphql('producers', 'query { producers { name auth { service rawData } } }')
+            self.check(prods['producers'][0]['auth']['service'] == 'verify-k1',
+                       '%s producer: the chain has the block signing key (%s)' % (kind, prods['producers'][0]['auth']['service']))
+
+            def cli(what, argv):
+                r = a.run_psibase(argv, check=False, capture_output=True, text=True)
+                lines = [line.strip() for line in (r.stdout + r.stderr).splitlines() if line.strip()]
+                last = lines[-1] if lines and r.returncode else ''
+                results.append((what, r.returncode, last))
+                self.note('%s producer: psibase %s: exit %d %s' % (kind, what, r.returncode, last[:160]))
+            cli('create an account', ['create'] + a.node_args() + ['-i', 'frankcli'])
+            cli('create an account with a key', ['create'] + a.node_args() + ['-k', keyfile, 'gracecli'])
+            cli('install Kvtests', ['install', '-y'] + a.node_args() + [source, 'Kvtests'])
+            cli('list', ['list'] + a.node_args())
+            actions = os.path.join(self.work, '%s-%s-transfer.json' % (scenario, kind))
+            with open(actions, 'w') as f:
+                json.dump([{'sender': 'a', 'service': 'tokens', 'method': 'credit',
+                            'data': {'token_id': 1, 'debitor': 'frankcli', 'amount': {'value': 100}, 'memo': 'cli'}}], f)
+            cli('push (a transfer of a token that does not exist)', ['push'] + a.node_args() + [actions])
+            time.sleep(3)
+            target = self.head(a)['blockNum']
+            try:
+                self.wait_head(b, target, timeout=300)
+            except Exception as e:
+                self.note(str(e)[:200])
+            hb = self.head(b)
+            self.check(hb is not None and hb['blockNum'] >= target,
+                       '%s producer: the C++ follower is at block %s (the producer was at %d)' % (kind, hb and hb['blockNum'], target))
+            lines = self.cpp_complaints(b)
+            self.check(not lines, '%s producer: the C++ follower logged nothing above info (%d lines)' % (kind, len(lines)))
+            for line in lines[:5]:
+                self.note(line[:260])
+            signed = len(re.findall(r'Validated block', self.cpp_log(b)))
+            self.note('%s producer: the C++ follower validated %d blocks with transactions' % (kind, signed))
+            if kind == 'rust':
+                code, took = self.sigterm(a)
+                a.session.close()
+                self.check(code == 0 and took < 5, 'the Rust producer stopped on SIGTERM with status %s in %.2f s' % (code, took))
+            else:
+                a.shutdown()
+            self.stable_head(lambda: self.head(b), seconds=2, timeout=30)
+            b.shutdown()
+            if kind == 'rust':
+                dump_a = os.path.join(out, 'a.statedump')
+                self.rs_dump_dir(a.dir, dump_a)
+                dump_b = os.path.join(out, 'b.statedump')
+                self.cpp_statedump(b.dir, dump_b)
+                ok, rows, text = self.compare_dumps('the Rust producer of the dev chain against its C++ follower', dump_b, dump_a)
+                self.check(ok, text)
+                for path in (dump_a, dump_b):
+                    os.remove(path)
+            self.save('%s-%s' % (scenario, kind), cluster, [])
+            return results
+        rust = run('rust')
+        cpp = run('cpp')
+        self.check([(r[0], r[1]) for r in rust] == [(c[0], c[1]) for c in cpp],
+                   'every psibase command had the same outcome against the Rust producer and against the C++ producer: %s'
+                   % [(r[0], r[1]) for r in rust])
+        self.check([r[2] for r in rust] == [c[2] for c in cpp], 'and the same last line of output where it failed: %s' % [r[2][-70:] for r in rust if r[2]])
+        self.report['dev'] = {'rust': rust, 'cpp': cpp}
+
+    # ---- phases: produce-cft, produce-bft (plan T24, T25) --------------------
+
+    def stop_node(self, node):
+        """Stops a producer: a Rust node with SIGTERM, a C++ node through
+        x-admin."""
+        if getattr(node, 'is_rust', False):
+            code, took = self.sigterm(node)
+            node.session.close()
+            if code != 0:
+                raise Exception('%s exited with status %s' % (node.hostname, code))
+        else:
+            node.shutdown()
+
+    def start_node(self, node, hub):
+        node.start()
+        if not getattr(node, 'is_rust', False):
+            node.connect(hub)
+
+    def running(self, node):
+        child = getattr(node, 'child', None)
+        return child is not None and child.poll() is None
+
+    def mixed_cluster(self, scenario, sets, kill_restart=False):
+        """Rust and C++ producers in one producer set.
+
+        A C++ node that does not produce is the hub: every producer is
+        connected to it (the Rust producers dial it and every C++ producer;
+        they have no listener, so two Rust producers reach each other
+        through the hub). The chain is booted by the first Rust producer.
+        `sets`: the consensus configurations to go through, each
+        (algorithm, [node names], how many leaders to stop); in each the
+        leader is stopped (an election or a view change), the others must
+        go on, and it is restarted. kill_restart: in every BFT set a Rust
+        producer that does not lead is killed with SIGKILL and restarted."""
+        out = os.path.join(self.out, scenario)
+        os.makedirs(os.path.join(out, 'logs'), exist_ok=True)
+        cluster = self.cluster(scenario)
+        names = []
+        for _, which, _ in sets:
+            for name in which:
+                if name not in names:
+                    names.append(name)
+        hub = self.cpp_node(cluster)
+        nodes = {}
+        for name in names:
+            if name.startswith('c'):
+                nodes[name] = self.cpp_node(cluster, name)
+                nodes[name].connect(hub)
+                # The C++ producers are neighbours of each other too.
+                for other in nodes.values():
+                    if other is not nodes[name]:
+                        nodes[name].connect(other)
+        cpp_sockets = [nodes[n].socketpath for n in names if n.startswith('c')]
+        for name in names:
+            if name.startswith('r'):
+                nodes[name] = self.rs_producer(cluster, name, peers=[hub.socketpath] + cpp_sockets)
+        boot = nodes[sets[0][1][0]]
+        everyone = [hub] + [nodes[n] for n in names]
+        self.say('%s: %s boots the chain' % (scenario, boot.hostname))
+        self.step('boot', lambda: boot.boot(packages=['Minimal', 'Explorer', 'AuthSig']), required=True)
+        self.step('root uses auth-any',
+                  lambda: boot.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
+        for n in everyone:
+            self.step('%s syncs' % n.hostname, lambda n=n: self.wait_head(n, self.head(boot)['blockNum'], timeout=120), required=True)
+        auth = {name: {'name': name, 'auth': self.new_key(nodes[name])} for name in names}
+        counter = [0]
+        terms = []
+        import random
+        rng = random.Random(self.args.seed or int(time.time()))
+
+        def leader():
+            """The node that produced the hub's head block."""
+            h = self.head(hub)
+            return nodes.get(h['producer']) if h else None
+
+        def some_producer(which):
+            """A running producer of the set to push to: the leader if it runs."""
+            lead = leader()
+            if lead is not None and self.running(lead):
+                return lead
+            for name in which:
+                if self.running(nodes[name]):
+                    return nodes[name]
+
+        def account(on, tag):
+            counter[0] += 1
+            return self.step('new account %s%d through %s' % (tag, counter[0], on.hostname),
+                             lambda: self.push_account(on, counter[0], tag))
+
+        def blocks(n, tag, timeout=150):
+            ok = self.step('blocks: %s' % tag, lambda: self.wait_blocks(hub, n, timeout=timeout)) is not None
+            h = self.head(hub)
+            if h:
+                terms.append((tag, h['blockNum'], h['term'], h['producer'], h['commitNum']))
+            return ok
+
+        def producers(algorithm, which, on):
+            def change():
+                last = None
+                for _ in range(10):
+                    try:
+                        on.set_producers([auth[n] for n in which], algorithm=algorithm)
+                        break
+                    except psinode.TransactionError as e:
+                        last = e
+                        time.sleep(2)
+                else:
+                    raise last
+                hub.wait(predicates.producers_are(which), timeout=120)
+                return True
+            return self.step('%s with %s' % (algorithm, ', '.join(which)), change)
+
+        def irreversible_advances(tag, which):
+            """The commit index of every running node of the set passes the
+            hub's current head."""
+            target = self.head(hub)['blockNum']
+
+            def wait():
+                deadline = time.time() + 120
+                behind = None
+                while time.time() < deadline:
+                    behind = [n for n in [hub] + [nodes[x] for x in which] if self.running(n)
+                              and (self.head(n) or {'commitNum': 0})['commitNum'] < target]
+                    if not behind:
+                        return True
+                    time.sleep(1)
+                raise TimeoutError('commitNum below %d on %s' % (target, [n.hostname for n in behind]))
+            self.check(self.step('irreversibility: %s' % tag, wait) is not None,
+                       '%s: block %d became irreversible on the hub and on every running producer' % (tag, target))
+
+        self.step('setSnapTime 2',
+                  lambda: boot.push_action('transact', 'transact', 'setSnapTime', {'seconds': 2}), required=True)
+        elections = []
+        kills = []
+        for index, (algorithm, which, stops) in enumerate(sets):
+            label = '%s[%s]' % (algorithm, ','.join(which))
+            self.say('%s: producers %s' % (scenario, label))
+            on = some_producer(sets[index - 1][1] if index else which) or boot
+            self.check(producers(algorithm, which, on) is not None, 'the producers became %s (the change was pushed to %s)' % (label, on.hostname))
+            self.check(blocks(4, label), '%s: blocks are produced' % label)
+            account(some_producer(which), 'acc')
+            irreversible_advances(label, which)
+            # A transaction pushed to a producer that is not the leader is
+            # forwarded to the leader (the producer socket of the services).
+            # Only between neighbours: the C++ router drops an envelope
+            # with a WasmProducerMessage that is for another producer
+            # ("Wrong message type", shortest_path_routing.hpp:597-642),
+            # and two Rust producers are not neighbours here (no listener).
+            lead = leader()
+            lead_rust = getattr(lead, 'is_rust', False)
+            others = [nodes[n] for n in which if nodes[n] is not lead and self.running(nodes[n])
+                      and not (lead_rust and getattr(nodes[n], 'is_rust', False))]
+            for other in others[:2]:
+                ok = account(other, 'fwd') is not None
+                self.check(ok, '%s: a transaction pushed to %s (%s, not the leader; the leader was %s) was applied'
+                           % (label, other.hostname, 'Rust' if getattr(other, 'is_rust', False) else 'C++', lead and lead.hostname))
+            # Stop the leader, twice where the set has both kinds, so that
+            # a Rust leader and a C++ leader are each stopped once.
+            stopped_kinds = set()
+            if kill_restart and algorithm == 'bft':
+                # SIGKILL a Rust producer that does not lead, at a random
+                # moment of a round; it is restarted at once.
+                lead = leader()
+                victims = [nodes[n] for n in which if n.startswith('r') and nodes[n] is not lead and self.running(nodes[n])]
+                if victims:
+                    victim = victims[0]
+                    time.sleep(rng.uniform(0.0, 1.0))
+                    before = self.head(hub)
+                    victim.child.kill()
+                    victim.child.wait()
+                    victim.session.close()
+                    self.step('restart %s after SIGKILL' % victim.hostname, lambda: self.start_node(victim, hub), required=True)
+                    ok = blocks(4, '%s after SIGKILL of %s' % (label, victim.hostname))
+                    caught = self.step('%s catches up after SIGKILL' % victim.hostname,
+                                       lambda: self.wait_head(victim, self.head(hub)['blockNum'], timeout=180)) is not None
+                    kills.append({'set': label, 'killed': victim.hostname, 'at': before and before['blockNum']})
+                    self.check(ok and caught, '%s: %s was killed with SIGKILL at block %s mid-round and restarted; the chain went on and it caught up'
+                               % (label, victim.hostname, before and before['blockNum']))
+                    irreversible_advances('%s after SIGKILL of %s' % (label, victim.hostname), which)
+            for round_ in range(stops):
+                lead = leader()
+                if lead is None:
+                    self.check(False, '%s: the head has no known producer' % label)
+                    break
+                kind = 'Rust' if getattr(lead, 'is_rust', False) else 'C++'
+                if kind in stopped_kinds:
+                    break
+                stopped_kinds.add(kind)
+                before = self.head(hub)
+                t = time.time()
+                self.step('stop the leader %s (%s)' % (lead.hostname, kind), lambda: self.stop_node(lead), required=True)
+                ok = blocks(4, '%s without %s' % (label, lead.hostname))
+                after = self.head(hub)
+                elections.append({'set': which, 'stopped': lead.hostname, 'kind': kind, 'term_before': before['term'],
+                                  'term_after': after['term'], 'new_leader': after['producer'],
+                                  'seconds': round(time.time() - t, 1)})
+                self.check(ok and after['term'] > before['term'] and after['producer'] != lead.hostname,
+                           '%s: the %s leader %s was stopped; term %d -> %d, the new leader is %s (%s), 4 more blocks after %.0f s'
+                           % (label, kind, lead.hostname, before['term'], after['term'], after['producer'],
+                              'Rust' if after['producer'].startswith('r') else 'C++', time.time() - t))
+                account(some_producer(which), 'elc')
+                irreversible_advances('%s without %s' % (label, lead.hostname), [n for n in which if nodes[n] is not lead])
+                self.step('restart %s' % lead.hostname, lambda: self.start_node(lead, hub), required=True)
+                self.step('%s catches up' % lead.hostname,
+                          lambda: self.wait_head(lead, self.head(hub)['blockNum'], timeout=180))
+                blocks(3, '%s after %s is back' % (label, lead.hostname))
+        self.report['elections'] = elections
+        self.report['terms'] = terms
+        self.report['sigkills'] = kills
+
+        # ---- the end ----
+        on = some_producer(sets[-1][1])
+        self.step('setSnapTime off',
+                  lambda: on.push_action('transact', 'transact', 'setSnapTime', {'seconds': 1000000}))
+        blocks(6, 'the end')
+        failed_steps = [st for st in self.steps if not st['ok']]
+        self.check(not failed_steps, 'every step ran (%d steps, %d failed)' % (len(self.steps), len(failed_steps)))
+        for st in failed_steps[:8]:
+            self.note('failed step: %s: %s' % (st['step'], st.get('error', '')[:300]))
+        target = self.head(hub)['blockNum']
+        for n in everyone:
+            try:
+                self.wait_head(n, target, timeout=120)
+            except Exception as e:
+                self.note('%s: %s' % (n.hostname, str(e)[:200]))
+        complaints = {n.hostname: self.cpp_complaints(n) for n in everyone if not getattr(n, 'is_rust', False)}
+        # Every producer stops (while they stop, those still running may
+        # elect a leader and produce a few more blocks, so they end on
+        # different blocks). Then each is started again without a producer
+        # name: nobody produces, every node fetches what it lacks through
+        # the hub, and all of them end on one block.
+        for n in [nodes[n] for n in names]:
+            if self.running(n):
+                self.stop_node(n)
+        for n in [nodes[n] for n in names]:
+            n.producer = None
+            self.start_node(n, hub)
+
+        def converged():
+            deadline = time.time() + 120
+            since, last_heads = time.time(), None
+            while time.time() < deadline:
+                heads = [(self.head(n) or {}).get('blockNum') for n in everyone]
+                if heads != last_heads:
+                    last_heads, since = heads, time.time()
+                elif len(set(heads)) == 1 and heads[0] is not None and time.time() - since >= 3:
+                    return heads[0]
+                time.sleep(0.5)
+            raise TimeoutError('heads %s' % last_heads)
+        end = self.step('every node, restarted without a producer name, reaches the same head', converged)
+        self.check(end is not None, 'after every producer was stopped and restarted as a node that does not produce, all %d nodes are on block %s' % (len(everyone), end))
+        for n in [nodes[n] for n in names]:
+            if self.running(n):
+                self.stop_node(n)
+        head_hub = self.head(hub)
+        hub.shutdown()
+        for child in self.children:
+            self.stop(child)
+
+        # ---- compare ----
+        def ids_of(n):
+            ids = {}
+            for m in re.finditer(ACCEPTED, self.node_log(n), re.M):
+                ids.setdefault(int(m.group(1)[:8], 16), set()).add(m.group(1))
+            return ids
+
+        def last_commit(n):
+            commits = [int(m.group(2)) for m in re.finditer(COMMITTING, self.node_log(n), re.M)]
+            return max(commits) if commits else 0
+        ids_hub = self.cpp_ids(hub)
+        final = max(ids_hub)
+        commit_hub = last_commit(hub)
+        self.report['final'] = {'head': final, 'irreversible_hub': commit_hub}
+        for n in everyone:
+            if n is hub:
+                continue
+            ids = ids_of(n)
+            c = last_commit(n)
+            # What a node committed: every block up to its last "Committing
+            # block" line. Blocks above it may have been on a fork.
+            committed = [h for h in ids if h <= min(c, commit_hub) and h in ids_hub]
+            differ = [h for h in committed if ids_hub[h] not in ids[h]]
+            self.check(len(committed) > 0 and not differ,
+                       '%s (%s): the %d blocks it committed and logged (up to %d) have the ids of the hub\'s chain%s'
+                       % (n.hostname, 'Rust' if getattr(n, 'is_rust', False) else 'C++', len(committed), min(c, commit_hub),
+                          '' if not differ else '; first difference at block %d' % differ[0]))
+            self.report.setdefault('committed', {})[n.hostname] = {'blocks': len(committed), 'irreversible': c}
+        produced_by = {}
+        for n in everyone:
+            for num, ids in self.produced(n).items():
+                if num in ids_hub and ids_hub[num] in ids:
+                    produced_by[num] = n.hostname
+        counts = {}
+        for name in produced_by.values():
+            counts[name] = counts.get(name, 0) + 1
+        self.report['produced_in_final_chain'] = counts
+        self.note('blocks of the final chain by producer: %s' % counts)
+        self.check(any(name.startswith('r') for name in counts) and (any(name.startswith('c') for name in counts) or not cpp_sockets),
+                   'blocks of the final chain were produced by Rust nodes and by C++ nodes: %s' % counts)
+
+        # ---- state ----
+        dump_hub = os.path.join(out, 'hub.statedump')
+        self.cpp_statedump(hub.dir, dump_hub)
+        head_rows = self.head_of_dump(dump_hub)
+        for n in everyone:
+            if n is hub:
+                continue
+            path = os.path.join(out, n.hostname + '.statedump')
+            try:
+                if getattr(n, 'is_rust', False):
+                    self.rs_dump_dir(n.dir, path)
+                else:
+                    self.cpp_statedump(n.dir, path)
+                ok, rows, text = self.compare_dumps('%s against the C++ hub' % n.hostname, dump_hub, path)
+                if not ok and self.head_of_dump(path) != head_rows:
+                    text += ' (the two stopped at different blocks)'
+                self.check(ok, text)
+                self.report.setdefault('rows', {})[n.hostname] = rows
+            except Exception as e:
+                self.check(False, 'state of %s: %s' % (n.hostname, str(e)[:300]))
+
+        # ---- the logs ----
+        for n in everyone:
+            log = self.node_log(n)
+            rust = getattr(n, 'is_rust', False)
+            failures = len(re.findall(r'Consensus failure', log))
+            verified = len(re.findall(r'Verified state checksum', log))
+            self.check(failures == 0 and verified > 0,
+                       '%s (%s): %d state checksums verified against the producers\' signatures, 0 consensus failures'
+                       % (n.hostname, 'Rust' if rust else 'C++', verified))
+            if not rust:
+                lines = complaints[n.hostname]
+                p2p = [line for line in lines if '[p2p]' in line or '[peer ' in line or '[consensus]' in line or '[block]' in line or '[chain]' in line]
+                # Known, and of the C++ router: an envelope that carries a
+                # WasmProducerMessage (a forwarded pending transaction) for
+                # another producer is dropped with "Wrong message type".
+                # C++ producers cause it as Rust producers do.
+                dropped = re.findall(r'Received message: to (\S+): wasm prod: producer=(\S+)\s*\n[^\n]*\[warning\][^\n]*Wrong message type', log)
+                wrong = [line for line in p2p if 'Wrong message type' in line]
+                other_lines = [line for line in p2p if 'Wrong message type' not in line]
+                from_cpp = sum(1 for _, sender in dropped if sender.startswith('c'))
+                self.check(not other_lines and len(wrong) <= len(dropped),
+                           'C++ node %s logged nothing above info about a peer, a block or consensus, except %d "Wrong message type" for forwarded-transaction envelopes it does not route (%d of them from C++ producers, %d from Rust producers); %d lines above info in all'
+                           % (n.hostname, len(wrong), from_cpp, len(dropped) - from_cpp, len(lines)))
+                self.report.setdefault('wrong_message_type', {})[n.hostname] = {'from_cpp': from_cpp, 'from_rust': len(dropped) - from_cpp}
+                for line in other_lines[:8]:
+                    self.note('%s: %s' % (n.hostname, line[:300]))
+            else:
+                lines = [line for line in self.rs_complaints(n) if 'Could not open p2p connection' not in line]
+                self.note('%s: %d lines above info (without failed dials)' % (n.hostname, len(lines)))
+                for line in lines[:6]:
+                    self.note('%s: %s' % (n.hostname, line[:300]))
+                self.report.setdefault('rs_complaints', {})[n.hostname] = lines[:40]
+                # What it signed: at most one block per height and term
+                # (never two conflicting prepares or commits), over every
+                # start of the node.
+                for kind in ('prepare', 'commit'):
+                    signed = {}
+                    for m in re.finditer(r'\]: Signed %s: term=(\d+) id=([0-9A-F]{64})' % kind, log):
+                        signed.setdefault((int(m.group(1)), int(m.group(2)[:8], 16)), set()).add(m.group(2))
+                    conflicts = [k for k, v in signed.items() if len(v) > 1]
+                    if signed or any(a == 'bft' for a, _, _ in sets):
+                        self.check(not conflicts, '%s signed %d %ss, never two different blocks at one height in one term%s'
+                                   % (n.hostname, len(signed), kind, '' if not conflicts else ': %s' % conflicts[:4]))
+                        self.report.setdefault('signed', {}).setdefault(n.hostname, {})[kind] = len(signed)
+        self.save(scenario, cluster, [])
+
+    def produce_cft_phase(self):
+        """Plan T24: CFT with 1 Rust + 2 C++ producers, then 2 Rust + 1
+        C++, then 3 Rust; in each the leader is stopped and the others
+        elect one."""
+        self.mixed_cluster('produce-cft',
+                           [('cft', ['ra', 'ca', 'cb'], 2), ('cft', ['ra', 'rb', 'ca'], 2), ('cft', ['ra', 'rb', 'rc'], 1)])
+
+    def produce_bft_phase(self):
+        """Plan T25: CFT, then BFT with 4 producers of which 1, 2, then 3
+        are Rust (each change of the set is a joint consensus with Rust
+        producers in the old and the new set), then CFT again. In each BFT
+        set the leader is stopped (a view change) and a Rust producer is
+        killed mid-round and restarted."""
+        which = self.args.bft_sets.split(',')
+        table = {
+            'cft0': ('cft', ['ra', 'ca', 'cb'], 0),
+            'bft1': ('bft', ['ra', 'ca', 'cb', 'cc'], 2),
+            'bft2': ('bft', ['ra', 'rb', 'ca', 'cb'], 2),
+            'bft3': ('bft', ['ra', 'rb', 'rc', 'ca'], 2),
+            'cft9': ('cft', ['ra', 'rb', 'ca'], 1),
+        }
+        self.mixed_cluster('produce-bft', [table[name] for name in which], kill_restart=True)
 
     # ---- phase: http -------------------------------------------------------
 
@@ -2596,7 +3723,8 @@ class Live(cc.Capture):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--build', required=True, help='the C++ build tree (psinode, psitest, rust/release/psibase, share/)')
-    parser.add_argument('--phase', required=True, choices=['single', 'bad', 'cluster', 'through', 'kill', 'http', 'snapshot', 'snapshot-cluster'])
+    parser.add_argument('--phase', required=True, choices=['single', 'bad', 'cluster', 'through', 'kill', 'http', 'snapshot', 'snapshot-cluster',
+                                                           'produce', 'produce-dev', 'produce-cft', 'produce-bft'])
     parser.add_argument('--psinode-rs', default=os.path.join(RUST, 'psinode-vm', 'target', 'debug', 'psinode-rs'))
     parser.add_argument('--tools', default=os.path.join(RUST, 'psinode-vm', 'target', 'debug'),
                         help='where ws-relay is (cargo build -p psinode-difftest --bins)')
@@ -2623,6 +3751,8 @@ def main():
     parser.add_argument('--snapshot-follow', type=int, default=70, help='snapshot: seconds of following after the snapshots are loaded')
     parser.add_argument('--no-through', action='store_true', help='single: without the C++ node that syncs through a Rust node')
     parser.add_argument('--no-aux', action='store_true', help='cluster: without the pair of followers behind proof-rewriting relays')
+    parser.add_argument('--bft-sets', default='cft0,bft1,bft2,bft3,cft9',
+                        help='produce-bft: the configurations to go through (cft0, bft1, bft2, bft3, cft9)')
     parser.add_argument('--aot-cache', default='/tmp/psinode-rs-fixtures-cache/native-aot',
                         help="the C++ nodes' cache of compiled services")
     args = parser.parse_args()
@@ -2645,7 +3775,10 @@ def main():
         os.makedirs(live.out, exist_ok=True)
         {'single': live.single, 'bad': live.bad, 'cluster': live.cluster_phase, 'through': live.through,
          'kill': live.kill_phase, 'http': live.http_phase,
-         'snapshot': live.snapshot_phase, 'snapshot-cluster': live.snapshot_cluster_phase}[args.phase]()
+         'snapshot': live.snapshot_phase, 'snapshot-cluster': live.snapshot_cluster_phase,
+         'produce': live.produce_phase, 'produce-dev': live.produce_dev_phase,
+         'produce-cft': live.produce_cft_phase,
+         'produce-bft': live.produce_bft_phase}[args.phase]()
     except BaseException as e:
         status = 1
         print('FAILED: %r' % (e,), flush=True)

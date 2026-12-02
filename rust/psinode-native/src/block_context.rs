@@ -14,9 +14,13 @@
 //! | `prevAuthServices` | `start` (cleared), `write_revision` (set while two consensus configurations are in force) |
 //! | `nativeSubjective` | `write_revision` (`ConsensusChangeRow`), node-local |
 //!
-//! Not ported (production and the node-local subsystems, plan T18, T23,
-//! T27): `callNextTransaction`, `callRun`, `callTimer`, the UI event ring
-//! and the history indexer, usage metering. The counters of events are kept,
+//! The production side (plan T23) is `call_start_block`, `push_transaction`,
+//! `fits` / `fits_alone`, `call_next_transaction`, `call_preverify` and
+//! `verify_proof_limited`; `callRun` and `callTimer` are in `run_queue.rs`.
+//! Not ported (plan T27, T28): the UI event ring and the history indexer,
+//! usage metering; and a producer's deferral of a transaction whose code is
+//! not compiled yet (`deferUncompiledCode`: this node compiles where it
+//! runs). The counters of events are kept,
 //! because whether a transaction fits a block is objective.
 
 use crate::db::{ConstRevisionPtr, Database, OwnedSession, WriterPtr};
@@ -596,6 +600,81 @@ impl BlockContext {
         Ok(tokens)
     }
 
+    /// T23. C++ `BlockContext::callNextTransaction`: asks the node-local
+    /// `nextTransaction` callback (the transaction queue, `r-transact`) for
+    /// the next transaction a producer should apply. The caller holds a
+    /// write session on the block's database (`ForkDb::next_transaction`).
+    pub fn call_next_transaction(&self) -> Result<Option<SignedTransaction>> {
+        let writer = self.writer()?;
+        let key = psio::to_key(&nt::notify_key(nt::notify_type::NEXT_TRANSACTION));
+        let Some(data) = self.system_context.shared_database.kv_get_subjective(
+            &writer,
+            DbId::NativeSubjective,
+            &key,
+        )?
+        else {
+            // "nextTransaction not set"
+            return Ok(None);
+        };
+        if psio::validate_pssz::<NotifyRow>(&data).is_err() {
+            log::warn!(target: "transaction", "invalid nextTransaction row");
+            return Ok(None);
+        }
+        let row: NotifyRow = psio::from_pssz_trusted(&data);
+        let old_is_producing = self.is_producing.replace(true);
+        let this = self.rc();
+        let mut found = None;
+        for a in &row.actions {
+            if a.sender != AccountNumber::default() || !a.rawData.is_empty() {
+                log::warn!(target: "transaction", "Invalid nextTransaction callback");
+                continue;
+            }
+            let action = Action {
+                sender: AccountNumber::default(),
+                service: a.service,
+                method: a.method,
+                rawData: psio::to_pssz(&()),
+            };
+            let tc = TransactionContext::new(
+                &this,
+                Rc::new(SignedTransaction::default()),
+                DbMode::callback(),
+            );
+            let result = (|| -> Result<Vec<u8>> {
+                let session = self.db.start_write(writer.clone())?;
+                tc.exec_non_trx_action(0, action)?;
+                session.commit()?;
+                Ok(tc
+                    .transaction_trace
+                    .borrow()
+                    .action_traces
+                    .last()
+                    .map(|t| t.raw_retval.clone())
+                    .unwrap_or_default())
+            })();
+            match result {
+                Err(e) => {
+                    tc.set_failed();
+                    log::warn!(target: "transaction", "nextTransaction failed: {e}");
+                }
+                Ok(retval) => {
+                    if psio::validate_pssz::<Option<SignedTransaction>>(&retval).is_ok() {
+                        let result: Option<SignedTransaction> = psio::from_pssz_trusted(&retval);
+                        if result.is_some() {
+                            found = result;
+                            break;
+                        }
+                    } else {
+                        log::warn!(target: "transaction",
+                            "failed to deserialize result of {}::{}", a.service, a.method);
+                    }
+                }
+            }
+        }
+        self.is_producing.set(old_is_producing);
+        Ok(found)
+    }
+
     pub fn make_transaction_merkle(&self) -> Result<Checksum256> {
         psibase::trx_merkle_root(&self.current.borrow().transactions)
             .map_err(|e| Error::msg(e.to_string()))
@@ -745,6 +824,20 @@ impl BlockContext {
         error_context: Option<&BlockContext>,
         token: &Checksum256,
     ) -> (TransactionTrace, Result<()>) {
+        self.verify_proof_limited(trx, i, None, error_context, token)
+    }
+
+    /// T23. `verifyProof` with its `watchdogLimit` argument: a producer
+    /// bounds the verification of a proof it took from its queue
+    /// (`ForkDb::pushTransaction`, `proof-timeout-ms`).
+    pub fn verify_proof_limited(
+        &self,
+        trx: &Rc<SignedTransaction>,
+        i: usize,
+        watchdog_limit: Option<std::time::Duration>,
+        error_context: Option<&BlockContext>,
+        token: &Checksum256,
+    ) -> (TransactionTrace, Result<()>) {
         let id = psibase::sha256(trx.transaction.bytes());
         let mut trace = TransactionTrace {
             action_traces: Vec::new(),
@@ -769,6 +862,9 @@ impl BlockContext {
                 }
             }
             let t = TransactionContext::new(&self.rc(), trx.clone(), DbMode::verify());
+            if let Some(limit) = watchdog_limit {
+                t.set_watchdog(limit);
+            }
             let mut result = t.exec_non_trx_action(0, act);
             if result.is_ok() && !t.subjective_data.borrow().is_empty() {
                 result = Err(Error::msg("proof called a subjective service"));
