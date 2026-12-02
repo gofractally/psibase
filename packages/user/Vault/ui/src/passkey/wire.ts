@@ -79,6 +79,8 @@ export type PasskeyOp =
      * account's settings can say so where the key is replaced. `{}` if not.
      */
     | { op: "pk/terminal"; account: string }
+    /** The account is signed out of this browser: the vault forgets the signing key it kept for it, whichever it is. */
+    | { op: "pk/forget-account"; account: string }
     | { op: "pk/relabel"; userId: string; label: PasskeyLabel }
     | { op: "pk/discard"; credentialId: string };
 

@@ -67,6 +67,7 @@ import {
     type Unlocked,
     accountOfUserId,
     canDiscardPasskey,
+    forgetVaultKey,
     canLookUpSilently,
     fetchChainId,
     discardPasskey,
@@ -534,6 +535,9 @@ const signOutEverywhere = async () => {
     // brings them back at the next sign-in.
     for (const account of loadDevice().accounts) {
         await forgetAccount(account.name).catch((e) => console.warn(e));
+        // And whatever key the vault kept for it: the plugins forget the
+        // key the chain has now, and the vault's may be an older one.
+        await forgetVaultKey(account.name);
     }
     window.localStorage.removeItem(APPS_KEY);
     // Nothing is kept that says who was here: not the name, and not which

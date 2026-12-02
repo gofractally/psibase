@@ -92,6 +92,17 @@ export const warmSupervisor = (): void => {
 export const terminalNote = (account: string): Promise<TerminalNote> =>
     ask<TerminalNote>({ op: "pk/terminal", account }).catch(() => ({}));
 
+/**
+ * The account is signed out of this browser: the vault forgets the signing
+ * key it kept for it, whichever key that is (the plugins can only name the
+ * key the chain has now, and the one kept may be older).
+ */
+export const forgetVaultKey = (account: string): Promise<void> =>
+    ask<unknown>({ op: "pk/forget-account", account }).then(
+        () => undefined,
+        (e) => console.warn("The vault did not forget the key:", e),
+    );
+
 export class Unsupported extends Error {}
 export class Cancelled extends Error {}
 /** What was kept for the passkey is gone (ten minutes, or released): it is asked for again. */

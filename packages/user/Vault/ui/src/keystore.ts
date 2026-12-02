@@ -115,6 +115,20 @@ const accountRecord = async (account: string, chain: string): Promise<Kept | und
     return undefined;
 };
 
+/**
+ * Forgets the active key kept for `account` on this chain, whichever key it
+ * is: when the account is signed out of this browser. (By account, not by
+ * public key: the key kept here may be one from before the account's
+ * signing key was replaced, which nobody else can name.)
+ */
+export const forgetAccountKey = async (account: string): Promise<void> => {
+    const chain = bytesToHex(await chainId());
+    for (const id of await store.idsWith("key:")) {
+        const kept = await store.getRecord<Kept>(id);
+        if (kept?.account === account && kept.chain === chain) await store.deleteRecord(id);
+    }
+};
+
 /** Whether an account's active key is kept here, under its vault. Nothing is opened to say so. */
 export const holdsAccountKey = async (account: string): Promise<boolean> =>
     !!(await accountRecord(account, bytesToHex(await chainId())));

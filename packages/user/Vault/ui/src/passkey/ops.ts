@@ -6,7 +6,7 @@
 // goes back is a public key, a signature, ciphertext or a yes: never a
 // private key. The account's active key, which signs its transactions, is
 // put in the vault's key store from here (`adopt`).
-import { keepAccountKey } from "../keystore";
+import { forgetAccountKey, keepAccountKey } from "../keystore";
 import { openWith } from "../session";
 import { type TerminalRecord, getRecord, terminalNoteId } from "../store";
 import {
@@ -223,6 +223,9 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             return {};
         case "pk/discard":
             await discardPasskey(request.credentialId);
+            return {};
+        case "pk/forget-account":
+            await forgetAccountKey(String(request.account));
             return {};
         case "pk/terminal": {
             const note = await getRecord<TerminalRecord>(terminalNoteId(bytesToHex(await fetchChainId()), String(request.account)));
