@@ -532,7 +532,12 @@ async fn token_named(name: &str) -> Result<api::TokenInfo> {
 
 fn sent(what: &str, receipt: &api::Receipt) -> String {
     let short: String = receipt.transaction.chars().take(12).collect();
-    format!("{what}  ·  transaction {short}…")
+    // The block the transaction is in: what it changed shows here when
+    // that block's events have come (a moment later), not before.
+    match receipt.block {
+        Some(block) => format!("{what}  ·  transaction {short}…  ·  in block {block}"),
+        None => format!("{what}  ·  transaction {short}…"),
+    }
 }
 
 /// `-` stands for an empty word.

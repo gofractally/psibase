@@ -169,7 +169,7 @@ fn the_send_form_turns_keys_into_one_command() {
     assert_eq!(asked[0].method, "send");
     let send = psio::from_pssz::<args::send>(&asked[0].body).unwrap();
     assert_eq!((send.token, send.to.as_str(), send.amount.as_str(), send.require_ack), (1, "bob", "2.5", false));
-    let receipt = api::Receipt { request: 1, transaction: "ab".repeat(32) };
+    let receipt = api::Receipt { request: 1, transaction: "ab".repeat(32), block: None };
     let (frame, _) = reply(&asked[0], &receipt);
     assert!(frame.unwrap().contains("Sent 2.5 PSI to bob"));
 }

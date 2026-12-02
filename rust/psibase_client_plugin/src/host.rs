@@ -97,6 +97,11 @@ crate::interface! {
         /// [`crate::stamp`]). Use [`read`]. A client that has no such
         /// service answers "the host has no service": then use `query`.
         fn read(request: Query) -> crate::stamp::Stamped;
+        /// The same, of block `at_least` or later: an answer the node
+        /// stamps with an earlier block is asked for again by the client
+        /// (a bounded number of times; then it is given as it is, and its
+        /// stamp says so). Use [`read_at`].
+        fn read_at(request: Query, at_least: u32) -> crate::stamp::Stamped;
         /// The same query on the event socket: answered at a block, then
         /// followed by the service's events from the next block on. Use
         /// [`subscribe`].
@@ -159,6 +164,15 @@ pub async fn query(text: impl Into<String>) -> Result<String> {
 /// tell an answer that is older than what it holds.
 pub fn read(query: impl Into<String>) -> Call<crate::stamp::Stamped> {
     proxy().read(Query::graphql(query))
+}
+
+/// A read made BECAUSE of something of block `at_least` (an event of that
+/// block; the plugin's own transaction in it): the answer is of that
+/// block or later. Right in one round trip when the node answers a query
+/// at the block whose events it has sent, and still right when it does
+/// not: the client asks again. The stamp of what comes back tells.
+pub fn read_at(query: impl Into<String>, at_least: u32) -> Call<crate::stamp::Stamped> {
+    proxy().read_at(Query::graphql(query), at_least)
 }
 
 pub fn query_as(content_type: impl Into<String>, body: Vec<u8>) -> Call<Vec<u8>> {

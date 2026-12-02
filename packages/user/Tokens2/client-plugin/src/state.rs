@@ -486,7 +486,7 @@ async fn follow(answered: &mut bool) -> Result<String> {
                         .collect(),
                     None => Vec::new(),
                 });
-                owned_set(owned).await?;
+                owned_set(owned, update.block).await?;
                 let complete = STATE.with(|s| match s.borrow_mut().view.as_mut() {
                     Some(view) => logic::apply_bodies(view, update.block, &update.events),
                     None => true,
@@ -844,14 +844,22 @@ pub fn permission_changed(app: &str, token: u32) {
 /// with the token's details). Nothing is read again on a timer: the
 /// event is the change. (Before the list was read a first time there is
 /// nothing to keep current: the first read will have it.)
-async fn owned_set(changes: Vec<(u32, u8)>) -> Result<()> {
+///
+/// `block`: the block the events are of. A token new to the list is asked
+/// of the node for its details BECAUSE of that event, so the read is of
+/// that block or later (`host::read_at`): an answer of an earlier block,
+/// which would not know a token made in this one, is asked for again by
+/// the client.
+async fn owned_set(changes: Vec<(u32, u8)>, block: u32) -> Result<()> {
     if changes.is_empty() || !STATE.with(|s| s.borrow().owned_read) {
         return Ok(());
     }
     let table = Table::<Owned>::new();
+    let mut changed = false;
     for (token_id, held) in changes {
         if held == tokens2_core::owned::held::NOT {
             table.erase(&token_id).await?;
+            changed = true;
             continue;
         }
         // The row that is there keeps its details (they follow the
@@ -860,16 +868,26 @@ async fn owned_set(changes: Vec<(u32, u8)>) -> Result<()> {
         let (info, nft) = match table.get(&token_id).await? {
             Some(had) => (had.info, had.nft),
             None => {
-                let answer = host::query(logic::token_query(token_id)).await?;
+                let answer = match host::read_at(logic::token_query(token_id), block).await {
+                    Ok(answer) => String::from_utf8(answer.body).map_err(|_| pcp::Error::new("the wallet's answer is not text"))?,
+                    // (A client without that service: the plain read.)
+                    Err(_) => host::query(logic::token_query(token_id)).await?,
+                };
                 match logic::token_from_json(&answer)? {
                     Some((id, info)) => (token_info(&logic::token_details(id, &info)), info.nft),
-                    None => continue,
+                    None => {
+                        pcp::log(&format!("token {token_id} is in the list of owned tokens as of block {block}, and the node does not know it"));
+                        continue;
+                    }
                 }
             }
         };
         table.put(&Owned { token_id, info, ownership_pending: held == tokens2_core::owned::held::OFFERED, nft }).await?;
+        changed = true;
     }
-    emit().owned_changed();
+    if changed {
+        emit().owned_changed();
+    }
     Ok(())
 }
 

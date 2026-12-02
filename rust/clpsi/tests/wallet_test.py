@@ -582,6 +582,9 @@ def c4_issuer(alice, bob):
     a.drain()
     receipt = a.call('create', {'precision': 2, 'max_issued': '1000000'})
     check(len(receipt['transaction']) == 64, 'create: one transaction')
+    # The list follows the service's event (OwnedSet), which comes with the
+    # block the transaction is in: waited for, not read again on a timer.
+    a.wait('owned_changed', 20)
     owned = a.call('owned_tokens', PAGE)['edges']
     check(len(owned) == 1 and owned[0]['node']['ownership_pending'] is False and owned[0]['node']['token']['precision'] == 2,
           'the new token is in the table of owned tokens, kept current')
@@ -649,7 +652,10 @@ def c4_issuer(alice, bob):
 
     # Ownership: bob makes a token and offers it to alice (the offer is
     # bob's own action of the nft service, pushed with the psibase tool).
+    b.call('owned_tokens', PAGE)
+    b.drain()
     b.call('create', {'precision': 0, 'max_issued': '100'})
+    b.wait('owned_changed', 20)
     theirs = b.call('owned_tokens', PAGE)['edges'][0]['node']
     key = bob.home + '/bob.pem'
     open(key, 'w').write(bob.clpsi('key', 'export', 'bob'))
@@ -662,7 +668,9 @@ def c4_issuer(alice, bob):
     a = alice.session(yes=True)
     pending = [e['node'] for e in a.call('owned_tokens', PAGE)['edges'] if e['node']['ownership_pending']]
     check(len(pending) == 1 and pending[0]['token']['id'] == theirs['token']['id'], 'owned_tokens: one offered to alice')
+    a.drain()
     a.call('accept_ownership', {'token': theirs['token']['id']})
+    a.wait('owned_changed', 20)
     check('transaction for tokens2 (origin tokens2, the user is asked): nft.debit' in log_of(alice),
           'accept_ownership: the nft service\'s action, added by its plugin')
     check(not [e for e in a.call('owned_tokens', PAGE)['edges'] if e['node']['ownership_pending']] and
@@ -1543,6 +1551,13 @@ def c16_block_tags(alice):
         p.call('profile', {'account': 'bob'})
         check(p.call('my_profile')['display_name'] == name, 'and still so after another read')
     p.close()
+    # Another process reads this one's write: a token made by one call is
+    # in the list the next call reads, no earlier than the block it is in.
+    had = len(alice.call('tokens2', 'owned_tokens', PAGE)['edges'])
+    made, block = alice.call_applied('tokens2', 'create', {'precision': 1, 'max_issued': '10'})
+    check(made.get('block') == block and block > 0, 'create says the block its transaction is in: %s' % made.get('block'))
+    listed = alice.call('tokens2', 'owned_tokens', PAGE, at_least=block)['edges']
+    check(len(listed) == had + 1, 'owned_tokens --at-least-block %d in another process has the new token: %d -> %d' % (block, had, len(listed)))
     # The same in Resources: what the buffer is set to is what a read at once says.
     dev = alice.dev
     alice.dev = dev + ['--dev', 'vserver=' + APPS + '/vserver']

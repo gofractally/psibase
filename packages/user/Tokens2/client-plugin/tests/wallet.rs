@@ -532,9 +532,17 @@ fn the_list_of_owned_tokens_follows_the_services_owned_set_events_and_nothing_is
     let alice = account("alice");
     let out = block(subscription, 41, vec![Event::OwnedSet { account: alice, token: 9, held: 1 }]);
     assert!(out.iter().all(|e| e.method != "sleep"), "no timer");
-    let asked = one(out, "query");
-    assert!(query_of(&asked).contains("token(tokenId: 9)"), "{}", query_of(&asked));
-    broker::reply(plugin, asked.request, OK, psio::to_pssz(&format!(r#"{{"data":{{"token":{}}}}}"#, token(9, "dog")).into_bytes()));
+    // The read is made because of an event of block 41: it asks for that
+    // block or later (the client asks again while the node answers below it).
+    let asked = one(out, "read_at");
+    let read = psio::from_pssz::<args::read_at>(&asked.body).unwrap();
+    assert_eq!(read.at_least, 41);
+    assert!(String::from_utf8(read.request.body).unwrap().contains("token(tokenId: 9)"));
+    let answer = psibase_client_plugin::stamp::Stamped {
+        body: format!(r#"{{"data":{{"token":{}}}}}"#, token(9, "dog")).into_bytes(),
+        block: Some(psibase_client_plugin::stamp::Stamp { number: 41, id: "ab".repeat(32) }),
+    };
+    broker::reply(plugin, asked.request, OK, psio::to_pssz(&answer));
     let out = sent();
     assert!(events_of(&out).contains(&"owned_changed"));
     let list: Connection<api::OwnedToken> = call("owned_tokens", psio::to_pssz(&(Page::first(10),))).unwrap();
@@ -542,7 +550,7 @@ fn the_list_of_owned_tokens_follows_the_services_owned_set_events_and_nothing_is
     assert_eq!(rows, [(7, false, 107), (9, true, 109)]);
     // She takes it: controlled. Then she gives token 7 away: gone. Neither asks the node anything.
     let out = block(subscription, 42, vec![Event::OwnedSet { account: alice, token: 9, held: 2 }, Event::OwnedSet { account: alice, token: 7, held: 0 }]);
-    assert!(out.iter().all(|e| e.method != "query" && e.method != "sleep"), "{out:?}");
+    assert!(out.iter().all(|e| e.method != "query" && e.method != "read_at" && e.method != "sleep"), "{out:?}");
     assert!(events_of(&out).contains(&"owned_changed"));
     let list: Connection<api::OwnedToken> = call("owned_tokens", psio::to_pssz(&(Page::first(10),))).unwrap();
     let rows: Vec<(u32, bool)> = list.edges.iter().map(|e| (e.node.token.id, e.node.ownership_pending)).collect();
