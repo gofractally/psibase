@@ -541,9 +541,10 @@ in every phase ("Results of the HTTP merge").
 is the node's to do): TLS (`server::TlsAcceptor` is a trait nobody fills);
 `mount` and file replies; `socketOpen`; the log stream
 `/native/admin/log`; the hand-over of a WebSocket to the peer manager
-(`/p2p`); UI events; usage metering; the key endpoints (they answer "this
-node holds no keys": the node's keys of `--key` are not given to the HTTP
-side); `push_boot` (answers "this node does not produce blocks");
+(`/p2p`); UI events; usage metering; the PKCS #11 key endpoints
+(`keys/devices`, `keys/unlock`, `keys/lock` answer as a node without a
+module; `GET` and `POST /native/admin/keys` and `push_boot` are wired
+since T23: "Production");
 `on_host_config` (a configuration change through x-admin changes the idle
 timeout and nothing else: the config file is not rewritten, loggers and
 listeners are not reloaded); restart.
@@ -1523,9 +1524,10 @@ existing crate; nothing in one was "fixed".
   The protocol is symmetric after the WebSocket upgrade, and the sender
   never depends on who dialled, so nothing is expected to change; but it
   was not run.
-* **A Rust producer signing state checksums** (`on_state_checksum` signs
-  as `me` in the C++): needs a prover and block production (plan T21,
-  T23). The Rust node records what others sign.
+* (Done since, with T23: a Rust producer signs state checksums; C++ nodes
+  verified every one of them and `create-snapshot` of a Rust producer's
+  directory is byte-identical to that of its C++ followers'.
+  "Production".)
 * **A snapshot taken while the chain is in joint consensus** (the sender
   then sends every header after the change started;
   `prevAuthServices` of the loaded node): from reading; no run produced
@@ -2697,32 +2699,33 @@ are counted per group; a producer in both groups with two keys signs with
 each (`for_each_key`). Run live: 1 -> 3 CFT producers, CFT -> BFT, three
 BFT sets, BFT -> CFT, each with Rust producers in the old and the new set.
 
-### Results (2026-12-02, final binary; logs `/tmp/psinode-rs-prod-build/live-*.log`)
+### Results (2026-12-02, final binary; logs `/tmp/psinode-rs-prod-build/live-fin-*.log`)
 
 All with `live/sync_live.py` against the frozen C++ reference, every node
 on a unix socket, the Rust node a debug build. A Rust node has no listener
 (T20 is another branch): **it dials the C++ nodes** (`--peer`); two Rust
 producers reach each other through a C++ node that does not produce (the
-hub).
+hub). The numbers are those of the last run of each phase, all with the
+same binary (the earlier runs, and what each found, are in `PROGRESS.md`).
 
-**`--phase produce --follow-seconds 60 --seed 20261206` (run 6): 38
-checks, 0 failed.** By acceptance item:
+**`--phase produce --follow-seconds 60 --seed 20261211`: 39 checks, 0
+failed.** By acceptance item:
 
 1. *A C++ node validates every block of a chain booted and produced by the
    Rust node.* `psibase boot` (Minimal, Explorer, AuthSig, TokenUsers)
    against the Rust node's `push_boot`; then the `single` activity through
    its HTTP: 171 steps, 0 failed (accounts, a transaction signed by an
    account key, a package install, token actions, 20 transfers, 8
-   transactions that must fail, the native conformance cases, an
-   endless loop, **a producer key rotation**: two changes of consensus,
-   blocks signed from the first on). C++ node 1, dialled before the boot,
-   followed from genesis: 142 blocks accepted with the ids the Rust
-   producer logged, none rejected, nothing above info in its log, **112
-   of 112 state checksums verified against the Rust producer's
+   transactions that must fail, the native conformance cases, an endless
+   loop, **a producer key rotation**: two changes of consensus, blocks
+   signed from the first on). C++ node 1, dialled before the boot,
+   followed from genesis: 141 blocks accepted with the ids the Rust
+   producer logged, none rejected, nothing above info in its log, **110
+   of 110 state checksums verified against the Rust producer's
    signature**. States byte-identical: the Rust producer's own dump, its
-   database read by the C++ `psitest`, C++ node 1 and C++ node 2 (1,259
-   rows, 38,769,156 bytes); `psibase create-snapshot` of the three
-   directories byte-identical (39,524,122 bytes; the file has the signed
+   database read by the C++ `psitest`, C++ node 1 and C++ node 2 (1,257
+   rows, 38,769,108 bytes); `psibase create-snapshot` of the three
+   directories byte-identical (39,524,074 bytes; the file has the signed
    checkpoint).
 2. *The same transactions to a C++ producer.* The same activity on a C++
    producer of a second chain booted the same way: the same 163 steps
@@ -2733,16 +2736,16 @@ checks, 0 failed.** By acceptance item:
    transaction itself as the data of the root action and of `exectrx`
    (320), what `transact::currentblock` returns (462), the measured CPU
    time in `getcputime` / `usecpu...` (142), the transaction id in
-   `verifysys` (2), the size of the status row in `kvNotify` (146).
-   Packing: on each chain every applied transaction (71) is in exactly
-   one block, none of the 93 refused or failed is in any; they are in the
-   chain in push order; and each is in the block that was open while the
-   node answered the push (block N is open between the "Produced block"
-   lines of N-1 and N). So which block holds a transaction follows from
-   when it was pushed: Rust 71 transactions in 14 blocks (at most 11 in
-   one), C++ 71 in 11 (at most 17): the Rust node, a debug build that
-   executes on one thread, takes longer per push, so the same pushes
-   spread over more blocks.
+   `verifysys` (2), the size of the status row in `kvNotify` (146; "In
+   the C++", 6). Packing: on each chain every applied transaction (71) is
+   in exactly one block, none of the 93 refused or failed is in any; they
+   are in the chain in push order; and each is in the block that was open
+   while the node answered the push (block N is open between the
+   "Produced block" lines of N-1 and N). So which block holds a
+   transaction follows from when it was pushed: Rust 71 transactions in
+   14 blocks (at most 12 in one), C++ 71 in 12 (at most 17): the Rust
+   node, a debug build that executes on one thread, takes longer per
+   push, so the same pushes spread over more blocks.
 3. *The psibase command line* (frozen reference) against the Rust
    producer: `boot`, `create` (an account, an account with a key, a
    transaction signed with that key), `install` (twice), `push` (a token
@@ -2753,60 +2756,66 @@ checks, 0 failed.** By acceptance item:
    dev chain is byte-identical on its C++ follower (4,511 rows,
    61,844,758 bytes); every psibase command has the same exit status and
    last line on both (the dev chain refuses what needs `root`'s
-   authorization: on both). `psibase boot` took 58 s against the Rust
+   authorization: on both). `psibase boot` took 54 s against the Rust
    node and 15 s against the C++ node.
 4. *The chain replays.* C++ node 2 started empty when the chain was 72
    blocks long, its only peer the Rust producer: synced from genesis in
    4 s, then followed; same ids, same state, same snapshot file as above;
-   it verified the 66 checkpoints of the blocks produced while it was
-   connected (a signed checksum is broadcast once). `psinode-replay` on
-   `create-snapshot --blocks` of the Rust producer's directory: 138
-   blocks, 336 transactions, 110 block signatures verified, block ids,
+   it verified the 66 checkpoints of the blocks produced from its start
+   on (a signed checksum is broadcast once). `psinode-replay` on
+   `create-snapshot --blocks` of the Rust producer's directory: 137
+   blocks, 329 transactions, 108 block signatures verified, block ids,
    signed checksum and state equal.
 5. *kill -9 mid-production*, twice, at a random moment of a block: the
    restart recovered the store, read a head not behind the last block it
-   had logged as produced (once one block ahead: the block was stored and
-   the node was killed before it logged it), elected itself (term + 1) and
-   produced on; over 142 blocks and 3 starts never two blocks at one
-   height; both C++ nodes ended on its last block. SIGTERM mid-production:
-   exit status 0 in 0.15 s.
+   had logged as produced, elected itself (term + 1) and produced on;
+   over 141 blocks and 3 starts never two blocks at one height; both C++
+   nodes ended on its last block. SIGTERM mid-production: exit status 0
+   in 0.15 s. Over all runs of the phase: 18 SIGKILLs of a producer, 18
+   recoveries.
 
-Seen in run 5 and understood, not a failure of the node: a producer that
-is killed after it has stored its signature of a state checkpoint and
-before the message has left never sends that signature (see "In the C++",
-below); the follower then has one checkpoint computed and not verified.
+Seen in two of the earlier runs and understood, not a failure of the
+node: a producer that is killed after it has stored its signature of a
+state checkpoint and before the message has left never sends that
+signature ("In the C++", 2); the follower then has one checkpoint
+computed and not verified, and the script says which.
 
-**`--phase produce-cft` (run 2): 44 checks, 0 failed** (run 3 with the
-final end-of-run procedure: see `PROGRESS.md`). CFT sets [ra,ca,cb] ->
+**`--phase produce-cft`: 45 checks, 0 failed.** CFT sets [ra,ca,cb] ->
 [ra,rb,ca] -> [ra,rb,rc] (r: Rust, c: C++), each change pushed to a
-producer and made by joint consensus. Elections: the Rust leader stopped,
-a C++ producer elected (term 1 -> 2, 4 more blocks after 8 s); that C++
-leader stopped, the Rust producer elected (2 -> 3); Rust -> Rust twice
-(3 -> 4, 4 -> 5). A transaction pushed to a producer that is not the
-leader reached the leader (C++ -> Rust leader, Rust -> C++). After every
-stop the others' irreversible block passed the head of that moment. At the
-end the 3 Rust producers, the 2 C++ producers and the hub had committed
-the same 126 blocks, their state was byte-identical (1,060 rows), each
-had verified 48 or 49 state checksums signed by the three producers, and
-no C++ node had logged anything above info about a peer, a block or
-consensus except "Wrong message type" (the next paragraph).
+producer and made by joint consensus. Five leaders stopped, each time
+the others elected one and 4 more blocks were there after 7 to 15 s:
+Rust -> C++ (term 1 -> 2), C++ -> C++ (2 -> 3), Rust -> C++ (4 -> 5),
+C++ -> Rust (5 -> 7: one election failed first), Rust -> Rust (7 -> 8);
+in the other runs also C++ -> Rust at once. A transaction pushed to a
+producer that is not the leader reached the leader where the two are
+neighbours (C++ -> Rust leader, Rust -> C++ leader). After every stop
+the others' irreversible block passed the head of that moment. At the
+end the 3 Rust producers, the 2 C++ producers and the hub were on block
+113 with the same 110 committed blocks, their state byte-identical (1,054
+rows, 35,358,705 bytes), each had verified 42 to 44 state checksums
+signed by the three producers, and no C++ node had logged anything above
+info about a peer, a block or consensus except "Wrong message type" ("In
+the C++", 5). Blocks of the final chain by producer: ra 36, rb 26, ca 20,
+rc 16, cb 14.
 
-**`--phase produce-bft --seed 20261205` (run 3): 74 checks, 0 failed.**
-CFT [ra,ca,cb] -> BFT [ra,ca,cb,cc] -> BFT [ra,rb,ca,cb] -> BFT
-[ra,rb,rc,ca] -> CFT [ra,rb,ca]: five changes of consensus, each a joint
-consensus with Rust producers in the old and the new set. View changes:
-six leaders stopped (three Rust, three C++), each time term + 1, the next
-producer in account order led (Rust or C++) and 4 more blocks were there
-after 14 s (the 10 s timer). SIGKILL of a Rust producer that did not lead,
-mid-round, in two of the BFT sets: it came back, caught up, the chain went
-on. Irreversibility passed the head on the hub and on every running
-producer after every step. At the end all 7 nodes on block 195 with the
-same 192 committed blocks, state byte-identical (1,101 rows, 35,360,121
-bytes), 75 to 80 state checksums verified on each. Blocks of the final
-chain by producer: ra 104, ca 36, cb 27, rb 14, rc 13. **What the Rust
-producers signed**, from their logs over all starts: ra 106 prepares and
-97 commits, rb 74 and 73, rc 38 and 33; never two different blocks at one
-height in one term.
+**`--phase produce-bft --seed 20261212`: 72 checks, 0 failed.** CFT
+[ra,ca,cb] -> BFT [ra,ca,cb,cc] -> BFT [ra,rb,ca,cb] -> BFT
+[ra,rb,rc,ca] -> CFT [ra,rb,ca]: four changes of consensus after the
+first, each a joint consensus with Rust producers in the old and the new
+set. View changes: four BFT leaders stopped (two Rust, two C++), each
+time term + 1, the next producer in account order led (Rust or C++) and
+4 more blocks were there after 14 s (the 10 s timer); then a CFT
+election. SIGKILL of a Rust producer that did not lead, mid-round, in
+each of the three BFT sets: it came back, caught up, the chain went on.
+Irreversibility passed the head on the hub and on every running producer
+after every step. At the end all 7 nodes on block 151 with the same 148
+committed blocks, state byte-identical (1,081 rows, 35,359,577 bytes),
+59 to 63 state checksums verified on each. Blocks of the final chain by
+producer: ra 71, ca 26, cb 14, rb 14, rc 13, cc 12. **What the Rust
+producers signed**, from their logs over all starts: ra 88 prepares and
+83 commits, rb 64 and 63, rc 38 and 34; never two different blocks at one
+height in one term. (Four runs of the phase in all; in the other three:
+106/97, 74/73, 38/33 and similar; six leaders stopped in one of them.)
 
 **`tests/bft_producer.rs`** (offline, scripted peers): the node is
 producer `b` of a BFT set of four, the test is the three others. It
@@ -2819,9 +2828,11 @@ quorum); when the others move to the next term with that block as their
 best prepared, the node follows and prepares the new leader's block on
 that fork.
 
-**The earlier phases** (`single`, `bad`, `cluster`, `through`, `kill`,
-`http`, `snapshot`, `snapshot-cluster`) with the final binary: in
-`PROGRESS.md`, "Production".
+**The earlier phases** with the same binary, all checks passed: `single`
+32, `bad` 34, `cluster` 17, `through` 7, `kill` 22, `http` 4, `snapshot`
+64, `snapshot-cluster` 34 (numbers in `PROGRESS.md`, "Production"). The
+capture replays (7) and the snapshot tests (8) pass with it; clippy
+`-D warnings` is clean for `psinode` and `psinode-native`.
 
 ### In the C++ (reproduced as it is; found while porting production)
 
@@ -2967,11 +2978,10 @@ What it needs:
 
 Branch `rust-node-snapshot` is merged ("Snapshots (plan T26)", "Results of
 the snapshot merge"). What is left of T26 is in that section's "Not
-verified" and in the plan: the node *making* a snapshot file and *signing*
-a state checkpoint (it verifies and relays them; signing needs the prover
-of T23), and truncating its block log. What the two other tasks should
+verified" and in the plan: the node *making* a snapshot file (the C++
+`psibase create-snapshot` reads a Rust producer's directory and writes the
+file its C++ followers' directories give: "Production") and truncating
+its block log. Signing a state checkpoint is done (T23). What the two other tasks should
 know about it: `initialize_database` (the node-local services) runs at the
 first start of a database that `psinode-rs-load-snapshot` made, which the
-live phases exercise (a loaded directory is then started with HTTP on);
-and a producing node (T23) is what turns `should_make_snapshot` into a
-signed `StateChecksumMessage` of its own.
+live phases exercise (a loaded directory is then started with HTTP on).

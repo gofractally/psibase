@@ -515,4 +515,40 @@ signs), `block_context.rs` (`call_next_transaction`,
 | C3 | produce-bft run 3 (script: all nodes converge before the comparison) | **74 checks, 0 failed** (`live-bft3.log`): six leaders stopped (three Rust, three C++), SIGKILL twice, all 7 nodes on block 195, state byte-identical (1,101 rows), ra 106 prepares / 97 commits, rb 74 / 73, rc 38 / 33, never two at one height and term |
 | D2 | every phase with the binary of commit `303518418` plus a clippy type alias (`live-old-*.log`, `live-final-produce.log`) | all passed: through 7, bad 34, cluster 17, kill 22 (20 SIGKILLs of followers), http 4 (716 of 726 alike, the 10 known), snapshot 64, snapshot-cluster 34, single 32; produce 39 (`live-final-produce.log`), produce-cft 45, produce-bft 76, produce-dev 13. (One produce run in between, `live-old-produce.log`: 38 checks, 2 failed, both in the script's criteria and both refined: a late C++ node misses the checkpoints signed before its connection was up, measured from the first one it verified; and a C++ node that was writing to the producer when it was killed logs "Broken pipe".) Offline: node workspace 155 passed, 0 failed, 1 ignored; `rust/` (the seven crates) 159 passed, 0 failed, 12 ignored |
 | D3 | found in the final produce run's log: 0.27 s between a block's commit and its leaving, every block | cause: `ForkDb::get_block_id(1)` unpacked the boot block at every new head for a peer that synced from genesis (its `last_received` is block 1, the zero id; the cache of irreversible ids took zero for "unknown"). Measured with temporary timing lines (removed): `on_fork_switch` 266 ms, of which the common ancestor of `last_received` all of it; after the fix the block and the state signature leave in the millisecond of the commit. It also explains why 2 of 16 SIGKILLs hit the "signature stored, not sent" window (it was 0.27 s wide). One line in `psinode-native/src/fork_db.rs` |
-| D4 | every phase again with the final binary (the fix of D3) | running in three streams: `/tmp/psinode-rs-prod-build/live-fin-*.log`, `fin-E.log`, `fin-F.log`, `fin-G.log` |
+| D4 | every phase again with the final binary (the fix of D3; `/tmp/psinode-rs-prod-build/live-fin-*.log`) | **all passed, 0 failed checks**: produce 39 (141 blocks, 110 of 110 checkpoints verified by the C++ follower from genesis, 1,257 rows and `create-snapshot` 39,524,074 bytes byte-identical on the Rust producer and both C++ nodes, 163 of 163 answers equal to a C++ producer's, 2 SIGKILLs, SIGTERM 0.15 s, psinode-replay equal); produce-dev 13 (70 packages, 4,511 rows byte-identical); produce-cft 45 (five leaders stopped, all 6 nodes on block 113, 1,054 rows byte-identical); produce-bft 72 (four BFT leaders stopped, 3 SIGKILLs of Rust producers mid-round, all 7 nodes on block 151, 1,081 rows byte-identical; signed ra 88/83, rb 64/63, rc 38/34 prepares/commits, no two at one height and term); through 7 (a C++ node synced 130 blocks through the Rust node in 25 s, where it took 59 s before D3; 1,238 rows); single 32 (388 ids, 1,511 rows, `create-snapshot` identical); cluster 17 (84 ids, 53 commits, 1,058 rows); bad 34; http 4 (716 of 726, the 10 known); snapshot 64; snapshot-cluster 34; kill 22 (20 SIGKILLs of followers, 20 recoveries; 264 ids, 1,350 rows byte-identical) |
+| D5 | offline, final code | node workspace `cargo test --offline --workspace --no-fail-fast`: 155 passed, 0 failed, 1 ignored (3 new: `tests/bft_producer.rs`; `tests/settings.rs` updated: `producer`, `key`, `proof-timeout-ms` are no longer reported). With the capture (`PSINODE_DIFFTEST_CORPUS=/tmp/psinode-rs-fixtures-full`): replay_capture 7 of 7 (144 s), snapshot 8 of 8. `rust/` (psinode-options, -config, -prover, -net, -storage, -difftest, -admission): 159 passed, 0 failed, 12 ignored. clippy `-D warnings` clean: psinode, psinode-native. (One run of the workspace tests beside three live phases had `psinode-http --test robustness` fail once with "Connection refused"; alone and in the final run it passes; that crate is unchanged.) |
+
+## Judgment calls (production)
+
+The list is in `NOTES.md`, "Production", "Judgment calls": the Rust
+producers dial and a C++ hub connects two of them; `psinode-http` and
+`psinode-net` untouched (callback wrapping, a thread-local for the
+endpoints, a loan of the node for `push_boot`); nothing persisted that the
+C++ does not persist; `verifyMsig` kept; software keys only; no deferral
+of uncompiled code; acceptance 2 as two chains with five named values
+masked; two Rust-only debug log lines; the mixed clusters end by
+restarting every producer without a name; the C++ tests the plan names
+were not run (they need `POST /connect`).
+
+## Every existing file changed (for the merge with `rust-node-integrate`)
+
+`git diff 9d554e53a --stat`: `rust/psinode/src/run.rs` (+54: the HTTP
+hooks and the `nextTransaction` flag before `Http::prepare`,
+`Node::new_producer`, the deadline arm, the transaction arm,
+`flush_production`, the loan around `http.run(job)`, `async_shutdown`; all
+marked `T23`), `src/node.rs` (two fields, `Node::unloaded`,
+`WasmProducerMessage`), `src/http.rs` (2 lines), `src/blocknet.rs`,
+`src/cft.rs` (rewritten), `src/bft.rs`, `src/settings.rs`, `src/lib.rs`,
+`tests/settings.rs`, `live/sync_live.py`, `NOTES.md`, `PROGRESS.md`;
+`rust/psinode-native/src/fork_db.rs`, `block_context.rs`, `prover.rs`,
+`NOTES.md`; notes only: `rust/psinode-http/NOTES.md`,
+`rust/psinode-prover/NOTES.md`, `doc/rust-node-review-notes.md`. New:
+`rust/psinode/src/producer.rs`, `rust/psinode/tests/bft_producer.rs`.
+Not touched: `rust/psinode-http/src`, `rust/psinode-net`,
+`rust/psinode-native/src/socket.rs`.
+
+## Open
+
+In `NOTES.md`, "Production", "Not verified", and "What the next tasks
+need", 1. No unresolved failure: no C++ node rejected a block a Rust node
+produced, in any run.
