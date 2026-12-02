@@ -1845,16 +1845,29 @@ class Live(cc.Capture):
         for cn in cpp_followers:
             self.stable_head(lambda: self.head(cn), seconds=3, timeout=30)
             heads[cn.hostname] = self.head(cn)
-        for cn in cpp_followers:
-            cn.shutdown()
+        # The Rust nodes stop first. A C++ node that is told to shut down
+        # while a peer of its `--peer` list is up dials it again from its
+        # close handler, and then waits for that new connection to end:
+        # it does not exit (the harness kills it after 10 s, which leaves
+        # its database for the next start to recover). Seen with three C++
+        # nodes that peer with each other; nothing of the Rust node's.
         final = {}
         for rs in rust_nodes:
             final[rs.name] = rs.status()
             code = rs.stop(signal.SIGTERM)
             self.check(code == 0, '%s stopped on SIGTERM with status %s' % (rs.name, code))
+        for cn in cpp_followers:
+            cn.shutdown()
+        hung = [cn.hostname for cn in cpp_followers if not re.search(r'\]: Shutdown\s*$', self.cpp_log(cn)[-400:])]
+        if hung:
+            self.note('C++ nodes that did not exit within 10 s of POST /shutdown and were killed: %s' % hung)
+        self.report['cpp_shutdown_hung'] = hung
+        reference_only = ('ce', 'cf', 'cg')
         dump_a = os.path.join(out, 'a.statedump')
         self.cpp_statedump(a.dir, dump_a)
         for cn in cpp_followers:
+            if cn.hostname in hung and cn.hostname in reference_only:
+                continue
             ids = self.cpp_ids(cn)
             common = sorted(set(ids) & set(ids_a))
             differ = [n for n in common if ids[n] != ids_a[n]]

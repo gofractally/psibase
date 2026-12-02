@@ -585,6 +585,25 @@ pub(crate) async fn websocket_session(
             while let Some(Ok(_)) = ws.next().await {}
         })
         .await;
+        teardown(ws).await;
+    }
+    // Beast's `teardown` after the close handshake: this side's half of
+    // the connection is shut down and the peer's end of stream is waited
+    // for, briefly. A connection that is dropped at once instead makes
+    // the peer's own teardown fail (a C++ node then logs "Socket is not
+    // connected" at warning for a close that was orderly).
+    async fn teardown(ws: &mut WebSocketStream<BoxStream>) {
+        let stream = ws.get_mut();
+        let _ = stream.shutdown().await;
+        let mut scratch = [0u8; 4096];
+        let _ = tokio::time::timeout(Duration::from_secs(1), async {
+            while let Ok(n) = stream.read(&mut scratch).await {
+                if n == 0 {
+                    break;
+                }
+            }
+        })
+        .await;
     }
     // Whether the execution side is ready for the next message.
     let mut reading = true;
@@ -644,9 +663,27 @@ pub(crate) async fn websocket_session(
                         while let Some(Ok(_)) = ws.next().await {}
                     })
                     .await;
+                    teardown(&mut ws).await;
                     break;
                 }
-                Some(Err(_)) | None => break,
+                // What the peer sent is not the protocol, or is over the
+                // limits: Beast answers with a close frame that says so
+                // (1002, 1009, 1007) and ends the connection.
+                Some(Err(error)) => {
+                    use tokio_tungstenite::tungstenite::Error;
+                    let code = match &error {
+                        Error::Protocol(_) => Some(CloseCode::Protocol),
+                        Error::Capacity(_) => Some(CloseCode::Size),
+                        Error::Utf8(_) => Some(CloseCode::Invalid),
+                        _ => None,
+                    };
+                    if let Some(code) = code {
+                        let frame = CloseFrame { code, reason: "".into() };
+                        let _ = tokio::time::timeout(Duration::from_secs(1), ws.close(Some(frame))).await;
+                    }
+                    break;
+                }
+                None => break,
             },
             _ = stopped(&mut stop, CLOSING) => {
                 close(&mut ws).await;
