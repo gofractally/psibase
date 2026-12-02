@@ -61,7 +61,11 @@ rust/clpsi/dev-build.sh            # clpsi + the tokens2 modules + the echo test
 ## Test
 
 ```sh
-cd rust && cargo test -p clpsi -p psibase_client_plugin -p psibase_broker    # the screen, the vault, the runtime, the broker
+# Every native test of the client side, in two workspaces:
+cd rust && cargo test -p clpsi -p psibase_client_plugin -p psibase_broker -p psibase_vault    # the screen, the vault's process, the runtime, the broker, the vault
+# Under packages/ a native test NEEDS the host as its target: packages/.cargo/config.toml
+# builds for wasm by default, and without --target the tests are built as wasm and do not run.
+cd packages/user && cargo test -p tokens2-client-plugin -p tokens2-cli-view --target "$(rustc -vV | sed -n 's/host: //p')"   # the plugin and the view against a scripted host
 rust/clpsi/tests/wallet_test.py [--tcp]                    # against a real node; see its header
 ```
 
