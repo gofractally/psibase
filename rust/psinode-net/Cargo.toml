@@ -11,3 +11,21 @@ license.workspace = true
 [dependencies]
 psibase.workspace = true
 psio.workspace = true
+# The peer link (T15). Everything below is already in the workspace lock file
+# at these versions (clpsi uses the same tokio-tungstenite feature set):
+# tokio 1.49, tokio-tungstenite / tungstenite 0.28, futures-util 0.3.30,
+# httparse 1.10, log 0.4, rand 0.9.
+tokio = { version = "1.49", features = ["rt", "net", "io-util", "sync", "time", "macros"] }
+# WebSocket framing only. The HTTP upgrade is written by hand (connector.rs)
+# so that the request is byte for byte the one a C++ node sends; "handshake"
+# is on for the key helpers and because clpsi has it on (one build of the
+# crate for the workspace). No TLS feature: TLS is a trait the caller fills.
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+httparse = "1.10"
+log = "0.4"
+rand = "0.9"
+
+[dev-dependencies]
+tokio = { version = "1.49", features = ["rt-multi-thread", "test-util"] }
+tempfile = "3.10"
