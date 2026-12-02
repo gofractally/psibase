@@ -38,7 +38,18 @@ fn events_of(sent: &[Envelope]) -> Vec<&str> {
 }
 
 fn query_of(read: &Envelope) -> String {
-    String::from_utf8(psio::from_pssz::<args::read>(&read.body).unwrap().request.body).unwrap()
+    let request = match read.method.as_str() {
+        "read_at" => psio::from_pssz::<args::read_at>(&read.body).unwrap().request,
+        _ => psio::from_pssz::<args::read>(&read.body).unwrap().request,
+    };
+    String::from_utf8(request.body).unwrap()
+}
+
+/// The plugin's read of its service: `read_at` (no earlier than the block
+/// its state is as of) once it holds a block, `read` before.
+fn a_read(mut sent: Vec<Envelope>) -> Envelope {
+    let at = sent.iter().position(|e| e.method == "read" || e.method == "read_at").unwrap_or_else(|| panic!("no read in {sent:?}"));
+    sent.remove(at)
 }
 
 fn stamped(body: &str, block: u32) -> Vec<u8> {
@@ -49,6 +60,7 @@ fn stamped(body: &str, block: u32) -> Vec<u8> {
 /// subscription's request and what the plugin sent on the answer.
 fn start(block: u32) -> (u64, Vec<Envelope>) {
     broker::reset();
+    ethbridge_client_plugin::forget_for_tests();
     broker::login(plugin, "alice", "ethbridge", "c0ffee");
     // One subscription: the state's query. Nothing else is asked.
     let out = sent();
@@ -64,8 +76,9 @@ fn start(block: u32) -> (u64, Vec<Envelope>) {
 /// Nobody signed in: one read, no subscription.
 fn start_guest(block: u32) -> Vec<Envelope> {
     broker::reset();
+    ethbridge_client_plugin::forget_for_tests();
     broker::login(plugin, "", "ethbridge", "c0ffee");
-    let read = one(sent(), "read");
+    let read = a_read(sent());
     assert!(!query_of(&read).contains("accountNumber"), "nobody's number is asked for");
     broker::reply(plugin, read.request, OK, stamped(&state_json(99_900_000, "null"), block));
     sent()
@@ -114,7 +127,7 @@ fn the_bridges_events_are_folded_in_and_nothing_is_read_again() {
     // Somebody's withdrawal was asked for: the totals changed.
     let out = block(subscription, 42, vec![state_changed(99_900_000, 801_000, None)]);
     assert_eq!(events_of(&out), ["state_changed", "activity_changed", "synced"]);
-    assert!(out.iter().all(|e| e.method != "read" && e.method != "query"), "an event is folded in, not read after: {out:?}");
+    assert!(out.iter().all(|e| !e.method.starts_with("read") && e.method != "query"), "an event is folded in, not read after: {out:?}");
     let s = summary();
     assert_eq!((s.escrow_text.as_str(), s.block, s.sync.as_str()), ("0.00801000 ETH", 42, sync::LIVE));
     // A batch was made, and this user's withdrawal is in it.
@@ -136,7 +149,7 @@ fn the_bridges_events_are_folded_in_and_nothing_is_read_again() {
 fn an_event_this_version_does_not_know_makes_one_read() {
     let (subscription, _) = start(40);
     let out = block(subscription, 41, vec![logic::body_of(20, vec![1, 2, 3])]);
-    let read = one(out, "read");
+    let read = a_read(out);
     broker::reply(plugin, read.request, OK, stamped(&state_json(5, "null"), 41));
     assert_eq!(summary().reserve_text, "0.00000005 ETH");
 }
@@ -167,8 +180,9 @@ fn when_the_subscription_ends_it_says_stale_and_subscribes_again_at_once() {
 #[test]
 fn nobody_signed_in_reads_once_and_a_summary_before_the_answer_waits_for_it() {
     broker::reset();
+    ethbridge_client_plugin::forget_for_tests();
     broker::login(plugin, "", "ethbridge", "c0ffee");
-    let read = one(sent(), "read");
+    let read = a_read(sent());
     // Asked before the node answered: not answered "nothing yet", and the node is not asked twice.
     broker::request(plugin, VIEW, 7, "summary", psio::to_pssz(&()));
     assert!(sent().is_empty());
@@ -187,14 +201,14 @@ fn nobody_signed_in_reads_once_and_a_summary_before_the_answer_waits_for_it() {
 fn an_answer_of_an_earlier_block_never_replaces_what_is_held() {
     start(40);
     broker::request(plugin, VIEW, 5, "refresh", psio::to_pssz(&()));
-    let read = one(sent(), "read");
+    let read = a_read(sent());
     broker::reply(plugin, read.request, OK, stamped(&state_json(1, "null"), 39));
     let out = sent();
     assert!(!events_of(&out).contains(&"state_changed"), "{out:?}");
     assert_eq!((summary().reserve_text.as_str(), summary().block), ("0.99900000 ETH", 40));
     // One of a later block does (the relay's finality is not in any event: this is how it is learned).
     broker::request(plugin, VIEW, 6, "refresh", psio::to_pssz(&()));
-    let read = one(sent(), "read");
+    let read = a_read(sent());
     broker::reply(plugin, read.request, OK, stamped(&state_json(5, "null"), 41));
     assert_eq!(events_of(&sent()), ["state_changed", "synced", "activity_changed"]);
     assert_eq!((summary().reserve_text.as_str(), summary().block, summary().sync.as_str()), ("0.00000005 ETH", 41, sync::LIVE));
@@ -221,9 +235,12 @@ fn the_deposit_is_described_for_the_users_own_wallet_and_nothing_is_sent() {
 fn my_withdrawals_are_asked_for_by_owner_a_page_at_a_time() {
     start(40);
     broker::request(plugin, VIEW, 9, "withdrawals", psio::to_pssz(&(true, Page::before(10, "7"))));
-    let read = one(sent(), "read");
+    let read = a_read(sent());
     let query = query_of(&read);
     assert!(query.contains(r#"withdrawals(owner: "alice", last: 10, before: "7")"#), "{query}");
+    // Never of a block before the one the state is as of (what an event said is in it).
+    assert_eq!(read.method, "read_at");
+    assert_eq!(psio::from_pssz::<args::read_at>(&read.body).unwrap().at_least, 40);
     let body = r#"{"data":{"withdrawals":{"edges":[
         {"cursor":"3","node":{"id":"3","owner":"alice","address":"aa","amount":"5000000","fee":"1000","created":"10","status":0,"batch":null}}],
         "pageInfo":{"hasNextPage":true,"hasPreviousPage":false,"startCursor":"3","endCursor":"3"}}}}"#;
@@ -234,7 +251,7 @@ fn my_withdrawals_are_asked_for_by_owner_a_page_at_a_time() {
     assert!(page.edges[0].node.can_cancel);
     // Everybody's: no owner in the query.
     broker::request(plugin, VIEW, 10, "withdrawals", psio::to_pssz(&(false, Page::last(5))));
-    assert!(query_of(&one(sent(), "read")).contains("withdrawals(last: 5)"));
+    assert!(query_of(&a_read(sent())).contains("withdrawals(last: 5)"));
     // Mine, signed out: refused without asking the node.
     start_guest(40);
     let refused: Result<Connection<api::Withdrawal>, String> = call("withdrawals", psio::to_pssz(&(true, Page::last(5))));
@@ -243,7 +260,7 @@ fn my_withdrawals_are_asked_for_by_owner_a_page_at_a_time() {
 
 /// Answers the read of what the bridge holds for alice.
 fn answer_held(units: u64) -> Vec<Envelope> {
-    let read = one(sent(), "read");
+    let read = a_read(sent());
     assert!(query_of(&read).contains(r#"heldFor(owner: "alice")"#));
     broker::reply(plugin, read.request, OK, stamped(&format!(r#"{{"data":{{"heldFor":"{units}"}}}}"#), 41));
     sent()
@@ -264,7 +281,7 @@ fn a_withdrawal_takes_what_the_bridge_holds_and_asks_the_wallet_only_for_what_is
     broker::reply(plugin, submit.request, OK, psio::to_pssz(&host::Applied { id: "ab".repeat(32), block: Some(Stamp { number: 45, id: String::new() }) }));
     // Live: its effect comes by the bridge's events; nothing is read again.
     let out = sent();
-    assert!(out.iter().all(|e| e.method != "read"), "{out:?}");
+    assert!(out.iter().all(|e| !e.method.starts_with("read")), "{out:?}");
     let receipt: api::Receipt = psio::from_pssz(&out.iter().find(|e| e.in_reply_to == Some(11)).unwrap().body).unwrap();
     assert_eq!(receipt.block, 45);
     assert_eq!(events_of(&block(subscription, 45, vec![state_changed(99_900_000, 801_000, None)])), ["state_changed", "activity_changed", "synced"]);
@@ -332,7 +349,7 @@ fn a_command_and_what_is_held_for_the_user_are_for_this_apps_own_view() {
     for (method, args) in [("make_batch", psio::to_pssz(&())), ("held", psio::to_pssz(&())), ("withdraw", psio::to_pssz(&("0x12".to_string(), "1".to_string())))] {
         broker::request(plugin, "evil", 20, method, args);
         let out = sent();
-        assert!(out.iter().all(|e| e.method != "submit" && e.method != "read" && e.method != "tx_open"), "{method}: {out:?}");
+        assert!(out.iter().all(|e| e.method != "submit" && !e.method.starts_with("read") && e.method != "tx_open"), "{method}: {out:?}");
         assert_eq!(out.iter().find(|e| e.in_reply_to == Some(20)).unwrap().method, ERROR, "{method}");
     }
     // Nobody signed in.
