@@ -52,6 +52,10 @@ pub struct FreeSymbol {
 interface! {
     pub trait Api = "symbol" {
         fn login(user: String, service: String, chain: String);
+        /// What the app says of itself on the user's landing page (the
+        /// convention of `psibase_client_plugin::card`): for this app's
+        /// own view and for the landing page's plugin, nobody else.
+        fn card() -> psibase_client_plugin::card::Card;
 
         // ---- reads, for anybody ----
         /// What `name` would cost now, and whether it can be bought.

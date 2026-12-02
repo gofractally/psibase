@@ -166,6 +166,46 @@ impl Node {
         Ok(serde_json::from_str(&reply.text().await?)?)
     }
 
+    /// A guest's token: for nobody in particular, on a node that answers
+    /// only whom it can tell apart (the identity gate). The node gives one
+    /// to whoever proves a key: a key made here for the occasion and
+    /// thrown away (it is nobody's; the user's keys, and the vault, have
+    /// no part in it). With it a client that nobody is signed in to is
+    /// told of blocks and can read what is public.
+    pub async fn guest_login(&self) -> Result<String> {
+        use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
+        let random = ring::rand::SystemRandom::new();
+        let document = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &random).map_err(|_| anyhow!("making a key"))?;
+        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, document.as_ref(), &random).map_err(|_| anyhow!("making a key"))?;
+        // SubjectPublicKeyInfo of a P-256 key: the header, then the point.
+        let mut key = hex_bytes("3059301306072a8648ce3d020106082a8648ce3d030107034200");
+        key.extend_from_slice(pair.public_key().as_ref());
+        let exp = chrono::Utc::now().timestamp() + 60;
+        let message = format!("psibase guest login\n{}\n{exp}", self.root_host());
+        // The node takes an s in the lower half of the order only.
+        let half = hex_bytes("7fffffff800000007fffffffffffffffde737d56d38bcf4279dce5617e3192a8");
+        let signature = loop {
+            let signature = pair.sign(&random, message.as_bytes()).map_err(|_| anyhow!("signing"))?;
+            if signature.as_ref()[32..] <= half[..] {
+                break signature;
+            }
+        };
+        let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let body = format!(r#"{{"key":"{}","exp":{exp},"sig":"{}"}}"#, hex(&key), hex(signature.as_ref()));
+        let reply = self
+            .client
+            .post(self.url("transact", "/guest-login")?)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json")
+            .body(body)
+            .send()
+            .await?;
+        if !reply.status().is_success() {
+            bail!("no guest token ({}): {}", reply.status(), reply.text().await.unwrap_or_default());
+        }
+        Ok(reply.json::<LoginReply>().await?.access_token)
+    }
+
     /// Signs in: the node checks a signed `loginSys` that is never
     /// broadcast, and answers with a bearer token.
     pub async fn login(&self, user: AccountNumber, sign: impl FnOnce(Transaction) -> Result<Vec<u8>>) -> Result<String> {
@@ -265,4 +305,8 @@ impl Node {
         let name = pki_types::ServerName::try_from(host.to_string())?;
         Ok(tokio_rustls::TlsConnector::from(Arc::new(config)).connect(name, tcp).await?)
     }
+}
+
+fn hex_bytes(text: &str) -> Vec<u8> {
+    (0..text.len() / 2).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap_or(0)).collect()
 }

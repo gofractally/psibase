@@ -34,6 +34,7 @@
 //! ([`rt::testing`]), so a module's logic is tested with `cargo test`.
 
 pub mod call;
+pub mod card;
 pub mod envelope;
 pub mod host;
 mod macros;

@@ -139,6 +139,22 @@ impl ApiHandler for Symbol {
         Ok(())
     }
 
+    async fn card(&self) -> Result<psibase_client_plugin::card::Card> {
+        use psibase_client_plugin::card::{self, Card};
+        if !card::for_this_caller() {
+            return Err(psibase_client_plugin::Error::new("a card is for the landing page"));
+        }
+        let mut card = Card { title: "Symbols".to_string(), lines: vec!["Names for tokens".to_string()], ..Card::default() };
+        if !host::user().is_empty() {
+            let free = self.free_symbols(Page::first(10)).await?;
+            if !free.edges.is_empty() {
+                let more = if free.page_info.has_next_page { "+" } else { "" };
+                card.lines.push(format!("You hold {}{more} on no token yet", free.edges.len()));
+            }
+        }
+        Ok(card)
+    }
+
     async fn quote(&self, name: String) -> Result<Quote> {
         quote_of(&name).await
     }

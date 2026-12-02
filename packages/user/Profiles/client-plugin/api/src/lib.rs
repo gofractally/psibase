@@ -84,6 +84,10 @@ pub struct Granted {
 interface! {
     pub trait Api = "profiles" {
         fn login(user: String, service: String, chain: String);
+        /// What the app says of itself on the user's landing page (the
+        /// convention of `psibase_client_plugin::card`): for this app's
+        /// own view and for the landing page's plugin, nobody else.
+        fn card() -> psibase_client_plugin::card::Card;
 
         /// An account's profile; none if it has made none. From another
         /// app's plugin: with the user's permission, asked for the first

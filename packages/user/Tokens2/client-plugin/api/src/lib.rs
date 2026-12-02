@@ -337,6 +337,10 @@ interface! {
         /// Who, as of which block, how many of what. Waits for the first
         /// answer from the node.
         fn summary() -> Summary;
+        /// What the app says of itself on the user's landing page (the
+        /// convention of `psibase_client_plugin::card`): for this app's
+        /// own view and for the landing page's plugin, nobody else.
+        fn card() -> psibase_client_plugin::card::Card;
         /// The user's balances by token number, each with its token's details.
         fn balances(page: Page) -> Connection<BalanceLine>;
         /// Transfers that wait, either way.

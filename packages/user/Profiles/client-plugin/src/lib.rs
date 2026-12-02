@@ -176,6 +176,27 @@ impl ApiHandler for Profiles {
         Ok(())
     }
 
+    async fn card(&self) -> Result<pcp::card::Card> {
+        if !pcp::card::for_this_caller() {
+            return Err(Error::new("a card is for the landing page"));
+        }
+        let mut card = pcp::card::Card { title: "Profiles".to_string(), ..Default::default() };
+        let user = host::user();
+        if user.is_empty() {
+            card.lines.push("Sign in to say who you are".to_string());
+            return Ok(card);
+        }
+        card.lines.push(match read(&user).await?.map(|p| p.display_name).filter(|name| !name.is_empty()) {
+            Some(name) => format!("You are {name}"),
+            None => "You have no display name yet".to_string(),
+        });
+        let waiting = Table::<Asked>::new().range(Page::first(pcp::page::MAX_PAGE)).await?.edges.len();
+        if waiting > 0 {
+            card.notice = format!("{waiting} asking to read profiles: yours to decide");
+        }
+        Ok(card)
+    }
+
     async fn profile(&self, account: String) -> Result<Option<Profile>> {
         let sender = host::sender();
         if own_view() {
