@@ -5,11 +5,15 @@ edition.workspace = true
 publish.workspace = true
 [package.metadata.psibase]
 server = "r-ethbridge"
-plugins = ["ethbridge-plugin"]
+# The page is a view: it asks only its own app's client plugin, through the
+# supervisor's frame, and connects to nothing itself.
 postinstall = [
-    { sender = "ethbridge", service = "sites", method = "setcsp", data = { path = "*", csp = "default-src 'self';script-src 'self';style-src 'self';img-src 'self' data:;connect-src 'self' auth-sig.{{root}} https:;frame-src supervisor.{{root}};frame-ancestors 'self';base-uri 'none';form-action 'self';object-src 'none';" } },
+    { sender = "ethbridge", service = "sites", method = "setcsp", data = { path = "*", csp = "default-src 'self';script-src 'self';style-src 'self';img-src 'self' data:;connect-src 'self';frame-src supervisor.{{root}};frame-ancestors 'self';base-uri 'none';form-action 'self';object-src 'none';" } },
 ]
-data = [{src="../ui",dst="/"}]
+# The site: the page, and the client plugin and the terminal view
+# (`/client-plugin.wasm`, `/cli.view.wasm`), which the build puts in
+# ../client-plugin/dist (see ../client-plugin/README.md, "Build").
+data = [{src="../ui",dst="/"}, {src="../client-plugin/dist",dst="/"}]
 [dependencies]
 psio.workspace = true
 psibase.workspace = true

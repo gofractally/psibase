@@ -186,7 +186,10 @@ fn nobody_signed_in_reads_once_and_a_summary_before_the_answer_waits_for_it() {
     // Asked before the node answered: not answered "nothing yet", and the node is not asked twice.
     broker::request(plugin, VIEW, 7, "summary", psio::to_pssz(&()));
     assert!(sent().is_empty());
-    broker::reply(plugin, read.request, ERROR, psio::to_pssz(&"the node is away".to_string()));
+    // A host may lack `read` (it is an addition): the plain query is tried, and ITS failure is the failure.
+    broker::reply(plugin, read.request, ERROR, psio::to_pssz(&"host: the host has no service `read`".to_string()));
+    let query = one(sent(), "query");
+    broker::reply(plugin, query.request, ERROR, psio::to_pssz(&"the node is away".to_string()));
     let out = sent();
     assert_eq!(events_of(&out), ["stale"]);
     let waited: api::Summary = psio::from_pssz(&out.iter().find(|e| e.in_reply_to == Some(7)).expect("the summary").body).unwrap();

@@ -22,7 +22,6 @@ WebCrypto = "0.29.0"
 AuthSig = "0.29.0"
 Permissions = "0.29.0"
 [dependencies]
-ethbridge-plugin = {path="plugin"}
 verify-eth = { path = "../EthRelay/verify" }
 ethrelay = { path = "../EthRelay/service" }
 ethbridge = { path = "service" }

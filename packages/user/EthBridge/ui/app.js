@@ -9,8 +9,8 @@
 // the plugin says exactly what the transaction is and THIS PAGE hands it
 // to the extension, which holds the key and sends it. Nothing of the
 // extension reaches the plugin.
-import {clientPlugin} from '/common/common-lib.js';
-const bridge=clientPlugin();
+import * as lib from '/common/common-lib.js';
+const bridge=lib.clientPlugin();
 const $=selector=>document.querySelector(selector);
 let summary=null,user='',page='deposits',before=null,newer=[],older=null,busy=false;
 const message=text=>$('#message').textContent=text;
@@ -18,8 +18,15 @@ const first=n=>({first:n,after:null,last:null,before:null});
 const last=(n,cursor)=>({first:null,after:null,last:n,before:cursor});
 function remember(){const forms={};for(const id of ['deposit-form','withdraw-form','claim-form'])forms[id]=Object.fromEntries(new FormData($("#"+id)));sessionStorage.setItem('ethbridge-draft',JSON.stringify(forms))}
 function restore(){try{const forms=JSON.parse(sessionStorage.getItem('ethbridge-draft')||'{}');for(const [id,fields] of Object.entries(forms))for(const [name,value] of Object.entries(fields)){const input=$('#'+id)?.elements.namedItem(name);if(input)input.value=value}}catch{}}
-// Signing in is a visit to the network's sign-in page, which comes back here.
-function signInUrl(){const host=location.host.split('.').slice(1).join('.');return `${location.protocol}//supervisor.${host}/sign-in.html?`+new URLSearchParams({step:'account',app:location.hostname.split('.')[0],path:location.pathname+location.hash})}
+// Signing in, switching account and signing out are VISITS to the network's
+// sign-in page, which comes back here: common-lib's `signInUrls` is the one
+// spelling of those addresses. (INTERIM: a plain link. When the shared
+// account menu has its host-only path, this page uses that menu and says
+// `<meta name="psibase-plugins" content="host-only">`; it never grows a menu
+// of its own. The second spelling below is only for a chain whose common-lib
+// is older than `signInUrls`.)
+function signInUrl(){if(lib.signInUrls)return lib.signInUrls.connect();const host=location.host.split('.').slice(1).join('.');return `${location.protocol}//supervisor.${host}/sign-in.html?`+new URLSearchParams({step:'account',app:location.hostname.split('.')[0],path:location.pathname+location.hash})}
+function signOutUrl(){return lib.signInUrls?lib.signInUrls.logOut():null}
 function walletUrl(){const host=location.host.split('.').slice(1).join('.');return `${location.protocol}//tokens2.${host}/`}
 async function withBusy(fn){if(busy)return;busy=true;document.querySelectorAll('form button,#batch').forEach(b=>b.disabled=true);try{return await fn()}catch(error){message(error.message||String(error))}finally{busy=false;document.querySelectorAll('form button,#batch').forEach(b=>b.disabled=false)}}
 // ---- the Ethereum wallet extension (see the head of this file)
@@ -27,7 +34,7 @@ async function ethereum(call){if(!window.ethereum)throw Error('Connect an Ethere
 async function ethereumBalance(){if(!window.ethereum||!summary?.initialized){$('#ethereum-balance').textContent=window.ethereum?'—':'No Ethereum wallet in this browser';return}try{const [account]=await window.ethereum.request({method:'eth_accounts'});if(!account){$('#ethereum-balance').textContent='Not connected';return}const wei=BigInt(await window.ethereum.request({method:'eth_getBalance',params:[account,'latest']}));const units=wei/10000000000n;$('#ethereum-balance').textContent=`${units/100000000n}.${(units%100000000n).toString().padStart(8,'0')} ETH`;$('#ethereum-account').textContent=account;for(const id of ['withdraw-form','claim-form']){const field=$('#'+id).elements.namedItem('address');if(!field.value)field.value=account}}catch(error){$('#ethereum-balance').textContent=error.message}}
 // ---- what the plugin holds
 function drawState(state){const live=state.status==='live';$('#state').textContent=live?'':state.status==='starting'?'Starting…':`What is shown may be behind: ${state.reason||state.status}`;$('#state').hidden=live}
-function drawSummary(){const s=summary;if(!s)return;user=s.user;$('#identity').textContent=user?'@'+user:'';$('#connect').textContent=user?'Switch Psibase account':'Sign in';if(!s.initialized){$('#notice').textContent='Bridge is not initialized.';return}
+function drawSummary(){const s=summary;if(!s)return;user=s.user;$('#identity').textContent=user?'@'+user:'';$('#connect').textContent=user?'Switch Psibase account':'Sign in';$('#sign-out').hidden=!user||!signOutUrl();if(!s.initialized){$('#notice').textContent='Bridge is not initialized.';return}
  $('#notice').textContent=(s.paused||s.relay_paused?'PAUSED. ':'')+`Ethereum chain ${s.chain_id} · finalized beacon slot ${s.finalized_slot} · `+(s.sync==='live'?`live, block ${s.block}`:`as of block ${s.block}`)+(s.sync==='stale'?` · STALE: ${s.reason}`:'');
  $('#config').replaceChildren();for(const [name,value] of Object.entries({Vault:s.vault,'Ethereum chain':s.chain_id,'Psibase token':s.token,'In the vault':s.reserve_text,'Locked for withdrawals':s.escrow_text,'Finalized beacon slot':s.finalized_slot,'Deposit fee':`${s.fee_bps/100}%`,'Withdrawal service fee':s.withdrawal_fee_text,'Batch threshold':s.batch_size,'Outstanding batch':s.active_batch||'none','Custody threshold':'2 of 3',...Object.fromEntries(s.signers.map(k=>[`Signer ${k.index+1} · @${k.provider}`,k.address]))})){const key=document.createElement('dt'),data=document.createElement('dd');key.textContent=name;data.textContent=String(value);$('#config').append(key,data)}}
 async function drawHeld(){if(!user){$('#psibase-balance').textContent='Sign in';return}const held=await bridge.attempt('held');$('#psibase-balance').textContent=held.ok?held.value.text:held.error.message}
@@ -48,7 +55,7 @@ const show=()=>history().catch(e=>message(e.message));
 $('#next').onclick=()=>{if(older){newer.push(before);before=older;show()}};$('#prev').onclick=()=>{if(newer.length){before=newer.pop();show()}};
 for(const button of document.querySelectorAll('[data-page]'))button.onclick=()=>{page=button.dataset.page;before=null;newer=[];$('#title').textContent=lists[page].title;show()};
 // ---- what the user does
-$('#connect').onclick=()=>{remember();location.href=signInUrl()};
+$('#connect').onclick=()=>{remember();location.href=signInUrl()};$('#sign-out').onclick=()=>{const url=signOutUrl();if(url)location.href=url};
 $('#refresh').onclick=()=>withBusy(async()=>{summary=await bridge.call('refresh');drawSummary();await drawHeld();await ethereumBalance()});
 $('#deposit-form').onsubmit=event=>{event.preventDefault();withBusy(async()=>{const call=await bridge.call('deposit_request',{amount:String(new FormData(event.target).get('amount')).trim()});const tx=await ethereum(call);message(`Ethereum deposit sent: ${tx}. It is credited here (held for you by the bridge) once Ethereum finalized it and its proof is published.`)})};
 $('#withdraw-form').onsubmit=event=>{event.preventDefault();withBusy(async()=>{if(!user)throw Error('Sign in first.');const form=new FormData(event.target),address=String(form.get('address')).trim(),amount=String(form.get('amount')).trim();
