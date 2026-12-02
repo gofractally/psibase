@@ -1,0 +1,25 @@
+[package]
+name = "psinode-config"
+version.workspace = true
+# Newer than the workspace's (1.64, which the service SDK keeps for services):
+# the node crates use let-else, OnceLock, is_some_and, ptr::addr_eq.
+rust-version = "1.80"
+repository.workspace = true
+homepage.workspace = true
+edition.workspace = true
+publish = false
+description = "The parts of a psibase node's configuration that every node crate uses: the config file editor (C++ ConfigFile), the loggers (C++ log.cpp) and the install prefix"
+license.workspace = true
+
+[dependencies]
+# AccountNumber, Checksum256, BlockHeader and TransactionTrace are log
+# attributes; their JSON is part of the log formats.
+psibase.workspace = true
+psio.workspace = true
+# gethostname, getpid, localtime_r (the BSD syslog timestamp is local time).
+libc = "0.2"
+
+[dev-dependencies]
+# The recorded log files of capture/log_capture.py are gzip, their index JSON.
+flate2 = "1.0"
+serde_json.workspace = true

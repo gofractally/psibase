@@ -1,0 +1,125 @@
+USAGE: psinode database [OPTIONS]
+
+Options:
+  --proof-timeout-ms arg (=200)         Maximum proof-admission CPU time in 
+                                        milliseconds (default 200; independent 
+                                        of objective block CPU)
+  -p [ --producer ] name                Name of this producer
+  -k [ --key ] arg                      A private key to use for block 
+                                        production
+  --passphrase-file arg                 A file containing a passphrase used to 
+                                        encrypt secrets
+  -l [ --listen ] endpoint              TCP or local socket endpoint on which 
+                                        the server accepts connections
+  --mount hostpath[:mountpath]          Makes files available to services
+  --database-template arg               Template to install when initializing a
+                                        new database
+  --database-cache-policy arg (=disabled)
+                                        Generic psitri cache policy. This 
+                                        candidate supports disabled: read 
+                                        promotion off, pinned-cache budget 0 
+                                        MiB. Performance qualification is 
+                                        pending.
+  --database-sync arg (=none)           What a block's state publication waits 
+                                        for. none: never flush; state survives 
+                                        a process crash but not a power loss or
+                                        kernel crash, which is recovered from 
+                                        peers. flush: fsync every publication 
+                                        and rebuild from flushed state after a 
+                                        power loss. full: also flush the drive 
+                                        cache.
+  --database-max-size arg (=0)          The most the database file may grow to,
+                                        in bytes (suffixes as for other sizes).
+                                        0: no limit but the disk. A node that 
+                                        reaches it stops; set it at least 128 
+                                        MiB above the database's size.
+  --database-min-free-space arg (=1 GiB)
+                                        Space the database leaves free on its 
+                                        filesystem. A node that would need it 
+                                        stops.
+  --tls-trustfile path                  A list of trusted Certification 
+                                        Authorities in PEM format
+  --tls-cert path                       The file containing the server's 
+                                        certificate in PEM format
+  --tls-key path                        The file containing the private key 
+                                        corresponding to --tls-cert in PEM 
+                                        format
+  --pkcs11-module path                  Path to a PKCS #11 module to load
+  --http-timeout seconds                The maximum time for HTTP clients to 
+                                        send or receive a message
+  --service-threads num                 The number of threads that run async 
+                                        actions posted by services
+  --max-websockets num (=4096)          The most WebSocket connections that are
+                                        subscribed to events at once. One more 
+                                        is not subscribed: its queries are 
+                                        answered, and it is closed (1013, "too 
+                                        many subscribers") when it has asked 
+                                        nothing for 2 s, at the latest after 10
+                                        s; and no more of those are held at 
+                                        once than this number either. (When the
+                                        thread that serves them falls more than
+                                        50 ms behind the chain, the hundredth 
+                                        of them with the most waiting is closed
+                                        with the reason "too slow")
+  --socket-lag-budget ms (=50)          How far the thread that serves event 
+                                        subscriptions may be behind the chain. 
+                                        The chain waits for it at most this 
+                                        long, once; and each transaction it 
+                                        comes to this late closes the hundredth
+                                        of the subscribed connections with the 
+                                        most waiting ("too slow")
+  --ui-events arg (=on)                 Keep the UI events that services emit 
+                                        and deliver them to the WebSockets that
+                                        subscribe. Off, a node keeps none and 
+                                        nobody can subscribe
+  --transaction-traces arg (=on)        Keep a trace of every transaction: each
+                                        action and nested call with its 
+                                        arguments, what it returned, its 
+                                        console output and how long it took. A 
+                                        developer's tool. Off, a transaction 
+                                        has its outcome and its result and 
+                                        nothing else, and whoever pushed it is 
+                                        sent only those
+  --usage-metering arg (=on)            Record how much each connection 
+                                        identity (account, client address, 
+                                        peer) uses of this node. Node-local; 
+                                        nothing is refused
+  --usage-trusted-proxy prefix          An address or prefix (10.0.0.0/8) of a 
+                                        reverse proxy whose Forwarded and 
+                                        X-Forwarded-For headers name the 
+                                        client. Loopback and unix sockets are 
+                                        always trusted; from anyone else the 
+                                        headers are ignored
+  --usage-max-records num (=4096)       The most identities of one kind that 
+                                        have a usage record. When a kind is 
+                                        full the records that would expire 
+                                        soonest are folded into its overflow 
+                                        record
+  --usage-retention-base seconds (=3600)
+                                        How long a usage record that used 
+                                        nothing is kept after it was last seen
+  --usage-retention-per-unit seconds (=60)
+                                        How much longer a usage record is kept 
+                                        for each unit it used (a request, a 
+                                        websocket message, a pushed 
+                                        transaction, a millisecond of node 
+                                        time, 64 KiB transferred)
+  --usage-retention-max seconds (=2592000)
+                                        The longest a usage record is kept 
+                                        after it was last seen
+  --usage-window seconds (=3600)        The length of the window that recent 
+                                        use is reported for
+  --usage-flush-interval seconds (=10)  How often the usage counters are 
+                                        written to the node's storage
+  -h [ --help ]                         Show this message
+  -V [ --version ]                      Print version information
+
+Execution engine:
+  --vm-engine name      Execution engine for services. This build has: 
+                        wasmtime. Default: the first, or PSIBASE_VM_ENGINE
+  --debug-services      Run services with debugging support: log where in a 
+                        service a failed call was, and register compiled 
+                        services with an attached debugger (gdb, lldb). Slower.
+                        Needs the wasmtime engine. Default: off, or 
+                        PSIBASE_DEBUG_SERVICES
+

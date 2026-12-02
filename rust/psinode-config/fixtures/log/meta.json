@@ -1,0 +1,238 @@
+{
+ "psinode_version": "psinode 0.29.0",
+ "build": "/Users/dlarimer/psibase-tokens2-build",
+ "captured_at": "2026-12-02T10:19:02Z",
+ "tz": "America/Denver",
+ "attributes": [
+  "Message",
+  "Severity",
+  "TimeStamp",
+  "RemoteEndpoint",
+  "BlockId",
+  "TransactionId",
+  "Process",
+  "Channel",
+  "Service",
+  "Host",
+  "PeerId",
+  "ProcessId",
+  "BlockHeader",
+  "Trace",
+  "RequestMethod",
+  "RequestTarget",
+  "RequestHost",
+  "ResponseStatus",
+  "ResponseBytes",
+  "PackTime",
+  "ServiceLoadTime",
+  "DatabaseTime",
+  "WasmExecTime",
+  "ResponseTime"
+ ],
+ "probe": "{?Message:1}{?not Message:0}{FrameDec:{Message}}{?Severity:1}{?not Severity:0}{FrameDec:{Severity}}{?TimeStamp:1}{?not TimeStamp:0}{FrameDec:{TimeStamp}}{?RemoteEndpoint:1}{?not RemoteEndpoint:0}{FrameDec:{RemoteEndpoint}}{?BlockId:1}{?not BlockId:0}{FrameDec:{BlockId}}{?TransactionId:1}{?not TransactionId:0}{FrameDec:{TransactionId}}{?Process:1}{?not Process:0}{FrameDec:{Process}}{?Channel:1}{?not Channel:0}{FrameDec:{Channel}}{?Service:1}{?not Service:0}{FrameDec:{Service}}{?Host:1}{?not Host:0}{FrameDec:{Host}}{?PeerId:1}{?not PeerId:0}{FrameDec:{PeerId}}{?ProcessId:1}{?not ProcessId:0}{FrameDec:{ProcessId}}{?BlockHeader:1}{?not BlockHeader:0}{FrameDec:{BlockHeader}}{?Trace:1}{?not Trace:0}{FrameDec:{Trace}}{?RequestMethod:1}{?not RequestMethod:0}{FrameDec:{RequestMethod}}{?RequestTarget:1}{?not RequestTarget:0}{FrameDec:{RequestTarget}}{?RequestHost:1}{?not RequestHost:0}{FrameDec:{RequestHost}}{?ResponseStatus:1}{?not ResponseStatus:0}{FrameDec:{ResponseStatus}}{?ResponseBytes:1}{?not ResponseBytes:0}{FrameDec:{ResponseBytes}}{?PackTime:1}{?not PackTime:0}{FrameDec:{PackTime}}{?ServiceLoadTime:1}{?not ServiceLoadTime:0}{FrameDec:{ServiceLoadTime}}{?DatabaseTime:1}{?not DatabaseTime:0}{FrameDec:{DatabaseTime}}{?WasmExecTime:1}{?not WasmExecTime:0}{FrameDec:{WasmExecTime}}{?ResponseTime:1}{?not ResponseTime:0}{FrameDec:{ResponseTime}}{FrameDec:{TraceConsole}}{FrameDec:{Json}}",
+ "formats": {
+  "default": "[{TimeStamp}] [{Severity}]{?: [{Service}]}{?: [{RemoteEndpoint}]}: {Message}{?: {TransactionId}}{?: {BlockId}}{?RequestMethod:: {RequestMethod} {RequestHost}{RequestTarget}{?: {ResponseStatus}{?: {ResponseBytes}}}}{?: {ResponseTime} \u00b5s}{Indent:4:{TraceConsole}}",
+  "documented": "[{TimeStamp}] [{Severity}]: {Message}",
+  "documented2": "[{TimeStamp}] [{Severity}]{?: [{RemoteEndpoint}]}: {Message}{?: {BlockId}}",
+  "json": "{Json}",
+  "rfc5424": "{Syslog:rfc5424}{Message}",
+  "rfc5424local1": "{Syslog:local1;rfc5424}{Message}",
+  "bsd": "{Syslog}{Message}",
+  "glibc": "{Syslog:glibc;user}{Severity:d} {Severity:s} {Message}",
+  "alert": "notify-send -a {Process} -i /usr/share/psibase/icons/psibase.svg '{Process} {Channel}' \"{Escape:$`\\\":{Message}}\"\n",
+  "conditions": "{?:{Channel}{?: peer {PeerId}}{?Severity >= warning: !}} {?Channel=p2p or Channel=consensus:[net]}{?not Channel: [none]} {BlockId}{?: tx {TransactionId}}{Indent:2:{TraceConsole}}|{Escape:.:x:{RemoteEndpoint}}|{{}}",
+  "structures": "{?:header {BlockHeader}}{?:trace {Trace}}",
+  "http": "{RequestMethod} {RequestHost}{RequestTarget} {ResponseStatus} {ResponseBytes} {ResponseTime} {PackTime},{ServiceLoadTime},{DatabaseTime},{WasmExecTime} {Host} {Process}[{ProcessId}] {Service}",
+  "indent": "a{Indent:3:{Message}}b{Indent:0:{Channel}}{Indent:1:}",
+  "message": "{?Message > \"P\":late}{?Message <= \"P\":early}{?not Message:none}{?:[{Message}]}"
+ },
+ "filters": {
+  "all": null,
+  "warning": "Severity >= warning",
+  "notinfo": "Severity != info",
+  "net": "Channel = p2p or Channel = consensus",
+  "nochannel": "not Channel",
+  "httperr": "RequestMethod = GET and ResponseStatus >= 400",
+  "post": "RequestMethod = POST & ResponseBytes > 0 | Channel = block",
+  "console": "TraceConsole",
+  "service": "Service",
+  "xadmin": "Service = x-admin",
+  "peer": "PeerId >= 0",
+  "peer1": "PeerId < 1 and RemoteEndpoint",
+  "message": "Message > \"P\"",
+  "nomessage": "not Message",
+  "block": "BlockId and not Channel = consensus",
+  "compound": "not (Severity < info or RequestMethod = POST) and (Channel = http or Channel = chain)",
+  "slow": "ResponseTime > 500",
+  "endpoint": "RemoteEndpoint != \"\"",
+  "time": "TimeStamp > \"2020-01-01T00:00:00Z\" and ProcessId > 1"
+ },
+ "reduction": {
+  "keep_one_in": 4,
+  "max_probe": 12000,
+  "shapes": 30,
+  "rare_shapes": 10,
+  "files": {
+   "flt-all.log": {
+    "records": 1168,
+    "kept": 257,
+    "bytes": 49245
+   },
+   "flt-block.log": {
+    "records": 89,
+    "kept": 19,
+    "bytes": 3334
+   },
+   "flt-compound.log": {
+    "records": 217,
+    "kept": 52,
+    "bytes": 12413
+   },
+   "flt-console.log": {
+    "records": 567,
+    "kept": 98,
+    "bytes": 36603
+   },
+   "flt-endpoint.log": {
+    "records": 84,
+    "kept": 32,
+    "bytes": 3588
+   },
+   "flt-httperr.log": {
+    "records": 4,
+    "kept": 2,
+    "bytes": 1675
+   },
+   "flt-net.log": {
+    "records": 126,
+    "kept": 44,
+    "bytes": 3146
+   },
+   "flt-nochannel.log": {
+    "records": 95,
+    "kept": 25,
+    "bytes": 1867
+   },
+   "flt-nomessage.log": {
+    "records": 1167,
+    "kept": 257,
+    "bytes": 49253
+   },
+   "flt-notinfo.log": {
+    "records": 749,
+    "kept": 174,
+    "bytes": 24371
+   },
+   "flt-peer.log": {
+    "records": 82,
+    "kept": 31,
+    "bytes": 2855
+   },
+   "flt-peer1.log": {
+    "records": 82,
+    "kept": 31,
+    "bytes": 2856
+   },
+   "flt-post.log": {
+    "records": 83,
+    "kept": 17,
+    "bytes": 4156
+   },
+   "flt-service.log": {
+    "records": 1,
+    "kept": 1,
+    "bytes": 248
+   },
+   "flt-slow.log": {
+    "records": 195,
+    "kept": 33,
+    "bytes": 9204
+   },
+   "flt-time.log": {
+    "records": 1167,
+    "kept": 257,
+    "bytes": 49248
+   },
+   "flt-warning.log": {
+    "records": 7,
+    "kept": 7,
+    "bytes": 1291
+   },
+   "flt-xadmin.log": {
+    "records": 1,
+    "kept": 1,
+    "bytes": 247
+   },
+   "fmt-alert.log": {
+    "records": 1167,
+    "kept": 257,
+    "bytes": 51317
+   },
+   "fmt-bsd.log": {
+    "records": 1167,
+    "kept": 257,
+    "bytes": 51150
+   },
+   "fmt-conditions.log": {
+    "records": 1167,
+    "kept": 257,
+    "bytes": 50248
+   },
+   "fmt-default.log": {
+    "records": 1167,
+    "kept": 257,
+    "bytes": 53156
+   },
+   "fmt-documented.log": {
+    "records": 1167,
+    "kept": 257,
+    "bytes": 51854
+   },
+   "fmt-documented2.log": {
+    "records": 1167,
+    "kept": 257,
+    "bytes": 52054
+   },
+   "fmt-glibc.log": {
+    "records": 1168,
+    "kept": 257,
+    "bytes": 51162
+   },
+   "fmt-http.log": {
+    "records": 1168,
+    "kept": 257,
+    "bytes": 50741
+   },
+   "fmt-indent.log": {
+    "records": 1168,
+    "kept": 257,
+    "bytes": 50910
+   },
+   "fmt-json.log": {
+    "records": 1168,
+    "kept": 257,
+    "bytes": 51732
+   },
+   "fmt-message.log": {
+    "records": 1168,
+    "kept": 257,
+    "bytes": 50708
+   },
+   "fmt-rfc5424.log": {
+    "records": 1168,
+    "kept": 257,
+    "bytes": 52522
+   },
+   "fmt-rfc5424local1.log": {
+    "records": 1168,
+    "kept": 257,
+    "bytes": 52527
+   },
+   "fmt-structures.log": {
+    "records": 1168,
+    "kept": 257,
+    "bytes": 63067
+   }
+  }
+ }
+}

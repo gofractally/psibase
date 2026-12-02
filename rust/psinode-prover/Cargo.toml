@@ -1,0 +1,50 @@
+[package]
+name = "psinode-prover"
+version.workspace = true
+# Newer than the workspace's (1.64, which the service SDK keeps for services):
+# the node crates use let-else, OnceLock, is_some_and, ptr::addr_eq.
+rust-version = "1.80"
+repository.workspace = true
+homepage.workspace = true
+edition.workspace = true
+publish = false
+description = "The provers of a psibase node: the Prover interface, the software signer (C++ OpenSSLProver), the PKCS #11 signer, the secrets file"
+license.workspace = true
+
+[features]
+default = []
+# The PKCS #11 prover (C++ PKCS11Prover). Off by default: it loads a
+# vendor's shared library into the process.
+pkcs11 = ["dep:cryptoki"]
+
+[dependencies]
+# Claim, ClaimKey, AccountNumber, the verifier table (verifier.hpp) and WIF.
+psibase.workspace = true
+psio.workspace = true
+# ECDSA over secp256k1 and P-256, pure Rust. Pinned exactly at the versions
+# already in the workspace lock file: the signatures of a block producer come
+# from these crates. `default-features = false`: only ECDSA with SHA-256.
+k256 = { version = "=0.13.4", default-features = false, features = ["ecdsa", "sha256", "std"] }
+p256 = { version = "=0.13.2", default-features = false, features = ["ecdsa", "sha256", "std"] }
+sha2 = "0.10"
+# Key generation and the salt of the secrets file come from the system.
+rand_core = { version = "0.6", features = ["getrandom"] }
+# The secrets file (C++ Secrets.cpp): scrypt and AES-256-GCM.
+aes-gcm = { version = "=0.10.3", default-features = false, features = ["aes", "alloc"] }
+scrypt = { version = "=0.11.0", default-features = false }
+# The C interface of PKCS #11. The version psibase's command line already
+# uses (rust/psibase).
+cryptoki = { version = "=0.6.2", optional = true }
+
+[dev-dependencies]
+# Reads the stored C++ fixtures of psinode-difftest (snapshot files, peer
+# captures) to verify the signatures the C++ node made.
+psinode-difftest = { path = "../psinode-difftest" }
+psinode-net = { path = "../psinode-net" }
+flate2 = "1.0"
+# The recorded results of capture/prover_check.py are JSON.
+serde_json.workspace = true
+
+[[bin]]
+name = "prover-tool"
+path = "src/bin/prover_tool.rs"
