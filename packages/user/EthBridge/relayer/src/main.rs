@@ -112,27 +112,50 @@ async fn main() -> anyhow::Result<()> {
         proofs,
         subjectiveData: None,
     };
-    let response = client
-        .post(
-            services::transact::SERVICE
-                .url(&base)?
-                // `wait_for=applied`: answered when it is applied, or at once
-                // with the failure of a transaction that cannot be (without
-                // it a failing transaction is held until it expires).
-                .join("/push_transaction?wait_for=applied")?,
-        )
-        .header("Content-Type", "application/octet-stream")
-        .header("Accept", "application/json")
-        .body(psio::to_pssz(&signed))
-        .send()
-        .await?;
-    let status = response.status();
-    // The block the transaction is in, where the node says: for whoever
-    // reads next from another process (`clpsi call --at-least-block N`).
-    if let Some(block) = response.headers().get("Psibase-In-Block").and_then(|v| v.to_str().ok()) {
-        eprintln!("ethbridge-relayer: applied in block {block}");
-    }
-    let body = response.text().await?;
+    let packed = psio::to_pssz(&signed);
+    // A node trial-runs a transaction against its LAST HEAD, which can be a
+    // block behind one this relayer's own previous transaction was applied
+    // in (an update, then the deposit that needs it): such a refusal is of
+    // an older block, not of this transaction. So a refused transaction is
+    // sent again, twice at most, a block apart (the client's rule in
+    // doc/src/specifications/app-architecture/client-plugins.md, until the
+    // node says which block a trial ran on).
+    let mut attempt = 0;
+    let (status, body) = loop {
+        let response = client
+            .post(
+                services::transact::SERVICE
+                    .url(&base)?
+                    // `wait_for=applied`: answered when it is applied, or at once
+                    // with the failure of a transaction that cannot be (without
+                    // it a failing transaction is held until it expires).
+                    .join("/push_transaction?wait_for=applied")?,
+            )
+            .header("Content-Type", "application/octet-stream")
+            .header("Accept", "application/json")
+            .body(packed.clone())
+            .send()
+            .await?;
+        let status = response.status();
+        let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
+        // The block the transaction is in, where the node says: for whoever
+        // reads next from another process (`clpsi call --at-least-block N`).
+        // (A node that does not say it: the head the reply is stamped with,
+        // plus one; the "applied" reply is sent from inside the block after it.)
+        let block = header("Psibase-In-Block").or_else(|| header("Psibase-Block").map(|head| head + 1));
+        let body = response.text().await?;
+        let failed = !status.is_success()
+            || serde_json::from_str::<serde_json::Value>(&body).map_or(true, |trace| trace.get("error").is_some_and(|e| !e.is_null()));
+        if failed && attempt < 2 {
+            attempt += 1;
+            tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+            continue;
+        }
+        if let (false, Some(block)) = (failed, block) {
+            eprintln!("ethbridge-relayer: applied in block {block}");
+        }
+        break (status, body);
+    };
     println!("{body}");
     anyhow::ensure!(status.is_success(), "Transaction rejected: {status}");
     let trace: serde_json::Value = serde_json::from_str(&body)?;

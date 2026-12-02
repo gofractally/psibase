@@ -70,6 +70,12 @@ fn read_came_back() {
     FIRST_READ.with(|s| s.notify_all());
 }
 
+/// Forgets what is held: a new instance, for a test that starts the
+/// plugin twice in one thread (an instance lives in a module's memory).
+pub fn forget_for_tests() {
+    MEMORY.with(|m| *m.borrow_mut() = Memory::default());
+}
+
 struct Bridge;
 
 fn emit() -> events::api::Proxy<Notify> {
