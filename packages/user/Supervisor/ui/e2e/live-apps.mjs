@@ -1,14 +1,25 @@
 // The home page's feed of installed apps (gofractally/psibase#2311), end to
 // end in Chromium with virtual passkeys against a running node.
 //
-// There is no home page yet (no app named `www` is installed), so this
-// drives the common-lib API from a HARNESS PAGE: a blank document that this
-// script serves, by intercepting the browser's request, at a path of the
-// home page's origin (https://www.<root>) and, for the refusal, of the
-// tokens2 origin and of the older homepage's. Nothing is installed on the
-// chain and no constant is overridden: the supervisor is the built one and
-// sees a page whose origin is www.<root>. The harness loads common-lib's built bundle (run `yarn build` in
-// common-lib first).
+// It drives the common-lib API from a HARNESS PAGE of the home page's
+// origin (https://www.<root>) and, for the refusal, of the tokens2 origin
+// and of the older homepage's: a small document the NODE serves at every
+// app's origin to anybody, with no content policy and no script of its own
+// (/common/chainid, a line of JSON), in which this script runs the
+// harness's code as the document is made (an init script). Nothing is
+// installed on the chain and no constant is overridden: the supervisor is
+// the built one and sees a page whose origin is www.<root>; common-lib is
+// the one the node serves (/common/common-lib.js).
+//
+// NO REQUEST OF THE BROWSER IS ROUTED THROUGH THIS SCRIPT. It used to
+// answer the harness's document and common-lib's files itself. These pages
+// have the legacy supervisor's frame, whose requests to the node are
+// synchronous on the page's own thread; a request routed through a script
+// waits in the browser until the script lets it go, and one of that kind
+// made as its page is being left is never let go: the tab stops answering
+// (found in host-only-menu.mjs, where it happened about once in ten runs;
+// it was not seen here). A document the node serves also needs no browser
+// flag for Chrome's local-network check.
 //
 //   PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> \
 //   node live-apps.mjs [port] [nameA] [nameB]
@@ -49,11 +60,6 @@ const WALLET = `https://tokens2.${root}`;
 const SUPERVISOR = `https://supervisor.${root}`;
 const shots = process.env.SHOTS ?? "/tmp/live-apps-shots";
 fs.mkdirSync(shots, { recursive: true });
-const here = path.dirname(new URL(import.meta.url).pathname);
-const commonLib = path.join(
-    here,
-    "../../../CommonApi/common/packages/common-lib/dist",
-);
 const exe =
     process.env.CHROME ??
     path.join(
@@ -61,15 +67,7 @@ const exe =
         "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64",
         "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
     );
-// The harness document does not come from the node (this script answers
-// the request), and Chrome will not let such a page embed a frame from a
-// loopback address unless its local-network check is off. A page the node
-// serves needs no such flag.
-const browser = await chromium.launch({
-    executablePath: exe,
-    headless: true,
-    args: ["--disable-features=LocalNetworkAccessChecks"],
-});
+const browser = await chromium.launch({ executablePath: exe, headless: true });
 
 const HOME = `https://www.${root}`;
 // The older homepage app is served under the network's name.
@@ -77,24 +75,27 @@ const api = await request.newContext({ ignoreHTTPSErrors: true });
 const moved = await api.get(`https://homepage.${root}/`, { maxRedirects: 0 });
 const OLD_HOME = new URL(moved.headers()["location"] ?? `https://homepage.${root}/`).origin;
 
-const HARNESS_PATH = "/__live-apps-harness.html";
-const HARNESS = `<!doctype html><meta charset="utf-8"><title>live apps harness</title>
-<body><script type="module">
-import { getSupervisor } from "/__common-lib/common-lib.js";
-const sup = getSupervisor();
-window.sup = sup;
-window.feeds = [];
-window.feedError = null;
-window.startFeed = () => {
-    window.stopFeed = sup.subscribeLiveApps(
-        (feed) => window.feeds.push(feed),
-        (message) => (window.feedError = message),
-    );
+// Which document is the harness: one the node serves at every app's origin.
+const HARNESS_PATH = "/common/chainid";
+/** The harness's code, run in the page as its document is made. */
+const HARNESS = (harnessPath) => {
+    if (window.top !== window || window.location.pathname !== harnessPath) return;
+    window.feeds = [];
+    window.feedError = null;
+    import("/common/common-lib.js").then(({ getSupervisor }) => {
+        const sup = getSupervisor();
+        window.sup = sup;
+        window.startFeed = () => {
+            window.stopFeed = sup.subscribeLiveApps(
+                (feed) => window.feeds.push(feed),
+                (message) => (window.feedError = message),
+            );
+        };
+        window.call = (service, intf, method, params, plugin) =>
+            sup.functionCall({ service, plugin, intf, method, params }, { enabled: false, returnPath: "/" });
+        window.harnessReady = true;
+    });
 };
-window.call = (service, intf, method, params, plugin) =>
-    sup.functionCall({ service, plugin, intf, method, params }, { enabled: false, returnPath: "/" });
-window.harnessReady = true;
-</script>`;
 
 const person = async (label) => {
     const context = await browser.newContext({
@@ -126,14 +127,8 @@ const person = async (label) => {
             window.__e2eNote?.({ origin: e.origin, text });
         });
     });
-    // The harness and the bundle it loads, on whichever origin asks.
-    await context.route(`**${HARNESS_PATH}`, (route) =>
-        route.fulfill({ contentType: "text/html", body: HARNESS }),
-    );
-    await context.route("**/__common-lib/**", (route) => {
-        const file = path.join(commonLib, new URL(route.request().url()).pathname.replace("/__common-lib/", ""));
-        route.fulfill({ contentType: "text/javascript", body: fs.readFileSync(file) });
-    });
+    // The harness, on whichever origin its document is opened.
+    await context.addInitScript(HARNESS, HARNESS_PATH);
     p.newPage = async () => {
         const page = await context.newPage();
         if (process.env.DEBUG) {
