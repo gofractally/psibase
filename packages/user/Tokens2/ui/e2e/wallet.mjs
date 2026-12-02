@@ -1611,8 +1611,9 @@ if (cli) {
         asCustodian("setOffer", { token_id: token, kind: HELD, settings: AUTO_DEPOSIT | KEEP_ZERO | PARTIAL });
         await page.goto(custodyPage("deposit", `kind=${HELD}&amount=2&memo=TEXTFROMTHEADDRESS&return=${encodeURIComponent(back)}`));
         await part(page, "custodian").getByText(custodian, { exact: true }).waitFor({ timeout: 60000 });
-        // Who that is: it holds nothing for B, and the page says so and what to do about it; it has no profile, so nothing is said of what it calls itself.
-        await part(page, "caution").getByText(`${custodian} holds nothing for you now`).waitFor({ timeout: T });
+        // Who that is: the page says what to do about a name anybody could have made; it has no profile, so nothing is said of what it calls itself.
+        await part(page, "caution").getByText("Read the name before you deposit").waitFor({ timeout: T });
+        if ((await part(page, "caution").locator("b").innerText()) !== custodian) throw new Error("the caution does not name the account");
         if (await part(page, "calls-itself").count()) throw new Error("the page says what an account without a profile calls itself");
         if (await part(page, "also-holds").count()) throw new Error("the page says the custodian holds something else for B");
         await part(page, "terms").getByText("in part or in full").waitFor({ timeout: T });
@@ -1675,13 +1676,13 @@ if (cli) {
         b.loads = 0;
         return file;
     });
-    await step("3k.3b", "Deposit more, on the token's screen, opens the deposit page: the custodian holds something for B now, so no caution is shown; the name the custodian gives itself is shown as its own claim, under its account's name, never in its place", b, async (page) => {
+    await step("3k.3b", "Deposit more, on the token's screen, opens the deposit page: that the custodian holds something for B does not take the caution away (a custodian can put funds there itself); the name the custodian gives itself is shown as its own claim, under its account's name, never in its place", b, async (page) => {
         cli.push([{ sender: custodian, service: "profiles", method: "setProfile", data: { display_name: "Grand Exchange", bio: "" } }]);
         await card(page, "Held for you").locator('[data-testid="held-deposit"]').click();
         await part(page, "held").getByText("2.5000").waitFor({ timeout: 60000 });
         await part(page, "custodian").getByText(custodian, { exact: true }).waitFor({ timeout: T });
         await part(page, "calls-itself").getByText("calls itself “Grand Exchange”").waitFor({ timeout: T });
-        if (await part(page, "caution").count()) throw new Error("the page cautions about a custodian that already holds something for B");
+        await part(page, "caution").getByText("Read the name before you deposit").waitFor({ timeout: T });
         if ((await part(page, "custodian").innerText()).includes("Grand")) throw new Error("the claimed name stands where the account's name belongs");
         const file = await snap(b, "deposit-more-known");
         // Back to the token's screen for the next step.

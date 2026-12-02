@@ -172,12 +172,20 @@ const Holding = ({ way, request }: { way: Way; request: CustodyRequest }) => {
             : "0";
 
     // WHO THE CUSTODIAN IS. The address names it, and an address can name a
-    // look-alike. What the page puts beside the name is what the user can
-    // check and what nobody else can make up for them: the account's name
-    // itself, which is unique, largest and again on the button; and what
-    // that account already holds for them. What the account says of itself
-    // (its profile's name, its picture) is anybody's to choose, so it is
-    // shown smaller, as the account's own claim, never in place of the name.
+    // look-alike. The one thing here that nobody but the network decides is
+    // the account's own name, which is unique: it is the largest thing in
+    // the card and again on the button, and before every deposit the page
+    // tells the user to read it letter by letter.
+    //
+    // NOTHING ELSE ON THIS PAGE MAKES A CUSTODIAN KNOWN, because everything
+    // else the custodian can cause itself. What it holds for the user: a
+    // trustee's own payment into the holding it keeps for somebody lands
+    // whatever that person has done or said, so a look-alike can put a
+    // little there. What it says of itself (its profile's name,
+    // its picture): anybody's to choose. Both are shown as what they are,
+    // smaller than the name and never in its place, and neither takes the
+    // caution away. (An earlier form dropped the caution once the account
+    // held something for the user; a look-alike could then switch it off.)
     const profile = useProfile(own ? undefined : custodian);
     const callsItself = profile.data?.profile?.displayName?.trim();
     // What else it holds for the user, of any token and in any holding.
@@ -204,8 +212,6 @@ const Holding = ({ way, request }: { way: Way; request: CustodyRequest }) => {
             return `${formatAmount(total)} ${tokenName(id)}`;
         },
     );
-    const holdsSomething =
-        alsoHolds.length > 0 || (!!terms && !isZero(terms.held));
 
     const searching =
         (request.token === undefined && named.isPending) ||
@@ -384,15 +390,15 @@ const Holding = ({ way, request }: { way: Way; request: CustodyRequest }) => {
             {way === "deposit" &&
                 problem === null &&
                 terms?.takesDeposits &&
-                !holdsSomething &&
                 moved === undefined && (
                     <p
                         className="rounded-2xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-[13px] text-amber-700 dark:text-amber-300"
                         data-testid="custody-caution"
                     >
-                        {custodian} holds nothing for you now. Anyone can make
-                        an account and call it anything: read its name letter by
-                        letter before you deposit.
+                        Read the name before you deposit: <b>{custodian}</b>
+                        <br />
+                        Anyone can make an account with a name close to one you
+                        know.
                     </p>
                 )}
 
