@@ -78,6 +78,15 @@ impl Chain {
     pub fn reader(service: AccountNumber) -> Chain {
         Chain { service, writable: false }
     }
+    /// The escrow at `addr`, wherever it is stored; `None` for none
+    /// (`tokens2_core::ledger::escrow_at`). For what ships with this
+    /// service: its own action and its own query service. A service of
+    /// ANOTHER package should not read these tables, by this or any other
+    /// way: their layout is this package's and nothing checks it across
+    /// packages. It asks `getEscrow` as the escrow's trustee.
+    pub fn escrow(&self, token: Tid, addr: &Addr) -> Option<Row> {
+        tokens2_core::ledger::escrow_at(self, token, addr)
+    }
 }
 
 impl Ledger for Chain {

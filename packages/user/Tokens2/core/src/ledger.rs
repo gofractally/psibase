@@ -98,6 +98,27 @@ pub const fn claimable(settings: u8) -> bool {
     settings & setting::ONE_WAY == 0
 }
 
+/// The escrow at `addr`, wherever it is stored: one with no tag that its
+/// beneficiary may withdraw from is kept in the beneficiary's record
+/// while that has room, and any other in a row of its own (`is_inline`).
+/// `None` if there is none, and for an account's own balance, which is no
+/// escrow. Two reads by key at most. What is kept in a record has no memo
+/// and no data, so those are empty for it.
+///
+/// This is the one place that knows the two-place rule for a reader: the
+/// service's `getEscrow` and its query service go through it.
+pub fn escrow_at<L: Ledger + ?Sized>(l: &L, token: Tid, addr: &Addr) -> Option<Row> {
+    if addr.is_own() {
+        return None;
+    }
+    if addr.tag == 0 {
+        if let Some(kept) = l.record(addr.beneficiary, token).and_then(|r| r.inline(addr.trustee, addr.kind).copied()) {
+            return Some(Row { amount: kept.amount, settings: kept.settings, ..Default::default() });
+        }
+    }
+    l.row(token, addr)
+}
+
 /// Whether an escrow lives in its beneficiary's balance record: it may be
 /// withdrawn from and has no tag. Any other has a row of its own.
 pub const fn is_inline(addr: &Addr, settings: u8) -> bool {

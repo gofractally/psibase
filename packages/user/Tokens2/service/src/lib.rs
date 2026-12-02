@@ -285,15 +285,7 @@ pub mod service {
         if a.is_own() {
             return chain.record(a.trustee, token_id).map_or(0, |r| r.own).into();
         }
-        if a.tag == 0 {
-            if let Some(found) = chain
-                .record(a.beneficiary, token_id)
-                .and_then(|r| r.inline(a.trustee, a.kind).map(|e| e.amount))
-            {
-                return found.into();
-            }
-        }
-        chain.row(token_id, &a).map_or(0, |r| r.amount).into()
+        tokens2_core::ledger::escrow_at(&chain, token_id, &a).map_or(0, |r| r.amount).into()
     }
 
     /// What `account` offers as a trustee for a type of escrow in a

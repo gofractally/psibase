@@ -943,6 +943,39 @@ fn mine_of(emitted: &[(Audience, Event)], reader: Account) -> Vec<Event> {
     emitted.iter().filter(|(audience, _)| audience.includes(Some(reader))).map(|(_, e)| e.clone()).collect()
 }
 
+// ---- reading one escrow ----
+
+/// An escrow is found by its address wherever it is kept: in its
+/// beneficiary's record (no tag, and the beneficiary may withdraw) or in
+/// a row of its own (a tag, or one-way).
+#[test]
+fn an_escrow_is_read_by_its_address_wherever_it_is_kept() {
+    use crate::ledger::escrow_at;
+    let (mut l, t) = world();
+    // The exchange's offer: the user's own deposits land, and the user
+    // may withdraw. No tag, so it is kept in alice's record.
+    let traded = Addr::escrow(EXCHANGE, ALICE, TRADING);
+    send(&mut l, ALICE, t, own(ALICE), traded, 40).unwrap();
+    assert!(l.row(t, &traded).is_none() && l.record(ALICE, t).unwrap().inline(EXCHANGE, TRADING).is_some());
+    let found = escrow_at(&l, t, &traded).unwrap();
+    assert_eq!((found.amount, found.settings, found.memo.as_str()), (40, setting::EXCHANGE, ""));
+    // Fuel is one-way: a row of its own, with the memo it was opened with.
+    let fuel = Addr::escrow(VSERVER, BOB, kind::FUEL);
+    send(&mut l, ALICE, t, own(ALICE), fuel, 7).unwrap();
+    let found = escrow_at(&l, t, &fuel).unwrap();
+    assert_eq!((found.amount, found.settings, found.memo.as_str()), (7, setting::FUEL, "memo"));
+    // A tag: a row, whatever its settings.
+    let tagged = Addr::tagged(ALICE, BOB, 30, 5);
+    send(&mut l, ALICE, t, own(ALICE), tagged, 3).unwrap();
+    assert_eq!(escrow_at(&l, t, &tagged).unwrap().amount, 3);
+    // None there, another token, and a balance, which is no escrow.
+    assert!(escrow_at(&l, t, &Addr::escrow(EXCHANGE, CAROL, TRADING)).is_none());
+    assert!(escrow_at(&l, t, &Addr::tagged(ALICE, BOB, 30, 6)).is_none());
+    assert!(escrow_at(&l, t + 1, &traded).is_none());
+    assert!(escrow_at(&l, t, &own(ALICE)).is_none());
+    l.check(t);
+}
+
 // ---- an account's own pockets ----
 
 /// What the earlier service called sub-accounts: escrows an account
