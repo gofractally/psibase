@@ -2473,41 +2473,10 @@ check's expectations for the 4 "accepted, then the node fails" entries.
 
 ### 2. Incoming peers through x-peers and a listener (T20)
 
-What exists: the listeners and the WebSocket upgrade (`psinode-http`:
-a service answers `101` and holds a `WebSocket` socket); x-peers is
-installed with the local services and runs; `psinode_net::PeerManager::
-add_connection` takes a connection that somebody else accepted;
-`Node::connect(peer)` does not care who dialled; serving blocks to a peer
-works (`through` phase). The outgoing side is native (`psinode-net`'s
-connector does the `/p2p` handshake that x-peers does in the C++).
-
-What it needs:
-
-1. **The hand-over** (`psinode-http` lists it as not ported): in the C++ a
-   service turns a WebSocket it holds into a peer connection by rewriting
-   the socket's row from `WebSocketInfo` to `P2PSocketInfo`
-   (`NativeFunctions.cpp:360-380`, `socketEnableP2P`). Port
-   `socketEnableP2P` in `psinode-native::socket`, by which x-peers gives
-   socket N to the node; `psinode-http` then hands the
-   upgraded stream to `PeerManager::add_connection`. The stream lives on
-   the HTTP crate's I/O thread and `psinode-net` wants it on the node's
-   runtime: either move the `tokio` stream (it is `Send`; re-register it
-   with the other runtime through `into_std` / `from_std`) or let
-   `psinode-net`'s connection run where the stream is.
-2. **Peer frames through the service** where the C++ does that: x-peers
-   sees the `IdMessage` / `HostnamesMessage` / duplicate check
-   (`psinode-net` answers those natively today, "x-peers: received ..." in
-   the log). With the service in the path its table has the connection,
-   and **`GET /peers` stops being the one known HTTP difference**.
-3. **Outgoing through x-peers too** (`socketOpen` for WebSocket, not
-   ported), or keep the native connector and tell x-peers about its
-   connections; then the peers can stay in the configuration document
-   (`AdminOptions::without_peers` goes), `POST /connect` works, and
-   `p2p = on` / `--p2p` leaves the reported list.
-4. `cross_engine.py` and the Python harness's `connect` then drive a Rust
-   node unchanged (they use `POST /connect` on x-peers), which retires
-   `--peer`-only test set-ups and most of `live/sync_live.py`'s own
-   plumbing.
+Asked for and **not started**: "Peers through services (T20): not started;
+the design, from reading" has the C++ model, the hooks that are waiting in
+the Rust tree, the work in the order of its acceptance items, and the files
+it will change.
 
 ### 3. Snapshots (T26): merged
 
@@ -2521,3 +2490,132 @@ first start of a database that `psinode-rs-load-snapshot` made, which the
 live phases exercise (a loaded directory is then started with HTTP on);
 and a producing node (T23) is what turns `should_make_snapshot` into a
 signed `StateChecksumMessage` of its own.
+
+## Peers through services (T20): not started; the design, from reading
+
+**Nothing of T20 is implemented.** It was asked for after the snapshot
+merge, in the same session as the integration, the HTTP merge and the
+snapshot merge; it is a change of the peer path of every node (a new link,
+an HTTP client, the hand-over, and then all eight live phases again), and
+it was not begun rather than left half done beside the production work
+that another worker is doing in the same files. The tree is as the last
+commit left it. What follows is what was read to plan it, with the places
+in the code, so that whoever does it starts from the model and not from the
+sources. Nothing below was run.
+
+**The C++ model.**
+
+* A peer connection is a WebSocket that x-peers owns. *Incoming*: `GET
+  /p2p` with an upgrade on host `x-peers.<host>`; x-peers checks
+  (`checkP2PAuth`, `p2p` on), answers `101`, and rewrites the socket's row
+  from `WebSocketInfo` to `P2PSocketInfo` (`XPeers.cpp:574-600`).
+  *Outgoing*: x-peers `connect` asks x-http for a WebSocket
+  (`XHttp::websocket` → native `socketOpen`, `NativeFunctions.cpp:1166`,
+  `send_request.cpp`), gets `onP2P(socket, reply)` or `errP2P`, and does
+  the same rewrite (`XPeers.cpp:842-880`).
+* The rewrite is the hand-over: `kvPut` of a `SocketRow` whose info goes
+  from `WebSocketInfo` to `P2PSocketInfo` calls `socketEnableP2P`
+  (`NativeFunctions.cpp:360-380`; `usePsitri.cpp:1013`), which, when the
+  subjective section publishes (`SocketChange::setP2PFlag`,
+  `Socket.cpp:466-495`, `:625-650`), calls `WebSocket::enableP2P`
+  (`websocket.hpp:406`), which calls the node's `socketP2P` callback with
+  the socket as a `net::connection_base`: `peer_manager::connect`.
+* From then on **one WebSocket carries two kinds of frame**
+  (`websocket.cpp:99`): a message whose first byte is below 64 goes to the
+  peer manager (`async_read`); any other goes to the service as before
+  (`x-http::recv` → `XPeers::recvP2P`: `IdMessage`, `HostnamesMessage`,
+  `CheckDuplicatesMessage`, `DuplicateConnectionMessage`). Both sides
+  write to the same socket (`async_write` for the peer manager,
+  `socketSend` for the service). When it closes, the service gets
+  `closeP2P` and the peer manager its disconnect.
+* Everything about *which* peers is x-peers': the URL table and its
+  timers (x-timer; 30 s base, 30 s step, 300 s maximum), `/connect`,
+  `/disconnect`, `/peers`, `/urls`, autoconnect from x-admin's options
+  (`XPeers.cpp:780-840`), and duplicates (`getDuplicates`, `hasCommonHost`;
+  which side closes, with `DuplicateConnectionMessage`, is decided in
+  `XPeers.cpp:427-475`, not read closely here).
+
+**What the Rust tree has, and the hooks that are waiting.**
+
+| Piece | State | Where |
+|---|---|---|
+| the upgrade to a WebSocket a service holds; `x-http::recv` / `close` | done | `psinode-http/src/websocket.rs`, `server.rs` |
+| `supports_p2p`, `SocketChange::SET_P2P_FLAG` | declared; `Sockets::enable_p2p` answers "not supported"; `apply_changes` masks the flag and does nothing with it | `psinode-native/src/socket.rs:170`, `:288`, `:732`, `:817` |
+| the row rewrite | refused: "Socket cannot enable P2P: 52" | `psinode-native/src/native_functions.rs:342-347` |
+| `socketOpen` | "no connector" | `psinode-native/src/native_functions.rs:1218-1231` |
+| the callbacks `socketP2P`, `socketOpen` | absent from `DatabaseCallbacks` | `psinode-native/src/db.rs:185` |
+| x-peers, x-timer, the run queue and its timer | installed and running (x-peers answers `/peers`, with no peer) | |
+| the native link | `psinode-net`: its own connector does the upgrade *and* answers the four service messages itself (`XPeersState`), and sends `InitMessage` | `psinode-net/src/connection.rs`, `connector.rs` |
+| the node | takes peers by id from whoever has them: `Node::connect(peer)`, `recv`, `on_sent`, `disconnect`; `Action::Send { peer, frame, notify }` | `psinode/src/node.rs`, `run.rs` (`drain_actions`) |
+
+**The work, in the order of the acceptance items.**
+
+1. *Hand-over (incoming peers).*
+   `psinode-native`: `Socket::enable_p2p(self: Rc<Self>)`;
+   `Sockets::enable_p2p(fd, diff)` as the C++ (push
+   `SocketChange { SET_P2P_FLAG }` when a subjective section is open, else
+   call at once); `apply_changes` calls it for the flag;
+   `Database::socket_enable_p2p` beside `socket_set_flags`; the `kvPut`
+   branch calls it instead of refusing.
+   `psinode-http` `WebSocket`: `supports_p2p` true; a `p2p` state;
+   `on_message` routes by the first byte (`< 64`: to a sink, and
+   `WsCommand::ReadNext` when the sink has taken it; otherwise the service
+   path it has); a `p2p_send(data, done)` that reports the write's end
+   (the node waits for a block's write before it sends the next:
+   `WsCommand::Message` needs a completion, `server.rs:529`); `on_closed`
+   tells the sink. The sink is three callbacks in `HttpConfig`
+   (`on_p2p_connect`, `on_p2p_message`, `on_p2p_closed`), set by the node.
+   `psinode`: a second link beside `psinode-net`'s, keyed by socket number
+   as the C++ peer ids are: the callbacks queue `Connect` / `Message` /
+   `Disconnect` for the loop (they already run on the node thread, so a
+   `VecDeque` the loop drains after `http.turn()`), and `drain_actions`
+   sends to a service peer through `p2p_send`. `InitMessage` and the
+   version check, which `psinode-net`'s link does today, must be done for
+   these peers by the node (`peer_manager.hpp:connect`). `p2p` leaves
+   `settings`' reported list.
+   Until item 2 the two links' peer ids must not collide (the native
+   link numbers its peers itself).
+2. *Outgoing through x-peers.* `socketOpen`: the HTTP client of
+   `send_request.cpp` in `psinode-http` (connect to a unix socket or TCP,
+   send the request x-http built, read the reply, give it to the callback
+   x-http registered: `onP2P` / `errP2P`; on `101` the socket is a
+   `WebSocket` like an accepted one). `psinode-net`'s `build_request`,
+   `parse_reply`, `check_reply` and `PeerUrl` are that client's pieces and
+   are tested against the C++ wire bytes; its `Connection` task is what the
+   WebSocket of `psinode-http` replaces. Then the peers go back into the
+   configuration document (`AdminOptions::without_peers` goes), x-admin
+   hands them to x-peers, and `settings.peers`, `PeerManager::add_url` and
+   the native reconnect go, or stay behind an option as a fallback.
+   `x-proxy`'s outgoing HTTP is the same native function without the
+   upgrade and should come with it.
+   Every live phase then runs on the new path. Two things the native link
+   does that the node relies on and that must be re-checked there: writes
+   on worker threads while a block executes ("Threads": the HTTP crate has
+   one I/O thread, which is enough, but the 2.3 MB-block starvation was
+   found by measurement, not by reasoning), and the bounded outbox (4,096
+   messages, then disconnect).
+3. *`/connect`, `/disconnect`, reconnect, duplicates.* All x-peers', so
+   they should need nothing native beyond 1 and 2; what must be verified
+   is timing (x-timer through the run queue's timer, which the loop wakes
+   for) and that a close by the service (`DuplicateConnectionMessage`,
+   close code `duplicate`) reaches the node as a disconnect and is not
+   retried by anything native.
+4. *Serving a snapshot to a peer that dialled in* needs only 1
+   (`snapshot.rs` sends to whatever peer `Node::connect` was told about).
+5. *Robustness of `/p2p`*: garbage below 64 is the node's (`decode_frame`
+   error → disconnect, as for any peer); garbage at or above 64 is
+   x-peers' ("Unknown message type", the context fails, the socket
+   closes); silence is nobody's (the C++ has no handshake timeout on a p2p
+   socket; check before adding one); a flood is the one-message-at-a-time
+   reading the WebSocket already does. The check is the socket set's size
+   before and after.
+
+**Files this will change** (for whoever coordinates it with the production
+work): `psinode-native/src/socket.rs`, `db.rs`, `native_functions.rs`;
+`psinode-http/src/websocket.rs`, `server.rs`, `handle_request.rs`
+(`HttpConfig`), a new client module; `psinode/src/run.rs` (the loop's
+arms and `drain_actions`), `http.rs`, `settings.rs`, `node.rs` (only if
+`InitMessage` is handled there), `live/sync_live.py`;
+`psinode-options/src/options.rs` (`without_peers`). Not `block_context.rs`,
+`fork_db.rs`, `cft.rs`, `bft.rs`; `blocknet.rs` only if the peer id type
+changes, which it should not.

@@ -393,6 +393,21 @@ Runs after the snapshot merge (`/tmp/psinode-rs-integ-build/live3-*.log`):
 
 **State: both steps done and committed.** Nothing open from them. Missing from the frozen reference copy (not needed by anything that was run): `rust/release/cargo-psibase`, `_deps/simdjson-src/include`, `native/external/psizam-wasmtime/cargo/release/libpsizam_wasmtime_shim.a`, `native/libraries/net/test/`, `share/psibase/services`.
 
+# T20 (peers through services): asked for, NOT STARTED
+
+Asked after `9d554e53a` was accepted. **No code was changed for it; the
+tree is `9d554e53a` plus notes.** Reason: it replaces the peer path of the
+node (hand-over of a WebSocket from the HTTP server, an HTTP client for
+`socketOpen`, a second link in the run loop, then all eight live phases
+again), which is a piece of the size of the HTTP merge, at the end of a
+session that had already done the integration and two merges; started and
+not finished it would have left the peer path half moved in files the
+production worker is editing. Stopping point reached: none (not even 1).
+What was done instead: the C++ model, the hooks that already wait in
+`psinode-native` and `psinode-http`, the work per acceptance item and the
+files it will touch are written down in `NOTES.md`, "Peers through services
+(T20): not started; the design, from reading". Nothing in it was run.
+
 # Progress of branch `rust-node-snapshot` (T26), as its worker wrote it
 
 # Snapshots (plan T26; branch `rust-node-snapshot`)
