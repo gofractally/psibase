@@ -1,0 +1,3 @@
+### compile |  | br-table-labels.wat | call:f:i32:0
+admit accept functions=1 costs=cdbaa5962fed7419
+compile error	failed to compile: wasm[0]::function[0]: WebAssembly translation error: Invalid input WebAssembly code at offset 52: type mismatch: expected f64, found i64

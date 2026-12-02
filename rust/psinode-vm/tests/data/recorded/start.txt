@@ -1,0 +1,430 @@
+### start |  | start.wat | call:ran memory remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:ran -> ok i32:1
+memory bytes=65536 fnv=ec2798e76837c395
+remaining 1048576
+state console= retval= calls=0
+### start |  | start.wat | stack=1000 call:ran
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+init trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### start | --mode service | host-start.wat | enter:called:0:0 enter:called:0:0
+admit accept functions=3 costs=32ea07b685e982a5
+compile ok
+entries start=1 called=1 serve=0 processTransaction=0
+instantiate ok
+enter:called:0:0 -> ok
+enter:called:0:0 -> ok
+state console=66726f6d2073746172743b66726f6d20746865207374617274206578706f72743b66726f6d66726f6d retval= calls=0
+### start | --mode service | host-start.wat | stack=20 enter:called:0:0
+admit accept functions=3 costs=32ea07b685e982a5
+compile ok
+entries start=1 called=1 serve=0 processTransaction=0
+instantiate ok
+init trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### start | --mode service | host-start.wat | stack=0 enter:called:0:0
+admit accept functions=3 costs=32ea07b685e982a5
+compile ok
+entries start=1 called=1 serve=0 processTransaction=0
+instantiate ok
+init trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### start |  | start.wat | stack=2200 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+init trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### start |  | start.wat | stack=2225 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+init trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### start |  | start.wat | stack=2250 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+init trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### start |  | start.wat | stack=2275 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+init trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### start |  | start.wat | stack=2300 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+init trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### start |  | start.wat | stack=2325 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+init trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### start |  | start.wat | stack=2350 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+init trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### start |  | start.wat | stack=2375 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+init trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### start |  | start.wat | stack=2400 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+init trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### start |  | start.wat | stack=2425 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+init trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### start |  | start.wat | stack=2450 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+init trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### start |  | start.wat | stack=2475 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+init trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### start |  | start.wat | stack=2500 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+init trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### start |  | start.wat | stack=2525 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+init trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### start |  | start.wat | stack=2550 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+init trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### start |  | start.wat | stack=2575 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+init trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### start |  | start.wat | stack=2600 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+init trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### start |  | start.wat | stack=2625 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+init trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### start |  | start.wat | stack=2650 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+init trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### start |  | start.wat | stack=2675 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+init trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### start |  | start.wat | stack=2700 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+init trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### start |  | start.wat | stack=2725 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+init trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### start |  | start.wat | stack=2750 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+init trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### start |  | start.wat | stack=2775 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+init trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### start |  | start.wat | stack=2800 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+init trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### start |  | start.wat | stack=2825 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+init trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### start |  | start.wat | stack=2850 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+init trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### start |  | start.wat | stack=2875 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:ran -> ok i32:1
+remaining 2875
+state console= retval= calls=0
+### start |  | start.wat | stack=2900 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:ran -> ok i32:1
+remaining 2900
+state console= retval= calls=0
+### start |  | start.wat | stack=2925 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:ran -> ok i32:1
+remaining 2925
+state console= retval= calls=0
+### start |  | start.wat | stack=2950 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:ran -> ok i32:1
+remaining 2950
+state console= retval= calls=0
+### start |  | start.wat | stack=2975 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:ran -> ok i32:1
+remaining 2975
+state console= retval= calls=0
+### start |  | start.wat | stack=3000 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:ran -> ok i32:1
+remaining 3000
+state console= retval= calls=0
+### start |  | start.wat | stack=3025 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:ran -> ok i32:1
+remaining 3025
+state console= retval= calls=0
+### start |  | start.wat | stack=3050 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:ran -> ok i32:1
+remaining 3050
+state console= retval= calls=0
+### start |  | start.wat | stack=3075 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:ran -> ok i32:1
+remaining 3075
+state console= retval= calls=0
+### start |  | start.wat | stack=3100 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:ran -> ok i32:1
+remaining 3100
+state console= retval= calls=0
+### start |  | start.wat | stack=3125 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:ran -> ok i32:1
+remaining 3125
+state console= retval= calls=0
+### start |  | start.wat | stack=3150 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:ran -> ok i32:1
+remaining 3150
+state console= retval= calls=0
+### start |  | start.wat | stack=3175 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:ran -> ok i32:1
+remaining 3175
+state console= retval= calls=0
+### start |  | start.wat | stack=3200 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:ran -> ok i32:1
+remaining 3200
+state console= retval= calls=0
+### start |  | start.wat | stack=3225 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:ran -> ok i32:1
+remaining 3225
+state console= retval= calls=0
+### start |  | start.wat | stack=3250 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:ran -> ok i32:1
+remaining 3250
+state console= retval= calls=0
+### start |  | start.wat | stack=3275 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:ran -> ok i32:1
+remaining 3275
+state console= retval= calls=0
+### start |  | start.wat | stack=3300 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:ran -> ok i32:1
+remaining 3300
+state console= retval= calls=0
+### start |  | start.wat | stack=3325 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:ran -> ok i32:1
+remaining 3325
+state console= retval= calls=0
+### start |  | start.wat | stack=3350 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:ran -> ok i32:1
+remaining 3350
+state console= retval= calls=0
+### start |  | start.wat | stack=3375 call:ran remaining
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:ran -> ok i32:1
+remaining 3375
+state console= retval= calls=0
+### start |  | start.wat | init-budget
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+init-budget 2852
+state console= retval= calls=0
+### start | --mode service | host-start.wat | init-budget
+admit accept functions=3 costs=32ea07b685e982a5
+compile ok
+entries start=1 called=1 serve=0 processTransaction=0
+instantiate ok
+init-budget 32
+state console= retval= calls=0
+### start | --mode service | host.wat | init-budget
+admit accept functions=9 costs=c6a2747e46430e25
+compile ok
+entries start=1 called=1 serve=1 processTransaction=1
+instantiate ok
+init-budget 32
+state console= retval= calls=0
+### start | --pool 4 --profile performance | start.wat | init-budget
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+init-budget 2852
+state console= retval= calls=0
+### start | --set max_stack_bytes=2000 | start.wat | init-budget
+admit accept functions=3 costs=f519a25048d9dec5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+init-budget fails trap:stack_overflow	stack overflow
+state console= retval= calls=0

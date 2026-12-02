@@ -1,0 +1,109 @@
+### table |  | table.wat | call:call_ii:i32:0,i32:21 call:call_ii:i32:1,i32:21 call:call_ii:i32:2,i32:1 call:call_ii:i32:3,i32:1 call:call_ii:i32:8,i32:1 call:call_ii:i32:-1,i32:1 call:call_v:i32:1 call:call_v:i32:0 call:call_v:i32:7 call:call_l:i32:2,i64:41 call:call_l:i32:0,i64:41 call:size call:is_null:i32:3 call:is_null:i32:0 call:is_null:i32:7 call:is_null:i32:8 call:set_double:i32:3 call:call_ii:i32:3,i32:4 call:set_double:i32:8 call:set_null:i32:0 call:call_ii:i32:0,i32:1 call:set_null:i32:8 call:fill:i32:4,i32:4 call:call_v:i32:7 call:fill:i32:4,i32:5 call:fill:i32:8,i32:0 call:fill:i32:9,i32:0 call:copy:i32:0,i32:4,i32:4 call:call_v:i32:0 call:copy:i32:5,i32:0,i32:4 call:copy:i32:0,i32:5,i32:4 call:copy:i32:8,i32:0,i32:0 call:copy:i32:9,i32:0,i32:0 call:init:i32:0,i32:0,i32:3 call:call_ii:i32:1,i32:5 call:call_v:i32:2 call:init:i32:0,i32:1,i32:3 call:init:i32:6,i32:0,i32:3 call:drop call:init:i32:0,i32:0,i32:0 call:init:i32:0,i32:0,i32:1 call:drop call:null_extern
+admit accept functions=17 costs=d0b6bb27dbc4f5a9
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:call_ii:i32:0,i32:21 -> ok i32:42
+call:call_ii:i32:1,i32:21 -> trap:bad_signature	wasm trap: indirect call type mismatch
+call:call_ii:i32:2,i32:1 -> trap:bad_signature	wasm trap: indirect call type mismatch
+call:call_ii:i32:3,i32:1 -> trap:indirect_call_to_null	wasm trap: uninitialized element
+call:call_ii:i32:8,i32:1 -> trap:table_out_of_bounds	wasm trap: undefined element: out of bounds table access
+call:call_ii:i32:-1,i32:1 -> trap:table_out_of_bounds	wasm trap: undefined element: out of bounds table access
+call:call_v:i32:1 -> ok
+call:call_v:i32:0 -> trap:bad_signature	wasm trap: indirect call type mismatch
+call:call_v:i32:7 -> trap:indirect_call_to_null	wasm trap: uninitialized element
+call:call_l:i32:2,i64:41 -> ok i64:42
+call:call_l:i32:0,i64:41 -> trap:bad_signature	wasm trap: indirect call type mismatch
+call:size -> ok i32:8
+call:is_null:i32:3 -> ok i32:1
+call:is_null:i32:0 -> ok i32:0
+call:is_null:i32:7 -> ok i32:1
+call:is_null:i32:8 -> trap:table_out_of_bounds	wasm trap: undefined element: out of bounds table access
+call:set_double:i32:3 -> ok
+call:call_ii:i32:3,i32:4 -> ok i32:8
+call:set_double:i32:8 -> trap:table_out_of_bounds	wasm trap: undefined element: out of bounds table access
+call:set_null:i32:0 -> ok
+call:call_ii:i32:0,i32:1 -> trap:indirect_call_to_null	wasm trap: uninitialized element
+call:set_null:i32:8 -> trap:table_out_of_bounds	wasm trap: undefined element: out of bounds table access
+call:fill:i32:4,i32:4 -> ok
+call:call_v:i32:7 -> ok
+call:fill:i32:4,i32:5 -> trap:table_out_of_bounds	wasm trap: undefined element: out of bounds table access
+call:fill:i32:8,i32:0 -> ok
+call:fill:i32:9,i32:0 -> trap:table_out_of_bounds	wasm trap: undefined element: out of bounds table access
+call:copy:i32:0,i32:4,i32:4 -> ok
+call:call_v:i32:0 -> ok
+call:copy:i32:5,i32:0,i32:4 -> trap:table_out_of_bounds	wasm trap: undefined element: out of bounds table access
+call:copy:i32:0,i32:5,i32:4 -> trap:table_out_of_bounds	wasm trap: undefined element: out of bounds table access
+call:copy:i32:8,i32:0,i32:0 -> ok
+call:copy:i32:9,i32:0,i32:0 -> trap:table_out_of_bounds	wasm trap: undefined element: out of bounds table access
+call:init:i32:0,i32:0,i32:3 -> ok
+call:call_ii:i32:1,i32:5 -> ok i32:10
+call:call_v:i32:2 -> ok
+call:init:i32:0,i32:1,i32:3 -> trap:table_out_of_bounds	wasm trap: undefined element: out of bounds table access
+call:init:i32:6,i32:0,i32:3 -> trap:table_out_of_bounds	wasm trap: undefined element: out of bounds table access
+call:drop -> ok
+call:init:i32:0,i32:0,i32:0 -> ok
+call:init:i32:0,i32:0,i32:1 -> trap:table_out_of_bounds	wasm trap: undefined element: out of bounds table access
+call:drop -> ok
+call:null_extern -> ok i32:1
+state console= retval= calls=0
+### table |  | table.wat | call:grow:i32:1 call:size call:is_null:i32:8 call:grow_all call:size call:grow:i32:1 call:grow:i32:0 call:grow:i32:-1 call:call_ii:i32:8191,i32:3 call:call_ii:i32:8192,i32:3 call:is_null:i32:8191
+admit accept functions=17 costs=d0b6bb27dbc4f5a9
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:grow:i32:1 -> ok i32:8
+call:size -> ok i32:9
+call:is_null:i32:8 -> ok i32:1
+call:grow_all -> ok i32:8183
+call:size -> ok i32:8192
+call:grow:i32:1 -> ok i32:-1
+call:grow:i32:0 -> ok i32:8192
+call:grow:i32:-1 -> ok i32:-1
+call:call_ii:i32:8191,i32:3 -> ok i32:6
+call:call_ii:i32:8192,i32:3 -> trap:table_out_of_bounds	wasm trap: undefined element: out of bounds table access
+call:is_null:i32:8191 -> ok i32:0
+state console= retval= calls=0
+### table | --set max_table_elements=16 | table.wat | call:grow:i32:8 call:grow:i32:1 call:size call:grow_all call:call_ii:i32:15,i32:1 call:call_ii:i32:16,i32:1
+admit accept functions=17 costs=d0b6bb27dbc4f5a9
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:grow:i32:8 -> ok i32:8
+call:grow:i32:1 -> ok i32:-1
+call:size -> ok i32:16
+call:grow_all -> ok i32:0
+call:call_ii:i32:15,i32:1 -> trap:indirect_call_to_null	wasm trap: uninitialized element
+call:call_ii:i32:16,i32:1 -> trap:table_out_of_bounds	wasm trap: undefined element: out of bounds table access
+state console= retval= calls=0
+### table | --set max_table_elements=8 | table.wat | call:grow:i32:0 call:grow:i32:1 call:size
+admit accept functions=17 costs=d0b6bb27dbc4f5a9
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:grow:i32:0 -> ok i32:8
+call:grow:i32:1 -> ok i32:-1
+call:size -> ok i32:8
+state console= retval= calls=0
+### table | --set max_table_elements=7 | table.wat | call:size
+admit refuse native WASM exceeds max_table_elements: 8 is more than 7
+### table | --pool 4 | table.wat | call:grow_all call:size call:call_ii:i32:8191,i32:3 call:call_ii:i32:8192,i32:3
+admit accept functions=17 costs=d0b6bb27dbc4f5a9
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:grow_all -> ok i32:8184
+call:size -> ok i32:8192
+call:call_ii:i32:8191,i32:3 -> ok i32:6
+call:call_ii:i32:8192,i32:3 -> trap:table_out_of_bounds	wasm trap: undefined element: out of bounds table access
+state console= retval= calls=0
+### table | --profile performance | table.wat | call:call_ii:i32:0,i32:21 call:call_ii:i32:1,i32:21 call:call_ii:i32:3,i32:1 call:call_ii:i32:8,i32:1
+admit accept functions=17 costs=d0b6bb27dbc4f5a9
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:call_ii:i32:0,i32:21 -> ok i32:42
+call:call_ii:i32:1,i32:21 -> trap:bad_signature	wasm trap: indirect call type mismatch
+call:call_ii:i32:3,i32:1 -> trap:indirect_call_to_null	wasm trap: uninitialized element
+call:call_ii:i32:8,i32:1 -> trap:table_out_of_bounds	wasm trap: undefined element: out of bounds table access
+state console= retval= calls=0

@@ -1,0 +1,171 @@
+### memory |  | memory.wat | call:size call:grow:i32:0 call:load8:i32:65535 call:load8:i32:65536 call:load16:i32:65535 call:load16:i32:65534 call:load32:i32:65532 call:load32:i32:65533 call:load64:i32:65528 call:load64:i32:65529 call:load128:i32:65520 call:load128:i32:65521 call:load32_off:i32:0 call:load32_off:i32:1 call:load32_big_off:i32:0 call:load32_big_off:i32:32 call:load8:i32:-1 call:store8:i32:65535,i32:7 call:store8:i32:65536,i32:7 call:store32:i32:65533,i32:-1 call:load32:i32:65532 call:store64:i32:65528,i64:-2 call:store64:i32:65529,i64:-1 call:load64:i32:65528 call:store128:i32:65520,v128:000102030405060708090a0b0c0d0e0f call:store128:i32:65521,v128:ffffffffffffffffffffffffffffffff call:load128:i32:65520 call:fill:i32:65530,i32:9,i32:6 call:fill:i32:65530,i32:8,i32:7 call:load8:i32:65530 call:fill:i32:65536,i32:9,i32:0 call:fill:i32:65537,i32:9,i32:0 call:copy:i32:0,i32:65520,i32:16 call:copy:i32:65521,i32:0,i32:16 call:copy:i32:0,i32:65521,i32:16 call:copy:i32:65536,i32:0,i32:0 call:copy:i32:65537,i32:0,i32:0 call:init:i32:100,i32:0,i32:16 call:init:i32:100,i32:1,i32:16 call:init:i32:65521,i32:0,i32:16 call:load64:i32:100 call:drop call:init:i32:0,i32:0,i32:0 call:init:i32:0,i32:0,i32:1 call:drop memory
+admit accept functions=19 costs=a4ecb8b3b2486045
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:size -> ok i32:1
+call:grow:i32:0 -> ok i32:1
+call:load8:i32:65535 -> ok i32:0
+call:load8:i32:65536 -> trap:memory_out_of_bounds	memory fault at wasm address 0x10000 in linear memory of size 0x10000: wasm trap: out of bounds memory access
+call:load16:i32:65535 -> trap:memory_out_of_bounds	memory fault at wasm address 0x10000 in linear memory of size 0x10000: wasm trap: out of bounds memory access
+call:load16:i32:65534 -> ok i32:0
+call:load32:i32:65532 -> ok i32:0
+call:load32:i32:65533 -> trap:memory_out_of_bounds	memory fault at wasm address 0x10000 in linear memory of size 0x10000: wasm trap: out of bounds memory access
+call:load64:i32:65528 -> ok i64:0
+call:load64:i32:65529 -> trap:memory_out_of_bounds	memory fault at wasm address 0x10000 in linear memory of size 0x10000: wasm trap: out of bounds memory access
+call:load128:i32:65520 -> ok v128:00000000000000000000000000000000
+call:load128:i32:65521 -> trap:memory_out_of_bounds	memory fault at wasm address 0x10000 in linear memory of size 0x10000: wasm trap: out of bounds memory access
+call:load32_off:i32:0 -> ok i32:0
+call:load32_off:i32:1 -> trap:memory_out_of_bounds	memory fault at wasm address 0x10000 in linear memory of size 0x10000: wasm trap: out of bounds memory access
+call:load32_big_off:i32:0 -> trap:memory_out_of_bounds	memory fault at wasm address 0xfffffff0 in linear memory of size 0x10000: wasm trap: out of bounds memory access
+call:load32_big_off:i32:32 -> trap:memory_out_of_bounds	wasm trap: out of bounds memory access
+call:load8:i32:-1 -> trap:memory_out_of_bounds	memory fault at wasm address 0xffffffff in linear memory of size 0x10000: wasm trap: out of bounds memory access
+call:store8:i32:65535,i32:7 -> ok
+call:store8:i32:65536,i32:7 -> trap:memory_out_of_bounds	memory fault at wasm address 0x10000 in linear memory of size 0x10000: wasm trap: out of bounds memory access
+call:store32:i32:65533,i32:-1 -> trap:memory_out_of_bounds	memory fault at wasm address 0x10000 in linear memory of size 0x10000: wasm trap: out of bounds memory access
+call:load32:i32:65532 -> ok i32:117440512
+call:store64:i32:65528,i64:-2 -> ok
+call:store64:i32:65529,i64:-1 -> trap:memory_out_of_bounds	memory fault at wasm address 0x10000 in linear memory of size 0x10000: wasm trap: out of bounds memory access
+call:load64:i32:65528 -> ok i64:-2
+call:store128:i32:65520,v128:000102030405060708090a0b0c0d0e0f -> ok
+call:store128:i32:65521,v128:ffffffffffffffffffffffffffffffff -> trap:memory_out_of_bounds	memory fault at wasm address 0x10000 in linear memory of size 0x10000: wasm trap: out of bounds memory access
+call:load128:i32:65520 -> ok v128:000102030405060708090a0b0c0d0e0f
+call:fill:i32:65530,i32:9,i32:6 -> ok
+call:fill:i32:65530,i32:8,i32:7 -> trap:memory_out_of_bounds	wasm trap: out of bounds memory access
+call:load8:i32:65530 -> ok i32:9
+call:fill:i32:65536,i32:9,i32:0 -> ok
+call:fill:i32:65537,i32:9,i32:0 -> trap:memory_out_of_bounds	wasm trap: out of bounds memory access
+call:copy:i32:0,i32:65520,i32:16 -> ok
+call:copy:i32:65521,i32:0,i32:16 -> trap:memory_out_of_bounds	wasm trap: out of bounds memory access
+call:copy:i32:0,i32:65521,i32:16 -> trap:memory_out_of_bounds	wasm trap: out of bounds memory access
+call:copy:i32:65536,i32:0,i32:0 -> ok
+call:copy:i32:65537,i32:0,i32:0 -> trap:memory_out_of_bounds	wasm trap: out of bounds memory access
+call:init:i32:100,i32:0,i32:16 -> ok
+call:init:i32:100,i32:1,i32:16 -> trap:memory_out_of_bounds	wasm trap: out of bounds memory access
+call:init:i32:65521,i32:0,i32:16 -> trap:memory_out_of_bounds	wasm trap: out of bounds memory access
+call:load64:i32:100 -> ok i64:3978425819141910832
+call:drop -> ok
+call:init:i32:0,i32:0,i32:0 -> ok
+call:init:i32:0,i32:0,i32:1 -> trap:memory_out_of_bounds	wasm trap: out of bounds memory access
+call:drop -> ok
+memory bytes=65536 fnv=6307764b09ffdb49
+state console= retval= calls=0
+### memory |  | memory.wat | call:grow_all call:size call:grow:i32:1 call:grow:i32:0 call:grow:i32:-1 call:pattern:i32:64 memory call:load8:i32:33554431 call:load8:i32:33554432 call:store8:i32:33554431,i32:1 call:store8:i32:33554432,i32:1
+admit accept functions=19 costs=a4ecb8b3b2486045
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:grow_all -> ok i32:511
+call:size -> ok i32:512
+call:grow:i32:1 -> ok i32:-1
+call:grow:i32:0 -> ok i32:512
+call:grow:i32:-1 -> ok i32:-1
+call:pattern:i32:64 -> ok
+memory bytes=33554432 fnv=ebbee4a6fa0ce325
+call:load8:i32:33554431 -> ok i32:0
+call:load8:i32:33554432 -> trap:memory_out_of_bounds	memory fault at wasm address 0x2000000 in linear memory of size 0x2000000: wasm trap: out of bounds memory access
+call:store8:i32:33554431,i32:1 -> ok
+call:store8:i32:33554432,i32:1 -> trap:memory_out_of_bounds	memory fault at wasm address 0x2000000 in linear memory of size 0x2000000: wasm trap: out of bounds memory access
+state console= retval= calls=0
+### memory | --set max_pages=4 | memory.wat | call:grow:i32:2 call:grow:i32:2 call:grow:i32:1 call:size call:grow_all call:size call:pattern:i32:1000 memory call:load8:i32:262143 call:load8:i32:262144
+admit accept functions=19 costs=a4ecb8b3b2486045
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:grow:i32:2 -> ok i32:1
+call:grow:i32:2 -> ok i32:-1
+call:grow:i32:1 -> ok i32:3
+call:size -> ok i32:4
+call:grow_all -> ok i32:0
+call:size -> ok i32:4
+call:pattern:i32:1000 -> ok
+memory bytes=262144 fnv=e2893700fed4e88d
+call:load8:i32:262143 -> ok i32:0
+call:load8:i32:262144 -> trap:memory_out_of_bounds	memory fault at wasm address 0x40000 in linear memory of size 0x40000: wasm trap: out of bounds memory access
+state console= retval= calls=0
+### memory | --set max_pages=1 | memory.wat | call:grow:i32:1 call:grow:i32:0 call:size call:grow_all memory
+admit accept functions=19 costs=a4ecb8b3b2486045
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:grow:i32:1 -> ok i32:-1
+call:grow:i32:0 -> ok i32:1
+call:size -> ok i32:1
+call:grow_all -> ok i32:0
+memory bytes=65536 fnv=eb05052ea5b62325
+state console= retval= calls=0
+### memory | --set max_pages=0 | memory.wat | call:size
+admit refuse native WASM exceeds max_pages: 1 is more than 0
+### memory | --set max_pages=600 --pool 4 | memory.wat | call:grow_all call:size call:pattern:i32:8 memory
+admit accept functions=19 costs=a4ecb8b3b2486045
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:grow_all -> ok i32:599
+call:size -> ok i32:600
+call:pattern:i32:8 -> ok
+memory bytes=39321600 fnv=2a4fa196314cce05
+state console= retval= calls=0
+### memory | --pool 4 | memory.wat | call:grow:i32:511 call:grow:i32:1 call:size call:load8:i32:33554431 call:load8:i32:33554432
+admit accept functions=19 costs=a4ecb8b3b2486045
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:grow:i32:511 -> ok i32:1
+call:grow:i32:1 -> ok i32:-1
+call:size -> ok i32:512
+call:load8:i32:33554431 -> ok i32:0
+call:load8:i32:33554432 -> trap:memory_out_of_bounds	memory fault at wasm address 0x2000000 in linear memory of size 0x2000000: wasm trap: out of bounds memory access
+state console= retval= calls=0
+### memory | --profile performance | memory.wat | call:grow:i32:3 call:pattern:i32:4096 memory call:grow:i32:65536 call:grow:i32:509 call:size
+admit accept functions=19 costs=a4ecb8b3b2486045
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:grow:i32:3 -> ok i32:1
+call:pattern:i32:4096 -> ok
+memory bytes=262144 fnv=a90cd70be3af7325
+call:grow:i32:65536 -> ok i32:-1
+call:grow:i32:509 -> ok i32:-1
+call:size -> ok i32:4
+state console= retval= calls=0
+### memory |  | memory-max.wat | call:grow:i32:1 call:grow:i32:2 call:grow:i32:1 call:size call:load8:i32:196607 call:load8:i32:196608 call:grow:i32:1 memory
+admit accept functions=3 costs=bae9e57a16d7e481
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:grow:i32:1 -> ok i32:1
+call:grow:i32:2 -> ok i32:-1
+call:grow:i32:1 -> ok i32:2
+call:size -> ok i32:3
+call:load8:i32:196607 -> ok i32:0
+call:load8:i32:196608 -> trap:memory_out_of_bounds	memory fault at wasm address 0x30000 in linear memory of size 0x30000: wasm trap: out of bounds memory access
+call:grow:i32:1 -> ok i32:-1
+memory bytes=196608 fnv=1a0564b2e8de2325
+state console= retval= calls=0
+### memory | --set max_pages=2 | memory-max.wat | call:grow:i32:1 call:grow:i32:1 call:size memory
+admit accept functions=3 costs=bae9e57a16d7e481
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:grow:i32:1 -> ok i32:1
+call:grow:i32:1 -> ok i32:-1
+call:size -> ok i32:2
+memory bytes=131072 fnv=c74b47c8c74a2325
+state console= retval= calls=0
+### memory |  | memory-none.wat | call:seven memory
+admit accept functions=1 costs=cce586e3a852eac1
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:seven -> ok i32:7
+memory bytes=0 fnv=cbf29ce484222325
+state console= retval= calls=0
+### memory |  | segment-oob.wat | call:seven
+admit accept functions=1 costs=cce586e3a852eac1
+compile ok
+instantiate trap:memory_out_of_bounds	wasm trap: out of bounds memory access
+### memory |  | element-oob.wat | call:seven
+admit accept functions=1 costs=cce586e3a852eac1
+compile ok
+instantiate trap:table_out_of_bounds	wasm trap: undefined element: out of bounds table access

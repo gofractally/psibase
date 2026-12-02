@@ -1,0 +1,165 @@
+### timeout |  | loops.wat | call:seven interrupt=50 call:spin call:seven
+admit accept functions=7 costs=bd2b6105fdb2d365
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:seven -> ok i32:7
+call:spin -> timeout	trap:interrupt	wasm trap: interrupt
+state console= retval= calls=0
+### timeout |  | loops.wat | call:seven interrupt=50 call:spin_counting call:seven
+admit accept functions=7 costs=bd2b6105fdb2d365
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:seven -> ok i32:7
+call:spin_counting -> timeout	trap:interrupt	wasm trap: interrupt
+state console= retval= calls=0
+### timeout |  | loops.wat | call:seven interrupt=50 call:spin_calling call:seven
+admit accept functions=7 costs=bd2b6105fdb2d365
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:seven -> ok i32:7
+call:spin_calling -> timeout	trap:interrupt	wasm trap: interrupt
+state console= retval= calls=0
+### timeout | --pool 4 | loops.wat | call:seven interrupt=50 call:spin call:seven
+admit accept functions=7 costs=bd2b6105fdb2d365
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:seven -> ok i32:7
+call:spin -> timeout	trap:interrupt	wasm trap: interrupt
+state console= retval= calls=0
+### timeout | --pool 4 | loops.wat | call:seven interrupt=50 call:spin_counting call:seven
+admit accept functions=7 costs=bd2b6105fdb2d365
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:seven -> ok i32:7
+call:spin_counting -> timeout	trap:interrupt	wasm trap: interrupt
+state console= retval= calls=0
+### timeout | --pool 4 | loops.wat | call:seven interrupt=50 call:spin_calling call:seven
+admit accept functions=7 costs=bd2b6105fdb2d365
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:seven -> ok i32:7
+call:spin_calling -> timeout	trap:interrupt	wasm trap: interrupt
+state console= retval= calls=0
+### timeout | --profile performance | loops.wat | call:seven interrupt=50 call:spin call:seven
+admit accept functions=7 costs=bd2b6105fdb2d365
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:seven -> ok i32:7
+call:spin -> timeout	trap:interrupt	wasm trap: interrupt
+state console= retval= calls=0
+### timeout | --profile performance | loops.wat | call:seven interrupt=50 call:spin_counting call:seven
+admit accept functions=7 costs=bd2b6105fdb2d365
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:seven -> ok i32:7
+call:spin_counting -> timeout	trap:interrupt	wasm trap: interrupt
+state console= retval= calls=0
+### timeout | --profile performance | loops.wat | call:seven interrupt=50 call:spin_calling call:seven
+admit accept functions=7 costs=bd2b6105fdb2d365
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:seven -> ok i32:7
+call:spin_calling -> timeout	trap:interrupt	wasm trap: interrupt
+state console= retval= calls=0
+### timeout | --debug | loops.wat | call:seven interrupt=50 call:spin call:seven
+admit accept functions=7 costs=bd2b6105fdb2d365
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:seven -> ok i32:7
+call:spin -> timeout	trap:interrupt	wasm trap: interrupt
+state console= retval= calls=0
+### timeout | --debug | loops.wat | call:seven interrupt=50 call:spin_counting call:seven
+admit accept functions=7 costs=bd2b6105fdb2d365
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:seven -> ok i32:7
+call:spin_counting -> timeout	trap:interrupt	wasm trap: interrupt
+state console= retval= calls=0
+### timeout | --debug | loops.wat | call:seven interrupt=50 call:spin_calling call:seven
+admit accept functions=7 costs=bd2b6105fdb2d365
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:seven -> ok i32:7
+call:spin_calling -> timeout	trap:interrupt	wasm trap: interrupt
+state console= retval= calls=0
+### timeout | --profile performance --pool 4 --debug | loops.wat | call:seven interrupt=50 call:spin call:seven
+admit accept functions=7 costs=bd2b6105fdb2d365
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:seven -> ok i32:7
+call:spin -> timeout	trap:interrupt	wasm trap: interrupt
+state console= retval= calls=0
+### timeout | --profile performance --pool 4 --debug | loops.wat | call:seven interrupt=50 call:spin_counting call:seven
+admit accept functions=7 costs=bd2b6105fdb2d365
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:seven -> ok i32:7
+call:spin_counting -> timeout	trap:interrupt	wasm trap: interrupt
+state console= retval= calls=0
+### timeout | --profile performance --pool 4 --debug | loops.wat | call:seven interrupt=50 call:spin_calling call:seven
+admit accept functions=7 costs=bd2b6105fdb2d365
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:seven -> ok i32:7
+call:spin_calling -> timeout	trap:interrupt	wasm trap: interrupt
+state console= retval= calls=0
+### timeout |  | loops.wat | call:count:i64:20000000 call:seven call:count:i64:0
+admit accept functions=7 costs=bd2b6105fdb2d365
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:count:i64:20000000 -> ok i64:20000000
+call:seven -> ok i32:7
+call:count:i64:0 -> ok i64:0
+state console= retval= calls=0
+### timeout |  | loops.wat | interrupt=200 call:count:i64:1000 call:seven
+admit accept functions=7 costs=bd2b6105fdb2d365
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:count:i64:1000 -> ok i64:1000
+state console= retval= calls=0
+### timeout |  | loops.wat | interrupt=0 call:spin
+admit accept functions=7 costs=bd2b6105fdb2d365
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:spin -> timeout	trap:interrupt	wasm trap: interrupt
+state console= retval= calls=0
+### timeout | --mode service | host.wat | enter:called:1 interrupt=50 enter:called:27 enter:called:1
+admit accept functions=9 costs=c6a2747e46430e25
+compile ok
+entries start=1 called=1 serve=1 processTransaction=1
+instantiate ok
+enter:called:1 -> ok
+enter:called:27 -> timeout	trap:interrupt	wasm trap: interrupt
+state console=68656c6c6f retval= calls=0
+### timeout | --mode service --pool 4 | host.wat | interrupt=40 enter:called:27
+admit accept functions=9 costs=c6a2747e46430e25
+compile ok
+entries start=1 called=1 serve=1 processTransaction=1
+instantiate ok
+enter:called:27 -> timeout	trap:interrupt	wasm trap: interrupt
+state console= retval= calls=0
+### timeout | --mode service | host.wat | interrupt=40 enter:called:11
+admit accept functions=9 costs=c6a2747e46430e25
+compile ok
+entries start=1 called=1 serve=1 processTransaction=1
+instantiate ok
+enter:called:11 -> host	stack overflow
+state console= retval= calls=252

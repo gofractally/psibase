@@ -1,0 +1,1631 @@
+### reentry | --mode service | host.wat | stack=0 enter:called:9:3 enter:called:12 state clear stack=61 enter:called:9:3 enter:called:12 state clear stack=122 enter:called:9:3 enter:called:12 state clear stack=183 enter:called:9:3 enter:called:12 state clear stack=244 enter:called:9:3 enter:called:12 state clear stack=305 enter:called:9:3 enter:called:12 state clear stack=366 enter:called:9:3 enter:called:12 state clear stack=427 enter:called:9:3 enter:called:12 state clear stack=488 enter:called:9:3 enter:called:12 state clear stack=549 enter:called:9:3 enter:called:12 state clear stack=610 enter:called:9:3 enter:called:12 state clear stack=671 enter:called:9:3 enter:called:12 state clear stack=732 enter:called:9:3 enter:called:12 state clear stack=793 enter:called:9:3 enter:called:12 state clear stack=854 enter:called:9:3 enter:called:12 state clear stack=915 enter:called:9:3 enter:called:12 state clear stack=976 enter:called:9:3 enter:called:12 state clear stack=1037 enter:called:9:3 enter:called:12 state clear stack=1098 enter:called:9:3 enter:called:12 state clear stack=1159 enter:called:9:3 enter:called:12 state clear stack=1220 enter:called:9:3 enter:called:12 state clear stack=1281 enter:called:9:3 enter:called:12 state clear stack=1342 enter:called:9:3 enter:called:12 state clear stack=1403 enter:called:9:3 enter:called:12 state clear stack=1464 enter:called:9:3 enter:called:12 state clear stack=1525 enter:called:9:3 enter:called:12 state clear stack=1586 enter:called:9:3 enter:called:12 state clear stack=1647 enter:called:9:3 enter:called:12 state clear stack=1708 enter:called:9:3 enter:called:12 state clear stack=1769 enter:called:9:3 enter:called:12 state clear stack=1830 enter:called:9:3 enter:called:12 state clear stack=1891 enter:called:9:3 enter:called:12 state clear stack=1952 enter:called:9:3 enter:called:12 state clear stack=2013 enter:called:9:3 enter:called:12 state clear stack=2074 enter:called:9:3 enter:called:12 state clear stack=2135 enter:called:9:3 enter:called:12 state clear stack=2196 enter:called:9:3 enter:called:12 state clear stack=2257 enter:called:9:3 enter:called:12 state clear stack=2318 enter:called:9:3 enter:called:12 state clear stack=2379 enter:called:9:3 enter:called:12 state clear
+admit accept functions=9 costs=c6a2747e46430e25
+compile ok
+entries start=1 called=1 serve=1 processTransaction=1
+instantiate ok
+init trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### reentry | --mode service | host.wat | stack=2400 enter:called:9:3 enter:called:12 state clear stack=2461 enter:called:9:3 enter:called:12 state clear stack=2522 enter:called:9:3 enter:called:12 state clear stack=2583 enter:called:9:3 enter:called:12 state clear stack=2644 enter:called:9:3 enter:called:12 state clear stack=2705 enter:called:9:3 enter:called:12 state clear stack=2766 enter:called:9:3 enter:called:12 state clear stack=2827 enter:called:9:3 enter:called:12 state clear stack=2888 enter:called:9:3 enter:called:12 state clear stack=2949 enter:called:9:3 enter:called:12 state clear stack=3010 enter:called:9:3 enter:called:12 state clear stack=3071 enter:called:9:3 enter:called:12 state clear stack=3132 enter:called:9:3 enter:called:12 state clear stack=3193 enter:called:9:3 enter:called:12 state clear stack=3254 enter:called:9:3 enter:called:12 state clear stack=3315 enter:called:9:3 enter:called:12 state clear stack=3376 enter:called:9:3 enter:called:12 state clear stack=3437 enter:called:9:3 enter:called:12 state clear stack=3498 enter:called:9:3 enter:called:12 state clear stack=3559 enter:called:9:3 enter:called:12 state clear stack=3620 enter:called:9:3 enter:called:12 state clear stack=3681 enter:called:9:3 enter:called:12 state clear stack=3742 enter:called:9:3 enter:called:12 state clear stack=3803 enter:called:9:3 enter:called:12 state clear stack=3864 enter:called:9:3 enter:called:12 state clear stack=3925 enter:called:9:3 enter:called:12 state clear stack=3986 enter:called:9:3 enter:called:12 state clear stack=4047 enter:called:9:3 enter:called:12 state clear stack=4108 enter:called:9:3 enter:called:12 state clear stack=4169 enter:called:9:3 enter:called:12 state clear stack=4230 enter:called:9:3 enter:called:12 state clear stack=4291 enter:called:9:3 enter:called:12 state clear stack=4352 enter:called:9:3 enter:called:12 state clear stack=4413 enter:called:9:3 enter:called:12 state clear stack=4474 enter:called:9:3 enter:called:12 state clear stack=4535 enter:called:9:3 enter:called:12 state clear stack=4596 enter:called:9:3 enter:called:12 state clear stack=4657 enter:called:9:3 enter:called:12 state clear stack=4718 enter:called:9:3 enter:called:12 state clear stack=4779 enter:called:9:3 enter:called:12 state clear
+admit accept functions=9 costs=c6a2747e46430e25
+compile ok
+entries start=1 called=1 serve=1 processTransaction=1
+instantiate ok
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0100000000000000 calls=0
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0200000000000000 calls=0
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0300000000000000 calls=0
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0400000000000000 calls=0
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0500000000000000 calls=0
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0600000000000000 calls=0
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0700000000000000 calls=0
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0800000000000000 calls=0
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0900000000000000 calls=0
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0a00000000000000 calls=0
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0b00000000000000 calls=0
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0c00000000000000 calls=0
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0d00000000000000 calls=0
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0e00000000000000 calls=0
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0f00000000000000 calls=0
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1000000000000000 calls=0
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1100000000000000 calls=0
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1200000000000000 calls=0
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1300000000000000 calls=0
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1400000000000000 calls=0
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1500000000000000 calls=0
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1600000000000000 calls=0
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1700000000000000 calls=0
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1800000000000000 calls=0
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1900000000000000 calls=0
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1a00000000000000 calls=0
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1b00000000000000 calls=0
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1c00000000000000 calls=0
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1d00000000000000 calls=0
+enter:called:9:3 -> trap:stack_overflow	stack overflow
+enter:called:12 -> ok
+state console= retval=1e00000000000000 calls=1
+enter:called:9:3 -> trap:stack_overflow	stack overflow
+enter:called:12 -> ok
+state console= retval=2000000000000000 calls=2
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=2200000000000000 calls=3
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=2400000000000000 calls=4
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=2600000000000000 calls=5
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=2800000000000000 calls=6
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=2a00000000000000 calls=7
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=2c00000000000000 calls=8
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=2e00000000000000 calls=9
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=3000000000000000 calls=10
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=3200000000000000 calls=11
+state console= retval=3200000000000000 calls=11
+### reentry | --mode service | host.wat | stack=4800 enter:called:9:3 enter:called:12 state clear stack=4861 enter:called:9:3 enter:called:12 state clear stack=4922 enter:called:9:3 enter:called:12 state clear stack=4983 enter:called:9:3 enter:called:12 state clear stack=5044 enter:called:9:3 enter:called:12 state clear stack=5105 enter:called:9:3 enter:called:12 state clear stack=5166 enter:called:9:3 enter:called:12 state clear stack=5227 enter:called:9:3 enter:called:12 state clear stack=5288 enter:called:9:3 enter:called:12 state clear stack=5349 enter:called:9:3 enter:called:12 state clear stack=5410 enter:called:9:3 enter:called:12 state clear stack=5471 enter:called:9:3 enter:called:12 state clear stack=5532 enter:called:9:3 enter:called:12 state clear stack=5593 enter:called:9:3 enter:called:12 state clear stack=5654 enter:called:9:3 enter:called:12 state clear stack=5715 enter:called:9:3 enter:called:12 state clear stack=5776 enter:called:9:3 enter:called:12 state clear stack=5837 enter:called:9:3 enter:called:12 state clear stack=5898 enter:called:9:3 enter:called:12 state clear stack=5959 enter:called:9:3 enter:called:12 state clear stack=6020 enter:called:9:3 enter:called:12 state clear stack=6081 enter:called:9:3 enter:called:12 state clear stack=6142 enter:called:9:3 enter:called:12 state clear stack=6203 enter:called:9:3 enter:called:12 state clear stack=6264 enter:called:9:3 enter:called:12 state clear stack=6325 enter:called:9:3 enter:called:12 state clear stack=6386 enter:called:9:3 enter:called:12 state clear stack=6447 enter:called:9:3 enter:called:12 state clear stack=6508 enter:called:9:3 enter:called:12 state clear stack=6569 enter:called:9:3 enter:called:12 state clear stack=6630 enter:called:9:3 enter:called:12 state clear stack=6691 enter:called:9:3 enter:called:12 state clear stack=6752 enter:called:9:3 enter:called:12 state clear stack=6813 enter:called:9:3 enter:called:12 state clear stack=6874 enter:called:9:3 enter:called:12 state clear stack=6935 enter:called:9:3 enter:called:12 state clear stack=6996 enter:called:9:3 enter:called:12 state clear stack=7057 enter:called:9:3 enter:called:12 state clear stack=7118 enter:called:9:3 enter:called:12 state clear stack=7179 enter:called:9:3 enter:called:12 state clear
+admit accept functions=9 costs=c6a2747e46430e25
+compile ok
+entries start=1 called=1 serve=1 processTransaction=1
+instantiate ok
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0200000000000000 calls=1
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0400000000000000 calls=2
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0600000000000000 calls=3
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0800000000000000 calls=4
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0a00000000000000 calls=5
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0c00000000000000 calls=6
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0e00000000000000 calls=7
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1000000000000000 calls=8
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1200000000000000 calls=9
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1400000000000000 calls=10
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1600000000000000 calls=11
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1800000000000000 calls=12
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1a00000000000000 calls=13
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1c00000000000000 calls=14
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1e00000000000000 calls=15
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=2000000000000000 calls=16
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=2200000000000000 calls=17
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=2400000000000000 calls=18
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=2600000000000000 calls=19
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=2800000000000000 calls=20
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=2a00000000000000 calls=21
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=2c00000000000000 calls=22
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=2e00000000000000 calls=23
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=3000000000000000 calls=24
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=3200000000000000 calls=25
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=3400000000000000 calls=26
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=3600000000000000 calls=27
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=3800000000000000 calls=28
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=3a00000000000000 calls=29
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=3c00000000000000 calls=30
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=3e00000000000000 calls=31
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=4000000000000000 calls=32
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=4200000000000000 calls=33
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=4400000000000000 calls=34
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=4600000000000000 calls=35
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=4800000000000000 calls=36
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=4a00000000000000 calls=37
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=4c00000000000000 calls=38
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=4e00000000000000 calls=39
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=5000000000000000 calls=40
+state console= retval=5000000000000000 calls=40
+### reentry | --mode service | host.wat | stack=7200 enter:called:9:3 enter:called:12 state clear stack=7261 enter:called:9:3 enter:called:12 state clear stack=7322 enter:called:9:3 enter:called:12 state clear stack=7383 enter:called:9:3 enter:called:12 state clear stack=7444 enter:called:9:3 enter:called:12 state clear stack=7505 enter:called:9:3 enter:called:12 state clear stack=7566 enter:called:9:3 enter:called:12 state clear stack=7627 enter:called:9:3 enter:called:12 state clear stack=7688 enter:called:9:3 enter:called:12 state clear stack=7749 enter:called:9:3 enter:called:12 state clear stack=7810 enter:called:9:3 enter:called:12 state clear stack=7871 enter:called:9:3 enter:called:12 state clear stack=7932 enter:called:9:3 enter:called:12 state clear stack=7993 enter:called:9:3 enter:called:12 state clear stack=8054 enter:called:9:3 enter:called:12 state clear stack=8115 enter:called:9:3 enter:called:12 state clear stack=8176 enter:called:9:3 enter:called:12 state clear stack=8237 enter:called:9:3 enter:called:12 state clear stack=8298 enter:called:9:3 enter:called:12 state clear stack=8359 enter:called:9:3 enter:called:12 state clear stack=8420 enter:called:9:3 enter:called:12 state clear stack=8481 enter:called:9:3 enter:called:12 state clear stack=8542 enter:called:9:3 enter:called:12 state clear stack=8603 enter:called:9:3 enter:called:12 state clear stack=8664 enter:called:9:3 enter:called:12 state clear stack=8725 enter:called:9:3 enter:called:12 state clear stack=8786 enter:called:9:3 enter:called:12 state clear stack=8847 enter:called:9:3 enter:called:12 state clear stack=8908 enter:called:9:3 enter:called:12 state clear stack=8969 enter:called:9:3 enter:called:12 state clear stack=9030 enter:called:9:3 enter:called:12 state clear stack=9091 enter:called:9:3 enter:called:12 state clear stack=9152 enter:called:9:3 enter:called:12 state clear stack=9213 enter:called:9:3 enter:called:12 state clear stack=9274 enter:called:9:3 enter:called:12 state clear stack=9335 enter:called:9:3 enter:called:12 state clear stack=9396 enter:called:9:3 enter:called:12 state clear stack=9457 enter:called:9:3 enter:called:12 state clear stack=9518 enter:called:9:3 enter:called:12 state clear stack=9579 enter:called:9:3 enter:called:12 state clear
+admit accept functions=9 costs=c6a2747e46430e25
+compile ok
+entries start=1 called=1 serve=1 processTransaction=1
+instantiate ok
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0200000000000000 calls=1
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0400000000000000 calls=2
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0600000000000000 calls=3
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0800000000000000 calls=4
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0a00000000000000 calls=5
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0c00000000000000 calls=6
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0e00000000000000 calls=7
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1000000000000000 calls=8
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1200000000000000 calls=9
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1400000000000000 calls=10
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1600000000000000 calls=11
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1800000000000000 calls=12
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1a00000000000000 calls=13
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1c00000000000000 calls=14
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1e00000000000000 calls=15
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=2000000000000000 calls=16
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=2200000000000000 calls=17
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=2400000000000000 calls=18
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=2600000000000000 calls=19
+enter:called:9:3 -> trap:stack_overflow	stack overflow
+enter:called:12 -> ok
+state console= retval=2800000000000000 calls=21
+enter:called:9:3 -> trap:stack_overflow	stack overflow
+enter:called:12 -> ok
+state console= retval=2b00000000000000 calls=23
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=2e00000000000000 calls=25
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=3100000000000000 calls=27
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=3400000000000000 calls=29
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=3700000000000000 calls=31
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=3a00000000000000 calls=33
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=3d00000000000000 calls=35
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=4000000000000000 calls=37
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=4300000000000000 calls=39
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=4600000000000000 calls=41
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=4900000000000000 calls=43
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=4c00000000000000 calls=45
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=4f00000000000000 calls=47
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=5200000000000000 calls=49
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=5500000000000000 calls=51
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=5800000000000000 calls=53
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=5b00000000000000 calls=55
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=5e00000000000000 calls=57
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=6100000000000000 calls=59
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=6400000000000000 calls=61
+state console= retval=6400000000000000 calls=61
+### reentry | --mode service | host.wat | stack=9600 enter:called:9:3 enter:called:12 state clear stack=9661 enter:called:9:3 enter:called:12 state clear stack=9722 enter:called:9:3 enter:called:12 state clear stack=9783 enter:called:9:3 enter:called:12 state clear stack=9844 enter:called:9:3 enter:called:12 state clear stack=9905 enter:called:9:3 enter:called:12 state clear stack=9966 enter:called:9:3 enter:called:12 state clear stack=10027 enter:called:9:3 enter:called:12 state clear stack=10088 enter:called:9:3 enter:called:12 state clear stack=10149 enter:called:9:3 enter:called:12 state clear stack=10210 enter:called:9:3 enter:called:12 state clear stack=10271 enter:called:9:3 enter:called:12 state clear stack=10332 enter:called:9:3 enter:called:12 state clear stack=10393 enter:called:9:3 enter:called:12 state clear stack=10454 enter:called:9:3 enter:called:12 state clear stack=10515 enter:called:9:3 enter:called:12 state clear stack=10576 enter:called:9:3 enter:called:12 state clear stack=10637 enter:called:9:3 enter:called:12 state clear stack=10698 enter:called:9:3 enter:called:12 state clear stack=10759 enter:called:9:3 enter:called:12 state clear stack=10820 enter:called:9:3 enter:called:12 state clear stack=10881 enter:called:9:3 enter:called:12 state clear stack=10942 enter:called:9:3 enter:called:12 state clear stack=11003 enter:called:9:3 enter:called:12 state clear stack=11064 enter:called:9:3 enter:called:12 state clear stack=11125 enter:called:9:3 enter:called:12 state clear stack=11186 enter:called:9:3 enter:called:12 state clear stack=11247 enter:called:9:3 enter:called:12 state clear stack=11308 enter:called:9:3 enter:called:12 state clear stack=11369 enter:called:9:3 enter:called:12 state clear stack=11430 enter:called:9:3 enter:called:12 state clear stack=11491 enter:called:9:3 enter:called:12 state clear stack=11552 enter:called:9:3 enter:called:12 state clear stack=11613 enter:called:9:3 enter:called:12 state clear stack=11674 enter:called:9:3 enter:called:12 state clear stack=11735 enter:called:9:3 enter:called:12 state clear stack=11796 enter:called:9:3 enter:called:12 state clear stack=11857 enter:called:9:3 enter:called:12 state clear stack=11918 enter:called:9:3 enter:called:12 state clear stack=11979 enter:called:9:3 enter:called:12 state clear
+admit accept functions=9 costs=c6a2747e46430e25
+compile ok
+entries start=1 called=1 serve=1 processTransaction=1
+instantiate ok
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0300000000000000 calls=2
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0600000000000000 calls=4
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0900000000000000 calls=6
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0c00000000000000 calls=8
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0f00000000000000 calls=10
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1200000000000000 calls=12
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1500000000000000 calls=14
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1800000000000000 calls=16
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1b00000000000000 calls=18
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1e00000000000000 calls=20
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=2100000000000000 calls=22
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=2400000000000000 calls=24
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=2700000000000000 calls=26
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=2a00000000000000 calls=28
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=2d00000000000000 calls=30
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=3000000000000000 calls=32
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=3300000000000000 calls=34
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=3600000000000000 calls=36
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=3900000000000000 calls=38
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=3c00000000000000 calls=40
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=3f00000000000000 calls=42
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=4200000000000000 calls=44
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=4500000000000000 calls=46
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=4800000000000000 calls=48
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=4b00000000000000 calls=50
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=4e00000000000000 calls=52
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=5100000000000000 calls=54
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=5400000000000000 calls=56
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=5700000000000000 calls=58
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=5a00000000000000 calls=60
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=5d00000000000000 calls=62
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=6000000000000000 calls=64
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=6300000000000000 calls=66
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=6600000000000000 calls=68
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=6900000000000000 calls=70
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=6c00000000000000 calls=72
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=6f00000000000000 calls=74
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=7200000000000000 calls=76
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=7500000000000000 calls=78
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=7800000000000000 calls=80
+state console= retval=7800000000000000 calls=80
+### reentry | --mode service | host.wat | stack=12000 enter:called:9:3 enter:called:12 state clear stack=12061 enter:called:9:3 enter:called:12 state clear stack=12122 enter:called:9:3 enter:called:12 state clear stack=12183 enter:called:9:3 enter:called:12 state clear stack=12244 enter:called:9:3 enter:called:12 state clear stack=12305 enter:called:9:3 enter:called:12 state clear stack=12366 enter:called:9:3 enter:called:12 state clear stack=12427 enter:called:9:3 enter:called:12 state clear stack=12488 enter:called:9:3 enter:called:12 state clear stack=12549 enter:called:9:3 enter:called:12 state clear stack=12610 enter:called:9:3 enter:called:12 state clear stack=12671 enter:called:9:3 enter:called:12 state clear stack=12732 enter:called:9:3 enter:called:12 state clear stack=12793 enter:called:9:3 enter:called:12 state clear stack=12854 enter:called:9:3 enter:called:12 state clear stack=12915 enter:called:9:3 enter:called:12 state clear stack=12976 enter:called:9:3 enter:called:12 state clear stack=13037 enter:called:9:3 enter:called:12 state clear stack=13098 enter:called:9:3 enter:called:12 state clear stack=13159 enter:called:9:3 enter:called:12 state clear stack=13220 enter:called:9:3 enter:called:12 state clear stack=13281 enter:called:9:3 enter:called:12 state clear stack=13342 enter:called:9:3 enter:called:12 state clear stack=13403 enter:called:9:3 enter:called:12 state clear stack=13464 enter:called:9:3 enter:called:12 state clear stack=13525 enter:called:9:3 enter:called:12 state clear stack=13586 enter:called:9:3 enter:called:12 state clear stack=13647 enter:called:9:3 enter:called:12 state clear stack=13708 enter:called:9:3 enter:called:12 state clear stack=13769 enter:called:9:3 enter:called:12 state clear stack=13830 enter:called:9:3 enter:called:12 state clear stack=13891 enter:called:9:3 enter:called:12 state clear stack=13952 enter:called:9:3 enter:called:12 state clear stack=14013 enter:called:9:3 enter:called:12 state clear stack=14074 enter:called:9:3 enter:called:12 state clear stack=14135 enter:called:9:3 enter:called:12 state clear stack=14196 enter:called:9:3 enter:called:12 state clear stack=14257 enter:called:9:3 enter:called:12 state clear stack=14318 enter:called:9:3 enter:called:12 state clear stack=14379 enter:called:9:3 enter:called:12 state clear
+admit accept functions=9 costs=c6a2747e46430e25
+compile ok
+entries start=1 called=1 serve=1 processTransaction=1
+instantiate ok
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0300000000000000 calls=2
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0600000000000000 calls=4
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0900000000000000 calls=6
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0c00000000000000 calls=8
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=0f00000000000000 calls=10
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1200000000000000 calls=12
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1500000000000000 calls=14
+enter:called:9:3 -> host	stack overflow
+enter:called:12 -> ok
+state console= retval=1800000000000000 calls=16
+enter:called:9:3 -> trap:stack_overflow	stack overflow
+enter:called:12 -> ok
+state console= retval=1b00000000000000 calls=19
+enter:called:9:3 -> trap:stack_overflow	stack overflow
+enter:called:12 -> ok
+state console= retval=1f00000000000000 calls=22
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=2300000000000000 calls=25
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=2700000000000000 calls=28
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=2b00000000000000 calls=31
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=2f00000000000000 calls=34
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=3300000000000000 calls=37
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=3700000000000000 calls=40
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=3b00000000000000 calls=43
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=3f00000000000000 calls=46
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=4300000000000000 calls=49
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=4700000000000000 calls=52
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=4b00000000000000 calls=55
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=4f00000000000000 calls=58
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=5300000000000000 calls=61
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=5700000000000000 calls=64
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=5b00000000000000 calls=67
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=5f00000000000000 calls=70
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=6300000000000000 calls=73
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=6700000000000000 calls=76
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=6b00000000000000 calls=79
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=6f00000000000000 calls=82
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=7300000000000000 calls=85
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=7700000000000000 calls=88
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=7b00000000000000 calls=91
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=7f00000000000000 calls=94
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=8300000000000000 calls=97
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=8700000000000000 calls=100
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=8b00000000000000 calls=103
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=8f00000000000000 calls=106
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=9300000000000000 calls=109
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=9700000000000000 calls=112
+state console= retval=9700000000000000 calls=112
+### reentry | --mode service | host.wat | stack=14400 enter:called:9:3 enter:called:12 state clear stack=14461 enter:called:9:3 enter:called:12 state clear stack=14522 enter:called:9:3 enter:called:12 state clear stack=14583 enter:called:9:3 enter:called:12 state clear stack=14644 enter:called:9:3 enter:called:12 state clear stack=14705 enter:called:9:3 enter:called:12 state clear stack=14766 enter:called:9:3 enter:called:12 state clear stack=14827 enter:called:9:3 enter:called:12 state clear stack=14888 enter:called:9:3 enter:called:12 state clear stack=14949 enter:called:9:3 enter:called:12 state clear stack=15010 enter:called:9:3 enter:called:12 state clear stack=15071 enter:called:9:3 enter:called:12 state clear stack=15132 enter:called:9:3 enter:called:12 state clear stack=15193 enter:called:9:3 enter:called:12 state clear stack=15254 enter:called:9:3 enter:called:12 state clear stack=15315 enter:called:9:3 enter:called:12 state clear stack=15376 enter:called:9:3 enter:called:12 state clear stack=15437 enter:called:9:3 enter:called:12 state clear stack=15498 enter:called:9:3 enter:called:12 state clear stack=15559 enter:called:9:3 enter:called:12 state clear stack=15620 enter:called:9:3 enter:called:12 state clear stack=15681 enter:called:9:3 enter:called:12 state clear stack=15742 enter:called:9:3 enter:called:12 state clear stack=15803 enter:called:9:3 enter:called:12 state clear stack=15864 enter:called:9:3 enter:called:12 state clear stack=15925 enter:called:9:3 enter:called:12 state clear stack=15986 enter:called:9:3 enter:called:12 state clear stack=16047 enter:called:9:3 enter:called:12 state clear stack=16108 enter:called:9:3 enter:called:12 state clear stack=16169 enter:called:9:3 enter:called:12 state clear stack=16230 enter:called:9:3 enter:called:12 state clear stack=16291 enter:called:9:3 enter:called:12 state clear stack=16352 enter:called:9:3 enter:called:12 state clear stack=16413 enter:called:9:3 enter:called:12 state clear stack=16474 enter:called:9:3 enter:called:12 state clear stack=16535 enter:called:9:3 enter:called:12 state clear stack=16596 enter:called:9:3 enter:called:12 state clear stack=16657 enter:called:9:3 enter:called:12 state clear stack=16718 enter:called:9:3 enter:called:12 state clear stack=16779 enter:called:9:3 enter:called:12 state clear
+admit accept functions=9 costs=c6a2747e46430e25
+compile ok
+entries start=1 called=1 serve=1 processTransaction=1
+instantiate ok
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=0400000000000000 calls=3
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=0800000000000000 calls=6
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=0c00000000000000 calls=9
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=1000000000000000 calls=12
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=1400000000000000 calls=15
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=1800000000000000 calls=18
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=1c00000000000000 calls=21
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=2000000000000000 calls=24
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=2400000000000000 calls=27
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=2800000000000000 calls=30
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=2c00000000000000 calls=33
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=3000000000000000 calls=36
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=3400000000000000 calls=39
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=3800000000000000 calls=42
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=3c00000000000000 calls=45
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=4000000000000000 calls=48
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=4400000000000000 calls=51
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=4800000000000000 calls=54
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=4c00000000000000 calls=57
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=5000000000000000 calls=60
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=5400000000000000 calls=63
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=5800000000000000 calls=66
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=5c00000000000000 calls=69
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=6000000000000000 calls=72
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=6400000000000000 calls=75
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=6800000000000000 calls=78
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=6c00000000000000 calls=81
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=7000000000000000 calls=84
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=7400000000000000 calls=87
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=7800000000000000 calls=90
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=7c00000000000000 calls=93
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=8000000000000000 calls=96
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=8400000000000000 calls=99
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=8800000000000000 calls=102
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=8c00000000000000 calls=105
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=9000000000000000 calls=108
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=9400000000000000 calls=111
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=9800000000000000 calls=114
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=9c00000000000000 calls=117
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=a000000000000000 calls=120
+state console= retval=a000000000000000 calls=120
+### reentry | --mode service | host.wat | stack=16800 enter:called:9:3 enter:called:12 state clear stack=16861 enter:called:9:3 enter:called:12 state clear stack=16922 enter:called:9:3 enter:called:12 state clear stack=16983 enter:called:9:3 enter:called:12 state clear stack=17044 enter:called:9:3 enter:called:12 state clear stack=17105 enter:called:9:3 enter:called:12 state clear stack=17166 enter:called:9:3 enter:called:12 state clear stack=17227 enter:called:9:3 enter:called:12 state clear stack=17288 enter:called:9:3 enter:called:12 state clear stack=17349 enter:called:9:3 enter:called:12 state clear stack=17410 enter:called:9:3 enter:called:12 state clear stack=17471 enter:called:9:3 enter:called:12 state clear stack=17532 enter:called:9:3 enter:called:12 state clear stack=17593 enter:called:9:3 enter:called:12 state clear stack=17654 enter:called:9:3 enter:called:12 state clear stack=17715 enter:called:9:3 enter:called:12 state clear stack=17776 enter:called:9:3 enter:called:12 state clear stack=17837 enter:called:9:3 enter:called:12 state clear stack=17898 enter:called:9:3 enter:called:12 state clear stack=17959 enter:called:9:3 enter:called:12 state clear stack=18020 enter:called:9:3 enter:called:12 state clear stack=18081 enter:called:9:3 enter:called:12 state clear stack=18142 enter:called:9:3 enter:called:12 state clear stack=18203 enter:called:9:3 enter:called:12 state clear stack=18264 enter:called:9:3 enter:called:12 state clear stack=18325 enter:called:9:3 enter:called:12 state clear stack=18386 enter:called:9:3 enter:called:12 state clear stack=18447 enter:called:9:3 enter:called:12 state clear stack=18508 enter:called:9:3 enter:called:12 state clear stack=18569 enter:called:9:3 enter:called:12 state clear stack=18630 enter:called:9:3 enter:called:12 state clear stack=18691 enter:called:9:3 enter:called:12 state clear stack=18752 enter:called:9:3 enter:called:12 state clear stack=18813 enter:called:9:3 enter:called:12 state clear stack=18874 enter:called:9:3 enter:called:12 state clear stack=18935 enter:called:9:3 enter:called:12 state clear stack=18996 enter:called:9:3 enter:called:12 state clear stack=19057 enter:called:9:3 enter:called:12 state clear stack=19118 enter:called:9:3 enter:called:12 state clear stack=19179 enter:called:9:3 enter:called:12 state clear
+admit accept functions=9 costs=c6a2747e46430e25
+compile ok
+entries start=1 called=1 serve=1 processTransaction=1
+instantiate ok
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=0400000000000000 calls=3
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=0800000000000000 calls=6
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=0c00000000000000 calls=9
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=1000000000000000 calls=12
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=1400000000000000 calls=15
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=1800000000000000 calls=18
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=1c00000000000000 calls=21
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=2000000000000000 calls=24
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=2400000000000000 calls=27
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=2800000000000000 calls=30
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=2c00000000000000 calls=33
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=3000000000000000 calls=36
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=3400000000000000 calls=39
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=3800000000000000 calls=42
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=3c00000000000000 calls=45
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=4000000000000000 calls=48
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=4400000000000000 calls=51
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=4800000000000000 calls=54
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=4c00000000000000 calls=57
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=5000000000000000 calls=60
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=5400000000000000 calls=63
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=5800000000000000 calls=66
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=5c00000000000000 calls=69
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=6000000000000000 calls=72
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=6400000000000000 calls=75
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=6800000000000000 calls=78
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=6c00000000000000 calls=81
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=7000000000000000 calls=84
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=7400000000000000 calls=87
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=7800000000000000 calls=90
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=7c00000000000000 calls=93
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=8000000000000000 calls=96
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=8400000000000000 calls=99
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=8800000000000000 calls=102
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=8c00000000000000 calls=105
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=9000000000000000 calls=108
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=9400000000000000 calls=111
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=9800000000000000 calls=114
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=9c00000000000000 calls=117
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=a000000000000000 calls=120
+state console= retval=a000000000000000 calls=120
+### reentry | --mode service | host.wat | stack=19200 enter:called:9:3 enter:called:12 state clear stack=19261 enter:called:9:3 enter:called:12 state clear stack=19322 enter:called:9:3 enter:called:12 state clear stack=19383 enter:called:9:3 enter:called:12 state clear stack=19444 enter:called:9:3 enter:called:12 state clear stack=19505 enter:called:9:3 enter:called:12 state clear stack=19566 enter:called:9:3 enter:called:12 state clear stack=19627 enter:called:9:3 enter:called:12 state clear stack=19688 enter:called:9:3 enter:called:12 state clear stack=19749 enter:called:9:3 enter:called:12 state clear stack=19810 enter:called:9:3 enter:called:12 state clear stack=19871 enter:called:9:3 enter:called:12 state clear stack=19932 enter:called:9:3 enter:called:12 state clear stack=19993 enter:called:9:3 enter:called:12 state clear stack=20054 enter:called:9:3 enter:called:12 state clear stack=20115 enter:called:9:3 enter:called:12 state clear stack=20176 enter:called:9:3 enter:called:12 state clear stack=20237 enter:called:9:3 enter:called:12 state clear stack=20298 enter:called:9:3 enter:called:12 state clear stack=20359 enter:called:9:3 enter:called:12 state clear stack=20420 enter:called:9:3 enter:called:12 state clear stack=20481 enter:called:9:3 enter:called:12 state clear stack=20542 enter:called:9:3 enter:called:12 state clear stack=20603 enter:called:9:3 enter:called:12 state clear stack=20664 enter:called:9:3 enter:called:12 state clear stack=20725 enter:called:9:3 enter:called:12 state clear stack=20786 enter:called:9:3 enter:called:12 state clear stack=20847 enter:called:9:3 enter:called:12 state clear stack=20908 enter:called:9:3 enter:called:12 state clear stack=20969 enter:called:9:3 enter:called:12 state clear stack=21030 enter:called:9:3 enter:called:12 state clear stack=21091 enter:called:9:3 enter:called:12 state clear stack=21152 enter:called:9:3 enter:called:12 state clear stack=21213 enter:called:9:3 enter:called:12 state clear stack=21274 enter:called:9:3 enter:called:12 state clear stack=21335 enter:called:9:3 enter:called:12 state clear stack=21396 enter:called:9:3 enter:called:12 state clear stack=21457 enter:called:9:3 enter:called:12 state clear stack=21518 enter:called:9:3 enter:called:12 state clear stack=21579 enter:called:9:3 enter:called:12 state clear
+admit accept functions=9 costs=c6a2747e46430e25
+compile ok
+entries start=1 called=1 serve=1 processTransaction=1
+instantiate ok
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=0400000000000000 calls=3
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=0800000000000000 calls=6
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=0c00000000000000 calls=9
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=1000000000000000 calls=12
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=1400000000000000 calls=15
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=1800000000000000 calls=18
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=1c00000000000000 calls=21
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=2000000000000000 calls=24
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=2400000000000000 calls=27
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=2800000000000000 calls=30
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=2c00000000000000 calls=33
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=3000000000000000 calls=36
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=3400000000000000 calls=39
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=3800000000000000 calls=42
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=3c00000000000000 calls=45
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=4000000000000000 calls=48
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=4400000000000000 calls=51
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=4800000000000000 calls=54
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=4c00000000000000 calls=57
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=5000000000000000 calls=60
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=5400000000000000 calls=63
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=5800000000000000 calls=66
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=5c00000000000000 calls=69
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=6000000000000000 calls=72
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=6400000000000000 calls=75
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=6800000000000000 calls=78
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=6c00000000000000 calls=81
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=7000000000000000 calls=84
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=7400000000000000 calls=87
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=7800000000000000 calls=90
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=7c00000000000000 calls=93
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=8000000000000000 calls=96
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=8400000000000000 calls=99
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=8800000000000000 calls=102
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=8c00000000000000 calls=105
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=9000000000000000 calls=108
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=9400000000000000 calls=111
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=9800000000000000 calls=114
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=9c00000000000000 calls=117
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=a000000000000000 calls=120
+state console= retval=a000000000000000 calls=120
+### reentry | --mode service | host.wat | stack=21600 enter:called:9:3 enter:called:12 state clear stack=21661 enter:called:9:3 enter:called:12 state clear stack=21722 enter:called:9:3 enter:called:12 state clear stack=21783 enter:called:9:3 enter:called:12 state clear stack=21844 enter:called:9:3 enter:called:12 state clear stack=21905 enter:called:9:3 enter:called:12 state clear stack=21966 enter:called:9:3 enter:called:12 state clear stack=22027 enter:called:9:3 enter:called:12 state clear stack=22088 enter:called:9:3 enter:called:12 state clear stack=22149 enter:called:9:3 enter:called:12 state clear stack=22210 enter:called:9:3 enter:called:12 state clear stack=22271 enter:called:9:3 enter:called:12 state clear stack=22332 enter:called:9:3 enter:called:12 state clear stack=22393 enter:called:9:3 enter:called:12 state clear stack=22454 enter:called:9:3 enter:called:12 state clear stack=22515 enter:called:9:3 enter:called:12 state clear stack=22576 enter:called:9:3 enter:called:12 state clear stack=22637 enter:called:9:3 enter:called:12 state clear stack=22698 enter:called:9:3 enter:called:12 state clear stack=22759 enter:called:9:3 enter:called:12 state clear stack=22820 enter:called:9:3 enter:called:12 state clear stack=22881 enter:called:9:3 enter:called:12 state clear stack=22942 enter:called:9:3 enter:called:12 state clear stack=23003 enter:called:9:3 enter:called:12 state clear stack=23064 enter:called:9:3 enter:called:12 state clear stack=23125 enter:called:9:3 enter:called:12 state clear stack=23186 enter:called:9:3 enter:called:12 state clear stack=23247 enter:called:9:3 enter:called:12 state clear stack=23308 enter:called:9:3 enter:called:12 state clear stack=23369 enter:called:9:3 enter:called:12 state clear stack=23430 enter:called:9:3 enter:called:12 state clear stack=23491 enter:called:9:3 enter:called:12 state clear stack=23552 enter:called:9:3 enter:called:12 state clear stack=23613 enter:called:9:3 enter:called:12 state clear stack=23674 enter:called:9:3 enter:called:12 state clear stack=23735 enter:called:9:3 enter:called:12 state clear stack=23796 enter:called:9:3 enter:called:12 state clear stack=23857 enter:called:9:3 enter:called:12 state clear stack=23918 enter:called:9:3 enter:called:12 state clear stack=23979 enter:called:9:3 enter:called:12 state clear
+admit accept functions=9 costs=c6a2747e46430e25
+compile ok
+entries start=1 called=1 serve=1 processTransaction=1
+instantiate ok
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=0400000000000000 calls=3
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=0800000000000000 calls=6
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=0c00000000000000 calls=9
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=1000000000000000 calls=12
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=1400000000000000 calls=15
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=1800000000000000 calls=18
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=1c00000000000000 calls=21
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=2000000000000000 calls=24
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=2400000000000000 calls=27
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=2800000000000000 calls=30
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=2c00000000000000 calls=33
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=3000000000000000 calls=36
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=3400000000000000 calls=39
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=3800000000000000 calls=42
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=3c00000000000000 calls=45
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=4000000000000000 calls=48
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=4400000000000000 calls=51
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=4800000000000000 calls=54
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=4c00000000000000 calls=57
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=5000000000000000 calls=60
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=5400000000000000 calls=63
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=5800000000000000 calls=66
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=5c00000000000000 calls=69
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=6000000000000000 calls=72
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=6400000000000000 calls=75
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=6800000000000000 calls=78
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=6c00000000000000 calls=81
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=7000000000000000 calls=84
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=7400000000000000 calls=87
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=7800000000000000 calls=90
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=7c00000000000000 calls=93
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=8000000000000000 calls=96
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=8400000000000000 calls=99
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=8800000000000000 calls=102
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=8c00000000000000 calls=105
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=9000000000000000 calls=108
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=9400000000000000 calls=111
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=9800000000000000 calls=114
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=9c00000000000000 calls=117
+enter:called:9:3 -> ok
+enter:called:12 -> ok
+state console=313233 retval=a000000000000000 calls=120
+state console= retval=a000000000000000 calls=120
+### reentry | --mode service | host.wat | stack=4000 enter:called:9:1 state clear stack=4004 enter:called:9:1 state clear stack=4008 enter:called:9:1 state clear stack=4012 enter:called:9:1 state clear stack=4016 enter:called:9:1 state clear stack=4020 enter:called:9:1 state clear stack=4024 enter:called:9:1 state clear stack=4028 enter:called:9:1 state clear stack=4032 enter:called:9:1 state clear stack=4036 enter:called:9:1 state clear stack=4040 enter:called:9:1 state clear stack=4044 enter:called:9:1 state clear stack=4048 enter:called:9:1 state clear stack=4052 enter:called:9:1 state clear stack=4056 enter:called:9:1 state clear stack=4060 enter:called:9:1 state clear stack=4064 enter:called:9:1 state clear stack=4068 enter:called:9:1 state clear stack=4072 enter:called:9:1 state clear stack=4076 enter:called:9:1 state clear stack=4080 enter:called:9:1 state clear stack=4084 enter:called:9:1 state clear stack=4088 enter:called:9:1 state clear stack=4092 enter:called:9:1 state clear stack=4096 enter:called:9:1 state clear stack=4100 enter:called:9:1 state clear stack=4104 enter:called:9:1 state clear stack=4108 enter:called:9:1 state clear stack=4112 enter:called:9:1 state clear stack=4116 enter:called:9:1 state clear stack=4120 enter:called:9:1 state clear stack=4124 enter:called:9:1 state clear stack=4128 enter:called:9:1 state clear stack=4132 enter:called:9:1 state clear stack=4136 enter:called:9:1 state clear stack=4140 enter:called:9:1 state clear stack=4144 enter:called:9:1 state clear stack=4148 enter:called:9:1 state clear stack=4152 enter:called:9:1 state clear stack=4156 enter:called:9:1 state clear stack=4160 enter:called:9:1 state clear stack=4164 enter:called:9:1 state clear stack=4168 enter:called:9:1 state clear stack=4172 enter:called:9:1 state clear stack=4176 enter:called:9:1 state clear stack=4180 enter:called:9:1 state clear stack=4184 enter:called:9:1 state clear stack=4188 enter:called:9:1 state clear stack=4192 enter:called:9:1 state clear stack=4196 enter:called:9:1 state clear stack=4200 enter:called:9:1 state clear stack=4204 enter:called:9:1 state clear stack=4208 enter:called:9:1 state clear stack=4212 enter:called:9:1 state clear stack=4216 enter:called:9:1 state clear stack=4220 enter:called:9:1 state clear stack=4224 enter:called:9:1 state clear stack=4228 enter:called:9:1 state clear stack=4232 enter:called:9:1 state clear stack=4236 enter:called:9:1 state clear stack=4240 enter:called:9:1 state clear stack=4244 enter:called:9:1 state clear stack=4248 enter:called:9:1 state clear stack=4252 enter:called:9:1 state clear stack=4256 enter:called:9:1 state clear stack=4260 enter:called:9:1 state clear stack=4264 enter:called:9:1 state clear stack=4268 enter:called:9:1 state clear stack=4272 enter:called:9:1 state clear stack=4276 enter:called:9:1 state clear stack=4280 enter:called:9:1 state clear stack=4284 enter:called:9:1 state clear stack=4288 enter:called:9:1 state clear stack=4292 enter:called:9:1 state clear stack=4296 enter:called:9:1 state clear
+admit accept functions=9 costs=c6a2747e46430e25
+compile ok
+entries start=1 called=1 serve=1 processTransaction=1
+instantiate ok
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> host	stack overflow
+state console= retval= calls=0
+enter:called:9:1 -> trap:stack_overflow	stack overflow
+state console= retval= calls=1
+enter:called:9:1 -> trap:stack_overflow	stack overflow
+state console= retval= calls=2
+enter:called:9:1 -> trap:stack_overflow	stack overflow
+state console= retval= calls=3
+enter:called:9:1 -> trap:stack_overflow	stack overflow
+state console= retval= calls=4
+enter:called:9:1 -> trap:stack_overflow	stack overflow
+state console= retval= calls=5
+enter:called:9:1 -> trap:stack_overflow	stack overflow
+state console= retval= calls=6
+enter:called:9:1 -> trap:stack_overflow	stack overflow
+state console= retval= calls=7
+enter:called:9:1 -> trap:stack_overflow	stack overflow
+state console= retval= calls=8
+enter:called:9:1 -> trap:stack_overflow	stack overflow
+state console= retval= calls=9
+enter:called:9:1 -> trap:stack_overflow	stack overflow
+state console= retval= calls=10
+enter:called:9:1 -> trap:stack_overflow	stack overflow
+state console= retval= calls=11
+enter:called:9:1 -> trap:stack_overflow	stack overflow
+state console= retval= calls=12
+enter:called:9:1 -> trap:stack_overflow	stack overflow
+state console= retval= calls=13
+enter:called:9:1 -> trap:stack_overflow	stack overflow
+state console= retval= calls=14
+enter:called:9:1 -> trap:stack_overflow	stack overflow
+state console= retval= calls=15
+enter:called:9:1 -> trap:stack_overflow	stack overflow
+state console= retval= calls=16
+enter:called:9:1 -> trap:stack_overflow	stack overflow
+state console= retval= calls=17
+enter:called:9:1 -> trap:stack_overflow	stack overflow
+state console= retval= calls=18
+enter:called:9:1 -> trap:stack_overflow	stack overflow
+state console= retval= calls=19
+enter:called:9:1 -> trap:stack_overflow	stack overflow
+state console= retval= calls=20
+enter:called:9:1 -> trap:stack_overflow	stack overflow
+state console= retval= calls=21
+enter:called:9:1 -> trap:stack_overflow	stack overflow
+state console= retval= calls=22
+enter:called:9:1 -> trap:stack_overflow	stack overflow
+state console= retval= calls=23
+enter:called:9:1 -> trap:stack_overflow	stack overflow
+state console= retval= calls=24
+enter:called:9:1 -> trap:stack_overflow	stack overflow
+state console= retval= calls=25
+enter:called:9:1 -> ok
+state console=31 retval=4c00000000000000 calls=26
+enter:called:9:1 -> ok
+state console=31 retval=4e00000000000000 calls=27
+enter:called:9:1 -> ok
+state console=31 retval=5000000000000000 calls=28
+enter:called:9:1 -> ok
+state console=31 retval=5200000000000000 calls=29
+enter:called:9:1 -> ok
+state console=31 retval=5400000000000000 calls=30
+enter:called:9:1 -> ok
+state console=31 retval=5600000000000000 calls=31
+enter:called:9:1 -> ok
+state console=31 retval=5800000000000000 calls=32
+enter:called:9:1 -> ok
+state console=31 retval=5a00000000000000 calls=33
+enter:called:9:1 -> ok
+state console=31 retval=5c00000000000000 calls=34
+enter:called:9:1 -> ok
+state console=31 retval=5e00000000000000 calls=35
+state console= retval=5e00000000000000 calls=35
+### reentry | --mode service | host.wat | stack=0 enter:called:11 enter:called:12 state stack=100 enter:called:11 enter:called:12 state stack=4095 enter:called:11 enter:called:12 state stack=4096 enter:called:11 enter:called:12 state stack=4200 enter:called:11 enter:called:12 state stack=8192 enter:called:11 enter:called:12 state stack=8400 enter:called:11 enter:called:12 state stack=12288 enter:called:11 enter:called:12 state stack=65536 enter:called:11 enter:called:12 state stack=1048576 enter:called:11 enter:called:12 state stack=16777216 enter:called:11 enter:called:12 state
+admit accept functions=9 costs=c6a2747e46430e25
+compile ok
+entries start=1 called=1 serve=1 processTransaction=1
+instantiate ok
+init trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### reentry | --mode service | host.wat | stack=4200 enter:called:28 enter:called:30 state enter:called:10:4 state clear stack=8400 enter:called:28 enter:called:30 state enter:called:10:4 state clear stack=12288 enter:called:28 enter:called:30 state enter:called:10:4 state clear stack=65536 enter:called:28 enter:called:30 state enter:called:10:4 state clear stack=1048576 enter:called:28 enter:called:30 state enter:called:10:4 state clear
+admit accept functions=9 costs=c6a2747e46430e25
+compile ok
+entries start=1 called=1 serve=1 processTransaction=1
+instantiate ok
+enter:called:28 -> trap:stack_overflow	stack overflow
+enter:called:30 -> trap:stack_overflow	stack overflow
+state console= retval= calls=2
+enter:called:10:4 -> trap:stack_overflow	stack overflow
+state console= retval= calls=3
+enter:called:28 -> trap:stack_overflow	stack overflow
+enter:called:30 -> ok
+state console= retval=0200000000000000 calls=5
+enter:called:10:4 -> trap:stack_overflow	stack overflow
+state console= retval=0200000000000000 calls=6
+enter:called:28 -> host	stack overflow
+enter:called:30 -> ok
+state console= retval=0600000000000000 calls=8
+enter:called:10:4 -> host	stack overflow
+state console= retval=0600000000000000 calls=9
+enter:called:28 -> host	stack overflow
+enter:called:30 -> ok
+state console= retval=1700000000000000 calls=11
+enter:called:10:4 -> ok
+state console=1c00000000000000 retval=1700000000000000 calls=12
+enter:called:28 -> host	stack overflow
+enter:called:30 -> ok
+state console= retval=1801000000000000 calls=14
+enter:called:10:4 -> ok
+state console=1d01000000000000 retval=1801000000000000 calls=15
+state console= retval=1801000000000000 calls=15
+### reentry | --mode service | host.wat | stack=6000 enter:called:22:0 state enter:called:22:1 state enter:called:22:2 state enter:called:22:3 state enter:called:22:4 state enter:called:22:5 state enter:called:22:6 state enter:called:22:7 state enter:called:22:8 state enter:called:22:9 state enter:called:22:10 state enter:called:22:11 state enter:called:22:12 state enter:called:22:13 state enter:called:22:14 state enter:called:22:15 state enter:called:22:16 state enter:called:22:17 state enter:called:22:18 state enter:called:22:19 state enter:called:22:20 state enter:called:22:21 state enter:called:22:22 state enter:called:22:23 state enter:called:22:24 state enter:called:22:25 state enter:called:22:26 state enter:called:22:27 state enter:called:22:28 state enter:called:22:29 state enter:called:22:30 state enter:called:22:31 state enter:called:22:32 state enter:called:22:33 state enter:called:22:34 state enter:called:22:35 state enter:called:22:36 state enter:called:22:37 state enter:called:22:38 state enter:called:22:39 state enter:called:22:40 state enter:called:22:41 state enter:called:22:42 state enter:called:22:43 state enter:called:22:44 state enter:called:22:45 state enter:called:22:46 state enter:called:22:47 state enter:called:22:48 state enter:called:22:49 state enter:called:22:50 state enter:called:22:51 state enter:called:22:52 state enter:called:22:53 state enter:called:22:54 state enter:called:22:55 state enter:called:22:56 state enter:called:22:57 state enter:called:22:58 state enter:called:22:59 state enter:called:22:60 state enter:called:22:61 state enter:called:22:62 state enter:called:22:63 state enter:called:22:64 state enter:called:22:65 state enter:called:22:66 state enter:called:22:67 state enter:called:22:68 state enter:called:22:69 state enter:called:22:70 state enter:called:22:71 state enter:called:22:72 state enter:called:22:73 state enter:called:22:74 state enter:called:22:75 state enter:called:22:76 state enter:called:22:77 state enter:called:22:78 state enter:called:22:79 state
+admit accept functions=9 costs=c6a2747e46430e25
+compile ok
+entries start=1 called=1 serve=1 processTransaction=1
+instantiate ok
+enter:called:22:0 -> ok
+state console= retval=0700000000000000 calls=1
+enter:called:22:1 -> ok
+state console= retval=0700000000000000 calls=2
+enter:called:22:2 -> ok
+state console= retval=0700000000000000 calls=3
+enter:called:22:3 -> ok
+state console= retval=0700000000000000 calls=4
+enter:called:22:4 -> ok
+state console= retval=0700000000000000 calls=5
+enter:called:22:5 -> ok
+state console= retval=0700000000000000 calls=6
+enter:called:22:6 -> ok
+state console= retval=0700000000000000 calls=7
+enter:called:22:7 -> ok
+state console= retval=0700000000000000 calls=8
+enter:called:22:8 -> ok
+state console= retval=0700000000000000 calls=9
+enter:called:22:9 -> ok
+state console= retval=0700000000000000 calls=10
+enter:called:22:10 -> ok
+state console= retval=0700000000000000 calls=11
+enter:called:22:11 -> ok
+state console= retval=0700000000000000 calls=12
+enter:called:22:12 -> ok
+state console= retval=0700000000000000 calls=13
+enter:called:22:13 -> ok
+state console= retval=0700000000000000 calls=14
+enter:called:22:14 -> ok
+state console= retval=0700000000000000 calls=15
+enter:called:22:15 -> ok
+state console= retval=0700000000000000 calls=16
+enter:called:22:16 -> ok
+state console= retval=0700000000000000 calls=17
+enter:called:22:17 -> ok
+state console= retval=0700000000000000 calls=18
+enter:called:22:18 -> ok
+state console= retval=0700000000000000 calls=19
+enter:called:22:19 -> ok
+state console= retval=0700000000000000 calls=20
+enter:called:22:20 -> ok
+state console= retval=0700000000000000 calls=21
+enter:called:22:21 -> ok
+state console= retval=0700000000000000 calls=22
+enter:called:22:22 -> ok
+state console= retval=0700000000000000 calls=23
+enter:called:22:23 -> ok
+state console= retval=0700000000000000 calls=24
+enter:called:22:24 -> ok
+state console= retval=0700000000000000 calls=25
+enter:called:22:25 -> ok
+state console= retval=0700000000000000 calls=26
+enter:called:22:26 -> ok
+state console= retval=0700000000000000 calls=27
+enter:called:22:27 -> ok
+state console= retval=0700000000000000 calls=28
+enter:called:22:28 -> ok
+state console= retval=0700000000000000 calls=29
+enter:called:22:29 -> ok
+state console= retval=0700000000000000 calls=30
+enter:called:22:30 -> ok
+state console= retval=0700000000000000 calls=31
+enter:called:22:31 -> ok
+state console= retval=0700000000000000 calls=32
+enter:called:22:32 -> ok
+state console= retval=0700000000000000 calls=33
+enter:called:22:33 -> ok
+state console= retval=0700000000000000 calls=34
+enter:called:22:34 -> ok
+state console= retval=0700000000000000 calls=35
+enter:called:22:35 -> ok
+state console= retval=0700000000000000 calls=36
+enter:called:22:36 -> ok
+state console= retval=0700000000000000 calls=37
+enter:called:22:37 -> ok
+state console= retval=0700000000000000 calls=38
+enter:called:22:38 -> ok
+state console= retval=0700000000000000 calls=39
+enter:called:22:39 -> ok
+state console= retval=0700000000000000 calls=40
+enter:called:22:40 -> ok
+state console= retval=0700000000000000 calls=41
+enter:called:22:41 -> ok
+state console= retval=0700000000000000 calls=42
+enter:called:22:42 -> ok
+state console= retval=0700000000000000 calls=43
+enter:called:22:43 -> trap:stack_overflow	stack overflow
+state console= retval=0700000000000000 calls=44
+enter:called:22:44 -> trap:stack_overflow	stack overflow
+state console= retval=0700000000000000 calls=45
+enter:called:22:45 -> trap:stack_overflow	stack overflow
+state console= retval=0700000000000000 calls=46
+enter:called:22:46 -> host	stack overflow
+state console= retval=0700000000000000 calls=46
+enter:called:22:47 -> host	stack overflow
+state console= retval=0700000000000000 calls=46
+enter:called:22:48 -> host	stack overflow
+state console= retval=0700000000000000 calls=46
+enter:called:22:49 -> host	stack overflow
+state console= retval=0700000000000000 calls=46
+enter:called:22:50 -> host	stack overflow
+state console= retval=0700000000000000 calls=46
+enter:called:22:51 -> host	stack overflow
+state console= retval=0700000000000000 calls=46
+enter:called:22:52 -> host	stack overflow
+state console= retval=0700000000000000 calls=46
+enter:called:22:53 -> host	stack overflow
+state console= retval=0700000000000000 calls=46
+enter:called:22:54 -> host	stack overflow
+state console= retval=0700000000000000 calls=46
+enter:called:22:55 -> host	stack overflow
+state console= retval=0700000000000000 calls=46
+enter:called:22:56 -> host	stack overflow
+state console= retval=0700000000000000 calls=46
+enter:called:22:57 -> host	stack overflow
+state console= retval=0700000000000000 calls=46
+enter:called:22:58 -> host	stack overflow
+state console= retval=0700000000000000 calls=46
+enter:called:22:59 -> host	stack overflow
+state console= retval=0700000000000000 calls=46
+enter:called:22:60 -> host	stack overflow
+state console= retval=0700000000000000 calls=46
+enter:called:22:61 -> host	stack overflow
+state console= retval=0700000000000000 calls=46
+enter:called:22:62 -> host	stack overflow
+state console= retval=0700000000000000 calls=46
+enter:called:22:63 -> host	stack overflow
+state console= retval=0700000000000000 calls=46
+enter:called:22:64 -> host	stack overflow
+state console= retval=0700000000000000 calls=46
+enter:called:22:65 -> host	stack overflow
+state console= retval=0700000000000000 calls=46
+enter:called:22:66 -> host	stack overflow
+state console= retval=0700000000000000 calls=46
+enter:called:22:67 -> host	stack overflow
+state console= retval=0700000000000000 calls=46
+enter:called:22:68 -> host	stack overflow
+state console= retval=0700000000000000 calls=46
+enter:called:22:69 -> host	stack overflow
+state console= retval=0700000000000000 calls=46
+enter:called:22:70 -> host	stack overflow
+state console= retval=0700000000000000 calls=46
+enter:called:22:71 -> host	stack overflow
+state console= retval=0700000000000000 calls=46
+enter:called:22:72 -> host	stack overflow
+state console= retval=0700000000000000 calls=46
+enter:called:22:73 -> host	stack overflow
+state console= retval=0700000000000000 calls=46
+enter:called:22:74 -> host	stack overflow
+state console= retval=0700000000000000 calls=46
+enter:called:22:75 -> host	stack overflow
+state console= retval=0700000000000000 calls=46
+enter:called:22:76 -> host	stack overflow
+state console= retval=0700000000000000 calls=46
+enter:called:22:77 -> host	stack overflow
+state console= retval=0700000000000000 calls=46
+enter:called:22:78 -> host	stack overflow
+state console= retval=0700000000000000 calls=46
+enter:called:22:79 -> host	stack overflow
+state console= retval=0700000000000000 calls=46
+state console= retval=0700000000000000 calls=46
+### reentry | --mode service --profile performance | host.wat | stack=8000 enter:called:10:2 state clear stack=8131 enter:called:10:2 state clear stack=8262 enter:called:10:2 state clear stack=8393 enter:called:10:2 state clear stack=8524 enter:called:10:2 state clear stack=8655 enter:called:10:2 state clear stack=8786 enter:called:10:2 state clear stack=8917 enter:called:10:2 state clear stack=9048 enter:called:10:2 state clear stack=9179 enter:called:10:2 state clear stack=9310 enter:called:10:2 state clear stack=9441 enter:called:10:2 state clear stack=9572 enter:called:10:2 state clear stack=9703 enter:called:10:2 state clear stack=9834 enter:called:10:2 state clear stack=9965 enter:called:10:2 state clear stack=10096 enter:called:10:2 state clear stack=10227 enter:called:10:2 state clear stack=10358 enter:called:10:2 state clear stack=10489 enter:called:10:2 state clear stack=10620 enter:called:10:2 state clear stack=10751 enter:called:10:2 state clear stack=10882 enter:called:10:2 state clear stack=11013 enter:called:10:2 state clear stack=11144 enter:called:10:2 state clear stack=11275 enter:called:10:2 state clear stack=11406 enter:called:10:2 state clear stack=11537 enter:called:10:2 state clear stack=11668 enter:called:10:2 state clear stack=11799 enter:called:10:2 state clear stack=11930 enter:called:10:2 state clear stack=12061 enter:called:10:2 state clear stack=12192 enter:called:10:2 state clear stack=12323 enter:called:10:2 state clear stack=12454 enter:called:10:2 state clear stack=12585 enter:called:10:2 state clear stack=12716 enter:called:10:2 state clear stack=12847 enter:called:10:2 state clear stack=12978 enter:called:10:2 state clear stack=13109 enter:called:10:2 state clear stack=13240 enter:called:10:2 state clear stack=13371 enter:called:10:2 state clear stack=13502 enter:called:10:2 state clear stack=13633 enter:called:10:2 state clear stack=13764 enter:called:10:2 state clear stack=13895 enter:called:10:2 state clear stack=14026 enter:called:10:2 state clear stack=14157 enter:called:10:2 state clear stack=14288 enter:called:10:2 state clear stack=14419 enter:called:10:2 state clear stack=14550 enter:called:10:2 state clear stack=14681 enter:called:10:2 state clear stack=14812 enter:called:10:2 state clear stack=14943 enter:called:10:2 state clear stack=15074 enter:called:10:2 state clear stack=15205 enter:called:10:2 state clear stack=15336 enter:called:10:2 state clear stack=15467 enter:called:10:2 state clear stack=15598 enter:called:10:2 state clear stack=15729 enter:called:10:2 state clear stack=15860 enter:called:10:2 state clear stack=15991 enter:called:10:2 state clear
+admit accept functions=9 costs=c6a2747e46430e25
+compile ok
+entries start=1 called=1 serve=1 processTransaction=1
+instantiate ok
+enter:called:10:2 -> host	stack overflow
+state console= retval= calls=1
+enter:called:10:2 -> host	stack overflow
+state console= retval= calls=2
+enter:called:10:2 -> host	stack overflow
+state console= retval= calls=3
+enter:called:10:2 -> trap:stack_overflow	stack overflow
+state console= retval= calls=4
+enter:called:10:2 -> host	stack overflow
+state console= retval= calls=5
+enter:called:10:2 -> host	stack overflow
+state console= retval= calls=6
+enter:called:10:2 -> host	stack overflow
+state console= retval= calls=7
+enter:called:10:2 -> host	stack overflow
+state console= retval= calls=8
+enter:called:10:2 -> host	stack overflow
+state console= retval= calls=9
+enter:called:10:2 -> host	stack overflow
+state console= retval= calls=10
+enter:called:10:2 -> host	stack overflow
+state console= retval= calls=11
+enter:called:10:2 -> host	stack overflow
+state console= retval= calls=12
+enter:called:10:2 -> host	stack overflow
+state console= retval= calls=13
+enter:called:10:2 -> host	stack overflow
+state console= retval= calls=14
+enter:called:10:2 -> host	stack overflow
+state console= retval= calls=15
+enter:called:10:2 -> host	stack overflow
+state console= retval= calls=16
+enter:called:10:2 -> host	stack overflow
+state console= retval= calls=17
+enter:called:10:2 -> host	stack overflow
+state console= retval= calls=18
+enter:called:10:2 -> host	stack overflow
+state console= retval= calls=19
+enter:called:10:2 -> host	stack overflow
+state console= retval= calls=20
+enter:called:10:2 -> host	stack overflow
+state console= retval= calls=21
+enter:called:10:2 -> host	stack overflow
+state console= retval= calls=22
+enter:called:10:2 -> host	stack overflow
+state console= retval= calls=23
+enter:called:10:2 -> host	stack overflow
+state console= retval= calls=24
+enter:called:10:2 -> host	stack overflow
+state console= retval= calls=25
+enter:called:10:2 -> host	stack overflow
+state console= retval= calls=26
+enter:called:10:2 -> host	stack overflow
+state console= retval= calls=27
+enter:called:10:2 -> host	stack overflow
+state console= retval= calls=28
+enter:called:10:2 -> host	stack overflow
+state console= retval= calls=29
+enter:called:10:2 -> host	stack overflow
+state console= retval= calls=30
+enter:called:10:2 -> host	stack overflow
+state console= retval= calls=31
+enter:called:10:2 -> host	stack overflow
+state console= retval= calls=32
+enter:called:10:2 -> host	stack overflow
+state console= retval= calls=33
+enter:called:10:2 -> host	stack overflow
+state console= retval= calls=34
+enter:called:10:2 -> host	stack overflow
+state console= retval= calls=35
+enter:called:10:2 -> ok
+state console=4600000000000000 retval= calls=36
+enter:called:10:2 -> ok
+state console=4900000000000000 retval= calls=37
+enter:called:10:2 -> ok
+state console=4c00000000000000 retval= calls=38
+enter:called:10:2 -> ok
+state console=4f00000000000000 retval= calls=39
+enter:called:10:2 -> ok
+state console=5200000000000000 retval= calls=40
+enter:called:10:2 -> ok
+state console=5500000000000000 retval= calls=41
+enter:called:10:2 -> ok
+state console=5800000000000000 retval= calls=42
+enter:called:10:2 -> ok
+state console=5b00000000000000 retval= calls=43
+enter:called:10:2 -> ok
+state console=5e00000000000000 retval= calls=44
+enter:called:10:2 -> ok
+state console=6100000000000000 retval= calls=45
+enter:called:10:2 -> ok
+state console=6400000000000000 retval= calls=46
+enter:called:10:2 -> ok
+state console=6700000000000000 retval= calls=47
+enter:called:10:2 -> ok
+state console=6a00000000000000 retval= calls=48
+enter:called:10:2 -> ok
+state console=6d00000000000000 retval= calls=49
+enter:called:10:2 -> ok
+state console=7000000000000000 retval= calls=50
+enter:called:10:2 -> ok
+state console=7300000000000000 retval= calls=51
+enter:called:10:2 -> ok
+state console=7600000000000000 retval= calls=52
+enter:called:10:2 -> ok
+state console=7900000000000000 retval= calls=53
+enter:called:10:2 -> ok
+state console=7c00000000000000 retval= calls=54
+enter:called:10:2 -> ok
+state console=7f00000000000000 retval= calls=55
+enter:called:10:2 -> ok
+state console=8200000000000000 retval= calls=56
+enter:called:10:2 -> ok
+state console=8500000000000000 retval= calls=57
+enter:called:10:2 -> ok
+state console=8800000000000000 retval= calls=58
+enter:called:10:2 -> ok
+state console=8b00000000000000 retval= calls=59
+enter:called:10:2 -> ok
+state console=8e00000000000000 retval= calls=60
+enter:called:10:2 -> ok
+state console=9100000000000000 retval= calls=61
+enter:called:10:2 -> ok
+state console=9400000000000000 retval= calls=62
+state console= retval= calls=62

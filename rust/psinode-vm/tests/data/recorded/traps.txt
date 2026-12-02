@@ -1,0 +1,205 @@
+### traps |  | traps.wat | call:unreachable call:count call:unreachable_deep:i32:50 call:count call:store_then_trap:i32:99 call:peek call:count call:div_s32:i32:7,i32:0 call:div_s32:i32:0,i32:0 call:div_s32:i32:-2147483648,i32:-1 call:div_s32:i32:-2147483648,i32:0 call:div_s32:i32:7,i32:-1 call:div_s32:i32:-7,i32:2 call:div_s32:i32:-2147483648,i32:1 call:div_u32:i32:7,i32:0 call:div_u32:i32:0,i32:0 call:div_u32:i32:-2147483648,i32:-1 call:div_u32:i32:-2147483648,i32:0 call:div_u32:i32:7,i32:-1 call:div_u32:i32:-7,i32:2 call:div_u32:i32:-2147483648,i32:1 call:rem_s32:i32:7,i32:0 call:rem_s32:i32:0,i32:0 call:rem_s32:i32:-2147483648,i32:-1 call:rem_s32:i32:-2147483648,i32:0 call:rem_s32:i32:7,i32:-1 call:rem_s32:i32:-7,i32:2 call:rem_s32:i32:-2147483648,i32:1 call:rem_u32:i32:7,i32:0 call:rem_u32:i32:0,i32:0 call:rem_u32:i32:-2147483648,i32:-1 call:rem_u32:i32:-2147483648,i32:0 call:rem_u32:i32:7,i32:-1 call:rem_u32:i32:-7,i32:2 call:rem_u32:i32:-2147483648,i32:1 call:div_s64:i64:7,i64:0 call:div_s64:i64:0,i64:0 call:div_s64:i64:-9223372036854775808,i64:-1 call:div_s64:i64:-9223372036854775808,i64:0 call:div_s64:i64:7,i64:-1 call:div_s64:i64:-7,i64:2 call:div_s64:i64:-9223372036854775808,i64:1 call:div_u64:i64:7,i64:0 call:div_u64:i64:0,i64:0 call:div_u64:i64:-9223372036854775808,i64:-1 call:div_u64:i64:-9223372036854775808,i64:0 call:div_u64:i64:7,i64:-1 call:div_u64:i64:-7,i64:2 call:div_u64:i64:-9223372036854775808,i64:1 call:rem_s64:i64:7,i64:0 call:rem_s64:i64:0,i64:0 call:rem_s64:i64:-9223372036854775808,i64:-1 call:rem_s64:i64:-9223372036854775808,i64:0 call:rem_s64:i64:7,i64:-1 call:rem_s64:i64:-7,i64:2 call:rem_s64:i64:-9223372036854775808,i64:1 call:rem_u64:i64:7,i64:0 call:rem_u64:i64:0,i64:0 call:rem_u64:i64:-9223372036854775808,i64:-1 call:rem_u64:i64:-9223372036854775808,i64:0 call:rem_u64:i64:7,i64:-1 call:rem_u64:i64:-7,i64:2 call:rem_u64:i64:-9223372036854775808,i64:1 call:trunc:f64:7ff8000000000000 call:trunc:f64:41e0000000000000 call:trunc:f64:41dfffffffc00000 call:trunc:f64:c1e0000000000000 call:trunc:f64:c1e0000000200000 call:trunc:f64:7ff0000000000000 call:trunc:f64:bfefffffffffffff call:atomic_load:i32:16 call:atomic_load:i32:18 call:atomic_load:i32:17 call:atomic_load:i32:65536 call:atomic_load:i32:65534 call:atomic_add:i32:8,i32:5 call:atomic_add:i32:8,i32:5 call:atomic_add:i32:9,i32:5 call:atomic_cmpxchg:i32:8,i64:10,i64:77 call:atomic_cmpxchg:i32:8,i64:10,i64:78 call:atomic_cmpxchg:i32:12,i64:0,i64:1 call:atomic_cmpxchg:i32:65536,i64:0,i64:1 call:atomic_notify:i32:8 call:atomic_notify:i32:10 call:atomic_notify:i32:65536 call:atomic_wait:i32:8 call:atomic_wait:i32:10 call:atomic_wait:i32:65536 call:atomic_fence call:count memory
+admit accept functions=21 costs=6a54882583e555d5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:unreachable -> trap:unreachable	wasm trap: wasm `unreachable` instruction executed
+call:count -> ok i32:1
+call:unreachable_deep:i32:50 -> trap:unreachable	wasm trap: wasm `unreachable` instruction executed
+call:count -> ok i32:52
+call:store_then_trap:i32:99 -> trap:unreachable	wasm trap: wasm `unreachable` instruction executed
+call:peek -> ok i32:99
+call:count -> ok i32:53
+call:div_s32:i32:7,i32:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:div_s32:i32:0,i32:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:div_s32:i32:-2147483648,i32:-1 -> trap:integer_overflow	wasm trap: integer overflow
+call:div_s32:i32:-2147483648,i32:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:div_s32:i32:7,i32:-1 -> ok i32:-7
+call:div_s32:i32:-7,i32:2 -> ok i32:-3
+call:div_s32:i32:-2147483648,i32:1 -> ok i32:-2147483648
+call:div_u32:i32:7,i32:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:div_u32:i32:0,i32:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:div_u32:i32:-2147483648,i32:-1 -> ok i32:0
+call:div_u32:i32:-2147483648,i32:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:div_u32:i32:7,i32:-1 -> ok i32:0
+call:div_u32:i32:-7,i32:2 -> ok i32:2147483644
+call:div_u32:i32:-2147483648,i32:1 -> ok i32:-2147483648
+call:rem_s32:i32:7,i32:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:rem_s32:i32:0,i32:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:rem_s32:i32:-2147483648,i32:-1 -> ok i32:0
+call:rem_s32:i32:-2147483648,i32:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:rem_s32:i32:7,i32:-1 -> ok i32:0
+call:rem_s32:i32:-7,i32:2 -> ok i32:-1
+call:rem_s32:i32:-2147483648,i32:1 -> ok i32:0
+call:rem_u32:i32:7,i32:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:rem_u32:i32:0,i32:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:rem_u32:i32:-2147483648,i32:-1 -> ok i32:-2147483648
+call:rem_u32:i32:-2147483648,i32:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:rem_u32:i32:7,i32:-1 -> ok i32:7
+call:rem_u32:i32:-7,i32:2 -> ok i32:1
+call:rem_u32:i32:-2147483648,i32:1 -> ok i32:0
+call:div_s64:i64:7,i64:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:div_s64:i64:0,i64:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:div_s64:i64:-9223372036854775808,i64:-1 -> trap:integer_overflow	wasm trap: integer overflow
+call:div_s64:i64:-9223372036854775808,i64:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:div_s64:i64:7,i64:-1 -> ok i64:-7
+call:div_s64:i64:-7,i64:2 -> ok i64:-3
+call:div_s64:i64:-9223372036854775808,i64:1 -> ok i64:-9223372036854775808
+call:div_u64:i64:7,i64:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:div_u64:i64:0,i64:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:div_u64:i64:-9223372036854775808,i64:-1 -> ok i64:0
+call:div_u64:i64:-9223372036854775808,i64:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:div_u64:i64:7,i64:-1 -> ok i64:0
+call:div_u64:i64:-7,i64:2 -> ok i64:9223372036854775804
+call:div_u64:i64:-9223372036854775808,i64:1 -> ok i64:-9223372036854775808
+call:rem_s64:i64:7,i64:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:rem_s64:i64:0,i64:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:rem_s64:i64:-9223372036854775808,i64:-1 -> ok i64:0
+call:rem_s64:i64:-9223372036854775808,i64:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:rem_s64:i64:7,i64:-1 -> ok i64:0
+call:rem_s64:i64:-7,i64:2 -> ok i64:-1
+call:rem_s64:i64:-9223372036854775808,i64:1 -> ok i64:0
+call:rem_u64:i64:7,i64:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:rem_u64:i64:0,i64:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:rem_u64:i64:-9223372036854775808,i64:-1 -> ok i64:-9223372036854775808
+call:rem_u64:i64:-9223372036854775808,i64:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:rem_u64:i64:7,i64:-1 -> ok i64:7
+call:rem_u64:i64:-7,i64:2 -> ok i64:1
+call:rem_u64:i64:-9223372036854775808,i64:1 -> ok i64:0
+call:trunc:f64:7ff8000000000000 -> trap:bad_conversion_to_integer	wasm trap: invalid conversion to integer
+call:trunc:f64:41e0000000000000 -> trap:integer_overflow	wasm trap: integer overflow
+call:trunc:f64:41dfffffffc00000 -> ok i32:2147483647
+call:trunc:f64:c1e0000000000000 -> ok i32:-2147483648
+call:trunc:f64:c1e0000000200000 -> trap:integer_overflow	wasm trap: integer overflow
+call:trunc:f64:7ff0000000000000 -> trap:integer_overflow	wasm trap: integer overflow
+call:trunc:f64:bfefffffffffffff -> ok i32:0
+call:atomic_load:i32:16 -> ok i32:99
+call:atomic_load:i32:18 -> trap:heap_misaligned	wasm trap: unaligned atomic
+call:atomic_load:i32:17 -> trap:heap_misaligned	wasm trap: unaligned atomic
+call:atomic_load:i32:65536 -> trap:memory_out_of_bounds	memory fault at wasm address 0x10000 in linear memory of size 0x10000: wasm trap: out of bounds memory access
+call:atomic_load:i32:65534 -> trap:heap_misaligned	wasm trap: unaligned atomic
+call:atomic_add:i32:8,i32:5 -> ok i32:0
+call:atomic_add:i32:8,i32:5 -> ok i32:5
+call:atomic_add:i32:9,i32:5 -> trap:heap_misaligned	wasm trap: unaligned atomic
+call:atomic_cmpxchg:i32:8,i64:10,i64:77 -> ok i64:10
+call:atomic_cmpxchg:i32:8,i64:10,i64:78 -> ok i64:77
+call:atomic_cmpxchg:i32:12,i64:0,i64:1 -> trap:heap_misaligned	wasm trap: unaligned atomic
+call:atomic_cmpxchg:i32:65536,i64:0,i64:1 -> trap:memory_out_of_bounds	memory fault at wasm address 0x10000 in linear memory of size 0x10000: wasm trap: out of bounds memory access
+call:atomic_notify:i32:8 -> ok i32:0
+call:atomic_notify:i32:10 -> trap:heap_misaligned	wasm trap: unaligned atomic
+call:atomic_notify:i32:65536 -> trap:memory_out_of_bounds	wasm trap: out of bounds memory access
+call:atomic_wait:i32:8 -> trap:atomic_wait_non_shared	wasm trap: atomic wait on non-shared memory
+call:atomic_wait:i32:10 -> trap:heap_misaligned	wasm trap: unaligned atomic
+call:atomic_wait:i32:65536 -> trap:memory_out_of_bounds	wasm trap: out of bounds memory access
+call:atomic_fence -> ok
+call:count -> ok i32:53
+memory bytes=65536 fnv=0f2c1c2c8bf1a82b
+state console= retval= calls=0
+### traps | --profile performance --pool 4 | traps.wat | call:unreachable call:count call:unreachable_deep:i32:50 call:count call:store_then_trap:i32:99 call:peek call:count call:div_s32:i32:7,i32:0 call:div_s32:i32:0,i32:0 call:div_s32:i32:-2147483648,i32:-1 call:div_s32:i32:-2147483648,i32:0 call:div_s32:i32:7,i32:-1 call:div_s32:i32:-7,i32:2 call:div_s32:i32:-2147483648,i32:1 call:div_u32:i32:7,i32:0 call:div_u32:i32:0,i32:0 call:div_u32:i32:-2147483648,i32:-1 call:div_u32:i32:-2147483648,i32:0 call:div_u32:i32:7,i32:-1 call:div_u32:i32:-7,i32:2 call:div_u32:i32:-2147483648,i32:1 call:rem_s32:i32:7,i32:0 call:rem_s32:i32:0,i32:0 call:rem_s32:i32:-2147483648,i32:-1 call:rem_s32:i32:-2147483648,i32:0 call:rem_s32:i32:7,i32:-1 call:rem_s32:i32:-7,i32:2 call:rem_s32:i32:-2147483648,i32:1 call:rem_u32:i32:7,i32:0 call:rem_u32:i32:0,i32:0 call:rem_u32:i32:-2147483648,i32:-1 call:rem_u32:i32:-2147483648,i32:0 call:rem_u32:i32:7,i32:-1 call:rem_u32:i32:-7,i32:2 call:rem_u32:i32:-2147483648,i32:1 call:div_s64:i64:7,i64:0 call:div_s64:i64:0,i64:0 call:div_s64:i64:-9223372036854775808,i64:-1 call:div_s64:i64:-9223372036854775808,i64:0 call:div_s64:i64:7,i64:-1 call:div_s64:i64:-7,i64:2 call:div_s64:i64:-9223372036854775808,i64:1 call:div_u64:i64:7,i64:0 call:div_u64:i64:0,i64:0 call:div_u64:i64:-9223372036854775808,i64:-1 call:div_u64:i64:-9223372036854775808,i64:0 call:div_u64:i64:7,i64:-1 call:div_u64:i64:-7,i64:2 call:div_u64:i64:-9223372036854775808,i64:1 call:rem_s64:i64:7,i64:0 call:rem_s64:i64:0,i64:0 call:rem_s64:i64:-9223372036854775808,i64:-1 call:rem_s64:i64:-9223372036854775808,i64:0 call:rem_s64:i64:7,i64:-1 call:rem_s64:i64:-7,i64:2 call:rem_s64:i64:-9223372036854775808,i64:1 call:rem_u64:i64:7,i64:0 call:rem_u64:i64:0,i64:0 call:rem_u64:i64:-9223372036854775808,i64:-1 call:rem_u64:i64:-9223372036854775808,i64:0 call:rem_u64:i64:7,i64:-1 call:rem_u64:i64:-7,i64:2 call:rem_u64:i64:-9223372036854775808,i64:1 call:trunc:f64:7ff8000000000000 call:trunc:f64:41e0000000000000 call:trunc:f64:41dfffffffc00000 call:trunc:f64:c1e0000000000000 call:trunc:f64:c1e0000000200000 call:trunc:f64:7ff0000000000000 call:trunc:f64:bfefffffffffffff call:atomic_load:i32:16 call:atomic_load:i32:18 call:atomic_load:i32:17 call:atomic_load:i32:65536 call:atomic_load:i32:65534 call:atomic_add:i32:8,i32:5 call:atomic_add:i32:8,i32:5 call:atomic_add:i32:9,i32:5 call:atomic_cmpxchg:i32:8,i64:10,i64:77 call:atomic_cmpxchg:i32:8,i64:10,i64:78 call:atomic_cmpxchg:i32:12,i64:0,i64:1 call:atomic_cmpxchg:i32:65536,i64:0,i64:1 call:atomic_notify:i32:8 call:atomic_notify:i32:10 call:atomic_notify:i32:65536 call:atomic_wait:i32:8 call:atomic_wait:i32:10 call:atomic_wait:i32:65536 call:atomic_fence call:count memory
+admit accept functions=21 costs=6a54882583e555d5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:unreachable -> trap:unreachable	wasm trap: wasm `unreachable` instruction executed
+call:count -> ok i32:1
+call:unreachable_deep:i32:50 -> trap:unreachable	wasm trap: wasm `unreachable` instruction executed
+call:count -> ok i32:52
+call:store_then_trap:i32:99 -> trap:unreachable	wasm trap: wasm `unreachable` instruction executed
+call:peek -> ok i32:99
+call:count -> ok i32:53
+call:div_s32:i32:7,i32:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:div_s32:i32:0,i32:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:div_s32:i32:-2147483648,i32:-1 -> trap:integer_overflow	wasm trap: integer overflow
+call:div_s32:i32:-2147483648,i32:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:div_s32:i32:7,i32:-1 -> ok i32:-7
+call:div_s32:i32:-7,i32:2 -> ok i32:-3
+call:div_s32:i32:-2147483648,i32:1 -> ok i32:-2147483648
+call:div_u32:i32:7,i32:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:div_u32:i32:0,i32:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:div_u32:i32:-2147483648,i32:-1 -> ok i32:0
+call:div_u32:i32:-2147483648,i32:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:div_u32:i32:7,i32:-1 -> ok i32:0
+call:div_u32:i32:-7,i32:2 -> ok i32:2147483644
+call:div_u32:i32:-2147483648,i32:1 -> ok i32:-2147483648
+call:rem_s32:i32:7,i32:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:rem_s32:i32:0,i32:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:rem_s32:i32:-2147483648,i32:-1 -> ok i32:0
+call:rem_s32:i32:-2147483648,i32:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:rem_s32:i32:7,i32:-1 -> ok i32:0
+call:rem_s32:i32:-7,i32:2 -> ok i32:-1
+call:rem_s32:i32:-2147483648,i32:1 -> ok i32:0
+call:rem_u32:i32:7,i32:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:rem_u32:i32:0,i32:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:rem_u32:i32:-2147483648,i32:-1 -> ok i32:-2147483648
+call:rem_u32:i32:-2147483648,i32:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:rem_u32:i32:7,i32:-1 -> ok i32:7
+call:rem_u32:i32:-7,i32:2 -> ok i32:1
+call:rem_u32:i32:-2147483648,i32:1 -> ok i32:0
+call:div_s64:i64:7,i64:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:div_s64:i64:0,i64:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:div_s64:i64:-9223372036854775808,i64:-1 -> trap:integer_overflow	wasm trap: integer overflow
+call:div_s64:i64:-9223372036854775808,i64:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:div_s64:i64:7,i64:-1 -> ok i64:-7
+call:div_s64:i64:-7,i64:2 -> ok i64:-3
+call:div_s64:i64:-9223372036854775808,i64:1 -> ok i64:-9223372036854775808
+call:div_u64:i64:7,i64:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:div_u64:i64:0,i64:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:div_u64:i64:-9223372036854775808,i64:-1 -> ok i64:0
+call:div_u64:i64:-9223372036854775808,i64:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:div_u64:i64:7,i64:-1 -> ok i64:0
+call:div_u64:i64:-7,i64:2 -> ok i64:9223372036854775804
+call:div_u64:i64:-9223372036854775808,i64:1 -> ok i64:-9223372036854775808
+call:rem_s64:i64:7,i64:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:rem_s64:i64:0,i64:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:rem_s64:i64:-9223372036854775808,i64:-1 -> ok i64:0
+call:rem_s64:i64:-9223372036854775808,i64:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:rem_s64:i64:7,i64:-1 -> ok i64:0
+call:rem_s64:i64:-7,i64:2 -> ok i64:-1
+call:rem_s64:i64:-9223372036854775808,i64:1 -> ok i64:0
+call:rem_u64:i64:7,i64:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:rem_u64:i64:0,i64:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:rem_u64:i64:-9223372036854775808,i64:-1 -> ok i64:-9223372036854775808
+call:rem_u64:i64:-9223372036854775808,i64:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:rem_u64:i64:7,i64:-1 -> ok i64:7
+call:rem_u64:i64:-7,i64:2 -> ok i64:1
+call:rem_u64:i64:-9223372036854775808,i64:1 -> ok i64:0
+call:trunc:f64:7ff8000000000000 -> trap:bad_conversion_to_integer	wasm trap: invalid conversion to integer
+call:trunc:f64:41e0000000000000 -> trap:integer_overflow	wasm trap: integer overflow
+call:trunc:f64:41dfffffffc00000 -> ok i32:2147483647
+call:trunc:f64:c1e0000000000000 -> ok i32:-2147483648
+call:trunc:f64:c1e0000000200000 -> trap:integer_overflow	wasm trap: integer overflow
+call:trunc:f64:7ff0000000000000 -> trap:integer_overflow	wasm trap: integer overflow
+call:trunc:f64:bfefffffffffffff -> ok i32:0
+call:atomic_load:i32:16 -> ok i32:99
+call:atomic_load:i32:18 -> trap:heap_misaligned	wasm trap: unaligned atomic
+call:atomic_load:i32:17 -> trap:heap_misaligned	wasm trap: unaligned atomic
+call:atomic_load:i32:65536 -> trap:memory_out_of_bounds	memory fault at wasm address 0x10000 in linear memory of size 0x10000: wasm trap: out of bounds memory access
+call:atomic_load:i32:65534 -> trap:heap_misaligned	wasm trap: unaligned atomic
+call:atomic_add:i32:8,i32:5 -> ok i32:0
+call:atomic_add:i32:8,i32:5 -> ok i32:5
+call:atomic_add:i32:9,i32:5 -> trap:heap_misaligned	wasm trap: unaligned atomic
+call:atomic_cmpxchg:i32:8,i64:10,i64:77 -> ok i64:10
+call:atomic_cmpxchg:i32:8,i64:10,i64:78 -> ok i64:77
+call:atomic_cmpxchg:i32:12,i64:0,i64:1 -> trap:heap_misaligned	wasm trap: unaligned atomic
+call:atomic_cmpxchg:i32:65536,i64:0,i64:1 -> trap:memory_out_of_bounds	memory fault at wasm address 0x10000 in linear memory of size 0x10000: wasm trap: out of bounds memory access
+call:atomic_notify:i32:8 -> ok i32:0
+call:atomic_notify:i32:10 -> trap:heap_misaligned	wasm trap: unaligned atomic
+call:atomic_notify:i32:65536 -> trap:memory_out_of_bounds	wasm trap: out of bounds memory access
+call:atomic_wait:i32:8 -> trap:atomic_wait_non_shared	wasm trap: atomic wait on non-shared memory
+call:atomic_wait:i32:10 -> trap:heap_misaligned	wasm trap: unaligned atomic
+call:atomic_wait:i32:65536 -> trap:memory_out_of_bounds	wasm trap: out of bounds memory access
+call:atomic_fence -> ok
+call:count -> ok i32:53
+memory bytes=65536 fnv=0f2c1c2c8bf1a82b
+state console= retval= calls=0
+### traps | --debug | traps.wat | call:unreachable call:count call:div_s32:i32:7,i32:0 call:unreachable_deep:i32:200 call:count
+admit accept functions=21 costs=6a54882583e555d5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:unreachable -> trap:unreachable	wasm trap: wasm `unreachable` instruction executed
+call:count -> ok i32:1
+call:div_s32:i32:7,i32:0 -> trap:integer_division_by_zero	wasm trap: integer divide by zero
+call:unreachable_deep:i32:200 -> trap:unreachable	wasm trap: wasm `unreachable` instruction executed
+call:count -> ok i32:202
+state console= retval= calls=0

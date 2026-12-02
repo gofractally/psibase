@@ -1,0 +1,59 @@
+[package]
+name = "psinode-vm"
+version = "0.29.0"
+# The wasmtime fork needs 1.97 (its workspace's rust-version); stable.
+rust-version = "1.97"
+repository = "https://github.com/gofractally/psibase"
+homepage = "https://psibase.io"
+edition = "2021"
+publish = false
+description = "The wasm engine of a psibase node: services compiled and run on the pinned wasmtime fork, as the C++ node runs them"
+license = "MIT"
+
+# A workspace of its own, with its own Cargo.lock, on purpose. The lock file
+# is the engine's: it started as a copy of psizam's wasmtime/shim/Cargo.lock,
+# so every crate that takes part in compiling a service is at the version the
+# C++ node links. In rust/'s workspace the same dependency would have forced
+# upgrades of crates the service toolchain locks (libm, semver, wat, ...).
+# See NOTES.md, "Judgment calls".
+[workspace]
+
+[dependencies]
+psinode-admission = { path = "../psinode-admission" }
+
+# The engine. A consensus dependency: the fork's compiler enforces the stack
+# budget and the float profile. The revision, the version and the feature list
+# are those of psizam's shim (psizam/wasmtime/shim/Cargo.toml at the psizam
+# commit cmake/PsibaseDependencies.cmake pins), which is what the C++ node
+# links. The two move together or the nodes disagree. See NOTES.md.
+wasmtime = { git = "https://github.com/gofractally/wasmtime", rev = "64fad474807ed464ec5754d1a521ea884008cfaa", version = "=51.0.0", default-features = false, features = [
+    "runtime",
+    "cranelift",
+    "std",
+    "threads",
+    "parallel-compilation",
+    "wat",
+    "gc",
+    "gc-null",
+    "pooling-allocator",
+    "addr2line",
+    "debug-builtins",
+] }
+# Counts a module's functions when its stack costs are attached. The version
+# wasmtime itself resolves to.
+wasmparser = { version = "=0.263.0", default-features = false, features = ["std", "validate", "features", "simd"] }
+# Runs wasm on a dedicated native stack.
+psm = "0.1"
+libc = "0.2"
+# Keys and integrity of stored artifacts.
+sha2 = "0.10"
+
+[dev-dependencies]
+# Assembles the corpus (tests/corpus/*.wat). The version wasmtime resolves to.
+wat = "=1.263.0"
+
+# Dependencies are optimized in every profile: the tests compile real service
+# modules, and an unoptimized Cranelift takes minutes over them.
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
