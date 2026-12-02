@@ -1389,25 +1389,27 @@ class Live(cc.Capture):
         rust_nodes.append(rsg)
         auth = [{'name': n.producer, 'auth': self.new_key(n)} for n in nodes]
 
+        # Transactions go to a until the snapshot file is made (a is the
+        # only producer at first), to b afterwards.
         def producers(which, algorithm, timeout=120):
-            b.set_producers(which, algorithm=algorithm)
-            b.wait(predicates.producers_are([p['name'] for p in which]), timeout=timeout)
+            a.set_producers(which, algorithm=algorithm)
+            a.wait(predicates.producers_are([p['name'] for p in which]), timeout=timeout)
 
         def accounts(n, tag):
             for i in range(n):
                 try:
-                    self.push_account(b, i, tag)
+                    self.push_account(a, i, tag)
                 except Exception as ex:
                     self.note('push: %s' % str(ex)[:120])
                 time.sleep(0.8)
         self.step('cft with a, b, c', lambda: producers(auth[0:3], 'cft'), required=True)
-        self.step('blocks (cft)', lambda: self.wait_blocks(b, 4, timeout=120), required=True)
+        self.step('blocks (cft)', lambda: self.wait_blocks(a, 4, timeout=120), required=True)
         self.step('bft with a, b, c, d', lambda: producers(auth, 'bft'), required=True)
-        self.step('setSnapTime 2', lambda: b.push_action('transact', 'transact', 'setSnapTime', {'seconds': 2}), required=True)
+        self.step('setSnapTime 2', lambda: a.push_action('transact', 'transact', 'setSnapTime', {'seconds': 2}), required=True)
         accounts(6, 'sca')
         self.step('cft with a, b, c again', lambda: producers(auth[0:3], 'cft'), required=True)
         accounts(8, 'scb')
-        self.step('blocks (cft)', lambda: self.wait_blocks(b, 4, timeout=120), required=True)
+        self.step('blocks (cft)', lambda: self.wait_blocks(a, 4, timeout=120), required=True)
 
         # ---- the snapshot file, from producer a's directory ----
         a.shutdown()
@@ -1608,18 +1610,22 @@ class Live(cc.Capture):
             except Exception as ex:
                 self.check(False, 'the state of %s at the end: %s' % (rs.name, str(ex)[:300]))
 
-        # (create) The signatures of a snapshot row are in the order they
-        # arrived, which differs from node to node with several producers:
-        # files are compared as they are and with the footer's signature
-        # rows sorted.
+        # (create) With several producers the signatures a node holds for a
+        # checkpoint depend on where it sits: they are recorded in the order
+        # they arrive, and (seen between C++ nodes too) a node with one way
+        # to the producers gets only some of them. So beside the byte
+        # comparison: the rows other than the footer's signatures must be
+        # the producer's (but for the empty block proofs of a node that got
+        # its state over p2p), and the signatures must be some of the
+        # producer's.
         import hashlib
-        made, canon = {}, {}
+        made, parts = {}, {}
 
-        def canonical(path, drop_empty_proofs):
+        def split(path):
             rows = read_dump(path)
-            body = [r for r in rows if r[0] != 0xffffffff and not (drop_empty_proofs and r[0] == 4 and len(r[2]) == 0)]
-            footer = sorted(r for r in rows if r[0] == 0xffffffff)
-            return body + footer
+            sigs = sorted(r for r in rows if r[0] == 0xffffffff and r[1][:3] == b'\x00\x01\x00')
+            body = [r for r in rows if not (r[0] == 0xffffffff and r[1][:3] == b'\x00\x01\x00')]
+            return body, [r for r in body if not (r[0] == 4 and len(r[2]) == 0)], sigs
         for name, directory in [(n.hostname, n.dir) for n in (b, e, g, h, h2)] + [(rs.name, rs.dir) for rs in followers]:
             path = os.path.join(out, name + '-final.snapshot')
             try:
@@ -1627,28 +1633,30 @@ class Live(cc.Capture):
                 with open(path, 'rb') as f:
                     data = f.read()
                 made[name] = (len(data), hashlib.sha256(data).hexdigest())
-                canon[name] = (canonical(path, False), canonical(path, True))
+                parts[name] = split(path)
                 os.remove(path)
             except Exception as ex:
                 made[name] = 'failed: %s' % str(ex)[:300]
         self.report['create_snapshot'] = {k: (v if isinstance(v, str) else list(v)) for k, v in made.items()}
         for name in ('b', 'e', 'g', 'h', 'h2'):
-            self.note('create-snapshot of C++ node %s: %s' % (name, made[name] if isinstance(made[name], str) else '%d bytes, sha256 %s...' % (made[name][0], made[name][1][:16])))
-        how_started = {'rsg': 'followed from genesis', 'rsf': 'started from the snapshot file', 'rss': 'started from the snapshot file and served it',
-                       'rsp': 'got its state over p2p from a C++ node'}
+            self.note('create-snapshot of C++ node %s: %s' % (name, made[name] if isinstance(made[name], str)
+                                                              else '%d bytes, sha256 %s..., %d signatures' % (made[name][0], made[name][1][:16], len(parts[name][2]))))
+        how_started = {'rsg': 'followed from genesis; peers b and c', 'rsf': 'started from the snapshot file; peers b and c',
+                       'rss': 'started from the snapshot file and served it; one peer among the producers, b',
+                       'rsp': 'got its state over p2p from C++ node e, its only way to the producers'}
         for rs in followers:
             name = rs.name
-            ref = 'g' if name == 'rsp' else 'b'
-            if name not in canon or ref not in canon or 'b' not in canon:
-                self.check(False, 'create: `psibase create-snapshot` of %s: %s; of %s: %s' % (name, made.get(name), ref, made.get(ref)))
+            if name not in parts or 'b' not in parts or 'g' not in parts:
+                self.check(False, 'create: `psibase create-snapshot` of %s: %s; of b: %s' % (name, made.get(name), made.get('b')))
                 continue
-            identical = made[name] == made[ref]
-            same_rows = canon[name][0] == canon[ref][0]
-            same_as_producer = canon[name][1] == canon['b'][1]
-            self.check(same_rows and same_as_producer,
-                       "create: `psibase create-snapshot` of %s's directory (%s): %d bytes; byte-identical to that of C++ node %s: %s; the same rows with the footer's signatures in one order: %s; equal to producer b's file but for the order of signatures%s: %s"
-                       % (name, how_started[name], made[name][0], ref, identical, same_rows,
-                          ' and b\'s block proof rows with an empty value' if name == 'rsp' else '', same_as_producer))
+            twins = [other for other in ('b', 'e', 'g', 'h', 'h2') if made[other] == made[name]]
+            over_p2p = name == 'rsp'
+            body_ok = parts[name][1] == parts['b'][1] if over_p2p else parts[name][0] == parts['b'][0]
+            sigs_ok = len(parts[name][2]) >= 1 and all(sig in parts['b'][2] for sig in parts[name][2])
+            self.check(body_ok and sigs_ok and (twins or not over_p2p),
+                       "create: `psibase create-snapshot` of %s's directory (%s): %d bytes, %d of producer b's %d signatures; byte-identical to that of C++ node(s) %s; every row but the signatures equal to producer b's%s: %s; its signatures are among b's: %s"
+                       % (name, how_started[name], made[name][0], len(parts[name][2]), len(parts['b'][2]), ', '.join(twins) or 'none',
+                          " (less b's block proof rows with an empty value)" if over_p2p else '', body_ok, sigs_ok))
         for cn in (h, h2):
             lines = complaints[cn.hostname]
             self.check(not lines, 'serve: C++ node %s, whose only peer was a Rust node, logged nothing above info (%d lines)' % (cn.hostname, len(lines)))
