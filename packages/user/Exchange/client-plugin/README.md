@@ -126,6 +126,8 @@ subscription is answered). Nothing polls.
 | deposit, withdraw | `place` (`deposit`, `withdraw`) | Funds: `d`, `w` | X7, X8 |
 | collect everything | `settle_all(cursor)` until `next` is empty | Mine or Funds: `e` | X6, X9 |
 | who, which market, as of which block | `summary()`, `card()` | the tabs' line; the landing page's card | X1 |
+| what the user's orders, stops and loans of a market keep committed, per token | `reserved(market)` (the first hundred rows of each list; `more` where a list has more) | (the web page's Assets) | `logic.rs`, the page's browser test |
+| whether the exchange takes deposits of a token; having it take them | `offered(token)`, `offer(token)` | (a deposit made by this plugin offers by itself; the web page asks before it links to the wallet) | the page's browser test; the service's `offer` tests |
 
 Events to views: `market_changed(market)`, `book_changed(market)`,
 `executed(market)`, `positions_changed()`, `funds_changed(token)`.
