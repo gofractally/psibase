@@ -10,6 +10,10 @@ The pattern is documented for people in two pages. **Read both before writing co
 - `doc/src/development/apps/README.md`: the four parts, the rules, code for each part, the checklist.
 - `doc/src/development/apps/call-flows.md`: how a call travels, the async direction, known limits.
 
+## Where the client side is going: read this first if you touch plugins, the supervisor, a UI's data path, or `clpsi`
+
+`doc/src/specifications/app-architecture/client-plugins.md` is the owner's design for the client side (decided 2026-12-01, partly built) and wins over this file and the two guide pages where they disagree. In short: an app ships one `/client-plugin.wasm` (a live, never-blocking state machine written as async Rust with psio-packed messages; its API is the UI) and one view per kind of client; every message crosses the broker (`supervisor.wasm`); keys are in a vault only the broker reaches; every list is a connection; a request about another app's data is shown by that app's own view. Rules 4 and 5 below ("nothing in memory between calls", "no `async`") describe the LEGACY per-call `/plugin.wasm` and are the opposite of the rule for a client plugin. Nothing new may depend on synchronous XHR. Do not "fix" client-plugin code toward the legacy rules, and do not model a new client plugin on a legacy plugin: copy from `packages/user/Tokens2/client-plugin`, `rust/psibase_client_plugin` and `rust/clpsi`. Keep that page's "What is built" section current when you land work on it.
+
 ## Copy from these, not from elsewhere
 
 | For | Read |

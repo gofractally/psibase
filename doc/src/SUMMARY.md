@@ -21,6 +21,7 @@
     - [Events](specifications/app-architecture/events.md)
     - [HTTP Requests](specifications/app-architecture/http-requests.md)
     - [Plugins](specifications/app-architecture/plugins.md)
+    - [Client plugins and their hosts (design)](specifications/app-architecture/client-plugins.md)
     - [Services](specifications/app-architecture/services.md)
     - [Supervisor](specifications/app-architecture/supervisor.md)
   - [High-level concepts]()
