@@ -957,6 +957,13 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
   is answered "nothing" for a host transaction, and the pushed transaction is compared with
   the checked list. Run on a billed chain by `e2e/client-host.mjs` (its FUEL steps read the
   pushed transaction's actions).
+  The plugins' side: `host::vouch` / `host::unvouch` in `rust/psibase_client_plugin`;
+  tokens2's plugin vouches where a standing permission is written on a request its own
+  view started and unvouches when the last one of an app is taken back or given up;
+  Profiles' plugin the same for its `Permission` table. Neither plugin removes a permission
+  for expiry or exhaustion today (tokens2's limits are counted over days and a permission
+  stays), so there is no such unvouch. `clpsi` is unchanged: its broker keeps no such
+  record and answers both itself.
 - The shared worker (plan A): two tabs of one user are one host and one session; a
   transaction is signed by the frame of a tab that has a page of the app that started it.
 - **Not built in the browser:** the elected tab (plan B); the vault as its own origin; the question to the user for a transaction that crosses
