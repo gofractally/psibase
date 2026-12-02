@@ -261,29 +261,8 @@ export const sameActions = (packed: Uint8Array, checked: Checked): boolean => {
  */
 export const AUTO_FILL_QUERY = (user: string) =>
     `query { getBillingConfig { enabled token } userResources(account: "${user}") { bufferCapacityUnits autoFillThresholdPercent } }`;
-/** For a node whose resource service has no such field yet: the capacity as a DECIMAL'S TEXT, and (below) the token's precision to scale it by. */
-export const AUTO_FILL_QUERY_BEFORE_UNITS = (user: string) =>
-    `query { getBillingConfig { enabled token } userResources(account: "${user}") { bufferCapacity autoFillThresholdPercent } }`;
-/** The billing token's precision, from the wallet's service (public). */
-export const PRECISION_QUERY = (token: number) => `query { token(tokenId: ${token}) { id precision } }`;
 
 const U64_MOST = 2n ** 64n - 1n;
-/**
- * An amount in the token's smallest unit from the service's decimal text,
- * EXACTLY: the text must be digits, then (if the precision is not 0) a
- * point and as many digits as the token's precision, no more, no fewer,
- * nothing else; then the integer is the digits without the point.
- * undefined on any mismatch: an amount is never guessed from how a number
- * happens to be printed.
- */
-export const unitsOf = (written: unknown, precision: unknown): bigint | undefined => {
-    if (typeof written !== "string" || typeof precision !== "number" || !Number.isInteger(precision) || precision < 0 || precision > 18) return undefined;
-    const m = /^(0|[1-9][0-9]*)(?:\.([0-9]+))?$/.exec(written);
-    if (!m || (m[2]?.length ?? 0) !== precision) return undefined;
-    const units = BigInt(m[1] + (m[2] ?? ""));
-    return units <= U64_MOST ? units : undefined;
-};
-
 /** An amount in the smallest unit from a string that is ALL DIGITS; anything else is undefined. */
 export const wholeUnits = (written: unknown): bigint | undefined => {
     if (typeof written !== "string" || !/^(0|[1-9][0-9]*)$/.test(written) || written.length > 20) return undefined;
@@ -297,43 +276,33 @@ const COULD_NOT_ASK = "the network could not be asked for the user's auto-fill s
  * GraphQL query to a service with the user's token and answers the body's
  * text (rejecting, or answering undefined, when the node did not answer).
  *
- * The capacity bounds an amount of money, so it is an INTEGER of the
- * token's smallest unit, read from a field that IS one:
- * `userResources.bufferCapacityUnits`, a string that must be all digits.
- * One query; no decimal text is read.
- *
- * A NODE WHOSE RESOURCE SERVICE LACKS THAT FIELD (it refuses the query,
- * naming the field): then, and only then, the capacity is read as the
- * service's decimal text with the billing token's precision read
- * explicitly from the wallet's service, and scaled exactly (`unitsOf`):
- * text whose digits after the point are not exactly the precision is
- * REFUSED. Three queries instead of one. If that fails too, a transaction
- * with a refill is refused with the reason (one with no refill is not
- * affected: the setting is only read when there is a fuel prefix).
+ * ONE query, ONE integer, nothing else. The capacity bounds an amount of
+ * money, so it is an INTEGER of the token's smallest unit, read from a
+ * field that IS one: `userResources.bufferCapacityUnits`, a string that
+ * must be all digits. No decimal text is read, anywhere, and nothing is
+ * scaled. A node whose resource service does not know the field refuses
+ * the query naming it: it is older than this host, and a transaction that
+ * carries a refill is refused there with those words (one with no refill
+ * is not affected: the setting is only read when there is a fuel prefix).
  *
  * A failure says what failed: a network that could not be asked is not a
  * user who turned auto-fill off.
  */
 export const readAutoFill = async (user: string, ask: (service: string, query: string) => Promise<string | undefined>): Promise<AutoFillRead> => {
     const no = (why: string): AutoFillRead => ({ ok: false, why });
-    /** The answer as read, whole (with its `errors`, if it has them); undefined: no answer. */
-    const answer = async (service: string, query: string): Promise<Record<string, any> | undefined> => {
-        try {
-            const text = await ask(service, query);
-            const read = text === undefined ? undefined : JSON.parse(text);
-            return read && typeof read === "object" ? read : undefined;
-        } catch {
-            return undefined;
-        }
-    };
-    const data = (read: Record<string, any> | undefined) => (read && !read.errors && read.data && typeof read.data === "object" ? (read.data as Record<string, any>) : undefined);
     if (accountNumber(user) === undefined) return no(COULD_NOT_ASK);
-
-    let first = await answer(FUEL_APP, AUTO_FILL_QUERY(user));
-    // Only a refusal that names the field is "this node does not have it".
-    const lacksUnits = Array.isArray(first?.errors) && first.errors.some((e: any) => typeof e?.message === "string" && e.message.includes("bufferCapacityUnits"));
-    if (lacksUnits) first = await answer(FUEL_APP, AUTO_FILL_QUERY_BEFORE_UNITS(user));
-    const resources = data(first);
+    let read: Record<string, any> | undefined;
+    try {
+        const text = await ask(FUEL_APP, AUTO_FILL_QUERY(user));
+        const parsed = text === undefined ? undefined : JSON.parse(text);
+        read = parsed && typeof parsed === "object" ? parsed : undefined;
+    } catch {
+        read = undefined;
+    }
+    if (!read) return no(COULD_NOT_ASK);
+    if (Array.isArray(read.errors) && read.errors.some((e: any) => typeof e?.message === "string" && e.message.includes("bufferCapacityUnits")))
+        return no("this node does not say the fuel buffer in whole units: it is older than the host");
+    const resources = !read.errors && read.data && typeof read.data === "object" ? (read.data as Record<string, any>) : undefined;
     if (!resources) return no(COULD_NOT_ASK);
     const config = resources.getBillingConfig;
     if (!config || config.enabled !== true) return no("the network does not bill: there is no fuel to refill");
@@ -341,17 +310,8 @@ export const readAutoFill = async (user: string, ask: (service: string, query: s
     if (!Number.isInteger(config.token) || config.token <= 0 || !row) return no(COULD_NOT_ASK);
     const threshold = row.autoFillThresholdPercent;
     if (!Number.isInteger(threshold) || threshold < 0 || threshold > 100) return no(COULD_NOT_ASK);
-
-    let capacity: bigint | undefined;
-    if (!lacksUnits) {
-        capacity = wholeUnits(row.bufferCapacityUnits);
-        if (capacity === undefined) return no("the user's fuel capacity is not a whole number of the billing token's smallest unit: it is not guessed");
-    } else {
-        const token = data(await answer(WALLET_APP, PRECISION_QUERY(config.token)))?.token;
-        if (!token || token.id !== config.token) return no(COULD_NOT_ASK);
-        capacity = unitsOf(row.bufferCapacity, token.precision);
-        if (capacity === undefined) return no("the user's fuel capacity is not written with the billing token's precision: it is not guessed");
-    }
+    const capacity = wholeUnits(row.bufferCapacityUnits);
+    if (capacity === undefined) return no("the user's fuel capacity is not a whole number of the billing token's smallest unit: it is not guessed");
     return { ok: true, setting: { token: config.token, capacity, thresholdPercent: threshold } };
 };
 
