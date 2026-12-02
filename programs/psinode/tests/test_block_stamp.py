@@ -22,6 +22,35 @@ FOREVER = 'max-age=31536000, immutable'
 
 class TestBlockStamp(unittest.TestCase):
     @testutil.psinode_test
+    def test_preflight(self, cluster):
+        '''A preflight is answered, and says how long its answer may be kept.
+
+        The reply to a preflight goes through the same check of the headers
+        a service may set as any other reply, so a header the server adds to
+        it must be one that check allows: 28f310fd9 added one that it did not,
+        and every preflight was answered 500.'''
+        a = cluster.complete(*testutil.generate_names(1))[0]
+        a.boot(packages=['Minimal', 'Explorer', 'Sites'])
+        a.wait(new_block())
+        root = a.url.split('//')[1].rstrip('/')
+        page = {'Origin': 'https://supervisor.' + root,
+                'Access-Control-Request-Method': 'POST',
+                'Access-Control-Request-Headers': 'authorization, content-type'}
+        # A service that answers its own preflights, one that leaves them to
+        # the server, and a host that has no service at all
+        for (service, path) in [('transact', '/login'), ('sites', '/graphql'),
+                                ('explorer', '/graphql'), ('common-api', '/common/tapos/head'),
+                                ('nothing-here', '/anything')]:
+            with a.request('OPTIONS', path, service=service, headers=page) as reply:
+                self.assertEqual(reply.status_code, 200, (service, path, reply.text))
+                self.assertEqual(reply.headers.get('Access-Control-Max-Age'), '7200', (service, path))
+                self.assertIn('Access-Control-Allow-Origin', reply.headers, (service, path))
+        # Only a preflight says it
+        with a.get('/common/tapos/head') as reply:
+            reply.raise_for_status()
+            self.assertNotIn('Access-Control-Max-Age', reply.headers)
+
+    @testutil.psinode_test
     def test_block_stamp(self, cluster):
         a = cluster.complete(*testutil.generate_names(1))[0]
         a.boot(packages=['Minimal', 'Explorer', 'Sites'])

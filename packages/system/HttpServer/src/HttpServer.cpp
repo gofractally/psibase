@@ -8,6 +8,8 @@
 #include <psio/pssz_view.hpp>
 #include <services/local/XHttp.hpp>
 #include <services/system/HttpServer.hpp>
+
+#include <algorithm>
 #include <services/system/HttpServerRequest.hpp>
 #include <services/system/RTransact.hpp>
 #include <services/system/Transact.hpp>
@@ -105,6 +107,7 @@ namespace SystemService
                                                      "Access-Control-Allow-Methods",
                                                      "Access-Control-Allow-Origin",
                                                      "Access-Control-Expose-Headers",
+                                                     "Access-Control-Max-Age",
                                                      "Allow",
                                                      "Cache-Control",
                                                      "Content-Encoding",
@@ -114,6 +117,8 @@ namespace SystemService
                                                      "Set-Cookie",
                                                      "Vary",
                                                      "X-Content-Type-Options"};
+      // sendReplyImpl looks a header up by binary search
+      static_assert(std::ranges::is_sorted(allowedHeaders));
 
       // A reply to a request that reached its service through another app's
       // host (`/proxy/<service>/...`, gofractally/psibase#2328) is delivered
