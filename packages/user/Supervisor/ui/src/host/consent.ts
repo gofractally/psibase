@@ -29,6 +29,22 @@
 //   The branches are exclusive on the broker's fields: `under` with
 //   `confirm` true is refused, not resolved.
 //
+// EVIDENCE (a claim a verify service of the chain checks against a proof
+// before any action runs; the plugin's `submit_with`) is carried by an OWN
+// transaction and by no other: with `under`, or with `confirm` true, a
+// transaction that has evidence is refused, not asked about. Then, for
+// every piece: it is within the contract's bounds (EVIDENCE BOUNDS below:
+// the broker checked them, and they are checked here again from the bytes
+// that will be signed); and its verify service is on THE HOST'S list for
+// the page's app (`stores.verifiers`: read from the chain with nothing the
+// plugin said; ./verifiers.ts) and is not one of the chain's KEY VERIFIERS,
+// whatever that list says. No list (it could not be read, or this place
+// has none): every evidence is refused. The claim and the proof are the
+// plugin's bytes: nothing here reads them.
+// What is then signed is the transaction with claims = the signer's key
+// claim, then the evidence's claims in the plugin's order; and pushed with
+// proofs = the signature, then the evidence's proofs (`sameSigned`).
+//
 // FUEL is the one case where another service's action is signed unasked.
 // `fuel` leading actions (the broker's count of what it obtained from the
 // fuel app's plugin) are accepted only if they conform to the PINNED
@@ -66,11 +82,55 @@
 // transaction may hold actions of several services.
 //
 // NOTHING IS ADDED AFTER THE CHECK. The check answers the exact list of
-// actions it allowed (`checked.actions`); whoever signs compares the
-// transaction it is about to send with that list (`sameActions`), action
-// for action and byte for byte.
+// actions it allowed (`checked.actions`) and the exact evidence
+// (`checked.evidence`); whoever signs compares the transaction it is about
+// to send with them (`sameSigned`): action for action, claim for claim,
+// proof for proof, byte for byte.
 import { failure } from "./failure";
-import { NO_ARGUMENTS, type PackedAction, accountNumber, actionsOf, methodNumber, packTransaction, transferOf } from "./transaction";
+import { NO_ARGUMENTS, type PackedAction, type PackedClaim, accountNumber, actionsOf, claimsOf, methodNumber, packTransaction, signedOf, transferOf } from "./transaction";
+
+/**
+ * One piece of evidence as the broker hands it on (`Submit.evidence`,
+ * psibase_client_plugin::host::Evidence): the verify service by its name,
+ * the claim, the proof.
+ */
+export type Evidence = { verifyService: string; claim: Uint8Array; proof: Uint8Array };
+
+// EVIDENCE BOUNDS: psibase_client_plugin::host `MAX_EVIDENCE`, `MAX_PROOF`,
+// `MAX_PROOFS_TOTAL`, `MAX_CLAIM` (rust/psibase_client_plugin/src/host.rs,
+// `evidence_out_of_bounds`), the same numbers. They are the client's
+// because a node does not bill a proof to its sender
+// (gofractally/psibase#2367).
+/** The most pieces of evidence one transaction carries. */
+export const MAX_EVIDENCE = 8;
+/** The most bytes of one proof. */
+export const MAX_PROOF = 1 << 20;
+/** The most bytes of all the proofs of one transaction together. */
+export const MAX_PROOFS_TOTAL = 1 << 20;
+/** The most bytes of one claim (and it has at least one). */
+export const MAX_CLAIM = 64;
+/**
+ * The chain's key verifiers: what checks the signatures of accounts
+ * (psibase_client_plugin::host::KEY_VERIFIERS; the `psibase` crate's
+ * `KeyType::allowed_verifiers`). No evidence names one, whatever a package
+ * lists; and the claim the key store adds is of one of these.
+ */
+export const KEY_VERIFIERS = ["verify-sig", "verify-k1", "verify-r1", "verify-br1"] as const;
+const keyVerifier = (service: string) => (KEY_VERIFIERS as readonly string[]).includes(service);
+
+/** Why evidence is out of bounds, in the contract's words; undefined: within them. */
+export const evidenceOutOfBounds = (evidence: Evidence[]): string | undefined => {
+    if (evidence.length > MAX_EVIDENCE) return `a transaction carries at most ${MAX_EVIDENCE} pieces of evidence`;
+    let total = 0;
+    for (const piece of evidence) {
+        if (!(piece.claim instanceof Uint8Array) || !(piece.proof instanceof Uint8Array)) return "a claim and a proof are bytes";
+        if (piece.claim.length === 0 || piece.claim.length > MAX_CLAIM) return `a claim is 1 to ${MAX_CLAIM} bytes`;
+        if (piece.proof.length > MAX_PROOF) return `a proof is at most ${MAX_PROOF} bytes`;
+        total += piece.proof.length;
+    }
+    if (total > MAX_PROOFS_TOTAL) return `the proofs of one transaction are at most ${MAX_PROOFS_TOTAL} bytes together`;
+    return undefined;
+};
 
 /** What the caller knows of the transaction beside its bytes. Each is somebody's word; whose is said. */
 export type Claims = {
@@ -88,6 +148,8 @@ export type Claims = {
     fuel: number;
     /** The broker's `confirm`: the user is to be asked. */
     confirm: boolean;
+    /** The broker's `evidence`: what the plugin's `submit_with` carries, in its order. Absent: none. */
+    evidence?: Evidence[];
 };
 
 /** The user's own auto-fill setting on the chain (the resource service's `userResources` and `getBillingConfig`). */
@@ -102,12 +164,27 @@ export type ConsentStores = {
     vouched(chain: string, user: string, service: string, app: string): Promise<boolean>;
     /** The user's auto-fill setting, read from the node now (`readAutoFill`), or why there is none. Asked only when there is a fuel prefix. */
     autoFill(user: string): Promise<AutoFillRead>;
+    /**
+     * The verify services `app`'s plugin may name in evidence, as the chain
+     * says NOW (./verifiers.ts `readVerifiers`: nothing in it is the
+     * plugin's word); undefined: it could not be read. Asked only when
+     * there is evidence. A place that has no such reader refuses every
+     * evidence.
+     */
+    verifiers?(app: string): Promise<string[] | undefined>;
 };
 
 export type Checked = {
     branch: "own" | "standing";
     /** Exactly what may be signed, in order. */
     actions: PackedAction[];
+    /**
+     * Exactly the evidence the transaction carries, in order: each claim as
+     * it stands among the signed transaction's claims (after the signer's
+     * key claim), and its proof as it stands among the pushed proofs (after
+     * the signature). Empty: the transaction carries none.
+     */
+    evidence: { claim: PackedClaim; proof: Uint8Array }[];
 };
 export type CheckResult = { ok: true; checked: Checked } | { ok: false; why: string };
 
@@ -179,6 +256,8 @@ const fuelShape = (prefix: PackedAction[], user: bigint, read: AutoFillRead): st
 export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, stores: ConsentStores): Promise<CheckResult> => {
     try {
         const { user, page, under, fuel, confirm } = claims;
+        const evidence = claims.evidence ?? [];
+        if (!Array.isArray(evidence)) return no("the evidence is not a list");
         const sender = user ? accountNumber(user) : undefined;
         if (sender === undefined) return no("nobody is signed in");
         if (!isApp(page)) return no("the page that asked is not an app's");
@@ -206,13 +285,37 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
 
         // The branches, exclusive on the broker's fields.
         if (confirm && under !== undefined) return no("a transaction is under a standing permission or to be confirmed, not both");
+        // (Before the next line, and for good: when the consent page is built, evidence is still not asked about.)
+        if (confirm && evidence.length > 0) return no("evidence: a transaction with evidence is the app's own, started in its own page: it is not asked about");
         if (confirm) return no("declined: this needs your confirmation, which this client cannot ask for yet");
         if ((await stores.enteredAs(page)) !== user) return no(`not-signed-in: ${page} is not entered as ${user} in this browser`);
 
         if (under === undefined) {
             if (rest.some((a) => a.service !== number(page))) return no(`an action of another service is not signed for a page of ${page} unasked`);
-            return { ok: true, checked: { branch: "own", actions } };
+            if (evidence.length === 0) return { ok: true, checked: { branch: "own", actions, evidence: [] } };
+            // EVIDENCE: the bounds again, then whose word each verify service is.
+            const out = evidenceOutOfBounds(evidence);
+            if (out) return no(`evidence: ${out}`);
+            const services = evidence.map((piece) => (typeof piece.verifyService === "string" ? accountNumber(piece.verifyService) : undefined));
+            if (services.some((s) => s === undefined)) return no("evidence: a verify service is not an account");
+            if (evidence.some((piece) => keyVerifier(piece.verifyService))) return no("evidence: a key verifier checks signatures, not evidence");
+            const allowed = stores.verifiers ? await stores.verifiers(page) : undefined;
+            if (!Array.isArray(allowed)) return no(`evidence: the network could not be asked which verify services are ${page}'s`);
+            const refused = evidence.find((piece) => !allowed.includes(piece.verifyService));
+            if (refused) return no(`evidence: ${refused.verifyService} is not a verify service of ${page}'s`);
+            return {
+                ok: true,
+                checked: {
+                    branch: "own",
+                    actions,
+                    // (Copies: what was checked is not what the caller can still change.)
+                    evidence: evidence.map((piece, i) => ({ claim: { service: services[i]!, data: piece.claim.slice() }, proof: piece.proof.slice() })),
+                },
+            };
         }
+
+        // No evidence under a standing permission: it is the app's own transaction's alone.
+        if (evidence.length > 0) return no("evidence: a transaction with evidence is not signed under a standing permission");
 
         if (under === page) return no("a standing permission is another app's");
         if (rest.some((a) => a.service !== number(under))) return no(`an action of another service is not signed under a standing permission of ${under}`);
@@ -220,7 +323,7 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
         if ((await stores.enteredAs(under)) !== user) return no(`not-signed-in: ${under}, which keeps the permission, is not entered as ${user} in this browser`);
         if (!(await stores.vouched(claims.chain, user, under, page)))
             return no(`${under} holds no standing permission the host saw ${user} give ${page}`);
-        return { ok: true, checked: { branch: "standing", actions } };
+        return { ok: true, checked: { branch: "standing", actions, evidence: [] } };
     } catch (e) {
         return no(`unexpected: ${(e as Error)?.message ?? e}`);
     }
@@ -231,12 +334,9 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
  * checked actions: as many, in order, each with the same sender, service,
  * method and bytes. Synchronous: it is called where the bytes leave.
  *
- * OUTSIDE THE COMPARISON: the tapos, and the pushed `SignedTransaction`'s
- * CLAIMS and PROOFS. Today only the key store adds those (the claim of the
- * user's key and its signature); nothing a plugin says reaches them. The
- * coming evidence work (claims or proofs that carry more than the user's
- * signature) MUST extend this comparison to them, or say for each why it
- * may differ from what was checked.
+ * OUTSIDE THIS COMPARISON: the tapos, and the pushed `SignedTransaction`'s
+ * claims and proofs. `sameSigned` below is the whole comparison, of the
+ * signed transaction: use that where the bytes leave.
  */
 export const sameActions = (packed: Uint8Array, checked: Checked): boolean => {
     let actions: PackedAction[];
@@ -252,6 +352,40 @@ export const sameActions = (packed: Uint8Array, checked: Checked): boolean => {
             return a.sender === c.sender && a.service === c.service && a.method === c.method && same(a.data, c.data);
         })
     );
+};
+
+/**
+ * Whether the packed `SignedTransaction` about to be sent is EXACTLY what
+ * was checked: the checked actions (`sameActions`), and
+ *   - claims = ONE claim of a key verifier (the key store's: the signer's
+ *     key), then exactly the checked evidence's claims, in order, each with
+ *     the same verify service and bytes;
+ *   - proofs = as many as the claims: the first is the key store's (the
+ *     signature: not compared, it is over the transaction this reads), the
+ *     rest are exactly the checked evidence's proofs, byte for byte.
+ * So a transaction that was checked with no evidence leaves with exactly
+ * one claim and one proof, and nothing a plugin said is among them.
+ * OUTSIDE THE COMPARISON, and why: the tapos (the signer's: a reference
+ * block and an expiration; the legacy `transact` plugin gives a
+ * transaction with evidence at least 120 s), the first claim's bytes (which
+ * key: the key store's own choice for the user it has entered), the first
+ * proof, and `subjectiveData` (must be absent: the type packs none).
+ * Synchronous: it is called where the bytes leave.
+ */
+export const sameSigned = (signed: Uint8Array, checked: Checked): boolean => {
+    try {
+        const { transaction, proofs } = signedOf(signed);
+        if (!sameActions(transaction, checked)) return false;
+        const claims = claimsOf(transaction);
+        const n = checked.evidence.length;
+        if (claims.length !== 1 + n || proofs.length !== claims.length) return false;
+        if (!KEY_VERIFIERS.some((name) => claims[0].service === accountNumber(name))) return false;
+        return checked.evidence.every(
+            (piece, i) => claims[1 + i].service === piece.claim.service && same(claims[1 + i].data, piece.claim.data) && same(proofs[1 + i], piece.proof),
+        );
+    } catch {
+        return false;
+    }
 };
 
 /**
@@ -330,6 +464,8 @@ export type HostTransaction = {
     fuel: number;
     /** The plugin that submitted. */
     opener: string;
+    /** The broker's `evidence` (the plugin's `submit_with`). Absent: none. */
+    evidence?: Evidence[];
 };
 export const checkSubmit = async (request: HostTransaction, page: string, user: string, chain: string, stores: ConsentStores) => {
     let packed: Uint8Array;
@@ -348,6 +484,7 @@ export const checkSubmit = async (request: HostTransaction, page: string, user: 
             under: request.under,
             fuel: request.fuel,
             confirm: request.confirm,
+            evidence: request.evidence,
         },
         stores,
     );
