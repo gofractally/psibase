@@ -17,9 +17,11 @@ npm install                      # playwright-core only
 npx playwright-core install chromium   # once per machine, if Chromium is missing
 
 # a throwaway chain from an existing build (no build is started)
-./boot-chain.sh ~/psibase-pssz-build 8553        # prints the chain dir and the PID
+# (a host name of its own for each test network, so that a browser's passkeys
+# and cookies for one are never offered to another)
+PSIBASE_HOST=mynet.localhost ./boot-chain.sh ~/psibase-pssz-build 8553   # prints the chain dir and the PID
 
-node page-load.mjs --target https://psibase.localhost:8553 --commit <commit the node was built from> --profile both
+node page-load.mjs --target https://mynet.localhost:8553 --commit <commit the node was built from> --profile both
 
 kill <pid printed by boot-chain.sh>              # stop the node when done
 ```
@@ -30,7 +32,7 @@ of the first baseline are committed in `results/`.
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--target URL` | `https://psibase.localhost:8553` | root of the deployment; apps are at `<app>.<host>` |
+| `--target URL` | required | root of the deployment; apps are at `<app>.<host>` |
 | `--commit X` | `unknown` | label only: the commit the node and its packages were built from |
 | `--profile` | `desktop` | `desktop`, `mobile` or `both` |
 | `--repeats N` | 5 (3 for a remote target) | cold loads and warm loads per page |
@@ -43,8 +45,17 @@ of the first baseline are committed in `results/`.
 | `--timeout S` | 90 | how long to wait for a page's content before recording a failure |
 | `--force` | off | run although the machine is busy |
 | `--prepared` | `seeded` | what a cold context holds of the supervisor's prepared-plugin cache (IndexedDB `psibase-plugin-cache` on the supervisor's origin): `seeded` = what sign-in left (as always before), `empty` = nothing, as on a device that never ran a plugin |
-| `--max-load N` | 3 | a profile's loads start only when the 1-minute load average is under N (waits up to 5 minutes; the value seen is written with the results) |
+| `--max-load N`, `--max-wait S` | 3, 300 | every repeat of a page and every run of a flow starts only when the 1-minute load average is under N (it waits up to S seconds each time, then goes on). The load average at its start and the share of the CPU idle while it ran are kept with each load, and summed up in the report |
 | `--shots DIR` | — | a screenshot of each page's first cold load, to check the content marker by eye |
+| `--tls-cert`, `--tls-key` | `~/.psibase-dev-ca/<target's host>.pem`, `.key` | the certificate the delay proxy serves: the node's own (boot-chain.sh makes one per host name) |
+| `--flows a,b` | all on a local chain where the script signs its own account up; otherwise none | `signup`, `login`, `transfer`, `btcwallet`, `all` or `none` (see "Flows"). `--pages none` runs the flows alone |
+| `--transfer-to NAME` | `prod` | who the `transfer` flow pays |
+| `--block-hosts a,b` | `mempool.space,blockstream.info` | hosts made unresolvable in the browser, so that no load reaches a public server (the Bitcoin wallet's Esplora servers) |
+
+Host names all come from `--target`: give each test network a name of its own
+(`PSIBASE_HOST=mynet.localhost ./boot-chain.sh …`, then
+`--target https://mynet.localhost:<port>`), and the certificate, the apps'
+subdomains and the result file's name follow.
 
 ### Against a real deployment
 
@@ -154,6 +165,72 @@ and say so beside the figures. The desktop profile is not affected.
 - Run one profile at a time and nothing else heavy beside it. Stop the script
   with `kill <pid>`; it closes its browser.
 
+## The two sign-in orders
+
+The script signs its test account up through the sign-in page, and that page
+comes in two orders. The script reads which one the target has from the first
+screen (`#start-providers` exists or not) and writes it with the results
+("sign-in order"):
+
+- **name-first** — type a name, "Sign up" (`#btn-create`); the passkey is made
+  at once on the supervisor's origin; then a provider (`#acct-providers`).
+- **provider-first** (the vault, #2334) — the provider's button is on the first
+  screen (`#start-providers`); then the name (`#acct-create`); then a top-level
+  hop to `vault.<root>/passkey.html`, where the passkey is made, and back.
+  `#btn-create` only logs in there, and is disabled until the name typed is an
+  account.
+
+A provider with a page of its own (the local stand-in for GitHub: `#login`,
+`#approve`) is answered with the account's name; the development provider has
+no page. The stand-in listens on `127.0.0.1`, which the delay does not reach.
+What the pages measure is the same in both orders.
+
+## Flows
+
+After the pages the script times things that are more than one page load
+(`FLOWS` in `page-load.mjs`), each `N` times in a new browser context and
+through the same delay:
+
+| Flow | From | To |
+|---|---|---|
+| `signup` | the click that starts a sign-up on the first screen of an empty browser (name-first: "Sign up", the name already typed; provider-first: the provider's button) | the home page's first chain content |
+| `login` | the click on "Log in", the name already typed, in a browser that holds nothing of the account but its passkey | the home page's first chain content |
+| `transfer` | the click on "Send" in the tokens2 wallet (`tokens2.<root>/send`, loaded with an empty HTTP cache and gone idle; 1 of the network's token to `--transfer-to`) | the wallet moving to the token's screen, which it does when the plugin's call has returned; then the same again at once (the second transfer) |
+| `btcwallet` | the Bitcoin wallet, only where the package is installed: (1) the vault unlocked, HTTP cache empty: navigation; (2) the vault locked: navigation, then the click on "Unlock with your passkey" | (1) the wallet's overview on screen, and its Wasm library in; (2) the card "Unlock your vault", then the overview |
+
+Each is split by where the time went: every top-level document the tab asks
+for starts a step, and a step belongs to the origin of that document — the
+sign-in pages, the provider's page, the sign-up service's callback, **the
+vault's page**, the app. The report also has the requests of each step, the
+requests made to the vault's origin from anywhere (its page or its hidden
+frame), how often the passkey was made or used (the DevTools protocol's
+`WebAuthn.credentialAdded` / `credentialAsserted`), and the waves of the run
+nearest the median.
+
+**A flow that needs the account's keys makes its own account first, in the tab
+it then measures in** (untimed). It cannot run in a context seeded from saved
+storage, as the page loads do, because what unlocks the keys does not survive
+the copy: the browser will not export the `CryptoKey` objects kept in IndexedDB
+(the vault's 12-hour unlocked cache, the supervisor's device key), and a
+passkey copied to another tab's virtual authenticator has lost its PRF secret,
+so the page asks for the passkey's fallback password. For the same reason a
+cold page load of an app that needs keys (the Bitcoin wallet in `PAGES`) shows
+the vault as locked. In these flows "cold" therefore means: the HTTP cache
+emptied (`Network.clearBrowserCache`), storage as sign-up left it. `login`
+deletes everything the browser holds of the network (cookies, the storage of
+every origin, the HTTP cache) after its sign-up, so only the passkey is left,
+as on a new device the passkey has been synced to. `btcwallet` locks the vault
+by deleting its unlocked cache from the vault's own IndexedDB
+(`psibase-vault`), which is what the end of the 12 hours does.
+
+**These are machine times.** The passkey is a virtual authenticator that
+answers at once, and the script presses each button the moment it is usable.
+A person adds the time to read, to type, and to touch the reader at every
+passkey prompt; a flow with one more prompt costs a person one more touch,
+which these figures do not show. A transfer's time also contains the wait for
+the block that takes it (blocks are a second apart), so two runs can differ by
+up to a second for that alone.
+
 ## Adding a page
 
 Add an entry to `PAGES` in `page-load.mjs`:
@@ -174,7 +251,9 @@ are optional checks on it), its text matches `text`, and the page's text does
 not match `absent`. Choose something the app renders only after its query has
 answered — a value, a row, or the empty state that replaces a skeleton — and
 make it match both the empty and the populated state. If nothing on the page
-comes from the chain, set `marker: null` and LCP is used. A new subdomain is
+comes from the chain, set `marker: null` and LCP is used. `optional: true`
+skips the row on a target that has no such app (its subdomain answers 404);
+`setup` is run once at sign-in for what the app needs done once per device. A new subdomain is
 entered automatically at sign-in. Run `--pages my-page --repeats 1` and check
 that the time is neither the shell's nor a timeout.
 
