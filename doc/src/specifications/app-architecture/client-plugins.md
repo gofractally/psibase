@@ -305,10 +305,8 @@ Known shortcuts and gaps in the prototype:
 - Standing permissions have two stores while both kinds of plugin exist: the legacy plugin's (the
   browser) and the client plugin's persistent table (`clpsi`).
 - The tokens2 client plugin keeps the first page of each list current by events; rows beyond
-  it are read from the node at a block and not folded with events. A list longer than a page
-  may miss or repeat rows past the first page after rows inside the page come or go (the
-  continuation starts where the node's first page ends now, not at what the plugin holds;
-  fixed when `logic.rs` gives the view's reach as a cursor). Its table of owned tokens
+  it are read from the node at a block and not folded with events. A list goes on after the
+  last key the plugin's view holds of it (its reach), one query a call. Its table of owned tokens
   is read again on a token's change, a movement and the user's own commands, not on a change
   of owner made elsewhere.
 - Two `clpsi` of one user are two brokers; they share only the plugins' persistent tables

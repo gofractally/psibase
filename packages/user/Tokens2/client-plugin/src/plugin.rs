@@ -3,7 +3,8 @@
 
 use crate::api::{self, ApiHandler, Receipt};
 use crate::logic;
-use crate::pages::{self, At, List};
+use crate::logic::List;
+use crate::pages::At;
 use crate::standing::{Permission, Refusal};
 use crate::state::{self, Asked, Balance, HeldRow, Owned, Reader, RequestRow, StandingRow, Token, Waiting};
 use psibase_client_plugin::{envelope, Remote};
@@ -19,41 +20,51 @@ use tokens2_core::kind;
 pub struct Tokens2;
 
 /// Continues a list after what the tables hold: up to `size` rows from the
-/// node's connections `lists`, one after the other, from `at`. Returns the
-/// rows (as the lines of a wallet that holds nothing else), whether there
-/// are more, and the cursor to go on from. A read at a block: not kept,
-/// not folded with events.
+/// service's connections `lists`, one after the other, from `at`. Returns
+/// the rows (as the lines of a wallet that holds nothing else), whether
+/// there are more, the cursor to go on from, and the block the page was
+/// read at. A read at a block: not kept, not folded with events.
 ///
-/// One call is at most two queries, whatever they hold: a page may come
-/// back short or EMPTY with more to follow (a page of the user's records
-/// none of which keeps an escrow; the end of one list where the next
-/// begins), and whoever shows it asks again. Never a loop here: that
+/// A list goes on after the last key the plugin's own view holds of it
+/// (`logic::held_through`: no query to learn where), and a list the view
+/// holds whole is passed over without one. One call is ONE query,
+/// whatever it holds: a page may come back short or EMPTY with more to
+/// follow (a page of the user's records none of which keeps an escrow),
+/// and whoever shows it asks again. Never a loop of queries here: that
 /// would be a read of a whole list in one call.
-async fn beyond(lists: &[List], mut at: At, size: usize) -> Result<(logic::WalletData, bool, String)> {
-    let (user, me, block) = (host::user(), state::me()?, state::block());
-    let Some(&list) = lists.get(at.list) else {
-        return Ok((logic::WalletData::default(), false, String::new()));
-    };
-    let onward = |next: At| (next.list < lists.len(), next.text());
-    if at.cursor.is_empty() {
-        // After the node's first page, which is what the tables hold:
-        // where that ends is the node's to say.
-        let end = pages::end_from_json(list, &host::query(pages::first_page_end_query(list, &user)?).await?)?;
-        if !end.more {
-            let (more, cursor) = onward(At { list: at.list + 1, cursor: String::new() });
-            return Ok((logic::WalletData::default(), more, cursor));
+async fn beyond(lists: &[List], mut at: At, size: usize) -> Result<(logic::WalletData, bool, String, u32)> {
+    let (user, me) = (host::user(), state::me()?);
+    let nothing = || Ok((logic::WalletData::default(), false, String::new(), state::block()));
+    let list = loop {
+        let Some(&list) = lists.get(at.list) else { return nothing() };
+        if !at.cursor.is_empty() {
+            break list;
         }
-        at.cursor = end.cursor;
-    }
-    let answer = host::query(pages::page_query(list, &user, size, &at.cursor)?).await?;
-    let (wallet, end) = pages::page_from_json(list, &answer, me, block)?;
-    let (more, cursor) = onward(if end.more { At { list: at.list, cursor: end.cursor } } else { At { list: at.list + 1, cursor: String::new() } });
-    Ok((wallet, more, cursor))
+        match state::held_through(list) {
+            Some(cursor) => {
+                at.cursor = cursor;
+                break list;
+            }
+            // Held whole: the next list, and nothing is asked.
+            None => at = At { list: at.list + 1, cursor: String::new() },
+        }
+    };
+    let answer = host::query(logic::list_page_query(&user, list, size as u32, &at.cursor)?).await?;
+    let (page, block) = logic::list_page_from_json(&answer, me)?;
+    let (more, next) = match logic::held_through(&page, list) {
+        Some(cursor) => (true, At { list: at.list, cursor }),
+        // This list is at its end: more only if a later one goes on.
+        None => (
+            lists[at.list + 1..].iter().any(|later| state::held_through(*later).is_some()),
+            At { list: at.list + 1, cursor: String::new() },
+        ),
+    };
+    Ok((logic::wallet(&page), more, next.text(), block))
 }
 
 /// A page read from the node as a connection. Every row's cursor is the
 /// page's end: after any of them comes the page after this one.
-fn node_page<T>(nodes: impl Iterator<Item = T>, more: bool, end: String) -> Connection<T> {
+fn node_page<T>(nodes: impl Iterator<Item = T>, more: bool, end: String, block: u32) -> Connection<T> {
     Connection {
         edges: nodes.map(|node| psibase_client_plugin::page::Edge { node, cursor: end.clone() }).collect(),
         page_info: psibase_client_plugin::page::PageInfo {
@@ -62,7 +73,7 @@ fn node_page<T>(nodes: impl Iterator<Item = T>, more: bool, end: String) -> Conn
             start_cursor: end.clone(),
             end_cursor: end,
         },
-        block: state::block(),
+        block,
     }
 }
 
@@ -434,9 +445,9 @@ impl ApiHandler for Tokens2 {
             state::balance_line(balance, info)
         };
         if let Some((at, size)) = at_node(&page)? {
-            let (wallet, more, end) = beyond(&[List::Holdings], at, size).await?;
+            let (wallet, more, end, block) = beyond(&[List::Holdings], at, size).await?;
             let tokens = infos(&wallet);
-            return Ok(node_page(wallet.balances.iter().map(|l| line(&state::balance_of(l), &tokens)), more, end));
+            return Ok(node_page(wallet.balances.iter().map(|l| line(&state::balance_of(l), &tokens)), more, end, block));
         }
         let rows = Table::<Balance>::new().range(page.clone()).await?;
         let tokens = tokens_of(rows.nodes().map(|b| b.token_id)).await?;
@@ -449,9 +460,9 @@ impl ApiHandler for Tokens2 {
         let (block, user) = (state::block(), host::user());
         const LISTS: [List; 2] = [List::WaitingForMe, List::WaitingFromMe];
         if let Some((at, size)) = at_node(&page)? {
-            let (wallet, more, end) = beyond(&LISTS, at, size).await?;
+            let (wallet, more, end, block) = beyond(&LISTS, at, size).await?;
             let tokens = infos(&wallet);
-            return Ok(node_page(wallet.pending.iter().map(|l| pending_transfer(state::waiting_of(l), &tokens, &user)), more, end));
+            return Ok(node_page(wallet.pending.iter().map(|l| pending_transfer(state::waiting_of(l), &tokens, &user)), more, end, block));
         }
         let rows = Table::<Waiting>::new().range(page.clone()).await?;
         let tokens = tokens_of(rows.nodes().map(|w| w.token_id)).await?;
@@ -466,9 +477,9 @@ impl ApiHandler for Tokens2 {
         // those kept in the records of what the user holds.
         const LISTS: [List; 2] = [List::HeldForMe, List::Holdings];
         if let Some((at, size)) = at_node(&page)? {
-            let (wallet, more, end) = beyond(&LISTS, at, size).await?;
+            let (wallet, more, end, block) = beyond(&LISTS, at, size).await?;
             let tokens = infos(&wallet);
-            return Ok(node_page(wallet.held_for_me.iter().map(|l| held(state::held_of(l), &tokens)), more, end));
+            return Ok(node_page(wallet.held_for_me.iter().map(|l| held(state::held_of(l), &tokens)), more, end, block));
         }
         let rows = Table::<HeldRow>::new().range(page.clone()).await?;
         let tokens = tokens_of(rows.nodes().map(|h| h.token_id)).await?;
@@ -503,7 +514,7 @@ impl ApiHandler for Tokens2 {
         if let Some((at, size)) = at_node(&page)? {
             let (rows, more) = state::owned_page(size, &at.cursor).await?;
             let end = At { list: 0, cursor: rows.last().map(|o| o.token_id.to_string()).unwrap_or(at.cursor) }.text();
-            return Ok(node_page(rows.into_iter().map(token), more, end));
+            return Ok(node_page(rows.into_iter().map(token), more, end, state::block()));
         }
         let rows = Table::<Owned>::new().range(page.clone()).await?;
         let last = rows.nodes().last().map(|o| o.token_id.to_string());

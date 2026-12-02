@@ -768,8 +768,8 @@ pub async fn owned_page(first: usize, after: &str) -> Result<(Vec<Owned>, bool)>
 
 /// Whether the service said the user has more rows of a list than the
 /// tables hold.
-pub fn more_of(list: crate::pages::List) -> bool {
-    use crate::pages::List;
+pub fn more_of(list: logic::List) -> bool {
+    use logic::List;
     STATE.with(|s| {
         s.borrow().shown.as_ref().map_or(false, |w| match list {
             List::Holdings => w.more_balances,
@@ -777,6 +777,12 @@ pub fn more_of(list: crate::pages::List) -> bool {
             List::WaitingForMe | List::WaitingFromMe => w.more_pending,
         })
     })
+}
+
+/// The service's cursor of the last key the plugin's view holds of a
+/// list; none if it holds the list whole (or holds nothing yet).
+pub fn held_through(list: logic::List) -> Option<String> {
+    STATE.with(|s| s.borrow().view.as_ref().and_then(|view| logic::held_through(view, list)))
 }
 
 pub fn balance_of(line: &logic::BalanceLine) -> Balance {
