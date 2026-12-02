@@ -159,6 +159,28 @@ fn graphql_claims_page_through_orders_loans_and_stops_with_what_each_would_pay(
     }
     assert_eq!(rows.len(), 4);
     let amount = |row: &Value, field: &str| row[field].as_str().unwrap().parse::<u64>().unwrap();
+    // The figures an owner folds the events into: an order's shares and
+    // debt with its level's offer, shares and index give, by the shared
+    // arithmetic, what the service itself says of the order.
+    let own = ask(
+        &chain,
+        Some(&token),
+        "{orders(user:\"alice\",first:10){edges{node{bid shares debt levelOutgoing levelShares levelIndex remaining proceeds}}}}",
+    );
+    let own = own["data"]["orders"]["edges"].as_array().unwrap().clone();
+    assert_eq!(own.len(), 2);
+    for edge in &own {
+        let figure = |field: &str| edge["node"][field].as_str().unwrap().parse::<u128>().unwrap();
+        assert_eq!(
+            exchange_core::claims::proceeds(figure("shares") as u64, figure("levelIndex"), figure("debt")).map(u128::from),
+            Some(figure("proceeds"))
+        );
+        assert_eq!(
+            exchange_core::claims::remaining(figure("shares") as u64, figure("levelOutgoing") as u64, figure("levelShares") as u64) as u128,
+            figure("remaining")
+        );
+    }
+    assert!(own.iter().any(|e| e["node"]["bid"] == true && e["node"]["proceeds"] != "0"));
     // What each says is what its action then pays, in the token it names.
     let bid = rows.iter().find(|r| r["action"] == "settle" && r["side"] == true).unwrap();
     assert!(amount(bid, "baseAmount") > 0 && amount(bid, "quoteAmount") == 0);
