@@ -41,7 +41,18 @@ consensus rule as the network runs it, or needs your decision.
    (`rust/psinode/NOTES.md`, "In the C++", 2.)
 
 1. **Stack cost undercount (psizam parser), and the native stack running out
-   before the budget.** After two instructions that end reachable code in one
+   before the budget.** **Fixed 2026-12-02 at your request**: psizam `main`
+   `6ad3a93`, pinned by psibase `bytemaster/head` `934bbb98c`; the Rust port
+   in `rust-node` `4d032a0e7`. With the fix both implementations stop the
+   function below at its budget, at the same depth (130 calls at 1 MiB,
+   2,090 at 16 MiB), in every engine configuration; measured on arm64 only,
+   **not rerun on x86-64**. It is a consensus change with no version switch:
+   I judged one unnecessary because no module built in the tree changes cost
+   (checked against the records made before the fix), and head already
+   breaks compatibility with older chains. **Say so if you want it behind a
+   `vmVersion`.** A C++ node built before the fix (the frozen reference
+   included) and a fixed node disagree only about modules of this shape.
+   What it was: After two instructions that end reachable code in one
    block (for example two `br 0`), psizam stops counting operand bytes for the
    rest of the function. A function with 1,000 live operands costs 16 budget
    bytes and about 7.9 KB of native frame. At the default 1 MiB budget such a
