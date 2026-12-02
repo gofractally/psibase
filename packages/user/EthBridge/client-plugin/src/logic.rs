@@ -136,6 +136,11 @@ pub fn batch_query(nonce: u64) -> String {
     format!("{{ batch(nonce: \"{nonce}\") {{ {BATCH} }} }}")
 }
 
+/// What the bridge holds for `user`: told to that user only.
+pub fn held_query(user: &str) -> Result<String> {
+    Ok(format!("{{ heldFor(owner: \"{}\") }}", account(user)?))
+}
+
 // ---------------------------------------------------------------- answers
 
 #[derive(Deserialize)]
@@ -440,6 +445,152 @@ pub fn batch_from_json(body: &[u8]) -> Result<Option<(Batch, String)>> {
     Ok(data::<Data>(body)?.batch.map(batch))
 }
 
+/// The answer to [`held_query`], in units.
+pub fn held_from_json(body: &[u8]) -> Result<u64> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Data {
+        held_for: String,
+    }
+    Ok(digits(&data::<Data>(body)?.held_for))
+}
+
+// ---------------------------------------------------------------- events
+
+/// One of the bridge's events, as a subscriber is sent it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// To its owner: a deposit of theirs was credited (net of the fee).
+    DepositCredited { id: u64, credited: u64 },
+    /// To its owner: a withdrawal request was made or changed.
+    WithdrawalChanged { id: u64, status: u32, batch: Option<u64> },
+    /// To everybody.
+    BatchChanged { nonce: u64, status: u32, signatures: u32, ready: bool },
+    /// To everybody: the bridge's totals.
+    StateChanged { reserve: u64, escrow: u64, active: Option<u64>, paused: bool },
+}
+
+/// The audience an event names first (it is an argument like the rest).
+#[derive(psio::PsszPack, psio::PsszUnpack, Debug, Clone, Default)]
+pub struct Audience {
+    pub readers: Vec<u64>,
+    pub everyone: bool,
+}
+
+// The events' argument records, in the service's order of declaration
+// (`EthBridge/service/src/lib.rs`): the number of each is the bit of the
+// body's type. An account is its number.
+#[derive(psio::PsszPack, psio::PsszUnpack, Debug, Clone, Default)]
+pub struct DepositCreditedArgs {
+    pub who: Audience,
+    pub id: u64,
+    pub owner: u64,
+    pub credited: u64,
+}
+#[derive(psio::PsszPack, psio::PsszUnpack, Debug, Clone, Default)]
+pub struct WithdrawalChangedArgs {
+    pub who: Audience,
+    pub id: u64,
+    pub owner: u64,
+    pub status: u8,
+    pub batch: Option<u64>,
+}
+#[derive(psio::PsszPack, psio::PsszUnpack, Debug, Clone, Default)]
+pub struct BatchChangedArgs {
+    pub who: Audience,
+    pub nonce: u64,
+    pub status: u8,
+    pub signatures: u8,
+    pub ready: bool,
+}
+#[derive(psio::PsszPack, psio::PsszUnpack, Debug, Clone, Default)]
+pub struct StateChangedArgs {
+    pub who: Audience,
+    pub reserve: u64,
+    pub escrow: u64,
+    pub active: Option<u64>,
+    pub paused: bool,
+}
+
+pub const DEPOSIT_CREDITED: u8 = 0;
+pub const WITHDRAWAL_CHANGED: u8 = 1;
+pub const BATCH_CHANGED: u8 = 2;
+pub const STATE_CHANGED: u8 = 3;
+
+/// A body as the node sends it: `u16` the size of its fixed part (18),
+/// the emitting service, the type (the low 56 bits one bit: which event;
+/// the top 8 the kind), `u16` where the data starts; the data of a
+/// service's declared event is its name's number (8 bytes) and then its
+/// arguments, packed. None: not one of this plugin's (a later version of
+/// the service may emit more: skipped, and the state is read again).
+pub fn event(body: &[u8]) -> Option<Event> {
+    let u16_at = |at: usize| Some(u16::from_le_bytes(body.get(at..at + 2)?.try_into().ok()?) as usize);
+    let fixed = u16_at(0)?;
+    let head = body.get(2..2 + fixed)?;
+    let ty = u64::from_le_bytes(head.get(8..16)?.try_into().ok()?) & ((1 << 56) - 1);
+    let data_at = 2 + u16::from_le_bytes(head.get(16..18)?.try_into().ok()?) as usize;
+    if ty.count_ones() != 1 || data_at < 2 + fixed {
+        return None;
+    }
+    let args = body.get(data_at..)?.get(8..)?;
+    Some(match ty.trailing_zeros() as u8 {
+        DEPOSIT_CREDITED => {
+            let a: DepositCreditedArgs = psio::from_pssz(args).ok()?;
+            Event::DepositCredited { id: a.id, credited: a.credited }
+        }
+        WITHDRAWAL_CHANGED => {
+            let a: WithdrawalChangedArgs = psio::from_pssz(args).ok()?;
+            Event::WithdrawalChanged { id: a.id, status: a.status as u32, batch: a.batch }
+        }
+        BATCH_CHANGED => {
+            let a: BatchChangedArgs = psio::from_pssz(args).ok()?;
+            Event::BatchChanged { nonce: a.nonce, status: a.status as u32, signatures: a.signatures as u32, ready: a.ready }
+        }
+        STATE_CHANGED => {
+            let a: StateChangedArgs = psio::from_pssz(args).ok()?;
+            Event::StateChanged { reserve: a.reserve, escrow: a.escrow, active: a.active, paused: a.paused }
+        }
+        _ => return None,
+    })
+}
+
+/// A body as the node sends it, for event `index` with these packed
+/// arguments: for tests (this crate's, and a scripted host's).
+pub fn body_of(index: u8, args: Vec<u8>) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&18u16.to_le_bytes());
+    out.extend_from_slice(&0x1234u64.to_le_bytes());
+    // The kind (1: history) in the top byte, as the node writes it.
+    out.extend_from_slice(&((1u64 << 56) | (1u64 << index)).to_le_bytes());
+    out.extend_from_slice(&18u16.to_le_bytes());
+    out.extend_from_slice(&0xfeedu64.to_le_bytes());
+    out.extend_from_slice(&args);
+    out
+}
+
+/// The bridge's totals as an event says them, written into what is held.
+pub fn apply_state(summary: &mut Summary, reserve: u64, escrow: u64, active: Option<u64>, paused: bool) {
+    summary.reserve = reserve.to_string();
+    summary.reserve_text = eth(reserve);
+    // The reserve and what was issued against it move together (the
+    // service's own audit).
+    summary.liability_text = eth(reserve);
+    summary.escrow_text = eth(escrow);
+    summary.active_batch = active.map(|n| n.to_string()).unwrap_or_default();
+    summary.paused = paused;
+}
+
+/// What the user would want to be told of an event, in words.
+pub fn notice(event: &Event) -> Option<String> {
+    match event {
+        // Not "in your balance": a credit is held for the account by the
+        // bridge, and the account takes it from there (or withdraws it).
+        Event::DepositCredited { id, credited } => Some(format!("Your deposit {id} was credited: the bridge holds {} for you", eth(*credited))),
+        Event::WithdrawalChanged { id, status: status::ALLOCATED, .. } => Some(format!("Your withdrawal {id} is allocated on Ethereum")),
+        _ => None,
+    }
+}
+
 // ---------------------------------------------------------------- Ethereum calls
 
 fn cast(to: &str, data: &str, value_wei: u128) -> String {
@@ -519,6 +670,32 @@ pub fn claim_call(state: &State, recipient: &str) -> Result<EthCall> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use super::body_of as body;
+
+    #[test]
+    fn events_are_read_by_their_number_and_their_packed_arguments() {
+        let who = Audience { readers: vec![7], everyone: false };
+        let everyone = Audience { readers: vec![], everyone: true };
+        let credited = body(DEPOSIT_CREDITED, psio::to_pssz(&DepositCreditedArgs { who: who.clone(), id: 1, owner: 7, credited: 999_000 }));
+        assert_eq!(event(&credited), Some(Event::DepositCredited { id: 1, credited: 999_000 }));
+        assert_eq!(notice(&event(&credited).unwrap()).unwrap(), "Your deposit 1 was credited: the bridge holds 0.00999000 ETH for you");
+        let changed = body(WITHDRAWAL_CHANGED, psio::to_pssz(&WithdrawalChangedArgs { who, id: 3, owner: 7, status: 1, batch: Some(0) }));
+        assert_eq!(event(&changed), Some(Event::WithdrawalChanged { id: 3, status: 1, batch: Some(0) }));
+        assert_eq!(notice(&event(&changed).unwrap()), None);
+        let batch = body(BATCH_CHANGED, psio::to_pssz(&BatchChangedArgs { who: everyone.clone(), nonce: 0, status: 0, signatures: 2, ready: true }));
+        assert_eq!(event(&batch), Some(Event::BatchChanged { nonce: 0, status: 0, signatures: 2, ready: true }));
+        let state = body(STATE_CHANGED, psio::to_pssz(&StateChangedArgs { who: everyone, reserve: 200_000, escrow: 0, active: None, paused: false }));
+        assert_eq!(event(&state), Some(Event::StateChanged { reserve: 200_000, escrow: 0, active: None, paused: false }));
+        // An event this version does not know, a body cut short, garbage: none, never a panic.
+        assert_eq!(event(&body(9, vec![1, 2, 3])), None);
+        assert_eq!(event(&state[..state.len() - 3]), None);
+        assert_eq!(event(&[]), None);
+        assert_eq!(event(&[0xff; 40]), None);
+        let mut summary = Summary::default();
+        apply_state(&mut summary, 200_000, 51_000, Some(4), false);
+        assert_eq!((summary.reserve_text.as_str(), summary.escrow_text.as_str(), summary.active_batch.as_str()), ("0.00200000 ETH", "0.00051000 ETH", "4"));
+    }
 
     #[test]
     fn amounts_are_exact_integers_of_ten_gwei() {
