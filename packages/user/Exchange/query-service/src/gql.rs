@@ -170,6 +170,15 @@ pub struct Order {
     pub price: String,
     pub generation: String,
     pub shares: String,
+    /// What the order has been accounted of its level's index (scaled by
+    /// 2^40), and the level's own figures at this block: what an owner
+    /// folds the service's events into (`exchange_core::owner::Orders`),
+    /// so that a fill it is never told of changes what it shows with no
+    /// read.
+    pub debt: String,
+    pub level_outgoing: String,
+    pub level_shares: String,
+    pub level_index: String,
     /// What is still offered: quote for a bid, base for an ask.
     pub remaining: String,
     pub remaining_base: String,
@@ -316,6 +325,10 @@ fn order_of(p: &Maker) -> Option<Order> {
         price: p.price.to_string(),
         generation: p.generation.to_string(),
         shares: p.shares.to_string(),
+        debt: p.debt.get().to_string(),
+        level_outgoing: g.outgoing.to_string(),
+        level_shares: g.shares.to_string(),
+        level_index: g.index.get().to_string(),
         remaining: remaining.to_string(),
         remaining_base: base.to_string(),
         remaining_quote: quote.to_string(),

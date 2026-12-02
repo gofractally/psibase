@@ -152,9 +152,12 @@ async fn funds_moved(e: &FundsMoved, block: u32) -> Result<Vec<u32>> {
 
 /// One block's events, folded in; what to tell the views.
 async fn apply(market: u64, block: u32, bodies: &[Vec<u8>]) -> Result<()> {
-    let (mut market_moved, mut book_moved, mut executed, mut positions) = (false, false, false, false);
+    let (mut market_moved, mut book_moved, mut executed) = (false, false, false);
     let mut funds = Vec::new();
-    for event in bodies.iter().filter_map(|body| unpack(body)) {
+    let events: Vec<Event> = bodies.iter().filter_map(|body| unpack(body)).collect();
+    // What is the user's own, kept from these events (`own`).
+    let positions = crate::own::OWN.with(|o| o.borrow_mut().fold(&events, block));
+    for event in events {
         match &event {
             Event::MarketChanged(e) => {
                 market_changed(e, block).await?;
@@ -164,7 +167,6 @@ async fn apply(market: u64, block: u32, bodies: &[Vec<u8>]) -> Result<()> {
             Event::Traded(e) => executed |= e.market == market,
             Event::Liquidated(e) => executed |= e.market == market,
             Event::StopTraded(e) => executed |= e.market == market,
-            Event::PositionChanged(_) => positions = true,
             Event::FundsMoved(e) => funds.extend(funds_moved(e, block).await?),
             _ => {}
         }
@@ -234,6 +236,9 @@ pub async fn keep_following(market: u64, epoch: u64) -> Result<()> {
             break;
         }
         STATE.with(|s| s.borrow_mut().live = false);
+        // Events were missed from here on: what was kept from them is
+        // read again when asked for.
+        crate::own::OWN.with(|o| o.borrow_mut().held = false);
         emit().market_changed(market);
         match ended {
             // A guest's subscription is not sent by the host: public reads

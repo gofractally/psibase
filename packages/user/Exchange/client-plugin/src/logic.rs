@@ -96,6 +96,9 @@ pub fn finish(mut market: Market) -> Market {
     market.price = relay_price(&market);
     market.price_ticks = relay_ticks(&market);
     market.mode = mode(market.margin_enabled, market.funding_paused).to_string();
+    market.vault_base_text = format!("{} {}", amount(market.vault_base as u128, &market.base), market.base.symbol);
+    market.vault_quote_text = format!("{} {}", amount(market.vault_quote as u128, &market.quote), market.quote.symbol);
+    market.maturity_text = if market.maturity > 0 { bar_label(market.maturity, 86_400) } else { String::new() };
     market.price_precision = (market.quote.precision as i32 + 18 - market.base.precision as i32).clamp(0, 36) as u8;
     market
 }

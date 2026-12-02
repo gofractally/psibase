@@ -6,16 +6,19 @@ reads a view shows, as methods; a view (`../cli-view` for a terminal) draws
 and asks, and holds no arithmetic. Every amount and price a view shows is
 this plugin's text.
 
-**What is here is the READS.** Placing and cancelling orders, stops, loans,
-lending, liquidity, deposits and withdrawals are not built: the service is
-being moved from the `tokens` ledger to `tokens2` first, and what a deposit
-and a withdrawal are changes with that (see "Not built").
+**Everything the exchange does is here**: the reads, every action as a
+command, and TICKETS: a command as a person fills it in (amounts and prices
+as text), with what it would do said before it is sent. The terminal view
+has a ticket or a key for each (`../cli-view`, the table below).
 
 | Where | What |
 |---|---|
 | `api/` (`exchange-client-api`) | the interface: methods, events, their records. What a view links |
 | `src/query.rs` | the one module that knows the query text and the shape of an answer |
 | `src/logic.rs` | amounts and prices as text, a book's running totals, a bar's label: the web page's rules (`ui/src/amounts.js`, `order-book.js`, `market-policy.js`), integers end to end |
+| `src/ticket.rs` | tickets: text to the service's units and one command, with the estimate (a market order's output and minimum, a stop's trigger and minimum, a loan's terms, a liquidity preview): the web page's rules (`amounts.js`, `order-book.js`, `stop-orders.js`), once |
+| `src/own.rs` | the user's own positions, read once and then kept from events |
+| `src/act.rs`, `src/live.rs` | the commands; the subscription and its fold |
 | `src/lib.rs` | the tables (`Held`: the markets read; `BookLevel`, `BookSide`: the book of the ONE market a view opened), the stamp rule, the methods |
 
 It is a plain wasm module for `wasm32-unknown-unknown` (imports only
@@ -23,85 +26,125 @@ It is a plain wasm module for `wasm32-unknown-unknown` (imports only
 its own (with `api/`): it is not one of the packages `packages/user`'s
 workspace builds.
 
-## It needs the query service's GraphQL
+## What is live
 
-A client's host asks a service one way: `/graphql` (or `/pql`). The exchange's
-query service answered REST paths only; its GraphQL (every list a
-connection) is the branch `claude/exchange-query-entry`
-(`query-service/src/gql.rs`), **not on head when this was written**. Against
-a node whose `r-exchange` has no `/graphql`, every read here fails with the
-node's word. `rust/clpsi/tests/exchange_test.py` runs against a package built
-from that branch.
+Opening a market subscribes to the service (`summary().live` says whether the
+subscription is answered). Nothing polls.
 
-## What is live, commands, and what comes next
+- **The market and its book**: the relay and both sides of the book the
+  plugin holds are changed by `marketChanged` and `levelsChanged`.
+- **The trading balances** that were read (`funds`): by `fundsMoved`. A
+  deposit or a withdrawal is the user's own transfer in the token service,
+  for which the exchange emits nothing: the plugin that made it reads the
+  balance again at the transfer's block (never from the reply) and says
+  `funds_changed`. One made from ANOTHER client is seen when `funds` is
+  asked again: that is the one thing here that is not live.
+- **The user's own positions** (`src/own.rs`): while a market is followed
+  the first hundred rows of each of the five lists are read ONCE, in one
+  query at one block, and then kept from events:
+  - an ORDER is folded entirely, with `exchange_core::owner::Orders` (the
+    crate the service's own tests hold to its rows): its row from the
+    owner's `positionChanged`, and what it still offers and has earned from
+    its level's figures in everybody's `levelsChanged`. A fill by somebody
+    else, of which the owner is sent nothing of their own, changes the row
+    with no read. (For this the `orders` query answers each order's `debt`
+    and its level's `levelOutgoing`, `levelShares`, `levelIndex`.)
+  - LENDING and LIQUIDITY shares are the event's own figure; what they are
+    worth follows the market.
+  - a STOP that is cancelled or claimed leaves by its event; one that
+    triggers takes its part of its batch (`stopBatch`, `claims::stop_claim`).
+  - a LOAN that is repaid or claimed changes or leaves by its event.
+  - **Read again, and why** (one query, at the event's block): a NEW stop
+    (its trigger is its pool's; `positionChanged` does not carry it), a NEW
+    loan (its cohort's units of collateral and debt are the cohort's row),
+    and a loan whose cohort was LIQUIDATED (its part of the surplus is of
+    the cohort's row; `liquidated` says the cohort's totals at that moment,
+    not what the shared crate's `loan_claim` takes). Each would be folded
+    too if `positionChanged` carried the trigger and the two units, and a
+    liquidation the cohort's original units: three more integers in events
+    that are bounded records, so a NEW event by the pssz rule. Not done here.
+  - A list of more than a hundred rows is not kept: its pages are read from
+    the node, and read again when `positions_changed` says so. With no
+    market open nothing is followed, and every list is a read.
+- **Executions and bars** are pages of the node's history, asked again when
+  the plugin says `executed`. (Folding `traded` into the open bar and the
+  tape is not built: the event carries the block's time for it.)
 
-- **Live.** Opening a market subscribes to the service. The market's relay
-  and both sides of the book the plugin holds are changed by the service's
-  events (`marketChanged`, `levelsChanged`), and the trading balances that
-  were read (`funds`) by `fundsMoved`. `summary().live` says whether the
-  subscription is answered. Nothing polls. Executions, bars and the user's
-  position lists are pages read from the node; the plugin says when they
-  changed (`executed`, `positions_changed`) and reads made after an event are
-  of at least its block. (They are not yet kept from `positionChanged` row by
-  row; the arithmetic for that is in `../core` and held by a chain test.)
-- **Commands by `clpsi call`; the view shows; tickets in the view come
-  next.** Every action of the exchange is a method (`trade`, `limit`,
-  `cancel`, `settle`, `stop`, `cancel_stop`, `claim_stop`, `borrow`, `repay`,
-  `claim`, `lend`, `unlend`, `add_liquidity`, `remove_liquidity`, `liquidate`,
-  `renew`, `process`, `create_market`, `settle_all`), in the service's own
-  units (a token's smallest unit, prices in ticks):
-  `clpsi call exchange trade '{"market":1,"sell_base":true,"amount":50000,"min_output":1,"max_events":64}'`.
-  The terminal view has no order tickets yet: today `clpsi call` is the only
-  way to trade from a terminal, and the view shows the result as the events
-  arrive.
-- **Funds.** `deposit(token, amount, memo)` and `withdraw(...)` are one
-  transaction each, whose transfer the WALLET's plugin adds
-  (`deposit_into` / `withdraw_from`): it crosses apps, so the user is shown
-  it (`--yes` with `clpsi call`). A first deposit of a token also carries the
-  exchange's `offer`. What the exchange pays (proceeds, refunds, claims) is
-  in the trading balance, `funds(tokens)`, not in the wallet's balance: the
-  wallet shows it as held by the exchange, to withdraw. `wallet_balance`
-  asks the wallet's plugin, which asks the user once.
+## Commands and tickets
+
+- Every action is a method in the service's own units (a token's smallest
+  unit, prices in ticks): `trade`, `limit`, `cancel`, `settle`, `stop`,
+  `cancel_stop`, `claim_stop`, `borrow`, `repay`, `claim`, `lend`, `unlend`,
+  `add_liquidity`, `remove_liquidity`, `liquidate`, `renew`, `process`,
+  `create_market`, `settle_all`, `deposit`, `withdraw`.
+- A **ticket** is the same in a person's terms: `estimate(draft)` answers
+  the lines to show (or the problem, in words) from what the plugin holds,
+  and `place(draft)` sends the command those figures come to. A `Draft` has
+  a kind (`market`, `limit`, `stop`, `borrow`, `repay`, `lend`, `unlend`,
+  `add_liquidity`, `remove_liquidity`, `create_market`, `deposit`,
+  `withdraw`), a side, and text: a price, an amount (`0.0005`, or `50%` of
+  what is available), a slippage. See `api/src/lib.rs`.
+  `clpsi call exchange place '{"draft":{"kind":"limit","market":1,"side":true,"price":"64000","ticks":0,"amount":"0.0005","second":"","owned":0,"token":0,"other":0,"lot":""}}'`
+- **An estimate is not a result.** It is computed from the market as held
+  (a market order's from the relay alone, as the page did). A command
+  resolves when its transaction was applied, with the block it is in; what
+  it changed arrives by events. Nothing the plugin holds is changed from a
+  reply.
+- **Funds.** `deposit` and `withdraw` are one transaction each, whose
+  transfer the WALLET's plugin adds (`deposit_into` / `withdraw_from`): it
+  crosses apps, so the user is asked by their client. A first deposit of a
+  token also carries the exchange's `offer`. What the exchange pays
+  (proceeds, refunds, claims) is in the trading balance, `funds(tokens)`,
+  not in the wallet's balance: the wallet shows it as held by the exchange,
+  to withdraw. `wallet_balance` asks the wallet's plugin, which asks the
+  user once; no ticket needs it (a deposit of more than the wallet has is
+  refused in the token service's words).
 - `settle_all(cursor)` claims a bounded stretch (16 rows) of what the user's
-  orders, liquidated loans and triggered stops would pay; nothing is claimed
+  orders, liquidated loans and triggered stops would pay; the view's
+  "collect everything" calls it until `next` is empty. Nothing is claimed
   implicitly before another action.
 
 ## The whole of it
 
-| What a view shows | Method | From | Terminal screen / key | Tested in `exchange_test.py` |
-|---|---|---|---|---|
-| the markets | `markets(page)` | a page read now (forward) | Markets; `m` more | X1, X4 |
-| one market: relay, lot, step, mode, spread | `open(market)`, `market(id)`, `refresh()` | market + both sides' first rows in ONE query, one block; then what is held | Markets `Enter` / a row; `/` by number; `r` | X1, X2, X4 |
-| a book's side, with running totals | `book(market, bid, page)` | what is held; past it, one query a call (forward) | Book; `m` more depth | X1, X4 |
-| executions | `trades(market, page)` | the node's history, newest first (forward: older) | Book, beside the book | X1, X4 |
-| bars | `candles(market, interval, page)` | the node's history + the open bar, in the order of time (`last`, `before`) | Chart; `[` `]` bar length, `-` `+` zoom, `<` older, `>` latest | X1, X4 |
-| a token | `token(id)` | a point read | (the pair's names) | X1 |
-| the user's orders, stops, loans, lending, liquidity | `orders`, `stops`, `loans`, `lending`, `liquidity` | a page read now, each row with its market | Mine; `←` `→` or the kind's name; `m` more | X3, X4 |
-| who, which market, as of which block | `summary()`, `card()` | what is held | the tabs' line; the landing page's card | X1 |
+| What | Method | Terminal screen: key (each also a region to point at) | Tested |
+|---|---|---|---|
+| the markets | `markets(page)` | Markets; `m` more | X1, X4 |
+| one market: relay, lot, step, mode, spread | `open`, `market`, `refresh` | Markets `Enter` / a row; `/` by number; `r` | X1, X2, X4 |
+| a book's side, with running totals | `book(market, bid, page)` | Book; `m` more depth | X1, X4 |
+| executions; bars | `trades`, `candles` | Book, beside the book; Chart `[` `]` `-` `+` `<` `>` | X1, X4 |
+| the user's orders, stops, loans, lending, liquidity | `orders`, `stops`, `loans`, `lending`, `liquidity` | Mine; `←` `→` the kind, `↑` `↓` a row | X3, X4, X8 |
+| the trading balances | `funds(tokens)` | Funds (`5`) | X2, X6, X8 |
+| spot: market (slippage, minimum received), limit, stop (trigger validated) | `estimate`, `place` (`trade`, `limit`, `stop`) | Book or Chart: `b` buy, `s` sell; in the ticket `t` the kind, `←` `→` the side | X6, X8, view tests |
+| a limit at a level's price | the same | Book: a level's row | X8 |
+| settle, cancel an order | `settle`, `cancel` | Mine, Orders: `s`, `c` on the chosen row | X6, X8 |
+| cancel, claim a stop | `cancel_stop`, `claim_stop` | Mine, Stops: `c` (armed), `s` (triggered) | X6, X8, X9 |
+| margin: open, repay, claim a liquidated loan's surplus | `place` (`borrow`, `repay`), `claim` | Book/Chart/Funds: `x`; Mine, Loans: `p`, `s` | X6, X8, X9 |
+| lend, take back | `place` (`lend`, `unlend`) | Funds: `l`; Mine, Lending: `u` | X6, X8 |
+| add, remove liquidity | `place` (`addliq`, `remliq`) | Funds: `a`; Mine, Liquidity: `u` | X6, X8 |
+| process liquidations, process stops, renew the lending term | `liquidate`, `process`, `renew` | Funds: `L`, `P`, `R` | X6, X9 |
+| a new market | `place` (`create`) | Markets: `n` | X6, X8 |
+| deposit, withdraw | `place` (`deposit`, `withdraw`) | Funds: `d`, `w` | X7, X8 |
+| collect everything | `settle_all(cursor)` until `next` is empty | Mine or Funds: `e` | X6, X9 |
+| who, which market, as of which block | `summary()`, `card()` | the tabs' line; the landing page's card | X1 |
 
-Events: `market_changed(market)`, `book_changed(market)`.
+Events to views: `market_changed(market)`, `book_changed(market)`,
+`executed(market)`, `positions_changed()`, `funds_changed(token)`.
 
-The user's own lists are answered to the signed-in user in the exchange's
-own view; the query service itself answers them to that account only, on
-the exchange's own host.
+The user's own lists and every command are answered to the signed-in user in
+the exchange's own view (`clpsi call` counts as one); the query service
+itself answers an account's lists to that account only, on the exchange's
+own host.
 
-## Not built
+## Known limits
 
-Every command (the service's `create`, `trade`, `limit`, `cancel`,
-`settle`, `stop`, `cancelstop`, `claimstop`, `borrow`, `repay`, `claim`,
-`lend`, `unlend`, `addliq`, `remliq`, `liquidate`, `renew`, `process`),
-deposits and withdrawals, the user's balances at the exchange, the bounded
-"settle what is mine" scan (`settle_all` with a cursor), a transfer history,
-and the estimates a ticket shows (a market order's output, a stop's
-minimum, a loan's terms, a liquidity preview). They follow the port: a
-deposit becomes the user's own `tokens2` transfer into `exchange.<user>.16`,
-added to one transaction by the wallet's plugin (`deposit_into`), and a
-withdrawal the transfer back (`withdraw_from`).
-
-Known limits of what is built: the plugin holds one market's book (the
-last one opened); a book's later pages are of a later block than its first
-(the side is as of its first page until read again); `clpsi`'s frame says
-"connecting" for this app, because the plugin has no subscription.
+The plugin holds one market's book (the last one opened); a book's later
+pages are of a later block than its first (the side is as of its first page
+until read again); the estimate of a market order is of the relay alone;
+tokens' details read once are kept for the session (a symbol bought later
+is seen by the next session); the plugin's native tests cover the
+arithmetic, the queries, the fold of the user's positions (`own.rs`) and the
+reads against a scripted host, and the subscription's wiring and the
+commands are covered against a node (`exchange_test.py`), not natively.
 
 ## Build and test
 
