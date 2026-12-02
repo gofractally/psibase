@@ -15,7 +15,12 @@ struct DelayRow
 using DelayTable = psibase::Table<DelayRow, &DelayRow::id>;
 PSIO_REFLECT_TYPENAME(DelayTable)
 
-/// provides a single endpoint /wait?seconds=<int> for testing x-timer
+/// provides an endpoint /wait?seconds=<int> for testing x-timer. Its reply is
+/// sent by a later run than the one the request arrived in.
+///
+/// /claim-block and /claim-block-cached answer at once with the headers
+/// that say which block an answer was read at, which only the node may set
+/// (gofractally/psibase#2357); the second also lets a cache keep the reply.
 struct XDelay : psibase::Service
 {
    static constexpr auto service = psibase::AccountNumber{"x-delay"};
@@ -52,6 +57,19 @@ std::optional<psibase::HttpReply> XDelay::serveSys(psibase::HttpRequest        r
          table.put({id, *socket});
          to<XHttp>().autoClose(*socket, false);
       }
+   }
+   else if (target == "/claim-block" || target == "/claim-block-cached")
+   {
+      std::string_view body = "claimed";
+      HttpReply        reply{.contentType = "text/plain",
+                             .body        = std::vector(body.begin(), body.end()),
+                             .headers     = {{"Psibase-Block", "1"},
+                                             {"psibase-block-id", "claimed"},
+                                             {"Access-Control-Allow-Origin", "*"},
+                                             {"Access-Control-Expose-Headers", "X-Delay"}}};
+      if (target == "/claim-block-cached")
+         reply.headers.push_back({"Cache-Control", "private, Max-Age=60"});
+      return reply;
    }
    return {};
 }
