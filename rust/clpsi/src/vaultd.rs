@@ -394,11 +394,13 @@ impl VaultClient {
     }
 
     /// A transaction with this key's claim, packed, and its digest: what
-    /// the vault is asked to sign.
+    /// the vault is asked to sign. The key's claim is the FIRST; claims the
+    /// transaction came with (evidence) follow it in their order, and are
+    /// part of what is signed.
     pub fn prepare(&self, name: &str, mut transaction: psibase::Transaction) -> Result<(Vec<u8>, [u8; 32])> {
         let spki = self.spki(name)?;
         let service = psibase::verifier_for(&spki).ok_or_else(|| anyhow!("no verifier accepts this key"))?;
-        transaction.claims = vec![psibase::Claim { service, rawData: spki.into() }];
+        transaction.claims.insert(0, psibase::Claim { service, rawData: spki.into() });
         let packed = psio::to_pssz(&transaction);
         let digest = psibase::sha256(&packed);
         Ok((packed, digest))
@@ -406,9 +408,18 @@ impl VaultClient {
 
     /// The signed transaction, packed: for the node.
     pub fn assemble(packed: Vec<u8>, signature: Vec<u8>) -> Vec<u8> {
+        Self::assemble_with(packed, signature, Vec::new())
+    }
+
+    /// The same, with the proofs of the claims that follow the key's (in
+    /// the claims' order): the signature is the first proof, as the key's
+    /// claim is the first claim.
+    pub fn assemble_with(packed: Vec<u8>, signature: Vec<u8>, proofs: Vec<Vec<u8>>) -> Vec<u8> {
+        let mut all = vec![signature.into()];
+        all.extend(proofs.into_iter().map(Into::into));
         psio::to_pssz(&psibase::SignedTransaction {
             transaction: psio::pssz::Nested::unchecked(packed),
-            proofs: vec![signature.into()],
+            proofs: all,
             subjectiveData: None,
         })
     }
