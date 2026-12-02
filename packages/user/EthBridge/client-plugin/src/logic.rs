@@ -1,0 +1,639 @@
+//! Everything of the plugin that needs no host: the text of the queries
+//! and the reading of their answers (the ONE module that knows what an
+//! answer looks like), amounts as people write them, and the Ethereum
+//! calls the plugin describes but never sends.
+
+use crate::api::{self, status, Batch, Deposit, EthCall, Payment, Signer, Summary, Withdrawal};
+use psibase_client_plugin::page::{Connection, Edge, Page, PageInfo, MAX_PAGE};
+use psibase_client_plugin::{Error, Result};
+use serde::Deserialize;
+
+/// The token's decimal places: one unit is 10 gwei.
+pub const DECIMALS: usize = 8;
+/// Wei in one unit of the token.
+pub const WEI_PER_UNIT: u128 = 10_000_000_000;
+
+// ---------------------------------------------------------------- amounts
+
+/// Units as a person writes them: `1.50000000 ETH`.
+pub fn eth(units: u64) -> String {
+    format!("{}.{:08} ETH", units / 100_000_000, units % 100_000_000)
+}
+
+fn digits(text: &str) -> u64 {
+    text.parse().unwrap_or(0)
+}
+
+/// A decimal a person typed, in units. At most eight places; more than
+/// nothing; within what the token can hold.
+pub fn units(text: &str) -> Result<u64> {
+    let text = text.trim();
+    let text = text.strip_suffix("ETH").or_else(|| text.strip_suffix("eth")).unwrap_or(text).trim();
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    let plain = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    if whole.is_empty() || !plain(whole) || !plain(fraction) || (text.contains('.') && fraction.is_empty()) {
+        return Err(Error::new("an amount is a number of ETH, like 0.1"));
+    }
+    if fraction.len() > DECIMALS {
+        return Err(Error::new("an amount has at most eight decimal places (one unit is 10 gwei)"));
+    }
+    let too_much = || Error::new("that is more than the bridge's token can hold");
+    let whole: u64 = whole.parse().map_err(|_| too_much())?;
+    let fraction: u64 = format!("{fraction:0<8}").parse().map_err(|_| too_much())?;
+    let units = whole.checked_mul(100_000_000).and_then(|n| n.checked_add(fraction)).ok_or_else(too_much)?;
+    if units == 0 {
+        return Err(Error::new("an amount is more than nothing"));
+    }
+    Ok(units)
+}
+
+/// A number of at most 64 bits as digits.
+pub fn id(text: &str) -> Result<u64> {
+    let text = text.trim();
+    if text.is_empty() || text.len() > 20 || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(Error::new(format!("{text:?} is not a number")));
+    }
+    text.parse().map_err(|_| Error::new(format!("{text} is too large")))
+}
+
+/// An Ethereum address a person typed: 40 hex digits, with or without
+/// `0x`. Answers the 40 digits in lower case.
+pub fn address(text: &str) -> Result<String> {
+    let text = text.trim();
+    let hex = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")).unwrap_or(text);
+    if hex.len() != 40 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Error::new("an Ethereum address is 0x and 40 hex digits"));
+    }
+    Ok(hex.to_lowercase())
+}
+
+/// An account's name, as far as a query's text needs: nothing that could
+/// end the string it is written into.
+pub fn account(text: &str) -> Result<&str> {
+    let ok = !text.is_empty() && text.len() <= 18 && text.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'+');
+    ok.then_some(text).ok_or_else(|| Error::new(format!("{text:?} is not an account")))
+}
+
+// ---------------------------------------------------------------- queries
+
+const STATE: &str = "state { config { chainId vault token feeBps publisherBps withdrawalFee batchSize active reserve liability escrow paused } \
+     custody { index provider address } relay { finalizedSlot paused reason } depositSelector claimSelector now }";
+
+/// The bridge's state and, for a signed-in user, the number their account
+/// is on Ethereum's side (the deposit's recipient).
+pub fn state_query(user: &str) -> String {
+    match account(user) {
+        Ok(user) => format!("{{ {STATE} accountNumber(account: \"{user}\") }}"),
+        Err(_) => format!("{{ {STATE} }}"),
+    }
+}
+
+fn page_args(page: &Page) -> Result<String> {
+    let (size, forward) = page.size()?;
+    let size = size.min(MAX_PAGE as usize);
+    let cursor = |c: &Option<String>| -> Result<Option<u64>> { c.as_deref().map(id).transpose() };
+    Ok(match forward {
+        true => match cursor(&page.after)? {
+            Some(after) => format!("first: {size}, after: \"{after}\""),
+            None => format!("first: {size}"),
+        },
+        false => match cursor(&page.before)? {
+            Some(before) => format!("last: {size}, before: \"{before}\""),
+            None => format!("last: {size}"),
+        },
+    })
+}
+
+const PAGE_INFO: &str = "pageInfo { hasNextPage hasPreviousPage startCursor endCursor }";
+const DEPOSIT: &str = "id owner amount credited fee bounty publisher block";
+const WITHDRAWAL: &str = "id owner address amount fee created status batch";
+const BATCH: &str = "nonce payments { request address amount } digest total published gathered calldata status block";
+
+fn owner_arg(owner: Option<&str>) -> Result<String> {
+    Ok(match owner {
+        Some(owner) => format!("owner: \"{}\", ", account(owner)?),
+        None => String::new(),
+    })
+}
+
+pub fn deposits_query(owner: Option<&str>, page: &Page) -> Result<String> {
+    Ok(format!("{{ deposits({}{}) {{ edges {{ cursor node {{ {DEPOSIT} }} }} {PAGE_INFO} }} }}", owner_arg(owner)?, page_args(page)?))
+}
+
+pub fn deposit_query(id: u64) -> String {
+    format!("{{ deposit(id: \"{id}\") {{ {DEPOSIT} }} }}")
+}
+
+pub fn withdrawals_query(owner: Option<&str>, page: &Page) -> Result<String> {
+    Ok(format!("{{ withdrawals({}{}) {{ edges {{ cursor node {{ {WITHDRAWAL} }} }} {PAGE_INFO} }} }}", owner_arg(owner)?, page_args(page)?))
+}
+
+pub fn batches_query(page: &Page) -> Result<String> {
+    Ok(format!("{{ batches({}) {{ edges {{ cursor node {{ {BATCH} }} }} {PAGE_INFO} }} }}", page_args(page)?))
+}
+
+pub fn batch_query(nonce: u64) -> String {
+    format!("{{ batch(nonce: \"{nonce}\") {{ {BATCH} }} }}")
+}
+
+// ---------------------------------------------------------------- answers
+
+#[derive(Deserialize)]
+struct Answer<T> {
+    data: Option<T>,
+    errors: Option<serde_json::Value>,
+}
+
+fn data<T: for<'a> Deserialize<'a>>(body: &[u8]) -> Result<T> {
+    let answer: Answer<T> = serde_json::from_slice(body).map_err(|e| Error::new(format!("the bridge's answer: {e}")))?;
+    match (answer.data, answer.errors) {
+        (Some(data), _) => Ok(data),
+        (None, errors) => Err(Error::new(format!("the bridge refused the query: {}", errors.unwrap_or_default()))),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawPageInfo {
+    has_next_page: bool,
+    has_previous_page: bool,
+    start_cursor: Option<String>,
+    end_cursor: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawEdge<T> {
+    cursor: String,
+    node: T,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawConnection<T> {
+    edges: Vec<RawEdge<T>>,
+    page_info: RawPageInfo,
+}
+
+fn connection<R, T>(raw: RawConnection<R>, block: u32, node: impl Fn(R) -> T) -> Connection<T> {
+    Connection {
+        edges: raw.edges.into_iter().map(|e| Edge { node: node(e.node), cursor: e.cursor }).collect(),
+        page_info: PageInfo {
+            has_next_page: raw.page_info.has_next_page,
+            has_previous_page: raw.page_info.has_previous_page,
+            start_cursor: raw.page_info.start_cursor.unwrap_or_default(),
+            end_cursor: raw.page_info.end_cursor.unwrap_or_default(),
+        },
+        block,
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawConfig {
+    chain_id: String,
+    vault: String,
+    token: u32,
+    fee_bps: u32,
+    publisher_bps: u32,
+    withdrawal_fee: String,
+    batch_size: u32,
+    active: Option<String>,
+    reserve: String,
+    liability: String,
+    escrow: String,
+    paused: bool,
+}
+
+#[derive(Deserialize)]
+struct RawCustody {
+    index: u32,
+    provider: String,
+    address: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawRelay {
+    finalized_slot: String,
+    paused: bool,
+    reason: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawState {
+    config: Option<RawConfig>,
+    custody: Vec<RawCustody>,
+    relay: Option<RawRelay>,
+    deposit_selector: String,
+    claim_selector: String,
+    now: String,
+}
+
+/// The bridge as read: what a [`Summary`] is made of, and what the
+/// Ethereum calls need.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct State {
+    pub summary: Summary,
+    /// 8 hex digits each.
+    pub deposit_selector: String,
+    pub claim_selector: String,
+    /// The signed-in account as a number: the deposit's recipient. 0: nobody.
+    pub account_number: u64,
+}
+
+fn with_0x(hex: &str) -> String {
+    if hex.is_empty() {
+        String::new()
+    } else {
+        format!("0x{hex}")
+    }
+}
+
+/// The answer to [`state_query`].
+pub fn state_from_json(body: &[u8], user: &str, block: u32) -> Result<State> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Data {
+        state: RawState,
+        account_number: Option<String>,
+    }
+    let Data { state, account_number } = data(body)?;
+    let mut summary = Summary { user: user.to_string(), sync: api::sync::READ.to_string(), block, now: state.now, ..Summary::default() };
+    if let Some(c) = state.config {
+        summary.initialized = true;
+        summary.paused = c.paused;
+        summary.chain_id = c.chain_id;
+        summary.vault = with_0x(&c.vault);
+        summary.token = c.token;
+        summary.fee_bps = c.fee_bps;
+        summary.publisher_bps = c.publisher_bps;
+        summary.withdrawal_fee_text = eth(digits(&c.withdrawal_fee));
+        summary.withdrawal_fee = c.withdrawal_fee;
+        summary.batch_size = c.batch_size;
+        summary.active_batch = c.active.unwrap_or_default();
+        summary.reserve_text = eth(digits(&c.reserve));
+        summary.reserve = c.reserve;
+        summary.liability_text = eth(digits(&c.liability));
+        summary.escrow_text = eth(digits(&c.escrow));
+    }
+    if let Some(r) = state.relay {
+        summary.finalized_slot = r.finalized_slot;
+        summary.relay_paused = r.paused;
+        summary.relay_reason = r.reason;
+    }
+    summary.signers = state.custody.into_iter().map(|k| Signer { index: k.index, provider: k.provider, address: with_0x(&k.address) }).collect();
+    Ok(State {
+        summary,
+        deposit_selector: state.deposit_selector,
+        claim_selector: state.claim_selector,
+        // Nobody signed in: nobody a deposit could be credited to, whatever the answer says.
+        account_number: if user.is_empty() { 0 } else { account_number.as_deref().map(digits).unwrap_or(0) },
+    })
+}
+
+#[derive(Deserialize)]
+struct RawDeposit {
+    id: String,
+    owner: String,
+    amount: String,
+    credited: String,
+    fee: String,
+    bounty: String,
+    publisher: String,
+    block: String,
+}
+
+fn deposit(raw: RawDeposit) -> Deposit {
+    Deposit {
+        id: raw.id,
+        owner: raw.owner,
+        amount_text: eth(digits(&raw.amount)),
+        amount: raw.amount,
+        credited_text: eth(digits(&raw.credited)),
+        fee_text: eth(digits(&raw.fee)),
+        bounty_text: eth(digits(&raw.bounty)),
+        publisher: raw.publisher,
+        block: raw.block,
+    }
+}
+
+pub fn deposits_from_json(body: &[u8], block: u32) -> Result<Connection<Deposit>> {
+    #[derive(Deserialize)]
+    struct Data {
+        deposits: RawConnection<RawDeposit>,
+    }
+    Ok(connection(data::<Data>(body)?.deposits, block, deposit))
+}
+
+pub fn deposit_from_json(body: &[u8]) -> Result<Option<Deposit>> {
+    #[derive(Deserialize)]
+    struct Data {
+        deposit: Option<RawDeposit>,
+    }
+    Ok(data::<Data>(body)?.deposit.map(deposit))
+}
+
+#[derive(Deserialize)]
+struct RawWithdrawal {
+    id: String,
+    owner: String,
+    address: String,
+    amount: String,
+    fee: String,
+    created: String,
+    status: u32,
+    batch: Option<String>,
+}
+
+pub fn withdrawals_from_json(body: &[u8], user: &str, block: u32) -> Result<Connection<Withdrawal>> {
+    #[derive(Deserialize)]
+    struct Data {
+        withdrawals: RawConnection<RawWithdrawal>,
+    }
+    Ok(connection(data::<Data>(body)?.withdrawals, block, |raw| Withdrawal {
+        can_cancel: raw.status == status::QUEUED && !user.is_empty() && raw.owner == user,
+        id: raw.id,
+        owner: raw.owner,
+        address: with_0x(&raw.address),
+        amount_text: eth(digits(&raw.amount)),
+        amount: raw.amount,
+        fee_text: eth(digits(&raw.fee)),
+        created: raw.created,
+        status: raw.status,
+        status_text: status::text(raw.status).to_string(),
+        batch: raw.batch.unwrap_or_default(),
+    }))
+}
+
+#[derive(Deserialize)]
+struct RawPayment {
+    request: String,
+    address: String,
+    amount: String,
+}
+
+#[derive(Deserialize)]
+struct RawBatch {
+    nonce: String,
+    payments: Vec<RawPayment>,
+    digest: String,
+    total: String,
+    published: Vec<bool>,
+    gathered: Vec<bool>,
+    calldata: String,
+    status: u32,
+    block: String,
+}
+
+/// What a batch waits for, in words.
+pub fn stage(finalized: bool, ready: bool, published: &[bool], gathered: &[bool]) -> String {
+    if finalized {
+        return "finalized: its execution on Ethereum was proved here".to_string();
+    }
+    if ready {
+        return "signed: anybody can execute it on Ethereum; then its proof finalizes it here".to_string();
+    }
+    let have = gathered.iter().filter(|g| **g).count();
+    let waiting = published.iter().zip(gathered).filter(|(p, g)| **p && !**g).count();
+    match waiting {
+        0 => format!("{have} of 2 signatures gathered: waiting for the signing providers"),
+        n => format!("{have} of 2 signatures gathered: {n} more published and ready to gather"),
+    }
+}
+
+fn batch(raw: RawBatch) -> (Batch, String) {
+    let (finalized, ready) = (raw.status == 1, !raw.calldata.is_empty());
+    let batch = Batch {
+        nonce: raw.nonce,
+        total_text: eth(digits(&raw.total)),
+        payments: raw
+            .payments
+            .into_iter()
+            .map(|p| Payment { request: p.request, address: with_0x(&p.address), amount_text: eth(digits(&p.amount)) })
+            .collect(),
+        digest: raw.digest,
+        stage: stage(finalized, ready, &raw.published, &raw.gathered),
+        published: raw.published,
+        gathered: raw.gathered,
+        ready,
+        finalized,
+        block: raw.block,
+    };
+    (batch, raw.calldata)
+}
+
+pub fn batches_from_json(body: &[u8], block: u32) -> Result<Connection<Batch>> {
+    #[derive(Deserialize)]
+    struct Data {
+        batches: RawConnection<RawBatch>,
+    }
+    Ok(connection(data::<Data>(body)?.batches, block, |raw| batch(raw).0))
+}
+
+/// One batch, and the call's data that executes it (empty: not signed).
+pub fn batch_from_json(body: &[u8]) -> Result<Option<(Batch, String)>> {
+    #[derive(Deserialize)]
+    struct Data {
+        batch: Option<RawBatch>,
+    }
+    Ok(data::<Data>(body)?.batch.map(batch))
+}
+
+// ---------------------------------------------------------------- Ethereum calls
+
+fn cast(to: &str, data: &str, value_wei: u128) -> String {
+    match value_wei {
+        0 => format!("cast send {to} {data} --rpc-url $ETH_RPC_URL --interactive"),
+        wei => format!("cast send {to} {data} --value {wei} --rpc-url $ETH_RPC_URL --interactive"),
+    }
+}
+
+fn ready(state: &State) -> Result<()> {
+    if !state.summary.initialized {
+        return Err(Error::new("the bridge is not initialized"));
+    }
+    if state.summary.paused || state.summary.relay_paused {
+        return Err(Error::new("the bridge is paused"));
+    }
+    Ok(())
+}
+
+/// `vault.deposit(uint64 recipient)` with `units` of ETH: the recipient is
+/// the signed-in account's number, so the credit can go to nobody else.
+pub fn deposit_call(state: &State, units: u64) -> Result<EthCall> {
+    ready(state)?;
+    if state.account_number == 0 {
+        return Err(Error::new("sign in first: a deposit is credited to the account that is signed in"));
+    }
+    let wei = units as u128 * WEI_PER_UNIT;
+    let data = format!("0x{}{:064x}", state.deposit_selector, state.account_number);
+    Ok(EthCall {
+        what: format!("Deposit {} into the vault, to be credited to {}", eth(units), state.summary.user),
+        chain_id: state.summary.chain_id.clone(),
+        command: cast(&state.summary.vault, &data, wei),
+        to: state.summary.vault.clone(),
+        value_wei: wei.to_string(),
+        value_text: eth(units),
+        data,
+    })
+}
+
+/// `vault.execute(...)` for a batch that has two signatures.
+pub fn execute_call(state: &State, batch: &Batch, calldata: &str) -> Result<EthCall> {
+    ready(state)?;
+    if batch.finalized {
+        return Err(Error::new("that batch is finalized already"));
+    }
+    if calldata.is_empty() {
+        return Err(Error::new("that batch does not have two signatures yet"));
+    }
+    let data = format!("0x{calldata}");
+    Ok(EthCall {
+        what: format!("Execute batch {}: {} to {} recipient(s)", batch.nonce, batch.total_text, batch.payments.len()),
+        chain_id: state.summary.chain_id.clone(),
+        command: cast(&state.summary.vault, &data, 0),
+        to: state.summary.vault.clone(),
+        value_wei: "0".to_string(),
+        value_text: String::new(),
+        data,
+    })
+}
+
+/// `vault.claimFor(address recipient)`.
+pub fn claim_call(state: &State, recipient: &str) -> Result<EthCall> {
+    ready(state)?;
+    let recipient = address(recipient)?;
+    let data = format!("0x{}{recipient:0>64}", state.claim_selector);
+    Ok(EthCall {
+        what: format!("Collect what batches allocated to 0x{recipient}"),
+        chain_id: state.summary.chain_id.clone(),
+        command: cast(&state.summary.vault, &data, 0),
+        to: state.summary.vault.clone(),
+        value_wei: "0".to_string(),
+        value_text: String::new(),
+        data,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn amounts_are_exact_integers_of_ten_gwei() {
+        assert_eq!(units("0.1").unwrap(), 10_000_000);
+        assert_eq!(units("1").unwrap(), 100_000_000);
+        assert_eq!(units(" 0.00000001 ETH ").unwrap(), 1);
+        assert_eq!(units("184467440737.09551615").unwrap(), u64::MAX);
+        for bad in ["", "0", "0.0", ".5", "1.", "1.000000001", "-1", "1e3", "184467440737.09551616", "0x10", "1,5"] {
+            assert!(units(bad).is_err(), "{bad}");
+        }
+        assert_eq!(eth(150_000_000), "1.50000000 ETH");
+        assert_eq!(eth(1), "0.00000001 ETH");
+    }
+
+    #[test]
+    fn an_address_is_forty_hex_digits() {
+        assert_eq!(address("0xAbCDEFabcdefABCDEF0123456789abcdefABCDEF").unwrap(), "abcdefabcdefabcdef0123456789abcdefabcdef");
+        assert!(address("abcdefabcdefabcdef0123456789abcdefabcdef").is_ok());
+        for bad in ["", "0x", "0x123", "0xZZcdefabcdefabcdef0123456789abcdefabcdef", "abcdefabcdefabcdef0123456789abcdefabcdef00"] {
+            assert!(address(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn nothing_a_person_types_can_end_a_querys_string() {
+        assert!(account("alice").is_ok());
+        for bad in ["", "al\"ice", "alice) { x", "Alice", "a b"] {
+            assert!(account(bad).is_err(), "{bad}");
+        }
+        assert!(deposits_query(Some("x\") { y"), &Page::first(5)).is_err());
+        assert!(deposits_query(None, &Page::after(5, "1\"")).is_err());
+        assert_eq!(page_args(&Page::first(1000)).unwrap(), "first: 100");
+        assert_eq!(page_args(&Page::before(3, "9")).unwrap(), "last: 3, before: \"9\"");
+        assert!(page_args(&Page::default()).is_err());
+    }
+
+    fn state() -> State {
+        let body = br#"{"data":{"state":{"config":{"chainId":"1337","vault":"00000000000000000000000000000000000000aa","token":7,"feeBps":10,
+            "publisherBps":5000,"withdrawalFee":"1000","batchSize":2,"active":null,"reserve":"99900000","liability":"99900000","escrow":"0","paused":false},
+            "custody":[{"index":0,"provider":"prova","address":"11"}],"relay":{"finalizedSlot":"64","paused":false,"reason":""},
+            "depositSelector":"13765838","claimSelector":"ddeae033","now":"1700000000"},"accountNumber":"49158"}}"#;
+        state_from_json(body, "alice", 12).unwrap()
+    }
+
+    #[test]
+    fn the_state_is_read_into_a_summary() {
+        let s = state();
+        assert_eq!((s.summary.user.as_str(), s.summary.block, s.summary.sync.as_str()), ("alice", 12, "read"));
+        assert!(s.summary.initialized && !s.summary.paused);
+        assert_eq!(s.summary.vault, "0x00000000000000000000000000000000000000aa");
+        assert_eq!(s.summary.reserve_text, "0.99900000 ETH");
+        assert_eq!(s.summary.withdrawal_fee_text, "0.00001000 ETH");
+        assert_eq!(s.summary.active_batch, "");
+        assert_eq!(s.account_number, 49158);
+        // Not initialized: said, not an error.
+        let empty = br#"{"data":{"state":{"config":null,"custody":[],"relay":null,"depositSelector":"13765838","claimSelector":"ddeae033","now":"5"}}}"#;
+        let s = state_from_json(empty, "", 3).unwrap();
+        assert!(!s.summary.initialized);
+        assert!(deposit_call(&s, 1).is_err());
+        // A refusal is the bridge's word.
+        let refused = state_from_json(br#"{"data":null,"errors":[{"message":"no"}]}"#, "", 1).unwrap_err();
+        assert!(refused.text().contains("refused"), "{refused:?}");
+    }
+
+    #[test]
+    fn the_deposit_names_the_signed_in_account_and_an_exact_value() {
+        let call = deposit_call(&state(), units("0.1").unwrap()).unwrap();
+        assert_eq!(call.to, "0x00000000000000000000000000000000000000aa");
+        assert_eq!(call.value_wei, "100000000000000000");
+        // deposit(uint64): the selector, then the account's number in 32 bytes.
+        assert_eq!(call.data, format!("0x13765838{:064x}", 49158));
+        assert_eq!(call.chain_id, "1337");
+        assert!(call.command.starts_with("cast send 0x00000000000000000000000000000000000000aa 0x13765838"));
+        assert!(call.command.contains("--value 100000000000000000"));
+        // Nobody signed in: nobody to credit.
+        let mut nobody = state();
+        nobody.account_number = 0;
+        assert!(deposit_call(&nobody, 1).is_err());
+        let mut paused = state();
+        paused.summary.relay_paused = true;
+        assert!(deposit_call(&paused, 1).is_err());
+    }
+
+    #[test]
+    fn collecting_and_executing_are_calls_anybody_may_send() {
+        let call = claim_call(&state(), "0xAbCDEFabcdefABCDEF0123456789abcdefABCDEF").unwrap();
+        assert_eq!(call.data, "0xddeae033000000000000000000000000abcdefabcdefabcdef0123456789abcdefabcdef");
+        assert_eq!(call.value_wei, "0");
+        let body = br#"{"data":{"batch":{"nonce":"0","payments":[{"request":"1","address":"bb","amount":"5000000"}],"digest":"dd","total":"5000000",
+            "published":[true,true,false],"gathered":[true,false,false],"calldata":"","status":0,"block":""}}}"#;
+        let (batch, calldata) = batch_from_json(body).unwrap().unwrap();
+        assert!(!batch.ready && !batch.finalized);
+        assert_eq!(batch.stage, "1 of 2 signatures gathered: 1 more published and ready to gather");
+        assert!(execute_call(&state(), &batch, &calldata).is_err());
+        let call = execute_call(&state(), &Batch { ready: true, ..batch.clone() }, "c0ffee").unwrap();
+        assert_eq!((call.data.as_str(), call.value_wei.as_str()), ("0xc0ffee", "0"));
+        assert!(execute_call(&state(), &Batch { finalized: true, ..batch }, "c0ffee").is_err());
+    }
+
+    #[test]
+    fn a_list_is_a_connection_and_only_the_owner_may_cancel() {
+        let body = br#"{"data":{"withdrawals":{"edges":[
+            {"cursor":"1","node":{"id":"1","owner":"alice","address":"aa","amount":"5000000","fee":"1000","created":"10","status":0,"batch":null}},
+            {"cursor":"2","node":{"id":"2","owner":"bob","address":"bb","amount":"1","fee":"1000","created":"11","status":0,"batch":null}},
+            {"cursor":"3","node":{"id":"3","owner":"alice","address":"aa","amount":"1","fee":"1000","created":"12","status":1,"batch":"0"}}],
+            "pageInfo":{"hasNextPage":true,"hasPreviousPage":false,"startCursor":"1","endCursor":"3"}}}}"#;
+        let page = withdrawals_from_json(body, "alice", 40).unwrap();
+        assert_eq!(page.block, 40);
+        assert!(page.page_info.has_next_page);
+        let can: Vec<bool> = page.nodes().map(|w| w.can_cancel).collect();
+        assert_eq!(can, [true, false, false]);
+        assert_eq!(page.edges[2].node.status_text, "in a batch");
+        assert_eq!(page.edges[2].node.batch, "0");
+        assert_eq!(page.edges[0].node.amount_text, "0.05000000 ETH");
+        // Signed out: nothing can be cancelled.
+        assert!(withdrawals_from_json(body, "", 40).unwrap().nodes().all(|w| !w.can_cancel));
+    }
+}
