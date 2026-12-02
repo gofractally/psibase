@@ -20,6 +20,11 @@
 //!   add_plugin(app, member, schema, now) -> out     the app's client plugin was instantiated as
 //!                                      `member`; `schema` is what its `schema` export gave.
 //!                                      It is delivered its `login`.
+//!   set_fuel_app(app)                  the app whose plugin keeps a payer's fuel up (none: "").
+//!                                      When a transaction first needs it the host is asked, by
+//!                                      the host call `load_fuel` (`{"app"}`), to add that app's
+//!                                      plugin and those it calls; the transaction waits for
+//!   fuel_loaded(added, now) -> out     the host's answer: added (1), or it cannot be (0)
 //!   listen(app)                        a view of `app` is attached: its events come out
 //!   call(app, method, json, now) -> out    a view of `app` calls its own app's plugin;
 //!                                      `request` in the outcome is the number its reply carries
@@ -30,7 +35,8 @@
 //! out: a u64, (ptr << 32) | len, of JSON text valid until the next call:
 //!   { "error": string|null,            the call itself could not be made (bad arguments, ...)
 //!     "request": number,
-//!     "hostCalls": [{ "id", "from", "app", "origin", "root", "method", "json", "notification", "confirm" }],
+//!     "hostCalls": [{ "id", "from", "app", "origin", "root", "method", "json", "notification", "confirm",
+//!                     "under": string|null, "fuel": number }],
 //!     "outside":   [{ "to", "from", "inReplyTo": number|null, "method", "json" }],
 //!     "log": [string], "nextDeadline": number (0: none) }
 //! ```
@@ -42,7 +48,12 @@
 //! `hostCalls` is what the host must do (query, subscribe, submit, ask,
 //! sleep, the table calls; `json` is the arguments by name; for `submit`,
 //! `{"actions":[{"service","method","data"}]}` and `confirm` says whether
-//! the user is asked first). `outside` is what goes to a page: a reply
+//! the user is asked first; `under` is the service whose plugin vouched
+//! with a standing permission when that is why the user is not asked, and
+//! `fuel` how many leading actions the broker itself obtained from the fuel
+//! app's plugin: a host that reads neither takes them as none and 0; for
+//! `vouch` and `unvouch`, `{"service","app"}`, answered "ok" with `null`).
+//! `outside` is what goes to a page: a reply
 //! (`method` "ok" with the result as JSON, or "error" with the text) or an
 //! event (`inReplyTo` null; `method` its name; `json` its arguments).
 //! Envelopes between modules are packed (pssz) and pass through untouched;
@@ -113,6 +124,8 @@ struct HostCallOut {
     json: String,
     notification: bool,
     confirm: bool,
+    under: Option<String>,
+    fuel: u32,
 }
 
 #[derive(Default, JsonText)]
@@ -160,6 +173,10 @@ impl State {
     fn host_call(&mut self, call: HostCall) -> HostCallOut {
         let json = if call.method == SUBMIT {
             psio::from_pssz::<Submit>(&call.body).map(|s| psio::to_json(&s)).map_err(|e| e.to_string())
+        } else if call.method == crate::broker::LOAD_FUEL {
+            psio::from_pssz::<String>(&call.body).map(|app| format!("{{\"app\":{}}}", quoted(&app))).map_err(|e| e.to_string())
+        } else if call.method == crate::broker::VOUCH || call.method == crate::broker::UNVOUCH {
+            psio::from_pssz::<crate::broker::Vouch>(&call.body).map(|v| psio::to_json(&v)).map_err(|e| e.to_string())
         } else if call.method == crate::broker::PRESENT || call.method == crate::broker::DISMISS {
             psio::from_pssz::<crate::broker::Presentation>(&call.body).map(|p| psio::to_json(&p)).map_err(|e| e.to_string())
         } else {
@@ -179,6 +196,8 @@ impl State {
             json: json.unwrap_or_else(|e| format!("{{\"unreadable\":{}}}", quoted(&e))),
             notification: call.notification,
             confirm: call.confirm,
+            under: call.under,
+            fuel: call.fuel,
         }
     }
 
@@ -248,7 +267,11 @@ pub unsafe extern "C" fn start(user: *const u8, user_len: usize, chain: *const u
         let text = info.to_string();
         unsafe { log(text.as_ptr(), text.len()) };
     }));
-    let broker = Broker::new(&text(user, user_len), &text(chain, chain_len));
+    let mut broker = Broker::new(&text(user, user_len), &text(chain, chain_len));
+    // The host this module runs in keeps the record of who vouched for which app, and answers.
+    broker.set_vouching(true);
+    // And it adds plugins itself, in its own time.
+    broker.set_host_loads(true);
     STATE.with(|state| {
         *state.borrow_mut() = Some(State {
             broker,
@@ -282,6 +305,25 @@ pub unsafe extern "C" fn add_plugin(
             state.broker.add_plugin(&app, Box::new(Member(member)));
             state.settle(now, Outcome::default())
         }
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn set_fuel_app(app: *const u8, app_len: usize) {
+    let app = text(app, app_len);
+    STATE.with(|state| {
+        if let Some(state) = state.borrow_mut().as_mut() {
+            state.broker.set_fuel_app(&app);
+        }
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn fuel_loaded(added: u32, now: u64) -> u64 {
+    with(|state| {
+        state.broker.set_now(now);
+        state.broker.fuel_loaded(added != 0);
+        state.settle(now, Outcome::default())
     })
 }
 
@@ -347,6 +389,11 @@ pub unsafe extern "C" fn host_reply(
         if method == ERROR {
             let why = psio::from_json::<String>(&json).unwrap_or(json);
             state.broker.host_fail(id, &why);
+            return state.settle(now, Outcome::default());
+        }
+        // Answered with nothing: the record was made (or removed).
+        if asked == crate::broker::VOUCH || asked == crate::broker::UNVOUCH {
+            state.broker.host_reply(id, &method, Vec::new());
             return state.settle(now, Outcome::default());
         }
         // `submit` is the broker's word for the plugin's `submit` or `tx_submit`: both give `Applied`.
