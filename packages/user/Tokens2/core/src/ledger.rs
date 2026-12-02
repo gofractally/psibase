@@ -17,6 +17,7 @@
 //! no event shows whether one exists.
 
 use crate::events::{Audience, Event};
+use crate::owned::Entry;
 use crate::{kind, setting, Account, Amount, Hash, Nid, State, Tid};
 use core::ops::Bound;
 
@@ -213,7 +214,21 @@ pub trait Ledger {
     /// `None` removes it.
     fn set_row(&mut self, token: Tid, addr: &Addr, row: Option<&Row>);
 
+    /// The record of `account`'s list of tokens (see `owned`) that holds
+    /// `token` if any does: the one with the greatest lowest-number not
+    /// above `token`, as that number and the record's entries in order.
+    fn owned_at(&self, account: Account, token: Tid) -> Option<(Tid, Vec<Entry>)>;
+    /// Writes the record of `account`'s list whose lowest number is
+    /// `start`; `None` removes it. The entries are given up to it: it
+    /// stores them as they are.
+    fn set_owned(&mut self, account: Account, start: Tid, entries: Option<Vec<Entry>>);
+    /// The token whose control `nft` carries, if it is a token's.
+    fn token_of_nft(&self, nft: Nid) -> Option<Tid>;
+
     // Other services, and the transaction.
+    /// The account of the service that holds the NFTs: the only one that
+    /// may say an NFT moved.
+    fn nft_service(&self) -> Account;
     fn account_exists(&self, account: Account) -> bool;
     fn nft_owner(&self, nft: Nid) -> Option<Account>;
     /// A new NFT, held by this service.
@@ -314,4 +329,7 @@ pub trait LedgerRead: Ledger {
     /// The transfers the account sent to others that still wait; the
     /// key's account is the receiver.
     fn waiting_from(&self, trustee: Account, slice: &Slice<WaitKey>) -> Rows<WaitKey, Row>;
+    /// The tokens the account controls and those offered to it, by
+    /// number; `true` for one that is only offered.
+    fn owned_of(&self, account: Account, slice: &Slice<Tid>) -> Rows<Tid, bool>;
 }

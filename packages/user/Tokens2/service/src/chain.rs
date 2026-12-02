@@ -13,6 +13,7 @@ use tokens2_core::ledger::{
     take_rows, Addr, Config, HeldKey, IconType, Inline, Ledger, LedgerRead, Offer, Record, Row, Rows, Slice, Token,
     WaitKey,
 };
+use tokens2_core::owned::{self, Entry};
 use tokens2_core::{Account, Hash, Nid, State, Tid};
 
 /// The tables of `service`. A query service reads another account's
@@ -211,6 +212,33 @@ impl Ledger for Chain {
             }
         }
     }
+    fn owned_at(&self, account: Account, token: Tid) -> Option<(Tid, Vec<Entry>)> {
+        // One seek: the last row whose key is not above (account, token),
+        // if it is this account's. The range has no lower end on purpose:
+        // the table library's reverse iteration does not give the row
+        // whose key IS a range's lower end, and an account's first
+        // record, (account, 0), would be exactly there.
+        let a = acct(account);
+        table!(self, OwnedTable)
+            .get_index_pk()
+            .range(..=(a, token))
+            .next_back()
+            .filter(|row| row.account == a)
+            .map(|row| (row.start, row.entries))
+    }
+    fn set_owned(&mut self, account: Account, start: Tid, entries: Option<Vec<Entry>>) {
+        let table = table!(self, OwnedTable);
+        match entries {
+            Some(entries) => table.put(&OwnedRow { account: acct(account), start, entries }).unwrap(),
+            None => table.erase(&(acct(account), start)),
+        }
+    }
+    fn token_of_nft(&self, nft: Nid) -> Option<Tid> {
+        table!(self, TokenTable).get_index_by_nft().get(&nft).map(|row| row.id)
+    }
+    fn nft_service(&self) -> Account {
+        psibase::services::nft::SERVICE.value
+    }
     fn account_exists(&self, account: Account) -> bool {
         Accounts::call().exists(acct(account))
     }
@@ -375,6 +403,40 @@ impl LedgerRead for Chain {
                 let key = (r.token, r.beneficiary.value, whole(r.tag_hi, r.tag_lo));
                 (key, Row { amount: r.amount, settings: 0, memo: r.memo, data: r.data })
             });
+        take_rows(rows, slice.limit, slice.from_end)
+    }
+    fn owned_of(&self, account: Account, slice: &Slice<Tid>) -> Rows<Tid, bool> {
+        let a = acct(account);
+        let table = table!(self, OwnedTable);
+        let index = table.get_index_pk();
+        // The record that holds the slice's first token starts at or
+        // below it: one lookup backwards finds where to begin, and the
+        // records from there on are read only as far as the page goes.
+        let first = match slice.from {
+            Bound::Included(token) | Bound::Excluded(token) => {
+                // (No lower end: see `owned_at`.)
+                index.range(..=(a, token)).next_back().filter(|row| row.account == a).map_or(0, |row| row.start)
+            }
+            Bound::Unbounded => 0,
+        };
+        let last = match slice.to {
+            Bound::Included(token) | Bound::Excluded(token) => token,
+            Bound::Unbounded => u32::MAX,
+        };
+        let within = (slice.from, slice.to);
+        // The stretch begins with the record (a, first), which is a row.
+        // Its lower end is the key just before that one, left out: a page
+        // from the end is read in reverse, and the table library's reverse
+        // iteration does not give a row whose key is an included lower
+        // end (see `owned_at`). An account's number is never 0.
+        let before = match first.checked_sub(1) {
+            Some(below) => (a, below),
+            None => (AccountNumber::new(a.value.wrapping_sub(1)), u32::MAX),
+        };
+        let rows = index
+            .range((Bound::Excluded(before), Bound::Included((a, last))))
+            .flat_map(|row| row.entries.into_iter().map(|e| (owned::token_of(e), owned::is_offered(e))))
+            .filter(|(token, _)| core::ops::RangeBounds::contains(&within, token));
         take_rows(rows, slice.limit, slice.from_end)
     }
 }

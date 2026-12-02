@@ -44,6 +44,13 @@ namespace UserService
       std::optional<CreditRecord> getCredRecord(NID nftId);
       bool                        exists(NID nftId);
 
+      /// The sender, as an issuer, says which movements of its NFTs it is
+      /// told of (offered 1, an offer taken back 2, taken 4, burned 8; 0
+      /// for none): for each, `nftMoved(nft, what, from, to)` is called on
+      /// the issuer inside the action that made the movement.
+      void         setNotify(std::uint8_t mask);
+      std::uint8_t getNotify(psibase::AccountNumber issuer);
+
      public:
       struct Events
       {
@@ -72,7 +79,9 @@ namespace UserService
       method(getNft, nftId),
       method(getNftHolder, account),
       method(getCredRecord, nftId),
-      method(exists, nftId)
+      method(exists, nftId),
+      method(setNotify, mask),
+      method(getNotify, issuer)
    );
    PSIBASE_REFLECT_HISTORY_EVENTS(Nft,
       method(ownerChange, nftId, action, account, counter_party, memo),

@@ -118,6 +118,7 @@ The rules are written once, in `core/src/actions.rs`, against a trait (`core/src
 | Record | (account, token) | What the account can spend; the totals it holds for others and others hold for it that it could withdraw; accept, ask or reject; the escrows it may withdraw from that have no tag (up to 16, kept in the record so that a deposit at an exchange or a savings pocket costs no extra row; one opened when the record is full has a row instead, so that nobody can fill an account's record to shut it out); its offers as a trustee (at most 16) |
 | Escrow | (beneficiary, token, trustee, type, tag) | Every other escrow: those the beneficiary cannot withdraw from (fuel), and those with a tag |
 | Pending | (beneficiary, token, trustee, tag), also by (trustee, token, beneficiary, tag) | Transfers that wait, with their memo and data |
+| Owned | (account, lowest token number) | A stretch of the account's list of the tokens it controls and those offered to it: at most 128 entries in the order of the tokens' numbers, each one number (twice the token's, plus one if it is only offered; so a token's number has 31 bits). One record for most accounts |
 
 A record with nothing in it is not stored.
 
@@ -193,6 +194,15 @@ The page does not open the socket to the node; the supervisor does. A page has n
 
 **This relay is a stopgap** for gofractally/psibase#2311 phase 4 (`Supervisor/ui/src/own-events.ts`). In the end state the events do not reach the page: the view is held by the plugin, under the supervisor, and the page is told only that it changed. Plugin instances do not yet stay alive between calls, so for now the view is handed back and forth as bytes. One gap is known: the supervisor learns that the user signed out or changed only at the page's next plugin call, so the wallet also stops and asks again whenever its own current user changes.
 
+## Who controls a token
+
+A token is controlled by whoever holds its NFT, which the `nft` service keeps and moves (offer, take back, take, burn): this service decides nothing about it and asks `nft` who the holder is whenever an owner's action comes. What this service adds is each account's list of the tokens it controls and the tokens offered to it, so that the list can be read without searching anything.
+
+- `nft` tells an issuer of its NFTs' movements if the issuer asked: an issuer sets a mask (`nft.setNotify`), one bit for each kind of movement, and for each kind whose bit is set `nft` calls `nftMoved(nft, what, from, to)` on the issuer inside the action that made the movement. The call failing fails the movement: an issuer may refuse one. This service sets all four bits at its install and refuses none.
+- An issuer is not told of what it does itself: it knows, and a service is not entered again while it runs (the rule for a policy asked about its own act: skip). The one movement this service makes is sending a new token's NFT to its creator; it records that as it makes it, as taken if the creator takes NFTs as they come and as offered otherwise.
+- The list is in the order of the tokens' numbers, cut into records of at most 128 entries (`core/src/owned.rs`). A record's key is the account and the lowest number it may hold, 0 for the first; an entry goes into the record with the greatest such number not above its token's; a record that would pass 128 is cut in two. So a cursor is a token's number and stays good as entries come and go, a change touches at most two records, and there is no limit to refuse anybody at.
+- `ownedTokens(user, first, after, last, before)` reads those records, for the account itself only.
+
 ## Symbols
 
 A token is known by its number, and by a symbol if the `symbol` service has put one on it (`symbol.assign`; `symbol.newToken` creates a token with one). A symbol is 3 to 7 letters and never all digits, so the two cannot be confused.
@@ -245,6 +255,15 @@ Not built: a permission that follows the user to another browser. It would need 
 
 To try both ways as a visitor: `tools/tokens2-demo/demo-chain.sh` makes a local chain (its boot makes the network's token, PSI, bills in it, and starts whoever signs up with 100.0000 of it and fuel), and `tools/tokens2-demo/store.sh` puts a small store on it (`storeapp/`, about 150 lines an app can be read from: one link to `/invoice`, one to `/permission-request`, one call of `standing.pay`). `store-check.mjs` walks it in a browser.
 
+## The action service's memory
+
+The rule for the action service, in its owner's words: "the tokens goal of staying under 64k with no growth... the tokens query service can grow, but the core contract needs limits so we can enforce strict 16 bit address space in the future. That means minimizing dynamic memory allocs whenever possible. If something risks breaking that guarantee then we need to carefully justify it."
+
+- The 64 KiB is the service's **linear memory** while it runs: its data (copied in at every start), its stack and its heap, together one wasm page. It is not the size of the code, which is not in that memory.
+- The service does not meet it yet. It declares 17 pages, 16 of them the linker's default stack of a megabyte; its data is about 23 KB; and its allocator can grow the memory (one `memory.grow` in the code). Making it meet the rule is its own piece of work.
+- Until then a chain test, `the_action_service_is_no_larger_than_it_was` (`service/src/tests.rs`), reads the wasm that is installed and fails if the pages it declares, the places that can grow the memory, or the bytes of its code, its data or the whole module went up. A limit there is only ever lowered; raising one takes a commit that says what the bytes are for.
+- What an action holds in memory at once is bounded by what a stored record may hold, not by how much an account has: a record's escrows without a tag and its offers are at most 16 each, and a record of an account's list of tokens at most 128 entries of four bytes, read into one buffer, changed in it and written from it. Reading a list is the query service's work.
+
 ## Testing
 
 | Level | What runs | What it shows |
@@ -253,6 +272,7 @@ To try both ways as a visitor: `tools/tokens2-demo/demo-chain.sh` makes a local 
 | The invariant | `query_plus_events_is_the_next_query`, natively | Over random actions (most chosen from the ledger's state so that they succeed), for each account and for readers who are not signed in: the events are packed, checked against their readers as a node checks them, unpacked, applied, and the result compared with a fresh query. Also: supply equals what is held, each account's totals equal the escrows they describe, and every way of moving funds happened at least 300 times |
 | The bytes | `packed_events_carry_their_readers_and_read_back` | Each event packed and read back, with its readers |
 | On chain | `service/src/tests.rs` (`cargo psibase test`) | One random sequence of 900 actions is played to the chain and to the model. The outcome of every action agrees (success, or the same refusal), and the stored rows of every table agree throughout |
+| On chain, its size | `the_action_service_is_no_larger_than_it_was` | The installed wasm declares no more pages, has no more places that grow the memory, and no more bytes of code and data than the limits in the test (see The action service's memory) |
 | Plugin | native tests in `plugin/` | The query's answer to a view, a view to what is shown; history entries named by where the funds went and their effect on the reader's own balance; a token named by number or symbol. A standing permission (`standing.rs`): both limits; that no stretch of the days holds more than the total, over a year of an app taking all it can; a clock set back; asking again; who may ask |
 | The page's own logic | `ui/src/lib/*.test.ts` (vitest) | Amounts, payment links, the wording of every kind of history entry from each side, which tokens are listed and which can be sent |
 | On a node | `programs/psinode/tests/test_tokens2_live.py` | A node, the socket service, and connections signed in as two accounts and as nobody. Who is sent what: a connection that is not signed in is sent only public events; every movement is sent to the accounts of both addresses; an account's state is its alone; a recall is sent to the owner and the accounts of the address. Each connection sends its query on the socket and nothing else; the test records, for each, the socket's answer with its block, every block of events after it, and a query made over HTTP once the chain is quiet |
@@ -276,4 +296,3 @@ The node test writes its recording to `/tmp/tokens2-recording.json` (or `TOKENS2
 - A standing permission that follows the user between browsers (it is kept in the browser where it was given; see Payment requests).
 - A view kept in a plugin instance that stays alive, in place of the supervisor's relay of events to the page.
 - Reading past the first page of a list in a live view, and the wallet's pages paging through to it (see The live view). The plugin's `user-balances` for another app is likewise the first hundred.
-- `ownedTokens` read from an index. It is a connection and answers the account itself only (the plugin gives another app the list only once the user has agreed), but what it pages through is still found by asking `nft` about the newest 500 tokens one by one. How this service is to learn who owns which token (nft telling the issuer when one of its NFTs moves, or read actions in nft for the issuer) is the owner's to say.

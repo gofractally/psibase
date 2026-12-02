@@ -7,6 +7,7 @@ use crate::ledger::{
     claimable, held_key, take_rows, Addr, Config, HeldKey, IconType, Ledger, LedgerRead, Record, Row, Rows, Slice,
     Token, WaitKey,
 };
+use crate::owned::{self, Entry};
 use crate::{Account, Amount, Hash, Nid, Result, Tid};
 use core::ops::RangeBounds;
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,6 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const SERVICE: Account = 1;
 /// The account of the service that names tokens, in the model.
 pub const SYMBOLS: Account = 2;
+/// The account of the service that holds the NFTs, in the model.
+pub const NFT_SERVICE: Account = 3;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct State {
@@ -26,6 +29,9 @@ pub struct State {
     pub rows: BTreeMap<(Tid, Addr), Row>,
     pub nfts: BTreeMap<Nid, Account>,
     pub links: BTreeMap<Tid, (IconType, Hash)>,
+    /// The records of each account's list of tokens: by account and the
+    /// lowest token number the record may hold.
+    pub owned: BTreeMap<(Account, Tid), Vec<Entry>>,
 }
 
 #[derive(Debug, Clone)]
@@ -242,6 +248,21 @@ impl Ledger for MemLedger {
     fn account_exists(&self, account: Account) -> bool {
         self.accounts.contains(&account)
     }
+    fn owned_at(&self, account: Account, token: Tid) -> Option<(Tid, Vec<Entry>)> {
+        self.state.owned.range((account, 0)..=(account, token)).next_back().map(|(key, entries)| (key.1, entries.clone()))
+    }
+    fn set_owned(&mut self, account: Account, start: Tid, entries: Option<Vec<Entry>>) {
+        match entries {
+            Some(entries) => self.state.owned.insert((account, start), entries),
+            None => self.state.owned.remove(&(account, start)),
+        };
+    }
+    fn token_of_nft(&self, nft: Nid) -> Option<Tid> {
+        self.state.tokens.values().find(|token| token.nft == nft).map(|token| token.id)
+    }
+    fn nft_service(&self) -> Account {
+        NFT_SERVICE
+    }
     fn nft_owner(&self, nft: Nid) -> Option<Account> {
         self.state.nfts.get(&nft).copied()
     }
@@ -325,6 +346,15 @@ impl LedgerRead for MemLedger {
             .collect();
         rows.sort_by_key(|(key, _)| *key);
         take_rows(rows.into_iter(), slice.limit, slice.from_end)
+    }
+    fn owned_of(&self, account: Account, slice: &Slice<Tid>) -> Rows<Tid, bool> {
+        let stretch = self
+            .state
+            .owned
+            .range((account, 0)..=(account, Tid::MAX))
+            .flat_map(|(_, entries)| entries.iter().map(|e| (owned::token_of(*e), owned::is_offered(*e))))
+            .filter(|(token, _)| (slice.from, slice.to).contains(token));
+        take_rows(stretch, slice.limit, slice.from_end)
     }
 }
 
