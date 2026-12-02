@@ -145,20 +145,26 @@ have (`envelope::valid_app`) is not told to the host. Tests: `tests/vouch.rs`.
 
 When a host that keeps such records refuses the vouch (the browser host,
 when the grant was not made on an open call from a page of the wallet): the
-command (`allow`, `decide`, `decide_standing`) fails with the host's sentence, and the row,
-which was written first, STAYS in the wallet's table on that host. What the
-user then has, exactly: the permission is listed in the wallet, with its
-limits; a request an app made is still waiting (`decide` did not finish);
-and a payment under it is NOT signed on that host, because the host signs
-under a standing permission only while it has the vouch on record. `pay`
-counts the payment before it is sent (as always) and then fails with the
-host's refusal. Giving the permission again in the wallet's own page says
-the vouch again; taking it back removes the row. The terminal client is not
-such a host: it keeps no record, never refuses a vouch for an app's name,
-and asks nobody for a payment under a permission, so there the permission
-is usable as soon as its row is written. The two do not share the row
-either: each host keeps the wallet's persistent tables for itself, so a
-permission is given on each device and client where it is to be used.
+command (`allow`, `decide`, `decide_standing`) fails with the host's
+sentence and the table is put back as it was: the row that was there before
+(byte for byte), or no row; the views are told `permission_changed` twice
+(written, taken back) and a request an app made is still waiting. So what
+the wallet lists is always what can pay: there is no state "recorded but
+not usable". (The row is put back only if it is still what was just
+written: a payment counted in between is not undone.) The terminal client
+keeps no such record and never refuses a vouch for an app's name. A host
+keeps the wallet's persistent tables for itself, so a permission is given
+on each device and client where it is to be used.
+
+Taking a permission back (`revoke`, `give_up`) removes the row first and
+tells the views; whether any remains for the app is one keyed read (the
+first row after the key of the app alone). If the host then cannot be told
+(`unvouch` fails) the command fails with the kind `unvouch-failed`
+(`psibase_client_plugin::kind::UNVOUCH_FAILED`): "<app>'s permission is
+taken back here, but the host could not be told to forget it (<the host's
+words>): take it back again". The removal stands; nothing can be paid under
+it. `revoke` of an (app, token) that has no row is the retry: it tells the
+host again if none remains for the app, and succeeds.
 
 `sync` is `starting`, `live`, `answered` (read at a block; the node sends
 no events now; still shown) or `stale`. A failed `Request` has its kind.
