@@ -24,6 +24,23 @@ const REQUIRED_EXPORTS = ["memory", "alloc", "deliver", "schema"];
 
 export class ModuleRefused extends Error {}
 
+/**
+ * The version of the contract between a module and its client that this host
+ * runs: `psibase_client_plugin::CONTRACT` (rust/psibase_client_plugin/src/lib.rs,
+ * which says what makes it change). A module says the one it was built for
+ * with its export `contract() -> u32`; a module without one is of version 1.
+ */
+export const CONTRACT = 1;
+/** The oldest contract this host still runs. */
+const OLDEST_CONTRACT = 1;
+// The words of rust/clpsi/src/wasm.rs (`BUILT_FOR_NEWER`, `BUILT_FOR_OLDER`), for this host.
+export const BUILT_FOR_NEWER = "it was built for a newer supervisor than the network's supervisor: the network's supervisor must be updated";
+export const BUILT_FOR_OLDER = "it was built for an older contract than the network's supervisor runs: ask the app's author for a new build";
+
+/** Why a module of this contract version is not run here, if it is not. */
+export const contractRefusal = (contract: number): string | undefined =>
+    contract > CONTRACT ? BUILT_FOR_NEWER : contract < OLDEST_CONTRACT ? BUILT_FOR_OLDER : undefined;
+
 /** What one delivery gave: the envelopes the module sent, packed. */
 export type Delivered = { sent: Uint8Array[]; trapped: boolean };
 
@@ -136,8 +153,15 @@ export const startPlugin = async (
         deliver(ptr: number, len: number): void;
         schema(out: number): number;
         _initialize?: () => void;
+        contract?: unknown;
     };
     made.memory = exports.memory;
+    // The contract the module was built for, before anything else of it is
+    // run and before it is logged in (clpsi does the same, in the same
+    // place). One this host does not know is not run: it is refused in words.
+    const contract = typeof exports.contract === "function" ? Number(exports.contract()) >>> 0 : 1;
+    const why = contractRefusal(contract);
+    if (why) throw new ModuleRefused(`${name}: ${why}`);
     // A wasm32-wasip1 library sets itself up here.
     exports._initialize?.();
 
