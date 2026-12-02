@@ -2,6 +2,7 @@
 #include <catch2/catch_tostring.hpp>
 #include <iostream>
 #include <psibase/Actor.hpp>
+#include <psibase/MemoryStats.hpp>
 #include <psibase/Rpc.hpp>
 #include <psibase/UiEvent.hpp>
 #include <psibase/fileUtil.hpp>
@@ -537,6 +538,36 @@ namespace psibase
       /// get what a subscriber receives per block. The block being built
       /// is not included until it is finished.
       std::vector<EmittedEvent> takeEvents();
+
+      /// What the linear memory of the instances of `service` came to on
+      /// this chain since resetMemoryStats was last called, or since the
+      /// chain was made.
+      ///
+      /// A service runs in one instance per transaction (and one per
+      /// query): its memory starts at the size its module declares, serves
+      /// every action and nested call the transaction makes to the service,
+      /// and is discarded with the transaction. An instance is counted when
+      /// it is discarded, so everything pushed or asked before this call is
+      /// in. This is a function of the tester only; nothing a service can
+      /// observe depends on it.
+      MemoryStats memoryStats(AccountNumber service);
+
+      /// Forgets the memory statistics of every service. Limits set with
+      /// limitPages stay.
+      void resetMemoryStats();
+
+      /// From now on, runs `service` on this chain with at most `pages`
+      /// 64 KiB pages of memory, or with the chain's own limit again if
+      /// nullopt. The chain's configuration (WasmConfigRow) is not changed
+      /// and no other service is affected.
+      ///
+      /// A service whose module declares more than `pages` then fails
+      /// wherever it is entered. One that declares no more runs until it
+      /// asks for more: the memory.grow returns -1, as it does at the
+      /// chain's limit, and what the test sees is whatever the service's
+      /// allocator does with that (malloc returns null; a Rust service
+      /// aborts).
+      void limitPages(AccountNumber service, std::optional<std::uint32_t> pages);
 
       template <typename F>
       void finishBlock(F&& sign)

@@ -12,6 +12,7 @@ namespace psibase
    class FileStore;
    class UsageMeter;
    class UiEventHub;
+   struct MemoryWatch;
 
    struct SystemContext
    {
@@ -51,6 +52,10 @@ namespace psibase
       // Set in the indexer thread's own context: the indexer whose block
       // the node-local service running in it is indexing
       EventIndexer* indexerPort = nullptr;
+      // What the memory of each service's instances came to, and a limit on
+      // it for named services (MemoryWatch.hpp): a tool of the tester. Null
+      // on a node, where an instance then costs two comparisons of this.
+      std::shared_ptr<MemoryWatch> memoryWatch;
 
       void setNumMemories(size_t n)
       {

@@ -217,6 +217,7 @@ function(add suffix)
             native/src/ForkDb.cpp
             native/src/log.cpp
             native/src/LogSocket.cpp
+            native/src/MemoryWatch.cpp
             native/src/Mount.cpp
             native/src/FileStore.cpp
             native/src/NativeFunctions.cpp

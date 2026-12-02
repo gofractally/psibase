@@ -4,6 +4,7 @@
 #include <psibase/EventIndexer.hpp>
 #include <psibase/FileStore.hpp>
 #include <psibase/LogSocket.hpp>
+#include <psibase/MemoryWatch.hpp>
 #include <psibase/NativeAotCache.hpp>
 #include <psibase/NativeFunctions.hpp>
 #include <psibase/Prover.hpp>
@@ -43,6 +44,7 @@ static char** host_environment()
 #endif
 }
 #include <bitset>
+#include <charconv>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
@@ -402,6 +404,9 @@ struct test_chain
    std::unique_ptr<psibase::NativeFunctions>    nativeFunctions;
    std::string                                  name = "testchain";
    psibase::loggers::common_logger              logger;
+   // What the memory of each service's instances came to on this chain
+   // (memoryStats, limitPages). The chain's contexts all report to it.
+   std::shared_ptr<psibase::MemoryWatch> memoryWatch = std::make_shared<psibase::MemoryWatch>();
 
    std::chrono::system_clock::time_point getTimestamp()
    {
@@ -442,13 +447,15 @@ struct test_chain
       static std::atomic<unsigned> nextFileStore{0};
       sys->files = std::make_shared<psibase::FileStore>(
           this->db.directory() / "files" / std::to_string(nextFileStore++));
+      sys->memoryWatch = memoryWatch;
+      limitPagesFromEnvironment();
       state.shared_memory_cache.init(*sys);
       head = this->db.getHead();
       // History is indexed as on a node: by a thread of the chain's own,
       // which the block waits for (gofractally/psibase#2311). So a test
       // that pushes a transaction and then asks for history gets it.
       sys->eventIndexer = std::make_shared<psibase::EventIndexer>(
-          [this, sockets = sys->sockets]
+          [this, sockets = sys->sockets, memoryWatch = memoryWatch]
           {
              auto ctx = std::make_unique<psibase::SystemContext>(
                  psibase::SystemContext{this->db,
@@ -456,7 +463,8 @@ struct test_chain
                                         {},
                                         this->state.watchdogManager,
                                         sockets});
-             ctx->trace = false;
+             ctx->trace       = false;
+             ctx->memoryWatch = memoryWatch;
              return ctx;
           });
       // A test never waits for the indexer for ever: a mistake in the
@@ -518,8 +526,77 @@ struct test_chain
       revisionAtBlockStart.reset();
       state.shared_memory_cache.cleanup(*sys);
       sys.reset();
+      reportMemoryStats();
       writer = {};
       db     = {};
+   }
+
+   // PSITEST_LIMIT_PAGES: limits every chain starts with, as limitPages sets
+   // them: a comma-separated list of account=pages. For holding a service to
+   // a size over a test that was not written to.
+   void limitPagesFromEnvironment()
+   {
+      const char* wanted = std::getenv("PSITEST_LIMIT_PAGES");
+      if (!wanted)
+         return;
+      const std::string_view list{wanted};
+      for (std::size_t pos = 0; pos < list.size();)
+      {
+         const auto end   = std::min(list.find(',', pos), list.size());
+         const auto entry = list.substr(pos, end - pos);
+         pos              = end + 1;
+         const auto eq    = entry.find('=');
+         if (entry.empty())
+            continue;
+         std::uint32_t pages = 0;
+         const auto    digits =
+             eq == std::string_view::npos ? std::string_view{} : entry.substr(eq + 1);
+         const auto parsed =
+             std::from_chars(digits.data(), digits.data() + digits.size(), pages);
+         if (digits.empty() || parsed.ec != std::errc{} ||
+             parsed.ptr != digits.data() + digits.size())
+            throw std::runtime_error("PSITEST_LIMIT_PAGES: '" + std::string(entry) +
+                                     "' is not account=pages");
+         memoryWatch->limit(psibase::AccountNumber{entry.substr(0, eq)}, pages);
+      }
+   }
+
+   // PSITEST_MEMORY_STATS: when a chain is destroyed, a line on stderr for
+   // each service that ran on it since its statistics were last reset (see
+   // MemoryStats for the fields). "1" or "all" names every service, anything
+   // else is a comma-separated list of accounts. For measuring a test
+   // without changing it.
+   void reportMemoryStats()
+   {
+      const char* wanted = std::getenv("PSITEST_MEMORY_STATS");
+      if (!wanted || !*wanted || std::string_view{wanted} == "0")
+         return;
+      const std::string_view list{wanted};
+      const bool             every = list == "1" || list == "all";
+      for (const auto& [service, s] : memoryWatch->all())
+      {
+         const auto account = service.str();
+         bool       named   = every;
+         for (std::size_t pos = 0; !named && pos <= list.size();)
+         {
+            const auto end = std::min(list.find(',', pos), list.size());
+            named          = list.substr(pos, end - pos) == account;
+            pos            = end + 1;
+         }
+         if (!named)
+            continue;
+         std::fprintf(stderr,
+                      "psitest memory: service=%s instances=%llu max_pages=%u initial_pages=%u "
+                      "grown_instances=%llu grown_pages=%llu lowest_touched=%lld "
+                      "highest_touched=%u most_touched=%u\n",
+                      account.c_str(), static_cast<unsigned long long>(s.instances), s.maxPages,
+                      s.initialPages, static_cast<unsigned long long>(s.grownInstances),
+                      static_cast<unsigned long long>(s.grownPages),
+                      s.lowestTouched == psibase::MemoryStats::noAddress
+                          ? -1ll
+                          : static_cast<long long>(s.lowestTouched),
+                      s.highestTouched, s.mostTouched);
+      }
    }
 
    void startBlock(std::optional<psibase::BlockTime> time,
@@ -1590,6 +1667,35 @@ struct callbacks
       return state.result_value.size();
    }
 
+   // What the memory of the instances of `service` came to on this chain
+   // since the statistics were last reset: a packed MemoryStats, for
+   // getResult. An instance is counted when it is discarded: a
+   // transaction's once pushTransaction has returned, a query's once its
+   // request has been answered.
+   uint32_t testerMemoryStats(uint32_t chain_index, uint64_t service)
+   {
+      auto& chain = assert_chain(chain_index, false);
+      state.result_key.clear();
+      state.result_value =
+          psio::to_pssz(chain.memoryWatch->stats(psibase::AccountNumber{service}));
+      return state.result_value.size();
+   }
+
+   void testerResetMemoryStats(uint32_t chain_index)
+   {
+      assert_chain(chain_index, false).memoryWatch->reset();
+   }
+
+   // From now on an instance of `service` on this chain may have at most
+   // `pages` pages of memory; 0xffffffff removes the limit. The chain's
+   // configuration is not changed (MemoryWatch::limit).
+   void testerLimitPages(uint32_t chain_index, uint64_t service, uint32_t pages)
+   {
+      assert_chain(chain_index, false)
+          .memoryWatch->limit(psibase::AccountNumber{service},
+                              pages == 0xffffffffu ? std::nullopt : std::optional{pages});
+   }
+
    uint32_t testerRunAction(uint32_t         chain_index,
                             std::uint32_t    mode,
                             bool             head,
@@ -2050,6 +2156,9 @@ void register_callbacks(wt::runtime<callbacks>& rt)
    rt.add<&callbacks::testerStartBlock>("psibase", "startBlock");
    rt.add<&callbacks::testerFinishBlock>("psibase", "finishBlock");
    rt.add<&callbacks::testerTakeEvents>("psibase", "takeEvents");
+   rt.add<&callbacks::testerMemoryStats>("psibase", "memoryStats");
+   rt.add<&callbacks::testerResetMemoryStats>("psibase", "resetMemoryStats");
+   rt.add<&callbacks::testerLimitPages>("psibase", "limitPages");
    rt.add<&callbacks::checkoutSubjective>("psibase", "checkoutSubjective");
    rt.add<&callbacks::commitSubjective>("psibase", "commitSubjective");
    rt.add<&callbacks::abortSubjective>("psibase", "abortSubjective");

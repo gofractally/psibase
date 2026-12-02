@@ -36,6 +36,16 @@ namespace psibase::tester::raw
    /// The events (gofractally/psibase#2311) of the blocks finished since the
    /// last call: a packed std::vector<EmittedEvent>, read with getResult.
    TESTER_NATIVE(takeEvents) std::uint32_t takeEvents(std::uint32_t chain_index);
+   /// What the linear memory of the instances of `service` came to on this
+   /// chain since the statistics were last reset: a packed MemoryStats, read
+   /// with getResult.
+   TESTER_NATIVE(memoryStats)
+   std::uint32_t memoryStats(std::uint32_t chain_index, std::uint64_t service);
+   TESTER_NATIVE(resetMemoryStats) void resetMemoryStats(std::uint32_t chain_index);
+   /// From now on an instance of `service` on this chain may have at most
+   /// `pages` 64 KiB pages of memory; 0xffffffff removes the limit.
+   TESTER_NATIVE(limitPages)
+   void limitPages(std::uint32_t chain_index, std::uint64_t service, std::uint32_t pages);
    TESTER_NATIVE(runAction)
    std::uint32_t runAction(std::uint32_t chain_index,
                            RunMode       mode,

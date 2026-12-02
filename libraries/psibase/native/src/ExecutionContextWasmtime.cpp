@@ -11,6 +11,7 @@
 
 #include <psibase/NativeFunctions.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <list>
@@ -19,8 +20,10 @@
 #include <optional>
 #include <psibase/ActionContext.hpp>
 #include <psibase/NativeAotCache.hpp>
+#include <psibase/MemoryWatch.hpp>
 #include <psibase/NativeHostFunctions.hpp>
 #include <psibase/PsizamPolicy.hpp>
+#include <psibase/SystemContext.hpp>
 #include <psibase/VmEngine.hpp>
 #include <psibase/WasmtimeHost.hpp>
 #include <psibase/crypto.hpp>
@@ -527,6 +530,12 @@ namespace psibase::vm_wasmtime
       std::optional<wt::interrupter>                         interrupter;
       std::atomic<bool>                                      timedOut    = false;
       bool                                                   initialized = false;
+      // The account this context was made for, and the tester's watch of
+      // instance memory (MemoryWatch.hpp): null on a node.
+      AccountNumber                                          watchedService;
+      MemoryWatch*                                           memoryWatch = nullptr;
+      // The pages the instance's memory had when it was made.
+      std::uint32_t                                          initialPages = 0;
 
       ExecutionContextImpl(TransactionContext& transactionContext,
                            const VMOptions&    vmOptions,
@@ -535,7 +544,9 @@ namespace psibase::vm_wasmtime
           : NativeFunctions{transactionContext.blockContext.db, transactionContext,
                             transactionContext.dbMode},
             vmOptions{vmOptions},
-            cache{cache}
+            cache{cache},
+            watchedService{service},
+            memoryWatch{transactionContext.blockContext.systemContext.memoryWatch.get()}
       {
          auto [ca, db] = getCode(service);
 
@@ -630,13 +641,34 @@ namespace psibase::vm_wasmtime
          return {std::move(*ca), DbId::native};
       }
 
+      // The instance and its memory end here. A memory never shrinks, so
+      // what it is now is the largest it was.
+      ~ExecutionContextImpl()
+      {
+         if (memoryWatch && instance)
+            try
+            {
+               memoryWatch->record(watchedService, initialPages, instance->memory());
+            }
+            catch (...)
+            {
+            }
+      }
+
       // Instantiates the service and runs its initialization with `stack`
       // bytes available: data and element segments, the module's start
       // function, then the service's `start` export.
       void init(std::uint32_t stack)
       {
+         // A test may hold a named service to fewer pages than the chain
+         // allows. It is a limit of this instance only: the module is the
+         // one compiled under the chain's limits.
+         std::uint32_t maxPages = vmOptions.max_pages;
+         if (memoryWatch)
+            if (auto pages = memoryWatch->limit(watchedService))
+               maxPages = std::min(maxPages, *pages);
          wt::instance_limits limits{
-             .max_memory_bytes   = std::uint64_t(vmOptions.max_pages) * 65536,
+             .max_memory_bytes   = std::uint64_t(maxPages) * 65536,
              .max_table_elements = vmOptions.max_table_elements,
          };
          if (poolless)
@@ -658,6 +690,8 @@ namespace psibase::vm_wasmtime
             instance.emplace(runtimes(cache.debug).unpooled(floatProfile), *module, *this,
                              limits);
          }
+         if (memoryWatch)
+            initialPages = static_cast<std::uint32_t>(instance->memory().size() / wasmPageBytes);
          {
             std::lock_guard lock{interruptMutex};
             interrupter.emplace(instance->make_interrupter());

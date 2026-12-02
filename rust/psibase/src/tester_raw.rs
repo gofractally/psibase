@@ -39,6 +39,18 @@ extern "C" {
     /// the last call: a packed `Vec<EmittedEvent>`, read with `getResult`.
     pub fn takeEvents(chain_handle: u32) -> u32;
 
+    /// What the linear memory of the instances of `service` came to on this
+    /// chain since the statistics were last reset: a packed
+    /// [`MemoryStats`](crate::MemoryStats), read with `getResult`.
+    pub fn memoryStats(chain_handle: u32, service: u64) -> u32;
+
+    /// Forgets the memory statistics of every service of this chain.
+    pub fn resetMemoryStats(chain_handle: u32);
+
+    /// From now on an instance of `service` on this chain may have at most
+    /// `pages` 64 KiB pages of memory; `u32::MAX` removes the limit.
+    pub fn limitPages(chain_handle: u32, service: u64, pages: u32);
+
     /// Push a transaction
     ///
     /// `chain_handle` identifies the chain to push to. `transaction/transaction_size`

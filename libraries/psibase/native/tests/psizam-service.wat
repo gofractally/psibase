@@ -33,6 +33,22 @@
         i32.const 388 i32.const 384 i32.load i64.const 2 call $call drop
         br $clear-alt)
     end
+    ;; Grows the memory by two pages and writes at the end of the new
+    ;; memory. Returns what memory.grow returned: the pages before, or -1.
+    local.get $sender i64.const 11 i64.eq
+    if
+      i32.const 0 i32.const 2 memory.grow i32.store
+      i32.const 0 i32.load i32.const -1 i32.ne
+      if i32.const 196604 i32.const 0x5a5a5a5a i32.store end
+      i32.const 0 i32.const 4 call $retval return
+    end
+    ;; Writes one byte at address 40000 and returns the memory's size in pages.
+    local.get $sender i64.const 12 i64.eq
+    if
+      i32.const 40000 i32.const 1 i32.store8
+      i32.const 0 memory.size i32.store
+      i32.const 0 i32.const 4 call $retval return
+    end
     local.get $sender i64.const 4 i64.eq
     if
       i32.const 132 i32.const 128 i32.load i64.const 0 call $call drop

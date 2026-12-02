@@ -531,6 +531,46 @@ impl Chain {
         psio::from_pssz::<Vec<EmittedEvent>>(&get_result_bytes(size)).unwrap()
     }
 
+    /// What the linear memory of the instances of `service` came to on this
+    /// chain since [Chain::reset_memory_stats] was last called, or since the
+    /// chain was made. See [MemoryStats].
+    ///
+    /// A service runs in one instance per transaction (and one per query):
+    /// its memory starts at the size its module declares, serves every
+    /// action and nested call the transaction makes to the service, and is
+    /// discarded with the transaction. An instance is counted when it is
+    /// discarded, so everything pushed or asked before this call is in.
+    ///
+    /// This is a function of the tester only. Nothing a service can observe
+    /// depends on it.
+    pub fn memory_stats(&self, service: AccountNumber) -> MemoryStats {
+        let size = unsafe { tester_raw::memoryStats(self.chain_handle, service.value) };
+        psio::from_pssz::<MemoryStats>(&get_result_bytes(size)).unwrap()
+    }
+
+    /// Forgets the memory statistics of every service. Limits set with
+    /// [Chain::limit_pages] stay.
+    pub fn reset_memory_stats(&self) {
+        unsafe { tester_raw::resetMemoryStats(self.chain_handle) }
+    }
+
+    /// From now on, runs `service` on this chain with at most `pages` 64 KiB
+    /// pages of memory, or with the chain's own limit again if `None`. The
+    /// chain's configuration (`WasmConfigRow`) is not changed and no other
+    /// service is affected.
+    ///
+    /// A service whose module declares more than `pages` then fails wherever
+    /// it is entered ("memory minimum size of N pages exceeds memory
+    /// limits"). One that declares no more runs until it asks for more: the
+    /// `memory.grow` returns -1, as it does at the chain's limit. What the
+    /// test sees then is whatever the service's allocator does with that; a
+    /// Rust service aborts, and the transaction fails.
+    pub fn limit_pages(&self, service: AccountNumber, pages: Option<u32>) {
+        unsafe {
+            tester_raw::limitPages(self.chain_handle, service.value, pages.unwrap_or(u32::MAX))
+        }
+    }
+
     /// Finish a block
     ///
     /// This does nothing if a block isn't currently being produced.
@@ -1094,6 +1134,51 @@ pub struct EmittedEvent {
     pub service: AccountNumber,
     pub kind: u32,
     pub event: Vec<u8>,
+}
+
+/// What the linear memory of one service's instances came to over a span of
+/// a test ([Chain::memory_stats]). Sizes are in 64 KiB pages, addresses in
+/// bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct MemoryStats {
+    /// Instances that ran: each is one transaction (or query) that entered
+    /// the service, however many actions and nested calls it then took.
+    pub instances: u64,
+    /// The largest memory any of them had.
+    pub max_pages: u32,
+    /// The largest memory any of them started with: what the module
+    /// declares. It differs from `max_pages` only if a `memory.grow`
+    /// succeeded.
+    pub initial_pages: u32,
+    /// Instances whose memory was larger when they ended than when they
+    /// started: in each, at least one `memory.grow` succeeded. (The engine
+    /// does not count the calls themselves.)
+    pub grown_instances: u64,
+    /// The pages those instances gained, added up.
+    pub grown_pages: u64,
+    /// The lowest address of a byte that was not zero when an instance
+    /// ended, over all of them; [MemoryStats::NO_ADDRESS] if every memory
+    /// was all zero. In a module whose stack is below its data (how a Rust
+    /// service is linked), the stack used is the stack's top minus this. It
+    /// is a lower bound: a frame that was reserved and never written, or
+    /// written with zeros, does not show.
+    pub lowest_touched: u32,
+    /// One past the highest address of a byte that was not zero when an
+    /// instance ended, over all of them; 0 if every memory was all zero.
+    /// With the heap above data and stack, the heap used is this minus the
+    /// heap's base (the same lower bound).
+    pub highest_touched: u32,
+    /// The most memory any one instance had written when it ended, in
+    /// bytes: its 64-byte blocks that held a byte that was not zero, times
+    /// 64. Stack, data and heap together, wherever they lie. An allocator
+    /// that keeps a record at the end of its memory (dlmalloc does) puts
+    /// `highest_touched` there however little was allocated; this is then
+    /// the better measure of what the instance needed.
+    pub most_touched: u32,
+}
+
+impl MemoryStats {
+    pub const NO_ADDRESS: u32 = u32::MAX;
 }
 
 pub struct ChainResult<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>> {

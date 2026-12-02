@@ -14,6 +14,7 @@
 #include <memory>
 #include <optional>
 #include <psibase/UiEvents.hpp>
+#include <psibase/MemoryWatch.hpp>
 #include <psibase/PsizamPolicy.hpp>
 #include <psibase/NativeAotCache.hpp>
 #include <psibase/NativeFunctions.hpp>
@@ -585,6 +586,124 @@ TEST_CASE("Node execution owns cached backends exclusively and resets each trans
    for (auto bytes : reused)
       CHECK(std::ranges::any_of(compiled,
                                 [&](auto previous) { return bytes.data() == previous.data(); }));
+}
+
+TEST_CASE("A memory watch reports what each service's instances came to and can hold one to fewer pages")
+{
+   // Only the wasmtime engine reports to a watch.
+   if (psibase::vm::selected().name != "wasmtime")
+      return;
+   NativeService fixture;
+   auto          watch       = std::make_shared<psibase::MemoryWatch>();
+   fixture.system.memoryWatch = watch;
+   // The fixture declares one page. Sender 12 writes a byte at 40000 and
+   // returns memory.size; sender 11 returns memory.grow(2) and, if it
+   // succeeded, writes the last four bytes of the memory.
+   const std::uint64_t size = 12, grow = 11;
+   const std::uint32_t refused = 0xffffffffu;
+   auto transaction = [&](auto&& body)
+   {
+      psibase::TransactionContext context{fixture.block, fixture.signedTransaction, fixture.trace,
+                                          psibase::DbMode::transaction()};
+      body(context);
+   };
+
+   // Nothing is counted until an instance has ended.
+   CHECK(watch->stats(fixture.service).instances == 0);
+   CHECK(watch->stats(fixture.service).lowestTouched == psibase::MemoryStats::noAddress);
+
+   // One instance serves every entry into the service within a transaction.
+   transaction(
+       [&](auto& context)
+       {
+          CHECK(NativeService::value(fixture.run(context, size)) == 1);
+          CHECK(NativeService::value(fixture.run(context, size)) == 1);
+          CHECK(NativeService::value(fixture.called(context, fixture.service)) == 8);
+          CHECK(watch->stats(fixture.service).instances == 0);
+       });
+   {
+      auto stats = watch->stats(fixture.service);
+      CHECK(stats.instances == 1);
+      CHECK(stats.maxPages == 1);
+      CHECK(stats.initialPages == 1);
+      CHECK(stats.grownInstances == 0);
+      CHECK(stats.grownPages == 0);
+      // The service's results are written at address 0.
+      CHECK(stats.lowestTouched == 0);
+      CHECK(stats.highestTouched == 40001);
+      // Six 64-byte blocks: the result, the fixture's four data segments
+      // and the byte at 40000.
+      CHECK(stats.mostTouched == 6 * 64);
+   }
+   // A service that did not run has nothing recorded.
+   CHECK(watch->stats(fixture.peer).instances == 0);
+
+   // A grow shows as the instance's final size, and the next instance starts
+   // from the module's declared size again.
+   transaction([&](auto& context) { CHECK(NativeService::value(fixture.run(context, grow)) == 1); });
+   {
+      auto stats = watch->stats(fixture.service);
+      CHECK(stats.instances == 2);
+      CHECK(stats.maxPages == 3);
+      CHECK(stats.initialPages == 1);
+      CHECK(stats.grownInstances == 1);
+      CHECK(stats.grownPages == 2);
+      CHECK(stats.highestTouched == 3 * psibase::wasmPageBytes);
+   }
+   // Two grows in one instance are one instance that grew, by their sum.
+   transaction(
+       [&](auto& context)
+       {
+          CHECK(NativeService::value(fixture.run(context, grow)) == 1);
+          CHECK(NativeService::value(fixture.run(context, grow)) == 3);
+          CHECK(NativeService::value(fixture.run(context, size)) == 5);
+       });
+   {
+      auto stats = watch->stats(fixture.service);
+      CHECK(stats.instances == 3);
+      CHECK(stats.maxPages == 5);
+      CHECK(stats.grownInstances == 2);
+      CHECK(stats.grownPages == 6);
+   }
+
+   watch->reset();
+   CHECK(watch->stats(fixture.service).instances == 0);
+   CHECK(watch->stats(fixture.service).maxPages == 0);
+
+   // Held to two pages, the service's memory.grow(2) is refused; the chain's
+   // own limit is far above. The other service is not held.
+   REQUIRE(psibase::VMOptions{}.max_pages > 3);
+   watch->limit(fixture.service, 2);
+   transaction(
+       [&](auto& context)
+       {
+          CHECK(NativeService::value(fixture.run(context, grow)) == refused);
+          CHECK(NativeService::value(fixture.run(context, size)) == 1);
+          auto request    = fixture.action(grow);
+          request.service = fixture.peer;
+          psibase::ActionTrace result;
+          context.execNonTrxAction(0, request, result);
+          CHECK(NativeService::value(result) == 1);
+       });
+   CHECK(watch->stats(fixture.service).maxPages == 1);
+   CHECK(watch->stats(fixture.service).grownInstances == 0);
+   CHECK(watch->stats(fixture.peer).maxPages == 3);
+   CHECK(watch->stats(fixture.peer).grownInstances == 1);
+
+   // Held below what its module declares, the service cannot be instantiated.
+   watch->limit(fixture.service, 0);
+   transaction(
+       [&](auto& context)
+       {
+          CHECK_THROWS_WITH(fixture.run(context, size),
+                            Catch::Matchers::ContainsSubstring("memory"));
+       });
+
+   // The limit was the instance's, not the module's: without it the same
+   // compiled module grows as before.
+   watch->limit(fixture.service, std::nullopt);
+   transaction([&](auto& context) { CHECK(NativeService::value(fixture.run(context, grow)) == 1); });
+   CHECK(watch->stats(fixture.service).maxPages == 3);
 }
 
 TEST_CASE("Native config writes reject VM limits that cannot be instantiated")

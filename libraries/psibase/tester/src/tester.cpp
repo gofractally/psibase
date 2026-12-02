@@ -481,6 +481,22 @@ std::vector<psibase::EmittedEvent> psibase::TestChain::takeEvents()
    return psio::from_pssz<std::vector<EmittedEvent>>(getResult(size));
 }
 
+psibase::MemoryStats psibase::TestChain::memoryStats(AccountNumber service)
+{
+   auto size = tester::raw::memoryStats(id, service.value);
+   return psio::from_pssz<MemoryStats>(getResult(size));
+}
+
+void psibase::TestChain::resetMemoryStats()
+{
+   tester::raw::resetMemoryStats(id);
+}
+
+void psibase::TestChain::limitPages(AccountNumber service, std::optional<std::uint32_t> pages)
+{
+   tester::raw::limitPages(id, service.value, pages.value_or(0xffffffffu));
+}
+
 void psibase::TestChain::finishBlock()
 {
    tester::raw::finishBlock(id);

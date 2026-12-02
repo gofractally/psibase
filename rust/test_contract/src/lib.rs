@@ -41,6 +41,14 @@ mod service {
         out
     }
 
+    /// Holds `bytes` bytes of heap at once, every one written, and returns
+    /// their sum. For the tester's measurement of a service's memory.
+    #[action]
+    fn hold(bytes: u32) -> u64 {
+        let held = std::hint::black_box(vec![0xa5u8; bytes as usize]);
+        held.iter().map(|b| *b as u64).sum()
+    }
+
     #[action]
     #[allow(non_snake_case)]
     fn serveSys(request: HttpRequest) -> Option<HttpReply> {
@@ -228,6 +236,70 @@ fn test1(chain: psibase::Chain) -> Result<(), psibase::Error> {
 
     println!("{}", Wrapper::push(&chain).add(9, 8).trace);
 
+    Ok(())
+}
+
+/// The tester reports what a service's memory came to, and can hold a named
+/// service to fewer pages than the chain allows.
+#[psibase::test_case(packages("test_contract"))]
+fn memory_is_measured_and_can_be_limited(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    use psibase::*;
+    const HELD: u32 = 4 << 20;
+    const SUM: u64 = 0xa5 * HELD as u64;
+    let example = account!("example");
+
+    // Whatever installing the package ran is not this test's.
+    chain.reset_memory_stats();
+    assert_eq!(chain.memory_stats(example).instances, 0);
+
+    // A small action runs in the memory the module declares.
+    assert_eq!(Wrapper::push(&chain).add(3, 4).get()?, 7);
+    let small = chain.memory_stats(example);
+    println!("after add: {small:?}");
+    assert_eq!(small.instances, 1);
+    assert!(small.initial_pages > 0);
+    assert_eq!(small.max_pages, small.initial_pages);
+    assert_eq!((small.grown_instances, small.grown_pages), (0, 0));
+    assert!(small.lowest_touched < small.highest_touched);
+    assert!(small.highest_touched <= small.max_pages * 65536);
+    assert!(small.most_touched > 0);
+    assert!(small.most_touched <= small.highest_touched - small.lowest_touched + 128);
+    let declared = small.initial_pages;
+
+    // One that holds 4 MiB grows it by at least that, and is seen to.
+    assert_eq!(Wrapper::push(&chain).hold(HELD).get()?, SUM);
+    let large = chain.memory_stats(example);
+    println!("after hold: {large:?}");
+    assert_eq!(large.instances, 2);
+    assert_eq!(large.initial_pages, declared);
+    assert!(large.max_pages >= declared + HELD / 65536);
+    assert_eq!(large.grown_instances, 1);
+    assert_eq!(large.grown_pages, (large.max_pages - declared) as u64);
+    assert!(large.highest_touched > HELD);
+    assert!(large.most_touched >= HELD);
+
+    // Held to what it declares, the service still runs what fits and is
+    // refused the rest. The next instance starts at the declared size again.
+    chain.reset_memory_stats();
+    chain.limit_pages(example, Some(declared));
+    assert_eq!(Wrapper::push(&chain).multiply(3, 4).get()?, 12);
+    let refused = Wrapper::push(&chain).hold(HELD).get();
+    println!("hold at the declared size: {refused:?}");
+    assert!(refused.is_err());
+    let held = chain.memory_stats(example);
+    assert_eq!(held.instances, 2);
+    assert_eq!(held.max_pages, declared);
+    assert_eq!(held.grown_instances, 0);
+
+    // Held below what it declares, it cannot be instantiated at all.
+    chain.limit_pages(example, Some(declared - 1));
+    let refused = Wrapper::push(&chain).add(1, 1).get();
+    println!("add below the declared size: {refused:?}");
+    assert!(refused.is_err());
+
+    // Without the limit it grows as before: nothing about the chain changed.
+    chain.limit_pages(example, None);
+    assert_eq!(Wrapper::push(&chain).hold(HELD).get()?, SUM);
     Ok(())
 }
 
