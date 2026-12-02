@@ -60,6 +60,7 @@ pub enum HttpStatus {
     MethodNotAllowed = 405,
     NotAcceptable = 406,
     UnsupportedMediaType = 415,
+    TooManyRequests = 429,
     InternalServerError = 500,
     ServiceUnavailable = 503,
 }
