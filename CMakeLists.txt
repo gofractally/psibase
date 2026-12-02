@@ -407,6 +407,49 @@ file(GLOB plugin-wit LIST_DIRECTORIES false ${CMAKE_CURRENT_SOURCE_DIR}/packages
 
 # Build each component
 include(libraries/psibase/sdk/rs-components.cmake)
+# The modules of the client-plugin system
+# (doc/src/specifications/app-architecture/client-plugins.md).
+#
+# `supervisor.wasm`: the broker of rust/psibase_broker for a host that is not
+# Rust (a browser). It goes in the Supervisor package, beside the UI.
+set(SUPERVISOR_WASM ${COMPONENT_BIN_DIR}/supervisor.wasm)
+ExternalProject_Add(SupervisorWasm
+    SOURCE_DIR          ${CMAKE_CURRENT_SOURCE_DIR}/rust
+    CONFIGURE_COMMAND   ""
+    BUILD_COMMAND       cargo build -r -p psibase_broker --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/rust/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/rust
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_BINARY_DIR}/rust/wasm32-unknown-unknown/release/psibase_broker.wasm ${SUPERVISOR_WASM}
+    BUILD_BYPRODUCTS    ${SUPERVISOR_WASM}
+    BUILD_ALWAYS        1
+    INSTALL_COMMAND     ""
+)
+
+# Each app's `/client-plugin.wasm`: built for wasm32-wasip1 (the `psibase`
+# crate needs it) and put where the app's package takes its site's files
+# from, `<App>/client-plugin/dist/client-plugin.wasm`.
+set(CLIENT_PLUGIN_APPS Tokens2:tokens2 Symbol:symbol Nft:nft Sites:sites Profiles:profiles)
+set(CLIENT_PLUGIN_BUILD cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
+set(CLIENT_PLUGIN_COPIES "")
+set(CLIENT_PLUGIN_FILES "")
+foreach(APP_TUPLE ${CLIENT_PLUGIN_APPS})
+    string(REGEX REPLACE "^([^:]+):([^:]+)$" \\1 APP_DIR ${APP_TUPLE})
+    string(REGEX REPLACE "^([^:]+):([^:]+)$" \\2 APP_CRATE ${APP_TUPLE})
+    set(CLIENT_PLUGIN_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/${APP_DIR}/client-plugin/dist/client-plugin.wasm)
+    list(APPEND CLIENT_PLUGIN_BUILD -p ${APP_CRATE}-client-plugin)
+    list(APPEND CLIENT_PLUGIN_COPIES COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/${APP_DIR}/client-plugin/dist)
+    list(APPEND CLIENT_PLUGIN_COPIES COMMAND ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-wasip1/release/${APP_CRATE}_client_plugin.wasm ${CLIENT_PLUGIN_FILE})
+    list(APPEND CLIENT_PLUGIN_FILES ${CLIENT_PLUGIN_FILE})
+    set(ClientPlugin_FILE_${APP_CRATE} ${CLIENT_PLUGIN_FILE})
+endforeach()
+ExternalProject_Add(ClientPlugins
+    SOURCE_DIR          ${CMAKE_CURRENT_SOURCE_DIR}/packages/user
+    CONFIGURE_COMMAND   ""
+    BUILD_COMMAND       ${CLIENT_PLUGIN_BUILD}
+    ${CLIENT_PLUGIN_COPIES}
+    BUILD_BYPRODUCTS    ${CLIENT_PLUGIN_FILES}
+    BUILD_ALWAYS        1
+    INSTALL_COMMAND     ""
+)
+
 add_rs_component(packages/user/CommonApi/common/packages/component-parser:ComponentParser component_parser.wasm wasm32-unknown-unknown)
 add_dependencies(CommonApiCommonLib_js ComponentParser)
 
@@ -650,6 +693,7 @@ cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Symbol.psi
     PATH packages/user/Symbol
     TARGET_DIR ${USER_WORKSPACE_TARGET}
+    DEPENDS ClientPlugins
 )
 
 cargo_psibase_package(
@@ -688,6 +732,7 @@ cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Profiles.psi
     PATH packages/user/Profiles
     TARGET_DIR ${USER_WORKSPACE_TARGET}
+    DEPENDS ClientPlugins
 )
 
 cargo_psibase_package(
@@ -707,6 +752,7 @@ cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Nft.psi
     PATH packages/user/Nft
     TARGET_DIR ${USER_WORKSPACE_TARGET}
+    DEPENDS ClientPlugins
 )
 
 cargo_psibase_package(
@@ -728,7 +774,7 @@ cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Tokens2.psi
     PATH packages/user/Tokens2
     TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ${Tokens2_js_DEP}
+    DEPENDS ${Tokens2_js_DEP} ClientPlugins
 )
 
 
@@ -1086,6 +1132,7 @@ psibase_package(
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/Sites-schema.json
         SERVER sites
         DATA ${Plugins_OUTPUT_FILE_sites} /plugin.wasm
+        DATA ${ClientPlugin_FILE_sites} /client-plugin.wasm
     DEPENDS wasm
     DEPENDS ${Plugins_DEP}
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "BrotliSvc(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)"
@@ -1235,7 +1282,8 @@ psibase_package(
     POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Supervisor/postinstall.json
     SERVICE supervisor
         DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Supervisor/ui/dist/* /
-    DEPENDS ${Supervisor_js_DEP}
+        DATA ${SUPERVISOR_WASM} /supervisor.wasm
+    DEPENDS ${Supervisor_js_DEP} SupervisorWasm ${SUPERVISOR_WASM}
 )
 
 psibase_package(
