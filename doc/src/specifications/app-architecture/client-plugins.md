@@ -246,6 +246,15 @@ transpiling in a browser. The typed interface is the psio schema.
     store, and a client plugin's transaction is handed to it (`Supervisor.hostSubmit`). The
     vault as its own origin (`vault.<network>`, running `vault.wasm`) is the design and is
     not built.
+  - *What stands between a page and the key* (`host/frame.ts`, then `Supervisor.hostSubmit`):
+    the page's app is read from the origin of the window that posted, never from a message;
+    the broker writes each action's service as the plugin's own that added it, and marks a
+    transaction that crosses apps as needing confirmation; the frame refuses every
+    transaction that needs confirmation (there is no surface to ask on yet) and every
+    unconfirmed one with an action that is not the page's own app's; `hostSubmit` requires
+    that the key store has the app entered as the same account the host was started for,
+    and has each action added by `transact` as its own service. A transaction an add fails in
+    is not sent: nothing is finished, and the next call starts by emptying what is open.
 - **Signing in to `clpsi` with an account made by passkey in a browser** is a hand-off as
   `gh auth login` does: the terminal shows a link and a code; the sign-in page seals the
   account's active key to a one-time key and delivers it to a port on `127.0.0.1`. The next
@@ -535,8 +544,14 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
 - `packages/user/Supervisor/ui/src/host/`: `supervisor.wasm` driven as wasm (it had only been
   linked natively before), a client plugin over the plain boundary with the six inert WASI
   imports, the one event socket (packed, not JSON), persistent tables in IndexedDB with
-  binding to an adapter, and the frame's side: identity remembered so that a page is answered
-  without one legacy plugin being fetched, a transaction signed by the legacy key store.
+  binding to an adapter, and the frame's side: who is signed in from the device's record and
+  their token from the legacy key store each time a host starts, a transaction signed by the
+  legacy key store.
+- **Nothing of a credential is kept at rest by the host.** The token is read from the legacy
+  store when a host starts and held in memory. What the host does keep is named in
+  `host/storage-keys.ts` (the plugins' persistent tables, in IndexedDB, keyed by chain, user
+  and app), and `clearHostState(app?)` there removes it: all of it when the browser is signed
+  out or the network's chain id changes, one app's when one app is signed out.
 - `clientPlugin()` in common-lib: calls, events, state, sessions, `onPresent`.
 - **Not built in the browser:** the shared worker and the elected tab (each tab has its own
   host); the vault as its own origin; the question to the user for a transaction that crosses
