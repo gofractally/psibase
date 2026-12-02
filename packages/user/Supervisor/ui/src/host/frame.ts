@@ -41,7 +41,7 @@ import { failure } from "./events";
 import { makeDeps } from "./deps";
 import workerUrl from "./worker.ts?worker&url";
 import { type Channel, ClientHost, type Payload, type SubmitRequest } from "./host";
-import { APP_PLACEHOLDER, type FromHost, type HostLike, type ToHost, remoteHost } from "./remote";
+import { APP_PLACEHOLDER, type FromHost, type HostLike, type ToHost, memoryPorts, remoteHost, serveHost } from "./remote";
 import { HOST_IDENTITY_KEY } from "./storage-keys";
 
 /** What the legacy supervisor does for the host. */
@@ -51,8 +51,6 @@ export type Legacy = {
     /** One transaction of these actions as `user`, signed by the key store; resolves when the node has it in a block. */
     submit(origin: string, user: string, actions: { service: string; method: string; data: Uint8Array }[]): Promise<void>;
 };
-
-type Identity = { user: string; token: string | undefined };
 
 type Page = {
     channel: Channel;
@@ -74,12 +72,6 @@ export const createClientPluginHost = (legacy: Legacy) => {
     } catch {
         /* storage refused: there is nothing to remove then */
     }
-
-    const identityOf = async (app: string, origin: string): Promise<Identity> => {
-        if (!accountFor(app)) return { user: "", token: loadGuestSession()?.token };
-        const { user, token } = await legacy.identity(origin);
-        return user ? { user, token } : { user: "", token: loadGuestSession()?.token };
-    };
 
     /** Has a client plugin's transaction signed by the key store, for the page at `origin`. */
     const sign = (origin: string, user: string) => async (request: SubmitRequest) => {
@@ -107,27 +99,52 @@ export const createClientPluginHost = (legacy: Legacy) => {
         return { id: "" };
     };
 
-    /** A host in this frame: where there is no SharedWorker, or when asked for (`?host=frame` in tests). */
-    const local = async (identity: Identity, origin: string): Promise<HostLike> =>
-        new ClientHost(
-            await makeDeps({
-                user: identity.user,
-                token: () => identity.token,
-                chain: await chainIdPromise,
-                session: Date.now(),
-                sibling: (app, path) => siblingUrl(null, app, path),
-                submit: sign(origin, identity.user),
-                refused: () => void renew(identity.user),
-                log: (line) => console.debug(`client host: ${line}`),
-            }),
-        );
+    /** This frame's hello: a guest's token is at hand; a user's is read from the key store only if the host asks. */
+    const greeting = async (user: string, lock: string) =>
+        ({
+            t: "hello",
+            user,
+            token: user ? undefined : loadGuestSession()?.token,
+            chain: await chainIdPromise,
+            siblingTemplate: siblingUrl(null, APP_PLACEHOLDER, "/"),
+            lock,
+        }) as const;
+    /** The user's token from the key store, if the key store still has this page's app entered as `user`. */
+    const tokenOf = (origin: string, user: string) => async () => {
+        const now = await legacy.identity(origin);
+        return now.user === user ? now.token : undefined;
+    };
+    const refusedFrame = (reason: string) => console.error(`client host: the host refused this frame: ${reason}`);
+
+    /** A host in this frame: where there is no SharedWorker, or when asked for (`?host=frame` in tests). The same messages, with both ends here. */
+    const local = async (user: string, origin: string): Promise<HostLike> => {
+        const ports = memoryPorts();
+        serveHost(
+            async (hello, services) =>
+                new ClientHost(
+                    await makeDeps({
+                        user: hello.user,
+                        token: services.token,
+                        chain: hello.chain,
+                        session: Date.now(),
+                        sibling: (app, path) => siblingUrl(null, app, path),
+                        submit: services.submit,
+                        refused: services.refused,
+                        log: (line) => console.debug(`client host: ${line}`),
+                    }),
+                ),
+            // This frame is gone when its host is.
+            () => undefined,
+        )(ports.host);
+        return remoteHost(ports.frame, await greeting(user, ""), sign(origin, user), tokenOf(origin, user), refusedFrame);
+    };
 
     /** PLAN A: the user's one host, in a SharedWorker shared by their tabs. */
-    const shared = async (identity: Identity, origin: string): Promise<HostLike> => {
+    const shared = async (user: string, origin: string): Promise<HostLike> => {
         const chain = await chainIdPromise;
         // The worker's script, built as a chunk of its own; its name is
         // what makes it one per user and chain.
-        const worker = new SharedWorker(workerUrl, { name: `psibase-client-host:${chain}:${identity.user}` });
+        const worker = new SharedWorker(workerUrl, { name: `psibase-client-host:${chain}:${user}` });
         // Held for as long as this frame lives: the host learns that it is gone.
         const lock = `psibase-client-host-frame:${crypto.randomUUID()}`;
         void navigator.locks.request(lock, () => new Promise<void>(() => undefined));
@@ -137,23 +154,10 @@ export const createClientPluginHost = (legacy: Legacy) => {
                 post: (message: ToHost) => worker.port.postMessage(message),
                 onMessage: (handler) => worker.port.addEventListener("message", (e: MessageEvent<FromHost>) => handler(e.data)),
             },
-            {
-                t: "hello",
-                user: identity.user,
-                token: identity.token,
-                chain,
-                siblingTemplate: siblingUrl(null, APP_PLACEHOLDER, "/"),
-                lock,
-            },
-            sign(origin, identity.user),
-            // The node refused the token the host holds: what the key store
-            // has for this page's app now, if it is still the same account.
-            async () => {
-                const app = serviceFromOrigin(origin);
-                const now = app ? await identityOf(app, origin) : undefined;
-                return now && now.user === identity.user ? now.token : undefined;
-            },
-            (reason) => console.error(`client host: the shared host refused this frame: ${reason}`),
+            await greeting(user, lock),
+            sign(origin, user),
+            tokenOf(origin, user),
+            refusedFrame,
         );
     };
 
@@ -162,44 +166,32 @@ export const createClientPluginHost = (legacy: Legacy) => {
         !!navigator.locks?.request &&
         new URLSearchParams(window.location.search).get("host") !== "frame";
 
-    const hostFor = async (identity: Identity, origin: string): Promise<HostLike> => {
-        const existing = hosts.get(identity.user);
+    const hostFor = async (user: string, origin: string): Promise<HostLike> => {
+        const existing = hosts.get(user);
         if (existing) return existing;
         let host: HostLike;
         if (useWorker) {
             try {
-                host = await shared(identity, origin);
+                host = await shared(user, origin);
             } catch (e) {
                 console.warn("client host: no shared worker here, the host runs in this frame:", e);
-                host = await local(identity, origin);
+                host = await local(user, origin);
             }
-        } else host = await local(identity, origin);
+        } else host = await local(user, origin);
         // Made while this one waited.
-        const raced = hosts.get(identity.user);
+        const raced = hosts.get(user);
         if (raced) {
             host.end();
             return raced;
         }
-        hosts.set(identity.user, host);
+        hosts.set(user, host);
         return host;
     };
 
-    /** The node refused `user`'s token: the host is over; its pages are entered again. */
-    const renew = async (user: string) => {
-        const host = hosts.get(user);
-        if (!host) return;
-        hosts.delete(user);
-        const mine = [...pages.values()].filter((p) => p.host === host);
-        host.end();
-        for (const page of mine) {
-            page.host = undefined;
-            await enter(page).catch(() => undefined);
-        }
-    };
-
+    // Who the page's app is entered as is the device's record: no plugin is
+    // loaded to learn it. The token is read only if the host asks for it.
     const enter = async (page: Page) => {
-        const identity = await identityOf(page.channel.app, page.origin);
-        const host = await hostFor(identity, page.origin);
+        const host = await hostFor(accountFor(page.channel.app) || "", page.origin);
         if (page.closed) return;
         page.host = host;
         host.attach(page.channel);

@@ -270,7 +270,10 @@ transpiling in a browser. The typed interface is the psio schema.
   - ***Plan A, built:* a shared worker per signed-in user** (`host/worker.ts`, named for the
     chain and the user): one set of plugins and ONE event socket for all of that user's tabs.
     A tab's frame connects to it and relays (`host/remote.ts`); an event a plugin emits
-    reaches every tab's page of that app. The worker ends when its last tab is gone, so
+    reaches every tab's page of that app. A frame says who its page's app is entered as
+    (the device's record) and the host says whether it needs that user's token: only the
+    FIRST frame of a user reads the key store; a second tab, or a later page, loads nothing
+    to learn who it is. The worker ends when its last tab is gone, so
     nothing may assume the host survives a navigation. A frame's port has no "closed" event:
     each frame holds a Web Lock for as long as it lives and the worker is granted that lock
     exactly when the frame is gone.
@@ -298,6 +301,16 @@ transpiling in a browser. The typed interface is the psio schema.
     newest token any of that user's frames states. If the node ever binds a token to an app
     host, `host/deps.ts` is the one place that sends it (`sibling(app, ...)` with the
     `Authorization` header) and would send each app its own.
+  - *When the node no longer takes the token* (it was retired: the user signed out
+    elsewhere), the host asks its frames for it again, at most once in five seconds. A
+    frame that states a DIFFERENT token (somebody signed in again, in any tab) is believed:
+    the host's socket is made again as that token says and every plugin subscribes again.
+    If none does within three seconds the session is OVER: every page is told so (its state
+    says nobody is signed in, with a reason that begins `signed-out:`; `onSession` fires
+    and what was open is rejected), the socket is closed, and the refused token is
+    forgotten and never taken again. Nothing is retried in a loop. When a frame later
+    states another token, a new host starts and every page still attached is served by it
+    with no reload.
   - *What stands between a page and the key* (`host/frame.ts`, then `Supervisor.hostSubmit`):
     the page's app is read from the origin of the window that posted, never from a message;
     the broker writes each action's service as the plugin's own that added it, and marks a
@@ -309,7 +322,10 @@ transpiling in a browser. The typed interface is the psio schema.
     itself establishes WHICH PAGE asked (`pageThatAsked`, `host.ts`): a transaction is signed
     only for a page that has a call of its own open, it goes to the frame that owns that
     page and to no other frame, and if that frame is gone it is refused, not sent elsewhere.
-    A transaction a plugin starts of its own accord (from an event or a timer) is refused. A transaction an add fails in
+    The broker says which of the calls the host started a transaction answers
+    (`HostCall.root`), and the host knows which page made that call, so two tabs of one app
+    in the middle of a command each get their own. A transaction with no page's call at its
+    root (one a plugin starts of its own accord, from an event or a timer) is refused. A transaction an add fails in
     is not sent: nothing is finished, and the next call starts by emptying what is open.
 - **Signing in to `clpsi` with an account made by passkey in a browser** is a hand-off as
   `gh auth login` does: the terminal shows a link and a code; the sign-in page seals the

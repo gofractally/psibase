@@ -200,8 +200,14 @@ await step("loaded again, the page is live as the user and answered (the token i
 await step("a second tab of the same user is served by the SAME host: one session, and an event of the plugin reaches both", async () => {
     const other = await context.newPage();
     watch(other);
+    requests.length = 0;
     await harness("tokens2", other);
     const [mine, theirs] = [await page.evaluate(() => window.live()), await other.evaluate(() => window.live())];
+    await other.evaluate(() => window.plugin.call("balances", window.page1));
+    // The host already has the user's token: the second tab reads no key
+    // store, so it fetches no legacy plugin file and asks no query of its own.
+    const secondTab = `${requests.length} requests, ${legacyPluginRequests().length} legacy plugin files, ${requests.filter((u) => /\/graphql/.test(u)).length} queries`;
+    expect(legacyPluginRequests().length === 0, `the second tab fetched legacy plugin files: ${legacyPluginRequests().slice(0, 3).join(" ")}`);
     expect(theirs.status === "live" && theirs.user === A, `the second tab's state is ${JSON.stringify(theirs)}`);
     expect(mine.session === theirs.session, `two hosts: sessions ${mine.session} and ${theirs.session}`);
     await other.evaluate(() => (window.events.length = 0));
@@ -217,7 +223,7 @@ await step("a second tab of the same user is served by the SAME host: one sessio
     // The first tab goes on when the second is gone.
     const got = await page.evaluate(() => window.plugin.call("balances", window.page1));
     expect(got.edges.find((e) => e.node.token.id === 1)?.node.amount === "98.0000", "the first tab's balance is not 98.0000");
-    return `session ${mine.session}`;
+    return `session ${mine.session}; the second tab: ${secondTab}`;
 });
 
 await step("clearHostState(), as sign-out will call it, while a tab's host holds the tables open: it resolves at once with the database gone, and the host goes on", async () => {

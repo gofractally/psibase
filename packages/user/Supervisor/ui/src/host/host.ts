@@ -105,16 +105,20 @@ export const fromHex = (hex: string) => {
 };
 
 /**
- * The ONE page of `origin`'s app that has a call open, among the channels
- * of the calls that are open; or why there is none (a sentence). This is
- * what the host knows of who asked, without the broker's word.
+ * The page a transaction is signed for: the one whose OWN call, still open,
+ * is at the root of the chain the broker says the transaction belongs to
+ * (`root`: the number the host itself got when that page's call entered the
+ * broker). Or why there is none (a sentence): no page's call is at its root
+ * (a plugin acting of its own accord, from an event or a timer), that call
+ * is no longer open, or its page is not of the app the broker names as the
+ * origin. The host knows which page made which call without the broker.
  */
-export const pageThatAsked = (open: Channel[], origin: string): Channel | string => {
-    const asking = new Set(open.filter((c) => c.app === origin));
-    if (asking.size === 1) return [...asking][0];
-    return asking.size
-        ? `more than one page of ${origin} has a call open: which one asked for this transaction is not known`
-        : `no page of ${origin} asked for this transaction`;
+export const pageThatAsked = (open: ReadonlyMap<number, { channel: Channel }>, root: number, origin: string): Channel | string => {
+    if (!root) return `no page asked for this transaction`;
+    const asked = open.get(root);
+    if (!asked) return `the call this transaction answers is no longer open`;
+    if (asked.channel.app !== origin) return `a page of ${asked.channel.app} asked, and the transaction is said to start at ${origin}`;
+    return asked.channel;
 };
 
 type Sub = { call: number; app: string; answered: number | undefined; head: boolean };
@@ -347,15 +351,12 @@ export class ClientHost {
                 return;
             }
             case "submit": {
-                // WHICH PAGE asked is established here, without the broker:
-                // a transaction is signed only for a page that has a call
-                // of its own open, and that page's app must be the app the
-                // broker says started it. A transaction that no page's
-                // open call accounts for (one a plugin starts from an event
-                // or a timer) is refused; so is one that two pages of the
-                // app could each have started, since the broker does not
-                // yet say which call a host call belongs to.
-                const channel = pageThatAsked([...this.open.values()].map((o) => o.channel), call.origin);
+                // WHICH PAGE asked is established here: the broker says which
+                // of the calls the host started this transaction answers
+                // (`root`), and the host knows which page made that call.
+                // A transaction no page's open call accounts for (one a
+                // plugin starts from an event or a timer) is refused.
+                const channel = pageThatAsked(this.open, call.root, call.origin);
                 if (typeof channel === "string") return this.fail(id, failure("host", channel));
                 // The broker's own record: its bytes are hex text or a list of numbers.
                 const actions = (args.actions as { service: string; method: string; data: string | number[] }[]).map((a) => ({

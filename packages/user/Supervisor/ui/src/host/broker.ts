@@ -17,6 +17,12 @@ export type HostCall = {
     app: string;
     /** The app whose view started the chain of requests this belongs to. */
     origin: string;
+    /**
+     * The `request` of the page's call at the root of the chain this
+     * belongs to; 0: no page's call is at its root (the plugin acts of its
+     * own accord).
+     */
+    root: number;
     method: string;
     json: string;
     /** Nothing is to be answered. */
