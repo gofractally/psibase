@@ -142,8 +142,9 @@ pub fn refill_funds() -> Result<u64, Error> {
         return Ok(0);
     };
 
-    let balances = TokensPlugin::helpers::get_user_balances()?;
-    let Some(row) = balances.into_iter().find(|row| row.token_id == token_id) else {
+    // The one token's balance, by its key: a list of the user's balances is a
+    // page of them, and the billing token need not be on the first.
+    let Some(row) = TokensPlugin::helpers::get_user_balance(token_id)? else {
         return Ok(0);
     };
 
