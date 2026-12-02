@@ -146,8 +146,16 @@ export const createClientPluginHost = (legacy: Legacy) => {
         // what makes it one per user and chain.
         const worker = new SharedWorker(workerUrl, { name: `psibase-client-host:${chain}:${user}` });
         // Held for as long as this frame lives: the host learns that it is gone.
+        // It is HELD before the host is told its name: a host that asked for
+        // it first would be granted it at once and take this frame for gone
+        // (its pages would be told their state and then nothing more).
         const lock = `psibase-client-host-frame:${crypto.randomUUID()}`;
-        void navigator.locks.request(lock, () => new Promise<void>(() => undefined));
+        await new Promise<void>((held) => {
+            void navigator.locks.request(lock, () => {
+                held();
+                return new Promise<void>(() => undefined);
+            });
+        });
         worker.port.start();
         return remoteHost(
             {
