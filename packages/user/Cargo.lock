@@ -1451,24 +1451,10 @@ name = "ethbridge-pkg"
 version = "0.29.0"
 dependencies = [
  "ethbridge",
- "ethbridge-plugin",
  "ethrelay",
  "r-ethbridge",
  "signing-pkg",
  "verify-eth",
-]
-
-[[package]]
-name = "ethbridge-plugin"
-version = "0.29.0"
-dependencies = [
- "ethbridge",
- "ethrelay-core",
- "psibase",
- "psio",
- "serde",
- "serde_json",
- "wit-bindgen-rt",
 ]
 
 [[package]]
