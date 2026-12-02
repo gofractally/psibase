@@ -70,3 +70,14 @@ Besides that: Supervisor (`supervisor.<root>`) frames `/frame.html` and sends
 visitors to `/passkey.html`; the link a terminal client prints names
 `supervisor.<root>/cli-login.html`, which only sends the visitor on to the
 vault's page with the fragment as it came.
+
+## Updating the site by hand
+
+A packaged install sets the pages' policies after the files (`postinstall.json`).
+Uploading the site by hand (`psibase upload -r -S vault dist /`) does not: a
+file uploaded again loses the policy of its own path and is served the
+site-wide one, which forbids framing and form posts. `/frame.html` then
+cannot be framed by Supervisor (sign-up stalls at the passkey) and
+`/cli-login.html` cannot deliver to a terminal. After any upload by hand, push
+the three `setcsp` actions of `postinstall.json` again. This holds until
+gofractally/psibase#2369 is fixed (a path's policy belonging to the path).
