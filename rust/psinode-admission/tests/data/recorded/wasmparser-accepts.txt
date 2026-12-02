@@ -1,0 +1,36 @@
+1	branch hint count exceeds section: branch hint count exceeds section
+2	branch hint func count exceeds section: branch hint func count exceeds section
+3	conflicting psizam.execution profiles: conflicting psizam.execution profiles
+4	function multi-value return byte size exceeds implementation limit (N): function multi-value return byte size exceeds implementation limit (N)
+4	guarded_ptr not advanced: guarded_ptr not advanced
+6	invalid psizam.execution payload: invalid psizam.execution payload
+19	invalid value type for select: invalid value type for select
+3	load offset too large.: load offset too large.
+6	memory.copy must end with NxN NxN: memory.copy must end with NxN NxN
+2	memory.fill must end with NxN: memory.fill must end with NxN
+3	memoryN offset too large: memoryN offset too large
+10	memoryN-vN requires one fixed N KiB wasmN memory: memoryN-vN requires one fixed N KiB wasmN memory
+46	native WASM does not support shared or memoryN resources
+51	native WASM does not support typed function references
+2	native WASM exceeds max_block_params: N is more than N
+8	native WASM exceeds max_br_table_elements: Too many labels in br_table: Too many labels in br_table
+2	native WASM exceeds max_element_section_elements: N is more than N
+3	native WASM exceeds max_export_section_elements: N is more than N
+4	native WASM exceeds max_func_local_bytes: local variable limit exceeded: local variable limit exceeded
+8	native WASM exceeds max_function_locals: N is more than N
+9	native WASM exceeds max_function_params: N is more than N
+46	native WASM exceeds max_function_results: N is more than N
+2	native WASM exceeds max_function_section_elements: N is more than N
+4	native WASM exceeds max_import_section_elements: N is more than N
+8	native WASM exceeds max_nested_structures: nested structures validation failure: nested structures validation failure
+6	native WASM exceeds max_pages: N is more than N
+5	native WASM exceeds max_symbol_bytes: N is more than N
+17	native WASM exceeds max_table_elements: N is more than N
+491	native WASM exceeds max_table_section_elements: N is more than N
+2	native WASM exceeds max_type_section_elements: N is more than N
+1932	native WASM permits function imports only
+34	native WASM requires a funcref table
+1	overbounding pointer: overbounding pointer
+3	pointer out of bounds: pointer out of bounds
+22	typed references not enabled: typed references not enabled
+4	unsupported psizam.execution profile: unsupported psizam.execution profile

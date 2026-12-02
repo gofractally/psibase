@@ -3945,6 +3945,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "psinode-admission"
+version = "0.29.0"
+dependencies = [
+ "wasmparser 0.263.0",
+]
+
+[[package]]
 name = "psinode-difftest"
 version = "0.29.0"
 dependencies = [
@@ -6069,6 +6076,16 @@ dependencies = [
  "indexmap",
  "semver",
  "serde",
+]
+
+[[package]]
+name = "wasmparser"
+version = "0.263.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4f5fa0a054ae153606df820eb0a84213e28cda41bbe04ba2628e71b6ba100fcb"
+dependencies = [
+ "bitflags 2.11.0",
+ "indexmap",
 ]
 
 [[package]]
