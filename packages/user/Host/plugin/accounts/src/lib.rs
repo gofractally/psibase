@@ -8,6 +8,9 @@ mod import;
 use db::{apps_table::AppsTable, user_table::UserTable};
 /// App id for Host plugins and UI (no on-chain service).
 pub(crate) const HOST_APP: &str = "host";
+/// The token wallet, the one app that may ask `entered-as-me`.
+pub(crate) const WALLET_APP: &str = "tokens2";
+use errors::ErrorType::Unauthorized;
 use errors::ErrorType::NotConnected;
 use helpers::*;
 
@@ -70,6 +73,22 @@ impl ActiveApp for HostAccounts {
         Prompt::prompt("connect", None);
 
         Ok(())
+    }
+
+    fn entered_as_me(app: String) -> Result<bool, Error> {
+        // The wallet's own page asks, and nobody for it: not another app's
+        // page, and not the wallet's plugin when another app's page called
+        // it (the caller has to be the app the user is looking at).
+        let asking = get_assert_top_level_app("entered_as_me", &[])?;
+        if asking != WALLET_APP {
+            return Err(Unauthorized("only the token wallet's own page asks whether an app is entered as its user").into());
+        }
+        // Nobody signed in at the wallet: no. The wallet itself: not a
+        // question (it is not another app).
+        let Some(me) = AppsTable::new(&asking).get_logged_in_user() else {
+            return Ok(false);
+        };
+        Ok(app != asking && AppsTable::new(&app).get_logged_in_user().is_some_and(|user| user == me))
     }
 }
 

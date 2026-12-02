@@ -30,6 +30,17 @@ interface active-app {
 
     /// Prompts the user to connect an account to the active app
     connect-account: func() -> result<_, error>;
+
+    /// Whether `app` is entered, on this browser, as the account the
+    /// active app is entered as: yes or no, for the one app named.
+    ///
+    /// For the token wallet's own page alone. It says the answer beside an
+    /// account's name before the user deposits with that account's app: a
+    /// link can name a look-alike account, and that the user is signed in
+    /// to the app of that name is something nobody else can make up for
+    /// them. It answers for one named app and never lists the apps a user
+    /// has entered; it reads and writes nothing else.
+    entered-as-me: func(app: string) -> result<bool, error>;
 }
 
 /// Callable by the accounts plugin and by host.

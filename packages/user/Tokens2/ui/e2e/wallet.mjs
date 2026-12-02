@@ -1632,6 +1632,43 @@ if (cli) {
         if (heldForB(HELD) > 0) throw new Error("something moved before B pressed the button");
         return await snap(b, "deposit");
     });
+    await step("3k.2a", `signed in to ${custodian}'s app on this browser, B is told so beside its name and the caution is not shown; with that app signed out again, the line is gone and the caution is back`, b, async (page) => {
+        const deposit = custodyPage("deposit", `kind=${HELD}&amount=2&memo=TEXTFROMTHEADDRESS&return=${encodeURIComponent(back)}`);
+        // Opens the deposit page from wherever the tab is, also while the page it is on moves on by itself.
+        const toDeposit = async () => {
+            for (let tries = 1; ; tries++) {
+                const there = await page.goto(deposit).then(
+                    () => new URL(page.url()).host === new URL(APP).host,
+                    (e) => {
+                        if (!/interrupted by another navigation/.test(e.message)) throw e;
+                        return false;
+                    },
+                );
+                if (there) break;
+                if (tries === 4) throw new Error(`the tab is at ${page.url()} after opening the deposit page four times`);
+                await page.waitForTimeout(500);
+            }
+            await part(page, "custodian").getByText(custodian, { exact: true }).waitFor({ timeout: 60000 });
+            await part(page, "terms").waitFor({ timeout: T });
+        };
+        // B enters the custodian's own app, as anybody enters an app: on the sign-in page.
+        await page.goto(`https://supervisor.${root}/sign-in.html?app=${custodian}&path=/`);
+        await page.getByText(`Continue as ${B}`).click();
+        await page.waitForURL((u) => u.host === `${custodian}.${root}`, { timeout: 60000 });
+        await toDeposit();
+        await part(page, "signed-in").getByText(`You are signed in to ${custodian} on this browser.`).waitFor({ timeout: T });
+        if (await part(page, "caution").count()) throw new Error("the page cautions about an app B is signed in to");
+        const file = await snap(b, "deposit-signed-in");
+        // And out of it again: the sign-in page's own log-out of that app.
+        await page.goto(`https://supervisor.${root}/sign-in.html?step=account&intent=guest&app=${custodian}&path=/`);
+        await page.waitForSelector("#signin", { timeout: 60000 });
+        await page.waitForTimeout(1500);
+        await toDeposit();
+        await part(page, "caution").getByText(`${custodian} holds nothing for you now`).waitFor({ timeout: T });
+        if (await part(page, "signed-in").count()) throw new Error("the page still says B is signed in to an app B signed out of");
+        if (heldForB(HELD) > 0) throw new Error("something moved");
+        return file;
+    });
     await step("3k.2b", "what was sent to B and waits to be accepted is not B's to deposit yet: the page says how much waits and leads to where B accepts it; accepted, it is in the balance the page shows when B comes back", b, async (page) => {
         // The custodian sends B 0.1 and asks that B accept it by hand.
         asCustodian("transfer", { token_id: token, from: own(custodian), to: own(B), amount: { value: 1000 }, memo: "to accept", data: "", requireAck: true });

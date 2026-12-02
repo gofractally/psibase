@@ -26,6 +26,7 @@ import {
 import { balanceOf, tokenName, tokenOf } from "@/lib/wallet";
 
 import { Avatar } from "@shared/components/avatar";
+import { useEnteredAsMe } from "@shared/hooks/use-entered-as-me";
 import { useProfile } from "@shared/hooks/use-profile";
 import { tokens2, usePluginFunctionMutation } from "@shared/lib/plugins";
 import { Button } from "@shared/shadcn/ui/button";
@@ -206,6 +207,9 @@ const Holding = ({ way, request }: { way: Way; request: CustodyRequest }) => {
     );
     const holdsSomething =
         alsoHolds.length > 0 || (!!terms && !isZero(terms.held));
+    // And whether the user is signed in to the app of that name on this
+    // browser: their own doing, which a look-alike account cannot have.
+    const signedIn = useEnteredAsMe(user, custodian, !own).data === true;
 
     const searching =
         (request.token === undefined && named.isPending) ||
@@ -315,6 +319,15 @@ const Holding = ({ way, request }: { way: Way; request: CustodyRequest }) => {
                                 calls itself “{callsItself}”
                             </div>
                         )}
+                        {signedIn && (
+                            <div
+                                className="text-muted-foreground mt-0.5 text-xs"
+                                data-testid="custody-signed-in"
+                            >
+                                You are signed in to {custodian} on this
+                                browser.
+                            </div>
+                        )}
                         {alsoHolds.length > 0 && (
                             <div
                                 className="text-muted-foreground mt-0.5 text-xs"
@@ -385,6 +398,7 @@ const Holding = ({ way, request }: { way: Way; request: CustodyRequest }) => {
                 problem === null &&
                 terms?.takesDeposits &&
                 !holdsSomething &&
+                !signedIn &&
                 moved === undefined && (
                     <p
                         className="rounded-2xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-[13px] text-amber-700 dark:text-amber-300"
