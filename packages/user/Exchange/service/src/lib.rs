@@ -8,8 +8,6 @@ pub mod custody;
 pub mod ledger;
 pub mod outbox;
 pub mod math;
-pub mod pages;
-pub mod snapshot;
 pub mod stops;
 pub mod tables;
 // Actual-chain fixtures require the WASI tester; pure math tests also run on host.
@@ -1147,11 +1145,6 @@ pub mod service {
         );
         m.maturity = now() + 30 * 86400;
         save(&m);
-    }
-    #[action]
-    fn snapshot(owner: AccountNumber) -> String {
-        assert_eq!(owner, get_sender(), "snapshot owner authority");
-        crate::snapshot::read_exchange(owner)
     }
     fn do_stop(market: u64, sell_base: bool, trigger: u64, amount: u64) -> u64 {
         let m = self::market(market);
