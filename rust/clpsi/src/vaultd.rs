@@ -102,7 +102,7 @@ impl Module {
     fn load() -> Result<Module> {
         let path = module_path()?;
         let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-        let engine = wasmtime::Engine::new(&wasmtime::Config::new())?;
+        let engine = wasmtime::Engine::new(&crate::wasm::config())?;
         let module = wasmtime::Module::new(&engine, &bytes).context("vault.wasm is not a wasm module")?;
         // Its own domain: it is given nothing. A vault that imports
         // anything is not run.

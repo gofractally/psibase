@@ -1336,6 +1336,12 @@ Known shortcuts and gaps in the prototype:
   same with `--private`. It holds that a terminal leaves its tty as it found it (termios
   equal, the alternate screen left, the cursor shown, the mouse let go of) and that after
   the last terminal and the grace there is no process, no socket, and the lock is free.
+  *What the pty test found besides:* a clpsi that runs wasm in the terminal's own process
+  (`--private`, a guest; every clpsi before stage 1) ended at a resize of its window in
+  one run of ten, on macOS, with `mach_msg failed with 268451845`: wasmtime's thread for
+  traps there waits in `mach_msg` and aborts the process when a signal (here SIGWINCH)
+  interrupts that wait. Every engine of clpsi is now made without that thread
+  (`wasm::config`: traps by signal handlers, as on every other unix).
   *The vault process is NOT detached this way* (unchanged here): where a terminal's own
   process starts it (`--private`, a guest, `clpsi login`, `clpsi key`, `clpsi call`), it
   is a child in that terminal's session and a hang-up of that terminal ends it (seen in a

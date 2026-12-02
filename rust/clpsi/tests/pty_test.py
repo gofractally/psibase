@@ -543,11 +543,21 @@ def tour(terminal, what):
                        'after a resize to %dx%d: the bar across the new width, the way out in the new last row' % (cols, rows))
         check(True, what + ': the window\'s size changed to %dx%d (TIOCSWINSZ, SIGWINCH): drawn again, the bar %d wide, the last row the %dth'
               % (cols, rows, cols, rows))
+    # The signal alone, many times over (a window dragged by its corner
+    # sends one per step): clpsi stays. (A clpsi that runs wasm itself
+    # ended at a resize in one run of ten of this test, `mach_msg failed
+    # with 268451845`: the engine's own thread for traps, on macOS, does
+    # not survive a signal given to it. See `wasm::config`. This burst did
+    # NOT bring that about when it was tried on the engine as it was: the
+    # system chooses the thread. It holds only that signals do no harm.)
+    for _ in range(400):
+        os.killpg(terminal.sh.pid, signal.SIGWINCH)
     # And it still takes keys at the new size.
     terminal.send(b'\x1b[B')
     terminal.until(lambda s: '▸ 2  Profiles' in s.text(), 'Down after the resizes')
     terminal.send(b'\x1b[A')
     terminal.until(lambda s: '▸ 1  Wallet' in s.text(), 'Up after the resizes')
+    check(True, what + ': 400 SIGWINCH in a row, then keys: it is still there and takes them')
 
 
 def leaves(terminal, what, how=b'\x03', named='Ctrl-C (0x03)'):
