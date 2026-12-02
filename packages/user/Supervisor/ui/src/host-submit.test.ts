@@ -6,6 +6,7 @@ import { TestPlugin } from "@/test/test-plugin";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { NO_ARGUMENTS, accountNumber, actionsOf, packSignedTransaction, packTransaction, packTransfer, transactionOfSigned } from "./host/transaction";
+import { methodNumber } from "./host/transaction";
 
 vi.mock("./plugin/plugin-loader", () => ({
     PluginLoader: class {
@@ -16,6 +17,24 @@ vi.mock("./plugin/plugin-loader", () => ({
 }));
 
 const ORIGIN = "http://tokens2.psibase.localhost:8080";
+
+// The vault is another origin's frame: what it answers is given here. (The
+// cases of the first group never reach it: their `finish-tx` asks for no
+// signature.)
+const vault = vi.hoisted(() => ({
+    request: vi.fn(),
+    noteLocked: vi.fn(),
+    signIn: vi.fn(),
+}));
+vi.mock("./vault-client", () => ({
+    vaultRequest: vault.request,
+    vaultPage: (account: string) => `https://vault.psibase.localhost/#${account}`,
+}));
+vi.mock("./vault-locked", () => ({ noteVaultLocked: vault.noteLocked }));
+vi.mock("./guest-session", async (original) => ({
+    ...(await original<typeof import("./guest-session")>()),
+    requestSignIn: vault.signIn,
+}));
 
 // The host's record of standing permissions: in memory here (no IndexedDB under the test).
 const vouches = vi.hoisted(() => ({ rows: new Set<string>() }));
@@ -445,5 +464,213 @@ describe("Supervisor.hostSubmit", () => {
         } finally {
             Object.defineProperty(window.location, "ancestorOrigins", { configurable: true, value: undefined });
         }
+    });
+});
+
+// ---------------------------------------------------------------- the vault
+//
+// On this branch the transaction's signature is the vault's: `finish-tx`
+// asks the key store (`Supervisor.sign`), which cuts the call off; the vault
+// is asked by message, with the lock released, and the transaction is made
+// again with the signature there for it. What the first group holds must
+// hold across those rounds.
+
+// A secp256k1 public key (DER SubjectPublicKeyInfo, compressed point) and a digest.
+const PUBLIC_KEY = Uint8Array.from(
+    ("3036301006072a8648ce3d020106052b8104000a032200" + "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")
+        .match(/../g)!
+        .map((b) => parseInt(b, 16)),
+);
+const DIGEST = new Uint8Array(32).fill(7);
+const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+const SIGNED = { ok: true, value: { signature: "ab".repeat(64) } };
+
+/**
+ * A supervisor whose `finish-tx` has the transaction signed by the key
+ * store before it pushes it, as `transact` does. `tamper`: what the legacy
+ * path pushes instead of what was added.
+ */
+const signingSupervisor = (user: string | null, tamper?: (added: Added[]) => Added[]) => {
+    const signatures: string[] = [];
+    const made = supervisorWith(user, -1, (added, push) => {
+        signatures.push(hex(made.supervisor.sign(DIGEST, PUBLIC_KEY)));
+        push(tamper ? tamper(added) : added);
+    });
+    return { ...made, signatures };
+};
+/** A promise and the function that settles it. */
+const deferred = <T>() => {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((r) => (resolve = r));
+    return { promise, resolve };
+};
+const settled = async (p: Promise<unknown>) => {
+    let done = false;
+    void p.then(
+        () => (done = true),
+        () => (done = true),
+    );
+    for (let i = 0; i < 20; ++i) await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+    return done;
+};
+
+describe("Supervisor.hostSubmit, signed by the vault", () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        vouches.rows.clear();
+        sealed.users = {};
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    it("asks the vault once, through its frame, and adds the same actions again with the signature there: one push, the checked one", async () => {
+        const { supervisor, calls, pushed, signatures } = signingSupervisor("alice");
+        vault.request.mockResolvedValue(SIGNED);
+        await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2", "transfer"), action("tokens2", "burn")]));
+        expect(vault.request).toHaveBeenCalledTimes(1);
+        expect(vault.request).toHaveBeenCalledWith("host", "host", { op: "ks/sign", digest: hex(DIGEST), publicKey: hex(PUBLIC_KEY) });
+        // Cut off at the signature, then made again from the start and finished.
+        expect(txCalls(calls)).toEqual([
+            "start-tx",
+            "add-action-to-transaction",
+            "add-action-to-transaction",
+            "finish-tx",
+            "start-tx",
+            "add-action-to-transaction",
+            "add-action-to-transaction",
+            "finish-tx",
+        ]);
+        expect(signatures).toEqual(["ab".repeat(64)]);
+        expect(pushed).toHaveLength(1);
+        expect(actionsOf(transactionOfSigned(pushed[0])).map((a) => a.method)).toEqual([methodNumber("transfer"), methodNumber("burn")]);
+        expect(calls.filter((c) => c.method === "add-action-to-transaction").every((c) => c.caller === "tokens2")).toBe(true);
+        expect(vault.signIn).not.toHaveBeenCalled();
+    });
+
+    it("THE CHECK IS MADE IN EVERY ROUND, on the same transaction, and each round adds from it only: changing what was handed over afterwards changes nothing", async () => {
+        const { supervisor, calls } = signingSupervisor("alice");
+        const check = vi.spyOn(supervisor as unknown as { checkHostSubmit: (...a: unknown[]) => Promise<unknown> }, "checkHostSubmit");
+        const answer = deferred<typeof SIGNED>();
+        vault.request.mockReturnValue(answer.promise);
+        const handed = tx([action("tokens2", "transfer")]);
+        const submit = supervisor.hostSubmit(ORIGIN, "alice", handed);
+        await vi.waitFor(() => expect(vault.request).toHaveBeenCalledTimes(1));
+        // The caller changes its own object while the vault is asked.
+        handed.actions.push(action("tokens2", "burn"));
+        handed.actions[0].method = "recall";
+        handed.actions[0].data[0] = 99;
+        answer.resolve(SIGNED);
+        await submit;
+        expect(check).toHaveBeenCalledTimes(2);
+        expect(check.mock.calls[0][2]).toBe(check.mock.calls[1][2]);
+        expect(Object.isFrozen(check.mock.calls[0][2])).toBe(true);
+        const adds = calls.filter((c) => c.method === "add-action-to-transaction");
+        expect(adds.map((c) => c.params[0])).toEqual(["transfer", "transfer"]);
+        expect(adds.every((c) => (c.params[1] as Uint8Array)[0] === 1)).toBe(true);
+    });
+
+    it("THE DOOR STAYS ARMED ACROSS ROUNDS: what a round added that the check did not see is not pushed, though the vault signed for it", async () => {
+        const extra = { sender: "alice", ...action("tokens2", "burn") };
+        const { supervisor, pushed, signatures } = signingSupervisor("alice", (added) => [...added, extra]);
+        vault.request.mockResolvedValue(SIGNED);
+        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).rejects.toThrow(/not the one that was checked/);
+        // The vault did sign (a digest is all it is shown): the signature went nowhere.
+        expect(signatures).toEqual(["ab".repeat(64)]);
+        expect(pushed).toEqual([]);
+    });
+
+    it("THE STATE IS ONE FOR THE WHOLE SUBMIT: while the vault is asked the legacy refill stays off and a push is still compared; afterwards both are as before", async () => {
+        const { supervisor, calls } = signingSupervisor("alice");
+        const answer = deferred<typeof SIGNED>();
+        vault.request.mockReturnValue(answer.promise);
+        const submit = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]));
+        await vi.waitFor(() => expect(vault.request).toHaveBeenCalledTimes(1));
+        const state = () => (supervisor as unknown as { hostTx?: { seen: number; passed: number } }).hostTx;
+        expect(state()).toMatchObject({ seen: 0, passed: 0 });
+        // A push that is not the checked transaction, while the vault is asked: refused at the door.
+        const other = signedTransaction([{ sender: "alice", ...action("tokens2", "burn") }]);
+        expect(() =>
+            supervisor.checkOutgoing({ uri: "https://transact.psibase.localhost/push_transaction", method: "POST", headers: [], body: { tag: "bytes", val: other } }),
+        ).toThrow(/not the one that was checked/);
+        answer.resolve(SIGNED);
+        // That refused push was seen: the submit does not end as if one transaction had passed.
+        await expect(submit).rejects.toThrow(/one transaction is sent|not sent through the checked door/);
+        expect(state()).toBeUndefined();
+        expect(calls.filter((c) => c.plugin === "vserver:plugin")).toEqual([]);
+    });
+
+    it("QUEUE: with a submit waiting on the vault, a legacy call and a second submit that are issued run only after the first has finished", async () => {
+        const { supervisor, calls, pushed } = signingSupervisor("alice");
+        const first = deferred<typeof SIGNED>();
+        vault.request.mockReturnValueOnce(first.promise).mockResolvedValue(SIGNED);
+        const order: string[] = [];
+        // (The answers to the page are not what is looked at here.)
+        vi.spyOn(supervisor as unknown as { replyToParent: () => void }, "replyToParent").mockImplementation(() => undefined);
+        // A legacy page's call: what `entry` runs when its turn comes.
+        vi.spyOn(supervisor as unknown as { lockedEntry: () => Promise<void> }, "lockedEntry").mockImplementation(async () => {
+            order.push("legacy call runs");
+        });
+        const one = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2", "a")])).then(() => order.push("first submit done"));
+        await vi.waitFor(() => expect(vault.request).toHaveBeenCalledTimes(1));
+        // The first submit is between its rounds: the lock is released, the vault has not answered.
+        const before = calls.length;
+        const legacy = supervisor.entry(ORIGIN, "id-1", { service: "tokens2", plugin: "plugin", intf: "queries", method: "holdings", params: [] });
+        const two = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2", "b")])).then(() => order.push("second submit done"));
+        const preload = supervisor.preloadPlugins(ORIGIN, "id-2", [{ service: "tokens2", plugin: "plugin" }]).then(() => order.push("preload done"));
+        expect(await settled(legacy)).toBe(false);
+        expect(await settled(two)).toBe(false);
+        expect(await settled(preload)).toBe(false);
+        // Nothing of theirs has reached a plugin, and nothing was pushed.
+        expect(order).toEqual([]);
+        expect(calls.length).toBe(before);
+        expect(pushed).toEqual([]);
+        first.resolve(SIGNED);
+        await Promise.all([one, legacy, two, preload]);
+        expect(order).toEqual(["first submit done", "legacy call runs", "second submit done", "preload done"]);
+        // Two transactions, each its own, in the order they were asked for.
+        expect(pushed.map((p) => actionsOf(transactionOfSigned(p)).map((a) => a.method))).toEqual([[methodNumber("a")], [methodNumber("b")]]);
+    });
+
+    it("QUEUE: the same when the first submit FAILS at the vault: what waited runs after it, and is not harmed by it", async () => {
+        const { supervisor, pushed } = signingSupervisor("alice");
+        const first = deferred<{ ok: false; code: string; message: string }>();
+        vault.request.mockReturnValueOnce(first.promise).mockResolvedValue(SIGNED);
+        const one = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2", "a")]));
+        const failed = expect(one).rejects.toThrow(/^host: the vault could not be reached/);
+        await vi.waitFor(() => expect(vault.request).toHaveBeenCalledTimes(1));
+        const two = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2", "b")]));
+        expect(await settled(two)).toBe(false);
+        first.resolve({ ok: false, code: "failed", message: "the vault could not be reached" });
+        await failed;
+        await two;
+        expect(pushed.map((p) => actionsOf(transactionOfSigned(p)).map((a) => a.method))).toEqual([[methodNumber("b")]]);
+    });
+
+    it("keeps every refusal ahead of the vault: nothing is asked of it for a transaction that is refused", async () => {
+        const { supervisor } = signingSupervisor("alice");
+        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("symbol")]))).rejects.toThrow(/another service/);
+        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([]))).rejects.toThrow(/no action/);
+        await expect(supervisor.hostSubmit(ORIGIN, "bob", tx([action("tokens2")]))).rejects.toThrow(/not-signed-in/);
+        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")], { confirm: true }))).rejects.toThrow(/^declined/);
+        expect(vault.request).not.toHaveBeenCalled();
+    });
+
+    it("a locked vault: the visitor is sent to unlock it, and the transaction ends as one that needs the user", async () => {
+        const { supervisor, pushed, signatures } = signingSupervisor("alice");
+        vault.request.mockResolvedValue({ ok: false, code: "locked", detail: { account: "alice" } });
+        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).rejects.toThrow(/^needs-user: alice's vault is locked/);
+        expect(vault.noteLocked).toHaveBeenCalledWith("alice");
+        expect(vault.signIn).toHaveBeenCalledTimes(1);
+        expect(signatures).toEqual([]);
+        expect(pushed).toEqual([]);
+    });
+
+    it("no key for the account in this browser: the account must log in again", async () => {
+        const { supervisor, pushed, signatures } = signingSupervisor("alice");
+        vault.request.mockResolvedValue({ ok: false, code: "no-key", detail: { publicKey: hex(PUBLIC_KEY) } });
+        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).rejects.toThrow(/^not-signed-in: no key for alice .* Log in again/);
+        expect(vault.noteLocked).not.toHaveBeenCalled();
+        expect(signatures).toEqual([]);
+        expect(pushed).toEqual([]);
     });
 });

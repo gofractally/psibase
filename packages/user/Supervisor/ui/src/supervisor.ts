@@ -626,50 +626,67 @@ export class Supervisor implements AppInterface {
     }
 
     // This is an entrypoint that returns the JSON interface for a plugin.
-    async getJson(callerOrigin: string, id: string, plugin: QualifiedPluginId) {
-        try {
-            progressFor(callerOrigin);
-            await networkNamePromise;
-            plugin = await toHomepageAlias(plugin);
-            this.setParentOrigination(callerOrigin);
-            await this.preload([plugin]);
-            const json = this.plugins.getPlugin(plugin).plugin.getJson();
-            this.replyToParent(id, json);
-        } catch (e) {
-            this.replyToParent(id, e);
-        } finally {
-            progressOver();
-            this.plugins.disposeAll();
-            this.cleanupSessionState();
-        }
+    // (It takes its turn in `entryQueue`, like every way into the plugins:
+    // see there.)
+    getJson(callerOrigin: string, id: string, plugin: QualifiedPluginId): Promise<void> {
+        const run = async () => {
+            try {
+                progressFor(callerOrigin);
+                await networkNamePromise;
+                plugin = await toHomepageAlias(plugin);
+                this.setParentOrigination(callerOrigin);
+                await this.preload([plugin]);
+                const json = this.plugins.getPlugin(plugin).plugin.getJson();
+                this.replyToParent(id, json);
+            } catch (e) {
+                this.replyToParent(id, e);
+            } finally {
+                progressOver();
+                this.plugins.disposeAll();
+                this.cleanupSessionState();
+            }
+        };
+        const next = this.entryQueue.then(run, run);
+        this.entryQueue = next.catch(() => undefined);
+        return next;
     }
 
     // This is an entrypoint for apps to preload plugins.
     // Intended to be used on pageload to prepare the plugins that an app requires,
     //   which accelerates the responsiveness of the plugins for subsequent calls.
-    async preloadPlugins(
+    preloadPlugins(
         callerOrigin: string,
         id: string,
         plugins: QualifiedPluginId[],
-    ) {
-        let result: unknown = null;
-        try {
-            progressFor(callerOrigin);
-            await networkNamePromise;
-            this.setParentOrigination(callerOrigin);
-            await this.preload(await Promise.all(plugins.map(toHomepageAlias)));
-        } catch (e) {
-            result = e;
-        } finally {
-            progressOver();
-            this.plugins.disposeAll();
-            this.replyToParent(id, result);
-            this.cleanupSessionState();
-        }
+    ): Promise<void> {
+        const run = async () => {
+            let result: unknown = null;
+            try {
+                progressFor(callerOrigin);
+                await networkNamePromise;
+                this.setParentOrigination(callerOrigin);
+                await this.preload(await Promise.all(plugins.map(toHomepageAlias)));
+            } catch (e) {
+                result = e;
+            } finally {
+                progressOver();
+                this.plugins.disposeAll();
+                this.replyToParent(id, result);
+                this.cleanupSessionState();
+            }
+        };
+        const next = this.entryQueue.then(run, run);
+        this.entryQueue = next.catch(() => undefined);
+        return next;
     }
 
     // Calls from this tab run one at a time: the loader and the call context
-    // belong to the tab and are not re-entrant.
+    // belong to the tab and are not re-entrant. EVERY way into the plugins
+    // is an entry of this queue: a page's call, its preload and getJson,
+    // the feed's turns, the questions about who is signed in, and a client
+    // plugin's transaction (`hostSubmit`, which is one entry from its first
+    // check to its end, the wait for the vault's signature included: what
+    // is issued meanwhile runs after it, never inside it).
     private entryQueue: Promise<unknown> = Promise.resolve();
 
     // ------------------------------------------------ fetching ahead
