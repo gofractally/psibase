@@ -133,6 +133,26 @@ machine (a few percent either way) for every action: gathering is a few map
 insertions and emitting is one host call an event. The bytes are what a block
 carries and a subscriber is sent: about 440 a small trade.
 
+What remains of a long route's cost is neither the ledger (two transfers
+whatever the number of levels) nor the events: it is table opens. Every
+`Table::read()` of the service library is a call to the `db` service, which is
+where a handle's permission is checked, and the matcher opens its tables at
+each use: about 12 opens and 3 writes a price level, 1,586 of the 2,158 inner
+calls of the 128-level order. That is the platform's, tracked as
+gofractally/psibase#2366 (a handle cached per database, prefix and mode for
+the life of an action, in the library); nothing here works around it.
+
+The headroom. A block of 100 small trades carries 300 streamed events and 56
+stored-only ones (completed bars), 54 KB in all. The node's limits
+(`ConfigRow`, `psibase/UiEvents.hpp`): a block may hold 57,344 history events
+(a transaction that would take it over does not fit in that block), each of
+at most 2,048 bytes of data; so such a block uses about 0.6% of the count. The
+node keeps what was emitted in a ring (1 GiB of address space, used only for
+what is recent) for 5 seconds: a subscriber that has not copied an event out
+by then is closed as too slow and asks again from its query; a block given up
+after part of it was sent arrives as a reset. The largest single action here,
+the worst stop cascade, is 135 events and 22 KB.
+
 ## Order allocation and routing
 
 At a maker price, the service holds one outgoing escrow and one per-share
