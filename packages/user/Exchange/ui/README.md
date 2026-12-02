@@ -103,19 +103,29 @@ in the wallet's balance by itself.
 
 ## Gaps of the browser host today, as they show on this page
 
-(The first two are of the Supervisor on head at 806d30335. With the browser
-track's candidate `claude/host-read-at` at 15fa9c59f the same test showed
-every receipt naming its block, "read at block N", and the tape not trailing.)
+(Head since 85b1026f0 has the first two: a receipt names its block when the
+node does, `Psibase-In-Block`, and a read after an event is of that block or
+later. They remain here for a chain whose Supervisor or node is older.)
 
-- **No block in a receipt or a read.** The browser host does not yet hand on
-  the node's block stamps: a receipt then reads "applied (the host did not
-  say in which block)" and the status line "read at block 0". The page never
-  invents a block. (`clpsi` says both.)
-- **No `read_at`.** After an event of block N the plugin asks to read at
-  least at N; the browser host has no such call yet, and the plugin falls
+- **An action sent right after the receipt of the one it depends on can be
+  refused.** Since the browser host answers when a transaction is applied
+  (not when it is final), a row can be on screen, by its event, while the
+  node's trial run of the next transaction is still of the block before:
+  cancelling a limit order within about a second of placing it is refused
+  with the service's "no order at this price" (measured: a cancel 86 ms
+  after the receipt). The same click a second later succeeds. `clpsi`'s
+  host asks a refusal again, twice, a block apart, before it believes it
+  (`rust/clpsi/src/driver.rs`, `push`); the browser host does not yet.
+  The page does not hide this: it shows the refusal. `e2e/page.mjs`'s
+  limit step fails on it.
+- **No block in a receipt or a read**, with a Supervisor before 85b1026f0
+  or a node that does not name the block: a receipt then reads "applied
+  (the host did not say in which block)" and the status line "read at block
+  0". The page never invents a block. (`clpsi` says both.)
+- **No `read_at`**, with a Supervisor before 85b1026f0: the plugin falls
   back to a plain query (`read_at` -> `read` -> `query`). A list read from
   the node on an event (the tape, the bars, a user's lists of more than what
-  the plugin holds) can therefore be of the block before, and catches up at
+  the plugin holds) can then be of the block before, and catches up at
   the next event. The price, the book and the trading balances are folded
   from the events themselves and do not trail. With block 0 everywhere the
   plugin also does not keep the user's five lists from events: each
