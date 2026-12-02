@@ -27,6 +27,8 @@ use serde_json::Value;
 
 /// The most rows one page has, whatever is asked for.
 pub const MAX_ROWS: usize = 100;
+/// The rows of a page of markets when no size is given.
+pub const DEFAULT_MARKETS: i32 = 20;
 
 /// A token's public details.
 #[derive(SimpleObject, psio::GraphqlObject, Clone, Default)]
@@ -66,8 +68,10 @@ pub struct Market {
     /// A book from before per-book escrow: it takes no new funds.
     pub legacy_unsupported: bool,
     /// Whether what the book holds of each token is what it should hold.
-    pub base_funded: bool,
-    pub quote_funded: bool,
+    /// Answered by `market(id)` only; null in a list (`markets`), whose
+    /// rows are made without reading the token service.
+    pub base_funded: Option<bool>,
+    pub quote_funded: Option<bool>,
 }
 
 /// One price of one side of a book: what all its makers offer together.
@@ -192,41 +196,51 @@ fn token_of(v: &Value) -> Token {
     }
 }
 
-/// One market with its two tokens, as the service's own read gives it.
-fn market_of(id: u64) -> Option<Market> {
-    let point = exchange::pages::market_point(id, true).ok()?;
-    let m = &point["market"];
-    let token = |id: u64| {
-        point["tokens"]
-            .as_array()
-            .and_then(|tokens| tokens.iter().find(|t| t["id"].as_u64() == Some(id)))
-            .map(token_of)
-            .unwrap_or(Token { id: id as u32, ..Token::default() })
-    };
-    let (base, quote) = (m["base"].as_u64()?, m["quote"].as_u64()?);
+/// A token's details, as the service's own read gives them: two reads.
+fn token_details(id: u32) -> Token {
+    if id > 0 {
+        if let Ok(answer) = serde_json::from_str::<Value>(&exchange::snapshot::token_catalog(id - 1, 1)) {
+            if let Some(found) = answer["tokens"].as_array().and_then(|tokens| tokens.iter().find(|t| t["id"].as_u64() == Some(id as u64))) {
+                return token_of(found);
+            }
+        }
+    }
+    Token { id, ..Token::default() }
+}
+
+/// One market with its two tokens. THE READS OF ONE NODE: the market's
+/// row and, for each of its two tokens, the token's row and its symbol
+/// (five point reads). With `backing`, also whether what the book holds
+/// of each token is what it should hold: the book's cached total and its
+/// balance at the token service, for each token (four more, two of them
+/// of another service's tables). A list's rows are made without it.
+fn market_of(id: u64, backing: bool) -> Option<Market> {
+    let m = MarketTable::with_service(exchange::SERVICE).get_index_pk().get(&id)?;
+    let point = if backing { exchange::pages::market_point(id, true).ok() } else { None };
+    let funded = |side: &str| point.as_ref().map(|point| point["market"][side]["funded"] == true);
     Some(Market {
         id: id.to_string(),
-        base: base as u32,
-        quote: quote as u32,
-        base_token: token(base),
-        quote_token: token(quote),
-        base_lot: digits(&m["base_lot"]),
-        quote_tick: digits(&m["quote_tick"]),
-        x: digits(&m["x"]),
-        y: digits(&m["y"]),
-        k: digits(&m["k"]),
-        lp_supply: digits(&m["lp_supply"]),
-        vault_base: digits(&m["vault_base"]),
-        vault_quote: digits(&m["vault_quote"]),
-        debt_base: digits(&m["debt_base"]),
-        debt_quote: digits(&m["debt_quote"]),
-        lending_base: digits(&m["lending_base"]),
-        lending_quote: digits(&m["lending_quote"]),
-        maturity: digits(&m["maturity"]),
-        margin_enabled: m["margin_enabled"] == true,
-        legacy_unsupported: m["legacy_unsupported"] == true,
-        base_funded: m["escrow_base"]["funded"] == true,
-        quote_funded: m["escrow_quote"]["funded"] == true,
+        base: m.base,
+        quote: m.quote,
+        base_token: token_details(m.base),
+        quote_token: token_details(m.quote),
+        base_lot: m.base_lot.to_string(),
+        quote_tick: m.quote_tick.to_string(),
+        x: m.x.to_string(),
+        y: m.y.to_string(),
+        k: m.k.get().to_string(),
+        lp_supply: m.lp_supply.to_string(),
+        vault_base: m.vault_base.to_string(),
+        vault_quote: m.vault_quote.to_string(),
+        debt_base: m.debt_base.to_string(),
+        debt_quote: m.debt_quote.to_string(),
+        lending_base: m.lending_base.to_string(),
+        lending_quote: m.lending_quote.to_string(),
+        maturity: m.maturity.to_string(),
+        margin_enabled: m.margin_enabled == Some(true),
+        legacy_unsupported: m.margin_enabled.is_none(),
+        base_funded: funded("escrow_base"),
+        quote_funded: funded("escrow_quote"),
     })
 }
 
@@ -435,9 +449,12 @@ impl Query {
     }
 }
 
-/// The market a number in a query names.
-fn market_id(text: &str) -> async_graphql::Result<u64> {
-    number(text).filter(|id| *id > 0).ok_or_else(|| async_graphql::Error::new("a market is its number"))
+/// The market a number in a query names: markets are numbered from 1.
+fn market_id(id: u64) -> async_graphql::Result<u64> {
+    if id == 0 {
+        return Err(async_graphql::Error::new("there is no market 0"));
+    }
+    Ok(id)
 }
 
 // Both engines read this one block: async-graphql for a query sent as
@@ -447,11 +464,13 @@ fn market_id(text: &str) -> async_graphql::Result<u64> {
 #[Object]
 impl Query {
     /// One market by its number; null if there is none.
-    async fn market(&self, id: String) -> async_graphql::Result<Option<Market>> {
-        Ok(market_of(market_id(&id)?))
+    async fn market(&self, id: u64) -> async_graphql::Result<Option<Market>> {
+        Ok(market_of(market_id(id)?, true))
     }
 
-    /// The markets, by number. A cursor is a market's number.
+    /// The markets, by number. A cursor is a market's number. A page is
+    /// 20 rows where no size is given and never more than 100; a row is
+    /// five point reads (see `market_of`), so a full page is at most 500.
     async fn markets(
         &self,
         first: Option<i32>,
@@ -463,21 +482,23 @@ impl Query {
         let table = MarketTable::with_service(exchange::SERVICE);
         let index = table.get_index_pk();
         let rows = index.range((lower(after, 0), upper(before, u64::MAX)));
-        page(rows, first, last, after.is_some(), before.is_some(), |m| m.id.to_string(), |m| market_of(m.id))
+        // A small page where no size is given.
+        let first = if first.is_none() && last.is_none() { Some(DEFAULT_MARKETS) } else { first };
+        page(rows, first, last, after.is_some(), before.is_some(), |m| m.id.to_string(), |m| market_of(m.id, false))
     }
 
     /// One side of a market's book, the best price first: what all makers
     /// at a price offer together, never whose it is.
     async fn book(
         &self,
-        market: String,
+        market: u64,
         bid: bool,
         first: Option<i32>,
         last: Option<i32>,
         before: Option<String>,
         after: Option<String>,
     ) -> async_graphql::Result<Connection<String, Level>> {
-        let id = market_id(&market)?;
+        let id = market_id(market)?;
         // A level's place in its side is its priority, which is its cursor.
         let (after, before) = (cursor(&after, number)?, cursor(&before, number)?);
         let table = BookTable::with_service(exchange::SERVICE);
@@ -506,19 +527,26 @@ impl Query {
         )
     }
 
+    /// INTERIM: this and `candles` read the node's history through
+    /// r-events' `sqlQuery` and the events service's index rows
+    /// (`exchange::trades`, `exchange::candles`), the path the REST
+    /// endpoints used. It is replaced when the events' typed history can
+    /// be read over pql. Until then the only paging promised is what any
+    /// history reader can keep: newest first, older rows after a cursor.
+    ///
     /// A market's executions, the newest first, from the node's history
     /// (which a node may prune). `first` rows after `after` are older
     /// ones; with `before`, only those newer than that cursor. This list
     /// is read from its newest end only: `last` is refused.
     async fn trades(
         &self,
-        market: String,
+        market: u64,
         first: Option<i32>,
         last: Option<i32>,
         before: Option<String>,
         after: Option<String>,
     ) -> async_graphql::Result<Connection<String, Trade>> {
-        let id = market_id(&market)?;
+        let id = market_id(market)?;
         if last.is_some() {
             return Err("executions are read from the newest: give `first`".into());
         }
@@ -558,14 +586,14 @@ impl Query {
     /// are refused. No bar is made up for a time without trades.
     async fn candles(
         &self,
-        market: String,
+        market: u64,
         interval: u32,
         first: Option<i32>,
         last: Option<i32>,
         before: Option<String>,
         after: Option<String>,
     ) -> async_graphql::Result<Connection<String, Candle>> {
-        let id = market_id(&market)?;
+        let id = market_id(market)?;
         if last.is_some() || before.is_some() {
             return Err("bars are read from the newest: give `first` and `after`".into());
         }
@@ -633,14 +661,14 @@ impl Query {
     async fn orders(
         &self,
         user: AccountNumber,
-        market: Option<String>,
+        market: Option<u64>,
         first: Option<i32>,
         last: Option<i32>,
         before: Option<String>,
         after: Option<String>,
     ) -> async_graphql::Result<Connection<String, Order>> {
         self.own(user)?;
-        let within = market.as_deref().map(market_id).transpose()?;
+        let within = market.map(market_id).transpose()?;
         let (after, before) = (cursor(&after, side_from_cursor)?, cursor(&before, side_from_cursor)?);
         let (low, high) = within.map_or((0, u64::MAX), |m| (m, m));
         let table = MakerTable::with_service(exchange::SERVICE);
@@ -661,9 +689,9 @@ impl Query {
     }
 
     /// One of `user`'s orders by its key; null if there is none. The user only.
-    async fn order(&self, user: AccountNumber, market: String, bid: bool, price: String) -> async_graphql::Result<Option<Order>> {
+    async fn order(&self, user: AccountNumber, market: u64, bid: bool, price: u64) -> async_graphql::Result<Option<Order>> {
         self.own(user)?;
-        let key = (user, market_id(&market)?, bid, number(&price).ok_or("a price is its ticks")?);
+        let key = (user, market_id(market)?, bid, price);
         Ok(MakerTable::with_service(exchange::SERVICE).get_index_pk().get(&key).and_then(|p| order_of(&p)))
     }
 
@@ -672,14 +700,14 @@ impl Query {
     async fn loans(
         &self,
         user: AccountNumber,
-        market: Option<String>,
+        market: Option<u64>,
         first: Option<i32>,
         last: Option<i32>,
         before: Option<String>,
         after: Option<String>,
     ) -> async_graphql::Result<Connection<String, LoanPosition>> {
         self.own(user)?;
-        let within = market.as_deref().map(market_id).transpose()?;
+        let within = market.map(market_id).transpose()?;
         let (after, before) = (cursor(&after, side_from_cursor)?, cursor(&before, side_from_cursor)?);
         let (low, high) = within.map_or((0, u64::MAX), |m| (m, m));
         let table = BorrowerTable::with_service(exchange::SERVICE);
@@ -700,9 +728,9 @@ impl Query {
     }
 
     /// One of `user`'s loans by its key; null if there is none. The user only.
-    async fn loan(&self, user: AccountNumber, market: String, long: bool, price: String) -> async_graphql::Result<Option<LoanPosition>> {
+    async fn loan(&self, user: AccountNumber, market: u64, long: bool, price: u64) -> async_graphql::Result<Option<LoanPosition>> {
         self.own(user)?;
-        let key = (user, market_id(&market)?, long, number(&price).ok_or("a price is its ticks")?);
+        let key = (user, market_id(market)?, long, price);
         Ok(BorrowerTable::with_service(exchange::SERVICE).get_index_pk().get(&key).and_then(|p| loan_of(&p)))
     }
 
@@ -711,14 +739,14 @@ impl Query {
     async fn lenders(
         &self,
         user: AccountNumber,
-        market: Option<String>,
+        market: Option<u64>,
         first: Option<i32>,
         last: Option<i32>,
         before: Option<String>,
         after: Option<String>,
     ) -> async_graphql::Result<Connection<String, LenderPosition>> {
         self.own(user)?;
-        let within = market.as_deref().map(market_id).transpose()?;
+        let within = market.map(market_id).transpose()?;
         let (after, before) = (cursor(&after, lender_from_cursor)?, cursor(&before, lender_from_cursor)?);
         let (low, high) = within.map_or((0, u64::MAX), |m| (m, m));
         let table = LenderTable::with_service(exchange::SERVICE);
@@ -743,14 +771,14 @@ impl Query {
     async fn liquidity(
         &self,
         user: AccountNumber,
-        market: Option<String>,
+        market: Option<u64>,
         first: Option<i32>,
         last: Option<i32>,
         before: Option<String>,
         after: Option<String>,
     ) -> async_graphql::Result<Connection<String, LiquidityPosition>> {
         self.own(user)?;
-        let within = market.as_deref().map(market_id).transpose()?;
+        let within = market.map(market_id).transpose()?;
         let (after, before) = (cursor(&after, number)?, cursor(&before, number)?);
         let (low, high) = within.map_or((0, u64::MAX), |m| (m, m));
         let table = LiquidityTable::with_service(exchange::SERVICE);
@@ -791,9 +819,9 @@ impl Query {
     }
 
     /// One of `user`'s stops by its number; null if there is none. The user only.
-    async fn stop(&self, user: AccountNumber, generation: String) -> async_graphql::Result<Option<Stop>> {
+    async fn stop(&self, user: AccountNumber, generation: u64) -> async_graphql::Result<Option<Stop>> {
         self.own(user)?;
-        let key = (user, number(&generation).ok_or("a stop is its number")?);
+        let key = (user, generation);
         Ok(StopPositionTable::with_service(exchange::SERVICE).get_index_pk().get(&key).and_then(|p| stop_of(&p)))
     }
 }
