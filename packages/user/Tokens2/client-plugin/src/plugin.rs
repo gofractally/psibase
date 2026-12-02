@@ -982,18 +982,9 @@ impl ApiHandler for Tokens2 {
         }
         // The service's list of what is held for the user, within one
         // token and one trustee (the user): its rows are the user's own
-        // escrows of that token and no others. The query is the list
-        // page's, with the two arguments that narrow it.
-        let after = page.after.clone().filter(|cursor| !cursor.is_empty());
-        let query = logic::list_page_query(&user, List::HeldForMe, size.max(1) as u32, after.as_deref().unwrap_or("0"))?;
-        let opening = format!("heldForMe(user: \"{user}\", ");
-        if !query.contains(&opening) {
-            return Err(Error::new("the wallet's list query is not of the shape this was written for"));
-        }
-        let mut query = query.replacen(&opening, &format!("{opening}tokenId: {token}, trustee: \"{user}\", "), 1);
-        if after.is_none() {
-            query = query.replacen(", after: \"0\"", "", 1);
-        }
+        // escrows of that token and no others.
+        let after = page.after.clone().unwrap_or_default();
+        let query = logic::held_for_me_within_query(&user, token, &user, size.max(1) as u32, &after)?;
         let (answer, stamp) = match host::read(query.clone()).await {
             Ok(read) => (String::from_utf8(read.body).map_err(|_| Error::new("the wallet's answer is not text"))?, read.block),
             Err(_) => (host::query(query).await?, None),
