@@ -35,6 +35,30 @@ its app has now (a minute; a changed one is started again). For tests,
 `$CLPSI_BREAK_QUERY=<service>:<n>` sends that service's next `n`
 subscriptions with a query it does not answer.
 
+## Signing in
+
+`clpsi` with nobody signed in shows the network's landing page; "Sign in" there is clpsi's own
+screen (`signin.rs`), with three ways in:
+
+1. **With your browser** (accounts made with a passkey): clpsi shows a link and an 8-character
+   code, listens on `127.0.0.1`, and the sign-in page delivers the account's key sealed to a
+   one-time key (`handoff.rs`; the contract with the page is in the design page, "Signing in
+   to the terminal client through the browser"). `--no-browser` shows the link without opening
+   it. Where the browser cannot reach this machine, the page shows a text to paste into the
+   terminal (offered after a while; on a remote shell a key file is the way meanwhile).
+2. An account whose key is already in this terminal's vault.
+3. A key file (`clpsi key import`, then `clpsi login <account>`, do the same from the shell).
+
+`$CLPSI_SIGNIN_TIMEOUT_S` (300) is how long the browser is waited for,
+`$CLPSI_SIGNIN_PASTE_AFTER_S` (20) when the paste is offered, `$CLPSI_SIGNIN_PORT` a port to
+listen on instead of one the system picks. For tests: `$CLPSI_SIGNIN_LINK_FILE` (the link and
+the code are also written there), and, only with `CLPSI_TEST_SIGN_IN=1`,
+`$CLPSI_SIGNIN_TEST_KEY` / `$CLPSI_SIGNIN_TEST_NONCE` (a given one-time key and nonce) and the
+command `clpsi sign-in --test-key <file> --port <n> --json` (the real listener and unsealing
+for the sign-in page's own tests: it prints what arrived and signs nothing in).
+`tests/cli_login_page.py` plays the page with Python's standard library only;
+`tests/cli-login-vector.txt` is the test vector.
+
 ## The parts
 
 | File | What it is |

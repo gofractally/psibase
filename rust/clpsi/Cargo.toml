@@ -30,6 +30,8 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 crossterm = "0.28"
 unicode-width = "0.2"
 ring = "0.17"
+# The one-time key of the browser sign-in (HPKE to it: src/handoff.rs).
+p256 = { version = "0.13", features = ["ecdh", "pkcs8", "pem"] }
 rpassword = "7.2"
 sha2 = "0.10"
 chrono = "0.4"

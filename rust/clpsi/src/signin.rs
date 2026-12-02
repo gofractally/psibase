@@ -7,8 +7,11 @@
 //!
 //! The ways in, in the order shown:
 //! 1. **Sign in with your browser** (accounts made with a passkey): the
-//!    hand-off of the account's key from the browser. NOT BUILT HERE: it
-//!    is the one function [`SignIn::browser`], which says so.
+//!    hand-off of the account's key from the browser ([`crate::handoff`];
+//!    the design page: "Signing in to the terminal client through the
+//!    browser"). A link, a code that is its checksum, a listener on
+//!    127.0.0.1 for the page's POST; and, only where that did not
+//!    happen, a text to paste here.
 //! 2. **An account whose key is in this terminal's vault**: its passphrase
 //!    if the key is locked, then the node is asked.
 //! 3. **I have a key file**: the account's name, the file (a PEM file, or
@@ -20,9 +23,47 @@
 //! and puts its refusal in plain words ([`plainly`]). A key taken in from
 //! a file that turns out not to be the account's is put aside again.
 
+use crate::handoff::{self, Listener, Offer};
 use crate::vaultd::VaultClient;
 use psibase_client_plugin::term::{self, Key};
-use std::sync::Mutex;
+use std::sync::{mpsc, Mutex};
+use std::time::{Duration, Instant};
+
+/// One hand-off from the browser: the one-time key, and the listener
+/// while it listens.
+struct Handoff {
+    offer: Offer,
+    listener: Option<Listener>,
+    link: String,
+    started: Instant,
+    deadline: Instant,
+    /// What the key will be kept under in the vault.
+    passphrase: String,
+}
+
+fn seconds(name: &str, default: u64) -> Duration {
+    Duration::from_secs(std::env::var(name).ok().and_then(|s| s.parse().ok()).unwrap_or(default))
+}
+
+fn now_seconds() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Has the system open the link in the user's browser, if it can: the
+/// link is on the screen either way. Not where nobody is at the screen
+/// (`--no-browser`, the headless mode).
+fn open_in_browser(link: &str) {
+    if std::env::var_os("CLPSI_NO_BROWSER").is_some() {
+        return;
+    }
+    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    let _ = std::process::Command::new(opener)
+        .arg(link)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+}
 
 /// The app to open in the session that follows a sign-in.
 static THEN: Mutex<Option<String>> = Mutex::new(None);
@@ -47,6 +88,12 @@ enum Stage {
     Passphrase { account: String, typed: String },
     /// Account, file, passphrase; and which is typed into.
     KeyFile { fields: [String; 3], focus: usize },
+    /// The passphrase a key from the browser will be kept under.
+    Keep { typed: String },
+    /// The link and the code are shown; the listener waits for the page.
+    Waiting(Box<Handoff>),
+    /// The page could not reach this terminal: its text is pasted here.
+    Paste { handoff: Box<Handoff>, typed: String },
     Working(Attempt),
 }
 
@@ -58,6 +105,11 @@ pub struct SignIn {
     selected: usize,
     message: String,
     pub attempt: Option<Attempt>,
+    /// The network as the frame names it, and its id.
+    network: String,
+    chain: String,
+    /// The browser's tab that waits to be told how its delivery went.
+    verdict: Option<mpsc::Sender<std::result::Result<(String, String), String>>>,
 }
 
 /// What a key came to.
@@ -80,7 +132,17 @@ impl SignIn {
             selected: 0,
             message: String::new(),
             attempt: None,
+            network: String::new(),
+            chain: String::new(),
+            verdict: None,
         }
+    }
+
+    /// Which network this terminal is connected to: its name, and its id.
+    pub fn on(mut self, network: &str, chain: &str) -> SignIn {
+        self.network = network.to_string();
+        self.chain = chain.to_string();
+        self
     }
 
     fn entries(&self) -> Vec<String> {
@@ -90,14 +152,145 @@ impl SignIn {
         entries
     }
 
-    /// THE BROWSER HAND-OFF GOES HERE. The account's key comes from the
-    /// browser where the account was made with a passkey (the design
-    /// page: "Signing in to the terminal client through the browser").
-    /// Whatever it does, it ends as the other ways do: with the key in
-    /// the vault, unlocked, and [`SignIn::attempt`] set.
+    /// The browser hand-off: first the passphrase the key will be kept
+    /// under (it is this terminal's, not the account's), then the link.
     fn browser(&mut self, _vault: &VaultClient) {
-        self.message =
-            "Signing in through the browser is not built yet. Meanwhile: export the account's key in the browser and use \"I have a key file\".".to_string();
+        match std::env::var("CLPSI_PASSPHRASE") {
+            Ok(passphrase) => self.offer(passphrase),
+            Err(_) => self.stage = Stage::Keep { typed: String::new() },
+        }
+    }
+
+    /// Makes the one-time key, listens on 127.0.0.1 and shows the link.
+    /// Where it cannot listen, the text to paste is the way.
+    fn offer(&mut self, passphrase: String) {
+        let port = std::env::var("CLPSI_SIGNIN_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(0);
+        let started = Instant::now();
+        let deadline = started + seconds("CLPSI_SIGNIN_TIMEOUT_S", 300);
+        // The nonce is made first: the listener checks it.
+        let made = Offer::new(0).and_then(|mut offer| {
+            // For tests only (as `clpsi sign-in --test-key`): a GIVEN
+            // one-time key and nonce, so that a response can be made
+            // beforehand. Refused unless the test switch is on.
+            if std::env::var("CLPSI_TEST_SIGN_IN").as_deref() == Ok("1") {
+                if let Ok(hex) = std::env::var("CLPSI_SIGNIN_TEST_KEY") {
+                    let bytes: Vec<u8> = (0..hex.len() / 2).filter_map(|i| u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok()).collect();
+                    offer.secret = p256::SecretKey::from_slice(&bytes).map_err(|_| anyhow::anyhow!("CLPSI_SIGNIN_TEST_KEY is not a P-256 key"))?;
+                }
+                if let Ok(nonce) = std::env::var("CLPSI_SIGNIN_TEST_NONCE") {
+                    offer.nonce = handoff::unb64(&nonce)?;
+                }
+            }
+            let listener = Listener::start(port, &offer.nonce);
+            offer.port = listener.as_ref().map_or(port, |l| l.port);
+            Ok((offer, listener))
+        });
+        let (offer, listener) = match made {
+            Ok(made) => made,
+            Err(error) => {
+                self.message = format!("{error:#}");
+                return;
+            }
+        };
+        let link = offer.link(&self.network);
+        if let Ok(path) = std::env::var("CLPSI_SIGNIN_LINK_FILE") {
+            // For whoever cannot read the screen (a test's stand-in page).
+            let _ = std::fs::write(&path, format!("{link}\n{}\n", offer.code()));
+        }
+        match listener {
+            Ok(listener) => {
+                open_in_browser(&link);
+                self.stage = Stage::Waiting(Box::new(Handoff { offer, listener: Some(listener), link, started, deadline, passphrase }));
+            }
+            Err(error) => {
+                // Nothing can be delivered here: the page will show its text.
+                self.message = format!("{error:#} Open the address in your browser and paste the response it shows.");
+                self.stage = Stage::Paste { handoff: Box::new(Handoff { offer, listener: None, link, started, deadline, passphrase }), typed: String::new() };
+            }
+        }
+    }
+
+    /// What time and the browser brought: a delivery to the listener, or
+    /// the end of the wait. Called from the terminal's loop. `true`: the
+    /// screen changed.
+    pub fn poll(&mut self, vault: &VaultClient) -> bool {
+        let delivery = match &self.stage {
+            Stage::Waiting(handoff) | Stage::Paste { handoff, .. } => handoff.listener.as_ref().and_then(|l| l.deliveries.try_recv().ok()),
+            _ => return false,
+        };
+        if let Some(delivery) = delivery {
+            self.take(&delivery.sealed.clone(), Some(delivery.verdict), vault);
+            return true;
+        }
+        if let Stage::Waiting(handoff) = &self.stage {
+            if Instant::now() >= handoff.deadline {
+                // The loopback delivery did not happen: the text is the way left.
+                let Stage::Waiting(mut handoff) = std::mem::replace(&mut self.stage, Stage::Menu) else { unreachable!() };
+                handoff.listener = None;
+                self.message = "No browser reached this terminal in time. If the page shows a response, paste it; or Esc and start again.".to_string();
+                self.stage = Stage::Paste { handoff, typed: String::new() };
+                return true;
+            }
+        }
+        false
+    }
+
+    /// A sealed record, posted (with the tab that waits for the verdict)
+    /// or pasted: opened, checked, the key put in the vault, and the node
+    /// asked whether it is the account's.
+    fn take(&mut self, sealed: &str, verdict: Option<mpsc::Sender<std::result::Result<(String, String), String>>>, vault: &VaultClient) {
+        let (record, passphrase) = {
+            let (Stage::Waiting(handoff) | Stage::Paste { handoff, .. }) = &self.stage else { return };
+            (handoff.offer.open(sealed), handoff.passphrase.clone())
+        };
+        let refuse = |verdict: &Option<mpsc::Sender<_>>, why: &str| {
+            if let Some(verdict) = verdict {
+                let _ = verdict.send(Err(why.to_string()));
+            }
+        };
+        let record = match record {
+            Ok(record) => record,
+            Err(error) => {
+                // Not this sign-in's: said, and the wait goes on. (A page
+                // that posts once is done with it; its tab says so.)
+                self.message = format!("{error:#}.");
+                refuse(&verdict, &self.message);
+                if verdict.is_some() {
+                    self.end_handoff();
+                }
+                return;
+            }
+        };
+        let checked = handoff::check(&record, &self.chain, now_seconds()).and_then(|_| {
+            // A key of that name from before is put aside: this one is the account's now.
+            if vault.names().unwrap_or_default().iter().any(|name| *name == record.account) {
+                vault.put_aside(&record.account)?;
+            }
+            vault.import(&record.account, &record.private_key, &passphrase).map(|_| ())
+        });
+        // The one-time key is of no more use, whatever comes: it goes with the stage.
+        self.stage = Stage::Menu;
+        match checked {
+            Ok(()) => {
+                self.verdict = verdict;
+                if !self.accounts.contains(&record.account) {
+                    self.accounts.push(record.account.clone());
+                }
+                self.try_with(Attempt { account: record.account.clone(), key: record.account, imported: true });
+            }
+            Err(error) => {
+                self.message = format!("{error:#}");
+                refuse(&verdict, &self.message);
+            }
+        }
+    }
+
+    /// The hand-off is over without a sign-in: the one-time key and the
+    /// listener go.
+    fn end_handoff(&mut self) {
+        if matches!(self.stage, Stage::Waiting(_) | Stage::Paste { .. }) {
+            self.stage = Stage::Menu;
+        }
     }
 
     fn try_with(&mut self, attempt: Attempt) {
@@ -109,6 +302,11 @@ impl SignIn {
     /// The node took the sign-in: the session ends and the next is that
     /// account's.
     pub fn succeeded(&mut self) {
+        if let (Some(verdict), Stage::Working(attempt)) = (self.verdict.take(), &self.stage) {
+            let _ = verdict.send(Ok((attempt.account.clone(), self.network.clone())));
+            // The tab is answered before this session ends.
+            std::thread::sleep(Duration::from_millis(150));
+        }
         if !self.then.is_empty() {
             *THEN.lock().unwrap() = Some(self.then.clone());
         }
@@ -116,6 +314,9 @@ impl SignIn {
 
     /// The node refused (or could not be asked): said, and back to the list.
     pub fn failed(&mut self, error: String, vault: &VaultClient) {
+        if let Some(verdict) = self.verdict.take() {
+            let _ = verdict.send(Err(error.clone()));
+        }
         if let Stage::Working(attempt) = &self.stage {
             if attempt.imported {
                 // Not that account's key: it does not stay under its name.
@@ -138,6 +339,46 @@ impl SignIn {
         };
         match &mut self.stage {
             Stage::Working(_) => {}
+            Stage::Keep { typed: text } => match code {
+                "Esc" => self.stage = Stage::Menu,
+                "Enter" if text.is_empty() => self.message = "A passphrase to keep the key under is needed.".to_string(),
+                "Enter" => {
+                    let passphrase = std::mem::take(text);
+                    self.message.clear();
+                    self.offer(passphrase);
+                }
+                _ => typed(text),
+            },
+            Stage::Waiting(handoff) => match code {
+                "Esc" => {
+                    self.message = "The sign-in was cancelled.".to_string();
+                    self.stage = Stage::Menu;
+                }
+                // Offered only after a while: the loopback delivery is the way.
+                "p" if handoff.started.elapsed() >= seconds("CLPSI_SIGNIN_PASTE_AFTER_S", 20) => {
+                    let Stage::Waiting(handoff) = std::mem::replace(&mut self.stage, Stage::Menu) else { unreachable!() };
+                    self.message.clear();
+                    // The listener stays: whichever comes first, the POST or the paste, is the one.
+                    self.stage = Stage::Paste { handoff, typed: String::new() };
+                }
+                _ => {}
+            },
+            Stage::Paste { typed: text, .. } => match code {
+                "Esc" => {
+                    self.message = "The sign-in was cancelled.".to_string();
+                    self.stage = Stage::Menu;
+                }
+                "Enter" if text.trim().is_empty() => {}
+                "Enter" => {
+                    let sealed = std::mem::take(text).trim().to_string();
+                    // The paste came first: the listener stops; a POST after it is nobody's.
+                    if let Stage::Paste { handoff, .. } = &mut self.stage {
+                        handoff.listener = None;
+                    }
+                    self.take(&sealed, None, vault);
+                }
+                _ => typed(text),
+            },
             Stage::Menu => {
                 let entries = self.entries();
                 match code {
@@ -203,6 +444,9 @@ impl SignIn {
             Stage::Menu => "↑↓ and Enter: choose   Esc back",
             Stage::Passphrase { .. } => "Enter: unlock and sign in   Esc back",
             Stage::KeyFile { .. } => "Tab next field   Enter next, and on the last: sign in   Esc back",
+            Stage::Keep { .. } => "Enter: go on   Esc back",
+            Stage::Waiting(_) => "waiting for your browser…   Esc cancels",
+            Stage::Paste { .. } => "Enter: sign in with the pasted response   Esc cancels",
             Stage::Working(_) => "asking the network…",
         }
     }
@@ -228,6 +472,52 @@ impl SignIn {
                 }
                 y += 1;
                 line(y, "A key never leaves this terminal's vault; no app sees it, or your passphrase.".to_string(), 9, 0);
+            }
+            Stage::Keep { typed } => {
+                line(y, "Sign in with your browser   (accounts made with a passkey)".to_string(), 0, term::style::BOLD);
+                line(y + 2, "The account's key will be kept in this terminal's vault. A passphrase to keep it under".to_string(), 0, 0);
+                line(y + 3, "(this terminal's own: not your passkey, and nothing the browser knows):".to_string(), 0, 0);
+                let stars = "•".repeat(typed.chars().count());
+                cursor = Some((4 + stars.chars().count() as u16, y + 4));
+                line(y + 4, format!("  {stars}"), 0, 0);
+                y += 5;
+            }
+            Stage::Waiting(handoff) => {
+                line(y, "Sign in with your browser   (accounts made with a passkey)".to_string(), 0, term::style::BOLD);
+                line(y + 2, "If your browser cannot reach this terminal, the page will offer a text to paste.".to_string(), 11, 0);
+                line(y + 3, "Paste it HERE, in this terminal, and nowhere else: not in a chat, not in a form, not to a person.".to_string(), 11, 0);
+                line(y + 5, "Open this address in the browser where your account is (it was opened for you, if this computer can):".to_string(), 0, 0);
+                y += 6;
+                let width = (cols as usize).saturating_sub(6).max(20);
+                let link: Vec<char> = handoff.link.chars().collect();
+                for piece in link.chunks(width) {
+                    line(y, format!("  {}", piece.iter().collect::<String>()), 14, 0);
+                    y += 1;
+                }
+                line(y + 1, format!("Your browser will sign this terminal in. If it asks for a code, type:  {}", handoff.offer.code()), 0, term::style::BOLD);
+                let left = handoff.deadline.saturating_duration_since(Instant::now()).as_secs();
+                line(y + 3, format!("Waiting for your browser…   {}:{:02} left", left / 60, left % 60), 9, 0);
+                if handoff.started.elapsed() >= seconds("CLPSI_SIGNIN_PASTE_AFTER_S", 20) {
+                    line(y + 4, "p   the browser is on another computer, or this did not work: paste the response".to_string(), 9, 0);
+                }
+                line(y + 5, "On a remote shell, a key file works meanwhile: Esc, then \"I have a key file\".".to_string(), 9, 0);
+                y += 6;
+            }
+            Stage::Paste { handoff, typed } => {
+                line(y, "Paste the response".to_string(), 0, term::style::BOLD);
+                line(y + 2, format!("Where the sign-in page could not reach this terminal it shows a text, after you typed your account's name"), 0, 0);
+                line(y + 3, format!("and the code {} there. Paste that text here.", handoff.offer.code()), 0, 0);
+                line(y + 5, "That text is this account's signing key, sealed for this terminal. Paste it only here.".to_string(), 11, 0);
+                line(y + 6, "Anybody who asks you to send it to them is trying to take the account.".to_string(), 11, 0);
+                let count = typed.chars().count();
+                let shown = match count {
+                    0 => String::new(),
+                    n if n <= 40 => typed.clone(),
+                    n => format!("{}…  ({n} characters)", typed.chars().take(32).collect::<String>()),
+                };
+                cursor = Some((12 + shown.chars().count() as u16, y + 8));
+                line(y + 8, format!("Response  {shown}"), 0, 0);
+                y += 9;
             }
             Stage::Passphrase { account, typed } => {
                 line(y, format!("The passphrase of the key `{account}` in this terminal's vault:"), 0, 0);

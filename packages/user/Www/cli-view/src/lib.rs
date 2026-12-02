@@ -188,7 +188,7 @@ fn act(row: Row) {
     match row {
         Row::SignIn => term::client().sign_in(String::new()),
         Row::Create => with(|h| {
-            h.message = "Creating an account from the terminal is not built yet: make one in your browser, then sign in here.".to_string();
+            h.message = "Accounts are made in the browser, with a passkey: open this network's page there and create one; then choose Sign in here, with your browser.".to_string();
         }),
         Row::App(i) => {
             if let Some(app) = with(|h| h.apps.get(i).map(|app| app.name.clone())) {

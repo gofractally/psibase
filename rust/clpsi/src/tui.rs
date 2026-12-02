@@ -160,7 +160,8 @@ impl App {
             }
         }
         if let Some(then) = self.driver.sign_in_request.take() {
-            self.signin = Some(crate::signin::SignIn::new(&self.driver.user, self.driver.accounts(), &then));
+            let signin = crate::signin::SignIn::new(&self.driver.user, self.driver.accounts(), &then);
+            self.signin = Some(signin.on(&self.network, &self.driver.chain));
         }
         // A module changed on the network. Its plugin was started again by
         // the driver; the view is started again here, so that it reads
@@ -250,6 +251,11 @@ impl App {
     pub async fn step(&mut self, limit: Duration) -> bool {
         let handled = self.driver.step(limit).await;
         self.settle();
+        // What the browser brought to the sign-in screen, and its countdown.
+        let mut handled = handled;
+        if let Some(signin) = self.signin.as_mut() {
+            handled |= signin.poll(self.driver.vault());
+        }
         // The sign-in screen has something to ask the node.
         if let Some(attempt) = self.signin.as_mut().and_then(|signin| signin.attempt.take()) {
             let result = self.driver.try_sign_in(&attempt.account, &attempt.key).await;
@@ -726,6 +732,8 @@ pub async fn headless(
     size: (u16, u16),
     script: &str,
 ) -> Result<Outcome> {
+    // Nobody is at this screen: no browser is opened for a sign-in.
+    std::env::set_var("CLPSI_NO_BROWSER", "1");
     let mut app = App::start(driver, first, available, network, size)?;
     let mut out = std::io::stdout();
     idle(&mut app, Duration::from_millis(150), Duration::from_secs(5)).await;
