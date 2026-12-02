@@ -51,6 +51,13 @@ export interface DeviceEntry extends ListedAccount {
      * the one to ask for when the account is signed in to or changed here.
      */
     credentialId?: string;
+    /**
+     * The account's signing key was handed to a terminal from this browser
+     * (cli-login.ts): when (seconds since 1970), and which signing key it
+     * was (its sequence value). The terminal can act as the account until
+     * that key is replaced, so this is said where the key is replaced.
+     */
+    terminal?: { at: number; activeSeq: string };
 }
 
 export interface DeviceAccounts {
@@ -122,12 +129,17 @@ export const rememberOnDevice = (
 ) => {
     const device = loadDevice();
     // The account's passkey is known from when it was last used here; the
-    // facts in `entry` come from the chain and say nothing of it.
-    const credentialId = device.accounts.find((a) => a.name === entry.name)?.credentialId;
+    // facts in `entry` come from the chain and say nothing of it. Nor do
+    // they say that a terminal was handed the signing key, which stays
+    // noted while that key is the account's.
+    const before = device.accounts.find((a) => a.name === entry.name);
+    const credentialId = before?.credentialId;
+    const terminal = before?.terminal?.activeSeq === entry.activeSeq ? before.terminal : undefined;
     saveDevice({
         ...device,
         accounts: withAccount(device.accounts, {
             ...(credentialId ? { credentialId } : {}),
+            ...(terminal ? { terminal } : {}),
             ...entry,
             held,
             ...(source ? { source } : {}),
@@ -150,6 +162,20 @@ export const noteCredential = (name: string, credentialId: string) => {
     saveDevice({
         ...device,
         accounts: device.accounts.map((a) => (a.name === name ? { ...a, credentialId } : a)),
+    });
+};
+
+/**
+ * Notes that the signing key of `name` (the one with this sequence value)
+ * was handed to a terminal now. Nothing if the account is not on this browser.
+ */
+export const noteTerminal = (name: string, activeSeq: string) => {
+    const device = loadDevice();
+    if (!device.accounts.some((a) => a.name === name)) return;
+    const terminal = { at: Math.floor(Date.now() / 1000), activeSeq };
+    saveDevice({
+        ...device,
+        accounts: device.accounts.map((a) => (a.name === name ? { ...a, terminal } : a)),
     });
 };
 

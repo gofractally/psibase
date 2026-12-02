@@ -16,7 +16,6 @@ import {
 } from "../guest-session";
 import { looksLikeWif, wifDecode } from "@psibase/common-lib";
 
-import { signText } from "./account-keys";
 import {
     ANY_NAME_RULE,
     NAME_RULE,
@@ -25,6 +24,7 @@ import {
     type StartedOver,
     type View,
 } from "./context";
+import { guestLogin as sessionForPasskey } from "./guest-login";
 import { dropHeld, holdRoot, sweepHeld, takeHeldRoot } from "./held-root";
 import {
     NETWORK_KEY,
@@ -310,38 +310,8 @@ const renderWelcome = () => {
 
 // ------------------------------------------------------------------ node
 
-interface GuestLoginReply {
-    access_token: string;
-    guest: string;
-    exp: number;
-}
-
-const guestLogin = async (unlocked: Unlocked): Promise<GuestSession> => {
-    const exp = Math.floor(Date.now() / 1000) + 60;
-    const proof = signText(
-        `psibase guest login\n${rootName}\n${exp}`,
-        unlocked.guest.secret,
-    );
-    const res = await fetch(`${siblingOrigin("transact")}/guest-login`, {
-        method: "POST",
-        headers: {
-            "Content-Type": "application/json",
-            Accept: "application/json",
-        },
-        body: JSON.stringify({ key: unlocked.guest.publicKey, exp, sig: proof }),
-    });
-    if (!res.ok) {
-        throw new Error("The network did not accept the sign-in. Try again.");
-    }
-    const reply = (await res.json()) as GuestLoginReply;
-    return {
-        token: reply.access_token,
-        guest: reply.guest,
-        exp: reply.exp,
-        publicKey: unlocked.guest.publicKey,
-        credentialId: unlocked.credentialId,
-    };
-};
+const guestLogin = (unlocked: Unlocked): Promise<GuestSession> =>
+    sessionForPasskey(rootName, siblingOrigin("transact"), unlocked);
 
 // The apps this browser was given a session for, so signing out can take
 // those sessions back.

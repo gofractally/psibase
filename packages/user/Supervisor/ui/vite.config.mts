@@ -30,6 +30,8 @@ export default defineConfig((config) => ({
                 "sign-in": path.resolve(appDirectory, "sign-in.html"),
                 // Framed by the network's front page to ask whether this browser is signed in.
                 "signed-in": path.resolve(appDirectory, "signed-in.html"),
+                // Signs a terminal in: the link a terminal client shows names this file.
+                "cli-login": path.resolve(appDirectory, "cli-login.html"),
                 // A standalone page for trying password managers; not part of sign-in.
                 "password-field-test": path.resolve(appDirectory, "password-field-test.html"),
             },

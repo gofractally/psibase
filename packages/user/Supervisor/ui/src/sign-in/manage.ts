@@ -426,6 +426,18 @@ export const runManageStep = async (ctx: PageContext) => {
                 row("State", stateText(record)),
                 row("Signing key", `number ${record.active.seq}`),
             );
+            // A terminal was handed this signing key from this browser
+            // (cli-login.ts). It holds it until the key is replaced.
+            const terminal = loadDevice().accounts.find((a) => a.name === name)?.terminal;
+            if (terminal && terminal.activeSeq === record.active.seq.toString()) {
+                facts.append(
+                    row("Terminal", `Signed in ${when(new Date(terminal.at * 1000))}`),
+                    el("p", {
+                        class: "si-hint",
+                        text: `A terminal on this computer was given this signing key and can act as ${name}. "Sign out other devices" takes that back.`,
+                    }),
+                );
+            }
             if (!troubled) {
                 box.append(
                     action(

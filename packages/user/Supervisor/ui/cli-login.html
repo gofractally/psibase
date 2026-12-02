@@ -1,0 +1,659 @@
+<!doctype html>
+<!--
+    Signs a terminal in: hands an account's signing key, sealed, to a
+    terminal on this computer that asked for it with a link
+    (src/sign-in/cli-login.ts). A real file and not a route of the sign-in
+    page, because the terminal's link names it and carries everything in its
+    fragment. The styles are the sign-in page's, copied, so that the two
+    look like the one site they are.
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="color-scheme" content="dark light" />
+        <meta name="referrer" content="no-referrer" />
+        <title>Sign a terminal in</title>
+        <style>
+            :root {
+                color-scheme: dark light;
+                --si-bg: #070b16;
+                --si-bg-2: #0d1326;
+                --si-card: rgba(18, 24, 44, 0.72);
+                --si-card-border: rgba(148, 163, 255, 0.16);
+                --si-text: #eef1fb;
+                --si-muted: #9aa3bf;
+                --si-accent: #8b9dff;
+                --si-accent-2: #5eead4;
+                --si-danger: #ff8f8f;
+                --si-shadow: 0 30px 80px -20px rgba(3, 6, 20, 0.8);
+                --si-btn-text: #0b1020;
+            }
+
+            @media (prefers-color-scheme: light) {
+                :root {
+                    --si-bg: #f3f5fc;
+                    --si-bg-2: #e7ebfa;
+                    --si-card: rgba(255, 255, 255, 0.82);
+                    --si-card-border: rgba(70, 86, 180, 0.14);
+                    --si-text: #131a33;
+                    --si-muted: #5b6482;
+                    --si-accent: #4f61e8;
+                    --si-accent-2: #0fa697;
+                    --si-danger: #c0392b;
+                    --si-shadow: 0 30px 70px -25px rgba(40, 52, 120, 0.35);
+                    --si-btn-text: #ffffff;
+                }
+            }
+
+            * {
+                box-sizing: border-box;
+            }
+
+            html,
+            body {
+                height: 100%;
+                margin: 0;
+            }
+
+            body {
+                font-family:
+                    ui-sans-serif,
+                    -apple-system,
+                    "SF Pro Text",
+                    "Segoe UI",
+                    Roboto,
+                    "Helvetica Neue",
+                    Arial,
+                    sans-serif;
+                color: var(--si-text);
+                background: radial-gradient(120% 90% at 50% 0%, var(--si-bg-2), var(--si-bg) 70%);
+                -webkit-font-smoothing: antialiased;
+                overflow-x: hidden;
+            }
+
+            #signin .si-backdrop {
+                position: fixed;
+                inset: 0;
+                overflow: hidden;
+                pointer-events: none;
+            }
+
+            #signin .si-orb {
+                position: absolute;
+                border-radius: 50%;
+                filter: blur(90px);
+                opacity: 0.5;
+            }
+
+            #signin .si-orb-a {
+                width: 46vmax;
+                height: 46vmax;
+                left: -12vmax;
+                top: -18vmax;
+                background: var(--si-accent);
+                animation: drift-a 22s ease-in-out infinite alternate;
+            }
+
+            #signin .si-orb-b {
+                width: 40vmax;
+                height: 40vmax;
+                right: -14vmax;
+                bottom: -20vmax;
+                background: var(--si-accent-2);
+                opacity: 0.32;
+                animation: drift-b 26s ease-in-out infinite alternate;
+            }
+
+            #signin .si-grid {
+                position: absolute;
+                inset: 0;
+                background-image:
+                    linear-gradient(var(--si-card-border) 1px, transparent 1px),
+                    linear-gradient(90deg, var(--si-card-border) 1px, transparent 1px);
+                background-size: 56px 56px;
+                mask-image: radial-gradient(70% 60% at 50% 40%, #000 0%, transparent 75%);
+                -webkit-mask-image: radial-gradient(
+                    70% 60% at 50% 40%,
+                    #000 0%,
+                    transparent 75%
+                );
+                opacity: 0.5;
+            }
+
+            @keyframes drift-a {
+                to {
+                    transform: translate(6vmax, 5vmax) scale(1.08);
+                }
+            }
+
+            @keyframes drift-b {
+                to {
+                    transform: translate(-5vmax, -4vmax) scale(1.1);
+                }
+            }
+
+            #signin .si-shell {
+                position: relative;
+                min-height: 100%;
+                display: grid;
+                place-items: center;
+                padding: 32px 20px;
+            }
+
+            #signin .si-card {
+                width: min(440px, 100%);
+                padding: 34px 34px 22px;
+                border-radius: 26px;
+                background: var(--si-card);
+                border: 1px solid var(--si-card-border);
+                box-shadow: var(--si-shadow);
+                backdrop-filter: blur(22px) saturate(140%);
+                -webkit-backdrop-filter: blur(22px) saturate(140%);
+                animation: rise 0.55s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+            }
+
+            @keyframes rise {
+                from {
+                    opacity: 0;
+                    transform: translateY(14px) scale(0.985);
+                }
+            }
+
+            #signin .si-brand {
+                display: flex;
+                align-items: center;
+                gap: 12px;
+                margin-bottom: 26px;
+            }
+
+            #signin .si-mark {
+                width: 38px;
+                height: 38px;
+                flex: none;
+            }
+
+            #signin a.si-network {
+                text-decoration: none;
+            }
+
+            #signin a.si-network:hover {
+                color: var(--si-text);
+            }
+
+            #signin .si-network {
+                font-size: 14px;
+                font-weight: 600;
+                letter-spacing: 0.01em;
+                color: var(--si-muted);
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
+
+            #signin h1 {
+                margin: 0 0 10px;
+                font-size: 30px;
+                line-height: 1.15;
+                letter-spacing: -0.02em;
+                font-weight: 700;
+            }
+
+            #signin h2 {
+                margin: 18px 0 8px;
+                font-size: 22px;
+                letter-spacing: -0.01em;
+            }
+
+            #signin .si-lede {
+                margin: 0 0 22px;
+                color: var(--si-muted);
+                font-size: 15.5px;
+                line-height: 1.55;
+            }
+
+            #signin .si-notice {
+                margin: 0 0 16px;
+                padding: 11px 13px;
+                border-radius: 12px;
+                font-size: 14px;
+                line-height: 1.45;
+                color: var(--si-danger);
+                border: 1px solid color-mix(in srgb, var(--si-danger) 35%, transparent);
+                background: color-mix(in srgb, var(--si-danger) 9%, transparent);
+            }
+
+            #signin .si-btn {
+                width: 100%;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                gap: 10px;
+                border: 0;
+                border-radius: 15px;
+                font: inherit;
+                font-weight: 650;
+                cursor: pointer;
+                transition:
+                    transform 0.15s ease,
+                    box-shadow 0.2s ease,
+                    background 0.2s ease;
+            }
+
+            #signin .si-btn.si-primary {
+                padding: 15px 18px;
+                font-size: 16.5px;
+                color: var(--si-btn-text);
+                background: linear-gradient(135deg, var(--si-accent), var(--si-accent-2));
+                box-shadow: 0 14px 34px -14px var(--si-accent);
+            }
+
+            #signin .si-btn.si-primary:hover {
+                transform: translateY(-1px);
+                box-shadow: 0 18px 40px -14px var(--si-accent);
+            }
+
+            #signin .si-btn.si-primary:active {
+                transform: translateY(0) scale(0.99);
+            }
+
+            #signin .si-btn.si-ghost {
+                margin-top: 10px;
+                padding: 12px 18px;
+                font-size: 14.5px;
+                font-weight: 550;
+                color: var(--si-text);
+                background: transparent;
+                border: 1px solid var(--si-card-border);
+            }
+
+            #signin .si-btn.si-ghost:hover {
+                background: color-mix(in srgb, var(--si-accent) 10%, transparent);
+            }
+
+            #signin .si-below {
+                margin: 12px 2px 0;
+                font-size: 13.5px;
+                line-height: 1.5;
+                color: var(--si-muted);
+                text-align: center;
+            }
+
+            #signin .si-below .si-link {
+                font-size: inherit;
+            }
+
+            #signin .si-label {
+                display: block;
+                margin-bottom: 8px;
+                font-size: 13.5px;
+                font-weight: 600;
+            }
+
+            #signin .si-field {
+                display: flex;
+                align-items: center;
+                gap: 6px;
+                padding: 0 14px;
+                border-radius: 14px;
+                border: 1px solid var(--si-card-border);
+                background: color-mix(in srgb, var(--si-accent) 6%, transparent);
+            }
+
+            #signin .si-field:focus-within {
+                border-color: var(--si-accent);
+                box-shadow: 0 0 0 3px color-mix(in srgb, var(--si-accent) 25%, transparent);
+            }
+
+            #signin .si-at {
+                color: var(--si-muted);
+                font-size: 18px;
+            }
+
+            #signin .si-field input,
+            #signin .si-field input:focus,
+            #signin .si-field input:focus-visible {
+                flex: 1;
+                min-width: 0;
+                padding: 14px 0;
+                border: 0;
+                border-radius: 0;
+                outline: 0;
+                box-shadow: none;
+                background: transparent;
+                color: var(--si-text);
+                font: inherit;
+                font-size: 18px;
+                font-weight: 600;
+                letter-spacing: 0.01em;
+            }
+
+            #signin .si-field input::placeholder {
+                font-weight: 500;
+                font-size: 15px;
+                color: var(--si-muted);
+            }
+
+            #signin .si-code {
+                margin: 0;
+                padding: 10px 12px;
+                border-radius: 10px;
+                border: 1px solid var(--si-card-border);
+                background: color-mix(in srgb, var(--si-accent) 6%, transparent);
+                color: var(--si-text);
+                font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+                white-space: pre-wrap;
+                word-break: break-all;
+            }
+
+            #signin .si-hint.si-bad,
+            #signin .si-lede.si-bad {
+                color: var(--si-danger);
+            }
+
+            #signin .si-btn[disabled] {
+                opacity: 0.5;
+                cursor: default;
+                transform: none;
+            }
+
+            #signin .si-btn:focus-visible,
+            #signin .si-link:focus-visible {
+                outline: 2px solid var(--si-accent);
+                outline-offset: 3px;
+            }
+
+            #signin .si-view.si-center {
+                text-align: center;
+                padding: 18px 0 10px;
+            }
+
+            #signin .si-spinner {
+                width: 46px;
+                height: 46px;
+                margin: 0 auto;
+                border-radius: 50%;
+                border: 3px solid var(--si-card-border);
+                border-top-color: var(--si-accent);
+                animation: spin 0.9s linear infinite;
+            }
+
+            @keyframes spin {
+                to {
+                    transform: rotate(360deg);
+                }
+            }
+
+            #signin .si-hint {
+                font-size: 13.5px;
+                color: var(--si-muted);
+                line-height: 1.5;
+            }
+
+            #signin .si-link {
+                border: 0;
+                background: none;
+                padding: 0;
+                font: inherit;
+                color: var(--si-muted);
+                text-decoration: underline;
+                text-underline-offset: 3px;
+                cursor: pointer;
+            }
+
+            #signin .si-link:hover {
+                color: var(--si-text);
+            }
+
+            #signin [hidden] {
+                display: none !important;
+            }
+
+            @media (max-width: 480px) {
+                #signin .si-card {
+                    padding: 26px 22px 18px;
+                    border-radius: 22px;
+                }
+
+                #signin h1 {
+                    font-size: 26px;
+                }
+            }
+
+            @media (prefers-reduced-motion: reduce) {
+                * {
+                    animation: none !important;
+                    transition: none !important;
+                }
+            }
+
+            /* This page's own. */
+            #signin .si-warning {
+                margin: 0 0 16px;
+                padding: 13px 15px;
+                border-radius: 12px;
+                font-size: 14.5px;
+                line-height: 1.5;
+                color: var(--si-text);
+                border: 1px solid color-mix(in srgb, var(--si-danger) 55%, transparent);
+                background: color-mix(in srgb, var(--si-danger) 12%, transparent);
+            }
+
+            #signin .si-warning strong {
+                color: var(--si-danger);
+            }
+
+            #signin .si-what {
+                margin: 10px 2px 18px;
+            }
+
+            #signin .si-gap {
+                margin-top: 22px;
+            }
+
+            #signin #cl-code {
+                letter-spacing: 0.12em;
+                text-transform: uppercase;
+            }
+
+            #signin #paste-hint {
+                margin: 12px 2px 0;
+            }
+
+            #signin #cl-text {
+                max-height: 180px;
+                overflow: auto;
+                margin-bottom: 10px;
+                user-select: all;
+            }
+        </style>
+    </head>
+    <body id="signin">
+        <div class="si-backdrop" aria-hidden="true">
+            <div class="si-orb si-orb-a"></div>
+            <div class="si-orb si-orb-b"></div>
+            <div class="si-grid"></div>
+        </div>
+
+        <main class="si-shell">
+            <section class="si-card" aria-live="polite">
+                <header class="si-brand">
+                    <svg class="si-mark" viewBox="0 0 40 40" aria-hidden="true">
+                        <defs>
+                            <linearGradient id="mark-g" x1="0" y1="0" x2="1" y2="1">
+                                <stop offset="0" stop-color="#8b9dff" />
+                                <stop offset="1" stop-color="#5eead4" />
+                            </linearGradient>
+                        </defs>
+                        <rect x="2" y="2" width="36" height="36" rx="11" fill="url(#mark-g)" />
+                        <path
+                            d="M14 29V11h7.2a6 6 0 0 1 0 12H18.5"
+                            fill="none"
+                            stroke="#0b1020"
+                            stroke-width="3.2"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                        />
+                    </svg>
+                    <a class="si-network" id="network" href="/" title="Home"></a>
+                </header>
+
+                <!-- Not a terminal's link, or nothing this browser can do with one -->
+                <div id="view-bad" class="si-view" hidden>
+                    <h1 id="bad-title"></h1>
+                    <p class="si-lede" id="bad-text"></p>
+                </div>
+
+                <!-- Which account, and the approval -->
+                <div id="view-start" class="si-view" hidden>
+                    <h1>Sign a terminal in</h1>
+                    <p class="si-lede">
+                        A terminal asked to be signed in to <strong id="start-network"></strong>.
+                        Go on only if you started it yourself, on this computer.
+                    </p>
+                    <p class="si-notice" id="notice" role="alert" hidden></p>
+                    <p class="si-below" id="notice-link" hidden></p>
+                    <form id="start-form" autocomplete="off" novalidate>
+                        <label class="si-label" for="cl-name">The account it should act as</label>
+                        <div class="si-field">
+                            <span class="si-at" aria-hidden="true">@</span>
+                            <input
+                                id="cl-name"
+                                name="account"
+                                type="text"
+                                inputmode="text"
+                                autocomplete="off"
+                                autocapitalize="none"
+                                autocorrect="off"
+                                spellcheck="false"
+                                maxlength="10"
+                            />
+                        </div>
+                        <p class="si-hint si-what" id="cl-what"></p>
+                        <button class="si-btn si-primary" id="cl-approve" type="submit">
+                            Approve with passkey
+                        </button>
+                    </form>
+                    <p class="si-below">
+                        Did somebody else send you here? Close this page.
+                    </p>
+                </div>
+
+                <!-- A passkey that works together with a password (fallback.ts) -->
+                <div id="view-password" class="si-view" hidden>
+                    <h1>Enter your passkey's password</h1>
+                    <p class="si-lede" id="pw-lede"></p>
+                    <form id="pw-form" autocomplete="on">
+                        <div class="si-field">
+                            <input
+                                id="pw-name"
+                                name="username"
+                                type="text"
+                                autocomplete="username"
+                                autocapitalize="none"
+                                spellcheck="false"
+                                readonly
+                            />
+                        </div>
+                        <div class="si-field si-gap">
+                            <input
+                                id="pw-input"
+                                name="password"
+                                type="password"
+                                autocomplete="current-password"
+                                spellcheck="false"
+                            />
+                        </div>
+                        <button class="si-btn si-primary si-gap" type="submit">Continue</button>
+                    </form>
+                    <p class="si-below">
+                        <button class="si-link" id="pw-cancel" type="button">Cancel</button>
+                    </p>
+                </div>
+
+                <!-- Working -->
+                <div id="view-working" class="si-view si-center" hidden>
+                    <div class="si-spinner" aria-hidden="true"></div>
+                    <h2 id="working-title"></h2>
+                    <p class="si-lede" id="working-detail"></p>
+                </div>
+
+                <!-- Approved: on its way to the terminal, and what to do if it did not arrive -->
+                <div id="view-send" class="si-view" hidden>
+                    <h1 id="send-title"></h1>
+                    <p class="si-lede" id="send-text"></p>
+                    <button class="si-btn si-primary" id="cl-send" type="button">
+                        Sign the terminal in
+                    </button>
+                    <p class="si-below" id="send-again" hidden>
+                        No new tab opened?
+                        <button class="si-link" id="cl-send-again" type="button">Send it again</button>
+                    </p>
+                    <div id="code-part" hidden>
+                        <p class="si-notice si-gap" id="code-notice" role="alert" hidden></p>
+                        <form id="code-form" class="si-gap" autocomplete="off" novalidate>
+                            <label class="si-label" for="cl-code">
+                                Terminal still waiting? Enter the code it shows
+                            </label>
+                            <div class="si-field">
+                                <input
+                                    id="cl-code"
+                                    name="code"
+                                    type="text"
+                                    inputmode="text"
+                                    autocomplete="off"
+                                    autocapitalize="characters"
+                                    autocorrect="off"
+                                    spellcheck="false"
+                                    maxlength="12"
+                                    placeholder="XXXX-XXXX"
+                                />
+                            </div>
+                            <button class="si-btn si-ghost" id="cl-code-ok" type="submit">
+                                Continue
+                            </button>
+                        </form>
+                    </div>
+                </div>
+
+                <!-- The fallback: a text to paste into the terminal -->
+                <div id="view-paste" class="si-view" hidden>
+                    <h1>Paste it into your terminal</h1>
+                    <p class="si-warning" id="paste-warning"></p>
+                    <form id="paste-form" autocomplete="off" novalidate>
+                        <label class="si-label" for="cl-confirm" id="paste-label"></label>
+                        <div class="si-field">
+                            <span class="si-at" aria-hidden="true">@</span>
+                            <input
+                                id="cl-confirm"
+                                name="confirm"
+                                type="text"
+                                inputmode="text"
+                                autocomplete="off"
+                                autocapitalize="none"
+                                autocorrect="off"
+                                spellcheck="false"
+                                maxlength="10"
+                            />
+                        </div>
+                        <p class="si-hint si-bad" id="paste-bad" role="alert" hidden></p>
+                        <button class="si-btn si-ghost" type="submit">Show the text</button>
+                    </form>
+                    <div id="paste-shown" hidden>
+                        <pre class="si-code" id="cl-text"></pre>
+                        <button class="si-btn si-primary" id="cl-copy" type="button">Copy the text</button>
+                        <p class="si-hint" id="paste-hint"></p>
+                    </div>
+                </div>
+
+                <!-- The approval ran out -->
+                <div id="view-expired" class="si-view" hidden>
+                    <h1>This approval has run out</h1>
+                    <p class="si-lede" id="expired-text"></p>
+                </div>
+            </section>
+        </main>
+
+        <script type="module" src="/src/sign-in/cli-login.ts"></script>
+    </body>
+</html>
