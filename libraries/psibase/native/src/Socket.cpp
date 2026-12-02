@@ -294,10 +294,19 @@ void Sockets::shutdown()
    tmpsockets.clear();
 }
 
+void Socket::sendAt(Writer&               writer,
+                    std::span<const char> data,
+                    std::uint32_t         flags,
+                    const HeadBlock*)
+{
+   send(writer, data, flags);
+}
+
 std::int32_t Sockets::send(Writer&               writer,
                            std::int32_t          fd,
                            std::span<const char> buf,
-                           std::uint32_t         flags)
+                           std::uint32_t         flags,
+                           const HeadBlock*      head)
 {
    std::shared_ptr<Socket> p;
    {
@@ -308,7 +317,7 @@ std::int32_t Sockets::send(Writer&               writer,
          return wasi_errno_badf;
    }
 
-   p->send(writer, buf, flags);
+   p->sendAt(writer, buf, flags, head);
    return 0;
 }
 void Sockets::add(Writer&                        writer,

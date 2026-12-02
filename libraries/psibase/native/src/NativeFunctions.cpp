@@ -1200,8 +1200,12 @@ namespace psibase
       check(code.flags & CodeRow::isPrivileged, "Service is not allowed to write to socket");
       check(code.flags & ExecutionContext::isLocal, "Service is not allowed to write to socket");
       check(dbMode.sockets, "Sockets disabled during speculative execution");
+      // The reply to an HTTP request says which block it was read at: the
+      // head of this run, which is not the run that accepted the request
+      // if the reply was deferred (gofractally/psibase#2357).
+      HeadBlock head = [bc = &transactionContext.blockContext] { return bc->headStamp(); };
       return transactionContext.blockContext.systemContext.sockets->send(
-          *transactionContext.blockContext.writer, fd, msg, flags);
+          *transactionContext.blockContext.writer, fd, msg, flags, &head);
    }
 
    int32_t NativeFunctions::socketSetFlags(int32_t fd, std::uint32_t mask, std::uint32_t value)
