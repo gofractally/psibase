@@ -126,8 +126,6 @@ pub mod service {
                 | "/api/positions"
                 | "/position"
                 | "/api/position"
-                | "/assets"
-                | "/api/assets"
                 | "/asset"
                 | "/api/asset"
                 | "/funding"
@@ -297,13 +295,6 @@ pub mod service {
                                 )?,
                                 optional_decimal(query, "price")?,
                                 true,
-                            )
-                        })(),
-                        "/assets" | "/api/assets" => (|| {
-                            exchange::pages::assets(
-                                owner,
-                                parameter(query, "after"),
-                                page_limit(query)?,
                             )
                         })(),
                         "/asset" | "/api/asset" => {

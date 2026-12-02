@@ -1,13 +1,10 @@
-//! Read-only native tables. No token action getters, no ID allocation in RPC.
+//! Read-only views of the exchange's own tables. Nothing here reads another
+//! service's rows: a token's details are the token service's declared
+//! `getToken`, and what an escrow holds is asked through the exchange's own
+//! read actions (`heldFor`, `bookFunds`), which only its query service may call.
 use crate::tables::tables::*;
-use psibase::{AccountNumber, KvHandle, KvMode, Table, TableRecord};
+use psibase::{AccountNumber, ServiceWrapper, Table};
 use serde_json::{json, Value};
-// Used only by the authenticated READ-ONLY query service, never the financial
-// action snapshot. Db.open intentionally forbids arbitrary foreign prefixes.
-pub(crate) fn foreign<R: TableRecord, T: Table<R>>(service: AccountNumber) -> T {
-    let prefix = psio::to_key(&(service, T::TABLE_INDEX));
-    T::from_handle(KvHandle::open_direct(R::DB, &prefix, KvMode::Read))
-}
 const MAX_JS_INTEGER: u128 = (1_u128 << 53) - 1;
 pub(crate) fn integer(value: u128) -> Value {
     if value <= MAX_JS_INTEGER {
@@ -182,27 +179,7 @@ pub fn read_stop(owner: AccountNumber, generation: u64) -> String {
     let position = StopPositionTable::with_service(crate::SERVICE)
         .get_index_pk()
         .get(&(owner, generation));
-    let view = position.as_ref().map(|position| {
-        let mut view = stored_stop_view(position);
-        let defaults = foreign::<_, tokens::tables::tables::UserConfigTable>(tokens::SERVICE)
-            .get_index_pk()
-            .get(&owner)
-            .map(|row| row.flags)
-            .unwrap_or(0);
-        for (token_key, flag_key) in [
-            ("input_token", "input_auto_debit"),
-            ("output_token", "output_auto_debit"),
-        ] {
-            let token = view[token_key].as_u64().unwrap() as u32;
-            let flags = foreign::<_, tokens::tables::tables::BalanceConfigTable>(tokens::SERVICE)
-                .get_index_pk()
-                .get(&(owner, token))
-                .map(|row| row.flags)
-                .unwrap_or(defaults);
-            view[flag_key] = json!(flags & 1 != 0);
-        }
-        view
-    });
+    let view = position.as_ref().map(stored_stop_view);
     let (markets, tokens) =
         crate::pages::related(view.iter().map(|r| r["market"].as_u64().unwrap()), true)
             .expect("stop metadata");
@@ -210,15 +187,16 @@ pub fn read_stop(owner: AccountNumber, generation: u64) -> String {
     preserve_integers(&mut value);
     value.to_string()
 }
-pub(crate) fn metadata(t: &tokens::tables::tables::Token) -> Value {
-    let sym = foreign::<_, symbol::tables::MappingTable>(symbol::SERVICE)
-        .get_index_pk()
-        .get(&t.id)
-        .map(|m| m.symbolId.to_string());
-    json!({"id":t.id,"precision":t.precision.value(),"symbol":sym,"settings":t.settings_value})
+/// A token's public details, from the token service's declared read.
+pub(crate) fn metadata(id: u32) -> Option<Value> {
+    let t = psibase::services::tokens2::Wrapper::call().getToken(id)?;
+    let symbol = (t.symbol.value != 0).then(|| t.symbol.to_string());
+    Some(json!({"id":t.id,"precision":t.precision,"symbol":symbol,"settings":t.flags}))
 }
+/// What a book's accounts say it holds in a token (`expected`), and, with
+/// `include_native`, what the ledger holds for it (`actual`): one call of
+/// the exchange's `bookFunds`. Lists leave it out.
 pub(crate) fn escrow_view(market: u64, token: u32, include_native: bool) -> Value {
-    use tokens::tables::tables::{SubAccountBalanceTable, SubAccountTable};
     let expected = EscrowTable::with_service(crate::SERVICE)
         .get_index_pk()
         .get(&(market, token))
@@ -227,34 +205,28 @@ pub(crate) fn escrow_view(market: u64, token: u32, include_native: bool) -> Valu
     if !include_native {
         return json!({"expected":integer(expected as u128),"actual":null,"funded":null});
     }
-    let sub = foreign::<_, SubAccountTable>(tokens::SERVICE)
-        .get_index_pk()
-        .get(&(crate::SERVICE, format!("market-{market}")));
-    let actual = sub
-        .and_then(|s| {
-            foreign::<_, SubAccountBalanceTable>(tokens::SERVICE)
-                .get_index_pk()
-                .get(&(s.id, token))
-        })
-        .map(|b| b.balance.value)
-        .unwrap_or(0);
+    let actual = crate::Wrapper::call().bookFunds(market, token);
     json!({"expected":integer(expected as u128),"actual":integer(actual as u128),"funded":expected==actual})
 }
+/// A page of the tokens there are, by number: tokens are numbered from 1
+/// with no gaps, so a page is `limit` point reads and ends at the first
+/// number that is no token.
 pub fn token_catalog(after: u32, limit: u32) -> String {
-    use std::ops::Bound::{Excluded, Unbounded};
-    let limit = limit.clamp(1, 200) as usize;
-    let mut rows: Vec<_> = foreign::<_, tokens::tables::tables::TokenTable>(tokens::SERVICE)
-        .get_index_pk()
-        .range((Excluded(after), Unbounded))
-        .take(limit + 1)
-        .collect();
-    let next = if rows.len() > limit {
-        rows.pop();
-        rows.last().map(|t| t.id)
-    } else {
-        None
-    };
-    let tokens: Vec<_> = rows.iter().map(metadata).collect();
+    let limit = limit.clamp(1, 200);
+    let mut tokens = vec![];
+    let mut next = None;
+    let mut id = after;
+    while let Some(following) = id.checked_add(1) {
+        let Some(token) = metadata(following) else {
+            break;
+        };
+        if tokens.len() as u32 == limit {
+            next = Some(id);
+            break;
+        }
+        tokens.push(token);
+        id = following;
+    }
     json!({"tokens":tokens,"next":next}).to_string()
 }
 pub fn read_public() -> String {

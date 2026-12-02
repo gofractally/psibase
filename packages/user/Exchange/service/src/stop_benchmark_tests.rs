@@ -49,15 +49,7 @@ fn deterministic_stop_transaction_time_is_independent_of_owner_count(
             );
             let owner: AccountNumber = name.parse().unwrap();
             fixture.new_account(owner)?;
-            Tokens::push_from(&fixture, owner)
-                .setUserConf(BalanceFlags::AUTO_DEBIT.index(), true)
-                .get()?;
-            Tokens::push_from(&fixture, account!("issuer"))
-                .credit(f.base, owner, each.into(), "".into())
-                .get()?;
-            Tokens::push_from(&fixture, owner)
-                .credit(f.base, crate::SERVICE, each.into(), "".into())
-                .get()?;
+            fund(&fixture, owner, f.base, each)?;
             let id = Wrapper::push_from(&fixture, owner)
                 .stop(f.market, true, 99, each)
                 .get()?;
@@ -223,15 +215,7 @@ fn deterministic_additional_stop_owners_interleaved_distribution(
             .parse()
             .unwrap();
             fixture.new_account(owner)?;
-            Tokens::push_from(&fixture, owner)
-                .setUserConf(BalanceFlags::AUTO_DEBIT.index(), true)
-                .get()?;
-            Tokens::push_from(&fixture, account!("issuer"))
-                .credit(f.base, owner, each.into(), "".into())
-                .get()?;
-            Tokens::push_from(&fixture, owner)
-                .credit(f.base, crate::SERVICE, each.into(), "".into())
-                .get()?;
+            fund(&fixture, owner, f.base, each)?;
             let id = Wrapper::push_from(&fixture, owner)
                 .stop(f.market, true, 99, each)
                 .get()?;
@@ -347,12 +331,7 @@ fn deterministic_additional_stop_maximal_mixed_maturity_distribution(
         (f.base, alice, 10_000_000_u64),
         (f.quote, bob, 3_000_000_000),
     ] {
-        Tokens::push_from(&chain, account!("issuer"))
-            .credit(token, owner, extra.into(), "".into())
-            .get()?;
-        Tokens::push_from(&chain, owner)
-            .credit(token, crate::SERVICE, extra.into(), "".into())
-            .get()?;
+        fund(&chain, owner, token, extra)?;
     }
     Wrapper::push_from(&chain, account!("lender"))
         .lend(f.market, true, 1_000_000)

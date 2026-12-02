@@ -35,7 +35,6 @@ fn stop_private_pages_and_point_reads_are_authenticated_owner_only(
     assert_eq!(own["stop_position"]["original_input"], 10_003);
     assert_eq!(own["stop_position"]["input_token"], f.base);
     assert_eq!(own["stop_position"]["output_token"], f.quote);
-    assert_eq!(own["stop_position"]["input_auto_debit"], true);
     assert!(own["stop_position"].get("shares").is_none());
     assert!(get("/stop?generation=18446744073709551615")?["stop_position"].is_null());
     for path in [

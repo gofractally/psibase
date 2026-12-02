@@ -420,7 +420,6 @@ fn pagination_native_cursor_scope_deletion_and_private_routes(chain: Chain) -> R
             "/position?kind=orders&market={}&side=true&price=81",
             f.market
         ),
-        "/assets".into(),
         format!("/asset?token={}", f.base),
         format!(
             "/funding?tokens={},{}",
@@ -464,8 +463,6 @@ fn pagination_native_cursor_scope_deletion_and_private_routes(chain: Chain) -> R
         "/positions?kind=orders&after=",
         "/positions?kind=orders&after=p1.ff",
         "/positions?kind=all",
-        "/assets?limit=201",
-        "/assets?after=invalid",
         "/funding?tokens=1,1",
         "/funding?tokens=2,1",
         "/funding?tokens=1&limit=201",
@@ -478,6 +475,21 @@ fn pagination_native_cursor_scope_deletion_and_private_routes(chain: Chain) -> R
             "{path}"
         );
     }
+    // The owner's trading balance is what the ledger holds for them at the
+    // exchange, read through the exchange's own read action; a market by
+    // its number says what the ledger holds for the book.
+    let asset = get(&chain, Some(&token), &format!("/asset?token={}", f.base))?;
+    assert_eq!(asset["balance"]["held"], held(&chain, alice, f.base));
+    assert_eq!(asset["token"]["precision"], 4);
+    assert!(asset["balance"].get("wallet").is_none());
+    let point = get(&chain, None, &format!("/market?market={}", f.market))?;
+    assert_eq!(point["market"]["escrow_quote"]["funded"], true);
+    assert_eq!(
+        point["market"]["escrow_quote"]["actual"],
+        native_market_balance(&chain, f.market, f.quote)
+    );
+    let listed = get(&chain, None, "/markets?limit=1")?;
+    assert!(listed["markets"][0]["escrow_quote"]["funded"].is_null());
     // Same shared price level never gives Alice Bob's balances or shares.
     let own = get(
         &chain,
@@ -490,124 +502,5 @@ fn pagination_native_cursor_scope_deletion_and_private_routes(chain: Chain) -> R
     assert_eq!(own["rows"].as_array().unwrap().len(), 1);
     assert_eq!(own["rows"][0]["owner"], "alice");
     audit(&chain);
-    Ok(())
-}
-
-#[psibase::test_case(packages("Exchange"))]
-fn pagination_native_asset_union_skips_duplicate_pending_recipients(
-    chain: Chain,
-) -> Result<(), Error> {
-    let f = setup(&chain, true)?;
-    let issuer = account!("issuer");
-    let alice = account!("alice");
-    let previous = chain
-        .open::<_, tokens::tables::tables::TokenTable>()
-        .get_index_pk()
-        .iter()
-        .map(|t| t.id)
-        .max()
-        .unwrap();
-    batch(
-        &chain,
-        (0..1_005)
-            .map(|_| Tokens::pack_from(issuer).create(4.try_into().unwrap(), 100_u64.into()))
-            .collect(),
-    )?;
-    let created: Vec<_> = chain
-        .open::<_, tokens::tables::tables::TokenTable>()
-        .get_index_pk()
-        .iter()
-        .filter(|t| t.id > previous)
-        .collect();
-    assert_eq!(created.len(), 1_005);
-    batch(
-        &chain,
-        created
-            .iter()
-            .flat_map(|t| {
-                [
-                    Nft::pack_from(issuer).debit(t.nft_id, "".into()),
-                    Tokens::pack_from(issuer).mint(t.id, 10_u64.into(), "".into()),
-                    Tokens::pack_from(issuer).credit(t.id, alice, 1_u64.into(), "".into()),
-                ]
-            })
-            .collect(),
-    )?;
-    Tokens::push_from(&chain, issuer)
-        .credit(f.base, alice, 1_005_u64.into(), "".into())
-        .get()?;
-    let recipients: Vec<AccountNumber> = (0..1_005)
-        .map(|i| {
-            format!(
-                "pending{}{}{}",
-                char::from(b'a' + (i / 676) as u8),
-                char::from(b'a' + (i / 26 % 26) as u8),
-                char::from(b'a' + (i % 26) as u8)
-            )
-            .parse()
-            .unwrap()
-        })
-        .collect();
-    batch(
-        &chain,
-        recipients
-            .iter()
-            .flat_map(|&owner| {
-                [
-                    psibase::services::accounts::Wrapper::pack().newAccount(
-                        owner,
-                        account!("auth-any"),
-                        psibase::services::accounts::NewAccountMode::KeepExisting,
-                    ),
-                    Tokens::pack_from(alice).credit(f.base, owner, 1_u64.into(), "".into()),
-                ]
-            })
-            .collect(),
-    )?;
-    let pending_count = chain
-        .open::<_, tokens::tables::tables::UserPendingTable>()
-        .get_index_pk()
-        .iter()
-        .filter(|row| row.user == alice)
-        .count();
-    assert!(pending_count > 1_000);
-    let token = chain.login(alice, crate::SERVICE)?;
-    let expected: BTreeSet<_> = created
-        .iter()
-        .map(|t| t.id)
-        .chain([f.base, f.quote])
-        .collect();
-    let assets = pages(&chain, Some(&token), "/assets?", "balances", expected.len())?;
-    let ids: BTreeSet<_> = assets
-        .iter()
-        .map(|b| b["token"].as_u64().unwrap() as u32)
-        .collect();
-    assert_eq!(ids, expected);
-    let first = get(&chain, Some(&token), "/assets?limit=1")?;
-    let next = get(
-        &chain,
-        Some(&token),
-        &format!("/assets?limit=1&after={}", cursor(&first).unwrap()),
-    )?;
-    assert_eq!(
-        next["balances"][0]["token"], f.quote,
-        "same-token pending recipients starved next token"
-    );
-    let last = created.last().unwrap().id;
-    let point = get(&chain, Some(&token), &format!("/asset?token={last}"))?;
-    assert_eq!(point["balance"]["wallet"], 1);
-    assert_eq!(point["token"]["id"], last);
-    query_samples(
-        &chain,
-        Some(&token),
-        "/assets?limit=73",
-        "asset_page_duplicate_pending",
-    )?;
-    audit(&chain);
-    println!(
-        "EXCHANGE_PAGE_FIXTURE {}",
-        json!({"assets":expected.len(),
-        "pending_recipients_same_token":1005,"late_asset":last})
-    );
     Ok(())
 }

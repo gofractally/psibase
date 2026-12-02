@@ -1,7 +1,11 @@
 //! Bounded native seek pages. Cursors bind owner, kind and filters; no offsets,
 //! global token catalog scans, or silent market/portfolio truncation.
+//!
+//! A market in a LIST carries what its accounts say it holds and not what
+//! the ledger holds (`funded` is null): that is a call per token, made for
+//! one market at a time (`market_point`, the selected market of a snapshot).
 use crate::{snapshot as view, tables::tables::*};
-use psibase::{AccountNumber, Table};
+use psibase::{AccountNumber, ServiceWrapper, Table};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -113,12 +117,10 @@ fn metadata(ids: impl IntoIterator<Item = u32>, native: bool) -> Vec<Value> {
     if !native {
         return vec![];
     };
-    let table = view::foreign::<_, tokens::tables::tables::TokenTable>(tokens::SERVICE);
     ids.into_iter()
         .collect::<BTreeSet<_>>()
         .into_iter()
-        .filter_map(|id| table.get_index_pk().get(&id))
-        .map(|t| view::metadata(&t))
+        .filter_map(view::metadata)
         .collect()
 }
 pub(crate) fn related(
@@ -130,7 +132,7 @@ pub(crate) fn related(
     for id in ids.into_iter().collect::<BTreeSet<_>>() {
         let m = market(id)?;
         tokens.extend([m.base, m.quote]);
-        ms.push(market_view(&m, native));
+        ms.push(market_view(&m, false));
     }
     Ok((ms, metadata(tokens, native)))
 }
@@ -150,7 +152,7 @@ pub fn markets(after: u64, limit: u32, native: bool) -> Result<Value, String> {
     let next = more.then(|| rows.last().unwrap().id.to_string());
     let tokens = metadata(rows.iter().flat_map(|m| [m.base, m.quote]), native);
     Ok(
-        json!({"markets":rows.iter().map(|m|market_view(m,native)).collect::<Vec<_>>(),"tokens":tokens,"levels":[],"next_after":next}),
+        json!({"markets":rows.iter().map(|m|market_view(m,false)).collect::<Vec<_>>(),"tokens":tokens,"levels":[],"next_after":next}),
     )
 }
 pub fn book(id: u64, bid: bool, after: Option<&str>, limit: u32) -> Result<Value, String> {
@@ -390,107 +392,18 @@ pub fn position(
     };
     position_result(owner, kind, Some(m), rows, loans, None, native)
 }
+/// The owner's trading balance in one token: what the exchange holds for
+/// them (`exchange.<owner>.16`), asked through the exchange's `heldFor`.
+/// Nothing of the owner's wallet is read: that is the token service's to
+/// tell, to the owner.
 pub fn balance(owner: AccountNumber, token: u32) -> Result<(Value, Value), String> {
-    use tokens::tables::tables::{
-        BalanceConfigTable, BalanceTable, SharedBalanceTable, TokenTable, UserConfigTable,
-    };
-    let t = view::foreign::<_, TokenTable>(tokens::SERVICE)
-        .get_index_pk()
-        .get(&token)
-        .ok_or("Unknown token")?;
-    let shared = view::foreign::<_, SharedBalanceTable>(tokens::SERVICE);
-    let outgoing = shared
-        .get_index_by_creditor_debitor_token()
-        .get(&(owner, crate::SERVICE, token))
-        .map(|r| r.balance.value)
-        .unwrap_or(0);
-    let incoming = shared
-        .get_index_by_creditor_debitor_token()
-        .get(&(crate::SERVICE, owner, token))
-        .map(|r| r.balance.value)
-        .unwrap_or(0);
-    let wallet = view::foreign::<_, BalanceTable>(tokens::SERVICE)
-        .get_index_pk()
-        .get(&(owner, token))
-        .map(|r| r.balance.value)
-        .unwrap_or(0);
-    let flags = view::foreign::<_, BalanceConfigTable>(tokens::SERVICE)
-        .get_index_pk()
-        .get(&(owner, token))
-        .map(|r| r.flags)
-        .unwrap_or_else(|| {
-            view::foreign::<_, UserConfigTable>(tokens::SERVICE)
-                .get_index_pk()
-                .get(&owner)
-                .map(|r| r.flags)
-                .unwrap_or(0)
-        });
-    Ok((
-        json!({"token":token,"wallet":view::integer(wallet as u128),"incoming":view::integer(incoming as u128),"outgoing":view::integer(outgoing as u128),"spendable":view::integer(incoming as u128+outgoing as u128),"auto_debit":flags&1!=0}),
-        view::metadata(&t),
-    ))
+    let meta = view::metadata(token).ok_or("Unknown token")?;
+    let held = crate::Wrapper::call().heldFor(owner, token);
+    Ok((json!({"token":token,"held":view::integer(held as u128)}), meta))
 }
 pub fn asset(owner: AccountNumber, token: u32) -> Result<Value, String> {
     let (row, meta) = balance(owner, token)?;
     Ok(json!({"owner":owner,"balance":row,"token":meta,"balances":[row],"tokens":[meta]}))
-}
-pub fn assets(owner: AccountNumber, after: Option<&str>, limit: u32) -> Result<Value, String> {
-    let limit = checked_limit(limit)?;
-    let c = cursor(after, Some(owner), "assets", None, &[])?;
-    if c.as_ref()
-        .is_some_and(|c| c.key.len() != 1 || c.key[0] > u32::MAX as u64)
-    {
-        return Err("Invalid asset cursor key".into());
-    }
-    let mut last = c.as_ref().map(|c| c.key[0] as u32);
-    let primary = view::foreign::<_, tokens::tables::tables::BalanceTable>(tokens::SERVICE);
-    let pending = view::foreign::<_, tokens::tables::tables::UserPendingTable>(tokens::SERVICE);
-    let mut ids = vec![];
-    for _ in 0..=limit {
-        let low = last
-            .map(|t| Excluded((owner, t)))
-            .unwrap_or(Included((owner, 0)));
-        let a = primary
-            .get_index_pk()
-            .range((low, Included((owner, u32::MAX))))
-            .next()
-            .map(|r| r.token_id);
-        let low = last
-            .map(|t| Excluded((owner, t, u64::MAX)))
-            .unwrap_or(Included((owner, 0, 0)));
-        let b = pending
-            .get_index_pk()
-            .range((low, Included((owner, u32::MAX, u64::MAX))))
-            .next()
-            .map(|r| r.token_id);
-        let id = match (a, b) {
-            (Some(a), Some(b)) => a.min(b),
-            (Some(a), None) => a,
-            (None, Some(b)) => b,
-            (None, None) => break,
-        };
-        ids.push(id);
-        last = Some(id);
-    }
-    let more = ids.len() > limit;
-    ids.truncate(limit);
-    let after = more.then(|| {
-        next(
-            Some(owner),
-            "assets",
-            None,
-            &[],
-            vec![*ids.last().unwrap() as u64],
-        )
-    });
-    let mut balances = vec![];
-    let mut tokens = vec![];
-    for id in ids {
-        let (b, t) = balance(owner, id)?;
-        balances.push(b);
-        tokens.push(t);
-    }
-    Ok(json!({"owner":owner,"balances":balances,"tokens":tokens,"next_after":after}))
 }
 /// Exact normalized owner receipts, scanned with a bounded continuation rather
 /// than assuming an incomplete portfolio proves insufficient funds.
@@ -515,6 +428,14 @@ pub fn funding(
     };
     let mut scanned = 0;
     let mut claims = vec![];
+    // Whether the ledger holds what a book's accounts say, for a token a
+    // claim would be paid in: asked once per (market, token) that comes up.
+    let mut intact = BTreeMap::<(u64, u32), bool>::new();
+    let mut pays = |market: u64, token: u32| {
+        *intact.entry((market, token)).or_insert_with(|| {
+            view::escrow_view(market, token, true)["funded"] == true
+        })
+    };
     let mut tids: BTreeSet<u32> = tokens.iter().copied().collect();
     let mut continuation = None;
     while phase < 3 && scanned < limit {
@@ -562,10 +483,7 @@ pub fn funding(
         scanned += rows.len();
         for row in rows {
             let m = &ms[&n(&row["market"])];
-            if m["legacy_unsupported"] == true
-                || m["escrow_base"]["funded"] != true
-                || m["escrow_quote"]["funded"] != true
-            {
+            if m["legacy_unsupported"] == true {
                 continue;
             }
             let base = n(&m["base"]) as u32;
@@ -611,6 +529,12 @@ pub fn funding(
                 }
             };
             if !payouts.keys().any(|t| tokens.contains(t)) {
+                continue;
+            }
+            // A claim pays out of the book's escrow of each token it pays:
+            // one the ledger is short of would fail.
+            let id = n(&row["market"]);
+            if !payouts.keys().all(|t| pays(id, *t)) {
                 continue;
             }
             tids.extend([base, quote]);
@@ -677,7 +601,7 @@ pub fn snapshot(
     // Discovery is separate for explicit market scopes; compatibility queries
     // keep the first catalog page and global owner prefixes.
     let mut result = json!({"owner":owner,"selected_market":selected,"markets":[],"tokens":[],"levels":[],"positions":[],"loan_positions":[],"loans":[],"lenders":[],"relay_shares":[],"balances":[]});
-    let mut continuations = json!({"markets":discovery["next_after"],"book_bid":null,"book_ask":null,"orders":null,"loans":null,"lenders":null,"liquidity":null,"assets":null,"stops":null});
+    let mut continuations = json!({"markets":discovery["next_after"],"book_bid":null,"book_ask":null,"orders":null,"loans":null,"lenders":null,"liquidity":null,"stops":null});
     if let Some(id) = selected {
         for bid in [true, false] {
             let p = book(id, bid, None, MAX_PAGE)?;
@@ -716,32 +640,26 @@ pub fn snapshot(
     result["stop_positions"] = json!(stops);
     result["stop_positions_next"] = json!(before.map(|v| v.to_string()));
     continuations["stops"] = result["stop_positions_next"].clone();
-    let (ms, mut ts) = related(market_ids, native)?;
-    result["markets"] = json!(ms);
+    let (mut ms, mut ts) = related(market_ids, native)?;
     if native {
-        let mut balances = BTreeMap::<u32, Value>::new();
-        if !scoped {
-            let p = assets(owner, None, MAX_PAGE)?;
-            balances.extend(
-                p["balances"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|r| (n(&r["token"]) as u32, r.clone())),
-            );
-            ts.extend(p["tokens"].as_array().unwrap().iter().cloned());
-            continuations["assets"] = p["next_after"].clone();
-        }
+        // The selected market says what the ledger holds for it, and the
+        // owner's trading balance in its two tokens: point reads. The
+        // owner's other balances are asked for by token (`/asset`).
+        let mut balances = vec![];
         if let Some(id) = selected {
             let m = market(id)?;
+            if let Some(row) = ms.iter_mut().find(|row| n(&row["id"]) == id) {
+                *row = market_view(&m, true);
+            }
             for token in [m.base, m.quote] {
                 let (b, t) = balance(owner, token)?;
-                balances.insert(token, b);
+                balances.push(b);
                 ts.push(t);
             }
         }
-        result["balances"] = json!(balances.into_values().collect::<Vec<_>>());
+        result["balances"] = json!(balances);
     }
+    result["markets"] = json!(ms);
     let tokens: BTreeMap<u32, Value> = ts.into_iter().map(|t| (n(&t["id"]) as u32, t)).collect();
     result["tokens"] = json!(tokens.into_values().collect::<Vec<_>>());
     let complete = continuations
@@ -754,12 +672,7 @@ pub fn snapshot(
     result["accrual_coverage"] =
         json!("bounded-position-pages; use funding for exact requested-token realization");
     result["stop_scope"] = json!("owner-global");
-    result["asset_page_included"] = json!(native && !scoped);
-    result["balance_scope"] = json!(if scoped {
-        "selected-market-points"
-    } else {
-        "asset-page-plus-first-market-points"
-    });
+    result["balance_scope"] = json!("selected-market-points");
     result["coverage_scope"] = json!(if scoped {
         "selected-market-owner-prefixes-and-owner-global-stops"
     } else {

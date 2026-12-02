@@ -118,12 +118,7 @@ fn stop_minimum_atom_triggers_sixty_four_prices_without_hanging(chain: Chain) ->
     let market = Wrapper::push_from(&chain, account!("lp"))
         .create(f.base, f.quote, 1_000_000, 100_000_000, 1_000_000, 1)
         .get()?;
-    Tokens::push_from(&chain, account!("issuer"))
-        .credit(f.base, account!("alice"), 100_000_000_u64.into(), "".into())
-        .get()?;
-    Tokens::push_from(&chain, account!("alice"))
-        .credit(f.base, crate::SERVICE, 100_000_000_u64.into(), "".into())
-        .get()?;
+    fund(&chain, account!("alice"), f.base, 100_000_000)?;
     let a = Wrapper::push_from(&chain, account!("alice"));
     let mut generations = vec![];
     for offset in 0..64 {
@@ -351,22 +346,10 @@ fn stop_maximum_principal_caps_output_and_refunds_without_overflow(
     chain: Chain,
 ) -> Result<(), Error> {
     setup(&chain, true)?;
-    let issuer = account!("issuer");
     let maximum = crate::math::MAX;
     // Native token balances can exceed an exchange component bound. Fund two
     // independent maker levels whose combined quote exceeds that bound.
-    let issue = || -> Result<u32, Error> {
-        let t = Tokens::push_from(&chain, issuer);
-        let token = t
-            .create(4.try_into().unwrap(), (maximum * 10).into())
-            .get()?;
-        let nft = t.getToken(token).get()?.nft_id;
-        Nft::push_from(&chain, issuer).debit(nft, "".into()).get()?;
-        t.mint(token, (maximum * 10).into(), "".into()).get()?;
-        t.setTokenConf(token, 1, true).get()?;
-        Nft::push_from(&chain, issuer).burn(nft).get()?;
-        Ok(token)
-    };
+    let issue = || issue_token(&chain, maximum * 10, true, true);
     let base = issue()?;
     let quote = issue()?;
     for (user, token, amount) in [
@@ -376,12 +359,7 @@ fn stop_maximum_principal_caps_output_and_refunds_without_overflow(
         (account!("bob"), quote, maximum * 2),
         (account!("trader"), base, 1),
     ] {
-        Tokens::push_from(&chain, issuer)
-            .credit(token, user, amount.into(), "".into())
-            .get()?;
-        Tokens::push_from(&chain, user)
-            .credit(token, crate::SERVICE, amount.into(), "".into())
-            .get()?;
+        fund(&chain, user, token, amount)?;
     }
     let market = Wrapper::push_from(&chain, account!("lp"))
         .create(base, quote, 1_000_000, 1_000_000_000, 1000, 1)
@@ -563,12 +541,7 @@ fn stop_lp_resize_can_move_trigger_beyond_max_without_freezing_market(
         1_000_000_000
     );
     for token in [f.base, f.quote] {
-        Tokens::push_from(&chain, account!("issuer"))
-            .credit(token, lp, 2_000_000_000_u64.into(), "".into())
-            .get()?;
-        Tokens::push_from(&chain, lp)
-            .credit(token, crate::SERVICE, 2_000_000_000_u64.into(), "".into())
-            .get()?;
+        fund(&chain, lp, token, 2_000_000_000)?;
     }
     // Same spot ratio, valid bounded reserves; K increases enough that this
     // armed stop's reserve boundary moves above the exchange's reserve domain.
@@ -636,14 +609,7 @@ fn stop_reversal_refunds_marketable_limit_remainder_without_posting_or_recursing
         .get()?;
     chain.start_block_after(Seconds::from_ticks(32 * 86400).into());
     let trader = account!("trader");
-    let primary = |token| {
-        chain
-            .open::<_, tokens::tables::tables::BalanceTable>()
-            .get_index_pk()
-            .get(&(trader, token))
-            .map(|r| r.balance.value)
-            .unwrap_or(0)
-    };
+    let primary = |token| held(&chain, trader, token);
     let before_base = primary(f.base);
     let before_quote = primary(f.quote);
     // Independent integer sequence: matured long sells20k, short buys with4.8m,
@@ -671,7 +637,9 @@ fn stop_reversal_refunds_marketable_limit_remainder_without_posting_or_recursing
         .get_index_pk()
         .get(&(trader, f.market, false, 80))
         .is_none());
-    assert_eq!(primary(f.base) - before_base, expected_refund);
+    // The whole seed left the trading balance and its unexecuted part came
+    // back to it: what is gone is exactly what executed.
+    assert_eq!(before_base - primary(f.base), 500_000 - expected_refund);
     assert!(
         primary(f.quote) - before_quote >= expected_used * 80,
         "all executed seed input must retain its original limit protection"
@@ -705,23 +673,11 @@ fn exhausted_native_maker_retirement_keeps_late_join_claims_and_never_reactivate
     chain: Chain,
 ) -> Result<(), Error> {
     setup(&chain, true)?;
-    let issuer = account!("issuer");
     let maximum = crate::math::MAX;
     let price = crate::math::MAX_PRICE;
     let inlot = price * 256;
     assert_eq!(maximum - inlot, 255);
-    let issue = || -> Result<u32, Error> {
-        let t = Tokens::push_from(&chain, issuer);
-        let token = t
-            .create(4.try_into().unwrap(), (maximum * 10).into())
-            .get()?;
-        let nft = t.getToken(token).get()?.nft_id;
-        Nft::push_from(&chain, issuer).debit(nft, "".into()).get()?;
-        t.mint(token, (maximum * 10).into(), "".into()).get()?;
-        t.setTokenConf(token, 1, true).get()?;
-        Nft::push_from(&chain, issuer).burn(nft).get()?;
-        Ok(token)
-    };
+    let issue = || issue_token(&chain, maximum * 10, true, true);
     let base = issue()?;
     let quote = issue()?;
     for (owner, token, amount) in [
@@ -731,12 +687,7 @@ fn exhausted_native_maker_retirement_keeps_late_join_claims_and_never_reactivate
         (account!("bob"), base, 1),
         (account!("trader"), quote, inlot),
     ] {
-        Tokens::push_from(&chain, issuer)
-            .credit(token, owner, amount.into(), "".into())
-            .get()?;
-        Tokens::push_from(&chain, owner)
-            .credit(token, crate::SERVICE, amount.into(), "".into())
-            .get()?;
+        fund(&chain, owner, token, amount)?;
     }
     let market = Wrapper::push_from(&chain, account!("lp"))
         .create(base, quote, 1, maximum - 1, 1, 256)
