@@ -735,6 +735,10 @@ await step("s2", "the app sends B to the wallet to ask: the wallet shows the app
     const left = bWallet.waitForRequest((r) => r.url().startsWith(`${back}&status=allowed`), { timeout: 60000 });
     await allow.click();
     const went = (await left).url();
+    // The way back to the app is a navigation of its own, asked for and
+    // not yet done: it is let to land before the page is sent on, or it
+    // cuts the next navigation off.
+    await bWallet.waitForURL((url) => String(url).startsWith(back), { timeout: 60000 });
     await bWallet.goto(`${WALLET}/settings`);
     await standingRow().getByText(`Up to 2.0000 Token #${token} in one payment, 5.0000 in any 30 days`).waitFor({ timeout: 60000 });
     await standingRow().locator('[data-testid="standing-taken"]').getByText("Taken: 0.0000").waitFor({ timeout: T });

@@ -369,12 +369,12 @@ await step("5", `B makes a token and sends ${A} 25.5 of it with a memo`, b, asyn
     bob = await harness(b, WALLET);
     b.page = bob;
     token = await bob.evaluate(async (to) => {
-        const before = (await window.call("tokens2", "queries", "ownedTokens", [])).map((t) => t.token.id);
+        const before = (await window.call("tokens2", "queries", "ownedTokens", [])).tokens.map((t) => t.token.id);
         await window.call("tokens2", "issuer", "create", [4, "1000000"]);
         let mine;
         for (let i = 0; i < 40 && !mine; ++i) {
             await new Promise((r) => setTimeout(r, 500));
-            mine = (await window.call("tokens2", "queries", "ownedTokens", [])).find((t) => !before.includes(t.token.id));
+            mine = (await window.call("tokens2", "queries", "ownedTokens", [])).tokens.find((t) => !before.includes(t.token.id));
         }
         if (!mine) throw new Error("the new token is not listed");
         const id = mine.token.id;
@@ -402,14 +402,15 @@ await step("6", "A's home page is given the notice and the card says one transfe
 
 await step("7", "B takes it back: A's card no longer says anything waits, and A is given no notice (the ledger records where it went, not who moved it)", a, async () => {
     const from = await home.evaluate(() => window.feeds.length);
-    // Which transfer it is: the tag the wallet query gives it.
+    // Which transfer it is: the tag it has in the list of what B sent
+    // that still waits, asked for this one token.
     const tag = await bob.evaluate(async ([me, id]) => {
         const answer = JSON.parse(
             await window.call("tokens2", "authorized", "graphql", [
-                `{ wallet(user: "${me}") { escrows { tokenId trustee kind tag } } }`,
+                `{ waitingFromMe(user: "${me}", tokenId: ${id}) { edges { node { tokenId trustee kind tag } } } }`,
             ]),
         );
-        return answer.data.wallet.escrows.find((e) => e.tokenId === id && e.trustee === me && e.kind === 1)?.tag;
+        return answer.data.waitingFromMe.edges.map((edge) => edge.node).find((e) => e.tokenId === id && e.trustee === me && e.kind === 1)?.tag;
     }, [B, token]);
     check(/^[0-9a-f]{32}$/.test(tag ?? ""), `the waiting transfer's tag: ${tag}`);
     await bob.evaluate(([id, to, tag]) => window.call("tokens2", "transfer", "cancel", [id, to, tag, "25.5"]), [token, A, tag]);

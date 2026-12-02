@@ -1549,8 +1549,10 @@ await step("3g.1", "a visitor who is not signed in is given no private data", nu
     const w = await askService(`{ holdings(user: "${B}") { edges { node { tokenId own } } } }`);
     const h = await askService(`{ history(user: "${B}") { edges { node { amount memo } } } }`);
     for (const r of [w, h]) if (/"own"|"amount"|lunch/.test(r.body)) throw new Error("a private query was answered: " + r.body);
-    // And it is refused for what it asks, not for how it is written.
-    if (!/permission denied/.test(w.body)) throw new Error("the wallet query was not refused as private: " + w.body.slice(0, 200));
+    // And it is refused for what it asks, not for how it is written: by
+    // the node, which asks a visitor with no session to sign in before
+    // the service is reached, or by the service.
+    if (!/sign-in required|permission denied/.test(w.body)) throw new Error("the wallet query was not refused as private: " + w.body.slice(0, 200));
     const where = new URL(page.url());
     await context.close();
     return `page is ${where.host}${where.pathname}; wallet query -> ${w.status} ${w.body.slice(0, 90)}; history query -> ${h.status}`;
