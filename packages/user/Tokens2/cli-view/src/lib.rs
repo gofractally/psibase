@@ -31,9 +31,11 @@ pub enum Tab {
     Requests,
     Issuer,
     Permissions,
+    /// The user's own sub-accounts.
+    Subs,
 }
 
-pub const TABS: [Tab; 6] = [Tab::Balances, Tab::Waiting, Tab::Activity, Tab::Requests, Tab::Issuer, Tab::Permissions];
+pub const TABS: [Tab; 7] = [Tab::Balances, Tab::Waiting, Tab::Activity, Tab::Requests, Tab::Issuer, Tab::Permissions, Tab::Subs];
 
 /// A list as the view holds it: the pages asked for so far, joined.
 pub struct List<T> {
@@ -159,6 +161,8 @@ pub struct Wallet {
     pub permissions: List<api::StandingPermission>,
     /// What other apps asked that waits for the user's decision.
     pub asked: Vec<api::Asking>,
+    /// The user's own sub-accounts.
+    pub subs: List<api::SubAccount>,
     /// What others hold for the user (for a token's details).
     pub held: List<api::Held>,
     /// The display names of the accounts shown, as Profiles gave them
@@ -189,6 +193,7 @@ thread_local! {
         symbols: Vec::new(),
         permissions: List::default(),
         asked: Vec::new(),
+        subs: List::default(),
         held: List::default(),
         names: std::collections::BTreeMap::new(),
         names_refused: false,
@@ -207,6 +212,7 @@ thread_local! {
     static HELD: Watcher = Watcher::new();
     static NAMES: Watcher = Watcher::new();
     static DECISIONS: Watcher = Watcher::new();
+    static SUBS: Watcher = Watcher::new();
 }
 
 fn with<R>(f: impl FnOnce(&mut Wallet) -> R) -> R {
@@ -306,6 +312,7 @@ reader!(load_waiting, WAITING, waiting, |page| plugin().waiting(page));
 reader!(load_requests, REQUESTS, requests, |page| plugin().requests(page));
 reader!(load_permissions, PERMISSIONS, permissions, |page| plugin().permissions(page));
 reader!(load_held, HELD, held, |page| plugin().held_for_me(page));
+reader!(load_subs, SUBS, subs, |page| plugin().sub_accounts(page));
 
 async fn load_activity() -> Result<()> {
     let watcher = ACTIVITY.with(Watcher::clone);
@@ -411,6 +418,7 @@ async fn load(tab: Tab) -> Result<()> {
         Tab::Requests => load_requests().await,
         Tab::Issuer => load_owned().await,
         Tab::Permissions => load_permissions().await,
+        Tab::Subs => load_subs().await,
     }
 }
 
@@ -423,6 +431,7 @@ impl Wallet {
             Tab::Requests => self.requests.loaded,
             Tab::Issuer => self.owned.loaded,
             Tab::Permissions => self.permissions.loaded,
+            Tab::Subs => self.subs.loaded,
         }
     }
 }
@@ -468,6 +477,7 @@ async fn load_more() -> Result<()> {
         Tab::Requests => more!(requests, |page| plugin().requests(page)),
         Tab::Issuer => more!(owned, |page| plugin().owned_tokens(page)),
         Tab::Permissions => more!(permissions, |page| plugin().permissions(page)),
+        Tab::Subs => more!(subs, |page| plugin().sub_accounts(page)),
     }
     Ok(())
 }
@@ -685,6 +695,46 @@ async fn line(text: String) -> Result<String> {
             let receipt = plugin().unname_token(token.id).await?;
             Ok(sent(&format!("Token #{} has no symbol", token.id), &receipt))
         }
+        // ---- sub-accounts: the user's own, under names ----
+        ["sub", "new", name, token, amount, rest @ ..] => {
+            let token = token_named(token).await?;
+            let keep = matches!(rest.first().copied(), Some("y" | "yes" | "keep"));
+            let receipt = plugin().create_sub_account(token.id, word(name), amount.to_string(), keep).await?;
+            Ok(sent(&format!("The sub-account {} holds {amount} {}{}", word(name), token.label(), if keep { " (kept when empty)" } else { "" }), &receipt))
+        }
+        ["sub", "in", name, token, amount] => {
+            let token = token_named(token).await?;
+            let receipt = plugin().sub_deposit(token.id, word(name), amount.to_string()).await?;
+            Ok(sent(&format!("Put {amount} {} into {}", token.label(), word(name)), &receipt))
+        }
+        ["sub", "out", name, token, amount] => {
+            let token = token_named(token).await?;
+            let receipt = plugin().sub_withdraw(token.id, word(name), amount.to_string()).await?;
+            Ok(sent(&format!("Took {amount} {} out of {}", token.label(), word(name)), &receipt))
+        }
+        ["sub", "move", from, to, token, amount] => {
+            let token = token_named(token).await?;
+            let receipt = plugin().sub_move(token.id, word(from), word(to), amount.to_string()).await?;
+            Ok(sent(&format!("Moved {amount} {} from {} to {}", token.label(), word(from), word(to)), &receipt))
+        }
+        ["sub", "name", name, token] => {
+            let token = token_named(token).await?;
+            match plugin().name_sub_account(token.id, word(name)).await? {
+                true => Ok(format!("That is {}", word(name))),
+                false => Err(pcp::Error::new(format!("no sub-account of yours of {} has the name {}", token.label(), word(name)))),
+            }
+        }
+        ["offer", token, kind, settings] => {
+            let token = token_named(token).await?;
+            let kind: u8 = kind.parse().map_err(|_| pcp::Error::new("a type is a number from 16 to 255"))?;
+            let settings = match *settings {
+                "none" | "-" => None,
+                bits => Some(bits.parse::<u8>().map_err(|_| pcp::Error::new("settings: a number (1 one-way, 2 auto-deposit, 4 third party, 8 keep at zero, 16 partial), or none"))?),
+            };
+            let receipt = plugin().set_offer(token.id, kind, settings).await?;
+            Ok(sent(&format!("What you offer for type {kind} of {} is set", token.label()), &receipt))
+        }
+
         // ---- standing permissions: on this device, no transaction ----
         ["allow", app, token, each, total, days] => {
             let token = token_named(token).await?;
@@ -804,6 +854,7 @@ impl Wallet {
             Tab::Requests => self.requests.step(by),
             Tab::Issuer => self.owned.step(by),
             Tab::Permissions => self.permissions.step(by),
+            Tab::Subs => self.subs.step(by),
         }
     }
 
@@ -921,8 +972,10 @@ impl Wallet {
             Mode::Normal => {
                 let at = TABS.iter().position(|t| *t == self.tab).unwrap_or(0);
                 match code {
-                    "q" => return Act::Quit,
-                    "1" | "2" | "3" | "4" | "5" | "6" => return Act::Show(TABS[code.parse::<usize>().unwrap() - 1]),
+                    // The top level: Esc leaves the app (the client then
+                    // shows the landing page), as q does.
+                    "q" | "Esc" => return Act::Quit,
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" => return Act::Show(TABS[code.parse::<usize>().unwrap() - 1]),
                     "Tab" | "Right" => return Act::Show(TABS[(at + 1) % TABS.len()]),
                     "BackTab" | "Left" => return Act::Show(TABS[(at + TABS.len() - 1) % TABS.len()]),
                     "Down" | "j" => return self.moved(1),
@@ -957,6 +1010,31 @@ impl Wallet {
                         None => Act::Nothing,
                     },
                     Tab::Issuer => self.issuer_key(code),
+                    Tab::Subs => {
+                        let current = self.subs.current().cloned();
+                        let token = |s: &api::SubAccount| s.token.to_ascii_lowercase().trim_start_matches('#').to_string();
+                        let form = match (code, current) {
+                            ("n", _) => Form::new(
+                                " A new sub-account ",
+                                "sub new",
+                                &["Name", "Token", "Amount", "Keep"],
+                                "Amount: what to put in it now. Keep: y keeps it at 0 when emptied (it then stays for good); n: gone when empty",
+                            ),
+                            ("d", Some(s)) => Form::new(" Into the sub-account ", "sub in", &["Name", "Token", "Amount"], "From your balance").with(0, s.name.clone()).with(1, token(&s)),
+                            ("w", Some(s)) => Form::new(" Out of the sub-account ", "sub out", &["Name", "Token", "Amount"], "Back to your balance").with(0, s.name.clone()).with(1, token(&s)),
+                            ("m", Some(s)) => Form::new(" To another sub-account ", "sub move", &["From", "To", "Token", "Amount"], "Both are yours, of the same token")
+                                .with(0, s.name.clone())
+                                .with(2, token(&s)),
+                            ("r", Some(s)) if !s.named => {
+                                Form::new(" Its name ", "sub name", &["Name", "Token"], "A sub-account made on another device: say the name it was given there").with(1, token(&s))
+                            }
+                            ("r", Some(_)) => return self.refuse("This one has its name"),
+                            ("d" | "w" | "m" | "r", None) => return self.refuse("You have no sub-account yet: n makes one"),
+                            _ => return Act::Nothing,
+                        };
+                        self.mode = Mode::Form(form);
+                        Act::Nothing
+                    }
                     Tab::Permissions => match code {
                         "a" => {
                             self.mode = Mode::Form(Form::new(
@@ -1041,6 +1119,7 @@ impl Wallet {
             (_, Tab::Balances) => "1-6 screens   ↑↓ move   Enter token   s send   : command   q quit",
             (_, Tab::Waiting) => "1-6 screens   ↑↓ move   a accept   d decline   c take back   q quit",
             (_, Tab::Issuer) => "n new  m mint  r recall  f recallable  i icon  x no icon  y buy symbol  e name  u unname  o own",
+            (_, Tab::Subs) => "1-7 screens   ↑↓ move   n new   d put in   w take out   m move to another   r name it   Esc leave",
             (_, Tab::Permissions) => "1-6 screens   ↑↓ move   a allow an app   x take it back   r decide a request   q quit",
             _ => "1-6 screens   ↑↓ move (more is loaded as you go)   s send   : command   q quit",
         }
@@ -1187,6 +1266,10 @@ impl ViewHandler for View {
                         let len = w.permissions.rows.len();
                         pick(&mut w.permissions.selected, len);
                     }
+                    Tab::Subs => {
+                        let len = w.subs.rows.len();
+                        pick(&mut w.subs.selected, len);
+                    }
                 }
                 Act::Nothing
             }
@@ -1239,6 +1322,7 @@ impl EventsHandler for View {
 
     async fn escrow_changed(&self, _token_id: u32) -> Result<()> {
         changed(Tab::Waiting).await?;
+        changed(Tab::Subs).await?;
         if with(|w| w.held.loaded) {
             load_held().await?;
             redraw();

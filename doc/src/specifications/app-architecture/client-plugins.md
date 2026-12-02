@@ -216,6 +216,25 @@ kind `out-of-fuel`.
   on success ends the session and starts that user's (one user per broker). Signing out and
   signing in as somebody else go the same way.
 
+### Finding the way: keys, pointing, and what is the client's
+
+- **The way home is the client's.** One key (in `clpsi`: F1, also Ctrl-G) goes from any app to
+  the landing page, and from the landing page back to the app the user came from. The client
+  never sends that key to a view, so no view can take the way home away; the client's bar
+  says it. The bar itself is the client's too: pointing at its name is the home key, pointing
+  at the account opens the client's sign-in screen.
+- **Esc is the view's: back one level.** At its top level a view leaves (`quit`), and the
+  client shows the landing page. *Enforced:* a view that does nothing with Esc twice in a row
+  is left by the client.
+- **Pointing is a key.** A frame carries *hit regions*: for a part of what it drew, the key
+  that part stands for (`Hit { x, y, cols, rows, key }`; in a terminal view
+  `term::hit(area, key)` while drawing). The client turns a press inside a region into the
+  same `key` message that key would send, so a view has one path for what the user asks, and
+  a client with no keyboard (a window, a page) drives a view written for keys. A key may be a
+  word of the view's own that no keyboard sends (`row:7`). A press outside every region
+  reaches the view as a `mouse` message. Regions are of the view's region only: nothing a
+  view declares reaches the client's frame, as nothing it draws can use the client's colour.
+
 ## The wasm boundary
 
 A client plugin and a view are plain wasm modules, not components:
@@ -668,6 +687,21 @@ tests):
   past its first page (rows beyond it are a read at a block, asked again when a movement is
   taken, not folded with events), and `ownedTokens` still finds its rows by a bounded scan of
   nft, awaiting the decision on how tokens2 learns who owns a token.
+
+- The way home and pointing (see "Finding the way"): the client's home key with a way back,
+  Esc as the view's "back" with the client leaving a view that ignores it, the bar's own
+  regions, and hit regions in a frame (the wallet's tabs, the landing page's cards).
+- A transaction is pushed for "applied" and its outcome told at once (a failure within
+  seconds, not when it expires). The node trial-runs a transaction against its last head,
+  which can be older than the block whose events the client already has; the client's rule
+  is to re-send a refused transaction, a bounded number of times, when the refusal is of an
+  older block than its own state. Interim: the node does not say yet which block a trial ran
+  on (gofractally/psibase#2311, 9a), so every refusal is re-sent twice, a block apart.
+- Sub-accounts in the wallet (the client plugin's `sub_accounts`, `create_sub_account`,
+  `sub_deposit`, `sub_withdraw`, `sub_move`, `name_sub_account`, `set_offer`; the terminal
+  wallet's screen 7): an amount set apart under a name is an escrow the user holds for
+  themselves. With it every write action of tokens2's service has a client method and a
+  screen: the table is in `packages/user/Tokens2/client-plugin/README.md`.
 
 Built but not exercised by any host: `supervisor.wasm`'s interface for a host that is not Rust
 (`rust/psibase_broker/src/wasm.rs`); it does not yet carry `Broker::sign` or

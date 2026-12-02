@@ -144,6 +144,17 @@ pub struct Reader {
 }
 table!(Reader, persistent, String, |row| row.app.clone());
 
+/// The name of a sub-account, by its tag (which is derived from the name:
+/// see `plugin::sub_tag`), and its type. Kept by the host, on this device:
+/// the chain keeps tags only.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct SubName {
+    pub tag: String,
+    pub name: String,
+    pub kind: u8,
+}
+table!(SubName, persistent, String, |row| row.tag.clone());
+
 /// What another app asked that the user decides in the wallet's own view.
 /// Kept by the host, so that it is still there if the program (or a
 /// browser's page) is not the same when the user decides, and when the

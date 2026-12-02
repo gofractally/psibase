@@ -1210,7 +1210,7 @@ def c9_landing(alice, bob):
         check('Wallet' in parts[0] and before + ' PSI' in parts[0] and 'Profiles' in parts[0],
               'each app as its own client plugin describes itself (card): the wallet says %s PSI' % before)
         check(after + ' PSI' in parts[1], 'a transfer from bob changes the wallet\'s card while it is shown: %s PSI' % after)
-        check('tokens2 │ alice' in parts[2].splitlines()[0] and 'F1 home' in parts[2], 'Enter opens the app (the view asked the client); the frame says where one is')
+        check('tokens2 │ alice' in parts[2].splitlines()[0] and '^G home' in parts[2], 'Enter opens the app (the view asked the client); the frame says where one is')
         check('www │ alice' in parts[3].splitlines()[0] and 'open, live in the background' in parts[3], 'F1 comes back to the landing page; the wallet stays live behind it')
 
         # Sign out: back to the signed-out page.
@@ -1246,6 +1246,152 @@ def c10_browser_sign_in(alice):
     sys.path.insert(0, HERE)
     import sign_in_phase
     sign_in_phase.c10_browser_sign_in(sys.modules[__name__], alice)
+
+
+def c12_navigation(alice):
+    print('C12: the way home is the client\'s; Esc is back; pointing is a key')
+    www = ['--dev', 'www=' + APPS + '/www']
+    dev = alice.dev
+    alice.dev = dev + www
+    try:
+        # From the landing page into the wallet (a press on its card), Ctrl-G
+        # home, F1 back to the wallet, a press on the bar's `clpsi` home again.
+        screen = alice.headless('until:Your_apps until:PSI clickon:Wallet until:SPENDABLE dump Ctrl-G until:Your_apps dump '
+                                'F1 until:SPENDABLE dump clickon:clpsi until:Your_apps dump', app=None, size='110x30')
+        parts = screen.split('----\n')
+        check('SPENDABLE' in parts[0] and 'tokens2 │ alice' in parts[0].splitlines()[0], 'a press on the wallet\'s card opens the wallet (the card is a hit region for its number)')
+        check('Esc back  F1 or ^G home' in parts[0].splitlines()[-1], 'the bar says the way back and the way home')
+        check('Your apps' in parts[1] and 'F1 back to tokens2' in parts[1].splitlines()[-1], 'Ctrl-G: home; the bar says F1 goes back to the wallet')
+        check('SPENDABLE' in parts[2], 'F1 at home: back to the app the user came from')
+        check('Your apps' in parts[3], 'a press on the bar\'s `clpsi` is the home key')
+        # Esc: back one level inside the wallet, and at its top level out to the landing page.
+        screen = alice.headless('until:Your_apps 1 until:SPENDABLE 6 until:EACH_PAYMENT a until:Let_an_app dump Esc gone:Let_an_app dump '
+                                'Esc until:Your_apps dump', app=None, size='110x30')
+        parts = screen.split('----\n')
+        check('Let an app take payments' in parts[0] and 'Let an app take payments' not in parts[1] and 'EACH PAYMENT' in parts[1],
+              'Esc in a form: back one level, still in the wallet')
+        check('Your apps' in parts[2], 'Esc at the wallet\'s top level: the landing page')
+        # A tab is a hit region: a press on it is its number's key.
+        screen = alice.headless('until:Your_apps 1 until:SPENDABLE clickon:6_Permissions until:EACH_PAYMENT dump clickon:1_Balances until:SPENDABLE dump',
+                                app=None, size='110x30')
+        check('EACH PAYMENT' in screen.split('----\n')[0] and 'SPENDABLE' in screen.split('----\n')[1], 'a press on a tab of the wallet shows that screen')
+        # The account on the bar opens the client's own sign-in screen.
+        screen = alice.headless('until:Your_apps clickon:alice_@ until:Sign_in_with_your_browser dump Esc', app=None, size='110x30')
+        check('sign in │' in screen.splitlines()[0], 'a press on the account in the bar: the client\'s sign-in screen')
+    finally:
+        alice.dev = dev
+    # A view that swallows Esc cannot keep the user in: the shop's test
+    # view does nothing with it; the second Esc is the client's.
+    alice.dev = dev + www
+    try:
+        screen = alice.headless('until:Your_apps clickon:shop until:The_shop Esc wait:300 dump Esc until:Your_apps dump', app=None, size='110x30')
+        parts = screen.split('----\n')
+        check('The shop' in parts[0] and 'Your apps' in parts[1], 'a view that does nothing with Esc is left by the client at the second')
+    finally:
+        alice.dev = dev
+
+
+def c13_sub_accounts(alice):
+    print('C13: sub-accounts: an amount set apart under a name, held by the user for themselves (tokens2 escrows alice.alice.<type>.<tag>)')
+    import hashlib
+
+    def tag_of(name):
+        return hashlib.sha256(b'psibase sub-account' + name.encode()).digest()[:16].hex()
+
+    def own(kind=0, tag=''):
+        return {'trustee': 'alice', 'beneficiary': 'alice', 'kind': kind, 'tag': tag}
+
+    pem = alice.home + '/alice-sub.pem'
+    open(pem, 'w').write(alice.clpsi('key', 'export', 'alice', '--pem'))
+
+    def raw(source, to, units):
+        action = [{'sender': 'alice', 'service': 'tokens2', 'method': 'transfer',
+                   'data': {'token_id': 1, 'from': source, 'to': to, 'amount': {'value': units}, 'memo': 'raw', 'data': '', 'requireAck': False}}]
+        return subprocess.run([PSIBASE, 'push', '-s', pem, '-', *API], input=json.dumps(action), capture_output=True, text=True)
+
+    w = alice.session('tokens2')
+
+    def subs():
+        return {n['name']: n for n in (e['node'] for e in w.call('sub_accounts', {'page': {'first': 50}})['edges'])}
+
+    def until_sub(name, amount, what):
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            got = subs().get(name)
+            if (got or {}).get('amount') == amount or (amount is None and got is None):
+                break
+            time.sleep(0.4)
+        got = subs().get(name)
+        check((got is None) if amount is None else (got or {}).get('amount') == amount, what + ' (%s)' % (got or {}).get('amount'))
+        return got
+
+    # WITHOUT the user's offer for a type, the service still lets the user
+    # open such an escrow, with no settings: it leaves only whole, and is
+    # gone when empty. Shown with the service itself (the wallet never
+    # makes one this way).
+    bare = own(30, tag_of('bare'))
+    check(raw(own(), bare, 30000).returncode == 0, 'the service: alice.alice.30.<tag> opens without an offer')
+    part = raw(bare, own(), 10000)
+    check(part.returncode != 0, 'the service: without the offer a PART cannot be taken out: ' + part.stderr.strip().splitlines()[-1][-70:])
+    check(raw(bare, own(), 30000).returncode == 0, 'the service: all of it can')
+
+    # The wallet's sub-accounts: the offer (partial; keep at zero or not) and the first deposit, one transaction.
+    spendable = float(balance_of(w))
+    receipt = w.call('create_sub_account', {'token': 1, 'name': 'rent', 'amount': '10', 'keep_when_empty': True})
+    check(len(receipt['transaction']) == 64, 'create_sub_account: one transaction')
+    check('tokens2.setOffer + tokens2.transfer' in log_of(alice) or 'tokens2.setoffer + tokens2.transfer' in log_of(alice).lower(),
+          'of two actions: what alice offers for the type, then the transfer that opens it')
+    rent = until_sub('rent', '10.0000', 'sub_accounts lists rent with 10.0000')
+    check(rent['named'] and rent['keep_when_empty'] and rent['tag'] == tag_of('rent') and rent['token'] == 'PSI',
+          'by its name; its tag is derived from the name, so another device finds it by name')
+    until(w, '%.4f' % (spendable - 10), 'what is in it is out of the spendable balance')
+    line = [e['node'] for e in w.call('balances', PAGE)['edges'] if e['node']['token']['id'] == 1][0]
+    check(line['held_for_me'] == '10.0000', 'and counted as held for alice: %s (the service counts it as held for others too: %s; the wallet shows it once)'
+          % (line['held_for_me'], line['held_for_others']))
+    w.call('sub_deposit', {'token': 1, 'name': 'rent', 'amount': '5'})
+    until_sub('rent', '15.0000', 'sub_deposit: 15.0000')
+    w.call('sub_withdraw', {'token': 1, 'name': 'rent', 'amount': '4'})
+    until_sub('rent', '11.0000', 'sub_withdraw of a PART: 11.0000 (the offer allows it)')
+    w.call('create_sub_account', {'token': 1, 'name': 'trip', 'amount': '6', 'keep_when_empty': False})
+    trip = until_sub('trip', '6.0000', 'a second one, not kept when empty')
+    check(trip['keep_when_empty'] is False, 'said so in the list')
+    w.call('sub_move', {'token': 1, 'from': 'rent', 'to': 'trip', 'amount': '1'})
+    until_sub('trip', '7.0000', 'sub_move: from one sub-account to another')
+    until_sub('rent', '10.0000', 'and out of the first')
+    error = w.fails('sub_move', {'token': 1, 'from': 'rent', 'to': 'rent', 'amount': '1'})
+    check(error and 'itself' in error, 'to itself is refused')
+    error = w.fails('sub_deposit', {'token': 1, 'name': 'nosuch', 'amount': '1'})
+    check(error and 'no sub-account called nosuch' in error, 'a name that is not one is refused')
+    # Emptied: the one not kept is gone, the kept one stays at 0.
+    w.call('sub_withdraw', {'token': 1, 'name': 'trip', 'amount': '7'})
+    until_sub('trip', None, 'emptied, the one not kept is gone')
+    w.call('sub_withdraw', {'token': 1, 'name': 'rent', 'amount': '10'})
+    until_sub('rent', '0.0000', 'emptied, the kept one stays at 0.0000 (no action of the service removes it)')
+    w.call('sub_deposit', {'token': 1, 'name': 'trip', 'amount': '2'})
+    until_sub('trip', '2.0000', 'the one that was gone is made again by putting in (this device remembers its type)')
+    # One made elsewhere (another device): listed without a name until it is said.
+    check(raw(own(), own(16, tag_of('gift')), 30000).returncode == 0, 'a sub-account made elsewhere, by its tag')
+    deadline = time.time() + 30
+    while time.time() < deadline and not any(not n['named'] for n in subs().values()):
+        time.sleep(0.4)
+    unnamed = [n for n in subs().values() if not n['named']]
+    check(len(unnamed) == 1 and unnamed[0]['amount'] == '3.0000' and unnamed[0]['tag'] == tag_of('gift'), 'is listed here without a name')
+    check(w.call('name_sub_account', {'token': 1, 'name': 'other'}) is False and w.call('name_sub_account', {'token': 1, 'name': 'gift'}) is True,
+          'name_sub_account: the wrong name is not it; the right one is')
+    check(subs()['gift']['named'], 'and it is listed by its name from then on')
+    # The offer itself, for a type of the user's own.
+    check(len(w.call('set_offer', {'token': 1, 'kind': 40, 'settings': 24})['transaction']) == 64, 'set_offer: what the user offers for a type of their own')
+    error = w.fails('set_offer', {'token': 1, 'kind': 2, 'settings': 24})
+    check(error and '16 or more' in error, 'not for the service\'s own types')
+    w.close()
+    # The terminal: screen 7.
+    screen = alice.headless('until:PSI 7 until:SUB-ACCOUNT dump n text:spare Tab text:psi Tab text:1.5 Tab text:n Enter until:The_sub-account_spare dump '
+                            'w until:Out_of_the_sub-account Esc', size='120x30')
+    parts = screen.split('----\n')
+    show('SUB1. the Sub-accounts screen', parts[0])
+    check('7 Sub-accounts' in parts[0] and 'rent' in parts[0] and 'stays when empty' in parts[0] and 'gift' in parts[0],
+          'the Sub-accounts screen lists them, and which stay when empty')
+    check('The sub-account spare holds 1.5 PSI' in parts[1], 'n makes one (a form)')
 
 
 def c11_fuel(alice, bob):
@@ -1301,9 +1447,21 @@ def c11_fuel(alice, bob):
     check(any(line.startswith('transaction for tokens2 (origin tokens2): tokens2.transfer + vserver.refresh') and line.endswith(' + tokens2.transfer')
               for line in log.splitlines()),
           'one transaction of three actions, and the user is not asked about what was added for fuel')
+    # (A read over HTTP right after "applied" can still be of the block
+    # before: it carries no block yet. Asked until it shows the block.)
     full = fuel_of(wet)
+    for _ in range(12):
+        if int(full['balance']) > int(low['balance']) + 100000:
+            break
+        time.sleep(0.5)
+        full = fuel_of(wet)
     check(int(full['balance']) > int(low['balance']) + 100000, 'the fuel was topped up: %s -> %s' % (low['balance_text'], full['balance_text']))
     after = float(wet.call('tokens2', 'balances', PAGE)['edges'][0]['node']['amount'])
+    for _ in range(12):
+        if psi - after > 17.5:
+            break
+        time.sleep(0.5)
+        after = float(wet.call('tokens2', 'balances', PAGE)['edges'][0]['node']['amount'])
     check(17.5 < psi - after < 19.5, 'paid from wet\'s balance: %.4f PSI' % (psi - after))
     # Many transactions: it keeps working, and a refill travels with one whenever the fuel is below the threshold.
     s = wet.session('tokens2')
@@ -1327,6 +1485,12 @@ def c11_fuel(alice, bob):
     bob.call('tokens2', 'deposit_for', {'token': 1, 'custodian': 'vserver', 'beneficiary': dry.name, 'kind': 2, 'amount': '0.3', 'memo': 'a little fuel'})
     bob.call('tokens2', 'send', {'token': 1, 'to': dry.name, 'amount': '40', 'memo': 'to buy fuel with', 'require_ack': False})
     d = dry.session('tokens2')
+    # (bob's transfer is applied; dry's wallet shows it when its block's
+    # event has come, which may be a moment after the session started.)
+    for _ in range(40):
+        if d.call('waiting', PAGE)['edges']:
+            break
+        time.sleep(0.5)
     for edge in d.call('waiting', PAGE)['edges']:
         node = edge['node']
         if node['incoming']:
@@ -1349,6 +1513,11 @@ def c11_fuel(alice, bob):
     # applied: the fuel is bought in it, from what dry holds.
     dry.call('profiles', 'set_profile', {'display_name': 'Dry', 'bio': ''})
     got = fuel_of(dry)
+    for _ in range(12):                                  # (a read right after "applied" can be of the block before)
+        if int(got['balance']) > 300000:
+            break
+        time.sleep(0.5)
+        got = fuel_of(dry)
     held = dry.call('tokens2', 'balances', PAGE)['edges']
     left = float(held[0]['node']['amount']) if held else 0.0
     check(int(got['balance']) > 300000, 'asked, the plugin refills in the same transaction and it is applied: dry has %s PSI of fuel '
@@ -1436,6 +1605,12 @@ def main():
         if phase == 'c10':
             c10_browser_sign_in(alice)
             return
+        if phase == 'c13':
+            c13_sub_accounts(alice)
+            return
+        if phase == 'c12':
+            c12_navigation(alice)
+            return
         if phase == 'c11':
             c11_fuel(alice, bob)
             return
@@ -1486,6 +1661,8 @@ def main():
         c9_landing(alice, bob)
         c10_browser_sign_in(alice)
         c11_fuel(alice, bob)
+        c12_navigation(alice)
+        c13_sub_accounts(alice)
         served(alice)
         if '--tcp' in sys.argv:
             tcp('carol')

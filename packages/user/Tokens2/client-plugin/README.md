@@ -114,3 +114,58 @@ no events now; still shown) or `stale`. A failed `Request` has its kind.
   those (the service emits no event for it).
 - The native tests (`tests/wallet.rs`) cover what was there before; the
   rest is covered against a node by `rust/clpsi/tests/wallet_test.py`.
+
+## Every action of the service, and where it is
+
+The service's write actions are `create`, `mint`, `burn`, `recall`, `transfer`,
+`setState`, `setOffer`, `setTokenConf`, `setIcon`, `removeIcon`, `setSymbol`
+(`init` is the service's own). Everything a user does with tokens is one of
+them; most are `transfer` between two addresses.
+
+| Service action | Client plugin method | Terminal screen / key | Tested in `wallet_test.py` |
+|---|---|---|---|
+| `transfer` balance to balance | `send` | Balances `s`, `:send` | M3, C5 |
+| `transfer` out of a waiting transfer, to oneself (receiver) | `accept` | Waiting `a` | M3, C5 |
+| `transfer` of a waiting transfer back to its sender (receiver) | `decline` | Waiting `d` | M3, C5 |
+| `transfer` of a waiting transfer back to oneself (sender): CANCEL | `cancel` | Waiting `c` | M3, C5 |
+| `transfer` into what a custodian holds for one | `deposit`, `deposit_for`; for apps `deposit_into`; for fuel `refuel` | token details `d`, `:deposit` | C4, C11 |
+| `transfer` out of what a custodian holds for one | `withdraw` | token details `w` | C4 |
+| `transfer` under a standing permission | `pay` (another app's plugin) | (the app's) | C4 permissions |
+| `transfer` to / from / between one's own sub-accounts | `create_sub_account`, `sub_deposit`, `sub_withdraw`, `sub_move` | Sub-accounts `n` `d` `w` `m` | C13 |
+| `setOffer` | `set_offer`; `create_sub_account` (with the first deposit) | `:offer`; Sub-accounts `n` | C13 |
+| `burn` | `burn` | token details `b` | C4 |
+| `setState` | `set_token_state` | token details `a` `k` `r` | M3 |
+| `create` | `create` | Issuer `n` | C4 |
+| `mint` | `mint` | Issuer `m` | C4 |
+| `recall` | `recall` | Issuer `r` | C4 |
+| `setTokenConf` | `set_flag` | Issuer `f` | C4 |
+| `setIcon`, `removeIcon` | `set_icon`, `remove_icon` (with sites' plugin) | Issuer `i`, `x` | C4, C5 |
+| `setSymbol` | `name_token`, `unname_token`; `buy_symbol` (with symbol's plugin) | Issuer `e`, `u`, `y` | C4, C5 |
+| (nft's `debit` for a token's ownership) | `accept_ownership` (with nft's plugin) | Issuer `o` | C4 |
+
+Reads: `summary`, `balances`, `waiting`, `held_for_me`, `sub_accounts`, `token`,
+`find_token`, `owned_tokens`, `history`, `permissions`, `symbols`,
+`symbol_price`, `requests`, `decisions`, `readers`; events `synced`, `stale`,
+`answered`, `balance_changed`, `escrow_changed`, `token_changed`,
+`request_changed`, `owned_changed`, `history_changed`, `permission_changed`,
+`decisions_changed`, `notice`. All of these but the sub-account methods and
+`set_offer` were in `tokens2-client-api` before this table was written.
+
+**Sub-accounts are our reading of the owner's request**, confirmed by the
+tokens2 session against the service ("named sub-accounts became escrows"):
+an amount the user sets apart under a name is an escrow `user.user.<type>.<tag>`.
+The wallet uses two types of its own: 16, kept at 0 when emptied (offer:
+partial + keep at zero), and 17, gone with its last unit (offer: partial);
+neither is offered with auto-deposit, so nobody else can open one in the
+user's name. The tag is the first 16 bytes of SHA-256("psibase sub-account"
+|| name): the same name is the same sub-account on every device. The service
+keeps no names: the name is a row of the persistent table `SubName` on this
+device, so a second device lists the sub-account by its tag's first digits
+until its name is said once (`name_sub_account(token, name)`, which looks it
+up by its address). A kept sub-account that is empty stays: no action of the
+service removes it. The service has no list of a user's own escrows alone:
+`sub_accounts(page)` is what is held for the user, a page at a time, with the
+others left out (pages can be sparse), and one sub-account is found by its
+address with a one-row read (`sub_kind`); both are to be replaced by the
+service's `heldForMe(user, tokenId, trustee, ...)` and `escrow(...)` when
+they are on head.

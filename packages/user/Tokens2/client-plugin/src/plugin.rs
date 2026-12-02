@@ -6,7 +6,7 @@ use crate::logic;
 use crate::logic::List;
 use crate::pages::At;
 use crate::standing::{Permission, Refusal};
-use crate::state::{self, Asked, Balance, HeldRow, Owned, Reader, RequestRow, StandingRow, Token, Waiting};
+use crate::state::{self, Asked, Balance, HeldRow, Owned, Reader, RequestRow, StandingRow, SubName, Token, Waiting};
 use psibase_client_plugin::{envelope, Remote};
 use std::future::Future;
 use psibase::services::tokens::Quantity;
@@ -239,6 +239,80 @@ thread_local! {
     /// (app, token): the user declined that app a standing permission for
     /// that token; until this instance ends it is not asked about again.
     static REFUSED: std::cell::RefCell<std::collections::BTreeSet<(String, u32)>> = Default::default();
+}
+
+/// Whether a row of what is held for the user is one of the user's own
+/// sub-accounts: held by the user for the user, of the wallet's two types,
+/// with a tag.
+fn is_sub(row: &HeldRow, me: &str) -> bool {
+    row.custodian == me && !row.tag.is_empty() && matches!(row.kind, api::sub_account::KEPT | api::sub_account::PASSING)
+}
+
+/// A sub-account's name as it is kept (trimmed, at most 32 characters),
+/// and its tag: the first 16 bytes of SHA-256("psibase sub-account" ||
+/// the name), as 32 hex digits. Derived, so that the same name is the
+/// same sub-account on every device.
+pub fn sub_tag(name: &str) -> Result<(String, String)> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 32 || name.chars().any(char::is_control) {
+        return Err(Error::new("a sub-account's name is 1 to 32 characters"));
+    }
+    let mut bytes = b"psibase sub-account".to_vec();
+    bytes.extend_from_slice(name.as_bytes());
+    let hash = psibase::sha256(&bytes);
+    let mut tag = [0u8; 16];
+    tag.copy_from_slice(&hash[..16]);
+    if tag == [0u8; 16] {
+        tag[15] = 1;
+    }
+    Ok((name.to_string(), tag.iter().map(|b| format!("{b:02x}")).collect()))
+}
+
+/// The type of the user's sub-account of `token` with this tag, if it is
+/// there: from the tables, else asked of the node BY ITS ADDRESS. The
+/// address follows from the name (user.user.<type>.<tag>), and what is
+/// held for the user is kept in the order of token, trustee, type, tag,
+/// so one row after the key just before it is the answer: a lookup of a
+/// point, for each of the two types, never a walk through a list.
+async fn sub_kind(me: AccountNumber, token: u32, tag: &str) -> Result<Option<u8>> {
+    state::ready().await?;
+    let owner = me.to_string();
+    for kind in [api::sub_account::KEPT, api::sub_account::PASSING] {
+        let key = (token, owner.clone(), kind, tag.to_string());
+        if Table::<HeldRow>::new().get(&key).await?.is_some() {
+            return Ok(Some(kind));
+        }
+    }
+    if !state::more_of(List::HeldForMe) {
+        // The tables hold all that is held for the user: it is not there.
+        return Ok(None);
+    }
+    let value = logic::tag_value(tag).ok_or_else(|| Error::new("not a tag"))?;
+    for kind in [api::sub_account::KEPT, api::sub_account::PASSING] {
+        let before = format!("{token}/{owner}/{kind}/{}", logic::tag_text(value - 1));
+        let answer = host::query(logic::list_page_query(&owner, List::HeldForMe, 1, &before)?).await?;
+        let (page, _) = logic::list_page_from_json(&answer, state::me()?)?;
+        let found = logic::wallet(&page).held_for_me.iter().map(state::held_of).any(|h| h.token_id == token && h.custodian == owner && h.kind == kind && h.tag == tag);
+        if found {
+            return Ok(Some(kind));
+        }
+    }
+    Ok(None)
+}
+
+/// The address of the user's sub-account `name` of `token`: its type is
+/// what the chain says (it exists), else what this device recorded when
+/// it was made (emptied, and gone from the chain), else it is not known.
+async fn sub_address(me: AccountNumber, token: u32, name: &str) -> Result<(String, Address)> {
+    let (name, tag) = sub_tag(name)?;
+    let kind = match sub_kind(me, token, &tag).await? {
+        Some(kind) => kind,
+        None => match Table::<SubName>::new().get(&tag).await? {
+            Some(named) => named.kind,
+            None => return Err(Error::new(format!("you have no sub-account called {name}: make it first"))),
+        },
+    };
+    Ok((name, Address { trustee: me, beneficiary: me, kind, tag }))
 }
 
 fn same_request(row: &Asked, request: &Asked) -> bool {
@@ -741,6 +815,140 @@ impl ApiHandler for Tokens2 {
         let to = Address { trustee: logic::account(&custodian)?, beneficiary: me, kind, tag: String::new() };
         let action = Service::pack().transfer(token, Address::own(me), to, Quantity::new(units), memo, vec![], false);
         command(format!("deposit {} {} with {custodian}", amount.trim(), info.label()), action).await
+    }
+
+    // ---- sub-accounts ----
+
+    async fn sub_accounts(&self, page: Page) -> Result<Connection<api::SubAccount>> {
+        own_view_only()?;
+        let me = signed_in()?.to_string();
+        state::ready().await?;
+        // The user's own escrows are among what is held for the user: the
+        // rows whose trustee is the user, of the two types, with a tag.
+        // The service has no list of those alone, so this is the list of
+        // what is held for the user, a page at a time (the tables, then
+        // the node, as `held_for_me`), with the others left out: a page
+        // may be shorter than asked, or empty, with more to follow, and
+        // says so truthfully. Nothing is scanned.
+        let (edges, page_info, block, tokens): (Vec<(String, HeldRow)>, _, u32, BTreeMap<u32, api::TokenInfo>) = match at_node(&page)? {
+            Some((at, size)) => {
+                let (wallet, more, end, block) = beyond(&[List::HeldForMe], at, size).await?;
+                let tokens = infos(&wallet);
+                let rows: Vec<(String, HeldRow)> = wallet.held_for_me.iter().map(|l| (end.clone(), state::held_of(l))).collect();
+                let info = psibase_client_plugin::page::PageInfo { has_next_page: more, has_previous_page: true, start_cursor: end.clone(), end_cursor: end };
+                (rows, info, block, tokens)
+            }
+            None => {
+                let rows = Table::<HeldRow>::new().range(page.clone()).await?;
+                let tokens = tokens_of(rows.nodes().map(|h| h.token_id)).await?;
+                let rows = goes_on(rows, &page, state::more_of(List::HeldForMe), At { list: 0, cursor: String::new() }.text());
+                let info = rows.page_info.clone();
+                (rows.edges.into_iter().map(|e| (e.cursor, e.node)).collect(), info, state::block(), tokens)
+            }
+        };
+        let mut out = Connection { edges: Vec::new(), page_info, block };
+        for (cursor, h) in edges {
+            if !is_sub(&h, &me) {
+                continue;
+            }
+            let name = Table::<SubName>::new().get(&h.tag).await?.map(|named| named.name);
+            out.edges.push(psibase_client_plugin::page::Edge {
+                cursor,
+                node: api::SubAccount {
+                    token: label(&tokens, h.token_id),
+                    token_id: h.token_id,
+                    named: name.is_some(),
+                    name: name.unwrap_or_else(|| format!("{}…", &h.tag[..8.min(h.tag.len())])),
+                    tag: h.tag,
+                    amount: h.amount,
+                    keep_when_empty: h.kind == api::sub_account::KEPT,
+                },
+            });
+        }
+        Ok(out)
+    }
+
+    async fn create_sub_account(&self, token: u32, name: String, amount: String, keep_when_empty: bool) -> Result<Receipt> {
+        own_view_only()?;
+        let me = signed_in()?;
+        let (name, tag) = sub_tag(&name)?;
+        let info = known_token(token).await?;
+        let units = logic::parse_nonzero(&amount, info.precision)?;
+        let (kind, settings) = match keep_when_empty {
+            true => (api::sub_account::KEPT, api::sub_account::KEPT_SETTINGS),
+            false => (api::sub_account::PASSING, api::sub_account::PASSING_SETTINGS),
+        };
+        // One transaction: what the user offers for this type of escrow
+        // (so that a part can be taken out, and whether it stays when
+        // empty; set again each time: it is the same offer), then the
+        // first deposit, which opens it with those settings.
+        let offer = Service::pack().setOffer(token, kind, Some(settings));
+        let to = Address { trustee: me, beneficiary: me, kind, tag: tag.clone() };
+        let transfer = Service::pack().transfer(token, Address::own(me), to, Quantity::new(units), Memo::empty(), vec![], false);
+        let request = state::request_asked(format!("sub-account {name}: {} {}", amount.trim(), info.label())).await?;
+        let mut transaction = host::transaction();
+        transaction.add(offer.method.to_string(), offer.rawData.to_vec());
+        transaction.add(transfer.method.to_string(), transfer.rawData.to_vec());
+        let outcome = transaction.submit().await;
+        state::request_done(request.clone(), &outcome).await?;
+        let applied = outcome?;
+        Table::<SubName>::new().put(&SubName { tag, name, kind }).await?;
+        Ok(Receipt { request: request.id, transaction: applied.id })
+    }
+
+    async fn sub_deposit(&self, token: u32, name: String, amount: String) -> Result<Receipt> {
+        own_view_only()?;
+        let me = signed_in()?;
+        let info = known_token(token).await?;
+        let units = logic::parse_nonzero(&amount, info.precision)?;
+        let (name, to) = sub_address(me, token, &name).await?;
+        let action = Service::pack().transfer(token, Address::own(me), to, Quantity::new(units), Memo::empty(), vec![], false);
+        command(format!("into {name}: {} {}", amount.trim(), info.label()), action).await
+    }
+
+    async fn sub_withdraw(&self, token: u32, name: String, amount: String) -> Result<Receipt> {
+        own_view_only()?;
+        let me = signed_in()?;
+        let info = known_token(token).await?;
+        let units = logic::parse_nonzero(&amount, info.precision)?;
+        let (name, from) = sub_address(me, token, &name).await?;
+        let action = Service::pack().transfer(token, from, Address::own(me), Quantity::new(units), Memo::empty(), vec![], false);
+        command(format!("out of {name}: {} {}", amount.trim(), info.label()), action).await
+    }
+
+    async fn sub_move(&self, token: u32, from: String, to: String, amount: String) -> Result<Receipt> {
+        own_view_only()?;
+        let me = signed_in()?;
+        let info = known_token(token).await?;
+        let units = logic::parse_nonzero(&amount, info.precision)?;
+        let (from_name, from) = sub_address(me, token, &from).await?;
+        let (to_name, to) = sub_address(me, token, &to).await?;
+        if from == to {
+            return Err(Error::new("from a sub-account to itself is no movement"));
+        }
+        let action = Service::pack().transfer(token, from, to, Quantity::new(units), Memo::empty(), vec![], false);
+        command(format!("{from_name} to {to_name}: {} {}", amount.trim(), info.label()), action).await
+    }
+
+    async fn name_sub_account(&self, token: u32, name: String) -> Result<bool> {
+        own_view_only()?;
+        let me = signed_in()?;
+        let (name, tag) = sub_tag(&name)?;
+        // Its address follows from the name: asked for by that address.
+        let Some(kind) = sub_kind(me, token, &tag).await? else { return Ok(false) };
+        Table::<SubName>::new().put(&SubName { tag, name, kind }).await?;
+        Ok(true)
+    }
+
+    async fn set_offer(&self, token: u32, kind: u8, settings: Option<u8>) -> Result<Receipt> {
+        own_view_only()?;
+        signed_in()?;
+        if kind < tokens2_core::kind::FIRST_FREE {
+            return Err(Error::new("a type of your own is 16 or more: the types below are the service's"));
+        }
+        let info = known_token(token).await?;
+        let action = Service::pack().setOffer(token, kind, settings);
+        command(format!("offer for type {kind} of {}", info.label()), action).await
     }
 
     async fn burn(&self, token: u32, amount: String, memo_text: String) -> Result<Receipt> {

@@ -136,6 +136,42 @@ pub struct Held {
     pub whole_only: bool,
 }
 
+/// A sub-account: an amount of a token the user sets apart under a name,
+/// holding it for themselves. On the chain it is an escrow whose trustee
+/// and beneficiary are both the user, of a type of the user's own and a
+/// 16-byte tag (tokens2 keeps no names: "named sub-accounts became
+/// escrows"). The tag is DERIVED from the name, so the same name is the
+/// same sub-account on every device; the name itself is kept on this
+/// device (a persistent table), so a sub-account made on another device
+/// is listed here without a name (`named` false, `name` its tag's first
+/// digits) until the user says its name once (`name_sub_account`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct SubAccount {
+    pub token_id: u32,
+    /// The token's label ("PSI", "#7").
+    pub token: String,
+    pub name: String,
+    pub named: bool,
+    /// 32 hex digits.
+    pub tag: String,
+    pub amount: String,
+    /// It stays (at 0) when emptied; otherwise it is gone with its last unit.
+    pub keep_when_empty: bool,
+}
+
+/// The types of escrow the wallet uses for the user's own sub-accounts,
+/// and what it offers for each (tokens2's `setOffer`; the settings are
+/// fixed when an escrow opens). Both let a part be taken out; neither
+/// lets anybody else open one in the user's name.
+pub mod sub_account {
+    /// Kept when empty (settings: partial + keep at zero).
+    pub const KEPT: u8 = 16;
+    /// Gone with its last unit (settings: partial).
+    pub const PASSING: u8 = 17;
+    pub const KEPT_SETTINGS: u8 = 16 | 8;
+    pub const PASSING_SETTINGS: u8 = 16;
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct OwnedToken {
     pub token: TokenInfo,
@@ -413,6 +449,32 @@ interface! {
         fn unname_token(token: u32) -> Receipt;
 
         // ---- on this device, no transaction ----
+        // ---- sub-accounts: the user's own, under names ----
+        /// The user's sub-accounts. The service has no list of them alone:
+        /// this is the list of what is held for the user with the others
+        /// left out, so a page may be shorter than asked, or empty, and
+        /// still have a next page; it never claims to be complete when it
+        /// is not.
+        fn sub_accounts(page: Page) -> Connection<SubAccount>;
+        /// Makes a sub-account of `token` called `name` and puts `amount`
+        /// in it, in one transaction (the offer for its type, then the
+        /// transfer). `keep_when_empty`: it stays at 0 when emptied (no
+        /// action of the service removes it then); otherwise it is gone
+        /// with its last unit.
+        fn create_sub_account(token: u32, name: String, amount: String, keep_when_empty: bool) -> Receipt;
+        /// From the user's balance into a sub-account, and back.
+        fn sub_deposit(token: u32, name: String, amount: String) -> Receipt;
+        fn sub_withdraw(token: u32, name: String, amount: String) -> Receipt;
+        /// From one of the user's sub-accounts to another.
+        fn sub_move(token: u32, from: String, to: String, amount: String) -> Receipt;
+        /// Says the name of a sub-account of `token` made elsewhere: true
+        /// if the user has one whose tag is that name's (looked up by its
+        /// address); the name is then kept on this device.
+        fn name_sub_account(token: u32, name: String) -> bool;
+        /// What the user, as a trustee, offers for escrows of a type of
+        /// their own (tokens2's `setOffer`; `settings` none: no offer).
+        fn set_offer(token: u32, kind: u8, settings: Option<u8>) -> Receipt;
+
         /// Shows a token though none is held (or stops showing it).
         fn watch(token: u32, on: bool);
         /// Lets `app` take up to `each` per payment and `total` in any

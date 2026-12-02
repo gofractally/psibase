@@ -29,6 +29,7 @@ fn tab_title(w: &Wallet, tab: Tab) -> String {
         },
         Tab::Issuer => " 5 Issuer ".to_string(),
         Tab::Permissions => " 6 Permissions ".to_string(),
+        Tab::Subs => " 7 Sub-accounts ".to_string(),
     }
 }
 
@@ -284,6 +285,33 @@ fn owned(frame: &mut Frame, area: Rect, w: &Wallet) {
     frame.render_widget(Paragraph::new(free).style(DIM), symbols);
 }
 
+fn subs(frame: &mut Frame, area: Rect, w: &Wallet) {
+    let rows = w
+        .subs
+        .rows
+        .iter()
+        .map(|s| {
+            Row::new(vec![
+                Cell::from(if s.named { s.name.clone() } else { format!("{} (name unknown here)", s.name) }),
+                Cell::from(s.token.clone()),
+                right(&s.amount),
+                Cell::from(if s.keep_when_empty { "stays when empty" } else { "gone when empty" }),
+            ])
+        })
+        .collect();
+    let widths = [Constraint::Length(34), Constraint::Length(8), Constraint::Length(16), Constraint::Min(16)];
+    let header = ["SUB-ACCOUNT", "TOKEN", "          AMOUNT", ""];
+    // (What is in a sub-account is yours and is NOT in the spendable
+    // figure of Balances: it is counted there as held, once.)
+    list(
+        frame,
+        area,
+        &w.subs,
+        "You have no sub-account. n sets an amount apart under a name: it is still yours, out of what you can spend by mistake.",
+        table(&header, rows, &widths),
+    );
+}
+
 fn permissions(frame: &mut Frame, area: Rect, w: &Wallet) {
     let rows = w
         .permissions
@@ -464,8 +492,14 @@ pub fn wallet(frame: &mut Frame, w: &Wallet) {
     ])
     .areas(area);
 
-    // The tabs.
+    // The tabs: each can be pointed at, and stands for its number's key.
     let mut spans = Vec::new();
+    let mut at = tabs.x;
+    for (number, tab) in TABS.into_iter().enumerate() {
+        let width = tab_title(w, tab).chars().count() as u16;
+        psibase_client_plugin::term::hit(Rect::new(at, tabs.y, width.min(tabs.width.saturating_sub(at - tabs.x)), 1), (number + 1).to_string());
+        at += width + 1;
+    }
     for tab in TABS {
         let style = if tab == w.tab {
             Style::new().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD)
@@ -510,6 +544,7 @@ pub fn wallet(frame: &mut Frame, w: &Wallet) {
         Tab::Requests => requests(frame, body, w),
         Tab::Issuer => owned(frame, body, w),
         Tab::Permissions => permissions(frame, body, w),
+        Tab::Subs => subs(frame, body, w),
     }
 
     // The foot: the command line, or what the last command came to.
@@ -520,6 +555,7 @@ pub fn wallet(frame: &mut Frame, w: &Wallet) {
         Tab::Requests => more(&w.requests),
         Tab::Issuer => more(&w.owned),
         Tab::Permissions => more(&w.permissions),
+        Tab::Subs => more(&w.subs),
     };
     match &w.mode {
         Mode::Command(text) => {
