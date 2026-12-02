@@ -229,13 +229,7 @@ mod service {
                     "permission denied: an escrow is read by its trustee, its beneficiary and the token's owner",
                 ));
             }
-            if tag == 0 {
-                if let Some(kept) = chain.record(addr.beneficiary, tokenId).and_then(|r| r.inline(addr.trustee, kind).cloned()) {
-                    let row = tokens2_core::ledger::Row { amount: kept.amount, settings: kept.settings, ..Default::default() };
-                    return Ok(Some(Escrow::new(tokenId, &addr, &row)));
-                }
-            }
-            Ok(chain.row(tokenId, &addr).map(|row| Escrow::new(tokenId, &addr, &row)))
+            Ok(chain.escrow(tokenId, &addr).map(|row| Escrow::new(tokenId, &addr, &row)))
         }
 
         /// The transfers that wait for `user` to accept them: by token,
