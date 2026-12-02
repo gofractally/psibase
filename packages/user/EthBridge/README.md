@@ -240,13 +240,16 @@ wallet E2E qualification, a keeper/recovery policy, and an independent audit of
 both the vault and proof/state binding. The implementation does not claim those
 remaining deployment steps have been completed.
 
-## The client plugin and the terminal view
+## The client plugin, the terminal view and the page
 
-`client-plugin/` is the bridge's `/client-plugin.wasm` and `cli-view/` its
-`/cli.view.wasm` for `clpsi` (`doc/src/specifications/app-architecture/client-plugins.md`):
-the bridge's state, the user's deposits and withdrawals, batches and their
-signatures, cancel / make a batch / gather, and the three Ethereum
-transactions described for the user's own Ethereum wallet (never sent from
-here). `client-plugin/README.md` has the table of every action and where it
-is, and what is not built (asking for a withdrawal, proofs). Tested against a
-node by `rust/clpsi/tests/bridge_test.py`.
+`client-plugin/` is the bridge's `/client-plugin.wasm`, `cli-view/` its
+`/cli.view.wasm` for `clpsi`, and `ui/` its page, a view on `clientPlugin()`
+(`doc/src/specifications/app-architecture/client-plugins.md`): the bridge's
+state live from its events, the user's deposits and withdrawals, batches and
+their signatures, withdraw / cancel / make a batch / gather, and the three
+Ethereum transactions described for the user's own Ethereum wallet (the page
+hands them to the wallet extension; the terminal prints them). What the
+bridge credits is HELD FOR THE ACCOUNT BY THE BRIDGE (`ethbridge.<account>.16`
+at `tokens2`), not put in the account's balance. `client-plugin/README.md` has
+the table of every action and where it is, and what is not built (proofs).
+Tested against a node by `rust/clpsi/tests/bridge_test.py`.
