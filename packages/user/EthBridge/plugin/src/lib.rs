@@ -134,7 +134,10 @@ impl Guest for Plugin {
             if a.sender != user {
                 return Err(error("Connected account changed"));
             }
-            if a.service == "tokens" {
+            // The one token movement a user makes for the bridge: a deposit
+            // of the bridge's token into what the bridge holds for them
+            // (`ethbridge.<user>.16`), which a withdrawal is taken from.
+            if a.service == "tokens2" {
                 let token = a.data["token_id"]
                     .as_u64()
                     .and_then(|n| u32::try_from(n).ok())
@@ -150,18 +153,11 @@ impl Guest for Plugin {
                 }
                 let memo = a.data["memo"].as_str().unwrap_or_default();
                 match a.method.as_str() {
-                    "credit" if a.data["debitor"] == "ethbridge" => {
-                        bindings::tokens::plugin::user::credit(
+                    "deposit" if a.data["custodian"] == "ethbridge" && a.data["kind"] == 16 => {
+                        bindings::tokens2::plugin::transfer::deposit(
                             token,
                             "ethbridge",
-                            &decimal(amount),
-                            memo,
-                        )?
-                    }
-                    "debit" if a.data["creditor"] == "ethbridge" => {
-                        bindings::tokens::plugin::user::debit(
-                            token,
-                            "ethbridge",
+                            16,
                             &decimal(amount),
                             memo,
                         )?

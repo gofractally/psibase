@@ -1,8 +1,37 @@
 //! Backed 10-gwei-unit token, deterministic 2-of-3 vault batches and proof-only settlement.
+//!
+//! The token is a `tokens2` token the bridge controls. Where funds are:
+//!
+//! - `ethbridge.<account>.16`: what the bridge HOLDS FOR an account. The
+//!   bridge offers this escrow (deposits land, it moves in part, and its
+//!   beneficiary may withdraw from it), so a user puts a withdrawal's
+//!   allowance into it with one `tokens2.transfer`, and everything the
+//!   bridge pays anybody (a deposit's credit, the treasury's fee, the
+//!   publisher's bounty, a cancelled allowance) is paid INTO it: a
+//!   trustee's deposit into its own escrow lands whatever the account has
+//!   said about the token, so no payment waits to be accepted and none can
+//!   make a proof fail.
+//! - `ethbridge.ethbridge` (the bridge's own balance): exactly the
+//!   allowances LOCKED for withdrawals that were asked for (`Config::escrow`).
+//!   The bridge rejects the token for its own balance, so nobody else can
+//!   put anything there; what it mints leaves in the same action.
 use ethbridge_core as bridge;
 use ethrelay_core as eth;
-use psibase::services::{nft::Wrapper as Nft, tokens::Wrapper as Tokens};
+use psibase::services::nft::Wrapper as Nft;
+use psibase::services::tokens2::{self, Address, Wrapper as Tokens};
 use psibase::*;
+
+/// The type of the escrow the bridge holds for an account
+/// (`ethbridge.<account>.16`): the first a trustee may give a meaning.
+pub const HELD: u8 = tokens2::KIND_FIRST_FREE;
+/// Its settings: deposits land, funds leave in part, and (no one-way bit)
+/// the account may withdraw what is not locked.
+pub const HELD_SETTINGS: u8 = tokens2::AUTO_DEPOSIT | tokens2::PARTIAL;
+
+/// What the bridge holds for `account`.
+pub fn held_for(account: AccountNumber) -> Address {
+    Address::held(SERVICE, account, HELD)
+}
 #[psibase::service_tables]
 pub mod tables {
     use super::*;
@@ -117,23 +146,32 @@ pub fn config() -> Config {
 }
 fn audit(c: &Config) {
     assert_eq!(c.reserve, c.liability, "ETH reserve/liability mismatch");
+    // The bridge's own balance is the locked allowances and nothing else.
     assert_eq!(
-        Tokens::call()
-            .getSubBal(c.token, "withdrawals".into())
-            .map(|a| a.value)
-            .unwrap_or(0),
+        Tokens::call().getBalance(c.token, SERVICE).value,
         c.escrow,
         "ETH withdrawal escrow mismatch"
     );
-    let t = Tokens::call().getToken(c.token);
-    assert!(
-        t.issued_supply.value - t.burned_supply.value <= c.liability,
-        "Unbacked ETH token supply"
-    );
+    let t = Tokens::call().getToken(c.token).expect("ETH bridge token");
+    assert!(t.issued - t.burned <= c.liability, "Unbacked ETH token supply");
 }
 fn save(c: &Config) {
     audit(c);
     ConfigTable::read_write().put(c).unwrap();
+    // Every action that changes the bridge's totals ends here.
+    Wrapper::emit().history().stateChanged(c.reserve, c.escrow, c.active, c.paused);
+}
+/// To the account a row is of, and nobody else.
+fn to(owner: AccountNumber) -> Audience {
+    Audience::of(&[owner])
+}
+fn batch_changed(b: &Batch) {
+    Wrapper::emit().history().batchChanged(
+        b.nonce,
+        b.status,
+        b.signatures.iter().filter(|s| !s.is_empty()).count() as u8,
+        !b.calldata.is_empty(),
+    );
 }
 fn live() -> Config {
     let c = config();
@@ -142,9 +180,20 @@ fn live() -> Config {
     audit(&c);
     c
 }
+/// Pays `n` out of the bridge's own balance into what it holds for
+/// `owner`: it lands whatever `owner` has said about the token, and is
+/// theirs to withdraw.
 fn credit(c: &Config, owner: AccountNumber, n: u64, memo: &str) {
     if n > 0 {
-        Tokens::call().credit(c.token, owner, n.into(), memo.into());
+        Tokens::call().transfer(
+            c.token,
+            Address::own(SERVICE),
+            held_for(owner),
+            n.into(),
+            memo.into(),
+            vec![],
+            false,
+        );
     }
 }
 fn receipt(block: &str, fact: &str) -> eth::ReceiptFact {
@@ -275,10 +324,17 @@ pub mod service {
         }
         let t = Tokens::call();
         let token = t.create(8.try_into().unwrap(), u64::MAX.into());
-        Nft::call().debit(t.getToken(token).nft_id, "ETH bridge mint authority".into());
-        t.setTokenConf(token, 1, true);
-        t.setUserConf(0, false);
-        t.createSub("withdrawals".into());
+        // The token's NFT is sent to its creator: taken at once by an
+        // account that takes NFTs as they come, offered otherwise.
+        let nft = t.getToken(token).expect("ETH bridge token").nft;
+        if Nft::call().getNft(nft).map(|n| n.owner) != Some(SERVICE) {
+            Nft::call().debit(nft, "ETH bridge mint authority".into());
+        }
+        // Unrecallable; nobody but the bridge puts the token into the
+        // bridge's own balance; and the escrow it holds for each account.
+        t.setTokenConf(token, 0, true);
+        t.setState(token, tokens2::STATE_REJECT);
+        t.setOffer(token, HELD, Some(HELD_SETTINGS));
         let c = Config {
             chain_id,
             deployment,
@@ -331,6 +387,9 @@ pub mod service {
                 log_index: f.log_index,
             })
             .unwrap();
+        Wrapper::emit()
+            .history()
+            .depositCredited(to(owner), id, owner, net);
         save(&c);
     }
     #[action]
@@ -340,13 +399,17 @@ pub mod service {
         assert_ne!(address, c.vault, "Use an external ETH recipient");
         assert!(amount > 0, "Empty ETH withdrawal");
         let locked = plus(amount, c.withdrawal_fee);
-        Tokens::call().debit(
+        // Taken here, in the action that records the lock, out of what the
+        // sender put up with the bridge: it fails if that is not enough.
+        Tokens::call().transfer(
             c.token,
-            get_sender(),
+            held_for(get_sender()),
+            Address::own(SERVICE),
             locked.into(),
             "ETH withdrawal authorization".into(),
+            vec![],
+            false,
         );
-        Tokens::call().toSub(c.token, "withdrawals".into(), locked.into());
         c.escrow = plus(c.escrow, locked);
         let id = c.next_request;
         c.next_request = plus(id, 1);
@@ -362,6 +425,9 @@ pub mod service {
                 batch: None,
             })
             .unwrap();
+        Wrapper::emit()
+            .history()
+            .withdrawalChanged(to(get_sender()), id, get_sender(), 0, None);
         save(&c);
         id
     }
@@ -376,11 +442,13 @@ pub mod service {
         assert_eq!(r.owner, get_sender(), "ETH request owner required");
         assert_eq!(r.status, 0, "Committed ETH withdrawal cannot be cancelled");
         let locked = plus(r.amount, r.fee);
-        Tokens::call().fromSub(c.token, "withdrawals".into(), locked.into());
         credit(&c, r.owner, locked, "Cancelled queued ETH withdrawal");
         c.escrow -= locked;
         r.status = 3;
         RequestTable::read_write().put(&r).unwrap();
+        Wrapper::emit()
+            .history()
+            .withdrawalChanged(to(r.owner), r.id, r.owner, 3, None);
         save(&c);
     }
     #[action]
@@ -429,22 +497,25 @@ pub mod service {
             r.status = 1;
             r.batch = Some(nonce);
             RequestTable::read_write().put(&r).unwrap();
+            Wrapper::emit()
+                .history()
+                .withdrawalChanged(to(r.owner), r.id, r.owner, 1, Some(nonce));
         }
-        BatchTable::read_write()
-            .put(&Batch {
-                nonce,
-                payments: serde_json::to_string(&payments).unwrap(),
-                payments_hash: eth::hex(must(bridge::payments_hash(&payments))),
-                digest,
-                total,
-                requests: requests.iter().map(|r| r.id).collect(),
-                signing_requests,
-                signatures: vec![String::new(); 3],
-                calldata: String::new(),
-                status: 0,
-                block: String::new(),
-            })
-            .unwrap();
+        let batch = Batch {
+            nonce,
+            payments: serde_json::to_string(&payments).unwrap(),
+            payments_hash: eth::hex(must(bridge::payments_hash(&payments))),
+            digest,
+            total,
+            requests: requests.iter().map(|r| r.id).collect(),
+            signing_requests,
+            signatures: vec![String::new(); 3],
+            calldata: String::new(),
+            status: 0,
+            block: String::new(),
+        };
+        BatchTable::read_write().put(&batch).unwrap();
+        batch_changed(&batch);
         c.active = Some(nonce);
         save(&c);
         nonce
@@ -496,6 +567,7 @@ pub mod service {
             ));
         }
         BatchTable::read_write().put(&b).unwrap();
+        batch_changed(&b);
         save(&c);
     }
     #[action]
@@ -522,7 +594,6 @@ pub mod service {
                 "ETH withdrawal reservation mismatch"
             );
             let locked = plus(r.amount, r.fee);
-            Tokens::call().fromSub(c.token, "withdrawals".into(), locked.into());
             Tokens::call().burn(
                 c.token,
                 r.amount.into(),
@@ -532,6 +603,9 @@ pub mod service {
             c.escrow -= locked;
             r.status = 2;
             RequestTable::read_write().put(&r).unwrap();
+            Wrapper::emit()
+                .history()
+                .withdrawalChanged(to(r.owner), r.id, r.owner, 2, Some(batch));
         }
         c.reserve -= total;
         c.liability -= total;
@@ -540,6 +614,7 @@ pub mod service {
         b.status = 1;
         b.block = block;
         BatchTable::read_write().put(&b).unwrap();
+        batch_changed(&b);
         save(&c);
     }
     /// Permissionless relay coordination under this app's native wallet namespace.
@@ -560,6 +635,49 @@ pub mod service {
     fn getState() -> Config {
         config()
     }
+    /// What the bridge holds for `account` (`ethbridge.<account>.16`): what
+    /// a withdrawal is taken from. For the bridge's own query service,
+    /// which tells it to that account only: an escrow is read by its
+    /// trustee, its beneficiary and the token's owner, and nobody else.
+    #[action]
+    fn heldFor(account: AccountNumber) -> u64 {
+        assert_eq!(
+            Some(get_sender()),
+            AccountNumber::from_exact("ethbridge+1").ok(),
+            "For the bridge's query service"
+        );
+        Tokens::call()
+            .getEscrow(config().token, held_for(account))
+            .value
+    }
+
+    // What a client that shows the bridge follows. Each is small and of
+    // fixed size (an event carries at most 2,048 bytes; a record of
+    // bounded size cannot later be given a member of unbounded size).
+
+    /// A deposit was credited: to its owner, into what the bridge holds
+    /// for them. `credited` is net of the fee.
+    #[event(history)]
+    pub fn depositCredited(who: Audience, id: u64, owner: AccountNumber, credited: u64) {}
+    /// A withdrawal request was made or changed: to its owner. `status`:
+    /// 0 queued, 1 in a batch, 2 allocated on Ethereum, 3 cancelled.
+    #[event(history)]
+    pub fn withdrawalChanged(
+        who: Audience,
+        id: u64,
+        owner: AccountNumber,
+        status: u8,
+        batch: Option<u64>,
+    ) {
+    }
+    /// A batch was made, a signature gathered, or the batch finalized: to
+    /// everybody. `signatures`: how many of the three are gathered;
+    /// `ready`: its call can be executed on Ethereum.
+    #[event(history, public)]
+    pub fn batchChanged(nonce: u64, status: u8, signatures: u8, ready: bool) {}
+    /// The bridge's totals changed: to everybody.
+    #[event(history, public)]
+    pub fn stateChanged(reserve: u64, escrow: u64, active: Option<u64>, paused: bool) {}
 }
 #[cfg(all(test, target_family = "wasm"))]
 mod tests;

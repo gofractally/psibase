@@ -200,7 +200,6 @@ fn backed_deposit_deterministic_signing_and_finalized_withdrawal(
         providers[2],
     ] {
         chain.new_account(user)?;
-        Tokens::push_from(&chain, user).setUserConf(0, true).get()?;
     }
     signing::Wrapper::push_from(&chain, signing::SERVICE)
         .init("11".repeat(32), providers.clone())
@@ -277,14 +276,69 @@ fn backed_deposit_deterministic_signing_and_finalized_withdrawal(
         .get(&1)
         .unwrap();
     assert_eq!((p.credited, p.fee, p.bounty), (999000, 1000, 500));
+    // Everybody was paid into what the bridge holds for them: nothing
+    // waits to be accepted, whatever each account says about the token.
+    let held = |who: AccountNumber| {
+        Tokens::push_from(&chain, who)
+            .getEscrow(c.token, held_for(who))
+            .get()
+            .map(|q| q.value)
+    };
+    assert_eq!(held(owner)?, 999000);
+    assert_eq!((held(treasury)?, held(publisher)?), (500, 500));
+    let own = |who: AccountNumber| {
+        Tokens::push_from(&chain, who)
+            .getBalance(c.token, who)
+            .get()
+            .map(|q| q.value)
+    };
+    assert_eq!(own(SERVICE)?, 0, "what was minted left in the same action");
+    // Nobody but the bridge puts the token into the bridge's own balance.
     Tokens::push_from(&chain, owner)
-        .credit(
+        .transfer(
             c.token,
-            SERVICE,
-            801000u64.into(),
-            "Authorize withdrawal".into(),
+            held_for(owner),
+            Address::own(owner),
+            1000u64.into(),
+            "mine to take".into(),
+            vec![],
+            false,
         )
         .get()?;
+    assert!(Tokens::push_from(&chain, owner)
+        .transfer(
+            c.token,
+            Address::own(owner),
+            Address::own(SERVICE),
+            1000u64.into(),
+            "stray".into(),
+            vec![],
+            false,
+        )
+        .trace
+        .error
+        .is_some());
+    // Put back by the one transfer a user makes: a deposit into the escrow.
+    Tokens::push_from(&chain, owner)
+        .transfer(
+            c.token,
+            Address::own(owner),
+            held_for(owner),
+            1000u64.into(),
+            "Authorize withdrawal".into(),
+            vec![],
+            false,
+        )
+        .get()?;
+    // More than was put up: refused, and nothing is locked.
+    assert!(Wrapper::push_from(&chain, owner)
+        .withdraw(
+            f["evm"]["payments"][0]["address"].as_str().unwrap().into(),
+            999000,
+        )
+        .trace
+        .error
+        .is_some());
     let request = Wrapper::push_from(&chain, owner)
         .withdraw(
             f["evm"]["payments"][0]["address"].as_str().unwrap().into(),
