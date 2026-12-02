@@ -55,6 +55,16 @@ pub mod service {
         );
         let target = request.target.to_string_lossy();
         let (path, query) = target.split_once('?').unwrap_or((&target, ""));
+        // Who is asking, for what is one account's own: the session of
+        // THIS app's host, and not a request another app's page made
+        // through the node (`/proxy/ethbridge/...`).
+        let root = psibase::services::http_server::Wrapper::call().rootHost(request.host.clone());
+        let own_user = (!request.headers.iter().any(|h| h.matches("X-Psibase-Via"))
+            && request
+                .host
+                .eq_ignore_ascii_case(&format!("ethbridge.{}", root.to_string_lossy())))
+        .then_some(user)
+        .flatten();
         if request.method == "GET" {
             if let Some(id) = request.target.to_string_lossy().strip_prefix("/header?hash=") {
                 if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -74,14 +84,18 @@ pub mod service {
                     json!(ethbridge::DepositTable::read().get_index_pk().get(&id)),
                 );
             }
-            if let Some(owner) = request.target.to_string_lossy().strip_prefix("/balance?owner=") {
-                let owner = owner.parse::<AccountNumber>().ok()?;
+            // What the bridge holds for the signed-in account, for that
+            // account only. (An account's balance is the token service's to
+            // say, to that account: nothing here reads one.)
+            if path == "/held" {
+                let Some(owner) = own_user else {
+                    return reply(401, json!({"error":"Sign in to this app"}));
+                };
                 let config = ethbridge::ConfigTable::read().get_index_pk().get(&())?;
-                let amount =
-                    psibase::services::tokens::Wrapper::call().getBalance(config.token, owner);
+                let units = ethbridge::Wrapper::call().heldFor(owner);
                 return reply(
                     200,
-                    json!({"owner":owner,"token":config.token,"units":amount.value.to_string()}),
+                    json!({"owner":owner,"token":config.token,"units":units.to_string()}),
                 );
             }
             if path == "/snapshot" {
@@ -130,7 +144,7 @@ pub mod service {
         }
         // What a client plugin reads: one root for both doors (pql packed,
         // GraphQL as text). The REST answers above stay for the legacy page.
-        let root = crate::graphql::Query;
+        let root = crate::graphql::Query { user: own_user };
         None.or_else(|| serve_pql(&request, &root))
             .or_else(|| serve_graphql(&request, root))
             .or_else(|| serve_graphiql(&request))
