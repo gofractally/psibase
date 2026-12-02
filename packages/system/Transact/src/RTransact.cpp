@@ -1896,8 +1896,14 @@ void RTransact::onHeld(std::uint64_t)
             // transaction that fails its first check aborts the run it is
             // checked in, and that must be nobody else's.
             transactor<RTransact> rtransact{RTransact::service, RTransact::service};
-            row->run = to<XRun>().post(RunMode::rpc, rtransact.release(id), MicroSeconds::max(),
-                                       MethodNumber{"onRelease"});
+            // Posted for the account whose session the push came with
+            // (holdTransaction took it from the request's session, never
+            // from its text): this is a timer's callback, which is nobody,
+            // and the trial, the signature checks and the count of pushed
+            // transactions of a held push are that account's as an
+            // ordinary push's are, not the node's.
+            row->run = to<XRun>().postFor(row->user, RunMode::rpc, rtransact.release(id),
+                                          MicroSeconds::max(), MethodNumber{"onRelease"});
             held.put(*row);
          }
          else if (row->deadline <= now)

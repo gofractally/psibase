@@ -7,6 +7,9 @@ namespace psibase
 {
    static constexpr auto transactionServiceNum = AccountNumber("transact");
    static constexpr auto proxyServiceNum       = AccountNumber("x-http");
+   // The local service that posts runs; native takes a RunOriginRow from
+   // its code only.
+   static constexpr auto runServiceNum = AccountNumber("x-run");
 
    struct ProcessTransactionArgs
    {

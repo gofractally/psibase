@@ -18,6 +18,20 @@ namespace LocalService
                          psibase::Action       action,
                          psibase::MicroSeconds maxTime,
                          psibase::MethodNumber callback);
+      // post, for an account: the run, its callback and the runs they post
+      // are charged to `account` by the node's usage meter instead of to
+      // whoever is executing now. For a caller that acts later on what an
+      // account asked for (a timer callback has no identity of its own, so
+      // what it posts is the node's). `account` must be the account the
+      // caller authenticated when it took the request, never a name read
+      // from the request. Aborts if `account` is not a valid account name.
+      //
+      // Native takes the row that says so from this service's code only.
+      std::uint64_t postFor(psibase::AccountNumber account,
+                            psibase::RunMode       mode,
+                            psibase::Action        action,
+                            psibase::MicroSeconds  maxTime,
+                            psibase::MethodNumber  callback);
       // Schedules a verify action for execution and returns the run id. The
       // callback will be passed the run id and a TransactionTrace and MUST
       // call finish.
@@ -38,6 +52,7 @@ namespace LocalService
    };
    PSIO_REFLECT(XRun,
                 method(post, mode, action, maxTime, callback),
+                method(postFor, account, mode, action, maxTime, callback),
                 method(verify, transactionHash, claim, proof, maxTime, callback),
                 method(cancel, id, callback),
                 method(finish, id))
