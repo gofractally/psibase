@@ -86,12 +86,56 @@
 //     again from the node; what it keeps on the device (its persistent
 //     tables) is still there; what it kept only in memory (for example a
 //     list of the commands given in this session) is not.
-//   - Several tabs (PROTOTYPE): each tab has its own host, its own start
-//     of the plugin and its own socket. They agree because each follows
-//     the chain, and they share the plugin's persistent tables; they do
-//     not share what is only in memory, and an event emitted in one tab is
-//     not seen in another. (The design's end state is one host per user,
-//     shared by that user's tabs.)
+//   - Several tabs of one user are one host: one start of the plugin and
+//     one socket (a shared worker of the supervisor's origin). A browser
+//     without shared workers has a host in each tab.
+//
+// WHO IS SIGNED IN, for the page's own chrome (its account menu)
+//   `state().user` is who the HOST this page is attached to runs as. The
+//   three below are for what a page shows around its plugin's content, and
+//   need NO legacy plugin. They are answered only by the HOST-ONLY frame
+//   (a page that also uses the legacy supervisor asks that instead).
+//
+//   `session()` resolves with `{ user, accounts }`: who this app is entered
+//   as (null: nobody) and the accounts connected to it, in the order they
+//   were connected. It is read FRESH at each call, by the supervisor's
+//   frame, from the device's key store: never from memory, the page's or
+//   the host's. Or it resolves with `{ unavailable: true }`: the frame
+//   cannot say, and the page asks the legacy supervisor instead
+//   (`getSupervisor()`, asked for lazily: nothing here loads it). It never
+//   rejects.
+//     - `unavailable` is ALWAYS the answer on WebKit (Safari, every
+//       browser on iOS): the key the records are sealed under is kept in a
+//       cookie there, which only the legacy path may renew. A page with an
+//       account menu therefore still pays for the legacy supervisor's
+//       startup at first render there. It is a limit, not a failure.
+//     - It is also the answer when the frame is the legacy supervisor's
+//       or an older host-only frame, and when the store is not what the
+//       reader expects (another version, a record that does not open, a
+//       record of another layout). The reader never writes, never repairs.
+//     - `session().user` and `state().user` can differ for a moment: the
+//       first is the store now, the second is the host the page is
+//       attached to. When the store's user changes (a sign-in, a switch
+//       or a log-out, in any tab), the frame attaches the page to that
+//       user's host: `state` says "starting" and then the new user's
+//       state, and `onSession` fires. A page should then read again or
+//       reload.
+//   `onSessionChanged(handler)` is told when what `session()` answers may
+//   have changed while the USER did not (an account was connected to or
+//   disconnected from this app, in any tab): ask `session()` again. It
+//   carries nothing. (A change of the user is `onSession`, above.)
+//
+//   `networkName()` resolves with `{ name, block }`: the network's name
+//   as the branding service has it, as of `block` (0: the node did not say
+//   which). The host asks once and keeps the answer until its connection
+//   to the node is made again. It rejects with a `ClientPluginError`
+//   ("unavailable") when it cannot be had. The network's logo is an image
+//   at the app's own host (`/proxy/branding/network_logo`); nothing here
+//   is needed for it.
+//
+//   The links of an account menu are `signInUrls` (./sign-in-urls.ts):
+//   signing in, switching, connecting and logging out are visits to the
+//   sign-in page, never calls.
 //
 // TYPES
 //   `clientPlugin<Methods, Events>()` takes the plugin's interface as two
@@ -107,6 +151,7 @@
 //   number are text, an absent optional is `null`.
 
 import {
+    type ClientHostAnswer,
     CLIENT_HOST_PAGE,
     CLIENT_HOST_PROTOCOL,
     CLIENT_PLUGIN_REQUEST,
@@ -190,7 +235,31 @@ export interface ClientPlugin<
      * its plugin answers about `request` and tells the plugin the decision.
      */
     onPresent(handler: (asked: ClientPluginPresent) => void): () => void;
+    /**
+     * Who this app is entered as and the accounts connected to it, read
+     * fresh from the device's key store; or `{ unavailable: true }`: ask
+     * the legacy supervisor (always so on WebKit). Never rejects. See WHO
+     * IS SIGNED IN.
+     */
+    session(): Promise<ClientPluginSession>;
+    /**
+     * Told when what `session()` answers may have changed while the user
+     * did not: ask again. Returns the stop.
+     */
+    onSessionChanged(handler: () => void): () => void;
+    /** The network's name, as of `block` (0: the node did not say which). */
+    networkName(): Promise<{ name: string; block: number }>;
 }
+
+export type ClientPluginSession =
+    | {
+          /** Who this app is entered as; null: nobody. */
+          user: string | null;
+          /** The accounts connected to this app, in the order connected. */
+          accounts: string[];
+          unavailable?: undefined;
+      }
+    | { unavailable: true };
 
 export interface ClientPluginPresent {
     route: string;
@@ -201,6 +270,9 @@ export interface ClientPluginPresent {
 
 // ---------------------------------------------------------------------
 // The page's side
+
+/** The supervisor's frame this page talks to, and what it said it answers besides calls. */
+type Target = { frame: Window; origin: string; answers: string[] };
 
 type Waiting = {
     resolve: (value: unknown) => void;
@@ -230,7 +302,16 @@ const connect = (): ClientPlugin => {
     const stateHandlers = new Set<(state: ClientPluginState) => void>();
     const sessionHandlers = new Set<(state: ClientPluginState) => void>();
     const presentHandlers = new Set<(asked: ClientPluginPresent) => void>();
-    let target: { frame: Window; origin: string } | undefined;
+    const sessionChangedHandlers = new Set<() => void>();
+    /**
+     * What was asked besides calls, by id: `session` of the frame itself,
+     * `network-name` of the host behind it.
+     */
+    const asked = new Map<
+        number,
+        { of: ClientHostAnswer; answer: (payload: any) => void }
+    >();
+    let target: Target | undefined;
 
     const safely = (run: () => void) => {
         try {
@@ -263,16 +344,23 @@ const connect = (): ClientPlugin => {
                     "session-ended",
                 );
                 ended.forEach((w) => w.reject(error));
+                // What the ended host was asked is not answered any more.
+                // (`session` is the frame's own answer: it still comes.)
+                for (const [id, a] of [...asked])
+                    if (a.of === "network-name") {
+                        asked.delete(id);
+                        a.answer(undefined);
+                    }
                 sessionHandlers.forEach((h) => safely(() => h(state)));
             }
             stateHandlers.forEach((h) => safely(() => h(state)));
         } else if (payload.kind === "reply") {
-            const asked = waiting.get(payload.id);
-            if (!asked) return;
+            const call = waiting.get(payload.id);
+            if (!call) return;
             waiting.delete(payload.id);
-            if (payload.ok) asked.resolve(JSON.parse(payload.json));
+            if (payload.ok) call.resolve(JSON.parse(payload.json));
             else
-                asked.reject(
+                call.reject(
                     new ClientPluginError(
                         payload.source,
                         payload.message,
@@ -289,13 +377,23 @@ const connect = (): ClientPlugin => {
             presentHandlers.forEach((h) =>
                 safely(() => h({ route, request, asker, origin })),
             );
+        } else if (
+            payload.kind === "session" ||
+            payload.kind === "network-name"
+        ) {
+            const a = asked.get(payload.id);
+            if (a?.of !== payload.kind) return;
+            asked.delete(payload.id);
+            a.answer(payload);
+        } else if (payload.kind === "session-changed") {
+            sessionChangedHandlers.forEach((h) => safely(h));
         }
     };
     window.addEventListener("message", received);
 
     // The supervisor's frame, once it has said it is ready. (An empty
     // preload is the cheapest public way to wait for that.)
-    const legacyFrame = (): Promise<{ frame: Window; origin: string }> =>
+    const legacyFrame = (): Promise<Target> =>
         getSupervisor()
             .preLoadPlugins([])
             .then(() => {
@@ -305,7 +403,13 @@ const connect = (): ClientPlugin => {
                 const frame = element?.contentWindow;
                 if (!element || !frame)
                     throw new Error("the supervisor's frame is gone");
-                return { frame, origin: new URL(element.src).origin };
+                // The legacy frame is not asked for `session` or
+                // `network-name`: a page that has it asks it directly.
+                return {
+                    frame,
+                    origin: new URL(element.src).origin,
+                    answers: [],
+                };
             });
 
     // THE FRAME. A page that uses only `clientPlugin()` gets the HOST-ONLY
@@ -319,9 +423,7 @@ const connect = (): ClientPlugin => {
     // (A page that asks for the legacy supervisor only AFTER this ran gets
     // both frames. It works; it pays for both. Ask for the supervisor
     // first.)
-    const hostOnlyFrame = (): Promise<
-        { frame: Window; origin: string } | undefined
-    > =>
+    const hostOnlyFrame = (): Promise<Target | undefined> =>
         new Promise((resolve) => {
             const origin = new URL(siblingUrl(undefined, "supervisor")).origin;
             const element = document.createElement("iframe");
@@ -330,13 +432,13 @@ const connect = (): ClientPlugin => {
             element.style.display = "none";
             let done = false;
             const timers: ReturnType<typeof setTimeout>[] = [];
-            const finish = (ready: boolean) => {
+            const finish = (ready: boolean, answers: string[] = []) => {
                 if (done) return;
                 done = true;
                 window.removeEventListener("message", heard);
                 timers.forEach(clearTimeout);
                 const frame = element.contentWindow;
-                if (ready && frame) resolve({ frame, origin });
+                if (ready && frame) resolve({ frame, origin, answers });
                 else {
                     element.remove();
                     resolve(undefined);
@@ -349,7 +451,13 @@ const connect = (): ClientPlugin => {
                     !isClientHostReady(event.data)
                 )
                     return;
-                finish(event.data.protocol === CLIENT_HOST_PROTOCOL);
+                const answers = event.data.answers;
+                finish(
+                    event.data.protocol === CLIENT_HOST_PROTOCOL,
+                    Array.isArray(answers)
+                        ? answers.filter((a) => typeof a === "string")
+                        : [],
+                );
             };
             window.addEventListener("message", heard);
             // The frame says it is ready as its script starts. A document
@@ -387,7 +495,9 @@ const connect = (): ClientPlugin => {
         request:
             | { action: "open" }
             | { action: "close" }
-            | { action: "call"; id: number; method: string; args: string },
+            | { action: "call"; id: number; method: string; args: string }
+            | { action: "session"; id: number }
+            | { action: "network-name"; id: number },
     ) =>
         target!.frame.postMessage(
             { type: CLIENT_PLUGIN_REQUEST, channel, ...request },
@@ -422,6 +532,23 @@ const connect = (): ClientPlugin => {
             );
         });
 
+    /**
+     * One request to the frame itself, if it said it answers such; the
+     * answer's payload, or undefined: it does not, or cannot be reached.
+     */
+    const ask = <P>(action: ClientHostAnswer): Promise<P | undefined> =>
+        opened.then(
+            () =>
+                new Promise<P | undefined>((resolve) => {
+                    if (!target!.answers.includes(action))
+                        return resolve(undefined);
+                    const id = ++lastId;
+                    asked.set(id, { of: action, answer: resolve });
+                    post({ action, id });
+                }),
+            () => undefined,
+        );
+
     const listen = <T>(set: Set<T>, handler: T) => {
         set.add(handler);
         return () => void set.delete(handler);
@@ -446,6 +573,28 @@ const connect = (): ClientPlugin => {
         },
         onSession: (handler) => listen(sessionHandlers, handler),
         onPresent: (handler) => listen(presentHandlers, handler),
+        session: async () => {
+            const answer = await ask<
+                | { user: string | null; accounts: string[]; unavailable?: undefined }
+                | { unavailable: true }
+            >("session");
+            if (!answer || answer.unavailable) return { unavailable: true };
+            return { user: answer.user, accounts: [...answer.accounts] };
+        },
+        onSessionChanged: (handler) => listen(sessionChangedHandlers, handler),
+        networkName: async () => {
+            const answer = await ask<
+                | { ok: true; name: string; block: number }
+                | { ok: false; message: string }
+            >("network-name");
+            if (answer?.ok) return { name: answer.name, block: answer.block };
+            throw new ClientPluginError(
+                "host",
+                answer?.message ??
+                    "the network's name is not answered by this supervisor frame",
+                "unavailable",
+            );
+        },
     };
 };
 

@@ -703,6 +703,20 @@ const receipt = await tokens.call("send", { token: 1, to: "bob", amount: "1.5000
   first transaction (the host-only frame, under "The hosts"). A page that uses both asks for
   the legacy supervisor (`getSupervisor()`) BEFORE `clientPlugin()`: then they share one
   frame. The other order works and pays for two frames.
+- **The page's own chrome (its account menu) needs no legacy plugin either.** Beside
+  `clientPlugin()`'s calls: `session()` answers `{ user, accounts }`, who this app is entered
+  as and the accounts connected to it, read FRESH at each call by the supervisor's frame from
+  the legacy key store's own records (`host/session-reader.ts`: the token reader's rules;
+  read-only, never a repair, fails closed), or `{ unavailable: true }`, on which the page
+  asks the legacy supervisor. **`unavailable` is always the answer on WebKit** (the key the
+  records are sealed under is in a cookie there), so a Safari page with an account menu
+  still pays for the legacy startup at first render: a limit until the vault has its own
+  origin. `onSessionChanged` says the list may have changed; a change of the USER moves the
+  page to that user's host and is `onSession` (the frame hears of both by the `storage`
+  event of the two records). `networkName()` is the host's own stamped query of the branding
+  service. `signInUrls` (common-lib) are the five addresses of the sign-in pages, spelled
+  once, always for the page's own app: signing in, switching, connecting and logging out are
+  visits there, never calls.
 - **A request about this app's data from another app** arrives as `onPresent`: only this
   app's page can explain it, so the page shows it from what its plugin recorded and tells the
   plugin the decision. (Bringing this app's page to the front from another app's page is a
