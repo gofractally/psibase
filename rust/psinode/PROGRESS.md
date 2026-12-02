@@ -427,19 +427,43 @@ What was built (details in `NOTES.md`, "Peers through services (T20)"):
 | Step | State | Numbers |
 |---|---|---|
 | reading (notes, plan, C++: XPeers, Socket, websocket, send_request, peer_manager) | done | |
-| hand-over + `socketOpen` + peer manager, compiles | done | |
-| **stopping point 1** (a C++ node dials the Rust node over unix and TCP and is served; `/peers` both ends) | **passed live**: `--peers-parts serve`, run 2: 33 checks, 1 failed, which was the script's (a failed dial after the producer stopped counted as a complaint; fixed) | c1 (unix) and c2 (TCP 127.0.0.1) synced through rs1 and ended on the producer's block 80 with 1,205 rows byte-identical; `GET /peers` on both ends of 4 connections with a Rust node equal to the C++ pair of the same kind; rs4 dials the C++ producer over TCP by name |
-| stopping point 2 (old phases through x-peers; `http` phase `/peers` count) | **preliminary run passed** (`live-old-a-*.log`, the binary changed between phases, so to be repeated): through 6/6, bad 34/34, cluster 17/17, kill 22/22, snapshot 64/64, snapshot-cluster 34/34; single 31/32 (the C++ producer logged "Broken pipe" when a Rust node was stopped: at SIGTERM x-peers dialled the peer again and the new connection was dropped; fixed: `Node::closing`, close handshake awaited); http 714 of 726 (the script started the C++ follower with `POST /connect` and the Rust node with `--peer`, so `/config` and `/peers` differed by that; fixed in the script: both `--peer`) | final runs pending |
-| stopping point 3 (`/connect`, `/disconnect`, reconnect, duplicates) | **passed live** in run 6 of `--phase peers` (binary of that moment) | 15 of 15 requests to x-peers answered alike (status, content type, body); `--p2p` off: 401 on both; reconnect: failed attempt at 30.0 s and connected again at 90.0 s after the first connection, on the Rust node and on the C++ node; duplicates: (made, ended) per node (4,2) (4,2) (5,2) in the mixed trio and in the C++ trio, nothing after 45 s |
-| stopping point 4 (snapshot to a C++ node that dials in) | **passed live** in run 6 | far: "Receiving snapshot from peer", head 492; rss sent 3 headers, 23 parts, 1,789 rows; then follows |
-| stopping point 5 (robustness of `/p2p`) | in progress | run 6: 11 cases; found: the C++ keeps (forever) a socket whose service failed and that has a second message waiting; the Rust node now closes it (judgment call, in NOTES) |
-| offline: `psinode-http` `tests/p2p.rs` (2), `send_request::tests` (4), `psinode` `tests/settings.rs` | pass | |
+| hand-over + `socketOpen` + peer manager | done | commit `7ed263d2d` |
+| **stopping point 1** (a C++ node dials the Rust node over unix and TCP and is served; `/peers` both ends) | **passed** | final: run 9 below |
+| **stopping point 2** (old phases through x-peers; `http` phase `/peers` count) | **passed** with the final binary (`live-old-b-*.log`): through 6/6, single 32/32, bad 34/34, cluster 17/17, kill 22/22, http 4/4, snapshot 64/64, snapshot-cluster 34/34 | `http`: **720 of 726** alike (was 716); the 6 others are the PSSZ error text |
+| **stopping point 3** (`/connect`, `/disconnect`, reconnect, duplicates) | **passed** | 15 of 15 requests alike; `--p2p` off 401 on both; reconnect: failed dial at 30.0 s, connected again at 90.0 s on both; duplicates: (made, ended) per node (4,2) (4,2) (5,2) in the mixed trio and in the C++ trio, nothing after 45 s of 75 s |
+| **stopping point 4** (snapshot to a C++ node that dials in) | **passed** | far: "Receiving snapshot from peer", 3 headers, 23 parts, 1,668 rows, head 380, followed to 573, state byte-identical |
+| **stopping point 5** (robustness of `/p2p`) | **passed** | 11 kinds of client, 28 connections; 10 as the C++; 1 known difference (the C++ keeps a dead socket, the Rust node closes it); socket set back at baseline (4 sockets, 3 WebSockets) |
+| the whole `--phase peers` (run 9, final binary) | **102 checks, 0 failed** | `/tmp/psinode-rs-peers-build/live-peers-9.log`; 7 Rust nodes and 11 C++ followers on block 573, 1,916 rows byte-identical to the producer's |
+| offline | passed | node workspace (`rust/psinode-vm`, `--workspace`): 158 passed, 0 failed, 1 ignored; `rust/` node crates: 159 passed, 0 failed, 12 ignored; clippy `-D warnings` clean for psinode, psinode-http, psinode-native |
+| notes | done | `NOTES.md` "Peers through services (T20)" (the "not started" section is replaced); `../psinode-http/NOTES.md`, `../psinode-native/NOTES.md`, `../psinode-net/NOTES.md`; `doc/rust-node-review-notes.md` |
 
-Found, not T20's: a Rust node that serves peers spends about 0.27 s per
+Runs of `--phase peers` (logs `/tmp/psinode-rs-peers-build/live-peers-N.log`):
+1-2 serve only (the hand-over worked at the first run; the failures were
+the script's); 3 connect; 4 hung in the script (`activity(seconds=0)` ran
+for ever; fixed); 5 reconnect + duplicates (C++ disconnects were counted by
+the wrong log line; a node that was still syncing kept the C++ producer
+from shutting down); 6 all parts (robust: the test client did not answer
+close frames; one socket left over: the dead-socket case); 7 serve + robust
+(no close frame on a protocol error: fixed); 8 all parts, 105 checks, 2
+failed (a C++ peer logged "Socket is not connected" for an orderly close:
+the teardown was missing; a C++ node of the reference trio hung at
+shutdown: C++ only); **9: 102 checks, 0 failed**.
+
+Found in the node on the way (each fixed and in the notes): a stopping
+node let x-peers dial its peers again; no close frame on protocol errors;
+no teardown after the close handshake; a WebSocket whose service failed
+and that had a second message waiting was never read again (as in the
+C++; judgment call 2).
+
+Found, not T20's: a Rust node that serves peers spends about 0.3 s per
 block between "New head block" and its next log line (`reset_producers` /
 `blocknet_on_fork_switch` / `gc`), in the pre-T20 logs too
 (`/tmp/psinode-rs-integ-1j9jpb9q/out/through/logs`): a debug build that
 serves peers while it syncs gains about half a block a second on the chain.
+
+**State: all five stopping points reached and committed.** Open: TLS;
+x-proxy not run; what is in `NOTES.md`, "What a C++ node does that this
+one still does not" and "Not verified". No process left running.
 
 # Progress of branch `rust-node-snapshot` (T26), as its worker wrote it
 
