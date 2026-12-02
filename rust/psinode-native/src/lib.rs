@@ -18,6 +18,10 @@
 //! | [`header_validation`] | common `headerValidation.hpp` |
 //! | [`fork_db`] | the validation side of `ForkDb.hpp`: header state, signatures, `execute_block` |
 //! | [`error`] | the exception types the C++ tells apart |
+//! | [`socket`] | `Socket.{hpp,cpp}`: sockets as native objects |
+//! | [`log_socket`] | `LogSocket.{hpp,cpp}`: socket 1, the node's log |
+//! | [`watchdog`] | `Watchdog.{hpp,cpp}`: time limits |
+//! | [`run_queue`] | `RunQueue.{hpp,cpp}`, `BlockContext::callRun` / `callTimer` / `execAsync*` |
 //!
 //! The storage adapter under [`db`] is the crate `psinode-storage`; the wasm
 //! engine under [`execution_context`] is `psinode-vm`. `NOTES.md` has the
@@ -33,11 +37,15 @@ pub mod error;
 pub mod execution_context;
 pub mod fork_db;
 pub mod header_validation;
+pub mod log_socket;
 pub mod native_functions;
 pub mod prover;
+pub mod run_queue;
+pub mod socket;
 pub mod system_context;
 pub mod transaction_context;
 pub mod verify_prover;
 pub mod vm_engine;
+pub mod watchdog;
 
 pub use error::{Error, Result};

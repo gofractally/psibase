@@ -1,0 +1,140 @@
+//! The HTTP server of a psibase node: the Rust port of
+//! `libraries/psibase_http` and of `programs/psinode/init.cpp`.
+//!
+//! | Module | C++ |
+//! |---|---|
+//! | [`server`] | `http.cpp`, `http_session_base.{hpp,cpp}`, `http_session.hpp`, the `tcp_` / `unix_` / `tls_http_session`s: listeners and connections |
+//! | [`parser`] | the Beast request parser as the C++ configures it: limits and what is refused |
+//! | [`message`] | the Beast request and response types as the C++ uses them |
+//! | [`handle_request`] | `handle_request.cpp`, `close.cpp`: `x-http::serve`, `HttpSocket`, the native endpoints |
+//! | [`websocket`] | `websocket.{hpp,cpp}`: a WebSocket a service holds |
+//! | [`init`] | `programs/psinode/init.cpp`: the node-local services of a new database |
+//! | [`node`] | the execution thread and the way onto it (`SharedState`, the wiring of `main.cpp`) |
+//!
+//! The entry point is [`serve`]: given a system context (the shared
+//! database handle and module cache), a writer and a configuration, it
+//! makes the [`node::Node`], installs the node-local services if the
+//! database has none, runs `x-http::startSession` and starts the
+//! listeners. The caller then runs [`node::Node::run`] on the thread that
+//! owns the database. `NOTES.md` has the rest.
+
+pub mod handle_request;
+pub mod init;
+pub mod message;
+pub mod node;
+pub mod parser;
+pub mod server;
+pub mod websocket;
+
+use handle_request::{proxy_service, HttpConfig};
+use node::{job_queue, JobQueue, Logger, Node, NodeExecutor};
+use psibase::{AccountNumber, Action, HostConfigRow, MethodNumber};
+use psinode_native::block_context::BlockContext;
+use psinode_native::db::WriterPtr;
+use psinode_native::run_queue::exec_async_action;
+use psinode_native::system_context::SystemContext;
+use server::{ListenSpec, Server, ServerConfig, TlsAcceptor};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+
+/// What a node needs before it serves, besides the database.
+pub struct Options {
+    pub http: HttpConfig,
+    /// The row a service reads the node's configuration from
+    /// (`HostConfigRow`, `main.cpp:1724-1742`).
+    pub host_config: HostConfigRow,
+    /// Where the packages of the node-local services are
+    /// (`<prefix>/share/psibase/packages`), and which one to install into
+    /// a database that has no local services (`--database-template`,
+    /// `XDefault`). `None`: the database is used as it is.
+    pub local_packages: Option<(PathBuf, String)>,
+    pub logger: Logger,
+}
+
+/// A node that serves HTTP: the state of the execution thread, its queue,
+/// and the listeners.
+pub struct Serving {
+    pub node: Rc<Node>,
+    pub queue: JobQueue,
+    pub executor: NodeExecutor,
+    pub server: Server,
+}
+
+/// The node-side setup of `psinode`'s `run` between opening the database
+/// and the HTTP server (`main.cpp:1716-1749`): the socket set and the log
+/// socket, the watchdog, the database callbacks, the environment and host
+/// configuration rows, and the node-local services of a new database.
+/// Must be called on the thread that owns the database.
+///
+/// A node that has blocks to apply before it serves applies them after
+/// this (the services' callbacks need the local services) and before
+/// [`start`].
+pub fn prepare(system: Rc<SystemContext>, writer: WriterPtr, options: Options) -> Result<Rc<Node>, String> {
+    let node = Node::new(system, writer, options.http, &options.host_config, options.logger)?;
+    // If this is a new database, initialize subjective services
+    if let Some((packages, template)) = &options.local_packages {
+        init::initialize_database(&node, packages, template)?;
+    }
+    Ok(node)
+}
+
+/// `x-http::startSession`, then the listeners (`main.cpp:2356-2393`). The
+/// caller then runs `serving.node.run(serving.queue)` on this thread.
+pub fn start(
+    node: Rc<Node>,
+    listen: Vec<ListenSpec>,
+    tls: Option<Arc<dyn TlsAcceptor>>,
+) -> Result<Serving, String> {
+    start_session(&node)?;
+    let (executor, queue) = job_queue();
+    let server = Server::start(
+        ServerConfig {
+            listen,
+            limits: node.config.limits.clone(),
+            tls,
+        },
+        Arc::new(executor.clone()),
+    )?;
+    node.config.status.borrow_mut().startup = false;
+    Ok(Serving {
+        node,
+        queue,
+        executor,
+        server,
+    })
+}
+
+/// [`prepare`], then [`start`]: given a system context (the shared
+/// database handle and the module cache), a writer and a configuration,
+/// serve HTTP on these listeners.
+pub fn serve(
+    system: Rc<SystemContext>,
+    writer: WriterPtr,
+    options: Options,
+    listen: Vec<ListenSpec>,
+    tls: Option<Arc<dyn TlsAcceptor>>,
+) -> Result<Serving, String> {
+    start(prepare(system, writer, options)?, listen, tls)
+}
+
+/// `x-http::startSession` (`main.cpp:2362-2376`): runs after all callbacks
+/// are set up, before any request or queued action.
+pub fn start_session(node: &Rc<Node>) -> Result<(), String> {
+    let bc = BlockContext::new(
+        &node.system,
+        node.system.shared_database.get_head(),
+        node.writer.clone(),
+        true,
+    )
+    .map_err(|e| e.to_string())?;
+    let action = Action {
+        sender: AccountNumber::default(),
+        service: proxy_service(),
+        method: MethodNumber::from("startSession"),
+        rawData: psio::to_pssz(&()),
+    };
+    let (_, result) = exec_async_action(&bc, action);
+    node.drain_local();
+    result.map_err(|e| format!("x-http::startSession: {e}"))
+}

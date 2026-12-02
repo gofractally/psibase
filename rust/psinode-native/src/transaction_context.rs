@@ -16,7 +16,9 @@ use crate::db_mode::DbMode;
 use crate::error::{check, Error, Result};
 use crate::execution_context::{ExecutionContext, CALLER_SUDO};
 use crate::native_functions::vm_options;
+use crate::socket::SocketAutoCloseSet;
 use crate::vm_engine::set_code;
+use crate::watchdog::Watchdog;
 use psibase as nt;
 use psibase::{
     AccountNumber, Action, ActionTrace, Checksum256, Claim, CodeRow,
@@ -27,7 +29,9 @@ use psinode_admission::Scope;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// Nanoseconds on a monotonic clock (`steady_clock`), from an arbitrary
 /// start. Subjective: only `clockTimeGet` reads it.
@@ -35,6 +39,29 @@ pub fn monotonic_nanos() -> u64 {
     use std::sync::OnceLock;
     static START: OnceLock<Instant> = OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_nanos() as u64
+}
+
+/// What the watchdog's thread shares with the context it watches (C++
+/// `TransactionContextImpl::mutex`, `timedOut` and the interrupters of the
+/// execution contexts).
+#[derive(Default)]
+struct TimeoutState {
+    timed_out: AtomicBool,
+    interrupters: Mutex<Vec<psinode_vm::Interrupter>>,
+}
+
+impl TimeoutState {
+    /// C++ `TransactionContextImpl::asyncTimeout`. Called on the watchdog's
+    /// thread, possibly more than once.
+    fn async_timeout(&self) {
+        let interrupters = self.interrupters.lock().unwrap_or_else(|e| e.into_inner());
+        self.timed_out.store(true, Ordering::SeqCst);
+        for interrupter in interrupters.iter() {
+            if !interrupter.fired() {
+                interrupter.fire();
+            }
+        }
+    }
 }
 
 /// C++ `TransactionContextImpl`.
@@ -46,8 +73,12 @@ struct TransactionContextImpl {
     /// not currently executing.
     alt_mode: Cell<bool>,
     alt_exec_contexts: RefCell<BTreeMap<AccountNumber, Rc<ExecutionContext>>>,
-    /// Stands in for the watchdog's clock: there is no limit here.
+    /// The time since the context was made, where there is no watchdog.
     started: Instant,
+    timeout: Arc<TimeoutState>,
+    /// `None` where the system context has no watchdog manager (a tool
+    /// that only applies blocks).
+    watchdog: Option<Watchdog>,
 }
 
 pub struct TransactionContext {
@@ -63,6 +94,9 @@ pub struct TransactionContext {
 
     pub imported_handles: RefCell<Vec<Bucket>>,
     pub exported_handles: RefCell<Vec<Bucket>>,
+
+    /// Sockets that will be closed when the transaction context finishes.
+    pub owned_sockets: SocketAutoCloseSet,
 
     /// What the block had emitted when this context began. If the context
     /// ends by a failure, what it emitted is forgotten, like its writes.
@@ -107,6 +141,11 @@ impl TransactionContext {
     ) -> Rc<TransactionContext> {
         debug_assert!(block_context.writer.is_some() || db_mode.is_read_only());
         let system = &block_context.system_context;
+        let timeout = Arc::new(TimeoutState::default());
+        let watchdog = system.watchdog_manager.borrow().as_ref().map(|manager| {
+            let timeout = timeout.clone();
+            Watchdog::new(manager, Box::new(move || timeout.async_timeout()))
+        });
         Rc::new_cyclic(|this| TransactionContext {
             block_context: block_context.clone(),
             signed_transaction,
@@ -119,6 +158,7 @@ impl TransactionContext {
             next_subjective_read: Cell::new(0),
             imported_handles: RefCell::new(Vec::new()),
             exported_handles: RefCell::new(Vec::new()),
+            owned_sockets: SocketAutoCloseSet::new(),
             event_start: block_context.event_count.get(),
             event_log_start: block_context.events.borrow().len(),
             tracing: system.trace,
@@ -134,6 +174,8 @@ impl TransactionContext {
                 alt_mode: Cell::new(false),
                 alt_exec_contexts: RefCell::new(BTreeMap::new()),
                 started: Instant::now(),
+                timeout,
+                watchdog,
             },
             this: this.clone(),
         })
@@ -307,8 +349,9 @@ impl TransactionContext {
         let mut atrace = ac.finish(&self.block_context.db);
         if let Err(e) = &result {
             atrace.error = Some(e.what().into());
-            // reportError closes the sockets the transaction owns with the
-            // error; there are no sockets here.
+            // C++ `reportError`: the sockets the context owns are closed
+            // with the error.
+            self.close_owned_sockets(Some(&e.what()));
         }
         self.transaction_trace.borrow_mut().action_traces.push(atrace);
         result
@@ -450,7 +493,7 @@ impl TransactionContext {
                     // is swallowed; a timeout comes back out of the clear,
                     // and there is none here.)
                     self.clear_alt_execution_contexts();
-                    if let Err(Error::Timeout) = result {
+                    if matches!(result, Err(Error::Timeout)) || self.timed_out() {
                         return (atrace, Err(Error::Timeout));
                     }
                 }
@@ -504,10 +547,68 @@ impl TransactionContext {
         self.imp.alt_exec_contexts.borrow_mut().clear();
     }
 
+    /// Releases the close locks of this context (C++ `ownedSockets.close`).
+    fn close_owned_sockets(&self, message: Option<&str>) {
+        if let (Some(writer), Some(sockets)) = (
+            &self.block_context.writer,
+            self.block_context.system_context.sockets(),
+        ) {
+            self.owned_sockets.close(writer, &sockets, message);
+        } else {
+            self.owned_sockets.sockets.borrow_mut().clear();
+        }
+    }
+
+    /// Whether the watchdog has cancelled this context (C++ `timedOut`).
+    pub fn timed_out(&self) -> bool {
+        self.imp.timeout.timed_out.load(Ordering::SeqCst)
+    }
+
+    /// An instance of this context was made: the watchdog stops it too
+    /// (C++ `ExecutionContextImpl::interrupter`, fired at once if the
+    /// context has timed out already).
+    pub fn add_interrupter(&self, interrupter: psinode_vm::Interrupter) {
+        let mut interrupters = self
+            .imp
+            .timeout
+            .interrupters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if self.imp.timeout.timed_out.load(Ordering::SeqCst) {
+            interrupter.fire();
+        }
+        interrupters.push(interrupter);
+    }
+
+    /// Set watchdog timer; it will expire at startTime + serviceLoadTime +
+    /// watchdogLimit. Nothing where there is no watchdog manager.
+    pub fn set_watchdog(&self, limit: Duration) {
+        if let Some(watchdog) = &self.imp.watchdog {
+            watchdog.set_limit(limit);
+        }
+    }
+
+    /// C++ `BillingPause`: `f` (loading or compiling a service) is not
+    /// measured against the limit.
+    pub fn unbilled<R>(&self, f: impl FnOnce() -> R) -> R {
+        match &self.imp.watchdog {
+            Some(watchdog) => {
+                watchdog.pause();
+                let result = f();
+                watchdog.resume();
+                result
+            }
+            None => f(),
+        }
+    }
+
     /// The service's execution context in this transaction, made at its
     /// first use. The number of contexts is bounded by the chain's
     /// `numExecutionMemories` (plan 2.4, "Number of running services").
     pub fn get_execution_context(&self, service: AccountNumber) -> Result<Rc<ExecutionContext>> {
+        if self.timed_out() {
+            return Err(Error::Timeout);
+        }
         let alt_mode = self.imp.alt_mode.get();
         let execution_contexts = if alt_mode {
             &self.imp.alt_exec_contexts
@@ -586,7 +687,10 @@ impl TransactionContext {
     /// watchdog, the time since the context was made (nothing is paused for
     /// compiles).
     pub fn get_billable_time(&self) -> std::time::Duration {
-        self.imp.started.elapsed()
+        match &self.imp.watchdog {
+            Some(watchdog) => watchdog.elapsed(),
+            None => self.imp.started.elapsed(),
+        }
     }
 
     /// The VM limits this context executes services under.
@@ -609,8 +713,10 @@ impl Drop for TransactionContext {
                 .rollback_events(&self.event_start, self.event_log_start);
         }
         if self.block_context.writer.is_some() {
-            // ownedSockets.close: there are no sockets here.
+            self.close_owned_sockets(None);
             let _ = self.block_context.db.clear_temporary();
+        } else {
+            self.owned_sockets.sockets.borrow_mut().clear();
         }
     }
 }

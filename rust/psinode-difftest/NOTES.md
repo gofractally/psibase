@@ -497,3 +497,17 @@ None of these was investigated further; none blocks the port.
 * **wasm32 for services**: `cargo check -p psibase --lib --target
   wasm32-wasip1` passes; `test-contract`, `subjective` and
   `psibase_service` check for that target too. Nothing was run under wasm.
+
+## Added for the HTTP task (T18, T19)
+
+`capture/capture_chain.py` gained two options, both off by default:
+
+* `--follower-hook FILE`: in the two-node scenarios, when the producer has
+  stopped and the follower still runs at its head, `run(capture, scenario,
+  a, b, out, heads)` of the Python file is called (the producer's snapshot
+  is made before it, so the hook has the whole chain). The HTTP
+  differential is such a hook: `../psinode-http/live/http_diff.py`.
+* `--loop-service`: the `single` scenario also deploys `loopercap`, a
+  service whose every action is an endless loop (nothing in the capture
+  calls it).
+

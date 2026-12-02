@@ -1,0 +1,406 @@
+#![allow(dead_code)]
+//! A node for the tests: a new database with the node-local services of
+//! the C++ build installed, serving on a unix socket (and optionally a
+//! loopback TCP port) from a thread of its own.
+//!
+//! The local services are the C++ build's packages
+//! (`<prefix>/share/psibase/packages`, `PSINODE_HTTP_PREFIX` or the
+//! reference build of the plan). Without them a test prints SKIPPED and
+//! passes: the crate has no services of its own to serve.
+//!
+//! Every wait has a timeout, and a node is stopped when its handle is
+//! dropped.
+
+use psinode_http::handle_request::HttpConfig;
+use psinode_http::node::{Executor, Level, Node, NodeExecutor};
+use psinode_http::server::{Bound, ListenSpec, ServerStats};
+use psinode_native::db::SharedDatabase;
+use psinode_native::system_context::SystemContext;
+use psinode_native::vm_engine::WasmCache;
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::mpsc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+pub const ROOT: &str = "psibase.localhost";
+
+pub fn prefix() -> Option<PathBuf> {
+    let prefix = std::env::var_os("PSINODE_HTTP_PREFIX")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/Users/dlarimer/psibase-tokens2-build"));
+    prefix
+        .join("share/psibase/packages/index.json")
+        .exists()
+        .then_some(prefix)
+}
+
+pub struct TestNode {
+    pub dir: tempfile::TempDir,
+    pub sock: PathBuf,
+    pub tcp: Option<std::net::SocketAddr>,
+    pub executor: NodeExecutor,
+    pub stats: Arc<ServerStats>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+pub struct Setup {
+    /// `--http-timeout`
+    pub http_timeout: &'static str,
+    pub tcp: bool,
+    /// `--host`, in order; the first is the node's own name.
+    pub hosts: &'static [&'static str],
+}
+
+impl Default for Setup {
+    fn default() -> Setup {
+        Setup {
+            http_timeout: "4",
+            tcp: false,
+            hosts: &[ROOT],
+        }
+    }
+}
+
+impl TestNode {
+    /// `None`: the packages of the local services are not on this machine.
+    pub fn start(name: &str, setup: Setup) -> Option<TestNode> {
+        let Some(prefix) = prefix() else {
+            eprintln!("SKIPPED {name}: no share/psibase/packages (set PSINODE_HTTP_PREFIX)");
+            return None;
+        };
+        // A short path: a unix socket's path is limited to about 100 bytes.
+        let dir = tempfile::Builder::new()
+            .prefix("psinode-rs-http-t")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let sock = dir.path().join("s");
+        let database = dir.path().join("db");
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let thread = {
+            let (sock, database) = (sock.clone(), database.clone());
+            std::thread::Builder::new()
+                .name(format!("node-{name}"))
+                .spawn(move || {
+                    let mut argv: Vec<String> = [
+                        database.to_str().unwrap(),
+                        "-l",
+                        sock.to_str().unwrap(),
+                        "--http-timeout",
+                        setup.http_timeout,
+                    ]
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect();
+                    for host in setup.hosts {
+                        argv.push("--host".into());
+                        argv.push(host.to_string());
+                    }
+                    let env = psinode::options::Environment {
+                        current_dir: PathBuf::from("/"),
+                        prefix,
+                        passphrase: None,
+                    };
+                    let options = match psinode::options::parse(&argv, &env) {
+                        psinode::options::Outcome::Run(options) => options,
+                        psinode::options::Outcome::Error(e) => panic!("options: {e}"),
+                        _ => panic!("options"),
+                    };
+                    let startup =
+                        psinode::run::prepare(&options, &env.current_dir, None, None).unwrap();
+                    let shared = SharedDatabase::open(
+                        &database,
+                        &psinode_storage::DatabaseConfig::with_sizes(1 << 27),
+                        psinode_storage::OpenMode::Create,
+                    )
+                    .unwrap();
+                    // Compiled once for all tests and runs.
+                    let artifacts = Path::new(env!("CARGO_TARGET_TMPDIR")).join("artifacts");
+                    std::fs::create_dir_all(&artifacts).unwrap();
+                    let cache = WasmCache::new(
+                        64,
+                        Some(psinode_vm::ArtifactCache::in_directory(&artifacts)),
+                    )
+                    .unwrap();
+                    let writer = shared.create_writer();
+                    let system = Rc::new(SystemContext::new(shared, cache));
+                    let quiet = std::env::var_os("PSINODE_HTTP_TEST_LOG").is_none();
+                    let node = psinode_http::prepare(
+                        system,
+                        writer,
+                        psinode_http::Options {
+                            http: HttpConfig::new(options.http_timeout.0, None).with_native_defaults(),
+                            host_config: psibase::HostConfigRow {
+                                hostVersion: psinode::config::host_version(),
+                                config: startup.config.to_json_text(),
+                            },
+                            local_packages: Some((env.package_path(), "XDefault".to_string())),
+                            logger: Box::new(move |level: Level, message: &str| {
+                                if !quiet {
+                                    eprintln!("[{level:?}] {message}");
+                                }
+                            }),
+                        },
+                    )
+                    .unwrap();
+                    let mut listen = vec![ListenSpec::Local(sock)];
+                    if setup.tcp {
+                        listen.push(ListenSpec::Tcp("127.0.0.1:0".parse().unwrap()));
+                    }
+                    let serving = psinode_http::start(node, listen, None).unwrap();
+                    let tcp = serving.server.bound.iter().find_map(|b| match b {
+                        Bound::Tcp(addr) => Some(*addr),
+                        _ => None,
+                    });
+                    ready_tx
+                        .send((serving.executor.clone(), serving.server.stats.clone(), tcp))
+                        .unwrap();
+                    let psinode_http::Serving {
+                        node,
+                        queue,
+                        mut server,
+                        ..
+                    } = serving;
+                    node.run(queue);
+                    server.stop();
+                    node.shutdown_sockets();
+                })
+                .unwrap()
+        };
+        let (executor, stats, tcp) = ready_rx
+            .recv_timeout(Duration::from_secs(300))
+            .expect("the node serves within five minutes");
+        Some(TestNode {
+            dir,
+            sock,
+            tcp,
+            executor,
+            stats,
+            thread: Some(thread),
+        })
+    }
+
+    /// Runs `f` on the node's thread and returns what it returns.
+    pub fn on_node<R: Send + 'static>(&self, f: impl FnOnce(&Rc<Node>) -> R + Send + 'static) -> R {
+        let (tx, rx) = mpsc::channel();
+        assert!(self.executor.post(Box::new(move |node| {
+            let _ = tx.send(f(node));
+        })));
+        rx.recv_timeout(Duration::from_secs(60))
+            .expect("the node answers")
+    }
+
+    /// How many sockets the node has, and how many `SocketRow`s.
+    pub fn sockets(&self) -> (usize, usize) {
+        self.on_node(|node| {
+            let key = psio::to_key(&psibase::socket_prefix());
+            let mut rows = 0;
+            node.system
+                .shared_database
+                .kv_scan_subjective(&node.writer, psibase::SocketRow::DB, &key, |_, _| rows += 1)
+                .unwrap();
+            (node.sockets.count(), rows)
+        })
+    }
+
+    pub fn connect(&self) -> UnixStream {
+        let stream = UnixStream::connect(&self.sock).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        stream.set_write_timeout(Some(Duration::from_secs(30))).unwrap();
+        stream
+    }
+
+    /// One request on a new connection; the reply, or `None` if the
+    /// connection was closed without one.
+    pub fn exchange(&self, raw: &[u8]) -> Option<Reply> {
+        let mut stream = self.connect();
+        let _ = stream.write_all(raw);
+        read_reply(&mut stream)
+    }
+
+    pub fn get(&self, service: &str, target: &str) -> Option<Reply> {
+        self.exchange(&get(service, target))
+    }
+
+    /// Waits until `f` holds.
+    pub fn eventually(&self, what: &str, f: impl Fn() -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < end {
+            if f() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("not within 20 s: {what}");
+    }
+}
+
+impl Drop for TestNode {
+    fn drop(&mut self) {
+        self.executor.post(Box::new(|node| node.stop()));
+        if let Some(thread) = self.thread.take() {
+            // The node stops within its poll interval; do not wait for a
+            // thread that panicked while this one unwinds.
+            let end = Instant::now() + Duration::from_secs(30);
+            while !thread.is_finished() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if thread.is_finished() {
+                let _ = thread.join();
+            }
+        }
+    }
+}
+
+pub fn host(service: &str) -> String {
+    if service.is_empty() {
+        ROOT.to_string()
+    } else {
+        format!("{service}.{ROOT}")
+    }
+}
+
+pub fn get(service: &str, target: &str) -> Vec<u8> {
+    format!("GET {target} HTTP/1.1\r\nHost: {}\r\n\r\n", host(service)).into_bytes()
+}
+
+pub fn post(service: &str, target: &str, content_type: &str, body: &[u8]) -> Vec<u8> {
+    let mut raw = format!(
+        "POST {target} HTTP/1.1\r\nHost: {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\r\n",
+        host(service),
+        body.len()
+    )
+    .into_bytes();
+    raw.extend_from_slice(body);
+    raw
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reply {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Reply {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+}
+
+/// One reply from the stream; `None` if it ends (or times out) first.
+pub fn read_reply(stream: &mut impl Read) -> Option<Reply> {
+    let mut data = Vec::new();
+    let mut buf = [0u8; 16384];
+    let head_end = loop {
+        if let Some(pos) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+        match stream.read(&mut buf) {
+            Ok(0) | Err(_) => return None,
+            Ok(n) => data.extend_from_slice(&buf[..n]),
+        }
+    };
+    let head = String::from_utf8_lossy(&data[..head_end]).into_owned();
+    let mut lines = head.split("\r\n");
+    let status: u16 = lines.next()?.split(' ').nth(1)?.parse().ok()?;
+    let headers: Vec<(String, String)> = lines
+        .filter_map(|l| l.split_once(':'))
+        .map(|(n, v)| (n.to_string(), v.trim().to_string()))
+        .collect();
+    let length: usize = headers
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, v)| v.parse().ok())
+        .unwrap_or(0);
+    let mut body = data[head_end + 4..].to_vec();
+    while body.len() < length {
+        match stream.read(&mut buf) {
+            Ok(0) | Err(_) => return None,
+            Ok(n) => body.extend_from_slice(&buf[..n]),
+        }
+    }
+    // (Bytes of a following reply are dropped: one reply per call is for
+    // connections that carry one. Pipelining tests read by hand.)
+    body.truncate(length);
+    Some(Reply {
+        status,
+        headers,
+        body,
+    })
+}
+
+/// Replies from one connection until it yields `count` or ends.
+pub fn read_replies(stream: &mut impl Read, count: usize) -> Vec<Reply> {
+    let mut data = Vec::new();
+    let mut buf = [0u8; 16384];
+    let mut replies = Vec::new();
+    loop {
+        // Take every whole reply in the buffer.
+        while let Some(head_end) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&data[..head_end]).into_owned();
+            let mut lines = head.split("\r\n");
+            let status: u16 = lines
+                .next()
+                .and_then(|l| l.split(' ').nth(1))
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            let headers: Vec<(String, String)> = lines
+                .filter_map(|l| l.split_once(':'))
+                .map(|(n, v)| (n.to_string(), v.trim().to_string()))
+                .collect();
+            let length: usize = headers
+                .iter()
+                .find(|(n, _)| n.eq_ignore_ascii_case("content-length"))
+                .and_then(|(_, v)| v.parse().ok())
+                .unwrap_or(0);
+            if data.len() < head_end + 4 + length {
+                break;
+            }
+            let body = data[head_end + 4..head_end + 4 + length].to_vec();
+            data.drain(..head_end + 4 + length);
+            replies.push(Reply {
+                status,
+                headers,
+                body,
+            });
+        }
+        if replies.len() >= count {
+            return replies;
+        }
+        match stream.read(&mut buf) {
+            Ok(0) | Err(_) => return replies,
+            Ok(n) => data.extend_from_slice(&buf[..n]),
+        }
+    }
+}
+
+/// How long until the peer closes the stream; `None` if it does not within
+/// `limit`.
+pub fn closed_after(stream: &mut UnixStream, limit: Duration) -> Option<Duration> {
+    let started = Instant::now();
+    // (macOS refuses the option on a socket whose peer has closed.)
+    if stream.set_read_timeout(Some(limit)).is_err() {
+        return Some(started.elapsed());
+    }
+    let mut buf = [0u8; 4096];
+    loop {
+        match stream.read(&mut buf) {
+            Ok(0) => return Some(started.elapsed()),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => return Some(started.elapsed()),
+            Err(_) => return None,
+        }
+        if started.elapsed() > limit {
+            return None;
+        }
+    }
+}

@@ -1,0 +1,836 @@
+//! Sockets as native objects (`Socket.hpp`, `Socket.cpp`): what a node-local
+//! service names with a file descriptor number in `socketSend` and
+//! `socketSetFlags`, and what a `SocketRow` of `nativeSession` describes.
+//!
+//! | C++ | here |
+//! |---|---|
+//! | `Socket`, `AutoCloseSocket` | the trait [`Socket`] and its state [`SocketBase`] |
+//! | `Sockets` | [`Sockets`] |
+//! | `SocketAutoCloseSet` | [`SocketAutoCloseSet`] |
+//! | `SocketChange` | [`SocketChange`] |
+//! | `CloseLock` | [`CloseLock`] |
+//!
+//! The rules, as in the C++:
+//!
+//! * a socket that can close itself (`can_auto_close`) is closed when a
+//!   close was asked for (`force_close`, set by the host through
+//!   [`Sockets::async_close`], or `auto_closing`, a flag of the service) and
+//!   nothing holds a close lock on it. Closing calls [`Socket::on_close`]
+//!   exactly once;
+//! * a context that serves a socket owns one close lock on it through its
+//!   [`SocketAutoCloseSet`], released when the context ends
+//!   ([`SocketAutoCloseSet::close`]);
+//! * flag changes made inside a section of the node-local databases are
+//!   kept aside ([`SocketChange`]) and applied when the section is
+//!   published ([`Sockets::apply_changes`]); if one of them can no longer
+//!   be applied the commit fails and the service runs its section again.
+//!
+//! `on_close` and `on_lock` must not run wasm: they are called from inside
+//! the context whose end released the lock. An implementation posts its
+//! work to the node's executor.
+//!
+//! # One thread
+//!
+//! Like the database layer under it, the socket set stays on the node's
+//! execution thread: `Rc` and cells where the C++ has `shared_ptr` and one
+//! mutex. Socket implementations talk to their connection (which lives on
+//! an I/O thread) through channels. With storage handles that can cross
+//! threads, `Sockets` becomes `Arc` with its mutex back and `Socket`
+//! becomes `Send + Sync`; no caller changes shape.
+//!
+//! # Not here
+//!
+//! `enableP2P` (a WebSocket handed to the peer manager), the usage record
+//! of a socket and the UI event sink: their subsystems are other tasks of
+//! the plan (T20, T27, T28). [`Sockets::enable_p2p`] answers "not
+//! supported" for every socket.
+
+use crate::db::{Database, SharedDatabase, Writer};
+use crate::error::{check, Error, Result};
+use psibase::{socket_key, socket_prefix, SocketInfo, SocketRow};
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
+use std::rc::{Rc, Weak};
+
+pub const WASI_ERRNO_ACCES: i32 = 2;
+pub const WASI_ERRNO_BADF: i32 = 8;
+pub const WASI_ERRNO_NOTSUP: i32 = 58;
+
+/// C++ `SocketFlags` (`api.hpp`).
+pub mod socket_flags {
+    /// `x-http::close` is called when the socket is closed.
+    pub const NOTIFY_CLOSE: u32 = 1;
+    /// The socket is closed as soon as all close locks are released.
+    pub const AUTO_CLOSE: u32 = 2;
+    /// A message can be received through `x-http::recv`. Unset before
+    /// `x-http::recv` is called.
+    pub const RECV: u32 = 4;
+    /// Context-local: the socket is not closed while the context that set
+    /// it runs.
+    pub const LOCK_CLOSE: u32 = 8;
+}
+
+/// The head block of a run: the block whose state the run reads
+/// (gofractally/psibase#2357).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockStamp {
+    pub block_num: psibase::BlockNum,
+    pub block_id: psibase::Checksum256,
+    /// Not 0 when the run is the callback of a transaction that was
+    /// applied in a block being executed: the number of that block. It has
+    /// no id yet. The transaction is in this block, not in `block_num`,
+    /// and its effect is in the state from this block on.
+    pub in_block: psibase::BlockNum,
+}
+
+/// Looks the head of the sending run up. Only a socket that reports it
+/// calls this, and only while it is being sent to; the others (peers, the
+/// log) cost the run nothing. `None` before the chain has a block.
+pub type HeadBlock<'a> = &'a dyn Fn() -> Option<BlockStamp>;
+
+/// The state every socket has (C++ `Socket` and `AutoCloseSocket`'s data
+/// members). A socket that cannot close itself leaves the second half
+/// untouched.
+pub struct SocketBase {
+    pub id: Cell<i32>,
+    pub closed: Cell<bool>,
+    weak_sockets: RefCell<Weak<Sockets>>,
+    // AutoCloseSocket
+    pub force_close: Cell<bool>,
+    pub notify_close: Cell<bool>,
+    pub auto_closing: Cell<bool>,
+    pub receiving: Cell<bool>,
+    pub close_locks: Cell<u16>,
+    pub pending_recv: Cell<bool>,
+}
+
+impl Default for SocketBase {
+    fn default() -> SocketBase {
+        SocketBase {
+            id: Cell::new(-1),
+            closed: Cell::new(false),
+            weak_sockets: RefCell::new(Weak::new()),
+            force_close: Cell::new(false),
+            notify_close: Cell::new(false),
+            auto_closing: Cell::new(false),
+            receiving: Cell::new(false),
+            close_locks: Cell::new(0),
+            pending_recv: Cell::new(false),
+        }
+    }
+}
+
+impl SocketBase {
+    pub fn new() -> SocketBase {
+        SocketBase::default()
+    }
+    /// The socket set this socket is in, if it is in one.
+    pub fn sockets(&self) -> Option<Rc<Sockets>> {
+        self.weak_sockets.borrow().upgrade()
+    }
+}
+
+impl Drop for SocketBase {
+    /// C++ `Socket::~Socket`.
+    fn drop(&mut self) {
+        if let Some(sockets) = self.weak_sockets.borrow().upgrade() {
+            if let Ok(mut inner) = sockets.inner.try_borrow_mut() {
+                let id = self.id.get();
+                if id >= 0 && (id as usize) < inner.available.len() {
+                    inner.available[id as usize] = true;
+                }
+            }
+        }
+    }
+}
+
+/// C++ `Socket` and `AutoCloseSocket` in one trait: `can_auto_close` says
+/// which it is.
+pub trait Socket {
+    fn base(&self) -> &SocketBase;
+    /// `flags` are the socket kind's own.
+    fn send(self: Rc<Self>, writer: &Writer, data: &[u8], flags: u32) -> Result<()>;
+    /// What a service's `socketSend` calls: `send`, with the means to ask
+    /// for the head block of the run that is sending (`None` if the sender
+    /// is not a run). A socket that says which block its answers were read
+    /// at (an HTTP request's) overrides this; the others have no use for
+    /// the block.
+    fn send_at(
+        self: Rc<Self>,
+        writer: &Writer,
+        data: &[u8],
+        flags: u32,
+        _head: Option<HeadBlock<'_>>,
+    ) -> Result<()> {
+        self.send(writer, data, flags)
+    }
+    fn can_auto_close(&self) -> bool {
+        false
+    }
+    fn supports_p2p(&self) -> bool {
+        false
+    }
+    fn info(&self) -> SocketInfo;
+    /// Called on shutdown. Drops whatever the socket holds of its
+    /// connection.
+    fn abandon(&self) {}
+
+    /// \pre `closed` is true, `close_locks == 0`, and either `force_close`
+    /// or `auto_closing` is true.
+    ///
+    /// Once this starts, any attempt to acquire a close lock or change
+    /// `notify_close` or `auto_closing` fails.
+    ///
+    /// This MUST NOT run wasm directly. It posts its work to the executor
+    /// of the socket:
+    /// - if `notify_close` is set, call `x-http::close(id)`,
+    /// - remove the socket ([`Sockets::remove_socket`]),
+    /// - if required by the socket, send an error,
+    /// - shut down and close the connection.
+    fn on_close(self: Rc<Self>, _message: Option<String>) {}
+    /// Called when the recv lock is acquired asynchronously. Posts to an
+    /// executor; MUST NOT run wasm directly.
+    fn on_lock(self: Rc<Self>, _lock: CloseLock) {
+        debug_assert!(
+            false,
+            "on_lock must be implemented if a socket calls Sockets::lock_recv"
+        );
+    }
+}
+
+fn close_requested(socket: &SocketBase) -> bool {
+    socket.force_close.get() || socket.auto_closing.get()
+}
+
+/// Once this is true, no reads will happen, writes are forbidden, and
+/// changing flags is forbidden.
+fn is_closing(socket: &SocketBase) -> bool {
+    close_requested(socket) && socket.close_locks.get() == 0
+}
+
+fn try_consume_recv(socket: &SocketBase) -> bool {
+    if socket.receiving.get() && socket.pending_recv.get() && !close_requested(socket) {
+        socket.receiving.set(false);
+        socket.pending_recv.set(false);
+        socket.close_locks.set(socket.close_locks.get() + 1);
+        true
+    } else {
+        false
+    }
+}
+
+fn try_close(socket: &SocketBase) -> bool {
+    if is_closing(socket) && !socket.closed.get() {
+        socket.closed.set(true);
+        true
+    } else {
+        false
+    }
+}
+
+/// Prevents a socket from being closed for as long as it lives.
+pub struct CloseLock {
+    sockets: Option<Rc<Sockets>>,
+    socket: i32,
+}
+
+impl CloseLock {
+    fn none() -> CloseLock {
+        CloseLock {
+            sockets: None,
+            socket: -1,
+        }
+    }
+    fn held(sockets: &Rc<Sockets>, socket: &SocketBase) -> CloseLock {
+        CloseLock {
+            sockets: Some(sockets.clone()),
+            socket: socket.id.get(),
+        }
+    }
+    /// C++ `explicit operator bool`.
+    pub fn is_held(&self) -> bool {
+        self.sockets.is_some()
+    }
+}
+
+impl Drop for CloseLock {
+    fn drop(&mut self) {
+        let Some(sockets) = self.sockets.take() else {
+            return;
+        };
+        let socket = {
+            let inner = sockets.inner.borrow();
+            if inner.stopped {
+                return;
+            }
+            match inner.sockets.get(self.socket as usize) {
+                Some(Some(socket)) => socket.clone(),
+                _ => return,
+            }
+        };
+        let base = socket.base();
+        debug_assert!(base.close_locks.get() != 0);
+        base.close_locks.set(base.close_locks.get().saturating_sub(1));
+        if try_close(base) {
+            socket.on_close(None);
+        }
+    }
+}
+
+/// A change of a socket's flags that waits for its section to be published.
+pub struct SocketChange {
+    pub socket: Rc<dyn Socket>,
+    pub mask: u32,
+    pub value: u32,
+}
+
+impl SocketChange {
+    pub const SET_P2P_FLAG: u32 = 16;
+}
+
+/// The sockets a context holds a close lock on: closed, if they are to
+/// close, when the context ends.
+#[derive(Default)]
+pub struct SocketAutoCloseSet {
+    pub sockets: RefCell<BTreeSet<i32>>,
+}
+
+impl SocketAutoCloseSet {
+    pub fn new() -> SocketAutoCloseSet {
+        SocketAutoCloseSet::default()
+    }
+
+    /// Releases every lock of the set. `message`: why the context ended, if
+    /// it failed; a socket that closes because of this passes it on.
+    pub fn close(&self, _writer: &Writer, parent: &Sockets, message: Option<&str>) {
+        let mut to_close = Vec::new();
+        {
+            let inner = parent.inner.borrow();
+            if inner.stopped {
+                return;
+            }
+            for id in self.sockets.borrow().iter() {
+                let Some(Some(socket)) = inner.sockets.get(*id as usize) else {
+                    continue;
+                };
+                debug_assert!(socket.can_auto_close());
+                let base = socket.base();
+                debug_assert!(base.close_locks.get() != 0);
+                base.close_locks.set(base.close_locks.get().saturating_sub(1));
+                if try_close(base) {
+                    to_close.push(socket.clone());
+                }
+            }
+        }
+        self.sockets.borrow_mut().clear();
+        for socket in to_close {
+            socket.on_close(message.map(str::to_string));
+        }
+    }
+
+    pub fn owns(&self, parent: &Sockets, sock: &Rc<dyn Socket>) -> bool {
+        let id = sock.base().id.get();
+        if !self.sockets.borrow().contains(&id) {
+            return false;
+        }
+        let inner = parent.inner.borrow();
+        sock.base().auto_closing.get()
+            && matches!(inner.sockets.get(id as usize), Some(Some(s)) if Rc::ptr_eq(s, sock))
+    }
+}
+
+impl Drop for SocketAutoCloseSet {
+    fn drop(&mut self) {
+        debug_assert!(
+            self.sockets.borrow().is_empty() || std::thread::panicking(),
+            "SocketAutoCloseSet must be explicitly closed before being destroyed"
+        );
+    }
+}
+
+fn update_socket_flags(sock: &SocketBase, mask: u32, value: u32, owner: &SocketAutoCloseSet) {
+    use socket_flags::*;
+    if mask & LOCK_CLOSE != 0 {
+        if value & LOCK_CLOSE != 0 {
+            if owner.sockets.borrow_mut().insert(sock.id.get()) {
+                sock.close_locks.set(sock.close_locks.get() + 1);
+            }
+        } else {
+            debug_assert!(sock.close_locks.get() != 0);
+            if owner.sockets.borrow_mut().remove(&sock.id.get()) {
+                sock.close_locks.set(sock.close_locks.get().saturating_sub(1));
+            }
+        }
+    }
+    if mask & NOTIFY_CLOSE != 0 {
+        sock.notify_close.set(value & NOTIFY_CLOSE != 0);
+    }
+    if mask & AUTO_CLOSE != 0 {
+        sock.auto_closing.set(value & AUTO_CLOSE != 0);
+    }
+    if mask & RECV != 0 {
+        sock.receiving.set(value & RECV != 0);
+    }
+}
+
+fn check_socket_flags(sock: &SocketBase) -> i32 {
+    // Once autoClose triggers, it can't be disabled
+    if is_closing(sock) {
+        WASI_ERRNO_ACCES
+    } else {
+        0
+    }
+}
+
+struct Inner {
+    sockets: Vec<Option<Rc<dyn Socket>>>,
+    available: Vec<bool>,
+    stopped: bool,
+}
+
+/// The node's sockets by number, and their `SocketRow`s in `nativeSession`.
+pub struct Sockets {
+    pub shared_db: SharedDatabase,
+    inner: RefCell<Inner>,
+    this: Weak<Sockets>,
+}
+
+impl Sockets {
+    pub fn new(shared_db: SharedDatabase) -> Result<Rc<Sockets>> {
+        // emptyRevision is okay, because we only need the subjective db
+        let db = Database::new(shared_db.clone(), shared_db.empty_revision());
+        {
+            let _session = db.start_read()?;
+            let key = psio::to_key(&socket_prefix());
+            if db
+                .kv_greater_equal_raw(SocketRow::DB, &key, key.len())?
+                .is_some()
+            {
+                return Err(Error::msg("Socket table should start empty"));
+            }
+        }
+        Ok(Rc::new_cyclic(|this| Sockets {
+            shared_db,
+            inner: RefCell::new(Inner {
+                sockets: Vec::new(),
+                available: Vec::new(),
+                stopped: false,
+            }),
+            this: this.clone(),
+        }))
+    }
+
+    fn rc(&self) -> Rc<Sockets> {
+        self.this.upgrade().expect("in use")
+    }
+
+    pub fn shutdown(&self) {
+        let sockets = {
+            let mut inner = self.inner.borrow_mut();
+            inner.stopped = true;
+            std::mem::take(&mut inner.sockets)
+        };
+        for socket in sockets.iter().flatten() {
+            socket.abandon();
+        }
+    }
+
+    /// How many sockets there are (Rust only: tests and metrics).
+    pub fn count(&self) -> usize {
+        self.inner.borrow().sockets.iter().flatten().count()
+    }
+
+    /// `head`: gives the head block of the run that sends, if it is a run.
+    pub fn send(
+        &self,
+        writer: &Writer,
+        fd: i32,
+        buf: &[u8],
+        flags: u32,
+        head: Option<HeadBlock<'_>>,
+    ) -> Result<i32> {
+        let Some(socket) = self.get(fd) else {
+            return Ok(WASI_ERRNO_BADF);
+        };
+        socket.send_at(writer, buf, flags, head)?;
+        Ok(0)
+    }
+
+    /// `owner`: the context that serves the socket; the socket is then
+    /// closed when the context ends unless the service clears `autoClose`.
+    /// `db`: write the row through a section that is open there instead of
+    /// directly.
+    pub fn add(
+        &self,
+        writer: &Writer,
+        socket: &Rc<dyn Socket>,
+        owner: Option<&SocketAutoCloseSet>,
+        db: Option<&Database>,
+    ) -> Result<()> {
+        {
+            let mut inner = self.inner.borrow_mut();
+            check(!inner.stopped, "Shutting down")?;
+            let start = (SocketRow::UNRESERVED_START - 1) as usize;
+            let pos = inner
+                .available
+                .iter()
+                .enumerate()
+                .skip(start + 1)
+                .find(|(_, free)| **free)
+                .map(|(pos, _)| pos);
+            let base = socket.base();
+            if let Some(pos) = pos {
+                base.id.set(pos as i32);
+                inner.sockets[pos] = Some(socket.clone());
+                inner.available[pos] = false;
+            } else {
+                check(
+                    inner.sockets.len() <= i32::MAX as usize,
+                    "Too many open sockets",
+                )?;
+                // Numbers below unreservedStart are only given by `set`.
+                while inner.sockets.len() < SocketRow::UNRESERVED_START as usize {
+                    inner.sockets.push(None);
+                    inner.available.push(true);
+                }
+                base.id.set(inner.sockets.len() as i32);
+                inner.sockets.push(Some(socket.clone()));
+                inner.available.push(false);
+            }
+            if let Some(owner) = owner {
+                debug_assert!(socket.can_auto_close());
+                debug_assert!(base.close_locks.get() == 0);
+                base.auto_closing.set(true);
+                base.close_locks.set(1);
+                owner.sockets.borrow_mut().insert(base.id.get());
+            }
+            *base.weak_sockets.borrow_mut() = self.this.clone();
+        }
+        let row = SocketRow {
+            fd: socket.base().id.get(),
+            info: socket.info(),
+        };
+        match db {
+            Some(db) => db.kv_put(SocketRow::DB, &row.key(), &row)?,
+            None => self.shared_db.kv_put_subjective(
+                writer,
+                SocketRow::DB,
+                &psio::to_key(&row.key()),
+                &psio::to_pssz(&row),
+            )?,
+        }
+        Ok(())
+    }
+
+    /// Puts a socket at a reserved number.
+    pub fn set(&self, writer: &Writer, fd: i32, socket: &Rc<dyn Socket>) -> Result<()> {
+        let existing;
+        {
+            let mut inner = self.inner.borrow_mut();
+            check(!inner.stopped, "Shutting down")?;
+            check(fd >= 0, "invalid fd")?;
+            check(
+                fd < SocketRow::UNRESERVED_START,
+                "Can only set reserved socket numbers",
+            )?;
+            let pos = fd as usize;
+            if pos + 1 > inner.available.len() {
+                inner.available.resize(pos + 1, true);
+                inner.sockets.resize_with(pos + 1, || None);
+            }
+            if !inner.available[pos] {
+                let old = inner.sockets[pos].clone().expect("not available");
+                check(old.info() == socket.info(), "Replacing socket does not match")?;
+                *old.base().weak_sockets.borrow_mut() = Weak::new();
+                inner.sockets[pos] = Some(socket.clone());
+                socket.base().id.set(fd);
+                existing = true;
+            } else {
+                socket.base().id.set(fd);
+                inner.sockets[pos] = Some(socket.clone());
+                inner.available[pos] = false;
+                existing = false;
+            }
+            *socket.base().weak_sockets.borrow_mut() = self.this.clone();
+        }
+        if !existing {
+            let row = SocketRow {
+                fd,
+                info: socket.info(),
+            };
+            self.shared_db.kv_put_subjective(
+                writer,
+                SocketRow::DB,
+                &psio::to_key(&row.key()),
+                &psio::to_pssz(&row),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// C++ `Sockets::remove(writer, socket, db)`.
+    pub fn remove(
+        &self,
+        writer: &Writer,
+        socket: &Rc<dyn Socket>,
+        db: Option<&Database>,
+    ) -> Result<()> {
+        let id = socket.base().id.get();
+        let matched = {
+            let mut inner = self.inner.borrow_mut();
+            match inner.sockets.get(id as usize) {
+                Some(Some(s)) if id >= 0 && Rc::ptr_eq(s, socket) => {
+                    socket.base().closed.set(true);
+                    inner.sockets[id as usize] = None;
+                    true
+                }
+                _ => false,
+            }
+        };
+        if matched {
+            let key = socket_key(id);
+            match db {
+                Some(db) => db.kv_remove(SocketRow::DB, &key)?,
+                None => self.shared_db.kv_remove_subjective(
+                    writer,
+                    SocketRow::DB,
+                    &psio::to_key(&key),
+                )?,
+            }
+        }
+        Ok(())
+    }
+
+    /// C++ `Socket::remove(writer)`: the socket leaves the set, its row is
+    /// removed and its number is free again.
+    pub fn remove_socket(&self, writer: &Writer, socket: &dyn Socket) -> Result<()> {
+        let base = socket.base();
+        if base.sockets().is_none() {
+            return Ok(());
+        }
+        let id = base.id.get();
+        self.shared_db
+            .kv_remove_subjective(writer, SocketRow::DB, &psio::to_key(&socket_key(id)))?;
+        *base.weak_sockets.borrow_mut() = Weak::new();
+        let removed = {
+            let mut inner = self.inner.borrow_mut();
+            if id >= 0 && (id as usize) < inner.available.len() {
+                inner.available[id as usize] = true;
+            }
+            if !inner.stopped && id >= 0 && (id as usize) < inner.sockets.len() {
+                inner.sockets[id as usize].take()
+            } else {
+                None
+            }
+        };
+        // Dropped outside the borrow: the last reference may go here.
+        drop(removed);
+        Ok(())
+    }
+
+    /// C++ `Socket::writeInfo`.
+    pub fn write_info(&self, writer: &Writer, socket: &dyn Socket) -> Result<()> {
+        if socket.base().sockets().is_none() {
+            return Ok(());
+        }
+        let row = SocketRow {
+            fd: socket.base().id.get(),
+            info: socket.info(),
+        };
+        self.shared_db.kv_put_subjective(
+            writer,
+            SocketRow::DB,
+            &psio::to_key(&row.key()),
+            &psio::to_pssz(&row),
+        )
+        .map_err(Error::from)
+    }
+
+    /// C++ `AutoCloseSocket::replace`: `other` takes the place, the number
+    /// and the flags of `socket` (an HTTP request that became a WebSocket).
+    /// A pending asyncClose and lockRecv are not preserved, because they
+    /// depend on the underlying connection.
+    pub fn replace(
+        &self,
+        writer: &Writer,
+        socket: &dyn Socket,
+        other: Rc<dyn Socket>,
+    ) -> Result<()> {
+        let old = socket.base();
+        if old.sockets().is_none() {
+            return Ok(());
+        }
+        let id = old.id.get();
+        let row = SocketRow {
+            fd: id,
+            info: other.info(),
+        };
+        {
+            let new = other.base();
+            new.id.set(id);
+            *new.weak_sockets.borrow_mut() = std::mem::take(&mut *old.weak_sockets.borrow_mut());
+            new.notify_close.set(old.notify_close.get());
+            new.auto_closing.set(old.auto_closing.get());
+            new.receiving.set(old.receiving.get());
+            new.close_locks.set(old.close_locks.get());
+        }
+        let previous = self.inner.borrow_mut().sockets[id as usize].replace(other);
+        self.shared_db.kv_put_subjective(
+            writer,
+            SocketRow::DB,
+            &psio::to_key(&row.key()),
+            &psio::to_pssz(&row),
+        )?;
+        drop(previous);
+        Ok(())
+    }
+
+    /// `diff`: a section is open; the change is recorded there and applied
+    /// when the section is published.
+    pub fn set_flags(
+        &self,
+        fd: i32,
+        mask: u32,
+        value: u32,
+        owner: &SocketAutoCloseSet,
+        diff: Option<&mut Vec<SocketChange>>,
+    ) -> i32 {
+        let Some(socket) = self.get(fd) else {
+            return WASI_ERRNO_BADF;
+        };
+        if !socket.can_auto_close() {
+            return WASI_ERRNO_NOTSUP;
+        }
+        let err = check_socket_flags(socket.base());
+        if err != 0 {
+            return err;
+        }
+        match diff {
+            Some(diff) => diff.push(SocketChange {
+                socket,
+                mask: mask & 0xff,
+                value: value & 0xff,
+            }),
+            None => {
+                update_socket_flags(socket.base(), mask, value, owner);
+                let acquire_lock = try_consume_recv(socket.base());
+                let close = try_close(socket.base());
+                if acquire_lock {
+                    let lock = CloseLock::held(&self.rc(), socket.base());
+                    socket.clone().on_lock(lock);
+                }
+                if close {
+                    socket.on_close(None);
+                }
+            }
+        }
+        0
+    }
+
+    /// A WebSocket handed to the peer manager. No socket of this node
+    /// supports it yet.
+    pub fn enable_p2p(&self, fd: i32) -> i32 {
+        let Some(socket) = self.get(fd) else {
+            return WASI_ERRNO_BADF;
+        };
+        if !socket.supports_p2p() {
+            return WASI_ERRNO_NOTSUP;
+        }
+        if is_closing(socket.base()) {
+            return WASI_ERRNO_ACCES;
+        }
+        WASI_ERRNO_NOTSUP
+    }
+
+    /// The socket with this id, if there is one.
+    pub fn get(&self, fd: i32) -> Option<Rc<dyn Socket>> {
+        if fd < 0 {
+            return None;
+        }
+        self.inner.borrow().sockets.get(fd as usize)?.clone()
+    }
+
+    /// Marks a socket for closing. This is irreversible and cannot be
+    /// affected directly by wasm. Called when the socket is closed at the
+    /// remote end, when there is an error, or when other conditions on the
+    /// host cause the connection to be closed.
+    pub fn async_close(&self, socket: &Rc<dyn Socket>) {
+        socket.base().force_close.set(true);
+        if try_close(socket.base()) {
+            socket.clone().on_close(None);
+        }
+    }
+
+    /// Prevents the socket from being closed.
+    pub fn lock_close(&self, socket: &dyn Socket) -> CloseLock {
+        let base = socket.base();
+        if !base.closed.get() {
+            base.close_locks.set(base.close_locks.get() + 1);
+            CloseLock::held(&self.rc(), base)
+        } else {
+            CloseLock::none()
+        }
+    }
+
+    /// Either returns an acquired lock or causes `on_lock` to be called as
+    /// soon as the lock can be acquired. If the socket is closed, `on_lock`
+    /// might never be called.
+    pub fn lock_recv(&self, socket: &dyn Socket) -> CloseLock {
+        let base = socket.base();
+        debug_assert!(!base.pending_recv.get());
+        if base.closed.get() {
+            CloseLock::none()
+        } else if base.receiving.get() {
+            base.receiving.set(false);
+            base.close_locks.set(base.close_locks.get() + 1);
+            CloseLock::held(&self.rc(), base)
+        } else {
+            base.pending_recv.set(true);
+            CloseLock::none()
+        }
+    }
+
+    /// The lock becomes one of `owner`'s: released when its context ends.
+    pub fn set_owner(&self, mut lock: CloseLock, owner: &SocketAutoCloseSet) {
+        debug_assert!(lock.is_held());
+        let inserted = owner.sockets.borrow_mut().insert(lock.socket);
+        debug_assert!(inserted);
+        lock.sockets = None;
+        lock.socket = -1;
+    }
+
+    /// Applies the changes of a section that is being published. `false`:
+    /// one of them cannot be applied any more and none was.
+    pub fn apply_changes(&self, mut diff: Vec<SocketChange>, owner: &SocketAutoCloseSet) -> bool {
+        for change in &diff {
+            if check_socket_flags(change.socket.base()) != 0 {
+                return false;
+            }
+        }
+        for change in &diff {
+            update_socket_flags(change.socket.base(), change.mask, change.value, owner);
+        }
+        // Processing pending locks has to come after updating all sockets,
+        // because autoClose might be disabled and then re-enabled again in
+        // the changeset.
+        for change in &mut diff {
+            change.value &= SocketChange::SET_P2P_FLAG;
+            if try_consume_recv(change.socket.base()) {
+                change.value |= socket_flags::RECV;
+            }
+            if try_close(change.socket.base()) {
+                change.value |= socket_flags::LOCK_CLOSE;
+            }
+        }
+        for change in diff {
+            if change.value & socket_flags::RECV != 0 {
+                let lock = CloseLock::held(&self.rc(), change.socket.base());
+                change.socket.clone().on_lock(lock);
+            }
+            if change.value & socket_flags::LOCK_CLOSE != 0 {
+                change.socket.on_close(None);
+            }
+        }
+        true
+    }
+}

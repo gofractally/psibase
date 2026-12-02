@@ -141,6 +141,9 @@ pub struct BlockContext {
     /// Rust only: the trace of every transaction `exec_all_in_block` ran,
     /// the failing one included (the C++ makes each and logs it).
     pub transaction_traces: RefCell<Vec<TransactionTrace>>,
+    /// The block being executed, while the callbacks of a transaction
+    /// applied in it run; 0 at any other time (see `BlockStamp::in_block`).
+    pub reporting_in_block: Cell<BlockNum>,
     this: Weak<BlockContext>,
 }
 
@@ -213,6 +216,7 @@ impl BlockContext {
             defer_uncompiled_code: Cell::new(false),
             deferral: RefCell::new(None),
             transaction_traces: RefCell::new(Vec::new()),
+            reporting_in_block: Cell::new(0),
             this: this.clone(),
         })
     }
@@ -229,6 +233,20 @@ impl BlockContext {
 
     pub fn check_active(&self) -> Result<()> {
         check(self.active.get(), "block is not active")
+    }
+
+    /// The head block as a service running in this context sees it (the
+    /// status row of this context's state). For a query or a posted run
+    /// that is the block the state was read from; for a block being built,
+    /// the one before it, until the block is complete (onBlock sees the
+    /// block itself). `None` before the chain has a block.
+    pub fn head_stamp(&self) -> Option<crate::socket::BlockStamp> {
+        let head = self.status().ok()??.head?;
+        Some(crate::socket::BlockStamp {
+            block_num: head.header.blockNum,
+            block_id: head.blockId,
+            in_block: self.reporting_in_block.get(),
+        })
     }
 
     fn status(&self) -> Result<Option<StatusRow>> {
@@ -450,7 +468,16 @@ impl BlockContext {
             nt::notify_type::ACCEPT_TRANSACTION
         };
         let raw_data = std::cell::OnceCell::new();
-        self.notify(notify_type, |a| {
+        // A reply sent from here says a transaction was applied in the
+        // block being executed; a rejected one is in no block.
+        let old_reporting = self.reporting_in_block.replace(if trace.error.is_some() {
+            0
+        } else {
+            self.current
+                .try_borrow()
+                .map_or(0, |current| current.header.blockNum)
+        });
+        let result = self.notify(notify_type, |a| {
             if a.sender != AccountNumber::default() || !a.rawData.is_empty() {
                 // "Invalid onTransaction callback"
                 return None;
@@ -463,7 +490,9 @@ impl BlockContext {
                     .get_or_init(|| psio::to_pssz(&(*id, trace.clone())))
                     .clone(),
             })
-        })
+        });
+        self.reporting_in_block.set(old_reporting);
+        result
     }
 
     /// The state a block's signatures are verified in, as a hash: the
