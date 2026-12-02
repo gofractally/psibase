@@ -229,4 +229,13 @@ namespace psibase
    {
       return socketIdentityKey(fd);
    }
+
+   auto runOriginKey(std::uint64_t run) -> RunOriginKeyType
+   {
+      return std::tuple{runOriginTable, nativeTablePrimaryIndex, run};
+   }
+   auto RunOriginRow::key() const -> RunOriginKeyType
+   {
+      return runOriginKey(run);
+   }
 }  // namespace psibase
