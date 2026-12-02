@@ -450,6 +450,22 @@ ExternalProject_Add(ClientPlugins
     INSTALL_COMMAND     ""
 )
 
+# vserver's `/client-plugin.wasm` (fuel: every client keeps the payer's fuel up
+# through it). Its crate is a workspace of its own and packs no service's
+# actions itself, so it is a plain wasm32-unknown-unknown module.
+set(VSERVER_CLIENT_PLUGIN_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/VirtualServer/client-plugin)
+set(VSERVER_CLIENT_PLUGIN_FILE ${VSERVER_CLIENT_PLUGIN_DIR}/dist/client-plugin.wasm)
+ExternalProject_Add(VServerClientPlugin
+    SOURCE_DIR          ${VSERVER_CLIENT_PLUGIN_DIR}
+    CONFIGURE_COMMAND   ""
+    BUILD_COMMAND       cargo build -r --target wasm32-unknown-unknown --manifest-path ${VSERVER_CLIENT_PLUGIN_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/vserver-client-plugin
+    COMMAND             ${CMAKE_COMMAND} -E make_directory ${VSERVER_CLIENT_PLUGIN_DIR}/dist
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_BINARY_DIR}/vserver-client-plugin/wasm32-unknown-unknown/release/vserver_client_plugin.wasm ${VSERVER_CLIENT_PLUGIN_FILE}
+    BUILD_BYPRODUCTS    ${VSERVER_CLIENT_PLUGIN_FILE}
+    BUILD_ALWAYS        1
+    INSTALL_COMMAND     ""
+)
+
 add_rs_component(packages/user/CommonApi/common/packages/component-parser:ComponentParser component_parser.wasm wasm32-unknown-unknown)
 add_dependencies(CommonApiCommonLib_js ComponentParser)
 
@@ -732,7 +748,7 @@ cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Profiles.psi
     PATH packages/user/Profiles
     TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ClientPlugins
+    DEPENDS ${Profiles_js_DEP} ClientPlugins
 )
 
 cargo_psibase_package(
@@ -830,6 +846,7 @@ cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/VirtualServer.psi
     PATH packages/system/VirtualServer
     TARGET_DIR ${SYSTEM_WORKSPACE_TARGET}
+    DEPENDS VServerClientPlugin
 )
 
 cargo_psibase_package(
