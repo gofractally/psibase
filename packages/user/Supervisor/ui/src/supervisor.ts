@@ -58,6 +58,7 @@ import {
     endQueryRounds,
 } from "./plugin/plugin-host";
 import { noteVaultLocked } from "./vault-locked";
+import { aboutTo, progressFor, progressOver, waitingOn } from "./progress";
 import { namedApps, refused, warmApps, whyNot } from "./warm";
 import { type VaultAnswer, vaultPage, vaultRequest } from "./vault-client";
 
@@ -603,6 +604,7 @@ export class Supervisor implements AppInterface {
     // This is an entrypoint that returns the JSON interface for a plugin.
     async getJson(callerOrigin: string, id: string, plugin: QualifiedPluginId) {
         try {
+            progressFor(callerOrigin);
             await networkNamePromise;
             plugin = await toHomepageAlias(plugin);
             this.setParentOrigination(callerOrigin);
@@ -612,6 +614,7 @@ export class Supervisor implements AppInterface {
         } catch (e) {
             this.replyToParent(id, e);
         } finally {
+            progressOver();
             this.plugins.disposeAll();
             this.cleanupSessionState();
         }
@@ -627,12 +630,14 @@ export class Supervisor implements AppInterface {
     ) {
         let result: unknown = null;
         try {
+            progressFor(callerOrigin);
             await networkNamePromise;
             this.setParentOrigination(callerOrigin);
             await this.preload(await Promise.all(plugins.map(toHomepageAlias)));
         } catch (e) {
             result = e;
         } finally {
+            progressOver();
             this.plugins.disposeAll();
             this.replyToParent(id, result);
             this.cleanupSessionState();
@@ -694,7 +699,11 @@ export class Supervisor implements AppInterface {
     // dropped.
     private async prepareFor(app: string, roots: QualifiedPluginId[]): Promise<number> {
         const seen: QualifiedPluginId[] = [];
-        const plugins = new Plugins(this, (id) => seen.push(id));
+        const plugins = new Plugins(
+            this,
+            (id) => seen.push(id),
+            () => undefined,
+        );
         const loader = new PluginLoader(plugins);
         loader.trackPlugins(await Promise.all(roots.map(toHomepageAlias)));
         await loader.processPlugins();
@@ -745,6 +754,10 @@ export class Supervisor implements AppInterface {
         const turn = async () => {
             try {
                 const began = performance.now();
+                // The page that the turn is for is told of the components
+                // it brings in (the first turn of a page; later ones find
+                // them here and report nothing).
+                progressFor(pageOrigin, began);
                 await networkNamePromise;
                 this.setParentOrigination(pageOrigin);
                 const caller = this.parentOrigination?.app;
@@ -860,6 +873,7 @@ export class Supervisor implements AppInterface {
                     }
                 });
             } finally {
+                progressOver();
                 this.plugins.disposeAll();
                 this.cleanupSessionState();
             }
@@ -875,6 +889,8 @@ export class Supervisor implements AppInterface {
         id: string,
         args: QualifiedFunctionCallArgs,
     ): Promise<any> {
+        // When the page began to wait: the call may wait its turn first.
+        const since = performance.now();
         const run = async () => {
             // A call that has not finished after a while is very likely
             // waiting on something that will never arrive. It can only hold
@@ -887,7 +903,7 @@ export class Supervisor implements AppInterface {
                 30_000,
             );
             try {
-                await this.lockedEntry(callerOrigin, id, args);
+                await this.lockedEntry(callerOrigin, id, args, since);
             } finally {
                 window.clearTimeout(slow);
             }
@@ -901,8 +917,11 @@ export class Supervisor implements AppInterface {
         callerOrigin: string,
         id: string,
         args: QualifiedFunctionCallArgs,
+        since: number,
     ): Promise<any> {
         try {
+            // The page is told what it is waiting for (progress.ts).
+            progressFor(callerOrigin, since);
             await networkNamePromise;
             args = await toHomepageAlias(args);
             this.setParentOrigination(callerOrigin);
@@ -918,6 +937,10 @@ export class Supervisor implements AppInterface {
             ]);
 
             await this.plugins.instantiateAll();
+
+            // From here the plugins hold the thread until the call is
+            // made or cut off: the page is told what comes first.
+            await aboutTo({ step: "asking", service: args.service });
 
             // The origin-wide lock covers the transaction context and
             // nothing else. Everything inside is synchronous, so the lock
@@ -989,7 +1012,9 @@ export class Supervisor implements AppInterface {
                     // What the call handed to the key store is there
                     // before anything is asked of it.
                     await Promise.all(this.keyStoreWork.values());
+                    waitingOn({ step: "vault" });
                     const answer = await vaultRequest(e.service, e.account, e.request);
+                    waitingOn({ step: "asking", service: args.service });
                     const took = performance.now() - asking;
                     asked += 1;
                     waited += took;
@@ -1057,6 +1082,7 @@ export class Supervisor implements AppInterface {
             }
             this.replyToParent(id, result);
         } finally {
+            progressOver();
             holdPluginClock(undefined);
             endQueryRounds();
             this.vaultAnswers.clear();

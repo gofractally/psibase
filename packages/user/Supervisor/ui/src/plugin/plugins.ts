@@ -5,6 +5,7 @@ import { assert } from "@/utils";
 import { Supervisor } from "../supervisor";
 import { Plugin } from "./plugin";
 import { PluginHost } from "./plugin-host";
+import { componentArrived } from "../progress";
 import { notePlugin } from "./prefetch";
 import { LoadedPlugin, ServiceContext } from "./service-context";
 
@@ -26,16 +27,23 @@ export class Plugins {
     // `note`: told of each plugin as it is first loaded. A page's own set
     // notes them as what its app needs (prefetch.ts); a set that prepares
     // another app's plugins ahead (Supervisor.prepareFor) keeps its own list.
+    // `arrived`: told when a plugin's file is here. A page's own set
+    // reports it to the page that waits (progress.ts); a set that prepares
+    // ahead, which nobody waits for, reports nothing.
     constructor(
         supervisor: Supervisor,
         private note: (plugin: QualifiedPluginId) => void = notePlugin,
+        private arrived: () => void = componentArrived,
     ) {
         this.supervisor = supervisor;
     }
 
     public getPlugin(plugin: QualifiedPluginId): LoadedPlugin {
         const loaded = this.getServiceContext(plugin.service).loadPlugin(plugin.plugin);
-        if (loaded.new) this.note(plugin);
+        if (loaded.new) {
+            this.note(plugin);
+            void loaded.plugin.fetched.then(this.arrived, () => undefined);
+        }
         return loaded;
     }
 

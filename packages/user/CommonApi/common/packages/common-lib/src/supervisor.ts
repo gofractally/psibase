@@ -10,6 +10,8 @@ import {
 } from "./messaging/plugin-id";
 import { buildPreLoadPluginsRequest } from "./messaging/preload-plugins-request";
 import { type WarmReport, buildWarmRequest } from "./messaging/warm-request";
+import { isSupervisorProgress } from "./messaging/progress";
+import { type Progress, Waits, drawProgress } from "./progress-strip";
 import {
     isSupervisorInitialized,
     isSupervisorStartupFailed,
@@ -50,6 +52,12 @@ interface LoadWaiter {
 
 interface Options {
     supervisorSrc?: string;
+    /**
+     * `false`: the strip that says what the page is waiting for is not
+     * drawn (progress-strip.ts). For a page that shows its own from the
+     * same reports: `onProgress`.
+     */
+    progress?: boolean;
 }
 
 export type AutoRedirectConfig = {
@@ -97,6 +105,38 @@ export class Supervisor {
         this.supervisorSrc =
             options?.supervisorSrc || siblingUrl(undefined, "supervisor");
         this.listenToRawMessages();
+        if (options?.progress !== false) drawProgress((listener) => this.onProgress(listener));
+    }
+
+    // -----------------------------------------------------------------
+    // What the page is waiting for.
+
+    private progressListeners = new Set<(p: Progress) => void>();
+    private tellProgress = (p: Progress) => {
+        for (const listener of [...this.progressListeners]) {
+            try {
+                listener(p);
+            } catch (e) {
+                console.error(e);
+            }
+        }
+    };
+    private waits = new Waits(this.tellProgress);
+
+    /**
+     * Tells `listener` what this page is waiting for: `waiting` when the
+     * page starts waiting for the supervisor, the supervisor's own reports
+     * while it does (which step it is at, the service concerned, how many
+     * pieces are done so far), and `idle` when everything the page asked
+     * for has come back. Returns the function that stops it.
+     *
+     * The strip common-lib draws by default is made from these and nothing
+     * else; a page that wants its own turns that one off
+     * (`getSupervisor({ progress: false })`) and listens here.
+     */
+    public onProgress(listener: (p: Progress) => void): () => void {
+        this.progressListeners.add(listener);
+        return () => void this.progressListeners.delete(listener);
     }
 
     public static getInstance(options?: Options) {
@@ -188,6 +228,11 @@ export class Supervisor {
             messageEvent.data.type === "PSIBASE_SIGN_IN_REQUIRED"
         ) {
             this.onSignInRequired();
+            return;
+        }
+
+        if (isSupervisorProgress(messageEvent.data)) {
+            this.tellProgress(messageEvent.data.payload);
             return;
         }
 
@@ -304,7 +349,23 @@ export class Supervisor {
         return iframe;
     }
 
+    // `waitedFor`: the page is waiting for the answer (not so for what is
+    // only fetched ahead).
     private async sendRequest(
+        description: string,
+        autoRedirectConfig: AutoRedirectConfig,
+        request: any,
+        waitedFor = true,
+    ): Promise<any> {
+        const over = waitedFor ? this.waits.begin() : () => {};
+        try {
+            return await this.sendRequestNow(description, autoRedirectConfig, request);
+        } finally {
+            over();
+        }
+    }
+
+    private async sendRequestNow(
         description: string,
         autoRedirectConfig: AutoRedirectConfig,
         request: any,
@@ -396,6 +457,7 @@ export class Supervisor {
             `Warm: ${apps.join(", ")}`,
             { enabled: false, returnPath: "/" },
             buildWarmRequest(apps),
+            false,
         ).then(
             (report) => (Array.isArray(report) ? (report as WarmReport[]) : []),
             () => [],
@@ -423,8 +485,11 @@ export class Supervisor {
     ) {
         const id = window.crypto.randomUUID?.() ?? Math.random().toString();
         let done = false;
+        // The page waits for the first answer.
+        const answered = this.waits.begin();
         const finish = () => {
             done = true;
+            answered();
             window.removeEventListener("message", listener);
         };
         const listener = (event: MessageEvent) => {
@@ -434,6 +499,7 @@ export class Supervisor {
                 event.data.id !== id
             )
                 return;
+            answered();
             if (event.data.payload.kind === "closed") finish();
             onMessage(event.data.payload);
         };
@@ -472,6 +538,13 @@ export class Supervisor {
         onPayload: (payload: LiveAppsPayload) => void,
     ) {
         const id = window.crypto.randomUUID?.() ?? Math.random().toString();
+        // The page waits for the first answer.
+        const answered = this.waits.begin();
+        const given = onPayload;
+        onPayload = (payload) => {
+            answered();
+            given(payload);
+        };
         const listener = (event: MessageEvent) => {
             if (
                 event.origin === this.supervisorSrc &&
@@ -493,7 +566,10 @@ export class Supervisor {
         );
         return {
             post,
-            forget: () => window.removeEventListener("message", listener),
+            forget: () => {
+                answered();
+                window.removeEventListener("message", listener);
+            },
         };
     }
 

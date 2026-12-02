@@ -907,7 +907,7 @@ export const connect = () => {
     library
         .then(({ getSupervisor, LIVE_APPS_NOT_GRANTED }) => {
             notGranted = LIVE_APPS_NOT_GRANTED;
-            supervisor = getSupervisor();
+            supervisor = getSupervisor({ progress: false }); // this page says "Connecting…" itself
             subscribe();
         })
         .catch(() => {

@@ -35,6 +35,14 @@ export {
 } from "./preload-plugins-request";
 
 export {
+    SUPERVISOR_PROGRESS,
+    type SupervisorProgress,
+    type SupervisorProgressMessage,
+    isSupervisorProgress,
+    buildSupervisorProgress,
+} from "./progress";
+
+export {
     type WarmRequest,
     type WarmReport,
     isWarmRequest,

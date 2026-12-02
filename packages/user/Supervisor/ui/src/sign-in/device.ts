@@ -381,7 +381,9 @@ type Call = { service: string; plugin: string; intf: string; method: string; par
 
 export const callPlugin = async (call: Call, returnPath = "/"): Promise<unknown> => {
     const { getSupervisor } = await import("@psibase/common-lib");
-    return getSupervisor().functionCall(call, { enabled: false, returnPath });
+    // This page says what it is doing itself: the strip common-lib would
+    // draw over it is turned off.
+    return getSupervisor({ progress: false }).functionCall(call, { enabled: false, returnPath });
 };
 
 const accountsAdmin = (method: string, ...params: unknown[]): Call => ({

@@ -72,7 +72,8 @@ export const warmForLogIn = (): void => warmVault();
  */
 export const warmSupervisor = (): void => {
     void import("@psibase/common-lib").then(({ getSupervisor }) =>
-        getSupervisor()
+        // (This page says what it is doing itself: no strip.)
+        getSupervisor({ progress: false })
             .preLoadPlugins([
                 { service: "host", plugin: "accounts" },
                 { service: "auth-sig", plugin: "plugin" },
