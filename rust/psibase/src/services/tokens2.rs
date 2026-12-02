@@ -246,7 +246,8 @@ pub mod Service {
     /// beneficiary of the address the funds left, `c` and `d` of the
     /// address they are at now, with the types of the two addresses; an
     /// address that does not apply (what was minted came from nowhere) is
-    /// empty accounts.
+    /// empty accounts. `from_tag` and `to_tag` are the two addresses'
+    /// tags, empty for none.
     #[event(history)]
     pub fn activity(
         token_id: u32,
@@ -257,7 +258,8 @@ pub mod Service {
         d: AccountNumber,
         from_kind: u8,
         to_kind: u8,
-        tag: String,
+        from_tag: String,
+        to_tag: String,
         amount: u64,
         memo: String,
     ) {
