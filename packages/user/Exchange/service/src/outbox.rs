@@ -17,16 +17,11 @@
 //! Every streamed event has its audience as its FIRST ARGUMENT: that
 //! argument, not the declaration's `public`, is what makes the node send
 //! it (`public` says only who may query the stored copy).
-//!
-//! Building with the environment variable `EXCHANGE_NO_EVENT_FLUSH` set
-//! compiles all of this out, for measuring what it costs.
 use crate::tables::tables::*;
 use exchange_core::events::{position, FundsMove, Level, MAX_LEVELS};
 use psibase::{AccountNumber, Audience, ServiceWrapper};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-
-const QUIET: bool = option_env!("EXCHANGE_NO_EVENT_FLUSH").is_some();
 
 enum Execution {
     Traded {
@@ -108,29 +103,21 @@ pub fn now() -> u64 {
 
 /// The market's row was written.
 pub fn market(m: &Market) {
-    if !QUIET {
-        OUTBOX.with(|o| o.borrow_mut().market = Some(m.clone()));
-    }
+    OUTBOX.with(|o| o.borrow_mut().market = Some(m.clone()));
 }
 
 pub fn created(m: &Market) {
-    if !QUIET {
-        OUTBOX.with(|o| o.borrow_mut().created = Some(m.clone()));
-    }
+    OUTBOX.with(|o| o.borrow_mut().created = Some(m.clone()));
 }
 
 /// A level's row was written with a change a reader of the book or a
 /// maker at the level can see (its offer, shares, index or activity).
 pub fn level(p: &Pool) {
-    if !QUIET {
-        OUTBOX.with(|o| o.borrow_mut().levels.insert(p.id, p.clone()));
-    }
+    OUTBOX.with(|o| o.borrow_mut().levels.insert(p.id, p.clone()));
 }
 
 fn execution(e: Execution) {
-    if !QUIET {
-        OUTBOX.with(|o| o.borrow_mut().executions.push(e));
-    }
+    OUTBOX.with(|o| o.borrow_mut().executions.push(e));
 }
 
 pub fn traded(market: u64, sell_base: bool, input: u64, output: u64) {
@@ -184,7 +171,7 @@ pub fn stop_batch(market: u64, generation: u64, batch: u64, input_total: u64, ou
 #[allow(clippy::too_many_arguments)]
 fn position(owner: AccountNumber, kind: u8, market: u64, side: bool, key: u64, a: u64, b: u128, generation: u64, gone: bool) {
     // (The one permanently locked relay share belongs to no account.)
-    if !QUIET && owner.value != 0 {
+    if owner.value != 0 {
         OUTBOX.with(|o| {
             o.borrow_mut().positions.insert(
                 (owner.value, kind, market, side, key),
@@ -233,9 +220,6 @@ fn level_of(p: &Pool) -> Level {
 /// action's ledger transfers were (`ledger::settle`).
 pub fn flush(moved: crate::ledger::Moved) {
     let out = OUTBOX.with(|o| core::mem::take(&mut *o.borrow_mut()));
-    if QUIET {
-        return;
-    }
     let emit = crate::Wrapper::emit().history();
     let everybody = Audience::public;
     if let Some(m) = &out.created {

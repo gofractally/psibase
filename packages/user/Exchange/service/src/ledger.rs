@@ -18,6 +18,26 @@
 //! made here too, once per token and action: an action that committed
 //! anything needs the whole book to be what its accounts say; one that
 //! only paid out needs the tokens it paid in.
+//!
+//! WHAT THAT CHECK CAN AND CANNOT SEE. It compares the ledger's escrow of
+//! a book with EscrowTable, the exchange's own running total. EscrowTable
+//! is moved by `settle` with the very amounts it transfers, so the two
+//! differ only when somebody else changed the escrow: the token's issuer,
+//! by a recall (nobody else can: the escrow is one-way and takes deposits
+//! from its trustee alone). The check therefore catches an EXTERNAL change
+//! and nothing else. It does not catch an error of the exchange's own
+//! accounts: nothing in the service adds up the relay's reserves, the
+//! vaults, the levels' offers and proceeds, the stops' principal and
+//! batches and the loans' collateral and surplus and holds the sum to
+//! EscrowTable. That sum is made by the chain tests' `audit` (tests.rs),
+//! after every action of `review1_tests.rs`'s seeded random sequence among
+//! others; in production an internal error would leave the check passing.
+//!
+//! One action moves ONE account's funds (its sender's): what makers,
+//! lenders, borrowers and stop owners are owed by it stays in the book
+//! until each claims it in an action of its own. `settle` nonetheless
+//! makes every transfer INTO a book before any out of one, so that no
+//! payment could ever wait on funds the same action brings.
 use crate::custody::{book_of, funds_of};
 use crate::tables::tables::*;
 use psibase::services::tokens2::Wrapper as Tokens;
@@ -126,20 +146,23 @@ pub fn settle() -> Moved {
     PENDING.with(|p| p.borrow_mut().intact.clear());
     let mut totals: BTreeMap<(u64, u32), i128> = BTreeMap::new();
     let mut moved = Moved::new();
-    for ((user, market, token), net) in pending.owed {
-        if net == 0 {
-            continue;
+    // Into the books first, then out of them (see the module's text).
+    for inward in [true, false] {
+        for (&(user, market, token), &net) in &pending.owed {
+            if net == 0 || (net > 0) != inward {
+                continue;
+            }
+            let user = AccountNumber::new(user);
+            let amount = u64::try_from(net.unsigned_abs()).expect("ledger amount");
+            let (from, to, memo) = if inward {
+                (funds_of(user), book_of(market), "exchange commitment")
+            } else {
+                (book_of(market), funds_of(user), "exchange settlement")
+            };
+            Tokens::call().transfer(token, from, to, amount.into(), memo.into(), vec![], false);
+            *totals.entry((market, token)).or_default() += net;
+            moved.push((user, token, net));
         }
-        let user = AccountNumber::new(user);
-        let amount = u64::try_from(net.unsigned_abs()).expect("ledger amount");
-        let (from, to, memo) = if net > 0 {
-            (funds_of(user), book_of(market), "exchange commitment")
-        } else {
-            (book_of(market), funds_of(user), "exchange settlement")
-        };
-        Tokens::call().transfer(token, from, to, amount.into(), memo.into(), vec![], false);
-        *totals.entry((market, token)).or_default() += net;
-        moved.push((user, token, net));
     }
     for ((market, token), net) in totals {
         if net == 0 {
