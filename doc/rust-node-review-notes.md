@@ -1,0 +1,80 @@
+# Rust node port: notes for review
+
+Kept while the port is worked on unattended (from 2026-12-02). The plan is
+`rust-node-port-plan.md`. Each crate has its own `NOTES.md` with the detail;
+this file is the short list of what needs a person.
+
+## Found in the C++ node (reproduced in Rust as it is, nothing changed)
+
+Listed most serious first. None was changed in the C++: each is either a
+consensus rule as the network runs it, or needs your decision.
+
+1. **Stack cost undercount (psizam parser), and the native stack running out
+   before the budget.** After two instructions that end reachable code in one
+   block (for example two `br 0`), psizam stops counting operand bytes for the
+   rest of the function. A function with 1,000 live operands costs 16 budget
+   bytes and about 7.9 KB of native frame. At the default 1 MiB budget such a
+   call overflows the native stack at depth 16,980 where the budget would
+   allow 65,536. The call still traps, but the depth at which it traps is then
+   set by native frame size, which differs between x86-64 and arm64, and by
+   one frame between two builds of the same engine on one machine. A
+   transaction that recurses to just that depth succeeds on one node and
+   fails on another. Measured on arm64 only. The fix is in psizam's parser
+   and is a consensus change. (`rust/psinode-admission/NOTES.md` 5.1,
+   `rust/psinode-vm/NOTES.md`.)
+2. **psizam admits `br_table`s the engine cannot compile.** Only the default
+   label's operand types are checked. Such a module passes admission and then
+   fails to compile in wasmtime, in both nodes. `PsizamPolicy.hpp` says
+   admission refuses whatever wasmtime refuses.
+3. **memory16 modules pass chain admission and run**, and out-of-bounds loads
+   and stores in them succeed instead of trapping (both nodes agree). Whether
+   chain services should be allowed this is your decision.
+4. **Undefined behaviour in psizam's export section parser**
+   (`parser.hpp:822`): the export kind byte is loaded as an out-of-range enum.
+5. **`getDelta` in `NativeFunctions.cpp` may charge the wrong `(service, db)`
+   entry**, and **a condition in `bft.hpp` `set_producers`** that resets the
+   second view vector when the producer sets are equal looks inverted. Both
+   are from reading (the plan, section 7); neither was run.
+6. Small: `create-snapshot` leaves a partial file when it fails;
+   `push_transaction?wait_for=applied` returns before the next push sees the
+   effect; `psibase install` with no package source exits 0.
+
+## Decisions made without you (please check)
+
+- **The node work is on branch `rust-node`**, not on `bytemaster/head`: the
+  new crates change the Rust workspace other sessions build from. It is
+  rebased on head from time to time.
+- **`rust/psinode-vm` is its own cargo workspace.** Joining `rust/` would
+  move locked dependencies the service toolchain uses (`libm`, `semver`,
+  `wat`, ...). The node crates that depend on wasmtime will be in that
+  workspace; the others are members of `rust/` for now. This probably wants
+  to become one node workspace separate from the service tooling.
+- **Admission is a statement-for-statement port of psizam's parser with no
+  dependencies**, not built on `wasmparser`: the spec validator refuses
+  modules psizam admits, and the stack costs come from psizam's own operand
+  tracking.
+- **Corrections to the existing Rust SDK** (`rust/psibase`): `SocketRow` was
+  in the wrong database; `Consensus::wasmConfig` is `BlockHeaderWasmConfig`;
+  some header and row fields became public; `AccountNumber` and
+  `MethodNumber` are ordered.
+- **The first milestone uses a native outgoing-only peer connector.** In C++
+  the `/p2p` handshake is done by the `x-peers` wasm service.
+
+## Not verified anywhere yet
+
+- x86-64 and Linux: everything so far ran on arm64 macOS only.
+- That Rust rejects exactly the malformed peer frames the C++ rejects.
+- Agreement of the VM layer with a running `psinode` (it is compared with a
+  reference tool built from the same C++ sources and the same engine library).
+
+## Status
+
+| Task | State | Evidence |
+|---|---|---|
+| T00 fixtures | done | `rust/psinode-difftest/NOTES.md` |
+| T01 protocol types, T02 hashing | done | blocks, rows and ids equal a C++ chain's |
+| T05 peer message codec | done | 2,768 captured frames re-encode identically |
+| T04 wasmtime engine, T07 admission | done | 444 cases agree with the C++ reference; admission agrees on about 290,000 inputs |
+| T03 storage, T08 database layer | in progress | |
+| T15 peer link | in progress | |
+| T09 onward | not started | |
