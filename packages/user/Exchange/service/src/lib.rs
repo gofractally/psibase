@@ -1,7 +1,10 @@
-//! Native Psibase exchange. Free balances remain in native shared-token rows.
-//! Only irrevocably committed collateral/order/relay/lending cash enters escrow.
+//! Native Psibase exchange on the `tokens2` ledger. A user's trading
+//! balance is the escrow `exchange.<user>.16`; what a book has committed is
+//! `exchange.exchange.17.<market>` (see `custody`). Every movement the
+//! exchange makes is one `tokens2.transfer` between the two.
 #![allow(non_snake_case)]
 pub mod candles;
+pub mod custody;
 pub mod math;
 pub mod pages;
 pub mod snapshot;
@@ -14,14 +17,21 @@ pub mod trades;
 
 #[psibase::service(name = "exchange", tables = "tables::tables")]
 pub mod service {
-    use crate::{math::*, tables::tables::*};
+    use crate::{
+        custody::{book_of, funds_of, BOOK_SETTINGS, FUNDS_SETTINGS, KIND_BOOK, KIND_FUNDS},
+        math::*,
+        tables::tables::*,
+    };
     use psibase::{
-        services::{
-            nft::Wrapper as Nft,
-            tokens::{BalanceFlags, Wrapper as Tokens},
-        },
+        services::{nft::Wrapper as Nft, tokens2::Wrapper as Tokens},
         *,
     };
+    /// The account of this app's query service: the only caller of the
+    /// reads that tell what an escrow holds.
+    fn query_service() -> AccountNumber {
+        AccountNumber::from_exact("exchange+1").unwrap()
+    }
+    const PAUSED: &str = "market escrow changed externally; deposits and withdrawals paused";
     const MAX_LOAN_PRICES: usize = 64;
     pub(crate) fn now() -> u64 {
         psibase::services::transact::Wrapper::call()
@@ -55,87 +65,110 @@ pub mod service {
             m.margin_enabled.is_some(),
             "legacy market requires explicit escrow migration"
         );
-        // Quarantine the whole book after any issuer-side reserve mutation;
-        // never invite new deposits into its otherwise unaffected asset.
-        escrow(m.id, m.base);
-        escrow(m.id, m.quote);
         m
     }
     fn save(m: &Market) {
         check(m);
         MarketTable::read_write().put(m).unwrap();
     }
-    fn subaccount(market: u64) -> String {
-        format!("market-{market}")
-    }
-    fn escrow(market: u64, token: u32) -> Escrow {
-        let e = EscrowTable::read()
+    // What a book has committed is cached per (market, token) in
+    // EscrowTable and held in the ledger at `book_of(market)`. The two
+    // differ only if the token's issuer recalled from the escrow. The
+    // check is PER TOKEN (after origin/exchange-solvent-routing, John
+    // Williamson): committing new funds needs the whole book intact;
+    // paying out needs only the token paid to be intact, so the side of a
+    // book an issuer did not touch can still be withdrawn.
+    fn cached_escrow(market: u64, token: u32) -> Escrow {
+        EscrowTable::read()
             .get_index_pk()
             .get(&(market, token))
             .unwrap_or(Escrow {
                 market,
                 token,
                 balance: 0,
-            });
-        let actual = Tokens::call()
-            .getSubBal(token, subaccount(market))
-            .map(|q| q.value)
-            .unwrap_or(0);
-        assert_eq!(
-            actual, e.balance,
-            "market escrow changed externally; deposits and withdrawals paused"
-        );
-        e
+            })
     }
+    fn ledger_escrow(market: u64, token: u32) -> u64 {
+        Tokens::call().getEscrow(token, book_of(market)).value
+    }
+    fn token_solvent(market: u64, token: u32) -> bool {
+        ledger_escrow(market, token) == cached_escrow(market, token).balance
+    }
+    fn require_token(market: u64, token: u32) {
+        assert!(token_solvent(market, token), "{}", PAUSED);
+    }
+    pub(crate) fn require_book(m: &Market) {
+        require_token(m.id, m.base);
+        require_token(m.id, m.quote);
+    }
+    /// Commits `n` of the user's trading balance to a book: one transfer,
+    /// `exchange.<user>.16` to the book's escrow. It fails if the user's
+    /// trading balance holds less.
     pub(crate) fn take(user: AccountNumber, market: u64, token: u32, n: u64) {
         if n == 0 {
             return;
         }
-        let mut e = escrow(market, token);
+        // No new funds into a book either of whose tokens is short. (The
+        // book has no row yet while `create` funds it.)
+        match MarketTable::read().get_index_pk().get(&market) {
+            Some(m) => require_book(&m),
+            None => require_token(market, token),
+        }
+        let mut e = cached_escrow(market, token);
         e.balance = e.balance.checked_add(n).expect("market escrow overflow");
-        let t = Tokens::call();
-        let incoming = t.getSharedBal(token, Wrapper::SERVICE, user).value;
-        let first = incoming.min(n);
-        if first > 0 {
-            t.uncredit(token, user, first.into(), "exchange commitment".into());
-        }
-        if n > first {
-            t.debit(
-                token,
-                user,
-                (n - first).into(),
-                "exchange commitment".into(),
-            );
-        }
-        t.toSub(token, subaccount(market), n.into());
+        Tokens::call().transfer(
+            token,
+            funds_of(user),
+            book_of(market),
+            n.into(),
+            "exchange commitment".into(),
+            vec![],
+            false,
+        );
         EscrowTable::read_write().put(&e).unwrap();
     }
+    /// Pays `n` out of a book into the user's trading balance: one
+    /// transfer, the reverse of `take`. Everything the exchange pays lands
+    /// there, whatever the user's account says about the token.
     pub(crate) fn give(user: AccountNumber, market: u64, token: u32, n: u64) {
         if n > 0 {
-            let mut e = escrow(market, token);
+            require_token(market, token);
+            let mut e = cached_escrow(market, token);
             e.balance = e.balance.checked_sub(n).expect("market escrow underflow");
-            let t = Tokens::call();
-            t.fromSub(token, subaccount(market), n.into());
-            t.credit(token, user, n.into(), "exchange settlement".into());
+            Tokens::call().transfer(
+                token,
+                book_of(market),
+                funds_of(user),
+                n.into(),
+                "exchange settlement".into(),
+                vec![],
+                false,
+            );
             EscrowTable::read_write().put(&e).unwrap();
         }
     }
+    /// The exchange offers its two escrow types for a token: anybody may
+    /// then open a trading balance in it. Changes nothing once made.
+    fn offer_token(token: u32) {
+        assert!(Tokens::call().getToken(token).is_some(), "unknown token");
+        Tokens::call().setOffer(token, KIND_FUNDS, Some(FUNDS_SETTINGS));
+        Tokens::call().setOffer(token, KIND_BOOK, Some(BOOK_SETTINGS));
+    }
+    // Margin needs tokens nobody can take back or change: the token is
+    // unrecallable (a flag that cannot be cleared) and nobody controls it
+    // (the NFT that carries its control is burned). tokens2 has no frozen
+    // or untransferable token to test for: that will be a policy.
     fn is_immutable(token: u32) -> bool {
-        let t = Tokens::call().getToken(token);
-        t.settings_value & 1 == 0
-            && t.settings_value & 2 != 0
-            && Nft::call().getNft(t.nft_id).is_none()
+        Tokens::call()
+            .getToken(token)
+            .is_some_and(|t| t.flags & 1 != 0 && Nft::call().getNft(t.nft).is_none())
     }
     fn immutable(token: u32) {
-        let t = Tokens::call().getToken(token);
-        assert!(t.settings_value & 1 == 0, "token is frozen");
+        let t = Tokens::call().getToken(token).expect("unknown token");
+        assert!(t.flags & 1 != 0, "margin requires unrecallable tokens");
         assert!(
-            t.settings_value & 2 != 0,
-            "margin requires unrecallable tokens"
-        );
-        assert!(
-            Nft::call().getNft(t.nft_id).is_none(),
-            "margin requires burned token administration NFT (no future freeze)"
+            Nft::call().getNft(t.nft).is_none(),
+            "margin requires burned token administration NFT (no future control)"
         );
     }
     fn credit_assets(m: &Market) {
@@ -519,8 +552,33 @@ pub mod service {
         );
         if ConfigTable::read().get_index_pk().get(&()).is_none() {
             ConfigTable::read_write().put(&Config { next: 1 }).unwrap();
-            Tokens::call().setUserConf(BalanceFlags::AUTO_DEBIT.index(), false);
         }
+    }
+    /// Makes the exchange take deposits of a token: it offers its two
+    /// escrow types for it in the token ledger. Anybody may call it, and
+    /// it must be called before the first deposit of a token (a deposit
+    /// opens `exchange.<user>.16` under the offer). `create` does the same
+    /// for its two tokens.
+    #[action]
+    fn offer(token: u32) {
+        offer_token(token);
+    }
+    /// What the exchange holds for `account` in a token: its trading
+    /// balance. For this app's query service, which tells it to that
+    /// account only (an escrow is read by its trustee, its beneficiary and
+    /// whoever controls the token, and nobody else).
+    #[action]
+    fn heldFor(account: AccountNumber, token: u32) -> u64 {
+        assert_eq!(get_sender(), query_service(), "for the exchange's query service");
+        Tokens::call().getEscrow(token, funds_of(account)).value
+    }
+    /// What the ledger holds as a book's committed funds in one of its
+    /// tokens, to compare with what the book's accounts say. For this
+    /// app's query service.
+    #[action]
+    fn bookFunds(market: u64, token: u32) -> u64 {
+        assert_eq!(get_sender(), query_service(), "for the exchange's query service");
+        ledger_escrow(market, token)
     }
     #[action]
     fn create(
@@ -544,10 +602,7 @@ pub mod service {
         amount(base_lot as u128);
         amount(quote_tick as u128);
         for tid in [base, quote] {
-            assert!(
-                Tokens::call().getToken(tid).settings_value & 1 == 0,
-                "untransferable token"
-            );
+            offer_token(tid);
         }
         let owner = get_sender();
         let id = next();
@@ -1040,6 +1095,7 @@ pub mod service {
     fn liquidate(market: u64, max_events: u32) -> u32 {
         assert!(max_events <= 256, "event budget");
         let mut m = self::market(market);
+        require_book(&m);
         if max_events > 0 && crate::stops::armed(market) {
             let before = loan_rows(market, true).len() + loan_rows(market, false).len();
             crate::stops::execute(&mut m, get_sender(), None, true);
@@ -1103,22 +1159,34 @@ pub mod service {
             shares > 0 && shares <= pos.shares && shares < m.lp_supply,
             "keep positive relay supply"
         );
+        // The spot exit: in a book that never had margin, with exactly one
+        // token short, a liquidity provider burns shares and takes its part
+        // of the intact token only; the short side's reserve stays.
+        let base_ok = token_solvent(m.id, m.base);
+        let quote_ok = token_solvent(m.id, m.quote);
+        let spot_exit = m.margin_enabled != Some(true) && base_ok != quote_ok;
+        assert!((base_ok && quote_ok) || spot_exit, "{}", PAUSED);
         let s = m.lp_supply - shares;
         let dx = amount(shares as u128 * m.x as u128 / m.lp_supply as u128);
         let dy = amount(shares as u128 * m.y as u128 / m.lp_supply as u128);
-        m.x -= dx;
-        m.y -= dy;
+        if base_ok {
+            m.x -= dx;
+        }
+        if quote_ok {
+            m.y -= dy;
+        }
         m.k = (m.x as u128 * m.y as u128).into();
         m.lp_supply = s;
         pos.shares -= shares;
         LiquidityTable::read_write().put(&pos).unwrap();
-        if crate::stops::armed(market) {
+        if base_ok && quote_ok && crate::stops::armed(market) {
             crate::stops::execute(&mut m, get_sender(), None, true);
         }
         save(&m);
-        give(get_sender(), m.id, m.base, dx);
-        give(get_sender(), m.id, m.quote, dy);
-        (dx, dy)
+        let (out_x, out_y) = (if base_ok { dx } else { 0 }, if quote_ok { dy } else { 0 });
+        give(get_sender(), m.id, m.base, out_x);
+        give(get_sender(), m.id, m.quote, out_y);
+        (out_x, out_y)
     }
     #[action]
     fn renew(market: u64) {
@@ -1319,6 +1387,7 @@ pub mod service {
     #[action]
     fn process(market: u64) -> u32 {
         let mut m = self::market(market);
+        require_book(&m);
         // Permissionless bounded lifecycle repair also works without stops.
         // It never spends an owner's principal or accrued proceeds.
         let mut repaired = 0;
