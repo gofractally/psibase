@@ -278,8 +278,13 @@ pub mod service {
         let chain = reading();
         let a = addr(&address);
         let sender = get_sender().value;
-        let owner = chain.token(token_id).and_then(|t| chain.nft_owner(t.nft));
-        if sender != a.trustee && sender != a.beneficiary && owner != Some(sender) {
+        // `nft` is asked who owns the token only for a caller that is
+        // neither party: a trustee reading what it holds (an exchange
+        // does, in every one of its actions) pays for no call into `nft`.
+        if sender != a.trustee
+            && sender != a.beneficiary
+            && chain.token(token_id).and_then(|t| chain.nft_owner(t.nft)) != Some(sender)
+        {
             abort_message(Error::Unauthorized.message());
         }
         if a.is_own() {

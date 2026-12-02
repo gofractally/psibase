@@ -328,7 +328,8 @@ fn reads_for_other_services(chain: psibase::Chain) -> Result<(), psibase::Error>
     let alice = account!("alice");
     let bob = account!("bob");
     let carol = account!("carol");
-    for account in [alice, bob, carol] {
+    let dave = account!("dave");
+    for account in [alice, bob, carol, dave] {
         chain.new_account(account)?;
     }
     let a = Wrapper::push_from(&chain, alice);
@@ -372,6 +373,23 @@ fn reads_for_other_services(chain: psibase::Chain) -> Result<(), psibase::Error>
     b.setState(token, State::Accept as u8).get()?;
     a.transfer(token, Address::own(alice), Address::own(bob), 5.into(), "".into(), vec![], false).get()?;
     assert_eq!(read.getBalance(token, bob).get()?.value, 35);
+
+    // The token's owner reads an escrow it is no party to: what bob sent
+    // carol, which waits for her. An account that is neither party nor
+    // the owner is refused there too.
+    b.transfer(token, Address::own(bob), Address::own(carol), 10.into(), "".into(), vec![], false).get()?;
+    let waiting: Vec<_> = chain.open::<_, PendingTable>().get_index_pk().iter().collect();
+    assert_eq!(waiting.len(), 1);
+    let between = Address {
+        trustee: bob,
+        beneficiary: carol,
+        kind: kind::PENDING,
+        tag: crate::tag_text(whole(waiting[0].tag_hi, waiting[0].tag_lo)),
+    };
+    assert_eq!(a.getEscrow(token, between.clone()).get()?.value, 10);
+    assert_eq!(Wrapper::push_from(&chain, carol).getEscrow(token, between.clone()).get()?.value, 10);
+    let refused = Wrapper::push_from(&chain, dave).getEscrow(token, between);
+    assert!(refused.trace.error_text().is_some_and(|e| e.contains("not authorized")));
 
     // `data` has to be pjson, and a tag 32 hex digits.
     let not_pjson = a.transfer(token, Address::own(alice), Address::own(bob), 1.into(), "".into(), vec![0xff; 5], false);
