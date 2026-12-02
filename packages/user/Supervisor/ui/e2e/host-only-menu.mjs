@@ -270,9 +270,35 @@ const carryOn = async (p, name, { password, host = `${app}.${root}`, creator } =
 
 const walletHost = `${app}.${root}`;
 const supervisorHost = `supervisor.${root}`;
-/** The legacy supervisor's frame is held back: its document never arrives. */
-let heldBack = false;
+// THE LEGACY SUPERVISOR'S FRAME IS HELD BACK for a visitor between
+// `hold(p, true)` and `hold(p, false)`: its document never arrives.
+//
+// A visitor's requests pass through this script ONLY while it is held
+// back. With them routed all the time, a tab stopped responding about
+// once in ten runs, at a page that was opened again just as it had
+// loaded: the legacy supervisor's frame asks the node synchronously, on
+// the page's own thread; a routed request waits in the browser until this
+// script lets it go; and when the page is being left at that moment the
+// request was never let go (the node's log shows it arriving only when
+// the browser was closed). With nothing routed the same sequence did not
+// hang in 60 tries. While the frame is held back it makes no request at
+// all, so routing then cannot meet this.
 let held = 0;
+const LEGACY_FRAME = (url) => url.host === supervisorHost && url.pathname === "/";
+const holdBack = (route) => {
+    // Only as a frame of the wallet's page: the sign-in page is left what it uses.
+    const request = route.request();
+    const parent = request.resourceType() === "document" ? request.frame().parentFrame() : null;
+    if (!parent || new URL(parent.url()).host !== walletHost) return route.fallback();
+    held++;
+    return route.abort();
+};
+const hold = async (p, on) => {
+    if (!!p.holding === on) return;
+    p.holding = on;
+    if (on) await p.context.route(LEGACY_FRAME, holdBack);
+    else await p.context.unroute(LEGACY_FRAME, holdBack);
+};
 
 // HOW THE WALLET'S DOCUMENT IS MADE TO SAY IT. The line is added in the
 // browser, as the document is being read and before any script of the page
@@ -302,17 +328,6 @@ const arrange = async (context) => {
                 }).observe(document, { childList: true, subtree: true });
         },
         [walletHost, MARK],
-    );
-    await context.route(
-        (url) => url.host === supervisorHost && url.pathname === "/",
-        (route) => {
-            // Only as a frame of the wallet's page: the sign-in page is left what it uses.
-            const request = route.request();
-            const parent = request.resourceType() === "document" ? request.frame().parentFrame() : null;
-            if (!heldBack || !parent || new URL(parent.url()).host !== walletHost) return route.fallback();
-            held++;
-            return route.abort();
-        },
     );
 };
 /** From the next time it is opened, the wallet's document says it uses only the host, or says nothing. */
@@ -425,7 +440,7 @@ await step(a, `${B} is made by ${A}, and the wallet is then switched back to ${A
 // ============================ holding the legacy supervisor back
 
 await step(a, "the control: the wallet as it is served asks the legacy supervisor, and with that held back its menu never learns who is signed in", async (page) => {
-    heldBack = true;
+    await hold(a, true);
     held = 0;
     await toWallet(page);
     await page.waitForTimeout(6000);
@@ -448,7 +463,7 @@ await step(a, `a page that says it uses only the host: with the legacy superviso
 });
 
 await step(a, "with nothing held back, the page that uses only the host shows the same menu, word for word, as the wallet as served", async (page) => {
-    heldBack = false;
+    await hold(a, false);
     await declare(a, false);
     await toWallet(page);
     await menuNames(page, A);
@@ -463,7 +478,7 @@ await step(a, "with nothing held back, the page that uses only the host shows th
     const pictureHostOnly = await snapMenu(a, "menu-host-only");
     check(served === hostOnly, `as served: "${served}"; using only the host: "${hostOnly}"`);
     // Held back again for what follows.
-    heldBack = true;
+    await hold(a, true);
     await toWallet(page);
     await menuNames(page, A);
     return `"${hostOnly}" (${pictureServed}, ${pictureHostOnly})`;
@@ -524,7 +539,7 @@ const switchSayingNothing = async (p, to) => {
 
 await step(a, `the control: a second tab of the wallet AS SERVED stays on ${B} when another tab switches to ${A} and says nothing of it in the wallet's storage`, async () => {
     await declare(a, false);
-    heldBack = false;
+    await hold(a, false);
     // (The first tab leaves the wallet: it uses only the host, would follow the switch, and say so.)
     await a.page.goto("about:blank");
     const second = await tabOf(a, "tab 2");
@@ -543,7 +558,7 @@ await step(a, `the control: a second tab of the wallet AS SERVED stays on ${B} w
 
 await step(a, `a second tab of a page that uses only the host follows on the host's word: it loads again as ${B}`, async () => {
     await declare(a, true);
-    heldBack = true;
+    await hold(a, true);
     // Tab 2 is opened as the wallet now is: entered as A (the control left it so).
     const second = await tabOf(a, "tab 2");
     await toWallet(second.page);
@@ -599,7 +614,7 @@ await arrange(w.context);
 
 await step(w, `${C} signs up in a browser that says it is Safari`, async (page) => {
     await declare(w, false);
-    heldBack = false;
+    await hold(w, false);
     await toFirstScreen(page);
     await page.fill("#start-name", C);
     await buttonSays(page, "Sign up");
@@ -620,7 +635,7 @@ await step(w, `there a page that uses only the host asks the legacy supervisor w
 });
 
 await step(w, "the control: it was the legacy supervisor that answered there, for with that held back the menu names nobody", async (page) => {
-    heldBack = true;
+    await hold(w, true);
     held = 0;
     await toWallet(page);
     await page.waitForTimeout(6000);
