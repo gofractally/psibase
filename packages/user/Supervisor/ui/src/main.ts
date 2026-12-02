@@ -5,6 +5,7 @@ import {
     QualifiedFunctionCallArgs,
     buildMessageSupervisorInitialized,
     buildMessageSupervisorStartupFailed,
+    isClientPluginRequest,
     isFunctionCallRequest,
     isGetJsonRequest,
     isPreLoadPluginsRequest,
@@ -90,6 +91,21 @@ registerOwnEvents(
 registerLiveApps(callHandlers, (origin, app, run) =>
     supervisor.asPage(origin, app, run),
 );
+// The host of client plugins (host/): an app's `/client-plugin.wasm` under
+// `supervisor.wasm`, for the pages that ask for it. It is fetched when the
+// first page asks, and it loads no legacy plugin to answer a page. Its
+// messages do not wait in the queue of the calls above.
+let clientPluginHost: Promise<{ handle(event: MessageEvent): void }> | undefined;
+callHandlers.push({
+    checkType: isClientPluginRequest,
+    dispatch: (msg) =>
+        void (clientPluginHost ??= import("./host/frame").then(({ createClientPluginHost }) =>
+            createClientPluginHost({
+                identity: (origin) => (supervisor as Supervisor).hostIdentity(origin),
+                submit: (origin, user, actions) => (supervisor as Supervisor).hostSubmit(origin, user, actions),
+            }),
+        )).then((host) => host.handle(msg)),
+});
 async function startup(): Promise<void> {
     try {
         await loadClientKey(createDeviceStorage());

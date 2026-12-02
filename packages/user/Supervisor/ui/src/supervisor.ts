@@ -513,6 +513,88 @@ export class Supervisor implements AppInterface {
         return next;
     }
 
+    // For host/frame.ts only (the host of client plugins): who the calling
+    // page's app is entered as, and their query token for it. Like
+    // `ownEventsIdentity`, it takes its turn and loads `host:auth`; the
+    // host remembers the answer so that it is not asked on every page load.
+    hostIdentity(callerOrigin: string): Promise<{ user: string | undefined; token: string | undefined }> {
+        const run = async () => {
+            try {
+                await networkNamePromise;
+                this.setParentOrigination(callerOrigin);
+                await this.preload([pluginId("host", "auth")]);
+                const user: string | undefined =
+                    this.supervisorCall(getCallArgs("host", "accounts", "api", "get-current-user", [])) ?? undefined;
+                return { user, token: user ? this.getActiveQueryToken() : undefined };
+            } finally {
+                this.plugins.disposeAll();
+                this.cleanupSessionState();
+            }
+        };
+        const next = this.entryQueue.then(run, run);
+        this.entryQueue = next.catch(() => undefined);
+        return next;
+    }
+
+    // For host/frame.ts only: ONE transaction of `actions`, as `user`, signed
+    // by the key store behind `transact` exactly as a legacy plugin's
+    // actions are. Each action is added as its own service's (the broker of
+    // client plugins has already established that the plugin of that
+    // service asked for it): `transact` reads the service from the call
+    // stack, so the service is pushed as the caller for that one call.
+    // Resolves when `finish-tx` returns (the node has the transaction in a
+    // block); rejects with the plugin's or the node's reason, as text with
+    // a kind (psibase_client_plugin::kind).
+    hostSubmit(
+        callerOrigin: string,
+        user: string,
+        actions: { service: string; method: string; data: Uint8Array }[],
+    ): Promise<void> {
+        const run = async () => {
+            try {
+                await networkNamePromise;
+                this.setParentOrigination(callerOrigin);
+                await this.preload([pluginId("transact", "plugin")]);
+                await this.plugins.instantiateAll();
+                await withTransactionLock(async () => {
+                    this.context = this.getCallContext();
+                    const current = this.supervisorCall(
+                        getCallArgs("host", "accounts", "api", "get-current-user", []),
+                    );
+                    if (current !== user)
+                        throw new Error(`not-signed-in: this app is no longer entered as ${user}`);
+                    this.supervisorCall(getCallArgs("transact", "admin", "admin", "start-tx", []));
+                    for (const action of actions) {
+                        this.context.stack.push(action.service, "client-plugin");
+                        try {
+                            this.call(
+                                getCallArgs("transact", "plugin", "api", "add-action-to-transaction", [
+                                    action.method,
+                                    action.data,
+                                ]),
+                            );
+                        } finally {
+                            this.context.stack.pop();
+                        }
+                    }
+                    this.supervisorCall(getCallArgs("transact", "admin", "admin", "finish-tx", []));
+                });
+            } catch (e) {
+                if (e instanceof PromptSignal)
+                    throw new Error("needs-user: this needs a question the supervisor cannot ask from here");
+                const err = getRecoverableError(e);
+                if (err) throw new Error(`chain: ${err.message}`);
+                throw e;
+            } finally {
+                this.plugins.disposeAll();
+                this.cleanupSessionState();
+            }
+        };
+        const next = this.entryQueue.then(run, run);
+        this.entryQueue = next.catch(() => undefined);
+        return next;
+    }
+
     // For live/ only (the feed of the user's installed apps; the rules are
     // in live/home-page.ts): one turn with the plugins, made AS THE PAGE at
     // `pageOrigin`. It takes its turn like any plugin call, and like one it

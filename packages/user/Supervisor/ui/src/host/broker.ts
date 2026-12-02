@@ -78,9 +78,11 @@ export class Broker {
         log: (line: string) => void,
     ): Promise<Broker> {
         const members: PluginModule[] = [];
-        let exports!: Exports;
+        // Set once the module is instantiated; its imports run only after.
+        const made: { exports?: Exports } = {};
+        const exportsOf = () => made.exports!;
         const bytes = (ptr: number, len: number) =>
-            new Uint8Array(exports.memory.buffer).slice(ptr >>> 0, (ptr >>> 0) + (len >>> 0));
+            new Uint8Array(exportsOf().memory.buffer).slice(ptr >>> 0, (ptr >>> 0) + (len >>> 0));
         const instance = await WebAssembly.instantiate(module, {
             host: {
                 // Deliver to the module numbered `member`; each envelope it
@@ -90,16 +92,16 @@ export class Broker {
                     if (!target) return 1;
                     const { sent, trapped } = target.deliver(bytes(ptr, len));
                     for (const envelope of sent) {
-                        const at = exports.alloc(envelope.length);
-                        new Uint8Array(exports.memory.buffer).set(envelope, at);
-                        exports.sent(at, envelope.length);
+                        const at = exportsOf().alloc(envelope.length);
+                        new Uint8Array(exportsOf().memory.buffer).set(envelope, at);
+                        exportsOf().sent(at, envelope.length);
                     }
                     return trapped ? 1 : 0;
                 },
                 log: (ptr: number, len: number) => log(new TextDecoder().decode(bytes(ptr, len))),
             },
         });
-        exports = instance.exports as unknown as Exports;
+        const exports = (made.exports = instance.exports as unknown as Exports);
         const broker = new Broker(exports, members);
         const [u, ul] = broker.put(user);
         const [c, cl] = broker.put(chain);

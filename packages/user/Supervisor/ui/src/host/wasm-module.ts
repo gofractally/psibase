@@ -35,15 +35,22 @@ export interface PluginModule {
     deliver(envelope: Uint8Array): Delivered;
 }
 
+/** Compiles as it arrives where the server says it is wasm; otherwise from its bytes. */
+export const compileResponse = async (response: Response | Promise<Response>): Promise<WebAssembly.Module> => {
+    const res = await response;
+    if (WebAssembly.compileStreaming && res.headers.get("Content-Type")?.startsWith("application/wasm"))
+        return WebAssembly.compileStreaming(res);
+    return WebAssembly.compile(await res.arrayBuffer());
+};
+
 /** Compiles `wasm` and refuses what is not a client plugin. */
 export const compilePlugin = async (
     name: string,
     wasm: BufferSource | Response | Promise<Response>,
 ): Promise<WebAssembly.Module> => {
-    const module =
-        wasm instanceof Response || wasm instanceof Promise
-            ? await WebAssembly.compileStreaming(wasm)
-            : await WebAssembly.compile(wasm);
+    let module: WebAssembly.Module;
+    if (wasm instanceof Response || wasm instanceof Promise) module = await compileResponse(wasm);
+    else module = await WebAssembly.compile(wasm);
     for (const { module: from, name: what } of WebAssembly.Module.imports(module)) {
         const allowed =
             (from === "psi" && PSI_ALLOWED.includes(what)) ||
@@ -67,10 +74,11 @@ export const startPlugin = async (
     log: (line: string) => void,
     nowMs: () => number = Date.now,
 ): Promise<PluginModule> => {
-    let memory: WebAssembly.Memory;
+    // Set once the module is instantiated; its imports run only after.
+    const made: { memory?: WebAssembly.Memory } = {};
     let outbox: Uint8Array[] = [];
-    const view = () => new Uint8Array(memory.buffer);
-    const data = () => new DataView(memory.buffer);
+    const view = () => new Uint8Array(made.memory!.buffer);
+    const data = () => new DataView(made.memory!.buffer);
     const copy = (ptr: number, len: number) => view().slice(ptr >>> 0, (ptr >>> 0) + (len >>> 0));
     const text = (ptr: number, len: number) => new TextDecoder().decode(copy(ptr, len));
 
@@ -129,7 +137,7 @@ export const startPlugin = async (
         schema(out: number): number;
         _initialize?: () => void;
     };
-    memory = exports.memory;
+    made.memory = exports.memory;
     // A wasm32-wasip1 library sets itself up here.
     exports._initialize?.();
 

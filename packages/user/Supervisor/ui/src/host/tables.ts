@@ -145,7 +145,10 @@ export const memoryBackend = () => {
             rows: async () => [...rows()],
             get: async (key) => rows().get(key) ?? null,
             put: async (changes) => {
-                for (const [k, v] of changes) v === null ? rows().delete(k) : rows().set(k, v);
+                for (const [k, v] of changes) {
+                    if (v === null) rows().delete(k);
+                    else rows().set(k, v);
+                }
             },
         };
     };
@@ -187,7 +190,10 @@ export const indexedDbBackend = (user: string, idb: IDBFactory = indexedDB) => {
         put: async (changes) => {
             const tx = (await db()).transaction(ROWS, "readwrite");
             const store = tx.objectStore(ROWS);
-            for (const [k, v] of changes) v === null ? store.delete([user, app, table, k]) : store.put(v, [user, app, table, k]);
+            for (const [k, v] of changes) {
+                if (v === null) store.delete([user, app, table, k]);
+                else store.put(v, [user, app, table, k]);
+            }
             await new Promise<void>((resolve, reject) => {
                 tx.oncomplete = () => resolve();
                 tx.onerror = tx.onabort = () => reject(tx.error);
