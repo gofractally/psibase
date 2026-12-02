@@ -63,6 +63,8 @@ Environment (defaults in brackets):
                    tools/<host>/debug/{ethbridge-relayer,signing-daemon,examples/dev_beacon}
   BRIDGE_DEV     a directory with ethbridge/client-plugin.wasm and cli.view.wasm, and
                  tokens2/client-plugin.wasm (the wallet's plugin adds the deposit)   [/tmp/bridge-dev]
+  BRIDGE_PACKAGED  1: clpsi is not given the bridge's modules: it loads them from
+                 the bridge's site, as the installed package serves them   [unset]
   CLPSI_PORT     [8763] (and the next one, plain HTTP on loopback, for the tools)
   CLPSI_CHAIN    [/tmp/bridge-chain]
   BRIDGE_PROOF_MS  a proof watchdog other than psinode's default (200), if a
@@ -102,6 +104,7 @@ HTTP_PORT = PORT + 1
 TARGET = os.environ.get('BRIDGE_TARGET', HOME + '/psibase-bridges-target')
 DEV = os.environ.get('BRIDGE_DEV', '/tmp/bridge-dev')
 PROOF_MS = os.environ.get('BRIDGE_PROOF_MS')
+PACKAGED = os.environ.get('BRIDGE_PACKAGED') == '1'
 HOST = subprocess.check_output(['rustc', '-vV'], text=True).split('host: ')[1].splitlines()[0]
 TOOLS = TARGET + '/tools/' + HOST + '/debug'
 RELAYER = TOOLS + '/ethbridge-relayer'
@@ -299,7 +302,12 @@ class Alice(w.User):
 
     def __init__(self, name):
         super().__init__(name)
-        self.dev = ['--dev', 'ethbridge=' + DEV + '/ethbridge', '--dev', 'tokens2=' + DEV + '/tokens2']
+        # BRIDGE_PACKAGED=1: the bridge's two modules are NOT given to clpsi: it takes
+        # `/client-plugin.wasm` and `/cli.view.wasm` from the bridge's site, where the
+        # installed PACKAGE put them.
+        self.dev = ['--dev', 'tokens2=' + DEV + '/tokens2']
+        if not PACKAGED:
+            self.dev += ['--dev', 'ethbridge=' + DEV + '/ethbridge']
 
     def create(self):
         private = account(self.name)
