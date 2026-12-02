@@ -264,6 +264,22 @@ fn a_batch_is_applied_whole_or_not_at_all() {
 }
 
 #[test]
+fn a_request_the_broker_holds_for_the_users_decision_is_not_timed_here() {
+    start();
+    ask("test/view", 1, "relay", psio::to_pssz(&(1u32,)));
+    let call = one(host::sent());
+    // The broker: the user is deciding, in another app's view.
+    host::reply(__dispatcher, call.request, pcp::envelope::HELD, vec![]);
+    assert!(host::sent().is_empty(), "it is not an answer: nobody is woken");
+    host::advance(20 * pcp::rt::DEFAULT_TIMEOUT_MS);
+    host::tick();
+    assert!(host::sent().is_empty(), "and the wait does not end by this module's clock");
+    host::reply(__dispatcher, call.request, OK, psio::to_pssz(&2u32));
+    let reply = one(host::sent());
+    assert_eq!(reply.method, OK);
+}
+
+#[test]
 fn a_subscription_is_a_stream_that_ends_with_a_reason() {
     start();
     ask("test/view", 1, "watch", psio::to_pssz(&("q".to_string(),)));

@@ -21,6 +21,8 @@ psio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 p256 = { version = "0.13", default-features = false, features = ["ecdsa", "pkcs8", "pem", "alloc"] }
+# secp256k1, the other curve the chain's signature service accepts.
+k256 = { version = "0.13", default-features = false, features = ["ecdsa", "pkcs8", "pem", "alloc"] }
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 pbkdf2 = { version = "0.12", default-features = false }
 hmac = "0.12"

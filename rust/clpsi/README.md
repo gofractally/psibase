@@ -18,7 +18,7 @@ clpsi call tokens2 balances '{"page":{"first":10}}'                  # JSON in, 
 clpsi call tokens2 send '{"token":1,"to":"bob","amount":"5","memo":"","require_ack":false}' --yes
 clpsi session tokens2 --yes          # lines on stdin: `call <method> [json]`, `wait <event> [s]`, `events`
 clpsi open tokens2 --headless --size 100x30 --keys 'until:PSI 3 dump'
-clpsi key generate|import|export|public|list ;  clpsi whoami ;  clpsi logout
+clpsi key generate|import|export [--pem|--wif]|public|list ;  clpsi whoami ;  clpsi logout
 ```
 
 Options, before or after the command: `-a <node>`, `--proxy unix:<socket>`,
@@ -28,7 +28,12 @@ State is under `~/.clpsi` (`$CLPSI_HOME`): `session.json`, `keys/` (each key
 encrypted under the passphrase, 0600), `cache/`, and a plugin's persistent
 tables under `<chain id>/<user>/<service>/`. `$CLPSI_PASSPHRASE` answers the
 vault's question where nobody can be asked; `$CLPSI_LOG` names a file for
-what modules log.
+what modules log. A key is P-256 (a PEM file) or secp256k1 (a PEM file, or a
+file holding WIF): the two curves the chain's signature service accepts.
+`$CLPSI_MODULE_CHECK_MS` is how often a running module is compared with what
+its app has now (a minute; a changed one is started again). For tests,
+`$CLPSI_BREAK_QUERY=<service>:<n>` sends that service's next `n`
+subscriptions with a query it does not answer.
 
 ## The parts
 

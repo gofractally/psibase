@@ -79,8 +79,12 @@ Reads: `summary`, `balances`, `waiting`, `held_for_me`, `token`,
 `set_token_state`; the issuer's `create`, `accept_ownership`, `mint`,
 `recall`, `set_flag`, `set_icon`, `remove_icon`, `buy_symbol`, `name_token`,
 `unname_token`; on this device `watch`, `allow`, `revoke`. For other apps'
-plugins: `balances_of_user` (the user is asked once per app), `pay`,
-`my_permission`, `give_up`, `request_permission` (the client asks),
+plugins: `balances_of_user` and `request_permission` (each decided by the user
+IN THE WALLET'S OWN VIEW: the request is a row of the persistent table `Asked`,
+the caller is answered `needs-user`, the client brings the wallet's view
+forward and the broker delivers the call again when `decide` was given; the
+view's `decisions`, `decision`, `decide`, `readers`, `forget_reader`), `pay`,
+`my_permission`, `give_up`,
 `to_units`, `to_decimal`, `deposit_into`.
 
 What is another service's is done by that service's plugin, in ONE

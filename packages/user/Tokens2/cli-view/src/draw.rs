@@ -311,6 +311,22 @@ fn permissions(frame: &mut Frame, area: Rect, w: &Wallet) {
         Constraint::Min(8),
     ];
     let header = ["APP", "TOKEN", "  EACH PAYMENT", "      IN TOTAL", "IN ANY", "         TAKEN", "LEFT FOR NOW"];
+    // What waits for a decision, below the list.
+    let area = if w.asked.is_empty() {
+        area
+    } else {
+        let height = (w.asked.len() as u16 + 1).min(area.height / 2);
+        let [above, below] = Layout::vertical([Constraint::Min(1), Constraint::Length(height)]).areas(area);
+        let mut lines = vec![Line::styled("Waiting for your decision", HEAD)];
+        for ask in &w.asked {
+            lines.push(Line::from(match ask.what.as_str() {
+                api::what::BALANCES => format!("  {} asks to see your balances   (r: decide)", ask.app),
+                _ => format!("  {} asks to take payments in {}   (r: decide)", ask.app, ask.token),
+            }));
+        }
+        frame.render_widget(Paragraph::new(lines), below);
+        above
+    };
     list(
         frame,
         area,
@@ -318,6 +334,41 @@ fn permissions(frame: &mut Frame, area: Rect, w: &Wallet) {
         "No app may take payments without asking. a lets one.",
         table(&header, rows, &widths),
     );
+}
+
+fn asking(frame: &mut Frame, area: Rect, ask: &api::Asking, w: &Wallet) {
+    let app = ask.app.as_str();
+    let bold = Style::new().add_modifier(Modifier::BOLD);
+    let mut lines = Vec::new();
+    if ask.what == api::what::BALANCES {
+        lines.push(Line::styled(format!("{app} asks to see your balances"), HEAD));
+        lines.push(Line::from(""));
+        lines.push(Line::from(format!("  The app {app} asks the wallet which tokens you hold and how much of each.")));
+        lines.push(Line::from("  It can read them whenever you use it; it cannot move anything."));
+        lines.push(Line::from(format!("  It asked while you were in the app {}.", ask.origin)));
+        lines.push(Line::from(""));
+        lines.push(Line::from("  The wallet remembers your answer on this device, either way:"));
+        lines.push(Line::from(format!("  {app} is not asked about again until you have the wallet forget it.")));
+        lines.push(Line::from(""));
+        lines.push(Line::styled(format!("  a   Let {app} see your balances"), bold));
+    } else {
+        let token = ask.token.as_str();
+        lines.push(Line::styled(format!("{app} asks to take payments in {token}"), HEAD));
+        lines.push(Line::from(""));
+        lines.push(Line::from(format!("  The app {app} asks to take {token} from your balance without asking each time:")));
+        lines.push(Line::from(format!("    at most {} {token} a payment", ask.each)));
+        lines.push(Line::from(format!("    at most {} {token} in any {} days", ask.total, ask.days)));
+        lines.push(Line::from(format!("  Payments go to the account {app} only. It asked while you were in the app {}.", ask.origin)));
+        lines.push(Line::from(""));
+        lines.push(Line::from("  The wallet counts what it takes and refuses what is over these limits."));
+        lines.push(Line::from("  You can take this back here, in the wallet (Permissions), at any time."));
+        lines.push(Line::from(""));
+        lines.push(Line::styled(format!("  a   Allow {app} these payments"), bold));
+    }
+    lines.push(Line::styled("  d   Decline", bold));
+    lines.push(Line::from(""));
+    lines.push(Line::styled(format!("  {}", w.message), Style::new().fg(if w.failed { Color::LightRed } else { Color::Green })));
+    frame.render_widget(Paragraph::new(lines), area);
 }
 
 fn form(frame: &mut Frame, area: Rect, form: &crate::Form, w: &Wallet) {
@@ -400,6 +451,11 @@ pub fn wallet(frame: &mut Frame, w: &Wallet) {
         frame.render_widget(Paragraph::new("too small"), area);
         return;
     }
+    // A request of another app's to decide: the whole screen is this,
+    // explained by the wallet, which is the one that knows what is asked.
+    if let Mode::Asking(asking) = &w.mode {
+        return self::asking(frame, area, asking, w);
+    }
     let [tabs, status, body, foot] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
@@ -431,6 +487,10 @@ pub fn wallet(frame: &mut Frame, w: &Wallet) {
                 sync::ANSWERED => Span::styled(
                     format!("as of block {}, a snapshot, not live: {}", s.block, s.reason),
                     Style::new().fg(Color::Yellow),
+                ),
+                sync::FAILED => Span::styled(
+                    format!("cannot be read now: {} (asked again shortly)", s.reason),
+                    Style::new().fg(Color::LightRed),
                 ),
                 sync::STALE => Span::styled(
                     format!("as of block {}, NOT current: {}", s.block, s.reason),
