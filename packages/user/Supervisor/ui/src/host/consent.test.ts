@@ -1,9 +1,11 @@
 // @vitest-environment node
 // THE CHECK before a client plugin's transaction is signed (consent.ts):
 // what it signs, and every refusal.
+import { readFileSync } from "node:fs";
+
 import { describe, expect, it } from "vitest";
 
-import { type AutoFill, type AutoFillRead, type Claims, type ConsentStores, FUEL_MEMO, checkHostTransaction, checkSubmit, denied, readAutoFill, sameActions, unitsOf } from "./consent";
+import { type AutoFill, type AutoFillRead, type Claims, type ConsentStores, FUEL_MEMO, checkHostTransaction, checkSubmit, denied, readAutoFill, sameActions, unitsOf, wholeUnits } from "./consent";
 import { fromHex } from "./host";
 import fixture from "./transaction.fixture.json";
 import { NO_ARGUMENTS, type Transfer, accountNumber, actionsOf, packTransaction, packTransfer } from "./transaction";
@@ -289,30 +291,71 @@ describe("the check as each place that hands a transaction on makes it (`checkSu
     });
 });
 
-describe("the auto-fill setting is read as an INTEGER of the smallest unit (`readAutoFill`, `unitsOf`)", () => {
-    const answers = (resources: unknown, token: unknown = { data: { token: { id: 1, precision: 4 } } }) => {
+describe("the auto-fill setting is read as an INTEGER of the smallest unit (`readAutoFill`)", () => {
+    const UNITS = /bufferCapacityUnits autoFillThresholdPercent/;
+    /** A node: `units` is its answer to the one query; `before` to the query a node without the field is asked; `token` the wallet's. */
+    const node = (answers: { units?: unknown; before?: unknown; token?: unknown }) => {
         const asked: string[] = [];
         const ask = async (service: string, query: string) => {
             asked.push(`${service} ${query}`);
-            const answer = service === "vserver" ? resources : token;
+            const answer = service === "tokens2" ? (answers.token ?? { data: { token: { id: 1, precision: 4 } } }) : UNITS.test(query) ? answers.units : answers.before;
             if (answer === "throws") throw new Error("no answer");
-            return answer === "none" ? undefined : JSON.stringify(answer);
+            return answer === undefined || answer === "none" ? undefined : JSON.stringify(answer);
         };
         return { ask, asked };
     };
-    const resources = (bufferCapacity: unknown, autoFillThresholdPercent: unknown = 20, config: unknown = { enabled: true, token: 1 }) => ({
-        data: { getBillingConfig: config, userResources: { bufferCapacity, autoFillThresholdPercent } },
+    const row = (fields: Record<string, unknown>, config: unknown = { enabled: true, token: 1 }) => ({
+        data: { getBillingConfig: config, userResources: { autoFillThresholdPercent: 20, ...fields } },
     });
+    /** What a node whose resource service has no such field answers the one query. */
+    const NO_FIELD = { data: null, errors: [{ message: 'Unknown field "bufferCapacityUnits" on type "UserResources".' }] };
 
-    it("scales the service's decimal text by the token's precision, read explicitly, and exactly", () => {
+    it("ONE query: the capacity is the service's own whole number of units, a string of digits", async () => {
+        const { ask, asked } = node({ units: row({ bufferCapacityUnits: "1220000" }) });
+        expect(await readAutoFill("alice", ask)).toEqual({ ok: true, setting: { token: 1, capacity: 1220000n, thresholdPercent: 20 } });
+        expect(asked).toEqual(['vserver query { getBillingConfig { enabled token } userResources(account: "alice") { bufferCapacityUnits autoFillThresholdPercent } }']);
+        expect(wholeUnits("0")).toBe(0n);
+        expect(wholeUnits("18446744073709551615")).toBe(2n ** 64n - 1n);
+    });
+    it("refuses a capacity that is not all digits: never a decimal's text, a number, or more than an amount holds", async () => {
+        for (const written of ["122.0000", "1e6", "-1", "+1", " 1", "1 ", "01", "", "0x10", "1_000", 1220000, null, undefined, { value: "1" }, "18446744073709551616", "9".repeat(21)]) {
+            expect(wholeUnits(written), String(written)).toBeUndefined();
+            const read = await readAutoFill("alice", node({ units: row({ bufferCapacityUnits: written }) }).ask);
+            expect(!read.ok && read.why, String(written)).toMatch(/not a whole number of the billing token's smallest unit/);
+        }
+    });
+    it("a node WITHOUT the field: the decimal text is scaled by the token's precision, read explicitly, and exactly", async () => {
+        const { ask, asked } = node({ units: NO_FIELD, before: row({ bufferCapacity: "122.0000" }) });
+        expect(await readAutoFill("alice", ask)).toEqual({ ok: true, setting: { token: 1, capacity: 1220000n, thresholdPercent: 20 } });
+        expect(asked).toHaveLength(3);
+        expect(asked[1]).toMatch(/^vserver query \{ getBillingConfig \{ enabled token \} userResources\(account: "alice"\) \{ bufferCapacity autoFillThresholdPercent/);
+        expect(asked[2]).toBe("tokens2 query { token(tokenId: 1) { id precision } }");
+        // Text that does not have the token's precision is refused there, and says so.
+        for (const text of ["122.000", "122", 1220000, null]) {
+            const read = await readAutoFill("alice", node({ units: NO_FIELD, before: row({ bufferCapacity: text }) }).ask);
+            expect(!read.ok && read.why, String(text)).toMatch(/not written with the billing token's precision/);
+        }
+        // The wallet does not answer, answers another token, or knows none: the network could not be asked.
+        for (const token of ["none", "throws", { data: { token: { id: 2, precision: 4 } } }, { data: { token: null } }]) {
+            const read = await readAutoFill("alice", node({ units: NO_FIELD, before: row({ bufferCapacity: "122.0000" }), token }).ask);
+            expect(!read.ok && read.why).toMatch(/the network could not be asked/);
+        }
+    });
+    it("the older way is taken ONLY when the node's refusal names the field: any other refusal is a network that could not be asked", async () => {
+        for (const units of [{ data: null, errors: [{ message: "unauthorized" }] }, { errors: [] }, "none", "throws"]) {
+            const { ask, asked } = node({ units, before: row({ bufferCapacity: "122.0000" }) });
+            const read = await readAutoFill("alice", ask);
+            expect(!read.ok && read.why).toMatch(/the network could not be asked/);
+            expect(asked).toHaveLength(1);
+        }
+    });
+    it("`unitsOf`: digits after the point are exactly the precision, or nothing is read", () => {
         expect(unitsOf("122.0000", 4)).toBe(1220000n);
         expect(unitsOf("0.0001", 4)).toBe(1n);
         expect(unitsOf("7", 0)).toBe(7n);
         expect(unitsOf("18446744073709551615", 0)).toBe(2n ** 64n - 1n);
-        // Digits after the point that are not exactly the precision: refused, never scaled by guess.
         for (const [text, precision] of [["122.000", 4], ["122.00000", 4], ["122", 4], ["122.0", 0], ["122.", 4], [".5000", 4]] as const)
             expect(unitsOf(text, precision), text).toBeUndefined();
-        // Not a plain decimal; not text; no precision; more than an amount holds.
         for (const text of ["1e3", "-1.0000", "+1.0000", "1,000.0000", " 1.0000", "01.0000", "1.0000 ", "", "NaN"]) expect(unitsOf(text, 4), text).toBeUndefined();
         expect(unitsOf(122, 0)).toBeUndefined();
         expect(unitsOf({ value: 1220000 }, 4)).toBeUndefined();
@@ -320,49 +363,38 @@ describe("the auto-fill setting is read as an INTEGER of the smallest unit (`rea
         expect(unitsOf("1.0000", 4.5)).toBeUndefined();
         expect(unitsOf("18446744073709551616", 0)).toBeUndefined();
     });
-    it("asks the resource service for the setting and the wallet for the billing token's precision", async () => {
-        const { ask, asked } = answers(resources("122.0000"));
-        expect(await readAutoFill("alice", ask)).toEqual({ ok: true, setting: { token: 1, capacity: 1220000n, thresholdPercent: 20 } });
-        expect(asked).toHaveLength(2);
-        expect(asked[0]).toMatch(/^vserver query \{ getBillingConfig \{ enabled token \} userResources\(account: "alice"\)/);
-        expect(asked[1]).toBe("tokens2 query { token(tokenId: 1) { id precision } }");
-        expect(await readAutoFill("alice", answers(resources("0.50", 0), { data: { token: { id: 1, precision: 2 } } }).ask)).toEqual({
-            ok: true,
-            setting: { token: 1, capacity: 50n, thresholdPercent: 0 },
-        });
-    });
-    it("refuses a capacity whose text does not have the token's precision, and says so", async () => {
-        for (const text of ["122.000", "122", 1220000, null]) {
-            const read = await readAutoFill("alice", answers(resources(text)).ask);
-            expect(!read.ok && read.why, String(text)).toMatch(/not written with the billing token's precision/);
-        }
-    });
     it("says the network could not be asked when it could not: never that auto-fill is off", async () => {
-        const unasked = /the network could not be asked/;
-        const cases: [string, unknown, unknown?][] = [
+        const cases: [string, unknown][] = [
             ["no answer", "none"],
             ["throws", "throws"],
             ["errors", { errors: [{ message: "unauthorized" }], data: null }],
             ["no row", { data: { getBillingConfig: { enabled: true, token: 1 }, userResources: null } }],
-            ["no threshold", resources("122.0000", null)],
-            ["a threshold that is none", resources("122.0000", 101)],
-            ["no token", resources("122.0000", 20, { enabled: true, token: null })],
-            ["the wallet does not answer", resources("122.0000"), "none"],
-            ["the wallet throws", resources("122.0000"), "throws"],
-            ["the wallet answers another token", resources("122.0000"), { data: { token: { id: 2, precision: 4 } } }],
-            ["the wallet knows no such token", resources("122.0000"), { data: { token: null } }],
+            ["no threshold", row({ bufferCapacityUnits: "1", autoFillThresholdPercent: null })],
+            ["a threshold that is none", row({ bufferCapacityUnits: "1", autoFillThresholdPercent: 101 })],
+            ["no token", row({ bufferCapacityUnits: "1" }, { enabled: true, token: null })],
         ];
-        for (const [name, vserver, ...wallet] of cases) {
-            const read = await (wallet.length ? readAutoFill("alice", answers(vserver, wallet[0]).ask) : readAutoFill("alice", answers(vserver).ask));
-            expect(!read.ok && read.why, name).toMatch(unasked);
+        for (const [name, units] of cases) {
+            const read = await readAutoFill("alice", node({ units }).ask);
+            expect(!read.ok && read.why, name).toMatch(/the network could not be asked/);
         }
-        const read = await readAutoFill("Not An Account", answers(resources("122.0000")).ask);
-        expect(!read.ok && read.why).toMatch(unasked);
+        const read = await readAutoFill("Not An Account", node({ units: row({ bufferCapacityUnits: "1" }) }).ask);
+        expect(!read.ok && read.why).toMatch(/the network could not be asked/);
     });
     it("says a network that does not bill does not bill", async () => {
         for (const config of [{ enabled: false, token: 1 }, null]) {
-            const read = await readAutoFill("alice", answers(resources("122.0000", 20, config)).ask);
+            const read = await readAutoFill("alice", node({ units: row({ bufferCapacityUnits: "1" }, config) }).ask);
             expect(!read.ok && read.why).toMatch(/does not bill/);
         }
+    });
+});
+
+describe("the pinned memo is the resource app's client plugin's ONE constant", () => {
+    it("FUEL_MEMO is the text of `REFILL_MEMO` in vserver's client plugin, and its top_up writes that constant", () => {
+        const source = readFileSync(new URL("../../../../../system/VirtualServer/client-plugin/src/lib.rs", import.meta.url), "utf8");
+        const constant = /^pub const REFILL_MEMO: &str = "([^"\\]*)";$/m.exec(source);
+        expect(constant?.[1]).toBe(FUEL_MEMO);
+        // The automatic refill passes the constant to the wallet's `refuel`, and no literal.
+        const topUp = source.slice(source.indexOf("async fn top_up("));
+        expect(topUp.slice(0, topUp.indexOf("\n    }\n"))).toMatch(/wallet\.refuel\(tx, token, missing\.to_string\(\), REFILL_MEMO\.to_string\(\)\)/);
     });
 });

@@ -256,15 +256,19 @@ arguments, whoever made them:
 | 2 | `vserver` | `refresh_res` | none: the one byte `00` that packing no arguments gives | exactly that byte |
 
 Exactly these two, in this order, each sent by `u`; and no other action of `vserver` later
-in the transaction. The setting is read from the resource service
-(`getBillingConfig { enabled token }`, `userResources(account) { bufferCapacity
-autoFillThresholdPercent }`) only when there is a prefix. *The bound is an integer of the
-token's smallest unit.* The resource service's query gives the capacity only as a decimal's
-text today, so the billing token's precision is read explicitly from the wallet's service
-(`token(tokenId) { precision }`) and the text is scaled exactly: text whose digits after the
-point are not exactly the precision is refused, never guessed. (An integer field in
-`userResources` would make this one query and no text.) When the network cannot be asked,
-the refusal says that, not that auto-fill is off. *Why this is safe:* both actions
+in the transaction. The setting is read from the resource service, in one query
+(`getBillingConfig { enabled token }`, `userResources(account) { bufferCapacityUnits
+autoFillThresholdPercent }`), only when there is a prefix. *The bound is an integer of the
+token's smallest unit*, read from a field that is one (`bufferCapacityUnits`: a string that
+must be all digits; gofractally/psibase#2365), never from a decimal's text. On a node whose
+resource service lacks that field (it refuses the query, naming the field) the decimal
+`bufferCapacity` is read with the billing token's precision read explicitly from the
+wallet's service (`token(tokenId) { precision }`) and scaled exactly: text whose digits
+after the point are not exactly the precision is refused, and then a transaction that
+carries a refill is refused with that reason (one without a refill is not affected). When
+the network cannot be asked, the refusal says that, not that auto-fill is off. The memo is
+one constant of the resource app's client plugin (`REFILL_MEMO`), which a test holds equal
+to the pinned text. *Why this is safe:* both actions
 move the user's own tokens into the user's own fuel and raise the user's own limits, by an
 amount the user's own setting bounds; nobody else gains, and a user who has not turned
 auto-fill on is never refilled.
