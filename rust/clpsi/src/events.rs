@@ -5,8 +5,12 @@
 //! goes over this one connection, each under a number of its own.
 //!
 //! When what a subscription delivered can no longer be trusted to be
-//! complete, the subscription is ended with the reason, and whoever made it
-//! asks again:
+//! complete, the subscription is ended with the reason (a kind and a
+//! sentence: `psibase_client_plugin::kind`), and whoever made it asks
+//! again. A plugin may ask again at once: the wait before a node that is
+//! full is asked again (30 to 60 s, spread) is kept HERE, for every
+//! plugin, and a subscription asked for meanwhile is sent with the next
+//! connection:
 //! - the connection dropped (for any reason; the node closes one that reads
 //!   too slowly with 1008): connect again, with a growing pause;
 //! - the node is at its limit of subscribers (it answers the query, then
@@ -18,6 +22,7 @@
 use crate::node::{Node, Socket};
 use futures_util::{SinkExt, StreamExt};
 use psibase::AccountNumber;
+use psibase_client_plugin::{failure, kind};
 use psio::{PsszPack, PsszUnpack};
 use std::collections::HashMap;
 use std::time::Duration;
@@ -145,7 +150,7 @@ pub enum Connection {
 #[derive(Debug)]
 pub enum Command {
     /// A query of `service`, and its events after the answer, as number `sub`.
-    Subscribe { sub: u32, service: String, query: String },
+    Subscribe { sub: u32, service: String, query: String, content_type: Option<String> },
     Unsubscribe { sub: u32 },
 }
 
@@ -162,6 +167,7 @@ pub enum Event {
 struct Wanted {
     service: String,
     query: String,
+    content_type: Option<String>,
     sent: bool,
 }
 
@@ -177,7 +183,7 @@ async fn send_query(socket: &mut Socket, sub: u32, wanted: &mut Wanted) -> anyho
             service,
             target: "/graphql".to_string(),
             method: None,
-            content_type: None,
+            content_type: wanted.content_type.clone(),
             body: Some(wanted.query.clone()),
             mask: None,
             kinds: None,
@@ -197,7 +203,7 @@ pub async fn run(node: Node, mut commands: mpsc::UnboundedReceiver<Command>, eve
     loop {
         // Why the connection ended, and how long to wait before the next.
         let (reason, not_live) = match node.connect_events().await {
-            Err(error) => (format!("{error:#}"), false),
+            Err(error) => (failure(kind::LOST, format!("{error:#}")), false),
             Ok(mut socket) => {
                 let ended = serve(&node, &mut socket, &mut commands, &events, &mut wanted, &mut failures).await;
                 let _ = socket.close(None).await;
@@ -211,7 +217,9 @@ pub async fn run(node: Node, mut commands: mpsc::UnboundedReceiver<Command>, eve
             let _ = events.send(Event::Ended { sub, reason: reason.clone() });
         }
         failures += 1;
-        let pause = if not_live { 10_000 } else { (500u64 << failures.min(5)).min(10_000) };
+        // A full node is asked again much later, and not by everybody it
+        // turned away at the same moment.
+        let pause = if not_live { 30_000 + jitter(30_000) } else { (500u64 << failures.min(5)).min(10_000) };
         let state =
             if not_live { Connection::NotLive(reason.clone()) } else { Connection::Reconnecting(reason.clone()) };
         if events.send(Event::State(state)).is_err() {
@@ -225,14 +233,23 @@ pub async fn run(node: Node, mut commands: mpsc::UnboundedReceiver<Command>, eve
                 _ = &mut sleep => break,
                 command = commands.recv() => match command {
                     None => return,
-                    Some(Command::Subscribe { sub, service, query }) => {
-                        wanted.insert(sub, Wanted { service, query, sent: false });
+                    Some(Command::Subscribe { sub, service, query, content_type }) => {
+                        wanted.insert(sub, Wanted { service, query, content_type, sent: false });
                     }
                     Some(Command::Unsubscribe { sub }) => { wanted.remove(&sub); }
                 },
             }
         }
     }
+}
+
+/// A number below `below`, different from one start of the program to the
+/// next and from one call to the next: enough to spread retries.
+fn jitter(below: u64) -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u64(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64));
+    hasher.finish() % below
 }
 
 enum Ended {
@@ -249,7 +266,7 @@ async fn serve(
     wanted: &mut HashMap<u32, Wanted>,
     failures: &mut u32,
 ) -> Ended {
-    let closed = |error: &dyn std::fmt::Display| Ended::Closed(format!("the connection dropped: {error}"), false);
+    let closed = |error: &dyn std::fmt::Display| Ended::Closed(failure(kind::LOST, format!("the connection dropped: {error}")), false);
     // Who is asking, then the node's own "a block became the head".
     let hello = EventSocketRequest {
         token: node.token.clone(),
@@ -273,16 +290,16 @@ async fn serve(
         tokio::select! {
             command = commands.recv() => match command {
                 None => return Ended::Shutdown,
-                Some(Command::Subscribe { sub, service, query }) => {
+                Some(Command::Subscribe { sub, service, query, content_type }) => {
                     // One subscription per service on a socket: a new one
                     // replaces the old, which is over.
                     let replaced: Vec<u32> =
                         wanted.iter().filter(|(_, w)| w.service == service).map(|(sub, _)| *sub).collect();
                     for old in replaced {
                         wanted.remove(&old);
-                        let _ = events.send(Event::Ended { sub: old, reason: "replaced by a newer subscription".into() });
+                        let _ = events.send(Event::Ended { sub: old, reason: failure(kind::HOST, "replaced by a newer subscription") });
                     }
-                    let mut want = Wanted { service, query, sent: false };
+                    let mut want = Wanted { service, query, content_type, sent: false };
                     if let Err(error) = send_query(socket, sub, &mut want).await {
                         wanted.insert(sub, want);
                         return closed(&error);
@@ -300,15 +317,15 @@ async fn serve(
             },
             message = socket.next() => {
                 let bytes = match message {
-                    None => return Ended::Closed("the connection dropped".into(), false),
+                    None => return Ended::Closed(failure(kind::LOST, "the connection dropped"), false),
                     Some(Err(error)) => return closed(&error),
                     Some(Ok(Message::Binary(bytes))) => bytes,
                     Some(Ok(Message::Close(frame))) => {
                         let (code, text) = frame.map(|f| (u16::from(f.code), f.reason.to_string())).unwrap_or((1005, String::new()));
                         return match code {
-                            1013 => Ended::Closed(format!("the node is busy ({text}): what is shown is not live"), true),
-                            1008 => Ended::Closed(format!("the node closed the connection ({text})"), false),
-                            _ => Ended::Closed(format!("the node closed the connection ({code} {text})"), false),
+                            1013 => Ended::Closed(failure(kind::NO_PLACE, format!("the node is busy ({text}): what is shown is not live")), true),
+                            1008 => Ended::Closed(failure(kind::TOO_SLOW, format!("the node closed the connection ({text})")), false),
+                            _ => Ended::Closed(failure(kind::LOST, format!("the node closed the connection ({code} {text})")), false),
                         };
                     }
                     Some(Ok(_)) => continue,
@@ -352,12 +369,12 @@ async fn serve(
                     }
                     EventSocketMessage::Reset(_) => {
                         for (sub, _) in wanted.drain() {
-                            let _ = events.send(Event::Ended { sub, reason: "the chain switched forks".into() });
+                            let _ = events.send(Event::Ended { sub, reason: failure(kind::RESET, "the chain switched forks") });
                         }
                     }
                     EventSocketMessage::Gap(gap) => {
                         if wanted.remove(&gap.sub).is_some() {
-                            let _ = events.send(Event::Ended { sub: gap.sub, reason: "the node no longer keeps the blocks since the answer".into() });
+                            let _ = events.send(Event::Ended { sub: gap.sub, reason: failure(kind::RESET, "the node no longer keeps the blocks since the answer") });
                         }
                     }
                 }

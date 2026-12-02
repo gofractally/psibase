@@ -1,0 +1,11 @@
+[package]
+name = "sites-client-api"
+description = "The interface of the sites service's client plugin: storing and removing a file of the user's site in a transaction it is handed"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../../rust/psibase_client_plugin" }

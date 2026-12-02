@@ -1,0 +1,104 @@
+#!/bin/bash
+# A chain to try clpsi on by hand: every app's client plugin and terminal
+# view served from its own site on the chain (no --dev), two funded
+# accounts, their keys in two clpsi vaults.
+#
+#   demo-chain.sh             boots it and leaves it running
+#   demo-chain.sh stop        stops the node
+#
+#   NODE    psinode, rust/release/psibase, share/psibase/packages   [~/psibase-clpsi-node]
+#   MODULES what rust/clpsi/dev-build.sh made                       [/tmp/clpsi-dev]
+#   CLPSI   the clpsi binary                    [~/psibase-clpsi-target/rust/release/clpsi]
+#   PORT    [8693]     CHAIN  [/tmp/clpsi-demo-chain]
+#   HOMES   where the two vaults go: $HOMES-alice, $HOMES-bob       [~/.clpsi-demo]
+#   PASSPHRASE of both vaults                                       [demo]
+#
+# It ends by printing the commands to try.
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(cd "$HERE/../.." && pwd)
+NODE=${NODE:-$HOME/psibase-clpsi-node}
+MODULES=${MODULES:-/tmp/clpsi-dev}
+CLPSI=${CLPSI:-$HOME/psibase-clpsi-target/rust/release/clpsi}
+PORT=${PORT:-8693}
+CHAIN=${CHAIN:-/tmp/clpsi-demo-chain}
+HOMES=${HOMES:-$HOME/.clpsi-demo}
+PASSPHRASE=${PASSPHRASE:-demo}
+PSIBASE="$NODE/rust/release/psibase"
+API=(-a http://psibase.localhost/ --proxy "unix:$CHAIN/socket")
+
+stop() {
+    if [ -f "$CHAIN/psinode.pid" ]; then kill "$(cat "$CHAIN/psinode.pid")" 2>/dev/null || true; sleep 1; fi
+}
+if [ "${1:-}" = stop ]; then stop; exit 0; fi
+for f in "$CLPSI" "$PSIBASE" "$MODULES/tokens2/client-plugin.wasm" "$MODULES/tokens2/cli.view.wasm" \
+         "$MODULES/symbol/client-plugin.wasm" "$MODULES/nft/client-plugin.wasm" "$MODULES/sites/client-plugin.wasm" \
+         "$MODULES/profiles/client-plugin.wasm" "$(dirname "$CLPSI")/vault.wasm"; do
+    [ -e "$f" ] || { echo "missing: $f (rust/clpsi/dev-build.sh makes the modules and clpsi)" >&2; exit 1; }
+done
+
+stop
+mkdir -p /tmp/trash
+# Never deleted: moved where it can be looked at.
+[ -e "$CHAIN" ] && mv "$CHAIN" "/tmp/trash/$(basename "$CHAIN")-$(date +%s)"
+for who in alice bob; do
+    [ -e "$HOMES-$who" ] && mv "$HOMES-$who" "/tmp/trash/$(basename "$HOMES")-$who-$(date +%s)"
+done
+
+echo "booting a chain in $CHAIN on port $PORT"
+bash "$ROOT/tools/page-load/boot-chain.sh" "$NODE" "$PORT" "$CHAIN" > /dev/null
+push() { "$PSIBASE" push - "${API[@]}" > /dev/null; }
+"$PSIBASE" install --package-source "$NODE/share/psibase/packages" --local -y XIndex XEvents "${API[@]}" > /dev/null
+"$PSIBASE" install --package-source "$NODE/share/psibase/packages" -y Tokens2 "${API[@]}" > /dev/null
+echo '[{"sender":"prod","service":"genesis","method":"set_sponsor","data":{"account":"prod","enabled":true}}]' | push
+
+# Each app's modules onto its own site. Billing is on: an app's account
+# needs fuel to store its files.
+for app in tokens2 profiles symbol nft sites; do
+    echo "[{\"sender\":\"prod\",\"service\":\"tokens2\",\"method\":\"transfer\",\"data\":{\"token_id\":1,\"from\":{\"trustee\":\"prod\",\"beneficiary\":\"prod\",\"kind\":0,\"tag\":\"\"},\"to\":{\"trustee\":\"vserver\",\"beneficiary\":\"$app\",\"kind\":2,\"tag\":\"\"},\"amount\":{\"value\":100000000},\"memo\":\"fuel\",\"data\":\"\",\"requireAck\":false}}]" | push
+    for file in client-plugin.wasm cli.view.wasm; do
+        [ -e "$MODULES/$app/$file" ] || continue
+        "$PSIBASE" upload -S "$app" -t application/wasm "$MODULES/$app/$file" "/$file" "${API[@]}" > /dev/null
+        echo "  $app/$file  $(shasum -a 256 "$MODULES/$app/$file" | cut -c1-16)…  on $app's site"
+    done
+done
+
+# Two accounts, each with its key in a vault of its own, funded as a
+# sign-up is (100 PSI and fuel).
+for who in alice bob; do
+    export CLPSI_HOME="$HOMES-$who" CLPSI_PASSPHRASE="$PASSPHRASE"
+    "$CLPSI" "${API[@]}" key generate "$who" > "$CHAIN/$who.pub"
+    "$PSIBASE" create -k "$CHAIN/$who.pub" "$who" "${API[@]}" > /dev/null
+    echo "[{\"sender\":\"prod\",\"service\":\"genesis\",\"method\":\"welcome\",\"data\":{\"account\":\"$who\"}}]" | push
+    "$CLPSI" "${API[@]}" login "$who" > /dev/null
+    echo "  $who: funded, key in the vault $CLPSI_HOME (passphrase: $PASSPHRASE)"
+done
+unset CLPSI_HOME CLPSI_PASSPHRASE
+
+cat <<TRY
+
+The chain runs (pid $(cat "$CHAIN/psinode.pid")). Two terminals:
+
+  CLPSI_HOME=$HOMES-alice $CLPSI          # alice: the home screen; 1 opens the wallet
+  CLPSI_HOME=$HOMES-bob   $CLPSI tokens2  # bob: straight into the wallet
+
+In alice's wallet:  s  sends (bob 5, Enter on the last field; the vault's passphrase
+is asked once: $PASSPHRASE).  In bob's:  2  is Waiting,  a  accepts.
+  5  Issuer:  n  a new token;  m  mint;  y  buy a symbol (the price is shown first;
+     clpsi then asks, with the transaction's arguments decoded: it crosses apps)
+  6  Permissions    F1  back to the home screen (its numbers open Profiles, the symbol market)
+One app asking another for your data (the wallet asks Profiles for a display name):
+  as alice, on the home screen open profiles,  e  and give a display name
+  as alice, in the wallet,  s  bob 1 ... with a transfer that waits:  :send is plain; use the
+     command line of a script:  CLPSI_HOME=$HOMES-alice CLPSI_PASSPHRASE=$PASSPHRASE $CLPSI call tokens2 send \\
+       '{"token":1,"to":"bob","amount":"1","memo":"hello","require_ack":true}'
+  as bob, in the wallet,  2  (Waiting): clpsi brings PROFILES' own view to the front, its title
+     bar in its own colour naming tokens2;  a  allows,  d  declines,  F1  leaves it undecided.
+     Allowed: back in the wallet, "alice (Alice ...)". Open profiles as bob:  x  takes it back.
+  :  a command line (:send bob 1 psi tea   :price cat   :icon cat ~/some.png)
+From a script, as alice:
+  CLPSI_HOME=$HOMES-alice $CLPSI apps
+  CLPSI_HOME=$HOMES-alice CLPSI_PASSPHRASE=$PASSPHRASE $CLPSI call tokens2 balances '{"page":{"first":10}}'
+  CLPSI_HOME=$HOMES-alice $CLPSI describe tokens2 --typescript
+Stop it:  $0 stop   (with the same CHAIN)
+TRY

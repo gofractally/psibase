@@ -13,10 +13,39 @@ use psibase_client_plugin::term::{self, Key, Mouse};
 use std::io::Write;
 use std::time::{Duration, Instant};
 
+/// How a run on the terminal ended.
+pub enum Outcome {
+    /// The user left.
+    Quit,
+    /// The user asked to be somebody else (`None`: nobody). One user per
+    /// broker: the caller ends this session and starts another.
+    Switch(Option<String>),
+}
+
+/// clpsi on the terminal: the apps that are open (their plugins and views
+/// all live), the one in front, and clpsi's own frame around it. With no
+/// app in front it shows its home: the apps there are, and who could sign
+/// in.
 pub struct App {
     pub driver: Driver,
-    service: String,
-    view: String,
+    /// The apps that have a terminal view: what the home screen lists.
+    available: Vec<String>,
+    /// The apps whose view was started.
+    open: Vec<String>,
+    /// The app in front; none: the home screen.
+    front: Option<String>,
+    /// Opened as `clpsi <app>`: when its view is done, so is clpsi.
+    direct: bool,
+    home_selected: usize,
+    /// What an app in the background said last, and which app.
+    notice: String,
+    /// A view that is in front because its plugin asked for it, for a
+    /// decision about its app's data that another app's call needs; and
+    /// what was in front before.
+    presenting: Option<(psibase_broker::Presentation, Option<String>)>,
+    /// Requests whose presentation the user left undecided: not brought
+    /// up again in this run (they wait in their app).
+    left: std::collections::HashSet<(String, String)>,
     network: String,
     size: (u16, u16),
     selected: usize,
@@ -24,23 +53,145 @@ pub struct App {
 }
 
 impl App {
-    /// Starts an app: its client plugin, then its view.
-    pub fn start(mut driver: Driver, service: &str, network: &str, size: (u16, u16)) -> Result<App> {
-        let plugin = driver.apps.plugin(service)?.start()?;
-        driver.broker.add_plugin(service, Box::new(plugin));
-        let view = driver.apps.view(service)?.start()?;
-        driver.broker.add_view(service, Box::new(view));
+    /// `first`: the app to open at once; none: the home screen.
+    pub fn start(driver: Driver, first: Option<&str>, available: Vec<String>, network: &str, size: (u16, u16)) -> Result<App> {
+        let mut driver = driver;
+        // A terminal is open: a view can be brought to the front.
+        driver.can_present = true;
         let mut app = App {
             driver,
-            service: service.to_string(),
-            view: view_address(service),
+            available,
+            open: Vec::new(),
+            front: None,
+            direct: first.is_some(),
+            home_selected: 0,
+            notice: String::new(),
+            presenting: None,
+            left: std::collections::HashSet::new(),
             network: network.to_string(),
-            size: (0, 0),
+            size,
             selected: 0,
             typed: String::new(),
         };
-        app.resize(size);
+        if let Some(service) = first {
+            app.open(service)?;
+        }
         Ok(app)
+    }
+
+    /// Brings an app to the front, starting its client plugin and its view
+    /// if this is the first time. What was in front stays live behind it.
+    pub fn open(&mut self, service: &str) -> Result<()> {
+        if !self.open.iter().any(|open| open == service) {
+            if !self.driver.broker.has(service) {
+                let plugin = self.driver.apps.plugin(service)?.start()?;
+                self.driver.broker.add_plugin(service, Box::new(plugin));
+            }
+            let view = self.driver.apps.view(service)?.start()?;
+            self.driver.broker.add_view(service, Box::new(view));
+            // What its plugin tells its views is also clpsi's to hear: a
+            // notice is shown on the frame while the app is in the background.
+            self.driver.broker.listen(service);
+            self.open.push(service.to_string());
+        }
+        self.front = Some(service.to_string());
+        self.notice.clear();
+        let (_, _, cols, rows) = screen::view_region(self.size.0, self.size.1);
+        self.driver.broker.notify(&view_address(service), "resize", psio::to_pssz(&(cols, rows)));
+        self.settle();
+        Ok(())
+    }
+
+    fn view(&self) -> Option<String> {
+        self.front.as_deref().map(view_address)
+    }
+
+    /// Carries messages, then hears what plugins told their views: a
+    /// `notice(text)` from an app that is not in front goes on the frame.
+    pub fn settle(&mut self) {
+        self.driver.settle();
+        for message in self.driver.broker.take_outside() {
+            if message.in_reply_to.is_some() || message.method != "notice" {
+                continue;
+            }
+            let app = psibase_client_plugin::envelope::app_of(&message.from).to_string();
+            if self.front.as_deref() == Some(app.as_str()) {
+                continue;
+            }
+            if let Ok((text,)) = psio::from_pssz::<(String,)>(&message.body) {
+                self.notice = format!("{app}: {text}");
+            }
+        }
+        // A plugin asked for its own app's view, for a decision: the view
+        // comes to the front and is told which request; clpsi's frame
+        // says who asked. Input goes to that view: the decision is its
+        // app's to explain and to take.
+        while let Some(presentation) = self.driver.presentations.pop_front() {
+            let already = self.presenting.as_ref().map_or(false, |(p, _)| p.app == presentation.app && p.request == presentation.request);
+            if already {
+                continue;
+            }
+            if self.left.contains(&(presentation.app.clone(), presentation.request.clone())) {
+                // The user walked away from this one: it waits in its app.
+                self.driver.broker.end_presentation(&presentation.app, &presentation.request);
+                self.driver.settle();
+                continue;
+            }
+            // One at a time: an earlier one that was not decided is over.
+            self.leave_presentation();
+            let back = self.front.clone();
+            match self.open(&presentation.app) {
+                Ok(()) => {
+                    let body = psio::to_pssz(&(presentation.route.clone(), presentation.request.clone()));
+                    self.driver.broker.notify(&view_address(&presentation.app), "present", body);
+                    self.presenting = Some((presentation, back));
+                    self.driver.settle();
+                }
+                Err(error) => {
+                    crate::dev_log(&format!("{} could not be presented: {error:#}", presentation.app));
+                    self.front = back;
+                    self.driver.broker.end_presentation(&presentation.app, &presentation.request);
+                    self.driver.settle();
+                }
+            }
+        }
+        // The decision is made: back to where the user was.
+        while let Some(done) = self.driver.dismissed.pop_front() {
+            if self.presenting.as_ref().map_or(false, |(p, _)| p.app == done.app && p.request == done.request) {
+                let (_, back) = self.presenting.take().unwrap();
+                self.front = back;
+            }
+        }
+        // A view said it is done: back to the home screen, or out.
+        if let Some(done) = self.driver.view_done.take() {
+            if self.presenting.as_ref().map_or(false, |(p, _)| p.app == done) {
+                // The user left the presented view without deciding.
+                self.leave_presentation();
+            } else if self.direct {
+                self.driver.quit = true;
+            } else if self.front.as_deref() == Some(done.as_str()) {
+                self.front = None;
+            }
+        }
+    }
+
+    /// The user left a presented view without deciding (or another one
+    /// takes its place): back to where they were. The call that needed
+    /// the decision is delivered to the plugin once more, which says
+    /// again that the user has to decide; the request stays on its record.
+    fn leave_presentation(&mut self) {
+        if let Some((presentation, back)) = self.presenting.take() {
+            self.front = back;
+            self.left.insert((presentation.app.clone(), presentation.request.clone()));
+            self.driver.broker.end_presentation(&presentation.app, &presentation.request);
+            self.driver.settle();
+        }
+    }
+
+    pub async fn step(&mut self, limit: Duration) -> bool {
+        let handled = self.driver.step(limit).await;
+        self.settle();
+        handled
     }
 
     pub fn resize(&mut self, size: (u16, u16)) {
@@ -49,16 +200,33 @@ impl App {
         }
         self.size = size;
         let (_, _, cols, rows) = screen::view_region(size.0, size.1);
-        self.driver.broker.notify(&self.view, "resize", psio::to_pssz(&(cols, rows)));
-        self.driver.settle();
+        for service in self.open.clone() {
+            self.driver.broker.notify(&view_address(&service), "resize", psio::to_pssz(&(cols, rows)));
+        }
+        self.settle();
     }
 
     /// A key: to the open question if there is one, and to nobody else then;
-    /// otherwise to the view.
+    /// clpsi's own (F1: the home screen); otherwise to the view in front.
     pub fn key(&mut self, key: Key) {
         let Some(question) = self.driver.question() else {
-            self.driver.broker.notify(&self.view, "key", psio::to_pssz(&(key,)));
-            self.driver.settle();
+            if key.code == "F1" && self.presenting.is_some() {
+                // Out of the presented view, undecided.
+                self.leave_presentation();
+                self.settle();
+                return;
+            }
+            if key.code == "F1" && !self.direct {
+                self.front = None;
+                return;
+            }
+            match self.view() {
+                Some(view) => {
+                    self.driver.broker.notify(&view, "key", psio::to_pssz(&(key,)));
+                    self.settle();
+                }
+                None => self.home_key(&key),
+            }
             return;
         };
         let choices = question.choices().len();
@@ -96,6 +264,44 @@ impl App {
             self.selected = 0;
             self.typed.clear();
             self.driver.answer(answer);
+            self.settle();
+        }
+    }
+
+    /// The home screen's keys: an app by its row or its number; `u`: the
+    /// next account of the vault; `o`: sign out; `q`: leave.
+    fn home_key(&mut self, key: &Key) {
+        let count = self.available.len();
+        match key.code.as_str() {
+            "q" => self.driver.quit = true,
+            "Up" | "k" => self.home_selected = self.home_selected.saturating_sub(1),
+            "Down" | "j" => self.home_selected = (self.home_selected + 1).min(count.saturating_sub(1)),
+            "Enter" => self.open_listed(self.home_selected),
+            "u" => {
+                let accounts = self.driver.accounts();
+                if let Some(next) = next_account(&accounts, &self.driver.user) {
+                    self.driver.switch = Some(Some(next));
+                    self.driver.quit = true;
+                }
+            }
+            "o" if !self.driver.user.is_empty() => {
+                self.driver.switch = Some(None);
+                self.driver.quit = true;
+            }
+            code => {
+                if let Some(n) = code.chars().next().and_then(|c| c.to_digit(10)).filter(|n| *n >= 1 && *n as usize <= count) {
+                    self.open_listed(n as usize - 1);
+                }
+            }
+        }
+    }
+
+    fn open_listed(&mut self, index: usize) {
+        let Some(service) = self.available.get(index).cloned() else { return };
+        self.home_selected = index;
+        if let Err(error) = self.open(&service) {
+            self.notice = format!("{service} could not be opened: {error:#}");
+            self.front = None;
         }
     }
 
@@ -107,24 +313,99 @@ impl App {
         if x < vx || y < vy || x >= vx + cols || y >= vy + rows {
             return;
         }
-        let mouse = Mouse { kind: kind.to_string(), x: x - vx, y: y - vy };
-        self.driver.broker.notify(&self.view, "mouse", psio::to_pssz(&(mouse,)));
-        self.driver.settle();
+        match self.view() {
+            Some(view) => {
+                let mouse = Mouse { kind: kind.to_string(), x: x - vx, y: y - vy };
+                self.driver.broker.notify(&view, "mouse", psio::to_pssz(&(mouse,)));
+                self.settle();
+            }
+            // The home screen: a click on an app's row opens it.
+            None if kind == "down" => {
+                if let Some(index) = (y - vy).checked_sub(HOME_FIRST_ROW).map(usize::from).filter(|i| *i < self.available.len()) {
+                    self.open_listed(index);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// The home screen, as a frame: clpsi draws it as a view draws its own.
+    fn home(&self) -> term::Frame {
+        let (_, _, cols, rows) = screen::view_region(self.size.0, self.size.1);
+        let mut runs = Vec::new();
+        let mut line = |y: u16, text: String, fg: term::Color, style: u16| {
+            runs.push(term::Run { x: 2, y, text, fg, bg: 0, style });
+        };
+        line(1, "Your apps".to_string(), 15, term::style::BOLD);
+        if self.available.is_empty() {
+            line(HOME_FIRST_ROW, "No app with a terminal view was found. (`clpsi apps` says what there is.)".to_string(), 9, 0);
+        }
+        for (i, service) in self.available.iter().enumerate() {
+            let open = self.open.iter().any(|o| o == service);
+            let mark = if i == self.home_selected { "▸" } else { " " };
+            let text = format!("{mark} {}  {service:<14}{}", i + 1, if open { "open, live in the background" } else { "" });
+            line(HOME_FIRST_ROW + i as u16, text, 0, if i == self.home_selected { term::style::BOLD } else { 0 });
+        }
+        let below = HOME_FIRST_ROW + self.available.len().max(1) as u16 + 1;
+        let accounts = self.driver.accounts();
+        let who = if self.driver.user.is_empty() { "nobody is signed in".to_string() } else { format!("signed in as {}", self.driver.user) };
+        line(below, format!("Accounts: {who}"), 15, term::style::BOLD);
+        let others: Vec<&String> = accounts.iter().filter(|a| **a != self.driver.user).collect();
+        let text = match others.len() {
+            0 => "No other account's key is in the vault (`clpsi key import`).".to_string(),
+            _ => format!("Also in the vault: {}.  u switches to the next.", others.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(", ")),
+        };
+        line(below + 1, text, 9, 0);
+        term::Frame { cols, rows, runs, cursor: None }
     }
 
     pub fn grid(&self) -> Grid {
+        let home;
+        let (name, frame, hint) = match &self.front {
+            Some(service) => (
+                service.as_str(),
+                self.driver.frames.get(service),
+                self.driver.hints.get(service).map(String::as_str).unwrap_or(""),
+            ),
+            None => {
+                home = self.home();
+                ("home", Some(&home), "↑↓ and Enter, or a number: open an app   u switch account   o sign out   q quit")
+            }
+        };
         let chrome = Chrome {
-            app: &self.service,
+            app: name,
             user: &self.driver.user,
             network: &self.network,
             connection: &self.driver.connection,
             block: self.driver.head.map(|h| h.block),
-            hint: self.driver.hints.get(&self.service).map(String::as_str).unwrap_or(""),
+            hint,
+            notice: &self.notice,
+            presenting: self.presenting.as_ref().map(|(p, _)| (p.asker.as_str(), p.app.as_str())),
+            leave: if self.presenting.is_some() {
+                "F1 back, undecided"
+            } else if self.direct || self.front.is_none() {
+                "Ctrl-C leaves"
+            } else {
+                "F1 apps  Ctrl-C leaves"
+            },
             question: self.driver.question(),
             selected: self.selected,
             typed: &self.typed,
         };
-        screen::compose(self.size.0, self.size.1, &chrome, self.driver.frames.get(&self.service))
+        screen::compose(self.size.0, self.size.1, &chrome, frame)
+    }
+}
+
+/// The row of the home screen its first app is on.
+const HOME_FIRST_ROW: u16 = 3;
+
+/// The account after `current` among those the vault has a key for.
+fn next_account(accounts: &[String], current: &str) -> Option<String> {
+    let others: Vec<&String> = accounts.iter().filter(|a| a.as_str() != current).collect();
+    let at = accounts.iter().position(|a| a == current);
+    match at {
+        Some(at) => accounts.iter().cycle().skip(at + 1).take(accounts.len()).find(|a| a.as_str() != current).cloned(),
+        None => others.first().map(|a| a.to_string()),
     }
 }
 
@@ -242,13 +523,13 @@ impl Drop for Restore {
     }
 }
 
-/// The app, full screen, until the user leaves it.
-pub async fn interactive(driver: Driver, service: &str, network: &str) -> Result<()> {
+/// clpsi, full screen, until the user leaves it (or asks to be somebody else).
+pub async fn interactive(driver: Driver, first: Option<&str>, available: Vec<String>, network: &str) -> Result<Outcome> {
     let size = crossterm::terminal::size()?;
     if size.0 == 0 || size.1 == 0 {
         bail!("this is not a terminal: for scripts there are `clpsi call` and `clpsi open --headless`");
     }
-    let mut app = App::start(driver, service, network, size)?;
+    let mut app = App::start(driver, first, available, network, size)?;
     crossterm::terminal::enable_raw_mode()?;
     let _restore = Restore;
     let mut out = std::io::stdout();
@@ -267,7 +548,10 @@ pub async fn interactive(driver: Driver, service: &str, network: &str) -> Result
     let mut shown: Option<Grid> = None;
     loop {
         if app.driver.quit {
-            return Ok(());
+            return Ok(match app.driver.switch.take() {
+                Some(to) => Outcome::Switch(to),
+                None => Outcome::Quit,
+            });
         }
         let grid = app.grid();
         if shown.as_ref() != Some(&grid) {
@@ -276,15 +560,15 @@ pub async fn interactive(driver: Driver, service: &str, network: &str) -> Result
         }
         // Whichever comes first: the terminal, or the network and the socket.
         tokio::select! {
-            _ = app.driver.step(Duration::from_millis(250)) => {}
+            _ = app.step(Duration::from_millis(250)) => {}
             event = rx.recv() => {
-                let Some(event) = event else { return Ok(()) };
+                let Some(event) = event else { return Ok(Outcome::Quit) };
                 if terminal_event(&mut app, event) {
-                    return Ok(());
+                    return Ok(Outcome::Quit);
                 }
                 while let Ok(event) = rx.try_recv() {
                     if terminal_event(&mut app, event) {
-                        return Ok(());
+                        return Ok(Outcome::Quit);
                     }
                 }
             }
@@ -324,7 +608,7 @@ fn terminal_event(app: &mut App, event: ct::Event) -> bool {
 async fn idle(app: &mut App, quiet: Duration, limit: Duration) {
     let end = Instant::now() + limit;
     while Instant::now() < end {
-        if !app.driver.step(quiet).await {
+        if !app.step(quiet).await {
             break;
         }
     }
@@ -335,6 +619,7 @@ async fn idle(app: &mut App, quiet: Duration, limit: Duration) {
 ///
 /// ```text
 /// a  :  Enter Esc Tab Up Down Left Right Backspace Space PageDown ...   a key
+/// F1                               clpsi's own: the home screen (the apps)
 /// text:alice                       the characters, one key each
 /// wait:500                         let 500 ms pass
 /// until:105.0000                   wait until the screen shows this text (at most 30 s)
@@ -342,15 +627,22 @@ async fn idle(app: &mut App, quiet: Duration, limit: Duration) {
 /// dump                             write the screen now
 /// colours                          write where clpsi's reserved colour is
 /// ```
-pub async fn headless(driver: Driver, service: &str, network: &str, size: (u16, u16), script: &str) -> Result<()> {
-    let mut app = App::start(driver, service, network, size)?;
+pub async fn headless(
+    driver: Driver,
+    first: Option<&str>,
+    available: Vec<String>,
+    network: &str,
+    size: (u16, u16),
+    script: &str,
+) -> Result<Outcome> {
+    let mut app = App::start(driver, first, available, network, size)?;
     let mut out = std::io::stdout();
     idle(&mut app, Duration::from_millis(150), Duration::from_secs(5)).await;
     for token in script.split_whitespace() {
         if let Some(ms) = token.strip_prefix("wait:") {
             let end = Instant::now() + Duration::from_millis(ms.parse()?);
             while Instant::now() < end {
-                app.driver.step(end - Instant::now()).await;
+                app.step(end - Instant::now()).await;
             }
         } else if let Some(text) = token.strip_prefix("until:").or_else(|| token.strip_prefix("gone:")) {
             let want = token.starts_with("until:");
@@ -361,7 +653,7 @@ pub async fn headless(driver: Driver, service: &str, network: &str, size: (u16, 
                     write!(out, "{}", app.grid().to_text())?;
                     bail!("the screen never {} `{text}`", if want { "showed" } else { "lost" });
                 }
-                app.driver.step(Duration::from_millis(100)).await;
+                app.step(Duration::from_millis(100)).await;
             }
         } else if token == "dump" {
             writeln!(out, "{}----", app.grid().to_text())?;
@@ -385,5 +677,8 @@ pub async fn headless(driver: Driver, service: &str, network: &str, size: (u16, 
         }
     }
     write!(out, "{}", app.grid().to_text())?;
-    Ok(())
+    Ok(match app.driver.switch.take() {
+        Some(to) => Outcome::Switch(to),
+        None => Outcome::Quit,
+    })
 }

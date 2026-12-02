@@ -4,12 +4,17 @@
 //! This is what lets a tool, a script or a web page use any client plugin
 //! with no code written for it, and with no packing of its own.
 //!
-//! In JSON, bytes (`Vec<u8>`) are a string of hex digits; an absent
-//! optional is `null`; arguments are an object by parameter name (or an
-//! array in order).
+//! The JSON is psio's interoperable form (I-JSON), the one a web page can
+//! read without losing anything: bytes (`Vec<u8>`) are ONE STRING OF HEX
+//! DIGITS (upper case when written; either case when read); a 64-bit
+//! integer is written as a string of digits (and read as that or as a
+//! number that fits 2^53); an absent optional is `null`; arguments are an
+//! object by parameter name (or an array in order). A file's content
+//! travels the same way: hex, twice its size. What bounds it is the
+//! method's own limit (an icon: 32 KiB) and a transaction's size.
 
 use anyhow::{anyhow, Result};
-use psio::json::Json;
+use psio::IJson as Json;
 use psio::pssz::schema_ir::{AnyType, AnyValue, Func, Schema};
 use psio::pssz_dynamic::json::{json_to_pssz, pssz_to_json};
 

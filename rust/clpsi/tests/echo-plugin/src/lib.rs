@@ -50,6 +50,22 @@ interface! {
         fn grab(handle: u64) -> String;
         /// Asks the user, and says what was chosen.
         fn ask(title: String, choices: Vec<String>) -> String;
+
+        // ---- as a shop: another app that takes payments through the wallet ----
+        /// Asks the user (through the wallet's plugin, which has the client
+        /// ask) for a standing permission. Whether it was given.
+        fn shop_ask(token: u32, each: String, total: String, days: u32) -> bool;
+        /// What the wallet says this app may take: "each / total / left".
+        fn shop_permission(token: u32) -> Option<String>;
+        /// Takes a payment under the standing permission. The transaction.
+        fn shop_charge(token: u32, amount: String, memo: String) -> String;
+        fn shop_give_up(token: u32);
+        /// The user's balances, as the wallet lets this app see them.
+        fn shop_balances() -> Vec<String>;
+        /// Emits `echoed(text, times)` to this app's views.
+        fn shout(text: String, times: u32);
+        /// Tries to reach the vault, which no module may: what came back.
+        fn poke_vault() -> String;
     }
 }
 
@@ -63,6 +79,10 @@ pub mod events {
 }
 
 struct Echo;
+
+fn wallet() -> tokens2_client_api::api::Proxy<Remote> {
+    tokens2_client_api::api::Proxy(Remote::new(tokens2_client_api::SERVICE))
+}
 
 impl ApiHandler for Echo {
     async fn echo(&self, text: String) -> Result<String> {
@@ -118,6 +138,32 @@ impl ApiHandler for Echo {
             Ok(applied) => Ok(format!("submitted {}", applied.id)),
             Err(error) => Ok(error.message().to_string()),
         }
+    }
+    async fn shop_ask(&self, token: u32, each: String, total: String, days: u32) -> Result<bool> {
+        wallet().request_permission(token, each, total, days).await
+    }
+    async fn shop_permission(&self, token: u32) -> Result<Option<String>> {
+        Ok(wallet().my_permission(token).await?.map(|p| format!("{} / {} / {}", p.each, p.total, p.left)))
+    }
+    async fn shop_charge(&self, token: u32, amount: String, memo: String) -> Result<String> {
+        Ok(wallet().pay(token, amount, memo, host::user()).await?.transaction)
+    }
+    async fn shop_give_up(&self, token: u32) -> Result<()> {
+        wallet().give_up(token).await
+    }
+    async fn shop_balances(&self) -> Result<Vec<String>> {
+        let page = wallet().balances_of_user(pcp::Page::first(20)).await?;
+        Ok(page.nodes().map(|b| format!("{} {}", b.balance, if b.symbol.is_empty() { format!("#{}", b.token_id) } else { b.symbol.to_uppercase() })).collect())
+    }
+    async fn poke_vault(&self) -> Result<String> {
+        match Remote::to("vault").call_raw("sign", vec![0; 32]).await {
+            Ok(bytes) => Ok(format!("the vault answered {} bytes", bytes.len())),
+            Err(error) => Ok(error.message().to_string()),
+        }
+    }
+    async fn shout(&self, text: String, times: u32) -> Result<()> {
+        events::api::Proxy(Notify::views()).echoed(text, times);
+        Ok(())
     }
     async fn ask(&self, title: String, choices: Vec<String>) -> Result<String> {
         let index = host::ask(host::Question { title, text: String::new(), choices: choices.clone() }).await?;
