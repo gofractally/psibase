@@ -33,27 +33,38 @@ a node whose `r-exchange` has no `/graphql`, every read here fails with the
 node's word. `rust/clpsi/tests/exchange_test.py` runs against a package built
 from that branch.
 
-## Nothing is live, and why (gaps in the service)
+## What is live, commands, and what comes next
 
-A client plugin is meant to hold tables kept current by its service's
-events. The exchange streams none: its nine events (`traded`, `liquidated`,
-`stoptraded`, `auctionwork`, `candle5s` … `candle1d`) are stored history
-with no audience, so the node sends them to nobody; and there is no event at
-all for a market being created, the relay's reserves moving, a book level
-changing, a position, a loan, a stop or the open bar. So:
-
-- a market, its book, executions, bars and positions are read when a view
-  asks (`open`, a list's page) and when the user says so (`refresh`);
-- every answer says the block it was read at, what is held is tagged with it,
-  and an answer of an earlier block never replaces what is held;
-- **nothing polls**; `summary().live` is `false`.
-
-The events the service needs are asked of its owner and belong to its port
-to `tokens2`: one `marketChanged` per action and level changes coalesced
-per action, to everybody; position changes to their owner; `traded` with
-its block's time so that the open bar is folded here. `market_changed` and
-`book_changed` (this plugin's events to its views) are raised today when a
-read comes back; they will be raised by those events, and no view changes.
+- **Live.** Opening a market subscribes to the service. The market's relay
+  and both sides of the book the plugin holds are changed by the service's
+  events (`marketChanged`, `levelsChanged`), and the trading balances that
+  were read (`funds`) by `fundsMoved`. `summary().live` says whether the
+  subscription is answered. Nothing polls. Executions, bars and the user's
+  position lists are pages read from the node; the plugin says when they
+  changed (`executed`, `positions_changed`) and reads made after an event are
+  of at least its block. (They are not yet kept from `positionChanged` row by
+  row; the arithmetic for that is in `../core` and held by a chain test.)
+- **Commands by `clpsi call`; the view shows; tickets in the view come
+  next.** Every action of the exchange is a method (`trade`, `limit`,
+  `cancel`, `settle`, `stop`, `cancel_stop`, `claim_stop`, `borrow`, `repay`,
+  `claim`, `lend`, `unlend`, `add_liquidity`, `remove_liquidity`, `liquidate`,
+  `renew`, `process`, `create_market`, `settle_all`), in the service's own
+  units (a token's smallest unit, prices in ticks):
+  `clpsi call exchange trade '{"market":1,"sell_base":true,"amount":50000,"min_output":1,"max_events":64}'`.
+  The terminal view has no order tickets yet: today `clpsi call` is the only
+  way to trade from a terminal, and the view shows the result as the events
+  arrive.
+- **Funds.** `deposit(token, amount, memo)` and `withdraw(...)` are one
+  transaction each, whose transfer the WALLET's plugin adds
+  (`deposit_into` / `withdraw_from`): it crosses apps, so the user is shown
+  it (`--yes` with `clpsi call`). A first deposit of a token also carries the
+  exchange's `offer`. What the exchange pays (proceeds, refunds, claims) is
+  in the trading balance, `funds(tokens)`, not in the wallet's balance: the
+  wallet shows it as held by the exchange, to withdraw. `wallet_balance`
+  asks the wallet's plugin, which asks the user once.
+- `settle_all(cursor)` claims a bounded stretch (16 rows) of what the user's
+  orders, liquidated loans and triggered stops would pay; nothing is claimed
+  implicitly before another action.
 
 ## The whole of it
 

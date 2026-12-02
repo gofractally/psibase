@@ -15,9 +15,17 @@ name = "exchange-client-plugin"
 version = "0.29.0"
 dependencies = [
  "exchange-client-api",
+ "exchange-core",
  "psibase_client_plugin",
  "psio",
  "serde_json",
+]
+
+[[package]]
+name = "exchange-core"
+version = "0.29.0"
+dependencies = [
+ "psio",
 ]
 
 [[package]]

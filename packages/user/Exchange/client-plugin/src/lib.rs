@@ -6,16 +6,25 @@
 //! what is held (`stamp`). Executions, bars and the user's positions are
 //! pages read from the node when asked for and not kept.
 //!
-//! Nothing here is live and nothing polls: the service streams no event
-//! (see the README, "Gaps"). A read happens when a view opens a market,
-//! asks for a page, or the user asks again (`refresh`).
+//! The opened market is FOLLOWED: opening it subscribes to the service
+//! (`live`), and the market's relay and the book that is held are then
+//! changed by the service's events, as are the trading balances that were
+//! read (`Funds`). Nothing polls. The lists that are not kept say when
+//! they changed (`executed`, `positions_changed`), and a read made after
+//! an event is of at least that event's block.
+//!
+//! Every action of the exchange is a command here (`act`): one
+//! transaction of the exchange's own service, or, for a deposit and a
+//! withdrawal, one the wallet's plugin adds the transfer to.
 
 pub use exchange_client_api as api;
 
+pub mod act;
+pub mod live;
 pub mod logic;
 pub mod query;
 
-use api::{events, ApiHandler, Candle, Level, Loan, Market, Order, Share, Stop, Summary, Token, Trade};
+use api::{events, ApiHandler, Candle, Funds, Level, Loan, Market, Order, Receipt, Settled, Share, Stop, Summary, Token, Trade, WalletBalance};
 use psibase_client_plugin::page::{Edge, PageInfo};
 use psibase_client_plugin::{self as pcp, host, kind, stamp, table, Batch, Connection, Error, Notify, Page, Result, Table};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
@@ -60,20 +69,36 @@ pub struct BookSide {
 }
 table!(BookSide, transient, u8, |row| row.bid as u8);
 
+/// A trading balance that was read, kept current by `fundsMoved`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Balance {
+    pub token: Token,
+    pub held: u64,
+    pub block: u32,
+}
+table!(Balance, transient, u32, |row| row.token.id);
+
 #[derive(Default)]
-struct State {
+pub(crate) struct State {
     /// The market whose book is held; 0 for none.
-    market: u64,
-    block: u32,
+    pub(crate) market: u64,
+    pub(crate) block: u32,
+    /// Which opening this is: a subscription of an earlier one stops.
+    pub(crate) epoch: u64,
+    /// The subscription of this opening was answered and has not ended.
+    pub(crate) live: bool,
+    /// The latest block an event or an own transaction was of: a read
+    /// made after it must be of at least this block.
+    pub(crate) floor: u32,
 }
 
 thread_local! {
-    static STATE: RefCell<State> = RefCell::new(State::default());
+    pub(crate) static STATE: RefCell<State> = RefCell::new(State::default());
 }
 
 struct Exchange;
 
-fn emit() -> events::api::Proxy<Notify> {
+pub(crate) fn emit() -> events::api::Proxy<Notify> {
     events::api::Proxy(Notify::views())
 }
 
@@ -83,8 +108,12 @@ fn failed(text: String) -> Error {
 
 /// A read of the service: the answer's `data` and the block it is of.
 /// (A client without stamped reads: the plain query, of no block.)
-async fn read(text: String) -> Result<(Value, Option<stamp::Stamp>)> {
-    let answer = match host::read(text.clone()).await {
+pub(crate) async fn read(text: String) -> Result<(Value, Option<stamp::Stamp>)> {
+    // After an event or an own transaction of block N, a read is of at
+    // least N (the client asks again while the node answers below it).
+    let floor = STATE.with(|s| s.borrow().floor);
+    let asked = if floor > 0 { host::read_at(text.clone(), floor).await } else { host::read(text.clone()).await };
+    let answer = match asked {
         Ok(answer) => answer,
         Err(error) if error.is_unknown_method() || error.kind() == kind::HOST => {
             stamp::Stamped { body: host::query(text).await?.into_bytes(), block: None }
@@ -95,13 +124,13 @@ async fn read(text: String) -> Result<(Value, Option<stamp::Stamp>)> {
     Ok((query::data(&body).map_err(failed)?, answer.block))
 }
 
-fn number(block: &Option<stamp::Stamp>) -> u32 {
+pub(crate) fn number(block: &Option<stamp::Stamp>) -> u32 {
     block.as_ref().map_or(0, |b| b.number)
 }
 
 /// Keeps a market that was read, unless what is held is newer. What is
 /// held afterwards.
-async fn keep(market: Market, block: &Option<stamp::Stamp>) -> Result<Market> {
+pub(crate) async fn keep(market: Market, block: &Option<stamp::Stamp>) -> Result<Market> {
     let table = Table::<Held>::new();
     if let Some(held) = table.get(&market.id).await? {
         if stamp::order(held.stamp.as_ref(), block.as_ref()) == stamp::Order::Older {
@@ -122,7 +151,7 @@ async fn keep(market: Market, block: &Option<stamp::Stamp>) -> Result<Market> {
 }
 
 /// A market's details: what is held, or a read.
-async fn market_of(id: u64) -> Result<Market> {
+pub(crate) async fn market_of(id: u64) -> Result<Market> {
     if let Some(held) = Table::<Held>::new().get(&id).await? {
         return Ok(held.market);
     }
@@ -158,7 +187,7 @@ async fn markets_of(ids: impl Iterator<Item = u64>) -> Result<std::collections::
     Ok(found)
 }
 
-async fn levels(bid: bool) -> Result<Vec<logic::RawLevel>> {
+pub(crate) async fn levels(bid: bool) -> Result<Vec<logic::RawLevel>> {
     let mut rows = Vec::new();
     let mut after: Option<String> = None;
     loop {
@@ -202,14 +231,11 @@ async fn put_side(market: u64, bid: bool, from: u32, connection: &Value, block: 
     Ok(())
 }
 
-/// The market and the first rows of both sides of its book, read at one
-/// block, in place of the book that was held.
-async fn open_market(id: u64) -> Result<Market> {
-    if id == 0 {
-        return Err(Error::new("a market is its number"));
-    }
-    let (data, block) = read(query::open(id, BOOK_ROWS)).await?;
-    let Some(market) = query::market_of(&data["market"], number(&block)) else {
+/// What `open`'s query answered, into the tables: the market and the
+/// first rows of both sides of its book, unless what is held of this
+/// market is of a later block.
+pub(crate) async fn take_open(id: u64, data: &Value, block: &Option<stamp::Stamp>) -> Result<(Market, bool)> {
+    let Some(market) = query::market_of(&data["market"], number(block)) else {
         return Err(Error::new(format!("there is no market {id}")));
     };
     // An answer older than the book that is held of this market (one that
@@ -217,22 +243,46 @@ async fn open_market(id: u64) -> Result<Market> {
     let held = Table::<BookSide>::new().get(&1).await?;
     if let Some(side) = held.filter(|side| side.market == id) {
         if stamp::order(side.stamp.as_ref(), block.as_ref()) == stamp::Order::Older {
-            return market_of(id).await;
+            return Ok((market_of(id).await?, false));
         }
     }
-    put_side(id, true, 0, &data["bids"], &block).await?;
-    put_side(id, false, 0, &data["asks"], &block).await?;
+    put_side(id, true, 0, &data["bids"], block).await?;
+    put_side(id, false, 0, &data["asks"], block).await?;
     let best = |side: &Value| query::rows(side).rows.iter().map(|(_, node)| query::level_of(node)).find(|l| l.active && l.outgoing > 0).map(|l| l.price);
     let mut market = market;
     (market.spread, market.spread_percent) = logic::spread(best(&data["bids"]), best(&data["asks"]), &market);
-    let market = keep(market, &block).await?;
-    STATE.with(|s| {
+    Ok((keep(market, block).await?, true))
+}
+
+/// The market and the first rows of both sides of its book, read at one
+/// block, in place of the book that was held.
+async fn open_market(id: u64) -> Result<Market> {
+    if id == 0 {
+        return Err(Error::new("a market is its number"));
+    }
+    let (data, block) = read(query::open(id, BOOK_ROWS)).await?;
+    let (market, taken) = take_open(id, &data, &block).await?;
+    if !taken {
+        return Ok(market);
+    }
+    let follow = STATE.with(|s| {
         let mut s = s.borrow_mut();
+        let another = s.market != id || !s.live;
         s.market = id;
         s.block = number(&block);
+        if another {
+            s.epoch += 1;
+            s.live = false;
+        }
+        another.then_some(s.epoch)
     });
     emit().market_changed(id);
     emit().book_changed(id);
+    // From here on the market is followed: one subscription for the
+    // market that is open, replaced when another is opened.
+    if let Some(epoch) = follow {
+        pcp::spawn(live::keep_following(id, epoch));
+    }
     Ok(market)
 }
 
@@ -287,7 +337,7 @@ fn connection_of<T>(connection: &Value, block: u32, had_after: bool, mut node: i
     }
 }
 
-fn signed_in() -> Result<String> {
+pub(crate) fn signed_in() -> Result<String> {
     let user = host::user();
     if user.is_empty() {
         return Err(Error::of(kind::NOT_SIGNED_IN, "sign in to see what is yours"));
@@ -296,7 +346,7 @@ fn signed_in() -> Result<String> {
 }
 
 /// The user's own lists are for this app's own view.
-fn own_view() -> Result<String> {
+pub(crate) fn own_view() -> Result<String> {
     if host::origin() != host::service() || !pcp::envelope::is_view(&host::sender()) {
         return Err(Error::new("a user's positions are shown by the exchange's own view"));
     }
@@ -343,7 +393,7 @@ impl ApiHandler for Exchange {
             let s = s.borrow();
             (s.market, s.block)
         });
-        Ok(Summary { user: host::user(), market, block, live: false })
+        Ok(Summary { user: host::user(), market, block, live: STATE.with(|s| s.borrow().live) })
     }
 
     async fn markets(&self, page: Page) -> Result<Connection<Market>> {
@@ -516,11 +566,81 @@ impl ApiHandler for Exchange {
     async fn liquidity(&self, market: u64, page: Page) -> Result<Connection<Share>> {
         own_list("liquidity", market, &page, |market, node| logic::liquidity(market, query::num(&node["shares"]) as u64)).await
     }
+
+    async fn funds(&self, tokens: Vec<u32>) -> Result<Vec<Funds>> {
+        act::funds(tokens).await
+    }
+    async fn wallet_balance(&self, token: u32) -> Result<WalletBalance> {
+        act::wallet_balance(token).await
+    }
+    async fn deposit(&self, token: u32, amount: u64, memo: String) -> Result<Receipt> {
+        act::deposit(token, amount, memo).await
+    }
+    async fn withdraw(&self, token: u32, amount: u64, memo: String) -> Result<Receipt> {
+        act::withdraw(token, amount, memo).await
+    }
+    async fn create_market(&self, base: u32, quote: u32, base_amount: u64, quote_amount: u64, base_lot: u64, quote_tick: u64) -> Result<Receipt> {
+        act::one("create", psio::to_pssz(&(base, quote, base_amount, quote_amount, base_lot, quote_tick))).await
+    }
+    async fn trade(&self, market: u64, sell_base: bool, amount: u64, min_output: u64, max_events: u32) -> Result<Receipt> {
+        act::one("trade", psio::to_pssz(&(market, sell_base, amount, min_output, max_events))).await
+    }
+    async fn limit(&self, market: u64, bid: bool, price: u64, amount: u64) -> Result<Receipt> {
+        act::one("limit", psio::to_pssz(&(market, bid, price, amount))).await
+    }
+    async fn cancel(&self, market: u64, bid: bool, price: u64) -> Result<Receipt> {
+        act::one("cancel", psio::to_pssz(&(market, bid, price))).await
+    }
+    async fn settle(&self, market: u64, bid: bool, price: u64) -> Result<Receipt> {
+        act::one("settle", psio::to_pssz(&(market, bid, price))).await
+    }
+    async fn stop(&self, market: u64, sell_base: bool, trigger: u64, amount: u64) -> Result<Receipt> {
+        act::one("stop", psio::to_pssz(&(market, sell_base, trigger, amount))).await
+    }
+    async fn cancel_stop(&self, generation: u64) -> Result<Receipt> {
+        act::one("cancelstop", psio::to_pssz(&(generation,))).await
+    }
+    async fn claim_stop(&self, generation: u64) -> Result<Receipt> {
+        act::one("claimstop", psio::to_pssz(&(generation,))).await
+    }
+    async fn borrow(&self, market: u64, long: bool, price: u64, units: u64) -> Result<Receipt> {
+        act::one("borrow", psio::to_pssz(&(market, long, price, units))).await
+    }
+    async fn repay(&self, market: u64, long: bool, price: u64, units: u64) -> Result<Receipt> {
+        act::one("repay", psio::to_pssz(&(market, long, price, units))).await
+    }
+    async fn claim(&self, market: u64, long: bool, price: u64) -> Result<Receipt> {
+        act::one("claim", psio::to_pssz(&(market, long, price))).await
+    }
+    async fn lend(&self, market: u64, base: bool, amount: u64) -> Result<Receipt> {
+        act::one("lend", psio::to_pssz(&(market, base, amount))).await
+    }
+    async fn unlend(&self, market: u64, base: bool, shares: u64) -> Result<Receipt> {
+        act::one("unlend", psio::to_pssz(&(market, base, shares))).await
+    }
+    async fn add_liquidity(&self, market: u64, shares: u64) -> Result<Receipt> {
+        act::one("addliq", psio::to_pssz(&(market, shares))).await
+    }
+    async fn remove_liquidity(&self, market: u64, shares: u64) -> Result<Receipt> {
+        act::one("remliq", psio::to_pssz(&(market, shares))).await
+    }
+    async fn liquidate(&self, market: u64, max_events: u32) -> Result<Receipt> {
+        act::one("liquidate", psio::to_pssz(&(market, max_events))).await
+    }
+    async fn renew(&self, market: u64) -> Result<Receipt> {
+        act::one("renew", psio::to_pssz(&(market,))).await
+    }
+    async fn process(&self, market: u64) -> Result<Receipt> {
+        act::one("process", psio::to_pssz(&(market,))).await
+    }
+    async fn settle_all(&self, cursor: String) -> Result<Settled> {
+        act::settle_all(cursor).await
+    }
 }
 
 psibase_client_plugin::export! {
     interfaces: [api::api::Tag, api::events::api::Tag],
-    tables: [Held, BookLevel, BookSide],
+    tables: [Held, BookLevel, BookSide, Balance],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&Exchange, &m.method, &m.body).await
     },

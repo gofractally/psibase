@@ -53,4 +53,10 @@ mod tests {
         assert_eq!((funds.kind, funds.tag.as_str()), (16, ""));
         assert_eq!(funds.trustee, crate::SERVICE);
     }
+    #[test]
+    fn the_shared_crate_knows_the_events_numbers() {
+        for (name, number) in exchange_core::events::NUMBERS {
+            assert_eq!(psibase::MethodNumber::from(name).value, number, "{name}");
+        }
+    }
 }

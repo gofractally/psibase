@@ -2,26 +2,36 @@
 """The exchange's client plugin and terminal view against a real node.
 
 Boots a chain of its own, installs the Exchange package beside the
-runtime's, seeds a market with the `psibase` tool (two tokens, a relay,
-resting orders on both sides, a few trades, a stop), and checks, through
-`clpsi call` and the headless terminal:
+runtime's, seeds a market with the `psibase` tool (two tokens2 tokens
+nobody can recall or change, a relay, resting orders on both sides, a few
+trades, a stop), and checks, through `clpsi call` and the headless terminal:
 
   X1  the reads: markets, a market opened with both sides of its book at one
       block, the book's pages and running totals, executions, bars, a
       token; every list a connection, forward or backward only as it says
-  X2  the stamp rule from outside: a read is of a block, a read after a
-      trade made elsewhere is of a later block and shows the trade (asked
-      for again, because the service streams no event: nothing is live)
+  X2  the events ARRIVE: an open session is told of another account's trade
+      (the service's public marketChanged) and of its own order (its own
+      positionChanged and fundsMoved), and what the plugin holds is changed
+      by them with no read asked for
   X3  the signed-in user's own lists (orders, stops, lending, liquidity),
       and that nobody else is answered them
-  X5  a request with no session: refused by the node (the host is not
+  X5  a request with no session: refused by the node (401: the host is not
       public); on a host THE TEST made public, the public fields answer and
       an account's own lists do not
   X4  the terminal view: the markets, a market's book with its executions,
       the chart of characters, the user's positions; keys and pointing
+  X6  every command, through `clpsi call exchange <method>`: for each family
+      (spot, limit/cancel/settle, stops, margin, lending, liquidity,
+      liquidate/process/renew, create_market, settle_all) one that succeeds
+      and one the service refuses in its own words
+  X7  funds: a deposit and a withdrawal, each ONE transaction made of the
+      wallet's plugin's transfer (deposit_into / withdraw_from) and shown to
+      the user because it crosses apps; the trading balance before and
+      after; the user's wallet balance asked of the wallet's plugin, which
+      the user allows for one account and refuses for another
 
 Usage:
-  exchange_test.py [--keep] [--from x5|x4]   (--from: on the chain a run with --keep left)
+  exchange_test.py [--keep] [--from x5|x4|x6|x7]   (--from: on the chain a run with --keep left)
 
 Environment (defaults in brackets):
   CLPSI          the clpsi binary   [~/psibase-exchange-clp-target/rust/release/clpsi]
@@ -125,7 +135,22 @@ def exchange(sender, method, data):
 
 
 def tokens(sender, method, data):
-    return {'sender': sender, 'service': 'tokens', 'method': method, 'data': data}
+    return {'sender': sender, 'service': 'tokens2', 'method': method, 'data': data}
+
+
+def own(account):
+    """An account's own balance, as an address of the token ledger."""
+    return {'trustee': account, 'beneficiary': account, 'kind': 0, 'tag': ''}
+
+
+def trading(account):
+    """What the exchange holds for an account: `exchange.<account>.16`."""
+    return {'trustee': 'exchange', 'beneficiary': account, 'kind': 16, 'tag': ''}
+
+
+def transfer(sender, token, source, to, units, memo='test'):
+    return tokens(sender, 'transfer', {'token_id': token, 'from': source, 'to': to, 'amount': q(units), 'memo': memo,
+                                       'data': '', 'requireAck': False})
 
 
 def seed():
@@ -144,27 +169,33 @@ def seed():
             break
         last = token
     base, quote = last + 1, last + 2
-    push([tokens('maker', 'create', {'precision': 8, 'max_issued_supply': q(10 ** 15)}),
-          tokens('maker', 'create', {'precision': 4, 'max_issued_supply': q(10 ** 15)})])
-    # A new token's ownership is an NFT offered to its creator, who takes it.
-    owned = graphql(alice, 'tokens', 'query{b:token(tokenId:"%d"){nftId} q:token(tokenId:"%d"){nftId}}' % (base, quote))
-    push([{'sender': 'maker', 'service': 'nft', 'method': 'debit', 'data': {'nftId': owned[side]['nftId'], 'memo': 'test'}} for side in 'bq'])
+    push([tokens('maker', 'create', {'precision': 8, 'max_issued': q(10 ** 15)}),
+          tokens('maker', 'create', {'precision': 4, 'max_issued': q(10 ** 15)})])
     push([tokens('maker', 'mint', {'token_id': base, 'amount': q(10 ** 12), 'memo': 'test'}),
           tokens('maker', 'mint', {'token_id': quote, 'amount': q(10 ** 13), 'memo': 'test'})])
     check(alice.call('exchange', 'token', {'id': base}) == {'id': base, 'symbol': '#%d' % base, 'precision': 8},
           'a token is read by its number: its precision, and its number where it has no symbol')
-    # Everybody's deposit is a credit to the exchange; the taker and alice
-    # are given theirs by the maker first.
-    for name in ('taker', 'alice'):
-        push([tokens('maker', 'credit', {'token_id': base, 'debitor': name, 'amount': q(10 ** 10), 'memo': 'test'}),
-              tokens('maker', 'credit', {'token_id': quote, 'debitor': name, 'amount': q(10 ** 11), 'memo': 'test'})])
-    push([tokens('taker', 'debit', {'token_id': base, 'creditor': 'maker', 'amount': q(10 ** 10), 'memo': 'test'}),
-          tokens('taker', 'debit', {'token_id': quote, 'creditor': 'maker', 'amount': q(10 ** 11), 'memo': 'test'})])
-    alice.act([tokens('alice', 'debit', {'token_id': base, 'creditor': 'maker', 'amount': q(10 ** 10), 'memo': 'test'}),
-               tokens('alice', 'debit', {'token_id': quote, 'creditor': 'maker', 'amount': q(10 ** 11), 'memo': 'test'})])
+    # Tokens nobody can recall or change (so that the market takes margin):
+    # unrecallable, and the NFT that carries each token's control burned.
+    owned = graphql(alice, 'tokens2', 'query{b:token(tokenId:%d){nft} q:token(tokenId:%d){nft}}' % (base, quote))
+    push([tokens('maker', 'setTokenConf', {'token_id': token, 'index': 0, 'enabled': True}) for token in (base, quote)])
+    push([{'sender': 'maker', 'service': 'nft', 'method': 'burn', 'data': {'nftId': owned[side]['nft']}} for side in 'bq'])
+    # Before the exchange offers a token nobody can deposit it: the token
+    # service refuses, in its own words. Anybody may have it offered.
+    refused = subprocess.run([wt.PSIBASE, 'push', '-', *wt.API], input=json.dumps([transfer('maker', base, own('maker'), trading('maker'), 1)]),
+                             capture_output=True, text=True)
+    check(refused.returncode != 0 and 'the trustee does not offer one' in refused.stderr,
+          'a deposit of a token the exchange has not offered is refused by the token service')
+    push([exchange('maker', 'offer', {'token': base}), exchange('maker', 'offer', {'token': quote})])
+    # The taker and alice accept the two tokens and are paid by the maker;
+    # then everybody deposits: one transfer into what the exchange holds
+    # for them.
+    for name, send in (('taker', push), ('alice', alice.act)):
+        send([tokens(name, 'setState', {'token_id': base, 'state': 1}), tokens(name, 'setState', {'token_id': quote, 'state': 1})])
+        push([transfer('maker', base, own('maker'), own(name), 10 ** 10), transfer('maker', quote, own('maker'), own(name), 10 ** 11)])
     for name, send in (('maker', push), ('taker', push), ('alice', alice.act)):
-        send([tokens(name, 'credit', {'token_id': base, 'debitor': 'exchange', 'amount': q(5 * 10 ** 9), 'memo': 'deposit'}),
-              tokens(name, 'credit', {'token_id': quote, 'debitor': 'exchange', 'amount': q(5 * 10 ** 10), 'memo': 'deposit'})])
+        send([transfer(name, base, own(name), trading(name), 5 * 10 ** 9, 'deposit'),
+              transfer(name, quote, own(name), trading(name), 5 * 10 ** 10, 'deposit')])
     push([exchange('maker', 'create', {'base': base, 'quote': quote, 'base_amount': BASE_RESERVE, 'quote_amount': QUOTE_RESERVE,
                                        'base_lot': LOT, 'quote_tick': TICK})])
     return base, quote
@@ -187,8 +218,8 @@ def x1_reads(alice, base, quote):
     push([exchange('maker', 'limit', {'market': market, 'bid': False, 'price': p, 'amount': LOT * 30}) for p in asks])
     opened = alice.call('exchange', 'open', {'market': market})
     check(opened['pair'] == '#%d/#%d' % (base, quote) and opened['price'] == '65,000' and opened['min_size'] == '0.0001'
-          and opened['price_step'] == '1' and opened['mode'] == 'Spot only' and not opened['funding_paused'],
-          'a market opened: its pair, the relay\'s price 65,000, its lot and step, spot only (%s)' % opened['pair'])
+          and opened['price_step'] == '1' and opened['mode'] == 'Margin enabled' and not opened['funding_paused'],
+          'a market opened: its pair, the relay\'s price 65,000, its lot and step, margin enabled (%s)' % opened['pair'])
     check(opened['spread'] == '200' and opened['spread_percent'] == '0.3076%',
           'the spread is the best ask less the best bid: 200, 0.3076%')
     check(opened['base_liquidity'] == '2' and opened['quote_liquidity'] == '130,000' and opened['block'] > 0,
@@ -216,8 +247,8 @@ def x1_reads(alice, base, quote):
         check('from its start' in (session.fails('book', {'market': market, 'bid': True, 'page': {'last': 3}}) or ''),
               'a book is read from its best price only: `last` is refused in words')
         summary = session.call('summary')
-        check(summary['market'] == market and summary['block'] == side['block'] and summary['live'] is False and summary['user'] == 'alice',
-              'the summary: which market is held, as of which block, and that nothing is live')
+        check(summary['market'] == market and summary['block'] >= side['block'] and summary['user'] == 'alice',
+              'the summary: which market is held and as of which block')
         first = session.call('open', {'market': market})['block']
     finally:
         session.close()
@@ -261,26 +292,51 @@ def x1_reads(alice, base, quote):
     return market
 
 
-def x2_stamps(alice, market):
-    print('X2  a read is of a block, and a later read is of a later block')
+def x2_events(alice, market, quote):
+    print('X2  the events arrive')
     session = alice.session('exchange')
     try:
         before = session.call('open', {'market': market})
-        # A trade made elsewhere moves the relay. No event tells the
-        # plugin (the service streams none): what it holds stays.
-        push([exchange('taker', 'trade', {'market': market, 'sell_base': False, 'amount': 500_000, 'min_output': 1, 'max_events': 64})])
-        time.sleep(2.5)
-        held = session.call('market', {'id': market})
-        check(held['block'] == before['block'] and held['price'] == before['price'],
-              'what the plugin holds is what it read, as of that block: nothing polls, nothing is live')
+        for _ in range(40):
+            if session.call('summary')['live']:
+                break
+            time.sleep(0.25)
+        check(session.call('summary')['live'] is True, 'an opened market is followed: the node answered the subscription')
+        funds = session.call('funds', {'tokens': [quote]})
+        check(len(funds) == 1 and funds[0]['held'] == 5 * 10 ** 10 and funds[0]['held_text'].startswith('5,000,000'),
+              'alice\'s trading balance: what she deposited (%s)' % funds[0]['held_text'])
         session.drain()
-        after = session.call('refresh')
-        check(after['block'] > before['block'] and after['y'] != before['y'] and after['price'] != before['price'],
-              'asked again: a later block (%d > %d) and the relay as the trade left it (%s)' % (after['block'], before['block'], after['price']))
-        changed = session.wait('market_changed')
-        check(int(changed.get('market', 0)) == market, 'the views are told what the plugin holds changed')
-        again = session.call('market', {'id': market})
-        check(again['block'] == after['block'] and again['price'] == after['price'], 'and it is what is held from then on')
+        # ANOTHER account trades. Nothing is asked of the node by this
+        # session: the service's public marketChanged changes what is held.
+        push([exchange('taker', 'trade', {'market': market, 'sell_base': False, 'amount': 500_000, 'min_output': 1, 'max_events': 64})])
+        changed = session.wait('market_changed', 20)
+        check(int(changed.get('market', 0)) == market, 'a public event arrived: the views are told the market changed')
+        held = session.call('market', {'id': market})
+        check(held['block'] > before['block'] and held['y'] != before['y'] and held['price'] != before['price'],
+              'what the plugin holds IS the relay as the other account\'s trade left it, with no read asked for: %s at block %d (was %s at %d)'
+              % (held['price'], held['block'], before['price'], before['block']))
+        executed = session.wait('executed', 20)
+        check(int(executed.get('market', 0)) == market, 'and that something executed (the executions and bars are asked for again)')
+        # Her OWN action: the owner's events (positionChanged, fundsMoved)
+        # reach her session, and the level she posted is in the book held.
+        session.drain()
+        session.call('limit', {'market': market, 'bid': True, 'price': 63_000, 'amount': 63_000 * TICK * 2})
+        # (The plugin tells its views in this order: book, positions, funds.)
+        session.wait('book_changed', 20)
+        session.wait('positions_changed', 20)
+        moved = session.wait('funds_changed', 20)
+        check(int(moved.get('token', 0)) == quote, 'her own events arrived: her position changed, and her funds in the quote token')
+        after = session.call('funds', {'tokens': [quote]})
+        check(after[0]['held'] == 5 * 10 ** 10 - 63_000 * TICK * 2, 'her trading balance is less what the order committed')
+        bids = session.call('book', {'market': market, 'bid': True, 'page': {'first': 10}})
+        check('63,000' in [e['node']['price'] for e in bids['edges']], 'the level she posted is in the book the plugin holds, put there by the event')
+        session.drain()
+        session.call('cancel', {'market': market, 'bid': True, 'price': 63_000})
+        session.wait('book_changed', 20)
+        session.wait('positions_changed', 20)
+        bids = session.call('book', {'market': market, 'bid': True, 'page': {'first': 10}})
+        check('63,000' not in [e['node']['price'] for e in bids['edges']], 'cancelled: the level left the book that is held')
+        check(session.call('funds', {'tokens': [quote]})[0]['held'] == 5 * 10 ** 10, 'and her funds are back in her trading balance')
     finally:
         session.close()
 
@@ -368,7 +424,7 @@ def x4_view(alice, market, base, quote):
     pair = '#%d/#%d' % (base, quote)
     screen = alice.headless('until:%s wait:300 dump' % pair)
     show('the markets', screen)
-    check(' 1 Markets ' in screen and '▸ %d' % market in screen and pair in screen and 'Spot only' in screen,
+    check(' 1 Markets ' in screen and '▸ %d' % market in screen and pair in screen and 'Margin enabled' in screen,
           'the markets: the tabs, the market\'s row with its pair, price and mode')
     screen = alice.headless('until:%s Enter until:spread until:Time wait:500 dump' % pair)
     show('a market\'s book', screen)
@@ -394,6 +450,120 @@ def x4_view(alice, market, base, quote):
     check('▸ %d' % market in frames[2], 'Esc goes back to the markets')
 
 
+def refused(user, method, args, words, what, yes=False):
+    """A command the service (or the token service) refuses, in its words."""
+    result = user.clpsi('call', 'exchange', method, json.dumps(args), *(['--yes'] if yes else []), ok=False)
+    check(result.returncode != 0 and words in result.stderr, '%s: refused in the service\'s words ("%s")' % (what, words))
+
+
+def x6_commands(alice, bob, market, base, quote):
+    print('X6  every command, by `clpsi call exchange <method>`')
+    do = lambda method, args: alice.call_applied('exchange', method, args)  # noqa: E731
+    held = lambda at=0: {f['token']['id']: f['held'] for f in alice.call('exchange', 'funds', {'tokens': [base, quote]}, at_least=at)}  # noqa: E731
+    before = held()
+    # Spot.
+    receipt, block = do('trade', {'market': market, 'sell_base': True, 'amount': LOT * 5, 'min_output': 1, 'max_events': 64})
+    after = held(block)
+    check(len(receipt['id']) == 64 and receipt['block'] == block and after[base] == before[base] - LOT * 5 and after[quote] > before[quote],
+          'trade: a market sale of 0.0005, applied in block %d; the base left her trading balance and the proceeds are IN it' % block)
+    refused(alice, 'trade', {'market': market, 'sell_base': True, 'amount': LOT, 'min_output': 10 ** 12, 'max_events': 64}, 'minimum output', 'trade below its minimum output')
+    # Limit, settle, cancel.
+    do('limit', {'market': market, 'bid': False, 'price': 67_000, 'amount': LOT * 4})
+    do('settle', {'market': market, 'bid': False, 'price': 67_000})
+    _, block = do('cancel', {'market': market, 'bid': False, 'price': 67_000})
+    # (Not the same cancel again: a transaction alike in everything is
+    # refused by the chain as a duplicate before the service is asked.)
+    refused(alice, 'cancel', {'market': market, 'bid': False, 'price': 67_001}, 'no order at this price', 'cancel where she has no order')
+    refused(alice, 'limit', {'market': market, 'bid': False, 'price': 67_000, 'amount': 1}, 'order smaller than execution lot', 'limit below one lot')
+    check(held(block)[base] == after[base], 'limit, settle, cancel: the order\'s base went out and came back')
+    # Stops.
+    _, block = do('stop', {'market': market, 'sell_base': True, 'trigger': 59_000, 'amount': LOT * 2})
+    # (Another process than the one that sent it: read at its block.)
+    stops = alice.call('exchange', 'stops', {'page': {'first': 10}}, at_least=block)
+    mine = [e['node'] for e in stops['edges'] if e['node']['trigger'] == '59,000']
+    check(len(mine) == 1 and mine[0]['status'] == 'armed', 'stop: armed at 59,000')
+    refused(alice, 'claim_stop', {'generation': mine[0]['generation']}, 'stop has not triggered', 'claim of a stop that has not triggered')
+    do('cancel_stop', {'generation': mine[0]['generation']})
+    refused(alice, 'cancel_stop', {'generation': mine[0]['generation'] + 10 ** 6}, 'no own stop position', 'cancel of a stop that is not hers')
+    # Lending and margin.
+    do('lend', {'market': market, 'base': False, 'amount': 10 ** 9})
+    refused(alice, 'unlend', {'market': market, 'base': False, 'shares': 10 ** 12}, 'lender shares', 'unlend of more shares than hers')
+    receipt, block = do('borrow', {'market': market, 'long': True, 'price': 50_000, 'units': 3})
+    loans = alice.call('exchange', 'loans', {'market': market, 'page': {'first': 10}}, at_least=block)
+    lent = alice.call('exchange', 'lending', {'market': market, 'page': {'first': 10}}, at_least=block)
+    check(len(loans['edges']) == 1 and loans['edges'][0]['node']['units'] == 3 and loans['edges'][0]['node']['active'] and len(lent['edges']) == 1,
+          'lend and borrow: her lending position, and 3 units borrowed against base (%s owed)' % loans['edges'][0]['node']['owed'])
+    refused(alice, 'borrow', {'market': market, 'long': True, 'price': 99_000, 'units': 1}, 'loan trigger must be beyond current price', 'borrow at a price already reached')
+    refused(alice, 'renew', {'market': market}, 'close credit before renewal', 'renew while credit is open')
+    do('claim', {'market': market, 'long': True, 'price': 50_000})
+    do('repay', {'market': market, 'long': True, 'price': 50_000, 'units': 3})
+    refused(alice, 'repay', {'market': market, 'long': True, 'price': 50_000, 'units': 1}, 'no loan', 'repay of a loan that is repaid')
+    do('unlend', {'market': market, 'base': False, 'shares': 10 ** 9})
+    # Liquidate, process, renew.
+    do('liquidate', {'market': market, 'max_events': 4})
+    refused(alice, 'liquidate', {'market': market, 'max_events': 1000}, 'event budget', 'liquidate beyond its event budget')
+    do('process', {'market': market})
+    do('renew', {'market': market})
+    refused(alice, 'process', {'market': 999}, 'unknown market', 'process of a market that does not exist')
+    # Liquidity.
+    do('add_liquidity', {'market': market, 'shares': 500})
+    do('remove_liquidity', {'market': market, 'shares': 500})
+    refused(alice, 'remove_liquidity', {'market': market, 'shares': 10 ** 12}, 'keep positive relay supply', 'remove more relay shares than hers')
+    # A market of her own.
+    _, block = do('create_market', {'base': base, 'quote': quote, 'base_amount': 10 ** 6, 'quote_amount': 65 * 10 ** 7, 'base_lot': 100, 'quote_tick': 1})
+    listed = alice.call('exchange', 'markets', {'page': {'first': 10}}, at_least=block)
+    check(len(listed['edges']) == 2, 'create_market: a second market, funded from her trading balances')
+    refused(alice, 'create_market', {'base': base, 'quote': base, 'base_amount': 10 ** 6, 'quote_amount': 10 ** 6, 'base_lot': 100, 'quote_tick': 1},
+            'market parameters', 'a market of a token against itself')
+    # settle_all: her resting bid at 64,000 is filled by the taker; what it
+    # earned is claimed by one bounded call, and the next finds nothing.
+    push([exchange('taker', 'trade', {'market': market, 'sell_base': True, 'amount': 3 * 10 ** 6, 'min_output': 1, 'max_events': 64})])
+    time.sleep(1.5)
+    before = held()
+    done, block = do('settle_all', {'cursor': ''})
+    check(done['claimed'] >= 1 and done['looked_at'] >= done['claimed'] and done['next'] == '' and done['receipt']['block'] == block,
+          'settle_all: looked at %d of her rows and claimed %d in one transaction' % (done['looked_at'], done['claimed']))
+    check(held(block)[base] > before[base], 'what her filled bid earned is in her trading balance')
+    again = alice.call('exchange', 'settle_all', {'cursor': ''}, at_least=block)
+    check(again['claimed'] == 0 and again['receipt'] is None, 'asked again: nothing to claim, and no transaction is sent')
+    # A command is the signed-in user's: bob has nothing to cancel of hers.
+    refused(bob, 'cancel', {'market': market, 'bid': True, 'price': 64_000}, 'no order at this price', 'bob cancelling alice\'s order')
+
+
+def x7_funds(alice, bob, base, quote):
+    print('X7  deposit, withdraw, and the wallet\'s balance')
+    held = lambda at=0: alice.call('exchange', 'funds', {'tokens': [base]}, at_least=at)[0]['held']  # noqa: E731
+    before = held()
+    # A deposit crosses apps (the wallet's plugin adds the transfer): the
+    # user is shown the transaction. Without their yes it is not sent.
+    asked = alice.clpsi('call', 'exchange', 'deposit', json.dumps({'token': base, 'amount': 12_345, 'memo': 'to trade'}), ok=False)
+    check(asked.returncode != 0 and held() == before, 'a deposit is not sent without the user\'s approval: %s' % asked.stderr.strip()[-70:])
+    receipt, block = alice.call_applied('exchange', 'deposit', {'token': base, 'amount': 12_345, 'memo': 'to trade'}, yes=True)
+    check(held(block) == before + 12_345 and receipt['block'] == block,
+          'deposit: ONE transaction (the wallet\'s deposit_into), applied in block %d; her trading balance is 12,345 units more' % block)
+    receipt, block = alice.call_applied('exchange', 'withdraw', {'token': base, 'amount': 2_345, 'memo': 'back'}, yes=True)
+    check(held(block) == before + 10_000, 'withdraw: ONE transaction (the wallet\'s withdraw_from); her trading balance is 2,345 units less')
+    refused(alice, 'withdraw', {'token': base, 'amount': 10 ** 15, 'memo': ''}, 'insufficient balance', 'a withdrawal of more than is held (the token service\'s words)', yes=True)
+    refused(alice, 'deposit', {'token': base, 'amount': 10 ** 15, 'memo': ''}, 'insufficient balance', 'a deposit of more than her wallet has', yes=True)
+    refused(alice, 'deposit', {'token': 9999, 'amount': 5, 'memo': ''}, 'there is no token 9999', 'a deposit of a token that does not exist', yes=True)
+    # The wallet balance is the wallet's to tell, with the user's word.
+    for user, allow in ((alice, True), (bob, False)):
+        first = user.clpsi('call', 'exchange', 'wallet_balance', json.dumps({'token': base}), ok=False)
+        check(first.returncode != 0, '%s: the exchange asking for the wallet balance needs the user\'s decision first (%s)'
+              % (user.name, first.stderr.strip()[-60:]))
+        waiting = user.call('tokens2', 'decisions', {'page': {'first': 10}})
+        ids = [e['node']['id'] for e in waiting['edges']]
+        check(len(ids) >= 1, '%s: the request is on record in the wallet, to be decided there' % user.name)
+        user.call('tokens2', 'decide', {'id': ids[-1], 'allow': allow})
+        again = user.clpsi('call', 'exchange', 'wallet_balance', json.dumps({'token': base}), ok=False)
+        if allow:
+            answer = json.loads(again.stdout)
+            check(again.returncode == 0 and answer['units'] > 0 and answer['text'],
+                  'allowed: the exchange is told alice\'s wallet balance of the token (%s)' % answer['text'])
+        else:
+            check(again.returncode != 0, 'refused: the exchange is told nothing of bob\'s wallet (%s)' % again.stderr.strip()[-60:])
+
+
 def main():
     resume = sys.argv[sys.argv.index('--from') + 1] if '--from' in sys.argv else ''
     for path in (wt.CLPSI, PSI, DEV + '/client-plugin.wasm', DEV + '/cli.view.wasm', wt.NODE + '/psinode'):
@@ -409,15 +579,19 @@ def main():
             bob.create()
             base, quote = seed()
             market = x1_reads(alice, base, quote)
-            x2_stamps(alice, market)
+            x2_events(alice, market, quote)
             x3_own(alice, bob, market, base, quote)
             json.dump({'base': base, 'quote': quote, 'market': market}, open(state, 'w'))
         else:
             kept = json.load(open(state))
             base, quote, market = kept['base'], kept['quote'], kept['market']
-        if resume != 'x4':
+        if resume not in ('x4', 'x6', 'x7'):
             x5_no_session(market)
-        x4_view(alice, market, base, quote)
+        if resume not in ('x6', 'x7'):
+            x4_view(alice, market, base, quote)
+        if resume != 'x7':
+            x6_commands(alice, bob, market, base, quote)
+        x7_funds(alice, bob, base, quote)
         print('\n%d checks passed' % wt.checks)
     finally:
         for user in wt.USERS:

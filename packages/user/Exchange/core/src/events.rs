@@ -240,3 +240,45 @@ impl Event {
         }
     }
 }
+
+/// The events' names as the chain numbers them (`MethodNumber`): what a
+/// subscriber finds at the head of an event's data. Held equal to the
+/// service's declarations by a test of the service
+/// (`custody::tests::the_shared_crate_knows_the_events_numbers`).
+pub const NUMBERS: [(&str, u64); 9] = [
+    ("marketChanged", 13840187117122490027),
+    ("marketCreated", 6962006286334824107),
+    ("levelsChanged", 13891459443190101868),
+    ("traded", 3226319937),
+    ("liquidated", 189460015303790),
+    ("stoptraded", 140749645292129),
+    ("stopBatch", 193727569863521),
+    ("positionChanged", 11535864955786057376),
+    ("fundsMoved", 229634399402967),
+];
+
+impl Event {
+    /// An event as a subscriber is sent it: the body the node delivers
+    /// (who emitted it, which event, its data), where the data is the
+    /// event's number and then its packed arguments. `None` for another
+    /// service's event, one this code does not know, or bytes that are
+    /// not an event.
+    pub fn from_body(service: u64, body: &[u8]) -> Option<Event> {
+        fn u16_at(bytes: &[u8], at: usize) -> Option<usize> {
+            Some(u16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?) as usize)
+        }
+        fn u64_at(bytes: &[u8], at: usize) -> Option<u64> {
+            Some(u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?))
+        }
+        // An extensible record: its fixed part's size, then the emitting
+        // service, the event's type bits, and where its data starts.
+        let head = body.get(2..2 + u16_at(body, 0)?)?;
+        if u64_at(head, 0)? != service {
+            return None;
+        }
+        let data = body.get(2 + u16_at(head, 16)?..)?;
+        let number = u64_at(data, 0)?;
+        let name = NUMBERS.iter().find(|(_, n)| *n == number)?.0;
+        Event::unpack(name, data.get(8..)?)
+    }
+}

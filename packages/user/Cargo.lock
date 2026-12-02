@@ -1572,20 +1572,7 @@ name = "exchange-pkg"
 version = "0.29.0"
 dependencies = [
  "exchange",
- "exchange-plugin",
  "r-exchange",
-]
-
-[[package]]
-name = "exchange-plugin"
-version = "0.29.0"
-dependencies = [
- "exchange",
- "psibase",
- "psibase_plugin",
- "serde",
- "serde_json",
- "wit-bindgen-rt",
 ]
 
 [[package]]

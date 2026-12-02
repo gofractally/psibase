@@ -11,14 +11,20 @@
 //! 100 rows, "more" and never a count). Every answer that is of the chain
 //! says the block it was read at.
 //!
-//! WHAT IS NOT LIVE, AND WHY. The exchange service streams no event today
-//! (its events are stored history with no audience), so nothing here is
-//! kept current by the chain: a market, its book, executions, bars and
-//! positions are read when a view asks (`open`, a list's page) and again
-//! when the user says so (`refresh`). Nothing polls. The events
-//! `market_changed` and `book_changed` say that the PLUGIN's tables
-//! changed (a read came back), which is what a view redraws on; when the
-//! service emits events they will be raised by those and no view changes.
+//! WHAT IS LIVE. Opening a market subscribes to it: the market's relay
+//! and both sides of its book are then kept current by the service's
+//! events, and the user's trading balances the plugin has read are kept
+//! current by what the exchange moves (`funds_changed`). Executions, bars
+//! and the user's position lists are pages read from the node when asked
+//! for; the plugin says when they changed (`executed`,
+//! `positions_changed`) and a view asks again then, never on a timer.
+//!
+//! COMMANDS. Every action of the exchange is a method here, one
+//! transaction each, for the app's own view (and `clpsi call`). Amounts
+//! are in a token's smallest unit and prices in ticks, as the service
+//! takes them. A deposit and a withdrawal move funds between the user's
+//! wallet and what the exchange holds for them: the wallet's plugin adds
+//! that transfer, so the user is shown the transaction (it crosses apps).
 
 use psibase_client_plugin::{interface, Connection, Page};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
@@ -221,8 +227,50 @@ pub struct Summary {
     pub market: u64,
     /// The block the held market and book were read at.
     pub block: u32,
-    /// Always false today: see the head of this file.
+    /// The held market and its book are followed by events (false until
+    /// a market is opened and the node has answered, and after the
+    /// subscription ended until it is answered again).
     pub live: bool,
+}
+
+/// What the exchange holds for the user in one token: the trading
+/// balance. What the exchange pays lands here, not in the wallet.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Funds {
+    pub token: Token,
+    pub held: u64,
+    pub held_text: String,
+    /// The block this is as of.
+    pub block: u32,
+}
+
+/// A transaction that was applied: its id and the block it is in.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Receipt {
+    pub id: String,
+    /// 0 where the node did not say.
+    pub block: u32,
+}
+
+/// What one call of `settle_all` did.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Settled {
+    /// How many of the user's rows it looked at, and how many it claimed
+    /// (the ones that paid something), in one transaction.
+    pub looked_at: u32,
+    pub claimed: u32,
+    /// Where the next call continues; empty when the list was read to its end.
+    pub next: String,
+    /// The transaction, if anything was claimed.
+    pub receipt: Option<Receipt>,
+}
+
+/// One of the user's wallet balances, as the wallet's plugin tells it
+/// (with the user's permission).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct WalletBalance {
+    pub units: u64,
+    pub text: String,
 }
 
 interface! {
@@ -265,6 +313,51 @@ interface! {
         fn loans(market: u64, page: Page) -> Connection<Loan>;
         fn lending(market: u64, page: Page) -> Connection<Share>;
         fn liquidity(market: u64, page: Page) -> Connection<Share>;
+        /// The user's trading balance in each of the tokens named (at
+        /// most 16): read from the node, then kept current by what the
+        /// exchange moves. A deposit or withdrawal made elsewhere is seen
+        /// when this is asked again.
+        fn funds(tokens: Vec<u32>) -> Vec<Funds>;
+        /// The user's WALLET balance of a token, from the wallet's plugin:
+        /// the user decides once, in the wallet's own view, whether the
+        /// exchange may read it (until then the failure `needs-user`).
+        fn wallet_balance(token: u32) -> WalletBalance;
+
+        // ---- commands: one transaction each, for the signed-in user ----
+        /// Moves `amount` of the user's wallet balance into what the
+        /// exchange holds for them (and first has the exchange offer the
+        /// token, where it has not yet). The user is shown the transaction.
+        fn deposit(token: u32, amount: u64, memo: String) -> Receipt;
+        /// Moves `amount` of what the exchange holds for the user back to
+        /// their wallet balance. The user is shown the transaction.
+        fn withdraw(token: u32, amount: u64, memo: String) -> Receipt;
+        /// A new market, funded from the user's trading balances.
+        fn create_market(base: u32, quote: u32, base_amount: u64, quote_amount: u64, base_lot: u64, quote_tick: u64) -> Receipt;
+        /// A market order: sells `amount` of base (or of quote, to buy).
+        fn trade(market: u64, sell_base: bool, amount: u64, min_output: u64, max_events: u32) -> Receipt;
+        fn limit(market: u64, bid: bool, price: u64, amount: u64) -> Receipt;
+        fn cancel(market: u64, bid: bool, price: u64) -> Receipt;
+        fn settle(market: u64, bid: bool, price: u64) -> Receipt;
+        fn stop(market: u64, sell_base: bool, trigger: u64, amount: u64) -> Receipt;
+        fn cancel_stop(generation: u64) -> Receipt;
+        fn claim_stop(generation: u64) -> Receipt;
+        fn borrow(market: u64, long: bool, price: u64, units: u64) -> Receipt;
+        fn repay(market: u64, long: bool, price: u64, units: u64) -> Receipt;
+        fn claim(market: u64, long: bool, price: u64) -> Receipt;
+        fn lend(market: u64, base: bool, amount: u64) -> Receipt;
+        fn unlend(market: u64, base: bool, shares: u64) -> Receipt;
+        fn add_liquidity(market: u64, shares: u64) -> Receipt;
+        fn remove_liquidity(market: u64, shares: u64) -> Receipt;
+        fn liquidate(market: u64, max_events: u32) -> Receipt;
+        fn renew(market: u64) -> Receipt;
+        fn process(market: u64) -> Receipt;
+        /// Claims what the user's orders, liquidated loans and triggered
+        /// stops would pay, a bounded stretch a call: it looks at up to 16
+        /// of the user's rows after `cursor` (empty: from the start) and
+        /// claims those that pay something, in one transaction. Call
+        /// again with `next` until it is empty. Nothing is claimed that
+        /// was not asked for.
+        fn settle_all(cursor: String) -> Settled;
     }
 }
 
@@ -276,6 +369,14 @@ pub mod events {
             fn market_changed(market: u64);
             /// What the plugin holds of this market's book changed.
             fn book_changed(market: u64);
+            /// Something executed in this market: its executions and bars
+            /// are to be asked for again.
+            fn executed(market: u64);
+            /// One of the user's own positions changed: its lists are to
+            /// be asked for again.
+            fn positions_changed();
+            /// A trading balance the plugin holds changed.
+            fn funds_changed(token: u32);
         }
     }
 }
