@@ -15,9 +15,18 @@
 //! Applying an event only adds, subtracts, replaces and removes. It never
 //! decides anything the service decided: where a transfer came to rest is
 //! told by the event.
+//!
+//! A view does not hold all an account has, however much that is. Each of
+//! its four lists (the records, the escrows with rows of their own, the
+//! transfers that wait for the reader, the transfers the reader sent) is
+//! read a page at a time, in the order of its key, and the view knows how
+//! far each reaches ([`Reach`]). An event about a row inside that stretch
+//! is applied (a row that is absent there was absent, so a new one starts
+//! from nothing); an event about a row past it changes nothing here, and
+//! whoever shows the list says that there is more.
 
 use crate::events::Event;
-use crate::ledger::{claimable, Addr, LedgerRead};
+use crate::ledger::{claimable, held_key, Addr, HeldKey, LedgerRead, Slice, WaitKey};
 use crate::wire::{Reader, Writer};
 use crate::{setting, Account, Amount, Hash, Nid, State, Tid};
 use std::collections::{BTreeMap, BTreeSet};
@@ -60,6 +69,29 @@ pub struct Escrow {
     pub data: Vec<u8>,
 }
 
+/// How many rows of each list a view is started with.
+pub const PAGE: usize = 100;
+
+/// How far each of a view's lists reaches. `None`: to the end of the
+/// list, so the view holds all of it. `Some(key)`: through that key, with
+/// more after it that the view does not hold.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Reach {
+    /// The reader's records, by token. A record carries the reader's
+    /// figures for the token and the escrows kept in it.
+    pub holdings: Option<Tid>,
+    /// The escrows with rows of their own that are held for the reader.
+    pub held: Option<HeldKey>,
+    /// The transfers that wait for the reader, by token, sender, tag.
+    pub waiting_for_me: Option<WaitKey>,
+    /// The transfers the reader sent that wait, by token, receiver, tag.
+    pub waiting_from_me: Option<WaitKey>,
+}
+
+fn within<K: Ord>(end: &Option<K>, key: &K) -> bool {
+    end.as_ref().map_or(true, |end| key <= end)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct View {
     /// Whose view this is; 0 for a reader who is not signed in, who sees
@@ -73,6 +105,12 @@ pub struct View {
     /// The block the view was read at, by a query. That block is in the
     /// view whole; events are taken only of the blocks after it.
     pub since: u32,
+    /// How many movements that name the reader the view has taken since
+    /// it was read. Each is an entry in the reader's stored history,
+    /// whether or not it changed a figure here: funds moved between two
+    /// holdings of one trustee change none. Whoever shows the history
+    /// beside the view reads it again when this changes.
+    pub moves: u32,
     /// The tokens something below mentions, and any the reader asked to
     /// watch.
     pub tokens: BTreeMap<Tid, TokenInfo>,
@@ -85,6 +123,8 @@ pub struct View {
     /// The escrows the reader is the beneficiary of, and the waiting
     /// transfers it sent.
     pub escrows: BTreeMap<(Tid, Addr), Escrow>,
+    /// How far `holdings` and `escrows` reach into what the reader has.
+    pub reach: Reach,
 }
 
 fn token_info<L: LedgerRead>(l: &L, id: Tid) -> Option<TokenInfo> {
@@ -101,12 +141,67 @@ fn token_info<L: LedgerRead>(l: &L, id: Tid) -> Option<TokenInfo> {
     })
 }
 
-/// The query: everything `me` may see, as of `block`. `watched` are
-/// tokens the reader wants the details of regardless.
+/// The query: the first [`PAGE`] rows of each of `me`'s lists, as of
+/// `block`. `watched` are tokens the reader wants the details of
+/// regardless.
 pub fn snapshot<L: LedgerRead>(l: &L, me: Account, block: u32, watched: &BTreeSet<Tid>) -> View {
+    snapshot_first(l, me, block, watched, PAGE)
+}
+
+/// [`snapshot`] with a page of `limit` rows.
+pub fn snapshot_first<L: LedgerRead>(l: &L, me: Account, block: u32, watched: &BTreeSet<Tid>, limit: usize) -> View {
+    read(l, me, block, watched, &Slice::first(limit), &Slice::first(limit), &Slice::first(limit), &Slice::first(limit))
+}
+
+/// The view that reaches as far as `reach` says, read whole as of `block`:
+/// what a view that was started earlier and has taken every event since
+/// must be equal to. For checking a view; a list that `reach` says is
+/// held whole is read whole.
+pub fn snapshot_within<L: LedgerRead>(l: &L, me: Account, block: u32, watched: &BTreeSet<Tid>, reach: &Reach) -> View {
+    fn through<K: Copy>(end: &Option<K>) -> Slice<K> {
+        match end {
+            Some(key) => Slice::through(*key, usize::MAX),
+            None => Slice::first(usize::MAX),
+        }
+    }
+    let mut view = read(
+        l,
+        me,
+        block,
+        watched,
+        &through(&reach.holdings),
+        &through(&reach.held),
+        &through(&reach.waiting_for_me),
+        &through(&reach.waiting_from_me),
+    );
+    view.reach = *reach;
+    view
+}
+
+fn read<L: LedgerRead>(
+    l: &L,
+    me: Account,
+    block: u32,
+    watched: &BTreeSet<Tid>,
+    records: &Slice<Tid>,
+    held: &Slice<HeldKey>,
+    waiting_for_me: &Slice<WaitKey>,
+    waiting_from_me: &Slice<WaitKey>,
+) -> View {
     let mut view = View { me, block, since: block, watched: watched.clone(), ..View::default() };
     if me != 0 {
-        for (token, record) in l.records_of(me) {
+        // A list that has more than was read is held through its last
+        // row's key; one that was read to its end is held whole.
+        fn end<K: Copy, T>(rows: &crate::ledger::Rows<K, T>) -> Option<K> {
+            if rows.more {
+                rows.rows.last().map(|(key, _)| *key)
+            } else {
+                None
+            }
+        }
+        let rows = l.records_of(me, records);
+        view.reach.holdings = end(&rows);
+        for (token, record) in rows.rows {
             let holding = Holding {
                 own: record.own,
                 held_for_others: record.held_for_others,
@@ -123,11 +218,26 @@ pub fn snapshot<L: LedgerRead>(l: &L, me: Account, block: u32, watched: &BTreeSe
                 );
             }
         }
-        for (token, addr, row) in l.rows_for(me).into_iter().chain(l.pending_from(me)) {
-            view.escrows.insert(
-                (token, addr),
-                Escrow { amount: row.amount, settings: row.settings, memo: row.memo, data: row.data },
-            );
+        let escrow = |row: crate::ledger::Row| Escrow {
+            amount: row.amount,
+            settings: row.settings,
+            memo: row.memo,
+            data: row.data,
+        };
+        let rows = l.held_for(me, held);
+        view.reach.held = end(&rows);
+        for ((token, trustee, kind, tag), row) in rows.rows {
+            view.escrows.insert((token, Addr::tagged(trustee, me, kind, tag)), escrow(row));
+        }
+        let rows = l.waiting_for(me, waiting_for_me);
+        view.reach.waiting_for_me = end(&rows);
+        for ((token, trustee, tag), row) in rows.rows {
+            view.escrows.insert((token, Addr::tagged(trustee, me, crate::kind::PENDING, tag)), escrow(row));
+        }
+        let rows = l.waiting_from(me, waiting_from_me);
+        view.reach.waiting_from_me = end(&rows);
+        for ((token, beneficiary, tag), row) in rows.rows {
+            view.escrows.insert((token, Addr::tagged(me, beneficiary, crate::kind::PENDING, tag)), escrow(row));
         }
     }
     for id in view.mentioned() {
@@ -187,10 +297,37 @@ impl View {
         self.holdings.entry(token).or_default()
     }
 
-    /// `amount` left `addr`. `false`: the view did not have that much
-    /// there, so it missed something.
-    fn leave(&mut self, token: Tid, addr: &Addr, amount: Amount) -> bool {
+    /// Whether the view holds the reader's record for `token`: the
+    /// reader's figures for it, and the escrows kept in it.
+    fn has_record(&self, token: Tid) -> bool {
+        within(&self.reach.holdings, &token)
+    }
+
+    /// Whether the list that the escrow at `addr` belongs to reaches it:
+    /// if so the view holds it, or there is none. For an address the view
+    /// lists. `has_row`: it has a row of its own, as the event says (one
+    /// that could be kept in the record is in a row when the record was
+    /// full); otherwise it is in the reader's record for the token.
+    fn reaches(&self, token: Tid, addr: &Addr, has_row: bool) -> bool {
+        if addr.is_pending() {
+            if addr.beneficiary == self.me {
+                within(&self.reach.waiting_for_me, &(token, addr.trustee, addr.tag))
+            } else {
+                within(&self.reach.waiting_from_me, &(token, addr.beneficiary, addr.tag))
+            }
+        } else if has_row {
+            within(&self.reach.held, &held_key(token, addr))
+        } else {
+            self.has_record(token)
+        }
+    }
+
+    /// `amount` left `addr`, an escrow with `settings` if it is one, in a
+    /// row of its own if `has_row`. `false`: the view did not have that
+    /// much there, so it missed something.
+    fn leave(&mut self, token: Tid, addr: &Addr, settings: u8, has_row: bool, amount: Amount) -> bool {
         let me = self.me;
+        let record = self.has_record(token);
         let mut ok = true;
         let mut sub = |have: &mut Amount| match have.checked_sub(amount) {
             Some(left) => *have = left,
@@ -200,30 +337,25 @@ impl View {
             }
         };
         if addr.is_own() {
-            if addr.trustee == me {
+            if addr.trustee == me && record {
                 sub(&mut self.holding(token).own);
             }
             return ok;
         }
-        if addr.trustee == me {
+        if addr.trustee == me && record {
             sub(&mut self.holding(token).held_for_others);
         }
-        if self.lists(addr) {
-            let settings = match self.escrows.get_mut(&(token, *addr)) {
+        // The total is the record's, whether or not the view holds the
+        // escrow itself: the event says what kind of escrow it was.
+        if addr.beneficiary == me && claimable(settings) && record {
+            sub(&mut self.holding(token).held_for_me);
+        }
+        if self.lists(addr) && self.reaches(token, addr, has_row) {
+            match self.escrows.get_mut(&(token, *addr)) {
                 Some(e) => {
                     sub(&mut e.amount);
-                    let settings = e.settings;
-                    if e.amount == 0 && settings & setting::KEEP_ZERO == 0 {
+                    if e.amount == 0 && e.settings & setting::KEEP_ZERO == 0 {
                         self.escrows.remove(&(token, *addr));
-                    }
-                    Some(settings)
-                }
-                None => None,
-            };
-            match settings {
-                Some(settings) => {
-                    if addr.beneficiary == me && claimable(settings) {
-                        sub(&mut self.holding(token).held_for_me);
                     }
                 }
                 None => ok = false,
@@ -232,22 +364,34 @@ impl View {
         ok
     }
 
-    /// `amount` arrived at `addr`, an escrow with `settings` if it is one.
-    fn arrive(&mut self, token: Tid, addr: &Addr, settings: u8, amount: Amount, memo: &str, data: &[u8]) {
+    /// `amount` arrived at `addr`, an escrow with `settings` if it is one,
+    /// in a row of its own if `has_row`.
+    #[allow(clippy::too_many_arguments)]
+    fn arrive(
+        &mut self,
+        token: Tid,
+        addr: &Addr,
+        settings: u8,
+        has_row: bool,
+        amount: Amount,
+        memo: &str,
+        data: &[u8],
+    ) {
         let me = self.me;
+        let record = self.has_record(token);
         if addr.is_own() {
-            if addr.trustee == me {
+            if addr.trustee == me && record {
                 self.holding(token).own += amount;
             }
             return;
         }
-        if addr.trustee == me {
+        if addr.trustee == me && record {
             self.holding(token).held_for_others += amount;
         }
-        if addr.beneficiary == me && claimable(settings) {
+        if addr.beneficiary == me && claimable(settings) && record {
             self.holding(token).held_for_me += amount;
         }
-        if self.lists(addr) {
+        if self.lists(addr) && self.reaches(token, addr, has_row) {
             let e = self.escrows.entry((token, *addr)).or_insert_with(|| Escrow {
                 amount: 0,
                 settings,
@@ -283,9 +427,13 @@ impl View {
 
     /// Applies one event. Events about accounts other than `me` change
     /// nothing of mine; events about tokens the view does not hold are
-    /// ignored (the token is read whole if the view comes to need it).
+    /// ignored (the token is read whole if the view comes to need it),
+    /// and so are events about rows past where the view's lists reach.
     pub fn apply(&mut self, event: &Event) -> bool {
         let me = self.me;
+        // Whether an address is the reader's on either side: such a
+        // movement is in the reader's history.
+        let names = |a: &Addr| me != 0 && (a.trustee == me || a.beneficiary == me);
         let mut ok = true;
         match event {
             Event::TokenCreated { .. } | Event::OfferSet { .. } => {}
@@ -318,23 +466,44 @@ impl View {
 
             Event::Minted { token, to, amount, .. } => {
                 if *to == me {
-                    self.holding(*token).own += *amount;
+                    if self.has_record(*token) {
+                        self.holding(*token).own += *amount;
+                    }
+                    self.moves = self.moves.wrapping_add(1);
                 }
             }
             Event::Burned { token, account, amount, .. } => {
                 if *account == me {
-                    ok &= self.leave(*token, &Addr::own(me), *amount);
+                    ok &= self.leave(*token, &Addr::own(me), 0, false, *amount);
+                    self.moves = self.moves.wrapping_add(1);
                 }
             }
-            Event::Recalled { token, from, amount, .. } => {
-                ok &= self.leave(*token, from, *amount);
+            Event::Recalled { token, from, from_settings, from_has_row, amount, .. } => {
+                ok &= self.leave(*token, from, *from_settings, *from_has_row, *amount);
+                if names(from) {
+                    self.moves = self.moves.wrapping_add(1);
+                }
             }
-            Event::Transferred { token, from, to, amount, to_settings, memo, data } => {
-                ok &= self.leave(*token, from, *amount);
-                self.arrive(*token, to, *to_settings, *amount, memo, data);
+            Event::Transferred {
+                token,
+                from,
+                from_settings,
+                from_has_row,
+                to,
+                amount,
+                to_settings,
+                to_has_row,
+                memo,
+                data,
+            } => {
+                ok &= self.leave(*token, from, *from_settings, *from_has_row, *amount);
+                self.arrive(*token, to, *to_settings, *to_has_row, *amount, memo, data);
+                if names(from) || names(to) {
+                    self.moves = self.moves.wrapping_add(1);
+                }
             }
             Event::StateSet { account, token, state } => {
-                if *account == me {
+                if *account == me && self.has_record(*token) {
                     self.holding(*token).state = *state;
                 }
             }
@@ -348,7 +517,21 @@ impl View {
 impl View {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut w = Writer::new();
-        w.u8(7).u64(self.me).u32(self.block).u32(self.since);
+        w.u8(9).u64(self.me).u32(self.block).u32(self.since).u32(self.moves);
+        match self.reach.holdings {
+            Some(token) => w.u8(1).u32(token),
+            None => w.u8(0),
+        };
+        match self.reach.held {
+            Some((token, trustee, kind, tag)) => w.u8(1).u32(token).u64(trustee).u8(kind).u128(tag),
+            None => w.u8(0),
+        };
+        for end in [self.reach.waiting_for_me, self.reach.waiting_from_me] {
+            match end {
+                Some((token, account, tag)) => w.u8(1).u32(token).u64(account).u128(tag),
+                None => w.u8(0),
+            };
+        }
         w.u32(self.tokens.len() as u32);
         for (id, t) in &self.tokens {
             w.u32(*id).u8(t.precision).u8(t.flags).u32(t.nft).u64(t.issued).u64(t.burned);
@@ -377,10 +560,31 @@ impl View {
 
     pub fn from_bytes(bytes: &[u8]) -> Option<View> {
         let mut r = Reader(bytes);
-        if r.u8()? != 7 {
+        if r.u8()? != 9 {
             return None;
         }
-        let mut v = View { me: r.u64()?, block: r.u32()?, since: r.u32()?, ..View::default() };
+        let mut v =
+            View { me: r.u64()?, block: r.u32()?, since: r.u32()?, moves: r.u32()?, ..View::default() };
+        // For each list: 0, held whole; 1 and a key, held through it.
+        fn ends(r: &mut Reader<'_>) -> Option<bool> {
+            match r.u8()? {
+                0 => Some(false),
+                1 => Some(true),
+                _ => None,
+            }
+        }
+        if ends(&mut r)? {
+            v.reach.holdings = Some(r.u32()?);
+        }
+        if ends(&mut r)? {
+            v.reach.held = Some((r.u32()?, r.u64()?, r.u8()?, r.u128()?));
+        }
+        if ends(&mut r)? {
+            v.reach.waiting_for_me = Some((r.u32()?, r.u64()?, r.u128()?));
+        }
+        if ends(&mut r)? {
+            v.reach.waiting_from_me = Some((r.u32()?, r.u64()?, r.u128()?));
+        }
         for _ in 0..r.u32()? {
             let id = r.u32()?;
             let info = TokenInfo {

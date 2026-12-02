@@ -1,0 +1,140 @@
+// What is sent on the event socket and what arrives, packed (pssz) and
+// unpacked by psio's JS: the records of services/local/XEvents.hpp and
+// psibase/UiEvent.hpp. Nothing on the socket is JSON.
+//
+// These are the declarations of live/psio.ts once more, imported STATICALLY:
+// the host also runs in a worker, whose script is one file and cannot load a
+// part of itself later.
+import * as psio from "../../../../../../external/psio/js/src/index";
+
+const { record, field, optional, list, nested, variant } = psio;
+const { bytes, fixedBytes, utf8, u8, u16, u32, u64, i64 } = psio;
+
+// An AccountNumber is its u64.
+const account = u64;
+// The client's records may grow, so they are not `fixed`; the node's start
+// with the size of their fixed part, which psio writes and steps over.
+const EventFilterRequest = record("EventFilterRequest", {
+    service: account,
+    mask: optional(u64),
+    kinds: optional(u8),
+});
+const EventQueryRequest = record("EventQueryRequest", {
+    sub: u32,
+    service: account,
+    target: utf8,
+    method: optional(utf8),
+    contentType: optional(utf8),
+    body: optional(utf8),
+    mask: optional(u64),
+    kinds: optional(u8),
+});
+const EventSocketRequest = record("EventSocketRequest", {
+    token: optional(utf8),
+    unsubscribe: optional(list(account)),
+    subscribe: optional(list(EventFilterRequest)),
+    query: optional(EventQueryRequest),
+});
+const UiEventBody = record("UiEventBody", {
+    service: account,
+    type: u64,
+    data: field(bytes, { max: 2048 }),
+});
+const BlockEvent = record("BlockEvent", {
+    blockNum: u32,
+    time: i64, // microseconds since the epoch
+    producer: account,
+    commitNum: u32,
+    blockId: fixedBytes(32),
+    previous: fixedBytes(32),
+});
+const EventSocketMessage = variant({
+    EventsSubscribed: record("EventsSubscribed", { block: u32 }),
+    EventsOfBlock: record("EventsOfBlock", {
+        block: u32,
+        sub: u32,
+        // Each as its bytes: that is how a plugin is given them.
+        events: list(nested(UiEventBody, { deferred: true })),
+    }),
+    EventsReset: record("EventsReset", { block: u32 }),
+    QueryResult: record("QueryResult", { sub: u32, block: u32, status: u16, body: bytes }),
+    EventsGap: record("EventsGap", { sub: u32, oldest: u32 }),
+});
+
+/** psibase::eventTypeBits: the low 56 bits say which of a service's events. */
+const EVENT_TYPE_BITS = (1n << 56n) - 1n;
+/** psibase::blockEventBit, as a mask and as an event's type bits. */
+export const BLOCK_EVENT_BIT = 1n << 55n;
+/** psibase::EventKind::ui as a `kinds` bit. */
+export const KIND_UI = 1;
+
+/** What may be sent. The node applies the members in this order. */
+export type SocketRequest = {
+    /** Who everything after is read as; "": nobody. */
+    token?: string;
+    unsubscribe?: bigint[];
+    subscribe?: { service: bigint; mask: bigint; kinds: number }[];
+    query?: { sub: number; service: bigint; target: string; body: string };
+};
+
+/** What arrives. Bodies and answers stay bytes: plugins read them. */
+export type SocketMessage =
+    | { type: "subscribed"; block: number }
+    | { type: "events"; block: number; sub: number; bodies: Uint8Array[] }
+    | { type: "reset"; block: number }
+    | { type: "result"; sub: number; block: number; status: number; body: Uint8Array }
+    | { type: "gap"; sub: number; oldest: number };
+
+export const socketCodec = {
+    /** The packed EventSocketRequest. */
+    pack: ({ token, unsubscribe, subscribe, query }: SocketRequest): Uint8Array =>
+        EventSocketRequest.encodeChecked({
+            token: token ?? null,
+            unsubscribe: unsubscribe ?? null,
+            subscribe: subscribe ?? null,
+            query: query
+                ? {
+                      sub: query.sub,
+                      service: query.service,
+                      target: query.target,
+                      // POST, as application/graphql: the node's defaults for a query with a body.
+                      method: null,
+                      contentType: null,
+                      body: query.body,
+                      mask: null,
+                      kinds: null,
+                  }
+                : null,
+        }),
+
+    /** One packed EventSocketMessage. Throws on bytes that are not one. */
+    unpack: (data: ArrayBuffer): SocketMessage => {
+        const { type, value } = EventSocketMessage.decode(new Uint8Array(data));
+        switch (type) {
+            case "EventsSubscribed":
+                return { type: "subscribed", block: value.block };
+            case "EventsReset":
+                return { type: "reset", block: value.block };
+            case "EventsGap":
+                return { type: "gap", sub: value.sub, oldest: value.oldest };
+            case "QueryResult":
+                return { type: "result", sub: value.sub, block: value.block, status: value.status, body: value.body };
+            case "EventsOfBlock":
+                return { type: "events", block: value.block, sub: value.sub, bodies: value.events };
+        }
+    },
+
+    /**
+     * The block a body announces, if it is the node's block event (the
+     * transaction service's, with the block event's bit). None otherwise.
+     */
+    blockEvent: (body: Uint8Array, transact: bigint): { block: number } | undefined => {
+        if (!UiEventBody.validate(body).ok) return undefined;
+        const { service, type, data } = UiEventBody.decode(body);
+        if (service !== transact || (type & EVENT_TYPE_BITS) !== BLOCK_EVENT_BIT || !BlockEvent.validate(data).ok)
+            return undefined;
+        return { block: BlockEvent.decode(data).blockNum };
+    },
+};
+
+export type Codec = typeof socketCodec;

@@ -34,6 +34,13 @@ namespace psibase
          std::uint64_t size = 0;
          std::uint64_t used = 0;
       };
+      // Held by whoever changes what is stored, for all of the change: the
+      // accounting and the records it stands for. Without it one writer
+      // could account for a record and, before writing it, have another
+      // writer evict it from the accounting and erase it from the store
+      // (where it was not yet): the record then written is stored but
+      // counted nowhere, and nothing ever evicts it. Readers never take it.
+      std::mutex           storeMutex;
       std::mutex           indexMutex;
       std::map<Key, Entry> index;
       std::uint64_t        total = 0;
@@ -62,6 +69,16 @@ namespace psibase
             std::memcpy(key.data(), name.data(), key.size());
             state->index[key] = {size, 0};
             state->total += size;
+         }
+         // The bound holds from the start, also when it is smaller than it
+         // was when these were stored: nothing found has been used yet, so
+         // which of them go is arbitrary. Nobody else has the store yet.
+         while (state->total > state->maxBytes && !state->index.empty())
+         {
+            auto victim = state->index.begin();
+            state->root.erase(view(victim->first));
+            state->total -= victim->second.size;
+            state->index.erase(victim);
          }
          impl = std::move(state);
       }
@@ -125,6 +142,9 @@ namespace psibase
       {
          if (!impl || record.empty() || record.size() > impl->maxBytes)
             return;
+         // One change of the store at a time, accounting and records
+         // together (see storeMutex).
+         std::lock_guard store{impl->storeMutex};
          // Account for the record before it is written and make room for it,
          // so that what is stored never exceeds the bound.
          std::vector<Key> evicted;
@@ -154,8 +174,9 @@ namespace psibase
       catch (const std::exception& e)
       {
          // The record may not be there; the accounting says it is, which
-         // only brings eviction forward. The module is compiled again when
-         // it is next needed.
+         // only brings eviction forward (the error left the lock held
+         // until here, so no other writer saw the two apart). The module is
+         // compiled again when it is next needed.
          PSIBASE_LOG(loggers::generic::get(), warning)
              << "A compiled module was not stored in the node's database: " << e.what();
       }
@@ -170,6 +191,7 @@ namespace psibase
       {
          if (!impl)
             return;
+         std::lock_guard store{impl->storeMutex};
          {
             std::lock_guard lock{impl->indexMutex};
             if (auto entry = impl->index.find(key); entry != impl->index.end())
@@ -191,6 +213,7 @@ namespace psibase
       {
          if (!impl)
             return;
+         std::lock_guard store{impl->storeMutex};
          {
             std::lock_guard lock{impl->indexMutex};
             impl->index.clear();

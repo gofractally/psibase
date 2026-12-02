@@ -369,3 +369,84 @@ TEST_CASE("test event compatibility")
                 .failed("Cannot remove event"));
    }
 }
+
+namespace
+{
+   // A table whose row is a ServiceSchema, as Events keeps one per service:
+   // a recursive type (through the Schema IR's AnyType) that nests about 13
+   // deep.
+   using SchemaRowTable = Table<ServiceSchema, &ServiceSchema::service>;
+}  // namespace
+namespace psibase
+{
+   // (found by the namespace of Table and ServiceSchema)
+   PSIO_REFLECT_TYPENAME(SchemaRowTable)
+}
+namespace
+{
+   struct SchemaRowService : Service
+   {
+      static constexpr AccountNumber service{"alice"};
+      using Tables = psibase::ServiceTables<SchemaRowTable>;
+   };
+   PSIO_REFLECT(SchemaRowService)
+   PSIBASE_REFLECT_TABLES(SchemaRowService, SchemaRowService::Tables)
+
+   // A schema whose one table has a row type nested `levels` deep: named
+   // records, each holding a list of the next, around a u32.
+   //
+   //    Deep0 = {k: u32, f: List<Deep1>}, Deep1 = {f: List<Deep2>}, ...
+   ServiceSchema nestedRowSchema(std::size_t levels)
+   {
+      namespace st = psio::schema_types;
+      auto name    = [](std::size_t i) { return "Deep" + std::to_string(i); };
+      auto boxed   = [](st::AnyType type) { return st::Box<st::AnyType>{std::move(type)}; };
+      ServiceSchema result{"alice"_a};
+      for (std::size_t i = 0; i < levels; ++i)
+      {
+         st::Object record;
+         if (i == 0)
+            record.members.push_back(st::Member{"k", boxed(st::Int{32, false}), {}});
+         record.members.push_back(
+             st::Member{"f", boxed(st::List{boxed(st::Type{name(i + 1)})}), {}});
+         result.types.insert(name(i), std::move(record));
+      }
+      result.types.insert(name(levels), st::Int{32, false});
+      result.database.emplace();
+      (*result.database)["service"].push_back(TableInfo{.name    = "DeepTable",
+                                                        .table   = 0,
+                                                        .type    = st::Type{name(0)},
+                                                        .indexes = {{FieldId{.path = {0}}}}});
+      return result;
+   }
+}  // namespace
+
+// The comparison of an installed schema with the one that replaces it uses
+// the same stack however deep a row type nests (a service has 8 KB of it):
+// gofractally/psibase#2340.
+TEST_CASE("test deeply nested table rows")
+{
+   DefaultTestChain t;
+   auto             alice = t.from(t.addAccount("alice"_a));
+
+   SECTION("a row that is a ServiceSchema")
+   {
+      REQUIRE(alice.to<Packages>().setSchema(ServiceSchema::make<SchemaRowService>()).succeeded());
+      CHECK(alice.to<Packages>().setSchema(ServiceSchema::make<SchemaRowService>()).succeeded());
+   }
+   SECTION("a row nested 200 deep")
+   {
+      // 100 records, each a record and a list.
+      REQUIRE(alice.to<Packages>().setSchema(nestedRowSchema(100)).succeeded());
+      CHECK(alice.to<Packages>().setSchema(nestedRowSchema(100)).succeeded());
+   }
+   SECTION("a row nested past the bound is refused")
+   {
+      // psio compares types nested up to 512 deep. Nothing is compared when
+      // a schema is first installed.
+      REQUIRE(alice.to<Packages>().setSchema(nestedRowSchema(300)).succeeded());
+      CHECK(alice.to<Packages>()
+                .setSchema(nestedRowSchema(300))
+                .failed("type nesting too deep"));
+   }
+}

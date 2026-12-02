@@ -526,6 +526,15 @@ export const Issuer = () => {
 
             <div className="space-y-4">
                 <h2 className="text-lg font-semibold">Tokens you own</h2>
+                {owned.data?.more && (
+                    // Only the first hundred are read: with more, no number.
+                    <p
+                        className="text-muted-foreground text-sm"
+                        data-testid="owned-more"
+                    >
+                        100+ tokens. The first hundred are listed.
+                    </p>
+                )}
                 {owned.isPending ? (
                     <Skeleton className="h-40 w-full" />
                 ) : owned.isError ? (
@@ -539,13 +548,13 @@ export const Issuer = () => {
                             Try again
                         </Button>
                     </div>
-                ) : owned.data.length === 0 ? (
+                ) : owned.data.tokens.length === 0 ? (
                     <p className="text-muted-foreground text-sm">
                         You do not own any tokens. Create one above.
                     </p>
                 ) : (
                     // Newest first: a token just created is at the top.
-                    [...owned.data]
+                    [...owned.data.tokens]
                         .reverse()
                         .map(({ token, ownershipPending }) =>
                             ownershipPending ? (

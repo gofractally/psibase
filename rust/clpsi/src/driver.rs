@@ -1,0 +1,1316 @@
+//! What drives a broker in clpsi: the host's services (the network, the
+//! event socket, the vault, the device's storage, the user) behind the
+//! broker's host calls, and the loop that waits for whichever comes next.
+//!
+//! One driver is one session: one user on one network.
+
+use crate::apps::Apps;
+use psibase_broker::broker::{Broker, HostCall, Kind, Presentation, Submit, TxAction, DISMISS, PRESENT};
+use crate::config::{write_private, Home};
+use crate::events::{self, Connection, Head};
+use crate::node::Node;
+use crate::vaultd::VaultClient;
+use anyhow::{anyhow, Result};
+use psibase::{AccountNumber, MethodNumber, Tapos, TimePointSec, Transaction};
+use psibase_client_plugin::envelope::{NEXT, OK};
+use psibase_client_plugin::{failure, kind};
+use psibase_client_plugin::host::{self, api::args};
+use psibase_client_plugin::store::Store;
+use psibase_client_plugin::term::{self, Frame};
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::str::FromStr;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::mpsc;
+
+/// A file the user named to a view, read for it: a plain file, at most
+/// `term::MAX_FILE` bytes. `~/` is the user's home.
+fn read_user_file(path: &str) -> Result<Vec<u8>> {
+    let path = match path.strip_prefix("~/") {
+        Some(rest) => std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(rest),
+        None => std::path::PathBuf::from(path),
+    };
+    let meta = std::fs::metadata(&path).map_err(|e| anyhow!("{}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(anyhow!("{} is not a file", path.display()));
+    }
+    if meta.len() as usize > term::MAX_FILE {
+        return Err(anyhow!("{} is larger than {} bytes", path.display(), term::MAX_FILE));
+    }
+    Ok(std::fs::read(&path)?)
+}
+
+/// A decoded argument as a person reads it: text as it is; a record of
+/// one member as that member (an amount is `{value}`); another record as
+/// its members, `name=value`.
+fn plain(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::String(text) => text.clone(),
+        serde_json::Value::Object(members) if members.len() == 1 => plain(members.values().next().unwrap()),
+        serde_json::Value::Object(members) => {
+            members.iter().map(|(name, value)| format!("{name}={}", plain(value))).collect::<Vec<_>>().join(" ")
+        }
+        other => other.to_string(),
+    }
+}
+
+/// Each action as `service.method` and its arguments by name, decoded by
+/// the service's schema (asked of the node). Long values are cut.
+async fn describe_actions(node: &Node, actions: &[psibase::Action]) -> Vec<String> {
+    let mut schemas: psibase::SchemaMap = HashMap::new();
+    for action in actions {
+        if !schemas.contains_key(&action.service) {
+            if let Ok(schema) = node.schema(&action.service.to_string()).await {
+                schemas.insert(action.service, std::sync::Arc::new(schema));
+            }
+        }
+    }
+    let handlers = psibase::schema_handlers();
+    let mut lines = Vec::new();
+    for action in actions {
+        match psibase::action_data_to_json(&schemas, &handlers, action.service, action.method, &action.rawData) {
+            Some((name, json)) => {
+                lines.push(format!("  {}.{name}", action.service));
+                match serde_json::from_str::<serde_json::Value>(&json) {
+                    Ok(serde_json::Value::Object(members)) => {
+                        for (key, value) in members {
+                            let text = plain(&value);
+                            let shown: String = text.chars().take(60).collect();
+                            let more = if text.chars().count() > 60 { format!("… ({} characters)", text.chars().count()) } else { String::new() };
+                            lines.push(format!("      {key}: {shown}{more}"));
+                        }
+                    }
+                    _ => lines.push(format!("      {}", json.chars().take(70).collect::<String>())),
+                }
+            }
+            None => lines.push(format!(
+                "  {}.{}  ({} bytes of arguments, which the service's schema does not describe)",
+                action.service,
+                action.method,
+                action.rawData.len()
+            )),
+        }
+    }
+    lines
+}
+
+/// Holds the lock of a tables file until dropped: one writer at a time
+/// among the programs of this user on this machine.
+fn lock_file(tables: &std::path::Path) -> Result<std::fs::File> {
+    if let Some(dir) = tables.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(tables.with_extension("lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// How often a transaction the node's trial run refused is pushed again
+/// before the refusal is reported.
+///
+/// THE CLIENT'S RULE, in its interim form. The node trial-runs a
+/// transaction against its last head, always (trials run in parallel; that
+/// does not change). The rule is: re-send, a bounded number of times, only
+/// when the failure is of a block OLDER than the block this client's own
+/// state is at; otherwise report it, in words that say it was not applied.
+/// The node does not say yet which block a trial ran on (the socket's
+/// status stream, gofractally/psibase#2311 section 9a, is not built), so
+/// until it does every refusal is re-sent, this many times, a block apart.
+const PUSH_AGAIN: usize = 2;
+
+/// What the resource service says when the account that pays has no fuel.
+const OUT_OF_FUEL: &str = "insufficient resource balance";
+
+/// That, as a sentence: whose fuel, from the service's own words.
+fn out_of_fuel(error: &str) -> String {
+    let who = error
+        .split(OUT_OF_FUEL)
+        .next()
+        .and_then(|before| before.trim_end().strip_suffix(" has"))
+        .and_then(|before| before.rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '.')).next())
+        .filter(|who| !who.is_empty())
+        .unwrap_or("the account");
+    format!("{who} is out of fuel: the network bills every transaction, and nothing is left to pay for this one")
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// What comes back to the loop from outside it.
+pub enum Msg {
+    Socket(events::Event),
+    /// A host call's answer from the network.
+    Done { id: u64, result: Result<Vec<u8>> },
+    /// The tapos a transaction waited for.
+    Tapos { id: u64, result: Result<(u32, u8)> },
+    /// A transaction's actions with their arguments decoded, for the
+    /// question that is asked before it is signed.
+    Described { id: u64, app: String, lines: Vec<String> },
+    /// A subscription that was held back is due.
+    Subscribe(events::Command),
+    /// The modules that are no longer what their app has: (service, file).
+    Modules(Vec<(String, String)>),
+    /// A transaction was applied in this block.
+    AppliedAt(psibase_client_plugin::stamp::Stamp),
+    /// Whether the node still takes this client's key for the signed-in
+    /// account (asked once, when a session with an unlocked key starts).
+    KeyChecked(bool),
+}
+
+/// How long an app's next subscription is held back after `failures` of
+/// its subscriptions in a row came to nothing (the node refused the query,
+/// or the plugin let go of the answer at once: it could not read it): 3 s,
+/// then twice as long each time, at most a minute. The schedule is the
+/// host's, for every plugin; a plugin asks again at once and never spins.
+pub fn retry_after(failures: u32) -> Duration {
+    match failures {
+        0 => Duration::ZERO,
+        n => Duration::from_secs((3u64 << (n - 1).min(5)).min(60)),
+    }
+}
+
+/// How often an answer of too early a block is asked for again, and how
+/// long apart: about 10 s in all. Then the answer is given as it is.
+const ASK_AGAIN: (u32, Duration) = (34, Duration::from_millis(300));
+
+/// A query's answer, of block `at_least` or later where one is asked for
+/// (`--at-least-block`): an answer the node stamps with an earlier block
+/// is asked for again. An answer with no stamp is taken as it is.
+async fn read_at_least(node: &Node, service: &str, request: &host::Query, at_least: u32) -> Result<psibase_client_plugin::stamp::Stamped> {
+    let mut answer = node.read(service, &request.content_type, request.body.clone()).await?;
+    for _ in 0..ASK_AGAIN.0 {
+        match &answer.block {
+            Some(block) if block.number < at_least => {
+                tokio::time::sleep(ASK_AGAIN.1).await;
+                answer = node.read(service, &request.content_type, request.body.clone()).await?;
+            }
+            _ => break,
+        }
+    }
+    Ok(answer)
+}
+
+/// A subscription is good once it has lived this long after its answer.
+const PROVEN_AFTER: Duration = Duration::from_secs(2);
+
+/// A question only clpsi asks: drawn by clpsi, answered to clpsi.
+#[derive(Debug, Clone)]
+pub struct Question {
+    /// The app on whose behalf it is asked.
+    pub app: String,
+    pub title: String,
+    pub lines: Vec<String>,
+    pub kind: QuestionKind,
+}
+
+#[derive(Debug, Clone)]
+pub enum QuestionKind {
+    /// `host.ask`: the index of a choice goes back to the plugin.
+    Ask { call: u64, choices: Vec<String> },
+    /// A transaction to sign, or not.
+    Sign { call: u64 },
+    /// The vault's passphrase, for a transaction that waits.
+    Passphrase { call: u64 },
+}
+
+impl Question {
+    pub fn choices(&self) -> Vec<String> {
+        match &self.kind {
+            QuestionKind::Ask { choices, .. } => choices.clone(),
+            QuestionKind::Sign { .. } => vec!["Sign and send".to_string(), "Cancel".to_string()],
+            QuestionKind::Passphrase { .. } => vec![],
+        }
+    }
+    pub fn is_secret(&self) -> bool {
+        matches!(self.kind, QuestionKind::Passphrase { .. })
+    }
+}
+
+pub enum Answer {
+    Choice(usize),
+    Text(String),
+    /// Esc: the question is refused.
+    Dismiss,
+}
+
+struct Sub {
+    call: u64,
+    app: String,
+    /// What was asked, to ask it again where its answer is of too early a
+    /// block (`--at-least-block`), and how often that was done.
+    command: Option<events::Command>,
+    asked_again: u32,
+    /// The block its query was answered at, once it was.
+    answered: Option<u32>,
+    answered_at: Option<Instant>,
+}
+
+struct Tables {
+    store: Store,
+    path: PathBuf,
+}
+
+/// How a session answers questions when nobody is there to ask.
+#[derive(Debug, Clone, Default)]
+pub struct Unattended {
+    /// Sign what plugins submit without asking (`--yes`).
+    pub approve: bool,
+}
+
+pub struct Driver {
+    pub broker: Broker,
+    pub apps: Apps,
+    node: Node,
+    home: Home,
+    pub user: String,
+    pub chain: String,
+    key: Option<String>,
+    vault: VaultClient,
+    tx: mpsc::UnboundedSender<Msg>,
+    rx: mpsc::UnboundedReceiver<Msg>,
+    socket: Option<mpsc::UnboundedSender<events::Command>>,
+    subs: HashMap<u32, Sub>,
+    next_sub: u32,
+    /// By app: how many of its subscriptions in a row came to nothing, and
+    /// when the last did. See [`retry_after`].
+    failed_subs: HashMap<String, (u32, Instant)>,
+    /// How often the running modules are compared with what their apps
+    /// have now (`CLPSI_MODULE_CHECK_MS`; default a minute), when that was
+    /// last done, and whether it is being done.
+    module_check: Duration,
+    last_module_check: Instant,
+    checking_modules: bool,
+    /// Apps whose client plugin was started again because it changed
+    /// (`true`), or whose view is to be (`false`): until the terminal
+    /// acts on it.
+    pub restarted: VecDeque<(String, bool)>,
+    /// The network no longer takes this client's key for the signed-in
+    /// account (it was replaced): until the terminal acts on it.
+    pub key_replaced: bool,
+    /// The block the last transaction of this session was applied in.
+    pub last_applied: Option<psibase_client_plugin::stamp::Stamp>,
+    /// Read no earlier than this block (`--at-least-block`): an answer of
+    /// an earlier block is asked for again, a bounded number of times.
+    /// The client asks again; the node holds nothing.
+    pub at_least: u32,
+    /// For tests (`CLPSI_BREAK_QUERY=<service>:<n>`): the next `n`
+    /// subscriptions of that service are sent with a query its service
+    /// does not answer.
+    break_queries: HashMap<String, u32>,
+    pub connection: Connection,
+    pub head: Option<Head>,
+    tables: HashMap<String, Tables>,
+    /// Transactions that wait for the user, the passphrase or the tapos.
+    waiting: HashMap<u64, (String, Vec<psibase::Action>)>,
+    pub questions: VecDeque<Question>,
+    question_since: Option<Instant>,
+    paused_ms: u64,
+    pub unattended: Option<Unattended>,
+    /// What views said to the screen.
+    pub frames: HashMap<String, Frame>,
+    pub hints: HashMap<String, String>,
+    pub quit: bool,
+    /// Whether a view can be brought to the front here (a terminal is
+    /// open): otherwise a plugin's `present` is answered "not now".
+    pub can_present: bool,
+    /// Views to bring to the front for a decision, and decisions made,
+    /// until the terminal acts on them.
+    pub presentations: VecDeque<Presentation>,
+    pub dismissed: VecDeque<Presentation>,
+    /// The view that said it is done, until the terminal acts on it.
+    pub view_done: Option<String>,
+    /// The apps the terminal can open, and those it has opened: what a
+    /// view is told when it asks (`apps`). The terminal keeps them.
+    pub listed: Vec<String>,
+    pub open_apps: Vec<String>,
+    /// A view asked for an app to be opened, or for the client's sign-in
+    /// screen (with the app to open afterwards): until the terminal acts.
+    pub open_request: Option<String>,
+    pub sign_in_request: Option<String>,
+    /// The user asked to be somebody else (`Some(None)`: nobody): the
+    /// session ends and another begins. One user per broker.
+    pub switch: Option<Option<String>>,
+    /// Whether the last transaction's tapos came from the socket (true) or
+    /// was fetched (false): for the curious, and for tests.
+    pub tapos_from_socket: Option<bool>,
+}
+
+impl Driver {
+    pub fn new(apps: Apps, node: Node, home: Home, user: &str, chain: &str, key: Option<String>) -> Driver {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut broker = Broker::new(user, chain);
+        let loader = apps.clone();
+        broker.set_loader(Box::new(move |service| {
+            Ok(Box::new(loader.plugin(service)?.start()?) as Box<dyn psibase_broker::ModuleIo>)
+        }));
+        // Who keeps a payer's fuel up: the network's resource app, unless
+        // `$CLPSI_FUEL_APP` names another (empty: nobody is asked). Its
+        // client plugin is asked before every transaction is signed.
+        if !user.is_empty() {
+            broker.set_fuel_app(&std::env::var("CLPSI_FUEL_APP").unwrap_or_else(|_| "vserver".to_string()));
+        }
+        broker.set_now(now_ms());
+        Driver {
+            broker,
+            apps,
+            node,
+            vault: VaultClient::new(&home),
+            home,
+            user: user.to_string(),
+            chain: chain.to_string(),
+            key,
+            tx,
+            rx,
+            socket: None,
+            subs: HashMap::new(),
+            next_sub: 0,
+            failed_subs: HashMap::new(),
+            module_check: Duration::from_millis(
+                std::env::var("CLPSI_MODULE_CHECK_MS").ok().and_then(|ms| ms.parse().ok()).unwrap_or(60_000u64).max(200),
+            ),
+            last_module_check: Instant::now(),
+            checking_modules: false,
+            restarted: VecDeque::new(),
+            key_replaced: false,
+            last_applied: None,
+            at_least: 0,
+            break_queries: std::env::var("CLPSI_BREAK_QUERY")
+                .ok()
+                .and_then(|text| text.split_once(':').and_then(|(app, n)| Some((app.to_string(), n.parse().ok()?))))
+                .into_iter()
+                .collect(),
+            connection: Connection::Connecting,
+            head: None,
+            tables: HashMap::new(),
+            waiting: HashMap::new(),
+            questions: VecDeque::new(),
+            question_since: None,
+            paused_ms: 0,
+            unattended: None,
+            frames: HashMap::new(),
+            hints: HashMap::new(),
+            quit: false,
+            can_present: false,
+            presentations: VecDeque::new(),
+            dismissed: VecDeque::new(),
+            view_done: None,
+            listed: Vec::new(),
+            open_apps: Vec::new(),
+            open_request: None,
+            sign_in_request: None,
+            switch: None,
+            tapos_from_socket: None,
+        }
+    }
+
+    /// Whether `account` can sign in with the key `key` of the vault: the
+    /// node is asked for a token for a sign-in that key signs, as
+    /// `clpsi login` does, and the token is thrown away. The key must be
+    /// unlocked. The failure is the node's word, put plainly: there is no
+    /// such account, or the key is not that account's.
+    pub async fn try_sign_in(&mut self, account: &str, key: &str) -> Result<()> {
+        let user = AccountNumber::from_exact(account).map_err(|_| anyhow!("`{account}` is not an account name"))?;
+        let mut node = self.node.clone();
+        node.token = None;
+        // The signature is released by the broker of the user who signs in.
+        let mut broker = Broker::new(account, &self.chain);
+        let vault = &self.vault;
+        let attempt = node
+            .login(user, |transaction| {
+                let (packed, digest) = vault.prepare(key, transaction)?;
+                let call = broker.sign_in(digest.to_vec()).map_err(|why| anyhow!("{why}"))?;
+                Ok(VaultClient::assemble(packed, vault.sign_digest(key, &call.digest)?))
+            })
+            .await;
+        attempt.map(|_| ()).map_err(|error| crate::signin::plainly(account, &format!("{error:#}")))
+    }
+
+    /// Asks the node, once, whether it still takes this client's key for
+    /// the signed-in account: a sign-in that is not kept (the same trial
+    /// the sign-in screen makes). So that a session whose key was replaced
+    /// says so when it OPENS, not at the user's first transaction. Only
+    /// where the key is unlocked already: nobody is asked a passphrase
+    /// for a check. The answer comes as a message.
+    pub fn check_key(&mut self) {
+        let (Some(key), false) = (self.key.clone(), self.user.is_empty()) else { return };
+        if !self.vault.is_unlocked(&key) {
+            return;
+        }
+        let Ok(user) = AccountNumber::from_exact(&self.user) else { return };
+        let (mut node, vault, tx, account, chain) = (self.node.clone(), self.vault.clone(), self.tx.clone(), self.user.clone(), self.chain.clone());
+        node.token = None;
+        // (On a thread of its own: a broker is not sent between threads.)
+        std::thread::spawn(move || {
+            let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
+            let mut broker = Broker::new(&account, &chain);
+            let attempt = runtime.block_on(node.login(user, |transaction| {
+                let (packed, digest) = vault.prepare(&key, transaction)?;
+                let call = broker.sign_in(digest.to_vec()).map_err(|why| anyhow!("{why}"))?;
+                Ok(VaultClient::assemble(packed, vault.sign_digest(&key, &call.digest)?))
+            }));
+            // Only a refusal of the sign-in itself says the key is not the
+            // account's; a node that cannot be reached says nothing.
+            let refused = attempt.as_ref().err().map_or(false, |error| format!("{error:#}").contains("sign-in refused"));
+            let _ = tx.send(Msg::KeyChecked(!refused));
+        });
+    }
+
+    /// The vault, for the client's own sign-in screen.
+    pub fn vault(&self) -> &VaultClient {
+        &self.vault
+    }
+
+    /// The network's root with its port, for a link a browser opens.
+    pub fn root_authority(&self) -> String {
+        self.node.root_authority()
+    }
+
+    /// The accounts this client could sign in as: the keys of the vault
+    /// (a key is named for its account).
+    pub fn accounts(&self) -> Vec<String> {
+        self.vault.names().unwrap_or_default()
+    }
+
+
+    // -----------------------------------------------------------------
+    // The loop
+
+    /// Carries messages until every module waits, serving the host calls
+    /// that come up.
+    pub fn settle(&mut self) {
+        loop {
+            self.broker.set_now(now_ms());
+            let calls = self.broker.pump();
+            if calls.is_empty() {
+                break;
+            }
+            for call in calls {
+                self.host_call(call);
+            }
+        }
+        for line in std::mem::take(&mut self.broker.log) {
+            crate::dev_log(&line);
+        }
+    }
+
+    /// Waits for the next thing from outside (the network, the socket, a
+    /// timeout), at most `limit`, and handles it. `false`: the time passed.
+    pub async fn step(&mut self, limit: Duration) -> bool {
+        self.settle();
+        // From time to time: is each running module still what its app
+        // has? Asked on a thread of its own; the answer comes as a message.
+        if !self.checking_modules && self.last_module_check.elapsed() >= self.module_check {
+            self.checking_modules = true;
+            let (apps, tx) = (self.apps.clone(), self.tx.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(Msg::Modules(apps.changed()));
+            });
+        }
+        let limit = match self.checking_modules {
+            true => limit,
+            false => limit.min(self.module_check.saturating_sub(self.last_module_check.elapsed()) + Duration::from_millis(1)),
+        };
+        let now = now_ms();
+        let until_deadline = self
+            .broker
+            .next_deadline()
+            .filter(|_| self.questions.is_empty())
+            .map(|deadline| Duration::from_millis(deadline.saturating_sub(now) + 1));
+        let wait = until_deadline.map_or(limit, |d| d.min(limit));
+        let got = tokio::time::timeout(wait, self.rx.recv()).await;
+        let handled = match got {
+            Ok(Some(msg)) => {
+                self.handle(msg);
+                // Whatever else is already there.
+                while let Ok(msg) = self.rx.try_recv() {
+                    self.handle(msg);
+                }
+                true
+            }
+            _ => false,
+        };
+        // Time a person spends on a question is not a module's.
+        let paused = std::mem::take(&mut self.paused_ms);
+        if self.questions.is_empty() {
+            self.broker.expire(now_ms(), paused);
+        } else {
+            self.paused_ms = paused;
+        }
+        self.settle();
+        handled
+    }
+
+    fn handle(&mut self, msg: Msg) {
+        match msg {
+            Msg::Done { id, result } => match result {
+                Ok(body) => self.broker.host_reply(id, OK, body),
+                Err(error) => {
+                    let text = format!("{error:#}");
+                    // The account's key was replaced: the session cannot
+                    // act any more. The terminal says so and leads to
+                    // signing in again (see `key_replaced`).
+                    if psibase_client_plugin::failure_parts(&text).0 == kind::KEY_REPLACED {
+                        self.key_replaced = true;
+                    }
+                    self.broker.host_fail(id, &text)
+                }
+            },
+            Msg::AppliedAt(block) => self.last_applied = Some(block),
+            Msg::KeyChecked(still_this_accounts) => {
+                if !still_this_accounts {
+                    self.key_replaced = true;
+                }
+            }
+            Msg::Tapos { id, result } => match result {
+                Ok(tapos) => self.push(id, tapos),
+                Err(error) => {
+                    self.waiting.remove(&id);
+                    self.broker.host_fail(id, &format!("{error:#}"));
+                }
+            },
+            Msg::Described { id, app, lines } => {
+                if self.waiting.contains_key(&id) {
+                    self.ask(Question {
+                        app,
+                        title: "Sign this transaction?".to_string(),
+                        lines,
+                        kind: QuestionKind::Sign { call: id },
+                    });
+                }
+            }
+            Msg::Socket(event) => self.socket_event(event),
+            Msg::Modules(changed) => {
+                self.checking_modules = false;
+                self.last_module_check = Instant::now();
+                for (app, file) in changed {
+                    self.module_changed(&app, &file);
+                }
+            }
+            Msg::Subscribe(command) => {
+                // Still wanted (its asker may have ended meanwhile)?
+                let wanted = match &command {
+                    events::Command::Subscribe { sub, .. } => self.subs.get(sub).map_or(false, |s| self.broker.is_open(s.call)),
+                    _ => true,
+                };
+                if wanted {
+                    let _ = self.events_socket().send(command);
+                } else if let events::Command::Subscribe { sub, .. } = &command {
+                    self.subs.remove(sub);
+                }
+            }
+        }
+    }
+
+    fn socket_event(&mut self, event: events::Event) {
+        match event {
+            events::Event::State(state) => {
+                if let Connection::Reconnecting(why) | Connection::NotLive(why) = &state {
+                    crate::dev_log(&format!("the event socket: {why}"));
+                }
+                if state != Connection::Live {
+                    self.head = None;
+                }
+                self.connection = state;
+            }
+            events::Event::Head(head) => {
+                self.head = Some(head);
+                // A subscription that has lived a while is a good one.
+                let proven: Vec<String> =
+                    self.subs.values().filter(|s| s.answered_at.map_or(false, |at| at.elapsed() >= PROVEN_AFTER)).map(|s| s.app.clone()).collect();
+                for app in proven {
+                    self.failed_subs.remove(&app);
+                }
+                // The block moved on for everybody, also for those it held
+                // nothing for.
+                let calls: Vec<u64> = self
+                    .subs
+                    .values()
+                    .filter(|sub| sub.answered.map_or(false, |at| head.block > at))
+                    .map(|sub| sub.call)
+                    .collect();
+                let update = psio::to_pssz(&host::Update { block: head.block, answer: None, events: vec![] });
+                for call in calls {
+                    self.broker.host_reply(call, NEXT, update.clone());
+                }
+            }
+            events::Event::Answer { sub, block, status, body } => {
+                let Some(entry) = self.subs.get_mut(&sub) else { return };
+                let call = entry.call;
+                if status != 200 {
+                    let app = entry.app.clone();
+                    self.subs.remove(&sub);
+                    if let Some(socket) = &self.socket {
+                        let _ = socket.send(events::Command::Unsubscribe { sub });
+                    }
+                    let text = String::from_utf8_lossy(&body).chars().take(200).collect::<String>();
+                    self.sub_failed(&app);
+                    self.broker.host_fail(call, &failure(kind::REFUSED, format!("the node refused the query ({status}): {text}")));
+                    return;
+                }
+                // Of too early a block (`--at-least-block`): asked again.
+                if block < self.at_least && entry.asked_again < ASK_AGAIN.0 {
+                    if let Some(command) = entry.command.clone() {
+                        entry.asked_again += 1;
+                        if let Some(socket) = &self.socket {
+                            let _ = socket.send(events::Command::Unsubscribe { sub });
+                        }
+                        let tx = self.tx.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(ASK_AGAIN.1).await;
+                            let _ = tx.send(Msg::Subscribe(command));
+                        });
+                        return;
+                    }
+                }
+                entry.answered = Some(block);
+                entry.answered_at = Some(Instant::now());
+                let update = host::Update {
+                    block,
+                    // As the service gave it: what it is, is the plugin's to know.
+                    answer: Some(body),
+                    events: vec![],
+                };
+                self.broker.host_reply(call, NEXT, psio::to_pssz(&update));
+            }
+            events::Event::Events { sub, block, bodies } => {
+                if let Some(entry) = self.subs.get(&sub).filter(|s| s.answered.is_some()) {
+                    if entry.answered_at.map_or(false, |at| at.elapsed() >= PROVEN_AFTER) {
+                        self.failed_subs.remove(&entry.app);
+                    }
+                    let update = host::Update { block, answer: None, events: bodies };
+                    self.broker.host_reply(entry.call, NEXT, psio::to_pssz(&update));
+                }
+            }
+            events::Event::Ended { sub, reason } => {
+                if let Some(entry) = self.subs.remove(&sub) {
+                    self.broker.host_fail(entry.call, &reason);
+                }
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // The host's services
+
+    fn host_call(&mut self, call: HostCall) {
+        if call.kind == Kind::View {
+            return self.screen_call(call);
+        }
+        let id = call.id;
+        if let Err(error) = self.plugin_call(call) {
+            self.broker.host_fail(id, &format!("{error:#}"));
+        }
+    }
+
+    /// A view's only calls to the host: what it shows.
+    fn screen_call(&mut self, call: HostCall) {
+        use term::screen::api::args as screen;
+        let result = match call.method.as_str() {
+            "frame" => psio::from_pssz::<screen::frame>(&call.body).map(|a| {
+                self.frames.insert(call.app.clone(), a.frame);
+            }),
+            "hint" => psio::from_pssz::<screen::hint>(&call.body).map(|a| {
+                self.hints.insert(call.app.clone(), a.text);
+            }),
+            "quit" => {
+                self.view_done = Some(call.app.clone());
+                Ok(())
+            }
+            // The bytes of a file the user named, for a view (which has
+            // no file system): a plain file of bounded size, nothing else.
+            "file" => {
+                let read = psio::from_pssz::<screen::file>(&call.body).map_err(|e| anyhow!("{e}")).and_then(|a| read_user_file(&a.path));
+                if !call.notification {
+                    match read {
+                        Ok(bytes) => self.broker.host_reply(call.id, OK, psio::to_pssz(&bytes)),
+                        Err(error) => self.broker.host_fail(call.id, &format!("{error:#}")),
+                    }
+                }
+                return;
+            }
+            "identity" => {
+                let identity = term::Identity {
+                    user: self.user.clone(),
+                    network: self.node.root_host().to_string(),
+                    accounts: self.accounts(),
+                };
+                if !call.notification {
+                    self.broker.host_reply(call.id, OK, psio::to_pssz(&identity));
+                }
+                return;
+            }
+            "apps" => {
+                let entries: Vec<term::AppEntry> =
+                    self.listed.iter().map(|name| term::AppEntry { name: name.clone(), open: self.open_apps.contains(name) }).collect();
+                if !call.notification {
+                    self.broker.host_reply(call.id, OK, psio::to_pssz(&entries));
+                }
+                return;
+            }
+            "open" => {
+                if let Ok(a) = psio::from_pssz::<screen::open>(&call.body) {
+                    self.open_request = Some(a.app);
+                }
+                if !call.notification {
+                    self.broker.host_reply(call.id, OK, vec![]);
+                }
+                return;
+            }
+            "sign_in" => {
+                let then = psio::from_pssz::<screen::sign_in>(&call.body).map(|a| a.then).unwrap_or_default();
+                self.sign_in_request = Some(then);
+                if !call.notification {
+                    self.broker.host_reply(call.id, OK, vec![]);
+                }
+                return;
+            }
+            "switch_to" | "sign_out" => {
+                let to = match call.method.as_str() {
+                    "switch_to" => psio::from_pssz::<screen::switch_to>(&call.body).ok().map(|a| a.account),
+                    _ => None,
+                };
+                if call.method == "switch_to" && to.as_ref().map_or(true, |a| !self.accounts().contains(a)) {
+                    if !call.notification {
+                        self.broker.host_fail(call.id, "the vault has no key for that account");
+                    }
+                    return;
+                }
+                self.switch = Some(to);
+                self.quit = true;
+                if !call.notification {
+                    self.broker.host_reply(call.id, OK, vec![]);
+                }
+                return;
+            }
+            _ => {
+                if !call.notification {
+                    self.broker.host_fail(call.id, "a view asks the host for nothing but its screen");
+                }
+                return;
+            }
+        };
+        if let Err(error) = result {
+            crate::dev_log(&format!("{}: {}: {error}", call.from, call.method));
+        }
+        if !call.notification {
+            self.broker.host_reply(call.id, OK, vec![]);
+        }
+    }
+
+    fn plugin_call(&mut self, call: HostCall) -> Result<()> {
+        let bad = |e: psio::pssz::PsszError| anyhow!("{}: bad arguments: {e}", call.method);
+        let id = call.id;
+        match call.method.as_str() {
+            "query" => {
+                let a: args::query = psio::from_pssz(&call.body).map_err(bad)?;
+                let (node, tx, service, at_least) = (self.node.clone(), self.tx.clone(), call.app.clone(), self.at_least);
+                tokio::spawn(async move {
+                    let result = read_at_least(&node, &service, &a.request, at_least).await.map(|answer| psio::to_pssz(&answer.body));
+                    let _ = tx.send(Msg::Done { id, result });
+                });
+            }
+            // The same with the block the answer was read at.
+            "read" => {
+                let a: args::read = psio::from_pssz(&call.body).map_err(bad)?;
+                let (node, tx, service, at_least) = (self.node.clone(), self.tx.clone(), call.app.clone(), self.at_least);
+                tokio::spawn(async move {
+                    let result = read_at_least(&node, &service, &a.request, at_least).await.map(|answer| psio::to_pssz(&answer));
+                    let _ = tx.send(Msg::Done { id, result });
+                });
+            }
+            "subscribe" => {
+                let a: args::subscribe = psio::from_pssz(&call.body).map_err(bad)?;
+                self.next_sub += 1;
+                let sub = self.next_sub;
+                if a.request.content_type == host::HEAD {
+                    // The chain's head, which is on the socket for
+                    // everybody: nothing is asked of the node for it.
+                    self.events_socket();
+                    let block = self.head.map_or(0, |head| head.block);
+                    self.subs.insert(sub, Sub { call: id, app: call.app.clone(), answered: Some(block), answered_at: Some(Instant::now()), command: None, asked_again: 0 });
+                    let update = host::Update { block, answer: Some(Vec::new()), events: vec![] };
+                    self.broker.host_reply(id, NEXT, psio::to_pssz(&update));
+                    return Ok(());
+                }
+                if self.user.is_empty() && self.node.token.is_some() {
+                    // Nobody is signed in and the node knows this client as
+                    // a guest: such a node tells a guest of blocks and
+                    // nothing more, and CLOSES the socket of one that asks
+                    // a service's query (for every app on it). So the
+                    // query is not sent: it fails here, as not signed in,
+                    // on the schedule of a subscription that came to
+                    // nothing (a plugin that asks again at once does not spin).
+                    self.sub_failed(&call.app);
+                    let wait = retry_after(self.failed_subs.get(&call.app).map_or(1, |(n, _)| *n));
+                    let tx = self.tx.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(wait).await;
+                        let why = failure(kind::NOT_SIGNED_IN, "sign in to follow this live: the network tells a guest of blocks only");
+                        let _ = tx.send(Msg::Done { id, result: Err(anyhow!("{why}")) });
+                    });
+                    return Ok(());
+                }
+                self.subs.insert(sub, Sub { call: id, app: call.app.clone(), answered: None, answered_at: None, command: None, asked_again: 0 });
+                // The event socket takes a query's body as text, with its
+                // content type; the node's default is GraphQL.
+                let mut query = String::from_utf8(a.request.body).map_err(|_| anyhow!("the event socket carries a query as text"))?;
+                if let Some(left) = self.break_queries.get_mut(&call.app).filter(|left| **left > 0) {
+                    *left -= 1;
+                    query = "query { clpsiTestNoSuchField }".to_string();
+                }
+                let content_type = Some(a.request.content_type).filter(|t| t != host::GRAPHQL);
+                let command = events::Command::Subscribe { sub, service: call.app.clone(), query, content_type };
+                if let Some(entry) = self.subs.get_mut(&sub) {
+                    entry.command = Some(command.clone());
+                }
+                // An app whose last subscriptions came to nothing is asked
+                // for again on a schedule, not as fast as its plugin asks.
+                let wait = match self.failed_subs.get(&call.app) {
+                    Some((failures, when)) => retry_after(*failures).saturating_sub(when.elapsed()),
+                    None => Duration::ZERO,
+                };
+                if wait.is_zero() {
+                    self.events_socket().send(command).map_err(|_| anyhow!("the event socket is gone"))?;
+                } else {
+                    crate::dev_log(&format!("{}: its subscription is asked for again in {} ms", call.app, wait.as_millis()));
+                    let tx = self.tx.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(wait).await;
+                        let _ = tx.send(Msg::Subscribe(command));
+                    });
+                }
+            }
+            // From the broker: a subscription its plugin let go of.
+            psibase_broker::broker::CANCELLED => {
+                let found = self.subs.iter().find(|(_, s)| s.call == id).map(|(sub, _)| *sub);
+                if let Some(sub) = found {
+                    let entry = self.subs.remove(&sub).unwrap();
+                    // Let go of before it lived: it was of no use to the
+                    // plugin (an answer it could not read).
+                    if entry.answered_at.map_or(true, |at| at.elapsed() < PROVEN_AFTER) {
+                        self.sub_failed(&entry.app);
+                    }
+                    if let Some(socket) = &self.socket {
+                        let _ = socket.send(events::Command::Unsubscribe { sub });
+                    }
+                }
+            }
+            // From the broker: an app's own view to bring to the front,
+            // for a decision that app explains. Whose view and on whose
+            // account are the broker's word.
+            PRESENT => {
+                let presentation: Presentation = psio::from_pssz(&call.body).map_err(bad)?;
+                if !self.can_present {
+                    // Nobody is there to be shown it. The request is on
+                    // the plugin's record; the user decides it in that app
+                    // whenever they open it.
+                    self.broker.end_presentation(&presentation.app, &presentation.request);
+                    return Err(anyhow!(
+                        "{}",
+                        psibase_client_plugin::Error::needs_user(&presentation.app, &presentation.request, "no view can be shown now")
+                    ));
+                }
+                self.presentations.push_back(presentation);
+                self.broker.host_reply(id, OK, vec![]);
+            }
+            DISMISS => {
+                let presentation: Presentation = psio::from_pssz(&call.body).map_err(bad)?;
+                self.dismissed.push_back(presentation);
+            }
+            // From the broker: one transaction, its actions stamped with
+            // the service of the plugin that added each.
+            psibase_broker::broker::SUBMIT => {
+                let a: Submit = psio::from_pssz(&call.body).map_err(bad)?;
+                self.submit(call, a.actions)?;
+            }
+            "ask" => {
+                let a: args::ask = psio::from_pssz(&call.body).map_err(bad)?;
+                if a.question.choices.is_empty() {
+                    return Err(anyhow!("a question has choices"));
+                }
+                match &self.unattended {
+                    // `--yes` is the user's word given beforehand: the
+                    // first choice of a question is the one that agrees.
+                    Some(unattended) if unattended.approve => {
+                        crate::dev_log(&format!("{} asks: {} (answered by --yes: {})", call.app, a.question.title, a.question.choices[0]));
+                        self.broker.host_reply(id, OK, psio::to_pssz(&0u32));
+                        return Ok(());
+                    }
+                    Some(_) => return Err(anyhow!("declined: nobody is here to be asked: {}", a.question.title)),
+                    None => {}
+                }
+                let mut lines: Vec<String> = a.question.text.lines().map(str::to_string).collect();
+                if call.origin != call.app {
+                    // Whose view started what led to the question.
+                    lines.push(format!("(asked while you are in the app {})", call.origin));
+                }
+                self.ask(Question {
+                    app: call.app.clone(),
+                    title: a.question.title,
+                    lines,
+                    kind: QuestionKind::Ask { call: id, choices: a.question.choices },
+                });
+            }
+            "sleep" => {
+                let a: args::sleep = psio::from_pssz(&call.body).map_err(bad)?;
+                let tx = self.tx.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(a.ms.min(60_000) as u64)).await;
+                    let _ = tx.send(Msg::Done { id, result: Ok(vec![]) });
+                });
+            }
+            "table_get" => {
+                let a: args::table_get = psio::from_pssz(&call.body).map_err(bad)?;
+                let row = self.tables_of(&call.app).store.get(&a.table, &a.key);
+                self.broker.host_reply(id, OK, psio::to_pssz(&row));
+            }
+            "table_range" => {
+                let a: args::table_range = psio::from_pssz(&call.body).map_err(bad)?;
+                let page = self.tables_of(&call.app).store.range(&a.table, &a.page).map_err(|e| anyhow!("{e}"))?;
+                self.broker.host_reply(id, OK, psio::to_pssz(&page));
+            }
+            "table_apply" => {
+                let a: args::table_apply = psio::from_pssz(&call.body).map_err(bad)?;
+                // Another clpsi of the same user may write the same file:
+                // a group of writes is applied to what the file holds NOW,
+                // under a lock, so a conditional write sees the other's.
+                let path = self.tables_of(&call.app).path.clone();
+                let lock = lock_file(&path)?;
+                let tables = self.tables_of(&call.app);
+                let applied = tables.store.apply(&a.writes);
+                if applied {
+                    write_private(&tables.path, &psio::to_pssz(&tables.store))?;
+                }
+                drop(lock);
+                self.broker.host_reply(id, OK, psio::to_pssz(&applied));
+            }
+            other => return Err(anyhow!("the host has no service `{other}`")),
+        }
+        Ok(())
+    }
+
+    /// A running module is no longer what its app has. A client plugin is
+    /// started again from the new bytes: a new instance, which gets its
+    /// `login` and rebuilds what it holds from the node (linear memory is
+    /// a cache; its persistent tables are the host's and stay). What the
+    /// old instance was asked fails with `instance-ended`; what it had
+    /// asked for is forgotten, and its subscriptions are ended at the
+    /// node. The terminal is told, and starts the app's view again so
+    /// that it reads everything anew. A view that changed is started again
+    /// by the terminal.
+    fn module_changed(&mut self, app: &str, file: &str) {
+        if file != crate::apps::PLUGIN_FILE {
+            crate::dev_log(&format!("{app}: its view changed on the network: it is started again"));
+            self.restarted.push_back((app.to_string(), false));
+            return;
+        }
+        if !self.broker.has(app) {
+            return;
+        }
+        let started = self.apps.plugin(app).and_then(|code| code.start());
+        match started {
+            Ok(module) => {
+                crate::dev_log(&format!("{app}: its client plugin changed on the network: it is started again"));
+                self.broker.add_plugin(app, Box::new(module));
+                let ended: Vec<u32> = self.subs.iter().filter(|(_, s)| !self.broker.is_open(s.call)).map(|(sub, _)| *sub).collect();
+                for sub in ended {
+                    self.subs.remove(&sub);
+                    if let Some(socket) = &self.socket {
+                        let _ = socket.send(events::Command::Unsubscribe { sub });
+                    }
+                }
+                self.restarted.push_back((app.to_string(), true));
+            }
+            // What runs keeps running; asked again at the next check.
+            Err(error) => crate::dev_log(&format!("{app}: its client plugin changed, and the new one does not start: {error:#}")),
+        }
+    }
+
+    /// A subscription of `app`'s came to nothing: the next is held back.
+    fn sub_failed(&mut self, app: &str) {
+        let failures = self.failed_subs.get(app).map_or(0, |(n, _)| *n) + 1;
+        self.failed_subs.insert(app.to_string(), (failures, Instant::now()));
+    }
+
+    fn events_socket(&mut self) -> &mpsc::UnboundedSender<events::Command> {
+        if self.socket.is_none() {
+            let (commands, receiver) = mpsc::unbounded_channel();
+            let (events_tx, mut events_rx) = mpsc::unbounded_channel();
+            tokio::spawn(events::run(self.node.clone(), receiver, events_tx));
+            let tx = self.tx.clone();
+            tokio::spawn(async move {
+                while let Some(event) = events_rx.recv().await {
+                    if tx.send(Msg::Socket(event)).is_err() {
+                        break;
+                    }
+                }
+            });
+            self.socket = Some(commands);
+        }
+        self.socket.as_ref().unwrap()
+    }
+
+    /// A plugin's persistent tables: a file per user and service on this
+    /// device. Read again at every use: it is small, and another clpsi of
+    /// the same user may have written it (the design's answer is one
+    /// broker per user that others attach to; until then the file is the
+    /// one copy, replaced whole and atomically, written under a lock).
+    fn tables_of(&mut self, service: &str) -> &mut Tables {
+        let path = self.home.tables(&self.chain, &self.user, service);
+        let store = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| psio::from_pssz::<Store>(&bytes).ok())
+            .unwrap_or_default();
+        self.tables.insert(service.to_string(), Tables { store, path });
+        self.tables.get_mut(service).unwrap()
+    }
+
+    // -----------------------------------------------------------------
+    // Questions
+
+    fn ask(&mut self, question: Question) {
+        if self.questions.is_empty() {
+            self.question_since = Some(Instant::now());
+        }
+        self.questions.push_back(question);
+    }
+
+    /// The question that is open, if one is: input goes to it and nowhere else.
+    pub fn question(&self) -> Option<&Question> {
+        self.questions.front()
+    }
+
+    pub fn answer(&mut self, answer: Answer) {
+        let Some(question) = self.questions.pop_front() else { return };
+        if self.questions.is_empty() {
+            if let Some(since) = self.question_since.take() {
+                self.paused_ms += since.elapsed().as_millis() as u64;
+            }
+        }
+        match (question.kind, answer) {
+            (QuestionKind::Ask { call, .. }, Answer::Choice(index)) => {
+                self.broker.host_reply(call, OK, psio::to_pssz(&(index as u32)));
+            }
+            (QuestionKind::Ask { call, .. }, _) => {
+                self.broker.host_fail(call, &failure(kind::DECLINED, "the question was not answered"))
+            }
+            (QuestionKind::Sign { call }, Answer::Choice(0)) => self.approved(call),
+            (QuestionKind::Sign { call }, _) => {
+                self.waiting.remove(&call);
+                self.broker.host_fail(call, &failure(kind::DECLINED, "you did not approve the transaction"));
+            }
+            (QuestionKind::Passphrase { call }, Answer::Text(passphrase)) => {
+                let key = self.key.clone().unwrap_or_default();
+                match self.vault.unlock(&key, &passphrase) {
+                    Ok(()) => self.approved(call),
+                    Err(error) => {
+                        // Asked again, saying why.
+                        self.ask(Question {
+                            app: question.app,
+                            title: question.title,
+                            lines: vec![format!("{error:#}. Try again, or Esc to give up.")],
+                            kind: QuestionKind::Passphrase { call },
+                        });
+                    }
+                }
+            }
+            (QuestionKind::Passphrase { call }, _) => {
+                self.waiting.remove(&call);
+                self.broker.host_fail(call, &failure(kind::DECLINED, "the key stayed locked"));
+            }
+        }
+        self.settle();
+    }
+
+    // -----------------------------------------------------------------
+    // Transactions
+    //
+    // PROTOTYPE: clpsi assembles, signs and pushes the transaction itself
+    // (with the psibase library). In the design this is the work of the
+    // `transact` client plugin and of `auth-sig`'s, which are not moved yet.
+
+    fn submit(&mut self, call: HostCall, actions: Vec<TxAction>) -> Result<()> {
+        let sender = AccountNumber::from_exact(&self.user).map_err(|_| anyhow!("not an account: {}", self.user))?;
+        let mut packed = Vec::new();
+        for action in actions {
+            // The service is the broker's word: the app of the plugin that
+            // added the action. A plugin has no way to name another.
+            let service =
+                AccountNumber::from_exact(&action.service).map_err(|_| anyhow!("not a service: {}", action.service))?;
+            let method = MethodNumber::from_str(&action.method).map_err(|_| anyhow!("not a method: {}", action.method))?;
+            packed.push(psibase::Action { sender, service, method, rawData: action.data.into() });
+        }
+        let id = call.id;
+        crate::dev_log(&format!(
+            "transaction for {} (origin {}{}): {}",
+            call.app,
+            call.origin,
+            if call.confirm { ", the user is asked" } else { "" },
+            packed.iter().map(|a| format!("{}.{}", a.service, a.method)).collect::<Vec<_>>().join(" + ")
+        ));
+        self.waiting.insert(id, (call.app.clone(), packed.clone()));
+        // The signed-in user's own view asked its own app's plugin to act
+        // on its own service: nothing is asked (the vault is unlocked once
+        // per run). What crosses apps is asked.
+        if !call.confirm {
+            self.approved(id);
+            return Ok(());
+        }
+        match &self.unattended {
+            Some(unattended) if unattended.approve => self.approved(id),
+            Some(_) => {
+                self.waiting.remove(&id);
+                return Err(anyhow!(
+                    "declined: a transaction that crosses apps needs your approval: run with --yes to give it"
+                ));
+            }
+            None => {
+                // What is signed is shown as the services' own schemas
+                // read it: each action's arguments by name. The schemas
+                // are the node's to give; an action it cannot describe is
+                // shown as what it is, bytes.
+                let mut lines = vec![match call.origin == call.app {
+                    true => format!("{} asks to send, as {}:", call.app, self.user),
+                    false => format!("{}, for the app {}, asks to send, as {}:", call.app, call.origin, self.user),
+                }];
+                let (node, tx, app) = (self.node.clone(), self.tx.clone(), call.app.clone());
+                tokio::spawn(async move {
+                    lines.extend(describe_actions(&node, &packed).await);
+                    let _ = tx.send(Msg::Described { id, app, lines });
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// The user said yes: the key, then the tapos, then the push.
+    fn approved(&mut self, id: u64) {
+        let Some((app, _)) = self.waiting.get(&id) else { return };
+        let app = app.clone();
+        let Some(key) = self.key.clone() else {
+            self.waiting.remove(&id);
+            return self.broker.host_fail(id, &failure(kind::HOST, "no key for this account: `clpsi key import`, then `clpsi login`"));
+        };
+        if !self.vault.is_unlocked(&key) {
+            if let Ok(passphrase) = std::env::var("CLPSI_PASSPHRASE") {
+                if let Err(error) = self.vault.unlock(&key, &passphrase) {
+                    self.waiting.remove(&id);
+                    return self.broker.host_fail(id, &format!("{error:#}"));
+                }
+            } else if self.unattended.is_some() {
+                self.waiting.remove(&id);
+                return self.broker.host_fail(id, &failure(kind::HOST, "the key is locked: set CLPSI_PASSPHRASE"));
+            } else {
+                return self.ask(Question {
+                    app,
+                    title: "Passphrase of your key".to_string(),
+                    lines: vec![format!("The key `{key}` in clpsi's vault signs this transaction.")],
+                    kind: QuestionKind::Passphrase { call: id },
+                });
+            }
+        }
+        // The chain's head is on the socket with every block: a transaction
+        // then costs one request. Without a socket (nothing subscribed
+        // yet) it is fetched.
+        match self.head {
+            Some(head) => {
+                self.tapos_from_socket = Some(true);
+                self.push(id, (head.ref_block_suffix, head.ref_block_index));
+            }
+            None => {
+                self.tapos_from_socket = Some(false);
+                let (node, tx) = (self.node.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let result = node.tapos_head().await.map(|t| (t.ref_block_suffix, t.ref_block_index));
+                    let _ = tx.send(Msg::Tapos { id, result });
+                });
+            }
+        }
+    }
+
+    fn push(&mut self, id: u64, (suffix, index): (u32, u8)) {
+        let Some((_, actions)) = self.waiting.remove(&id) else { return };
+        let signed = (|| -> Result<(Vec<u8>, String)> {
+            let expiration = TimePointSec::from_chrono_floor(chrono::Utc::now() + chrono::Duration::seconds(30))
+                .ok_or_else(|| anyhow!("the clock is out of range"))?;
+            let transaction = Transaction {
+                tapos: Tapos { expiration, refBlockSuffix: suffix, flags: 0, refBlockIndex: index },
+                actions,
+                claims: vec![],
+            };
+            let key = self.key.clone().unwrap_or_default();
+            // The transaction with the key's claim, and its digest.
+            let (packed, digest) = self.vault.prepare(&key, transaction)?;
+            // What reaches the vault is the broker's decision: a digest,
+            // for a transaction it handed out, once. clpsi only carries it
+            // to the vault's process and the signature back.
+            let call = self.broker.sign(id, digest.to_vec()).map_err(|why| anyhow!("{}", failure(kind::HOST, why)))?;
+            let signature = self.vault.sign_digest(&key, &call.digest)?;
+            let txid: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+            Ok((VaultClient::assemble(packed, signature), txid))
+        })();
+        let (signed, txid) = match signed {
+            Ok(signed) => signed,
+            Err(error) => return self.broker.host_fail(id, &format!("{error:#}")),
+        };
+        let (node, tx) = (self.node.clone(), self.tx.clone());
+        // What `transact` says when the sender's auth service refuses the claim.
+        let refused_key = format!("Authorization for {} -> ", self.user);
+        tokio::spawn(async move {
+            // Pushed for "applied": the node answers at once, with the
+            // failure of its trial run or when the transaction is in a
+            // block. A transaction that fails its trial run is dropped by
+            // the node, so the same bytes can be pushed again; and the
+            // trial run can be of a state a block or two older than the
+            // block whose events this client has already been sent (a
+            // transfer accepted the moment its event arrived is refused as
+            // "insufficient balance"). So a refusal is asked again, twice,
+            // a block apart, before it is believed: a real one is told
+            // within a few seconds, not when the transaction expires.
+            let mut pushed = node.push(signed.clone()).await;
+            for _ in 0..PUSH_AGAIN {
+                match &pushed {
+                    Ok((trace, _)) if trace.error_text().map_or(false, |e| !e.is_empty()) => {
+                        tokio::time::sleep(Duration::from_millis(1_100)).await;
+                        pushed = node.push(signed.clone()).await;
+                    }
+                    _ => break,
+                }
+            }
+            let result = match pushed {
+                // Sent, and no word of what became of it: it may still be applied.
+                // Refused before anything was applied, because the
+                // account's auth service did not take this terminal's key:
+                // the key was replaced since this terminal signed in (that
+                // is how its access is taken back, from the browser).
+                Err(error) if format!("{error:#}").contains(&refused_key) => {
+                    Err(anyhow!("{}", failure(kind::KEY_REPLACED, "this account's key was replaced; sign in again")))
+                }
+                // Refused before anything was applied: the payer has no fuel.
+                Err(error) if format!("{error:#}").contains(OUT_OF_FUEL) => Err(anyhow!("{}", failure(kind::OUT_OF_FUEL, out_of_fuel(&format!("{error:#}"))))),
+                Err(error) => Err(anyhow!("{}", failure(kind::UNKNOWN_OUTCOME, format!("{error:#}")))),
+                Ok((trace, block)) => match trace.error_text().filter(|e| !e.is_empty()) {
+                    // The service's own sentence.
+                    // The account's auth service did not take this terminal's
+                    // key: the key was replaced since this terminal signed in
+                    // (that is how its access is taken back, from the browser).
+                    Some(error) if error.contains(&refused_key) => {
+                        Err(anyhow!("{}", failure(kind::KEY_REPLACED, "this account's key was replaced; sign in again")))
+                    }
+                    Some(error) if error.contains(OUT_OF_FUEL) => Err(anyhow!("{}", failure(kind::OUT_OF_FUEL, out_of_fuel(&error)))),
+                    Some(error) => Err(anyhow!("{}", failure(kind::CHAIN, error))),
+                    None => {
+                        // (`block` is the block the transaction is IN, as
+                        // `Node::push` reads it: not the reply's own stamp.)
+                        if let Some(block) = &block {
+                            let _ = tx.send(Msg::AppliedAt(block.clone()));
+                        }
+                        Ok(psio::to_pssz(&host::Applied { id: txid, block }))
+                    }
+                },
+            };
+            let _ = tx.send(Msg::Done { id, result });
+        });
+    }
+}

@@ -1,0 +1,22 @@
+[package]
+name = "echo-view"
+description = "A terminal view for the echo test plugin as a shop: two keys ask the wallet's plugin, through the shop's, for a standing permission and for the user's balances, so that clpsi's tests see another app's view in front when the wallet's is presented"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+psio = { path = "../../../../external/psio/rust/psio" }
+psibase_client_plugin = { path = "../../../psibase_client_plugin", features = ["view"] }
+ratatui = { version = "0.29", default-features = false }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+
+# Not a member of rust/'s workspace: it is built for wasm32-unknown-unknown.
+[workspace]

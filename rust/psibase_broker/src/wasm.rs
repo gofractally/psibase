@@ -1,0 +1,373 @@
+//! `supervisor.wasm`: the broker and the schema-driven JSON conversion for a
+//! host that is not Rust (a browser's supervisor). The policy is the same
+//! code clpsi links; the host is left with mechanics: instantiate modules,
+//! copy bytes, do the I/O it is told to.
+//!
+//! One instance of this module is one broker: one user on one network. A
+//! change of account is another instance.
+//!
+//! ```text
+//! imports (module "host"):
+//!   deliver(member, ptr, len) -> i32   deliver the packed envelope to the module the host
+//!                                      numbered `member`; for each envelope the module sends
+//!                                      meanwhile the host calls `sent`; 0, or 1 if it trapped
+//!   log(ptr, len)
+//! exports:
+//!   memory
+//!   alloc(len) -> ptr                  where the host writes what it passes in
+//!   sent(ptr, len)                     during `deliver` only: one packed envelope the module sent
+//!   start(user, chain)                 (each a ptr, len of text) once, first
+//!   add_plugin(app, member, schema, now) -> out     the app's client plugin was instantiated as
+//!                                      `member`; `schema` is what its `schema` export gave.
+//!                                      It is delivered its `login`.
+//!   listen(app)                        a view of `app` is attached: its events come out
+//!   call(app, method, json, now) -> out    a view of `app` calls its own app's plugin;
+//!                                      `request` in the outcome is the number its reply carries
+//!   host_reply(id, method, json, now) -> out   the answer to a host call: `method` is "ok",
+//!                                      "error" (json: a string) or "next"; json is the
+//!                                      result by the host interface's schema
+//!   tick(now, paused_ms) -> out        time passed: requests whose time is up fail
+//! out: a u64, (ptr << 32) | len, of JSON text valid until the next call:
+//!   { "error": string|null,            the call itself could not be made (bad arguments, ...)
+//!     "request": number,
+//!     "hostCalls": [{ "id", "from", "app", "origin", "root", "method", "json", "notification", "confirm" }],
+//!     "outside":   [{ "to", "from", "inReplyTo": number|null, "method", "json" }],
+//!     "log": [string], "nextDeadline": number (0: none) }
+//! ```
+//!
+//! `root` is the `request` of the view's call at the root of the chain a
+//! host call belongs to (0: none), so that a host serving several pages of
+//! one app knows which of them asked.
+//!
+//! `hostCalls` is what the host must do (query, subscribe, submit, ask,
+//! sleep, the table calls; `json` is the arguments by name; for `submit`,
+//! `{"actions":[{"service","method","data"}]}` and `confirm` says whether
+//! the user is asked first). `outside` is what goes to a page: a reply
+//! (`method` "ok" with the result as JSON, or "error" with the text) or an
+//! event (`inReplyTo` null; `method` its name; `json` its arguments).
+//! Envelopes between modules are packed (pssz) and pass through untouched;
+//! everything the host itself reads or writes is JSON, so it needs no
+//! packing code of its own.
+//!
+//! A plugin another plugin addresses must have been added before: loading
+//! is the host's and is not synchronous in a browser. One that was not is
+//! answered "no client plugin"; the host may add it and the caller retry.
+
+use crate::broker::{Broker, HostCall, ModuleIo, Outside, Submit, SUBMIT};
+use crate::reflect::{quoted, Reflect};
+use psibase_client_plugin::envelope::{view_address, Envelope, ERROR};
+use psibase_client_plugin::host;
+use psio::JsonText;
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+#[link(wasm_import_module = "host")]
+extern "C" {
+    fn deliver(member: u32, ptr: *const u8, len: usize) -> i32;
+    fn log(ptr: *const u8, len: usize);
+}
+
+struct Member(u32);
+
+thread_local! {
+    static SENT: RefCell<Vec<Vec<u8>>> = RefCell::new(Vec::new());
+    static STATE: RefCell<Option<State>> = RefCell::new(None);
+    static OUT: RefCell<Vec<u8>> = RefCell::new(Vec::new());
+}
+
+impl ModuleIo for Member {
+    fn deliver(&mut self, envelope: &Envelope) -> anyhow::Result<Vec<Envelope>> {
+        let packed = psio::to_pssz(envelope);
+        SENT.with(|s| s.borrow_mut().clear());
+        let trapped = unsafe { deliver(self.0, packed.as_ptr(), packed.len()) };
+        let sent = SENT.with(|s| std::mem::take(&mut *s.borrow_mut()));
+        if trapped != 0 {
+            anyhow::bail!("the module trapped");
+        }
+        Ok(sent.iter().filter_map(|bytes| psio::from_pssz::<Envelope>(bytes).ok()).collect())
+    }
+}
+
+struct State {
+    broker: Broker,
+    plugins: HashMap<String, Reflect>,
+    /// The host's own interface, for its calls' arguments and results.
+    host: Reflect,
+    /// Calls from pages that are open: (app, method) by request number.
+    calls: HashMap<u64, (String, String)>,
+    /// Host calls that are open: the method by id (for the reply's type).
+    host_calls: HashMap<u64, String>,
+}
+
+#[derive(Default, JsonText)]
+#[psio(rename_all = "camelCase")]
+struct HostCallOut {
+    id: u64,
+    from: String,
+    app: String,
+    origin: String,
+    /// The view's request at the root of the chain (what `call` gave as
+    /// `request`); 0: no view's request is at its root.
+    root: u64,
+    method: String,
+    json: String,
+    notification: bool,
+    confirm: bool,
+}
+
+#[derive(Default, JsonText)]
+#[psio(rename_all = "camelCase")]
+struct OutsideOut {
+    to: String,
+    from: String,
+    in_reply_to: Option<u64>,
+    method: String,
+    json: String,
+}
+
+#[derive(Default, JsonText)]
+#[psio(rename_all = "camelCase")]
+struct Outcome {
+    error: Option<String>,
+    request: u64,
+    host_calls: Vec<HostCallOut>,
+    outside: Vec<OutsideOut>,
+    log: Vec<String>,
+    next_deadline: u64,
+}
+
+fn host_schema() -> Reflect {
+    let mut builder = psio::pssz::schema_ir::SchemaBuilder::new();
+    builder.insert_interface::<host::api::Tag>().expect("the host's interface");
+    builder.insert_argument_lists::<host::api::Tag>().expect("the host's interface");
+    Reflect::of("host", builder.finish()).expect("the host's interface")
+}
+
+unsafe fn text(ptr: *const u8, len: usize) -> String {
+    String::from_utf8_lossy(std::slice::from_raw_parts(ptr, len)).into_owned()
+}
+
+fn give(outcome: &Outcome) -> u64 {
+    let json = psio::to_json(outcome).into_bytes();
+    OUT.with(|out| {
+        *out.borrow_mut() = json;
+        let out = out.borrow();
+        ((out.as_ptr() as u64) << 32) | out.len() as u64
+    })
+}
+
+impl State {
+    fn host_call(&mut self, call: HostCall) -> HostCallOut {
+        let json = if call.method == SUBMIT {
+            psio::from_pssz::<Submit>(&call.body).map(|s| psio::to_json(&s)).map_err(|e| e.to_string())
+        } else if call.method == crate::broker::PRESENT || call.method == crate::broker::DISMISS {
+            psio::from_pssz::<crate::broker::Presentation>(&call.body).map(|p| psio::to_json(&p)).map_err(|e| e.to_string())
+        } else {
+            self.host.request_json(&call.method, &call.body).map_err(|e| format!("{e:#}"))
+        };
+        if !call.notification {
+            self.host_calls.insert(call.id, call.method.clone());
+        }
+        HostCallOut {
+            id: call.id,
+            from: call.from,
+            app: call.app,
+            origin: call.origin,
+            root: call.root,
+            method: call.method,
+            // What cannot be read is the host's to refuse.
+            json: json.unwrap_or_else(|e| format!("{{\"unreadable\":{}}}", quoted(&e))),
+            notification: call.notification,
+            confirm: call.confirm,
+        }
+    }
+
+    fn outside(&mut self, message: Outside) -> OutsideOut {
+        let app = psibase_client_plugin::envelope::app_of(&message.to).to_string();
+        let (method, json) = match message.in_reply_to {
+            Some(id) => {
+                let asked = self.calls.remove(&id);
+                if message.method == ERROR {
+                    let why = psio::from_pssz::<String>(&message.body).unwrap_or_else(|_| "failed".to_string());
+                    (ERROR.to_string(), quoted(&why))
+                } else {
+                    let json = asked
+                        .and_then(|(app, method)| self.plugins.get(&app).map(|p| p.result_json(&method, &message.body)))
+                        .unwrap_or_else(|| Ok("null".to_string()));
+                    match json {
+                        Ok(json) => (message.method, json),
+                        Err(e) => (ERROR.to_string(), quoted(&format!("{e:#}"))),
+                    }
+                }
+            }
+            None => {
+                let json = self.plugins.get(&app).map_or("null".to_string(), |p| p.event_args_json(&message.method, &message.body));
+                (message.method, json)
+            }
+        };
+        OutsideOut { to: message.to, from: message.from, in_reply_to: message.in_reply_to, method, json }
+    }
+
+    /// Carries messages until every module waits, and says what came of it.
+    fn settle(&mut self, now: u64, mut outcome: Outcome) -> u64 {
+        self.broker.set_now(now);
+        let calls = self.broker.pump();
+        outcome.host_calls = calls.into_iter().map(|c| self.host_call(c)).collect();
+        outcome.outside = self.broker.take_outside().into_iter().map(|m| self.outside(m)).collect();
+        outcome.log = std::mem::take(&mut self.broker.log);
+        outcome.next_deadline = self.broker.next_deadline().unwrap_or(0);
+        give(&outcome)
+    }
+}
+
+fn with(run: impl FnOnce(&mut State) -> u64) -> u64 {
+    STATE.with(|state| match state.borrow_mut().as_mut() {
+        Some(state) => run(state),
+        None => give(&Outcome { error: Some("not started".to_string()), ..Outcome::default() }),
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn alloc(len: usize) -> *mut u8 {
+    let mut buffer = Vec::<u8>::with_capacity(len.max(1));
+    let ptr = buffer.as_mut_ptr();
+    std::mem::forget(buffer);
+    ptr
+}
+
+/// During the import `deliver`: one envelope the module sent.
+#[no_mangle]
+pub unsafe extern "C" fn sent(ptr: *const u8, len: usize) {
+    let bytes = std::slice::from_raw_parts(ptr, len).to_vec();
+    SENT.with(|s| s.borrow_mut().push(bytes));
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn start(user: *const u8, user_len: usize, chain: *const u8, chain_len: usize) {
+    std::panic::set_hook(Box::new(|info| {
+        let text = info.to_string();
+        unsafe { log(text.as_ptr(), text.len()) };
+    }));
+    let broker = Broker::new(&text(user, user_len), &text(chain, chain_len));
+    STATE.with(|state| {
+        *state.borrow_mut() = Some(State {
+            broker,
+            plugins: HashMap::new(),
+            host: host_schema(),
+            calls: HashMap::new(),
+            host_calls: HashMap::new(),
+        })
+    });
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn add_plugin(
+    app: *const u8,
+    app_len: usize,
+    member: u32,
+    schema: *const u8,
+    schema_len: usize,
+    now: u64,
+) -> u64 {
+    let app = text(app, app_len);
+    let schema = std::slice::from_raw_parts(schema, schema_len);
+    if !crate::broker::valid_app(&app) {
+        return give(&Outcome { error: Some(format!("{app:?} is not an account's name")), ..Outcome::default() });
+    }
+    with(|state| match Reflect::new(&app, schema) {
+        Err(e) => give(&Outcome { error: Some(format!("{e:#}")), ..Outcome::default() }),
+        Ok(reflect) => {
+            state.plugins.insert(app.clone(), reflect);
+            state.broker.set_now(now);
+            state.broker.add_plugin(&app, Box::new(Member(member)));
+            state.settle(now, Outcome::default())
+        }
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn listen(app: *const u8, app_len: usize) {
+    let app = text(app, app_len);
+    STATE.with(|state| {
+        if let Some(state) = state.borrow_mut().as_mut() {
+            state.broker.listen(&app);
+        }
+    });
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn call(
+    app: *const u8,
+    app_len: usize,
+    method: *const u8,
+    method_len: usize,
+    json: *const u8,
+    json_len: usize,
+    now: u64,
+) -> u64 {
+    let (app, method, json) = (text(app, app_len), text(method, method_len), text(json, json_len));
+    if !crate::broker::valid_app(&app) {
+        return give(&Outcome { error: Some(format!("{app:?} is not an account's name")), ..Outcome::default() });
+    }
+    with(|state| {
+        let body = match state.plugins.get(&app) {
+            None => Err(format!("{app} has no client plugin here")),
+            Some(plugin) => plugin.request_body(&method, &json).map_err(|e| format!("{e:#}")),
+        };
+        match body {
+            Err(error) => give(&Outcome { error: Some(error), ..Outcome::default() }),
+            Ok(body) => {
+                state.broker.set_now(now);
+                // As the app's own view: it reaches its own app's plugin only.
+                let request = state.broker.request_as(&view_address(&app), &app, &method, body);
+                state.calls.insert(request, (app, method));
+                state.settle(now, Outcome { request, ..Outcome::default() })
+            }
+        }
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn host_reply(
+    id: u64,
+    method: *const u8,
+    method_len: usize,
+    json: *const u8,
+    json_len: usize,
+    now: u64,
+) -> u64 {
+    let (method, json) = (text(method, method_len), text(json, json_len));
+    with(|state| {
+        let Some(asked) = state.host_calls.get(&id).cloned() else {
+            return state.settle(now, Outcome::default());
+        };
+        if method != psibase_client_plugin::envelope::NEXT {
+            state.host_calls.remove(&id);
+        }
+        if method == ERROR {
+            let why = psio::from_json::<String>(&json).unwrap_or(json);
+            state.broker.host_fail(id, &why);
+            return state.settle(now, Outcome::default());
+        }
+        // `submit` is the broker's word for the plugin's `submit` or `tx_submit`: both give `Applied`.
+        let asked = if asked == SUBMIT { "tx_submit".to_string() } else { asked };
+        match state.host.result_body(&asked, &json) {
+            Ok(body) => {
+                state.broker.host_reply(id, &method, body);
+                state.settle(now, Outcome::default())
+            }
+            Err(e) => {
+                state.broker.host_fail(id, &format!("the host answered what is not a result: {e:#}"));
+                state.settle(now, Outcome { error: Some(format!("{e:#}")), ..Outcome::default() })
+            }
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn tick(now: u64, paused_ms: u64) -> u64 {
+    with(|state| {
+        state.broker.expire(now, paused_ms);
+        state.settle(now, Outcome::default())
+    })
+}

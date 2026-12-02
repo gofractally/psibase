@@ -1,0 +1,11 @@
+[package]
+name = "symbol-client-api"
+description = "The interface of the symbol service's client plugin: prices, the user's free symbols, and the actions it adds to a transaction it is handed"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../../rust/psibase_client_plugin" }

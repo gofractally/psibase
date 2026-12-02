@@ -1,0 +1,311 @@
+//! What the broker itself offers a client plugin: the network, the user and
+//! the device, as typed async calls. This is the whole of a client plugin's
+//! reach outside its own memory.
+
+use crate::call::{Call, Remote, Stream, Streaming};
+use crate::envelope::HOST;
+use crate::page::{Connection, Page};
+use crate::store::Write;
+use crate::Result;
+use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
+
+/// What a plugin asks its own service: opaque to the host and to the
+/// broker, which carry it. Today the body is GraphQL text and the answer
+/// JSON; a compiled query with a packed answer is another content type,
+/// and nothing between the plugin's one query module and the node changes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Query {
+    /// What `body` is: [`GRAPHQL`], or whatever the service's query
+    /// endpoint takes.
+    pub content_type: String,
+    pub body: Vec<u8>,
+}
+
+/// GraphQL text, answered with JSON.
+pub const GRAPHQL: &str = "application/graphql";
+
+impl Query {
+    pub fn graphql(text: impl Into<String>) -> Query {
+        Query { content_type: GRAPHQL.to_string(), body: text.into().into_bytes() }
+    }
+}
+
+/// One message of a subscription. The first carries the query's answer
+/// (`answer`: its bytes, as the service gave them; `block` the block it
+/// was read at). Each one after
+/// is a block that followed, with the bodies of the service's events in it
+/// that the user may read (often none: the block still moved on). A block's
+/// events may come in more than one message.
+///
+/// The stream ends, with the reason as its error, when what the plugin
+/// holds can no longer be kept current. The error has a kind
+/// ([`crate::kind`]): `lost` (the connection dropped), `too-slow` (the node
+/// closed it), `reset` (the chain switched forks, or the node no longer
+/// keeps the blocks since the answer), and `no-place`: the node answered
+/// the query but is at its limit of subscribers and sends no events. What
+/// was answered then stands as a snapshot ("answered, not live"), and is
+/// still to be shown.
+///
+/// After any end the plugin says so to its views and subscribes again AT
+/// ONCE, with no pause of its own: the host holds the subscription until
+/// the node can be asked (after `no-place` that is 30 to 60 seconds, kept
+/// by the host for all plugins together) and answers then.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Update {
+    pub block: u32,
+    pub answer: Option<Vec<u8>>,
+    pub events: Vec<Vec<u8>>,
+}
+
+/// An action of the plugin's own service, for a transaction: the method's
+/// name and its packed arguments. The sender is the signed-in user and the
+/// service is the plugin's; neither can be said otherwise.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Action {
+    pub method: String,
+    pub data: Vec<u8>,
+}
+
+/// What became of a transaction that was applied.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Applied {
+    /// The transaction's id, in hex.
+    pub id: String,
+    /// The block it was applied in, where the node said (a trailing
+    /// optional, added later). What a plugin changes of its own state
+    /// because of this transaction is as of this block.
+    pub block: Option<crate::stamp::Stamp>,
+}
+
+/// A question for the user, shown by the client and never by a view.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Question {
+    pub title: String,
+    pub text: String,
+    /// What can be answered; the answer is the index of one.
+    pub choices: Vec<String>,
+}
+
+crate::interface! {
+    /// The broker's services.
+    pub trait Api = "host" {
+        /// A query of the plugin's own service, as the signed-in user: an
+        /// opaque request, the answer's bytes. Use [`query`] for GraphQL
+        /// text, [`query_as`] for another form.
+        fn query(request: Query) -> Vec<u8>;
+        /// The same, with the block the answer was read at (see
+        /// [`crate::stamp`]). Use [`read`]. A client that has no such
+        /// service answers "the host has no service": then use `query`.
+        fn read(request: Query) -> crate::stamp::Stamped;
+        /// The same query on the event socket: answered at a block, then
+        /// followed by the service's events from the next block on. Use
+        /// [`subscribe`].
+        fn subscribe(request: Query) -> Update;
+        /// One transaction of these actions, shown to the user, signed and
+        /// pushed. Replies when it was applied, or with why it was not.
+        fn submit(actions: Vec<Action>) -> Applied;
+        /// Asks the user. The index of the choice taken.
+        fn ask(question: Question) -> u32;
+        /// Replies after this long. For the pause before trying again what
+        /// just failed; nothing is polled with it.
+        fn sleep(ms: u32);
+        /// One transaction that several plugins add to. `tx_open` gives its
+        /// handle; `tx_add` adds actions of the calling plugin's own
+        /// service; `tx_submit` (the opener only) has it signed and pushed;
+        /// `tx_drop` (the opener only) forgets it. Use [`open_transaction`]
+        /// and [`join_transaction`].
+        fn tx_open() -> u64;
+        fn tx_add(handle: u64, actions: Vec<Action>);
+        fn tx_submit(handle: u64) -> Applied;
+        fn tx_drop(handle: u64);
+        /// `submit`, for a transaction the user approved BEFOREHAND with
+        /// this plugin (a standing permission the plugin keeps): signed
+        /// and pushed without a question whoever started it. `permission`
+        /// says, for the user's eyes, under what. Its actions are the
+        /// calling plugin's own service's, as always: a plugin vouches for
+        /// what its own service does and for nothing else.
+        fn submit_under(actions: Vec<Action>, permission: String) -> Applied;
+        /// Brings the calling plugin's OWN app's view to the front, for a
+        /// decision only that app can explain to the user (see [`present`]).
+        fn present(route: String, request: String);
+        /// The decision of `request` is made: the client goes back to the
+        /// view that was in front, and the call that needed the decision is
+        /// delivered to this plugin once more.
+        fn dismiss(request: String);
+        fn table_get(table: String, key: Vec<u8>) -> Option<Vec<u8>>;
+        fn table_range(table: String, page: Page) -> Connection<Vec<u8>>;
+        fn table_apply(writes: Vec<Write>) -> bool;
+    }
+}
+
+/// The host's services as a proxy: `host::proxy().query(text).await`.
+pub fn proxy() -> api::Proxy<Remote> {
+    api::Proxy(Remote::new(HOST))
+}
+
+/// A GraphQL query of the plugin's own service: the answer's text (JSON).
+///
+/// Only a plugin's one module of query text and answer parsing calls
+/// this: nothing else in a plugin, and nothing in a view, may depend on
+/// what an answer looks like.
+pub async fn query(text: impl Into<String>) -> Result<String> {
+    let bytes = proxy().query(Query::graphql(text)).await?;
+    String::from_utf8(bytes).map_err(|_| crate::Error::new("the service's answer is not text"))
+}
+
+/// A query in another form (a compiled query, say): the answer's bytes.
+/// A GraphQL query of the plugin's own service, with the block its answer
+/// was read at: what a plugin that KEEPS the answer uses, so that it can
+/// tell an answer that is older than what it holds.
+pub fn read(query: impl Into<String>) -> Call<crate::stamp::Stamped> {
+    proxy().read(Query::graphql(query))
+}
+
+pub fn query_as(content_type: impl Into<String>, body: Vec<u8>) -> Call<Vec<u8>> {
+    proxy().query(Query { content_type: content_type.into(), body })
+}
+
+/// The content type of a subscription that asks nothing of any service:
+/// the chain's head. The host answers at once with the head it knows (an
+/// [`Update`] whose answer is empty; block 0 if it knows none yet) and
+/// then says each new block. It needs no account: it is how a plugin whose
+/// app has no service of its own to ask shows that the network is alive.
+pub const HEAD: &str = "application/x-psibase-head";
+
+/// The chain's head, block after block. See [`HEAD`].
+pub fn subscribe_head() -> Stream<Update> {
+    api::Proxy(Streaming::new(HOST)).subscribe(Query { content_type: HEAD.to_string(), body: Vec::new() })
+}
+
+/// The query's answer, then the service's events after it. See [`Update`].
+pub fn subscribe(query: impl Into<String>) -> Stream<Update> {
+    api::Proxy(Streaming::new(HOST)).subscribe(Query::graphql(query))
+}
+
+/// Asks the client to bring this plugin's own app's view to the front, on
+/// `route`, for the request `request`: a decision about this app's data
+/// that only this app can explain (which app asks, for what, with what
+/// consequences). It is how one app asks another for the user's data:
+///
+/// 1. The plugin that is asked (and has no permission on record for the
+///    caller) writes the request down in a PERSISTENT table of its own,
+///    under an id, calls `present(route, id)`, and answers its caller AT
+///    ONCE with [`crate::Error::needs_user`]. Nothing waits in the plugin.
+/// 2. The client brings the app's view to the front and tells it
+///    `present(route, id)`; its frame, which no view can draw on, says
+///    who asked (the broker's word for the sender and the origin, which
+///    the plugin recorded too) and where the user now is.
+/// 3. The view shows the request from what its plugin recorded, and tells
+///    the plugin the user's answer; the plugin saves it and calls
+///    [`dismiss`].
+/// 4. The broker delivers the original call to the plugin once more: now
+///    there is a permission (the data is returned) or a refusal (a
+///    failure of kind `declined`). The caller did nothing special.
+///
+/// Where a view cannot be presented now (nobody is there; or the client is
+/// one where presenting means leaving the page), `present` fails or the
+/// call simply ends with `needs-user`: the request is on record, the user
+/// decides it whenever they are in the app, and the caller asks again.
+///
+/// A plugin presents only its own app's view; the broker refuses a view,
+/// and there is no way to name another app.
+pub fn present(route: impl Into<String>, request: impl Into<String>) -> Call<()> {
+    proxy().present(route.into(), request.into())
+}
+
+/// The decision of `request` is made. See [`present`].
+pub fn dismiss(request: impl Into<String>) -> Call<()> {
+    proxy().dismiss(request.into())
+}
+
+/// Asks the user; a person takes as long as they take.
+///
+/// For the CLIENT's own questions only (a plugin's simple confirmation).
+/// A decision about an app's data is shown by that app's own view: see
+/// [`present`].
+pub fn ask(question: Question) -> Call<u32> {
+    api::Proxy(Remote::new(HOST).timeout(0)).ask(question)
+}
+
+/// A pause, before trying again what just failed.
+pub fn sleep(ms: u32) -> Call<()> {
+    proxy().sleep(ms)
+}
+
+/// One transaction. A plugin adds actions of its own service only.
+#[derive(Debug, Default)]
+pub struct Transaction {
+    actions: Vec<Action>,
+}
+
+pub fn transaction() -> Transaction {
+    Transaction::default()
+}
+
+impl Transaction {
+    /// `method` is the action's name in the service; `data` its packed
+    /// arguments.
+    pub fn add(&mut self, method: impl Into<String>, data: Vec<u8>) -> &mut Self {
+        self.actions.push(Action { method: method.into(), data });
+        self
+    }
+    /// Shown to the user, signed, pushed. The user may take their time, so
+    /// the wait has no limit of the plugin's; the host has its own for the
+    /// network's part.
+    pub async fn submit(self) -> Result<Applied> {
+        api::Proxy(Remote::new(HOST).timeout(0)).submit(self.actions).await
+    }
+    /// Signed and pushed without a question, under a permission the user
+    /// gave this plugin beforehand (said in `permission`, which the client
+    /// shows). The plugin is the one that checks the permission.
+    pub async fn submit_under(self, permission: impl Into<String>) -> Result<Applied> {
+        api::Proxy(Remote::new(HOST).timeout(0)).submit_under(self.actions, permission.into()).await
+    }
+}
+
+/// One transaction that several apps' plugins add to: "buy a symbol and
+/// pay for it" is one transaction or none.
+///
+/// The plugin that opens it (while serving a request) adds actions of its
+/// own service and may pass [`SharedTransaction::handle`] as an argument to
+/// another app's plugin. That plugin [`join_transaction`]s and adds actions
+/// of ITS own service; the broker accepts them only while it is serving a
+/// request the opener made. Only the opener submits. The transaction ends
+/// with the request its opener was serving: when that is answered, times
+/// out or is dropped, the handle is nothing.
+#[derive(Debug)]
+pub struct SharedTransaction {
+    handle: u64,
+}
+
+/// Opens a transaction; the caller is its opener.
+pub async fn open_transaction() -> Result<SharedTransaction> {
+    Ok(SharedTransaction { handle: proxy().tx_open().await? })
+}
+
+/// A transaction another plugin opened and handed over by its handle.
+pub fn join_transaction(handle: u64) -> SharedTransaction {
+    SharedTransaction { handle }
+}
+
+impl SharedTransaction {
+    /// What to pass to another app's plugin.
+    pub fn handle(&self) -> u64 {
+        self.handle
+    }
+    /// Adds an action of this plugin's own service.
+    pub async fn add(&self, method: impl Into<String>, data: Vec<u8>) -> Result<()> {
+        proxy().tx_add(self.handle, vec![Action { method: method.into(), data }]).await
+    }
+    /// The opener only: shown to the user where it crosses apps, signed,
+    /// pushed.
+    pub async fn submit(self) -> Result<Applied> {
+        api::Proxy(Remote::new(HOST).timeout(0)).tx_submit(self.handle).await
+    }
+    /// The opener only: nothing is sent.
+    pub async fn drop(self) -> Result<()> {
+        proxy().tx_drop(self.handle).await
+    }
+}
+
+pub use crate::rt::{chain, origin, sender, service, user};

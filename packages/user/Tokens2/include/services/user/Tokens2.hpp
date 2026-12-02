@@ -154,6 +154,14 @@ namespace UserService
                                            psibase::AccountNumber account,
                                            std::uint8_t           kind);
 
+      /// From the `nft` service only: an NFT this service issued (it
+      /// carries the control of a token) moved. Keeps each account's list
+      /// of the tokens it controls and is offered.
+      void nftMoved(std::uint32_t          nft_id,
+                    std::uint8_t           what,
+                    psibase::AccountNumber from,
+                    psibase::AccountNumber to);
+
       // clang-format off
       struct Events
       {
@@ -163,7 +171,8 @@ namespace UserService
             void activity(std::uint32_t token_id, std::uint8_t kind,
                           Account a, Account b, Account c, Account d,
                           std::uint8_t from_kind, std::uint8_t to_kind,
-                          std::string tag, std::uint64_t amount, std::string memo) {}
+                          std::string from_tag, std::string to_tag,
+                          std::uint64_t amount, std::string memo) {}
             void tokenLog(std::uint32_t token_id, std::uint8_t kind,
                           std::uint64_t value, Account account) {}
          };
@@ -189,9 +198,10 @@ namespace UserService
       method(getBalance, token_id, account),
       method(getEscrow, token_id, address),
       method(getOffer, token_id, account, kind),
+      method(nftMoved, nft_id, what, from, to),
    );
    PSIBASE_REFLECT_HISTORY_EVENTS(Tokens2,
-      method(activity, token_id, kind, a, b, c, d, from_kind, to_kind, attr(tag, utf8), amount, attr(memo, utf8)),
+      method(activity, token_id, kind, a, b, c, d, from_kind, to_kind, attr(from_tag, utf8), attr(to_tag, utf8), amount, attr(memo, utf8)),
       method(tokenLog, token_id, kind, value, account),
    );
    // clang-format on

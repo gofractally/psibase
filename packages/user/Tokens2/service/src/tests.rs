@@ -82,6 +82,7 @@ fn push(chain: &Chain, sender: Account, action: &Action) -> Result<Option<Tid>, 
         Action::SetSymbol { token, symbol } => {
             done(w.setSymbol(token, (symbol != 0).then(|| AccountNumber::new(symbol))))
         }
+        Action::NftMoved { nft, what, from, to } => done(w.nftMoved(nft, what, n(from), n(to))),
     }
 }
 
@@ -190,6 +191,17 @@ fn assert_same_rows(chain: &Chain, model: &MemLedger, at: usize) {
     // The second index has the same rows.
     assert_eq!(chain.open::<_, PendingTable>().get_index_by_trustee().iter().count(), pending.len());
 
+    // Who controls which token: the same records, the same entries.
+    let owned: Vec<_> = chain.open::<_, OwnedTable>().get_index_pk().iter().collect();
+    assert_eq!(owned.len(), s.owned.len(), "records of who controls what at {at}");
+    for row in owned {
+        let want = s
+            .owned
+            .get(&(row.account.value, row.start))
+            .unwrap_or_else(|| panic!("the chain has a record of {}'s tokens from {} at {at}", row.account, row.start));
+        assert_eq!(&row.entries, want, "{}'s tokens from {} at {at}", row.account, row.start);
+    }
+
     let settings = chain.open::<_, SettingsTable>().get_index_pk().get(&()).unwrap();
     assert_eq!(settings.last_token, s.config.last_token);
 }
@@ -219,7 +231,7 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
     let mut model = MemLedger {
         service: cast.service,
         symbols: cast.symbols,
-        valid_data: |data| psio::pjson::validate(data).is_ok(),
+        valid_data: |data| psio::pjson::lazy::validate(data).is_ok(),
         ..MemLedger::default()
     };
     model.accounts.extend(cast.users);
@@ -369,5 +381,874 @@ fn reads_for_other_services(chain: psibase::Chain) -> Result<(), psibase::Error>
     let bad = Address { tag: "12".into(), ..escrow };
     let refused = a.getEscrow(token, bad);
     assert!(refused.trace.error_text().is_some_and(|e| e.contains("not an address")));
+    Ok(())
+}
+
+/// The stored history as the wallet reads it, on a table that is mostly
+/// other accounts' traffic.
+///
+/// The history query asks for the rows that name an account, newest
+/// first, a page at a time. That has to cost what the page costs and not
+/// what the table holds: an account with three movements of its own, on a
+/// chain where others have made thousands, gets its three. (It did not: an
+/// OR over the four account columns read the whole table, and on a chain a
+/// few hours old no new account's history could be read at all. The events
+/// reader now refuses a query that would visit more than 5,000 rows, so a
+/// condition here that is not served from the indexes fails this test
+/// instead of passing slowly.)
+#[psibase::test_case(packages("Tokens2"))]
+fn a_new_accounts_history_is_read_from_a_long_table(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    // More rows of others' traffic than the reader lets one query visit.
+    const OTHERS: usize = 5_400;
+    let alice = account!("alice");
+    let bob = account!("bob");
+    let carol = account!("carol");
+    for account in [alice, bob, carol] {
+        chain.new_account(account)?;
+    }
+    let a = Wrapper::push_from(&chain, alice);
+    let token = a.create(Precision::new(2).unwrap(), 100_000_000.into()).get()?;
+    let nft_id = Wrapper::push(&chain).getToken(token).get()?.unwrap().nft;
+    own(&chain, alice, nft_id)?;
+    a.mint(token, 50_000_000.into(), "".into()).get()?;
+    // A second token, which carol never touches.
+    let other = a.create(Precision::new(0).unwrap(), 1_000.into()).get()?;
+    let other_nft = Wrapper::push(&chain).getToken(other).get()?.unwrap().nft;
+    own(&chain, alice, other_nft)?;
+    a.mint(other, 10.into(), "".into()).get()?;
+    // Both accept the token, so that each transfer is one movement.
+    for account in [bob, carol] {
+        Wrapper::push_from(&chain, account).setState(token, State::Accept as u8).get()?;
+    }
+
+    let send = |to: AccountNumber, amount: u64, memo: &str| {
+        a.transfer(token, Address::own(alice), Address::own(to), amount.into(), Memo::new(memo.into()).unwrap(), vec![], false).get()
+    };
+    // Bob, who will be in nearly every row of the one token, is sent a
+    // little of the other one before all that and again after it. (He has
+    // said nothing about that token, so it waits for him: a movement that
+    // names him all the same.)
+    let rare = |memo: &str| {
+        a.transfer(other, Address::own(alice), Address::own(bob), 1.into(), Memo::new(memo.into()).unwrap(), vec![], false).get()
+    };
+    rare("rare")?;
+    // Carol's first movement comes before the others' traffic, her other
+    // two after it: a page of her history has to reach across all of it.
+    send(carol, 100, "first")?;
+    for i in 0..OTHERS {
+        send(bob, 1, "")?;
+        if i % 200 == 199 {
+            chain.finish_block();
+        }
+    }
+    send(carol, 200, "second")?;
+    Wrapper::push_from(&chain, carol)
+        .transfer(token, Address::own(carol), Address::own(bob), 50.into(), Memo::new("back".into()).unwrap(), vec![], false)
+        .get()?;
+    rare("rare again")?;
+    chain.finish_block();
+
+    // Asked as the account itself, at the token service's own host.
+    let history = |user: AccountNumber, args: &str| -> serde_json::Value {
+        let login = chain.login(user, Wrapper::SERVICE).unwrap();
+        let query = format!(
+            "query {{ history(user: \"{user}\"{args}) {{ edges {{ node {{ a b c d amount memo }} }} pageInfo {{ hasPreviousPage }} }} headBlock }}"
+        );
+        let reply: serde_json::Value = chain.graphql_auth(Wrapper::SERVICE, &query, &login).unwrap();
+        assert!(reply.get("errors").is_none(), "{user}'s history{args}: {reply}");
+        reply["data"].clone()
+    };
+    let memos = |data: &serde_json::Value| -> Vec<String> {
+        data["history"]["edges"].as_array().unwrap().iter().map(|edge| edge["node"]["memo"].as_str().unwrap().to_string()).collect()
+    };
+
+    // Carol's three, in the order they happened, and nothing before them.
+    let hers = history(carol, ", last: 25");
+    assert_eq!(memos(&hers), ["first", "second", "back"]);
+    assert_eq!(hers["history"]["pageInfo"]["hasPreviousPage"], false);
+    // The answer says which block it was read at.
+    assert!(hers["headBlock"].as_u64().unwrap() > 0, "{hers}");
+    // The same of the one token; and of a token she never touched, nothing
+    // (which must not cost the table either).
+    assert_eq!(memos(&history(carol, &format!(", tokenId: {token}, last: 25"))), ["first", "second", "back"]);
+    assert_eq!(memos(&history(carol, &format!(", tokenId: {other}, last: 25"))), Vec::<String>::new());
+    // A page of two is the newest two, with more before it.
+    let newest = history(carol, ", last: 2");
+    assert_eq!(memos(&newest), ["second", "back"]);
+    assert_eq!(newest["history"]["pageInfo"]["hasPreviousPage"], true);
+
+    // Bob is in nearly every row: his page is the newest 25 and stops there.
+    let his = history(bob, ", last: 25");
+    assert_eq!(his["history"]["edges"].as_array().unwrap().len(), 25);
+    assert_eq!(memos(&his).last().map(String::as_str), Some("rare again"));
+    assert_eq!(his["history"]["pageInfo"]["hasPreviousPage"], true);
+    // His history in the token he barely touched is those two rows, one
+    // from before all his others and one from after: read from the index
+    // over account and token. (From the index over the account alone the
+    // reader would go through every row of his to find them, and it stops
+    // a query at 5,000 rows visited: this was refused.)
+    let few = history(bob, &format!(", tokenId: {other}, last: 25"));
+    assert_eq!(memos(&few), ["rare", "rare again"]);
+    assert_eq!(few["history"]["pageInfo"]["hasPreviousPage"], false);
+    // And a page of one of them is the newer, with one before it.
+    let newest = history(bob, &format!(", tokenId: {other}, last: 1"));
+    assert_eq!(memos(&newest), ["rare again"]);
+    assert_eq!(newest["history"]["pageInfo"]["hasPreviousPage"], true);
+    Ok(())
+}
+
+/// Several actions sent as one transaction.
+fn push_together(chain: &Chain, actions: Vec<psibase::Action>) -> TransactionTrace {
+    let mut trx = Transaction { actions, ..Default::default() };
+    chain.fill_tapos(&mut trx, 120);
+    chain.push(&SignedTransaction {
+        transaction: psio::pssz::Nested::new(&trx).unwrap(),
+        proofs: vec![],
+        subjectiveData: None,
+    })
+}
+
+/// A waiting transfer's tag is made from the transaction and from what the
+/// transfer is about, the amount included: two transfers in ONE transaction
+/// that differ only in the amount wait apart, each to be taken by itself;
+/// two alike in everything wait as one. (The amount was left out: a 30 and
+/// a 40 became one 70, which moves only whole.)
+#[psibase::test_case(packages("Tokens2"))]
+fn transfers_in_one_transaction_wait_apart_unless_alike_in_everything(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let alice = account!("alice");
+    let bob = account!("bob");
+    for account in [alice, bob] {
+        chain.new_account(account)?;
+    }
+    let a = Wrapper::push_from(&chain, alice);
+    let token = a.create(Precision::new(0).unwrap(), 1_000.into()).get()?;
+    let nft_id = Wrapper::push(&chain).getToken(token).get()?.unwrap().nft;
+    own(&chain, alice, nft_id)?;
+    a.mint(token, 500.into(), "".into()).get()?;
+
+    let to_bob = |amount: u64| {
+        Wrapper::pack_from(alice).transfer(token, Address::own(alice), Address::own(bob), amount.into(), Memo::new("rent".into()).unwrap(), vec![], false)
+    };
+    let waiting = || -> Vec<u64> {
+        let mut amounts: Vec<u64> = chain.open::<_, PendingTable>().get_index_pk().iter().map(|row| row.amount).collect();
+        amounts.sort_unstable();
+        amounts
+    };
+
+    // Bob has never seen the token: both wait. Different amounts: apart.
+    let trace = push_together(&chain, vec![to_bob(30), to_bob(40)]);
+    assert!(trace.error.is_none(), "{:?}", trace.error);
+    assert_eq!(waiting(), [30, 40]);
+
+    // The same amount twice in one transaction: one transfer of the sum.
+    let trace = push_together(&chain, vec![to_bob(25), to_bob(25)]);
+    assert!(trace.error.is_none(), "{:?}", trace.error);
+    assert_eq!(waiting(), [30, 40, 50]);
+
+    // Each of the first two is taken by itself.
+    let rows: Vec<_> = chain.open::<_, PendingTable>().get_index_pk().iter().collect();
+    let thirty = rows.iter().find(|row| row.amount == 30).unwrap();
+    let from = Address { trustee: alice, beneficiary: bob, kind: kind::PENDING, tag: crate::tag_text(whole(thirty.tag_hi, thirty.tag_lo)) };
+    Wrapper::push_from(&chain, bob).transfer(token, from, Address::own(bob), 30.into(), Memo::new("".into()).unwrap(), vec![], false).get()?;
+    assert_eq!(waiting(), [40, 50]);
+    Ok(())
+}
+
+/// The stored history records each address whole, its tag too: a transfer
+/// that waited is named by its own tag in the entry that ends it, wherever
+/// it goes next. (One tag column held the destination's when it had one:
+/// passed on to somebody it waits for again, the transfer was recorded
+/// under the new tag and could not be linked to the entry that made it.)
+#[psibase::test_case(packages("Tokens2"))]
+fn history_keeps_a_waiting_transfers_own_tag_when_it_is_passed_on(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let alice = account!("alice");
+    let bob = account!("bob");
+    let carol = account!("carol");
+    for account in [alice, bob, carol] {
+        chain.new_account(account)?;
+    }
+    let a = Wrapper::push_from(&chain, alice);
+    let token = a.create(Precision::new(0).unwrap(), 1_000.into()).get()?;
+    let nft_id = Wrapper::push(&chain).getToken(token).get()?.unwrap().nft;
+    own(&chain, alice, nft_id)?;
+    a.mint(token, 100.into(), "".into()).get()?;
+
+    // To bob, who has never seen the token: it waits under a tag.
+    a.transfer(token, Address::own(alice), Address::own(bob), 30.into(), Memo::new("first".into()).unwrap(), vec![], false).get()?;
+    let waiting: Vec<_> = chain.open::<_, PendingTable>().get_index_pk().iter().collect();
+    assert_eq!(waiting.len(), 1);
+    let first_tag = crate::tag_text(whole(waiting[0].tag_hi, waiting[0].tag_lo));
+    // Bob passes it on to carol without taking it: it waits again, for
+    // her, under a tag of its own.
+    let from = Address { trustee: alice, beneficiary: bob, kind: kind::PENDING, tag: first_tag.clone() };
+    Wrapper::push_from(&chain, bob)
+        .transfer(token, from, Address::own(carol), 30.into(), Memo::new("on".into()).unwrap(), vec![], false)
+        .get()?;
+    let waiting: Vec<_> = chain.open::<_, PendingTable>().get_index_pk().iter().collect();
+    assert_eq!(waiting.len(), 1);
+    let second_tag = crate::tag_text(whole(waiting[0].tag_hi, waiting[0].tag_lo));
+    assert_ne!(first_tag, second_tag);
+    chain.finish_block();
+
+    let login = chain.login(bob, Wrapper::SERVICE)?;
+    let reply: serde_json::Value = chain.graphql_auth(
+        Wrapper::SERVICE,
+        r#"query { history(user: "bob", last: 25) { edges { node { memo fromTag toTag } } } }"#,
+        &login,
+    )?;
+    assert!(reply.get("errors").is_none(), "{reply}");
+    let rows: Vec<(String, String, String)> = reply["data"]["history"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| {
+            let text = |field: &str| edge["node"][field].as_str().unwrap().to_string();
+            (text("memo"), text("fromTag"), text("toTag"))
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            // Made: from a balance, which has no tag, into the waiting transfer.
+            ("first".to_string(), String::new(), first_tag.clone()),
+            // Ended by being passed on: out of it, under its own tag, into the next.
+            ("on".to_string(), first_tag, second_tag),
+        ]
+    );
+    Ok(())
+}
+
+/// An account's lists are connections: read a page at a time, forward
+/// (`first`, `after`) and back (`last`, `before`), in the order of the
+/// list's key with the token first, each row with its token, a cursor a
+/// row's key, and one token's rows by themselves a range of the same key.
+/// The account's own only.
+#[psibase::test_case(packages("Tokens2"))]
+fn an_accounts_lists_are_read_a_page_at_a_time_in_the_order_of_their_keys(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let alice = account!("alice");
+    let bob = account!("bob");
+    for account in [alice, bob] {
+        chain.new_account(account)?;
+    }
+    let a = Wrapper::push_from(&chain, alice);
+    let mut tokens = Vec::new();
+    for precision in [2u8, 0, 4] {
+        let token = a.create(Precision::new(precision).unwrap(), 1_000_000.into()).get()?;
+        let nft_id = Wrapper::push(&chain).getToken(token).get()?.unwrap().nft;
+        own(&chain, alice, nft_id)?;
+        a.mint(token, 10_000.into(), "".into()).get()?;
+        tokens.push(token);
+    }
+    // Four transfers wait for bob, who has said nothing about any token:
+    // two of the first token, one of each of the others.
+    let send = |token: u32, amount: u64, memo: &str| {
+        a.transfer(token, Address::own(alice), Address::own(bob), amount.into(), Memo::new(memo.into()).unwrap(), vec![], false).get()
+    };
+    send(tokens[0], 11, "one")?;
+    send(tokens[0], 12, "two")?;
+    send(tokens[1], 21, "three")?;
+    send(tokens[2], 31, "four")?;
+    // And alice holds something for him under a tag, which has a row of
+    // its own.
+    let tag = "000000000000000000000000000000a7";
+    let kept = Address { trustee: alice, beneficiary: bob, kind: 16, tag: tag.into() };
+    a.transfer(tokens[1], Address::own(alice), kept, 5.into(), Memo::new("kept".into()).unwrap(), vec![], false).get()?;
+    chain.finish_block();
+
+    let ask = |user: AccountNumber, query: &str| -> serde_json::Value {
+        let login = chain.login(user, Wrapper::SERVICE).unwrap();
+        chain.graphql_auth(Wrapper::SERVICE, &format!("query {{ {query} }}"), &login).unwrap()
+    };
+    let list = |user: AccountNumber, field: &str, args: &str| -> serde_json::Value {
+        let reply = ask(
+            user,
+            &format!(
+                "{field}(user: \"{user}\"{args}) {{ edges {{ cursor node {{ tokenId trustee beneficiary kind tag amount memo \
+                 token {{ id precision }} }} }} pageInfo {{ hasNextPage hasPreviousPage startCursor endCursor }} }}"
+            ),
+        );
+        assert!(reply.get("errors").is_none(), "{user}'s {field}{args}: {reply}");
+        reply["data"][field].clone()
+    };
+    let amounts = |page: &serde_json::Value| -> Vec<String> {
+        page["edges"].as_array().unwrap().iter().map(|edge| edge["node"]["amount"].as_str().unwrap().to_string()).collect()
+    };
+    let more = |page: &serde_json::Value| {
+        (page["pageInfo"]["hasPreviousPage"].as_bool().unwrap(), page["pageInfo"]["hasNextPage"].as_bool().unwrap())
+    };
+    // The two of the first token come in the order of their tags.
+    let mut first_two = vec![(waiting_tag(&chain, 11), "11"), (waiting_tag(&chain, 12), "12")];
+    first_two.sort();
+    let in_order: Vec<String> =
+        first_two.iter().map(|(_, amount)| amount.to_string()).chain(["21".to_string(), "31".to_string()]).collect();
+
+    // Forward, two at a time.
+    let page = list(bob, "waitingForMe", ", first: 2");
+    assert_eq!(amounts(&page), in_order[..2]);
+    assert_eq!(more(&page), (false, true));
+    // A cursor is the row's key: token, sender, tag.
+    let end = page["pageInfo"]["endCursor"].as_str().unwrap().to_string();
+    assert_eq!(end, format!("{}/alice/{}", tokens[0], crate::tag_text(first_two[1].0)));
+    // Each row has its token.
+    assert_eq!(page["edges"][0]["node"]["token"]["precision"], 2);
+    let page = list(bob, "waitingForMe", &format!(", first: 2, after: \"{end}\""));
+    assert_eq!(amounts(&page), in_order[2..]);
+    assert_eq!(more(&page), (true, false));
+    assert_eq!(page["edges"][1]["node"]["token"]["precision"], 4);
+    // Back from the end, one at a time.
+    let page = list(bob, "waitingForMe", ", last: 1");
+    assert_eq!(amounts(&page), ["31"]);
+    assert_eq!(more(&page), (true, false));
+    let start = page["pageInfo"]["startCursor"].as_str().unwrap().to_string();
+    let page = list(bob, "waitingForMe", &format!(", last: 1, before: \"{start}\""));
+    assert_eq!(amounts(&page), ["21"]);
+    assert_eq!(more(&page), (true, true));
+    // With neither, the first hundred; here, all four.
+    let page = list(bob, "waitingForMe", "");
+    assert_eq!(amounts(&page), in_order);
+    assert_eq!(more(&page), (false, false));
+    // One token's, which is a range of the same key: no other token's
+    // rows are read to find them.
+    let page = list(bob, "waitingForMe", &format!(", tokenId: {}", tokens[0]));
+    assert_eq!(amounts(&page), in_order[..2]);
+    assert_eq!(more(&page), (false, false));
+    let page = list(bob, "waitingForMe", &format!(", tokenId: {}, first: 1", tokens[0]));
+    assert_eq!((amounts(&page), more(&page)), (vec![in_order[0].clone()], (false, true)));
+    let page = list(bob, "waitingForMe", &format!(", tokenId: {}", tokens[1]));
+    assert_eq!(amounts(&page), ["21"]);
+    // A cursor from another token's rows does not widen one token's page.
+    let page = list(bob, "waitingForMe", &format!(", tokenId: {}, after: \"{end}\"", tokens[2]));
+    assert_eq!(amounts(&page), ["31"]);
+
+    // The same transfers from the sender's side, by token, receiver, tag.
+    let page = list(alice, "waitingFromMe", "");
+    assert_eq!(amounts(&page), in_order);
+    let page = list(alice, "waitingFromMe", &format!(", tokenId: {}, last: 1", tokens[0]));
+    assert_eq!((amounts(&page), more(&page)), (vec![in_order[1].clone()], (true, false)));
+    assert!(amounts(&list(alice, "waitingForMe", "")).is_empty());
+
+    // What is held for bob with a row of its own.
+    let page = list(bob, "heldForMe", "");
+    assert_eq!(amounts(&page), ["5"]);
+    assert_eq!(page["edges"][0]["cursor"], format!("{}/alice/16/{tag}", tokens[1]));
+    assert_eq!(page["edges"][0]["node"]["memo"], "kept");
+    assert!(amounts(&list(bob, "heldForMe", &format!(", tokenId: {}", tokens[0]))).is_empty());
+
+    // Bob's records, by token: what waits for him and what is kept for
+    // him are in each token's total.
+    let reply = ask(
+        bob,
+        "holdings(user: \"bob\", first: 2) { edges { cursor node { tokenId own heldForMe state claimable { trustee } token { precision } } } pageInfo { hasNextPage } }",
+    );
+    assert!(reply.get("errors").is_none(), "{reply}");
+    let page = &reply["data"]["holdings"];
+    let rows: Vec<(u64, String, String)> = page["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| {
+            let node = &edge["node"];
+            (node["tokenId"].as_u64().unwrap(), node["heldForMe"].as_str().unwrap().into(), edge["cursor"].as_str().unwrap().into())
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [(tokens[0] as u64, "23".to_string(), tokens[0].to_string()), (tokens[1] as u64, "26".to_string(), tokens[1].to_string())]
+    );
+    assert_eq!(page["pageInfo"]["hasNextPage"], true);
+    // One record, by its key.
+    let reply = ask(bob, &format!("holding(user: \"bob\", tokenId: {}) {{ heldForMe own token {{ precision }} }}", tokens[2]));
+    assert_eq!(reply["data"]["holding"], serde_json::json!({ "heldForMe": "31", "own": "0", "token": { "precision": 4 } }));
+    let reply = ask(bob, "holding(user: \"bob\", tokenId: 999) { own }");
+    assert_eq!(reply["data"]["holding"], serde_json::Value::Null);
+
+    // The tokens an account owns, by number, a page at a time: alice
+    // made the three.
+    let owned = |user: AccountNumber, args: &str| -> serde_json::Value {
+        let reply = ask(
+            user,
+            &format!(
+                "ownedTokens(user: \"{user}\"{args}) {{ edges {{ cursor node {{ token {{ id precision }} ownershipPending }} }} \
+                 pageInfo {{ hasNextPage hasPreviousPage }} }}"
+            ),
+        );
+        assert!(reply.get("errors").is_none(), "{user}'s ownedTokens{args}: {reply}");
+        reply["data"]["ownedTokens"].clone()
+    };
+    let ids = |page: &serde_json::Value| -> Vec<u64> {
+        page["edges"].as_array().unwrap().iter().map(|edge| edge["node"]["token"]["id"].as_u64().unwrap()).collect()
+    };
+    let all: Vec<u64> = tokens.iter().map(|token| *token as u64).collect();
+    let page = owned(alice, ", first: 2");
+    assert_eq!((ids(&page), more(&page)), (all[..2].to_vec(), (false, true)));
+    assert_eq!(page["edges"][1]["cursor"], tokens[1].to_string());
+    assert_eq!(page["edges"][0]["node"]["ownershipPending"], false);
+    let page = owned(alice, &format!(", first: 2, after: \"{}\"", tokens[1]));
+    assert_eq!((ids(&page), more(&page)), (all[2..].to_vec(), (true, false)));
+    let page = owned(alice, ", last: 1");
+    assert_eq!((ids(&page), more(&page)), (all[2..].to_vec(), (true, false)));
+    assert_eq!(ids(&owned(alice, "")), all);
+    assert!(ids(&owned(bob, "")).is_empty());
+
+    // Nobody's lists but one's own; and what is not a cursor is refused,
+    // not taken for the start of the list.
+    for query in [
+        "ownedTokens(user: \"alice\") { edges { cursor } }",
+        "holdings(user: \"alice\") { edges { cursor } }",
+        "holding(user: \"alice\", tokenId: 1) { own }",
+        "heldForMe(user: \"alice\") { edges { cursor } }",
+        "waitingForMe(user: \"alice\") { edges { cursor } }",
+        "waitingFromMe(user: \"alice\") { edges { cursor } }",
+    ] {
+        let reply = ask(bob, query);
+        assert!(reply["errors"][0]["message"].as_str().unwrap_or("").contains("permission denied"), "{query}: {reply}");
+    }
+    for query in [
+        "waitingForMe(user: \"bob\", after: \"nope\") { edges { cursor } }",
+        "holdings(user: \"bob\", before: \"1/alice\") { edges { cursor } }",
+        "waitingForMe(user: \"bob\", first: 1, last: 1) { edges { cursor } }",
+    ] {
+        let reply = ask(bob, query);
+        assert!(reply.get("errors").is_some(), "{query}: {reply}");
+    }
+    Ok(())
+}
+
+/// The tag of the waiting transfer of `amount`.
+fn waiting_tag(chain: &Chain, amount: u64) -> u128 {
+    let row = chain.open::<_, PendingTable>().get_index_pk().iter().find(|row| row.amount == amount).unwrap();
+    whole(row.tag_hi, row.tag_lo)
+}
+
+/// An order, as an app might put it in a transfer's `data`, and the bytes
+/// of its canonical pjson. The wallet's browser script sends these bytes
+/// (`ui/e2e/wallet.mjs`, `ORDER_PJSON`): keep the two the same.
+const ORDER: &str = r#"{"order":7,"items":[1,2,3],"note":"two of each"}"#;
+const ORDER_PJSON: &str = "c0006f72646572276974656d73b501020303006e6f74659074776f206f66206561636879f88e0005060511040300";
+
+/// A transfer's `data` is well-formed pjson, at most 256 bytes: tags,
+/// sizes, counts, offsets and depth are checked, and what is not a frame is
+/// refused. Whether a frame is the one canonical encoding of its value is
+/// NOT checked by this service: psio's encoders write that form, and the
+/// check for it (which re-encodes the frame) cost this service 75 KB of
+/// code and tables for a blob it stores and never reads. A reader that
+/// needs the canonical form checks it.
+#[psibase::test_case(packages("Tokens2"))]
+fn a_transfers_data_is_well_formed_pjson(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let alice = account!("alice");
+    let bob = account!("bob");
+    for account in [alice, bob] {
+        chain.new_account(account)?;
+    }
+    let a = Wrapper::push_from(&chain, alice);
+    let token = a.create(Precision::new(2).unwrap(), 1_000_000.into()).get()?;
+    let nft_id = Wrapper::push(&chain).getToken(token).get()?.unwrap().nft;
+    own(&chain, alice, nft_id)?;
+    a.mint(token, 10_000.into(), "".into()).get()?;
+    Wrapper::push_from(&chain, bob).setState(token, State::Accept as u8).get()?;
+    let send = |data: Vec<u8>| a.transfer(token, Address::own(alice), Address::own(bob), 1.into(), "".into(), data, false);
+    let bytes = |hex: &str| -> Vec<u8> { (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect() };
+
+    // What the encoders write is canonical, and it is what the wallet's
+    // browser script sends.
+    let order = psio::pjson_json::from_json(ORDER).unwrap();
+    assert_eq!(order, bytes(ORDER_PJSON), "the order's bytes: the browser script sends these");
+    assert_eq!(psio::pjson_json::from_json("[1,2,3]").unwrap(), bytes("b50102030300"));
+    assert!(psio::pjson::validate(&order).is_ok());
+
+    // Taken: the canonical forms, and other well-formed forms of the same
+    // values (what an older psio's encoders wrote for some of them). The
+    // strict check refuses the second kind; this service does not make it.
+    let canonical = [
+        bytes("b50102030300"),
+        bytes("b0000000"),
+        psio::pjson::to_pjson(&7u32),
+        psio::pjson::to_pjson(&vec![1u8, 2, 3]),
+        psio::pjson::to_pjson(&Vec::<u32>::new()),
+        order,
+    ];
+    let other_forms =
+        ["b0002122230001020300", "b70000", "70020c", "b000212200010200", "4007"].map(bytes);
+    for data in &canonical {
+        assert!(psio::pjson::validate(data).is_ok(), "{} is not canonical", psio::to_hex(data));
+    }
+    for data in &other_forms {
+        assert!(psio::pjson::lazy::validate(data).is_ok(), "{} is not well formed", psio::to_hex(data));
+        assert!(psio::pjson::validate(data).is_err(), "{} passes for canonical", psio::to_hex(data));
+    }
+    let mut taken = 0;
+    for data in canonical.iter().chain(&other_forms) {
+        let sent = send(data.to_vec());
+        assert!(sent.trace.error_text().is_none(), "{}: {:?}", psio::to_hex(data), sent.trace.error_text());
+        taken += 1;
+    }
+    assert_eq!(Wrapper::push(&chain).getBalance(token, bob).get()?.value, taken);
+
+    // Refused: what is not a frame at all, a frame cut short, and more
+    // than 256 bytes of anything.
+    let long = psio::pjson::to_pjson(&vec![7u8; 300]);
+    assert!(psio::pjson::lazy::validate(&long).is_ok() && long.len() > 256);
+    for (data, what) in [
+        (vec![0xff; 5], "bytes that are no frame"),
+        (bytes(&ORDER_PJSON[..ORDER_PJSON.len() - 8]), "the order cut short"),
+        (long, "a frame of more than 256 bytes"),
+    ] {
+        let refused = send(data);
+        assert!(refused.trace.error_text().is_some(), "{what} was taken");
+    }
+    assert_eq!(Wrapper::push(&chain).getBalance(token, bob).get()?.value, taken);
+    Ok(())
+}
+
+/// One root answers a query sent as text (`/graphql`) and the same query
+/// sent as pql (`/pql`): compiled by psio's client against the schema the
+/// service publishes, answered in PSSZ, and turned back into JSON by the
+/// client. The same data under the same names, and the same refusals:
+/// `/pql` is a second door to the same rooms, not a wider one.
+#[psibase::test_case(packages("Tokens2"))]
+fn a_query_sent_as_pql_is_answered_as_the_same_query_sent_as_text(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let alice = account!("alice");
+    let bob = account!("bob");
+    for account in [alice, bob] {
+        chain.new_account(account)?;
+    }
+    let a = Wrapper::push_from(&chain, alice);
+    let token = a.create(Precision::new(2).unwrap(), 1_000_000.into()).get()?;
+    let nft_id = Wrapper::push(&chain).getToken(token).get()?.unwrap().nft;
+    own(&chain, alice, nft_id)?;
+    a.mint(token, 10_000.into(), "".into()).get()?;
+    // Two transfers wait for bob, who has said nothing about the token.
+    for (amount, memo) in [(30u64, "first"), (40, "second")] {
+        a.transfer(token, Address::own(alice), Address::own(bob), amount.into(), Memo::new(memo.into()).unwrap(), vec![], false).get()?;
+    }
+    chain.finish_block();
+
+    // As text.
+    let text = |user: AccountNumber, query: &str| -> serde_json::Value {
+        let login = chain.login(user, Wrapper::SERVICE).unwrap();
+        chain.graphql_auth(Wrapper::SERVICE, query, &login).unwrap()
+    };
+    // As pql: psio's client fetches the schema, compiles the text against
+    // it, posts the compiled query and reads the answer. 64-bit integers
+    // as JSON numbers, as the text engine writes them. The client is given
+    // psibase's own leaf types (an account's name in text is a number on
+    // the wire): without them it cannot write an account as an argument.
+    let handlers = psibase::schema_handlers();
+    let pql = |user: AccountNumber, query: &str| -> serde_json::Value {
+        let login = chain.login(user, Wrapper::SERVICE).unwrap();
+        let mut client = psio::graphql::Client::plain_json();
+        let answer = client
+            .graphql::<String>(query, &psio::graphql::Variables::new(), Some(&handlers), |post| {
+                let reply = match post {
+                    psio::graphql::Post::Schema => chain.get(Wrapper::SERVICE, "/pql-schema"),
+                    psio::graphql::Post::Query(body) => chain.post_auth(
+                        Wrapper::SERVICE,
+                        "/pql",
+                        HttpBody { contentType: "application/octet-stream".into(), body: body.to_vec().into() },
+                        &login,
+                    ),
+                }
+                .map_err(|error| error.to_string())?;
+                if reply.status != 200 {
+                    return Err(format!("status {}: {}", reply.status, String::from_utf8_lossy(&reply.body)));
+                }
+                Ok(reply.body.to_vec())
+            })
+            .unwrap_or_else(|error| panic!("{query}: {error}"));
+        serde_json::from_str(&answer).unwrap_or_else(|error| panic!("{query}: {error}: {answer}"))
+    };
+
+    // The same data, key for key. Among these: a field one engine renames
+    // from the Rust name (`max_issued`), an optional one (`iconHash`), an
+    // argument, a token that does not exist, a list with a hole in it, a
+    // record with a computed field, and a connection.
+    for (user, query) in [
+        (alice, format!("{{ token(tokenId: {token}) {{ id precision flags nft issued burned maxIssued iconHash symbol }} }}")),
+        (alice, "{ token(tokenId: 999) { id precision } }".to_string()),
+        (alice, format!("{{ tokens(ids: [{token}, 999]) {{ id maxIssued }} headBlock }}")),
+        (bob, format!("{{ holding(user: \"bob\", tokenId: {token}) {{ tokenId own heldForOthers heldForMe state claimable {{ trustee kind amount settings }} token {{ id precision }} }} }}")),
+        (
+            bob,
+            "{ waitingForMe(user: \"bob\", first: 1) { edges { cursor node { tokenId trustee beneficiary kind tag amount settings memo data token { id maxIssued } } } pageInfo { hasNextPage hasPreviousPage startCursor endCursor } } }".to_string(),
+        ),
+        (bob, "{ holdings(user: \"bob\") { edges { cursor node { tokenId heldForMe } } pageInfo { hasNextPage } } heldForMe(user: \"bob\") { edges { cursor } } }".to_string()),
+        (alice, format!("{{ waitingFromMe(user: \"alice\", tokenId: {token}, last: 1) {{ edges {{ node {{ amount memo }} }} pageInfo {{ hasPreviousPage }} }} ownedTokens(user: \"alice\") {{ edges {{ cursor node {{ token {{ id }} ownershipPending }} }} }} }}")),
+    ] {
+        let (as_text, as_pql) = (text(user, &query), pql(user, &query));
+        assert!(as_text.get("errors").is_none(), "{query}: {as_text}");
+        assert!(as_pql.get("errors").is_none(), "{query}: {as_pql}");
+        assert!(!as_text["data"].is_null(), "{query}: {as_text}");
+        assert_eq!(as_pql["data"], as_text["data"], "{query}");
+    }
+    // And it is something: the token, by the names a client asks for.
+    let seen = pql(alice, &format!("{{ token(tokenId: {token}) {{ id precision maxIssued iconHash }} }}"));
+    assert_eq!(seen["data"]["token"], serde_json::json!({ "id": token, "precision": 2, "maxIssued": "1000000", "iconHash": null }));
+
+    // The same refusals. Another account's record, a bad cursor: refused
+    // through either door, with the service's own words.
+    for (query, words) in [
+        (format!("{{ holding(user: \"alice\", tokenId: {token}) {{ own }} }}"), "permission denied"),
+        ("{ holdings(user: \"alice\") { edges { cursor } } }".to_string(), "permission denied"),
+        ("{ ownedTokens(user: \"alice\") { edges { cursor } } }".to_string(), "permission denied"),
+        ("{ waitingForMe(user: \"bob\", after: \"nope\") { edges { cursor } } }".to_string(), "not a cursor"),
+    ] {
+        for (door, answer) in [("text", text(bob, &query)), ("pql", pql(bob, &query))] {
+            let said = answer["errors"][0]["message"].as_str().unwrap_or("");
+            assert!(said.contains(words), "{door}, {query}: {answer}");
+            assert!(!answer.to_string().contains("\"own\":\""), "{door}, {query}: {answer}");
+        }
+    }
+    // What is not a compiled query is refused, not answered (1: refused,
+    // with why; 2: compiled for other field definitions than this
+    // service's).
+    let junk = chain.post(
+        Wrapper::SERVICE,
+        "/pql",
+        HttpBody { contentType: "application/octet-stream".into(), body: b"not a query".to_vec().into() },
+    )?;
+    assert!(matches!(junk.body.first().copied(), Some(1) | Some(2)), "{:?}", junk.body);
+
+    // Not yet answered as pql: the stored history, whose rows this service
+    // still reads as text from the events reader. The client is told the
+    // field is not there, and the text door has it as before.
+    let history = "{ history(user: \"bob\", last: 5) { edges { node { memo } } } }";
+    assert!(pql(bob, history).get("errors").is_some());
+    assert!(text(bob, history).get("errors").is_none());
+    Ok(())
+}
+
+/// What this service's wasm may be at most: the numbers it had when the
+/// limit was set (2026-12-02, the build of that day's head).
+///
+/// The owner's rule for this service: "the tokens goal of staying under 64k
+/// with no growth... the core contract needs limits so we can enforce
+/// strict 16 bit address space in the future. That means minimizing dynamic
+/// memory allocs whenever possible. If something risks breaking that
+/// guarantee then we need to carefully justify it."
+///
+/// The service does not meet that yet: it declares 17 pages, a megabyte of
+/// them the linker's default stack, and its allocator can grow the memory.
+/// These limits do not say it is right; they are here so that it cannot get
+/// worse unnoticed while it is being made right. **A limit is only ever
+/// lowered. To raise one, say in the commit what the bytes are for and why
+/// the core contract needs them.** (The psio pin of 2026-12-01 added 75 KB
+/// to this service for one check, and nothing said so.)
+mod footprint {
+    /// Pages of memory the module declares to start with. To become 1.
+    pub const PAGES: u64 = 17;
+    /// Whether the module may declare no maximum. To become false, with
+    /// the maximum equal to the pages it starts with.
+    pub const MAY_BE_UNBOUNDED: bool = true;
+    /// Places in the code that can grow the memory (`memory.grow`). To
+    /// become 0: then the module cannot grow, by construction.
+    pub const GROW_SITES: usize = 1;
+    /// Bytes of code, of data (which is copied into memory at every
+    /// start), and of the whole module, with a little room for a
+    /// different compiler release.
+    ///
+    /// - When the limits were set: 208,167, 22,513 and 231,672 built on
+    ///   arm64; 208,139, 22,635 and 231,766 built on x86 (the two
+    ///   differ by about a hundred bytes each way, so a limit has to
+    ///   hold the larger).
+    /// - Raised for each account's list of the tokens it controls (a
+    ///   seventh table, the `nftMoved` action `nft` calls, the list's
+    ///   rules in `core/src/owned.rs`, telling `nft` at install to
+    ///   call): 218,562, 22,655 and 242,266 on arm64. That is 10.4 KB
+    ///   of code and 0.1 KB of data, which the data limit still holds. It is what lets `ownedTokens` read an
+    ///   account's own records where it searched every token before;
+    ///   the memory an action uses for it is one buffer of at most 129
+    ///   entries of four bytes.
+    pub const CODE: usize = 220_000;
+    pub const DATA: usize = 23_000;
+    pub const MODULE: usize = 244_000;
+}
+
+/// The wasm of this service as it is installed on the chain: the bytes that
+/// run.
+fn installed_wasm(chain: &Chain) -> Vec<u8> {
+    let row: CodeRow = chain
+        .kv_get(DbId::Native, &(CODE_TABLE, NATIVE_TABLE_PRIMARY_INDEX, Wrapper::SERVICE))
+        .unwrap()
+        .expect("the service has code");
+    let code: CodeByHashRow = chain
+        .kv_get(DbId::Native, &(CODE_BY_HASH_TABLE, NATIVE_TABLE_PRIMARY_INDEX, row.codeHash, row.vmType, row.vmVersion))
+        .unwrap()
+        .expect("the code is stored");
+    code.code
+}
+
+#[psibase::test_case(packages("Tokens2"))]
+fn the_action_service_is_no_larger_than_it_was(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    use wasmparser::{Operator, Parser, Payload};
+    let wasm = installed_wasm(&chain);
+    let (mut pages, mut maximum, mut memories) = (0u64, None, 0);
+    let (mut code, mut data, mut functions, mut grow_sites) = (0usize, 0usize, 0usize, 0usize);
+    for payload in Parser::new(0).parse_all(&wasm) {
+        match payload.expect("the installed module parses") {
+            Payload::MemorySection(reader) => {
+                for memory in reader {
+                    let memory = memory.unwrap();
+                    memories += 1;
+                    pages = memory.initial;
+                    maximum = memory.maximum;
+                }
+            }
+            Payload::CodeSectionStart { size, .. } => code = size as usize,
+            Payload::DataSection(reader) => data = reader.range().len(),
+            Payload::CodeSectionEntry(body) => {
+                functions += 1;
+                let mut reader = body.get_operators_reader().unwrap().get_binary_reader();
+                while !reader.eof() {
+                    let mut ahead = reader.clone();
+                    match ahead.read_operator() {
+                        Ok(operator) => {
+                            if matches!(operator, Operator::MemoryGrow { .. }) {
+                                grow_sites += 1;
+                            }
+                            reader = ahead;
+                        }
+                        // The four wide-arithmetic instructions (0xfc 0x13
+                        // to 0x16: 128-bit add and subtract, wide multiply),
+                        // which services are built with and this parser's
+                        // release does not know. No operands: two bytes.
+                        Err(_) => {
+                            let (prefix, which) = (reader.read_u8().unwrap(), reader.read_var_u32().unwrap());
+                            assert!(
+                                prefix == 0xfc && (0x13..=0x16).contains(&which),
+                                "an instruction this test cannot read: {prefix:#x} {which:#x}"
+                            );
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    println!(
+        "tokens2 action service: {} bytes; code {code}, data {data}, {functions} functions; \
+         memory {pages} pages to start, maximum {maximum:?}; {grow_sites} place(s) that can grow it",
+        wasm.len()
+    );
+    assert_eq!(memories, 1);
+    assert!(pages <= footprint::PAGES, "the service declares {pages} pages of memory; it declared {}", footprint::PAGES);
+    assert!(
+        footprint::MAY_BE_UNBOUNDED || maximum == Some(pages),
+        "the service's memory may grow past what it starts with: maximum {maximum:?}"
+    );
+    assert!(
+        grow_sites <= footprint::GROW_SITES,
+        "{grow_sites} places in the service can grow its memory; there were {}",
+        footprint::GROW_SITES
+    );
+    assert!(code <= footprint::CODE, "the service's code is {code} bytes; the limit is {}", footprint::CODE);
+    assert!(data <= footprint::DATA, "the service's data is {data} bytes; the limit is {}", footprint::DATA);
+    assert!(wasm.len() <= footprint::MODULE, "the service is {} bytes; the limit is {}", wasm.len(), footprint::MODULE);
+    Ok(())
+}
+
+/// Who controls a token is whoever holds its NFT, and this service keeps
+/// each account's list of them: `nft` tells it, the issuer, of every
+/// movement somebody makes (the mask it set at install), and the one
+/// movement it makes itself, sending a new token's NFT to its creator, it
+/// records as it makes it. `ownedTokens` reads that list and asks `nft`
+/// nothing.
+#[psibase::test_case(packages("Tokens2"))]
+fn an_accounts_tokens_follow_the_nft_as_it_moves(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    use psibase::services::nft::notify;
+    use tokens2_core::owned::moved;
+    // One vocabulary on both sides.
+    assert_eq!(
+        (moved::OFFERED, moved::TAKEN_BACK, moved::TAKEN, moved::BURNED, moved::ALL),
+        (notify::OFFERED, notify::TAKEN_BACK, notify::TAKEN, notify::BURNED, notify::ALL)
+    );
+    let alice = account!("alice");
+    let bob = account!("bob");
+    let carol = account!("carol");
+    for account in [alice, bob, carol] {
+        chain.new_account(account)?;
+    }
+    let nfts = |sender: AccountNumber| nft::Wrapper::push_from(&chain, sender);
+    // This service asked, at its install, to be told of all four.
+    assert_eq!(nft::Wrapper::push(&chain).getNotify(Wrapper::SERVICE).get()?, notify::ALL);
+
+    // What an account's list says, as its own query answers.
+    let listed = |user: AccountNumber| -> Vec<(u64, bool)> {
+        let login = chain.login(user, Wrapper::SERVICE).unwrap();
+        let reply: serde_json::Value = chain
+            .graphql_auth(
+                Wrapper::SERVICE,
+                &format!("query {{ ownedTokens(user: \"{user}\") {{ edges {{ node {{ token {{ id }} ownershipPending }} }} pageInfo {{ hasNextPage }} }} }}"),
+                &login,
+            )
+            .unwrap();
+        assert!(reply.get("errors").is_none(), "{user}: {reply}");
+        reply["data"]["ownedTokens"]["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|edge| (edge["node"]["token"]["id"].as_u64().unwrap(), edge["node"]["ownershipPending"].as_bool().unwrap()))
+            .collect()
+    };
+
+    // Alice makes two tokens. A person takes an NFT as it comes, so she
+    // controls both at once: recorded by this service as it sent them.
+    let a = Wrapper::push_from(&chain, alice);
+    let first = a.create(Precision::new(2).unwrap(), 1_000.into()).get()?;
+    let second = a.create(Precision::new(0).unwrap(), 1_000.into()).get()?;
+    let nft_of = |token: u32| Wrapper::push(&chain).getToken(token).get().unwrap().unwrap().nft;
+    assert_eq!(listed(alice), [(first as u64, false), (second as u64, false)]);
+    assert!(listed(bob).is_empty());
+    a.mint(first, 10.into(), "".into()).get()?;
+
+    // Bob asks to take NFTs by hand, and alice offers him the first
+    // token: it is in his list as offered, and still hers.
+    nfts(bob).setAutoDebit(Some(false)).get()?;
+    nfts(alice).credit(nft_of(first), bob, "yours if you want it".into()).get()?;
+    assert_eq!(listed(bob), [(first as u64, true)]);
+    assert_eq!(listed(alice), [(first as u64, false), (second as u64, false)]);
+    // She takes the offer back.
+    nfts(alice).uncredit(nft_of(first), "on second thought".into()).get()?;
+    assert!(listed(bob).is_empty());
+    // She offers it again and he takes it: his, and no longer hers. He
+    // can mint; she cannot.
+    nfts(alice).credit(nft_of(first), bob, "".into()).get()?;
+    nfts(bob).debit(nft_of(first), "".into()).get()?;
+    assert_eq!(listed(bob), [(first as u64, false)]);
+    assert_eq!(listed(alice), [(second as u64, false)]);
+    Wrapper::push_from(&chain, bob).mint(first, 5.into(), "".into()).get()?;
+    assert!(a.mint(first, 5.into(), "".into()).trace.error_text().is_some());
+    // Carol takes NFTs as they come: sent to her, the second is hers at
+    // once, with no step in between.
+    nfts(alice).transfer(nft_of(second), carol, "".into()).get()?;
+    assert_eq!(listed(carol), [(second as u64, false)]);
+    assert!(listed(alice).is_empty());
+    // She destroys it: nobody controls that token any more.
+    nfts(carol).burn(nft_of(second)).get()?;
+    assert!(listed(carol).is_empty());
+    assert_eq!(chain.open::<_, OwnedTable>().get_index_pk().iter().count(), 1, "only bob has a record");
+
+    // Nobody but `nft` may say an NFT moved.
+    let forged = Wrapper::push_from(&chain, carol).nftMoved(nft_of(first), notify::TAKEN, bob, carol);
+    assert!(forged.trace.error_text().is_some(), "anybody can move a token into their own list");
+    assert_eq!(listed(bob), [(first as u64, false)]);
+
+    // An NFT that is nobody's token moves as it always did: its issuer
+    // asked for nothing and is told nothing. And a mask names only kinds
+    // of movement there are.
+    let plain = nfts(alice).mint(None).get()?;
+    nfts(alice).transfer(plain, carol, "".into()).get()?;
+    assert_eq!(nfts(alice).getNft(plain).get()?.unwrap().owner, carol);
+    assert!(nfts(alice).setNotify(16).trace.error_text().is_some());
+    // An issuer with no service that asks to be told stops its own NFTs
+    // from being moved by others: the call it asked for cannot be made.
+    // (What it does itself it is not told of, so that still works.)
+    nfts(alice).setNotify(notify::TAKEN).get()?;
+    let hers = nfts(alice).mint(None).get()?;
+    nfts(alice).transfer(hers, carol, "".into()).get()?;
+    nfts(carol).credit(hers, bob, "".into()).get()?;
+    assert!(nfts(bob).debit(hers, "".into()).trace.error_text().is_some());
+    nfts(alice).setNotify(0).get()?;
+    nfts(bob).debit(hers, "".into()).get()?;
+    assert_eq!(nfts(alice).getNft(hers).get()?.unwrap().owner, bob);
     Ok(())
 }

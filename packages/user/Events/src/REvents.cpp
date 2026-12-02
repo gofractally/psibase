@@ -15,6 +15,7 @@
 
 #include "SchemaCache.hpp"
 #include "eventKeys.hpp"
+#include "numericBounds.hpp"
 #include "types.hpp"
 
 using namespace psibase;
@@ -67,6 +68,33 @@ void getColumns(const EventSchema& type, auto& stream)
    }
 }
 
+// Every row a cursor comes to is read out of the event table, whether or
+// not the query keeps it. A query asks for a page (every list query has a
+// page size, and it is capped), and is to come to about as many rows as
+// the page holds, times what its filters leave out: one that comes to very
+// many more is walking a table it has no index for. So the rows are
+// counted, and a query that has come to more than this many is stopped,
+// with a message that says why. (Measured with the allocator that never
+// freed, a walk ran out of the service's memory between 8000 and 16000
+// rows of a small event; the reader now frees, and this is a bound on the
+// work of one page, not on memory.)
+constexpr std::uint64_t maxRowsVisited = 5000;
+// by the statement that is running, and by all of them so far
+std::uint64_t rowsVisited      = 0;
+std::uint64_t rowsVisitedInAll = 0;
+
+// The name of the column that is not one of the event's: `any_account = ?`
+// holds for a row in which any of the event's indexed account columns is
+// that account. It is answered from those columns' indexes, read side by
+// side in row order: see EventCursor::merge.
+constexpr const char anyAccountColumn[] = "any_account";
+// How a query is to be answered (xBestIndex's idxNum): by one column's
+// index (its number), by the rows themselves (-1), by the indexes of all
+// the account columns, merged (mergePlan), or, with an equality on
+// another column as well, by the indexes over (account column, that
+// column), merged: mergePlan - 1 - that column's number
+constexpr int mergePlan = -2;
+
 struct EventVTab : sqlite3_vtab
 {
    EventVTab(EventDb db, AccountNumber service, MethodNumber event, const EventSchema* type)
@@ -79,6 +107,37 @@ struct EventVTab : sqlite3_vtab
          indexes = std::move(row->indexes);
       else
          indexes = std::vector{SecondaryIndexInfo{}};
+   }
+   // The indexed columns that hold accounts: the ones `any_account` reads
+   std::vector<int> accountColumns() const
+   {
+      std::vector<int> result;
+      for (const auto& index : indexes)
+         if (!index.isComposite())
+            if (int pos = index.getPos();
+                pos > 0 && rowType->columns[pos - 1].kind == ColumnKind::account)
+               result.push_back(pos - 1);
+      return result;
+   }
+   // The indexes over (an account column, `other`), if there is one for
+   // every indexed account column: then `any_account = ? AND other = ?`
+   // is answered from them. Empty otherwise.
+   std::vector<SecondaryIndexInfo> composites(int other) const
+   {
+      std::vector<SecondaryIndexInfo> result;
+      for (int column : accountColumns())
+      {
+         bool found = false;
+         for (const auto& index : indexes)
+            if (index.isComposite() && index.first() == column && index.second() == other)
+            {
+               result.push_back(index);
+               found = true;
+            }
+         if (!found)
+            return {};
+      }
+      return result;
    }
    EventIndexTable                 index;
    std::vector<SecondaryIndexInfo> indexes;
@@ -118,9 +177,54 @@ struct EventCursor : sqlite3_vtab_cursor
       key.resize(prefixLen - 1);
       return SQLITE_OK;
    }
-   bool          eof() { return key.size() < prefixLen; }
-   std::uint64_t eventId() const { return keyToEventId(key, prefixLen); }
-   void          load(std::uint32_t sz)
+   // The merge of several indexes (`any_account = ?`): one position in
+   // each, all within the keys of one value, where the rows are in the
+   // order of their numbers. The cursor is at the row with the greatest
+   // number among them (descending; the least, ascending); a row that is
+   // in more than one of them is come to once. Nothing is read ahead and
+   // nothing is sorted: what the query costs is the rows it comes to.
+   struct Part
+   {
+      std::vector<char> key;    // where it is; empty: at its end
+      std::vector<char> lower;  // the first key of its value
+      std::vector<char> upper;  // and the first key after them (empty: none)
+      std::uint64_t     id = 0;
+   };
+   std::vector<Part> parts;
+   bool              merging  = false;
+   bool              mergeEof = true;
+   std::uint64_t     mergeId  = 0;
+   // The rows wanted are those with numbers in [idLow, idHigh]
+   std::uint64_t idLow  = 0;
+   std::uint64_t idHigh = ~std::uint64_t{0};
+
+   bool          eof() { return merging ? mergeEof : key.size() < prefixLen; }
+   std::uint64_t eventId() const { return merging ? mergeId : keyToEventId(key, prefixLen); }
+   void          loadRow(std::uint64_t id)
+   {
+      ++rowsVisitedInAll;
+      if (++rowsVisited > maxRowsVisited)
+         abortMessage(
+             "This query would read the whole table: it has come to more than " +
+             std::to_string(maxRowsVisited) +
+             " rows. Constrain a column that has an index (Events::addIndex), by equality or "
+             "a range; for rows that name an account in any of several columns, ask for "
+             "any_account = ? and not for an OR of them");
+      auto row = events.getView(id);
+      if (!row)
+      {
+         check(false, "Internal error: indexed event does not exist");
+      }
+      // Extract just the data
+      if ((*row)->service() != vtab()->index.service)
+      {
+         check(false, "Internal error: event service does not match index");
+      }
+      data = (*row)->rawData().unpack();
+      value.reset();
+      invalid = false;
+   }
+   void load(std::uint32_t sz)
    {
       if (sz == 0xffffffffu)
          setEof();
@@ -134,22 +238,95 @@ struct EventCursor : sqlite3_vtab_cursor
          if (outOfRange)
             setEof();
          else
+            loadRow(eventId());
+      }
+   }
+   // ---- the merge ----
+   static void appendId(std::vector<char>& key, std::uint64_t id)
+   {
+      for (int shift = 56; shift >= 0; shift -= 8)
+         key.push_back(static_cast<char>(id >> shift));
+   }
+   // Takes what the last kv call found as the part's position, if it is
+   // one of its value's keys and its row is wanted
+   void partFound(Part& part, std::uint32_t sz)
+   {
+      part.key.clear();
+      if (sz == 0xffffffffu)
+         return;
+      std::vector<char> found(psibase::raw::getKey(nullptr, 0));
+      psibase::raw::getKey(found.data(), found.size());
+      if (compare_blob(found, part.lower) < 0 ||
+          (!part.upper.empty() && compare_blob(found, part.upper) >= 0))
+         return;
+      const auto id = keyToEventId(found, part.lower.size());
+      if (id < idLow || id > idHigh)
+         return;
+      part.id  = id;
+      part.key = std::move(found);
+   }
+   // The part's first row in the order asked for
+   void partStart(Part& part)
+   {
+      auto at = part.lower;
+      if (descending)
+      {
+         if (idHigh == ~std::uint64_t{0})
          {
-            auto row = events.getView(eventId());
-            if (!row)
-            {
-               check(false, "Internal error: indexed event does not exist");
-            }
-            // Extract just the data
-            if ((*row)->service() != vtab()->index.service)
-            {
-               check(false, "Internal error: event service does not match index");
-            }
-            data = (*row)->rawData().unpack();
-            value.reset();
-            invalid = false;
+            if (part.upper.empty())
+               partFound(part, psibase::raw::kvMax(handle, at.data(), at.size()));
+            else
+               partFound(part, psibase::raw::kvLessThan(handle, part.upper.data(),
+                                                        part.upper.size(), prefixLen));
+         }
+         else
+         {
+            appendId(at, idHigh + 1);
+            partFound(part, psibase::raw::kvLessThan(handle, at.data(), at.size(), prefixLen));
          }
       }
+      else
+      {
+         appendId(at, idLow);
+         partFound(part, psibase::raw::kvGreaterEqual(handle, at.data(), at.size(), prefixLen));
+      }
+   }
+   void partNext(Part& part)
+   {
+      if (descending)
+         partFound(part,
+                   psibase::raw::kvLessThan(handle, part.key.data(), part.key.size(), prefixLen));
+      else
+      {
+         auto after = part.key;
+         after.push_back('\0');
+         partFound(part, psibase::raw::kvGreaterEqual(handle, after.data(), after.size(), prefixLen));
+      }
+   }
+   // The next row of the merge: the one that comes first among the
+   // parts' positions
+   void mergeLoad()
+   {
+      bool any = false;
+      for (const auto& part : parts)
+      {
+         if (part.key.empty())
+            continue;
+         if (!any || (descending ? part.id > mergeId : part.id < mergeId))
+            mergeId = part.id;
+         any = true;
+      }
+      mergeEof = !any;
+      if (any)
+         loadRow(mergeId);
+   }
+   void mergeNext()
+   {
+      // Every part that is at this row goes on: the row is come to once
+      for (auto& part : parts)
+         if (!part.key.empty() && part.id == mergeId)
+            partNext(part);
+      mergeLoad();
    }
    void seek() { load(psibase::raw::kvGreaterEqual(handle, key.data(), key.size(), prefixLen)); }
    void seekPrev() { load(psibase::raw::kvLessThan(handle, key.data(), key.size(), prefixLen)); }
@@ -169,7 +346,11 @@ int event_next(sqlite3_vtab_cursor* cursor)
    {
       return SQLITE_ERROR;
    }
-   if (c->descending)
+   if (c->merging)
+   {
+      c->mergeNext();
+   }
+   else if (c->descending)
    {
       c->seekPrev();
    }
@@ -226,6 +407,12 @@ int event_column(sqlite3_vtab_cursor* cursor, sqlite3_context* ctx, int n)
 {
    auto*       c    = static_cast<EventCursor*>(cursor);
    const auto& type = *c->vtab()->rowType;
+   // `any_account` is asked about, not read
+   if (n >= 0 && static_cast<std::size_t>(n) == type.columns.size())
+   {
+      sqlite3_result_null(ctx);
+      return SQLITE_OK;
+   }
    if (!c->value && !c->invalid)
    {
       c->value.emplace();
@@ -356,6 +543,11 @@ int event_connect(sqlite3*           db,
    psio::vector_stream stream{index};
    stream.write("CREATE TABLE e(", 15);
    getColumns(*vtab->rowType, stream);
+   // (a table with no column has none before it to follow)
+   if (!vtab->rowType->columns.empty())
+      stream.write(",", 1);
+   stream.write(anyAccountColumn, sizeof(anyAccountColumn) - 1);
+   stream.write(" HIDDEN TEXT COLLATE ACCOUNT", 28);
    stream.write(")", 2);
    if (int err = sqlite3_declare_vtab(db, index.data()))
       return err;
@@ -423,12 +615,89 @@ void applyOrderByLimitCost(sqlite3_index_info* info, IndexConstraints& orderByCo
 
 int event_best_index(sqlite3_vtab* base_vtab, sqlite3_index_info* info)
 {
-   auto                          vtab = static_cast<EventVTab*>(base_vtab);
+   auto vtab = static_cast<EventVTab*>(base_vtab);
+   // `any_account = ?`: the indexes of the account columns, merged in the
+   // order of the rows. With it go the bounds on the row number (paging).
+   const int anyAccount = static_cast<int>(vtab->rowType->columns.size());
+   for (int i = 0; i < info->nConstraint; ++i)
+   {
+      if (info->aConstraint[i].iColumn != anyAccount)
+         continue;
+      // Asked for any other way, or of a table that has no indexed
+      // account column, there is no plan: the query is refused
+      if (!info->aConstraint[i].usable || info->aConstraint[i].op != SQLITE_INDEX_CONSTRAINT_EQ ||
+          vtab->accountColumns().empty())
+         return SQLITE_CONSTRAINT;
+      auto buf  = static_cast<char*>(alloca(info->nConstraint + 3));
+      int  argc = 0;
+      bool desc = false;
+      if (info->nOrderBy == 1 && info->aOrderBy[0].iColumn == -1)
+      {
+         info->orderByConsumed = 1;
+         desc                  = info->aOrderBy[0].desc;
+      }
+      buf[0]                                 = desc ? '-' : '+';
+      buf[++argc]                            = '=';
+      info->aConstraintUsage[i].argvIndex    = argc;
+      info->aConstraintUsage[i].omit         = 1;
+      // With an equality on another column for which every account
+      // column has an index over the two: those indexes are merged, and
+      // the query comes to the rows that have both
+      int plan = mergePlan;
+      for (int j = 0; j < info->nConstraint && plan == mergePlan; ++j)
+      {
+         const auto& other = info->aConstraint[j];
+         if (!other.usable || other.op != SQLITE_INDEX_CONSTRAINT_EQ || other.iColumn < 0 ||
+             other.iColumn >= anyAccount ||
+             sqlite3_vtab_collation(info, j) != vtab->get_collation(other.iColumn) ||
+             vtab->composites(other.iColumn).empty())
+            continue;
+         // (a value of these has no key to seek: value_to_key)
+         if (const auto kind = vtab->rowType->columns[other.iColumn].kind;
+             kind == ColumnKind::boolean || kind == ColumnKind::json)
+            continue;
+         buf[++argc]                         = '#';
+         info->aConstraintUsage[j].argvIndex = argc;
+         plan                                = mergePlan - 1 - other.iColumn;
+      }
+      for (int j = 0; j < info->nConstraint; ++j)
+      {
+         if (!info->aConstraint[j].usable || info->aConstraint[j].iColumn != -1)
+            continue;
+         char type = 0;
+         switch (info->aConstraint[j].op)
+         {
+            case SQLITE_INDEX_CONSTRAINT_EQ: type = '='; break;
+            case SQLITE_INDEX_CONSTRAINT_LT: type = ')'; break;
+            case SQLITE_INDEX_CONSTRAINT_LE: type = ']'; break;
+            case SQLITE_INDEX_CONSTRAINT_GT: type = '('; break;
+            case SQLITE_INDEX_CONSTRAINT_GE: type = '['; break;
+         }
+         if (type)
+         {
+            buf[++argc]                         = type;
+            info->aConstraintUsage[j].argvIndex = argc;
+         }
+      }
+      buf[argc + 1] = '\0';
+      info->idxNum  = plan;
+      info->idxStr  = (char*)sqlite3_malloc(argc + 2);
+      if (!info->idxStr)
+         return SQLITE_NOMEM;
+      std::memcpy(info->idxStr, buf, argc + 2);
+      info->needToFreeIdxStr = 1;
+      info->estimatedCost    = 5;
+      return SQLITE_OK;
+   }
    std::vector<IndexConstraints> constraints(vtab->rowType->columns.size() + 1);
    constraints[0] = {.usable = true, .unique = true};
+   // (An index over two columns has its rows in the order of the second
+   // column within a value of the first: it is not what answers a
+   // constraint on the first alone here.)
    for (const auto& index : vtab->indexes)
    {
-      constraints[index.getPos()].usable = true;
+      if (!index.isComposite())
+         constraints[index.getPos()].usable = true;
    }
    auto usableConstraint = [&](int idx)
    {
@@ -460,7 +729,14 @@ int event_best_index(sqlite3_vtab* base_vtab, sqlite3_index_info* info)
       }
    }
 
-   if (info->nOrderBy == 1 && constraints[info->aOrderBy[0].iColumn + 1].usable)
+   // The limit is credited to walking the ordered column only when no
+   // equality on an indexed column can be used instead: the limit counts
+   // the rows the whole WHERE clause lets through, and a walk that looks
+   // for a few of them goes on to the table's end.
+   const bool anyEquality =
+       std::ranges::any_of(constraints, [](const auto& c) { return c.usable && c.eq; });
+   if (!anyEquality && info->nOrderBy == 1 && info->aOrderBy[0].iColumn < anyAccount &&
+       constraints[info->aOrderBy[0].iColumn + 1].usable)
       applyOrderByLimitCost(info, constraints[info->aOrderBy[0].iColumn + 1]);
 
    int  best = std::ranges::min_element(constraints) - constraints.begin() - 1;
@@ -604,16 +880,12 @@ KeyResult double_to_key(const Float& type, double value, std::vector<char>& out)
    }
    else if (type == Float{.exp = 8, .mantissa = 24})
    {
-      auto fvalue = static_cast<float>(value);
-      auto result = KeyResult::exact;
-      psio::to_key(fvalue, out);
-      if (fvalue != value)
-      {
-         result = KeyResult::rounded;
-         if (fvalue < value)
-            ++out.back();
-      }
-      return result;
+      // The first float that is not below the value: its key is the key
+      // of that float, not the key of the float below with a byte changed
+      // (which is no neighbour when that byte is ff, or the float negative)
+      const auto bound = numeric_bounds::floatAtOrAbove(value);
+      psio::to_key(bound.value, out);
+      return bound.above ? KeyResult::rounded : KeyResult::exact;
    }
    abortMessage("Only single and double precision floating-point are supported");
 }
@@ -624,16 +896,11 @@ KeyResult sql_to_key(const Float& type, sqlite3_value* key, std::vector<char>& o
    {
       case SQLITE_INTEGER:
       {
-         auto value  = sqlite3_value_int64(key);
-         auto dvalue = static_cast<double>(value);
-         if (static_cast<sqlite_int64>(dvalue) < value)
-         {
-            dvalue = std::nextafter(dvalue, std::numeric_limits<double>::infinity());
-         }
-         auto result = double_to_key(type, sqlite3_value_int64(key), out);
-         if (static_cast<sqlite_int64>(dvalue) < value)
-            return KeyResult::rounded;
-         return result;
+         // An integer that no double is: the key is that of the first
+         // double above it (SQLite compares the two exactly)
+         const auto bound  = numeric_bounds::doubleAtOrAbove(sqlite3_value_int64(key));
+         const auto result = double_to_key(type, bound.value, out);
+         return bound.above ? KeyResult::rounded : result;
       }
       case SQLITE_FLOAT:
          return double_to_key(type, sqlite3_value_double(key), out);
@@ -661,6 +928,42 @@ KeyResult account_to_key(sqlite3_value* key, std::vector<char>& out)
                              static_cast<std::size_t>(sqlite3_value_bytes(key))};
    psio::to_key(AccountNumber{s}, out);
    return KeyResult::exact;
+}
+
+// Whether the value is the text of an account: of the account the column
+// is sought for with it. A text that is not a name is no account (it
+// would be sought as account zero, the account of the columns that name
+// nobody: what was minted came from nowhere), and equals none.
+bool is_account_name(sqlite3_value* value)
+{
+   if (sqlite3_value_type(value) == SQLITE_NULL)
+      return false;
+   auto s = std::string_view{reinterpret_cast<const char*>(sqlite3_value_text(value)),
+                             static_cast<std::size_t>(sqlite3_value_bytes(value))};
+   return AccountNumber{s}.str() == s;
+}
+
+// A bound on the row number, as SQLite compares a row number with a
+// value: exactly, whatever the value is (numeric_bounds::boundRow has the
+// rule). A text that is a number is that number (a row number has integer
+// affinity). Narrows [low, high]; false: no row is admitted.
+bool boundRowId(char op, sqlite3_value* value, std::uint64_t& low, std::uint64_t& high)
+{
+   using numeric_bounds::ValueKind;
+   switch (sqlite3_value_numeric_type(value))
+   {
+      case SQLITE_NULL:
+         return numeric_bounds::boundRow(op, ValueKind::null, 0, 0, low, high);
+      case SQLITE_INTEGER:
+         return numeric_bounds::boundRow(op, ValueKind::integer, sqlite3_value_int64(value), 0, low,
+                                         high);
+      case SQLITE_FLOAT:
+         // (never a NaN: SQLite has none, a NaN is NULL)
+         return numeric_bounds::boundRow(op, ValueKind::real, 0, sqlite3_value_double(value), low,
+                                         high);
+      default:
+         return numeric_bounds::boundRow(op, ValueKind::other, 0, 0, low, high);
+   }
 }
 
 KeyResult blob_to_key(sqlite3_value* key, std::vector<char>& out)
@@ -725,7 +1028,74 @@ int event_filter(sqlite3_vtab_cursor* cursor,
 {
    auto*             c    = static_cast<EventCursor*>(cursor);
    auto*             vtab = static_cast<EventVTab*>(cursor->pVtab);
-   std::vector<char> key  = vtab->key();
+   c->merging             = index <= mergePlan;
+   if (c->merging)
+   {
+      // The second column of the indexes that are merged, if they have one
+      const int other = mergePlan - 1 - index;
+      const int first = other >= 0 ? 2 : 1;
+      c->descending = argTypes[0] == '-';
+      c->idLow      = 0;
+      c->idHigh     = ~std::uint64_t{0};
+      c->mergeEof   = true;
+      c->parts.clear();
+      // The account: a text that is the name of one. NULL equals nothing,
+      // and neither a number nor a text that is no name is an account; the
+      // empty name is the account of the columns that name nobody, which
+      // is not asked for here.
+      bool none = sqlite3_value_type(argv[0]) != SQLITE_TEXT || !is_account_name(argv[0]) ||
+                  sqlite3_value_bytes(argv[0]) == 0;
+      // The value of the second column: NULL equals nothing
+      if (other >= 0 && sqlite3_value_type(argv[1]) == SQLITE_NULL)
+         none = true;
+      // The bounds on the row number (before them: the account, and the
+      // value of the second column)
+      for (int i = first; i < argc && !none; ++i)
+         none = !boundRowId(argTypes[i + 1], argv[i], c->idLow, c->idHigh);
+      if (none || c->idLow > c->idHigh)
+         return SQLITE_OK;
+      std::vector<SecondaryIndexInfo> merged;
+      if (other >= 0)
+         merged = vtab->composites(other);
+      else
+         for (int column : vtab->accountColumns())
+            merged.push_back(SecondaryIndexInfo{static_cast<std::uint8_t>(column)});
+      for (const auto& info : merged)
+      {
+         const int         column = info.isComposite() ? info.first() : info.indexNum;
+         EventCursor::Part part;
+         part.lower = vtab->key();
+         part.lower.push_back(static_cast<char>(info.id()));
+         c->prefixLen = part.lower.size();
+         // An account that cannot be one (the text is no account name) is
+         // in no row; nor is a value the second column cannot have
+         if (sql_to_key(vtab->rowType->columns[column], argv[0], part.lower) != KeyResult::exact)
+            continue;
+         if (other >= 0 &&
+             sql_to_key(vtab->rowType->columns[other], argv[1], part.lower) != KeyResult::exact)
+            continue;
+         part.upper = part.lower;
+         {
+            // The first key after the value's: its last byte that is not
+            // 0xff, one greater
+            std::size_t i = part.upper.size();
+            bool        more = false;
+            while (i > c->prefixLen)
+               if (++part.upper[--i] != 0)
+               {
+                  more = true;
+                  break;
+               }
+            if (!more)
+               part.upper.clear();
+         }
+         c->partStart(part);
+         c->parts.push_back(std::move(part));
+      }
+      c->mergeLoad();
+      return SQLITE_OK;
+   }
+   std::vector<char> key = vtab->key();
    key.push_back(static_cast<char>(index));
    c->prefixLen = key.size();
    c->key       = key;
@@ -754,11 +1124,19 @@ int event_filter(sqlite3_vtab_cursor* cursor,
    };
    for (int i = 0; i < argc; ++i)
    {
+      // A comparison with NULL admits no row (IS NULL is not asked here)
+      if (sqlite3_value_type(argv[i]) == SQLITE_NULL)
+         return c->setEof();
       key.resize(c->prefixLen);
       auto adj = sql_to_key(keyType, argv[i], key);
       switch (argTypes[i + 1])
       {
          case '=':
+            // An account column equals the name of an account, and no
+            // other text (which would be sought, and compared, as account
+            // zero)
+            if (keyType.kind == ColumnKind::account && !is_account_name(argv[i]))
+               return c->setEof();
             if (adj != KeyResult::exact)
                return c->setEof();
             c->key = key;
@@ -922,6 +1300,17 @@ static std::vector<char> sqlQueryImpl(AccountNumber                   user,
    {
       abortMessage(std::string("sqlite3_open: ") + sqlite3_errstr(err));
    }
+   // How many rows the statements so far have come to: what a query
+   // costs, for whoever writes one and for tests
+   //   SELECT ...; SELECT events_rows_visited()
+   if (int err = sqlite3_create_function(
+           db, "events_rows_visited", 0, SQLITE_UTF8, nullptr,
+           [](sqlite3_context* ctx, int, sqlite3_value**)
+           { sqlite3_result_int64(ctx, static_cast<sqlite3_int64>(rowsVisitedInAll)); },
+           nullptr, nullptr))
+   {
+      abortMessage(std::string("sqlite3_create_function: ") + sqlite3_errstr(err));
+   }
    if (int err = sqlite3_create_module(db, "events", &eventModule, nullptr))
    {
       abortMessage(std::string("sqlite3_create_module: ") + sqlite3_errstr(err));
@@ -949,6 +1338,8 @@ static std::vector<char> sqlQueryImpl(AccountNumber                   user,
          {
             abortMessage(std::string("sqlite3_prepare_v2: ") + sqlite3_errmsg(db));
          }
+         // Each statement is a page of its own
+         rowsVisited = 0;
          for (std::size_t i = 0; i < params.size(); ++i)
          {
             if (int err = sqlite3_bind_text64(stmt, static_cast<int>(i + 1), params[i].c_str(),

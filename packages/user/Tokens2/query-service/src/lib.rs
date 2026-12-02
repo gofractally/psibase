@@ -1,18 +1,24 @@
 //! The token ledger's queries.
 //!
-//! `wallet` and `publicView` return a `tokens2_core::view::View` as it
-//! is: the page's plugin turns it back into a view and keeps it current
-//! by applying the service's events. Amounts are the stored integers,
-//! written as decimal digits in a string because a JSON number cannot
-//! hold a u64; the plugin formats them with the token's precision.
+//! An account's wallet is four lists, each a root field and each a
+//! connection read a page at a time in the order of its key: `holdings`
+//! (the account's record for each token), `heldForMe` (escrows with rows
+//! of their own), `waitingForMe` and `waitingFromMe` (transfers that
+//! wait). A page's plugin asks for the first page of each in one query,
+//! builds a `tokens2_core::view::View` from the answer and keeps it
+//! current by applying the service's events. No list has a count: that
+//! would be a read of all of it; `pageInfo.hasNextPage` says there is
+//! more.
+//!
+//! Amounts are the stored integers, written as decimal digits in a
+//! string because a JSON number cannot hold a u64; the plugin formats
+//! them with the token's precision.
 
+pub mod pages;
 mod types;
 
 /// The most ids one query takes, and the most rows one list returns.
 pub const MAX_IDS: usize = 100;
-/// How many tokens, newest first, a search for what an account owns
-/// looks at.
-pub const OWNER_SCAN: usize = 500;
 /// The page of history returned when neither `first` nor `last` is given.
 pub const DEFAULT_PAGE: i32 = 50;
 
@@ -47,26 +53,22 @@ pub fn page_size(asked: Option<i32>) -> Option<i32> {
 #[psibase::service(name = "tokens2+1")]
 #[allow(non_snake_case)]
 mod service {
-    use crate::types::{Activity, OwnedToken, Token, WalletSnapshot};
-    use crate::{page_size, DEFAULT_PAGE, MAX_IDS, OWNER_SCAN};
+    use crate::pages::{self, connection, cursor};
+    use crate::types::{Activity, Escrow, Holding, OwnedToken, Token};
+    use crate::{page_size, DEFAULT_PAGE, MAX_IDS};
+    use async_graphql::connection::Connection;
     use async_graphql::*;
+    use core::ops::Bound;
     use psibase::services::http_server;
     use psibase::*;
-    use std::collections::BTreeSet;
     use tokens2::chain::Chain;
     use tokens2::tables::tables::TokenTable;
+    use tokens2_core::kind;
+    use tokens2_core::ledger::{Addr, Ledger, LedgerRead};
     use tokens2_core::view;
 
     fn ledger() -> Chain {
         Chain::reader(tokens2::SERVICE)
-    }
-
-    fn watch_set(watch: Option<Vec<u32>>) -> async_graphql::Result<BTreeSet<u32>> {
-        let watch = watch.unwrap_or_default();
-        if watch.len() > MAX_IDS {
-            return Err(async_graphql::Error::new("at most 100 tokens may be watched"));
-        }
-        Ok(watch.into_iter().filter(|id| *id != 0).collect())
     }
 
     /// The head block's number, as of this request: what every read made
@@ -100,28 +102,147 @@ mod service {
         }
     }
 
+    // Both engines read this one block: async-graphql for a query sent as
+    // text (`/graphql`), psio for one sent as pql (`/pql`). psio's
+    // attribute is outermost, since it reads the block as written.
+    #[psio::graphql_object]
     #[Object]
     impl Query {
-        /// Everything `user` may see of the ledger: the start of a live
-        /// view. It does not say which block it was read at; whoever
-        /// runs the query knows (the node's event socket says, with the
-        /// answer, and sends the events of the blocks after it). `watch` lists tokens whose details are
-        /// wanted whether or not the user holds them. The user only.
-        async fn wallet(
+        /// `user`'s record for each token it has anything in or has said
+        /// something about, by the token's number: what it can spend, the
+        /// totals it holds for others and that are held for it, its state
+        /// for the token, and the escrows kept in the record. The user
+        /// only.
+        ///
+        /// This and the three lists below are the start of a live view:
+        /// asked together in one query they are read at one block, which
+        /// whoever runs the query knows (the node's event socket says,
+        /// with the answer, and sends the events of the blocks after
+        /// it). Each is in the order of its key and can be asked for in
+        /// no other; a cursor is a row's key.
+        async fn holdings(
             &self,
             user: AccountNumber,
-            watch: Option<Vec<u32>>,
-        ) -> async_graphql::Result<WalletSnapshot> {
+            first: Option<i32>,
+            last: Option<i32>,
+            before: Option<String>,
+            after: Option<String>,
+        ) -> async_graphql::Result<Connection<String, Holding>> {
             self.check_user_auth(user)?;
-            let watch = watch_set(watch)?;
-            Ok(WalletSnapshot::new(&view::snapshot(&ledger(), user.value, 0, &watch)))
+            let (after, before) =
+                (cursor(&after, pages::token_from_cursor)?, cursor(&before, pages::token_from_cursor)?);
+            let slice = pages::slice(first, last, after, before, (Bound::Unbounded, Bound::Unbounded))?;
+            let rows = ledger().records_of(user.value, &slice);
+            Ok(connection(rows, slice.from_end, after.is_some(), before.is_some(), pages::token_cursor, |token, record| {
+                Holding::new(token, &record)
+            }))
         }
 
-        /// The same for a reader who is not signed in: the system token
-        /// and the watched tokens. Public.
-        async fn publicView(&self, watch: Option<Vec<u32>>) -> async_graphql::Result<WalletSnapshot> {
-            let watch = watch_set(watch)?;
-            Ok(WalletSnapshot::new(&view::snapshot(&ledger(), 0, 0, &watch)))
+        /// `user`'s record for one token, looked up by its key; null if
+        /// it has none. The user only.
+        async fn holding(&self, user: AccountNumber, tokenId: u32) -> async_graphql::Result<Option<Holding>> {
+            self.check_user_auth(user)?;
+            Ok(ledger().record(user.value, tokenId).map(|record| Holding::new(tokenId, &record)))
+        }
+
+        /// The escrows with rows of their own that are held for `user`
+        /// (those it may not withdraw from, and those with a tag), other
+        /// than transfers that wait: by token, trustee, type, tag. With
+        /// `tokenId`, that token's only. The user only.
+        async fn heldForMe(
+            &self,
+            user: AccountNumber,
+            tokenId: Option<u32>,
+            first: Option<i32>,
+            last: Option<i32>,
+            before: Option<String>,
+            after: Option<String>,
+        ) -> async_graphql::Result<Connection<String, Escrow>> {
+            self.check_user_auth(user)?;
+            let (after, before) =
+                (cursor(&after, pages::held_from_cursor)?, cursor(&before, pages::held_from_cursor)?);
+            let within = match tokenId {
+                Some(token) => (
+                    Bound::Included((token, 0, 0, 0)),
+                    Bound::Included((token, u64::MAX, u8::MAX, u128::MAX)),
+                ),
+                None => (Bound::Unbounded, Bound::Unbounded),
+            };
+            let slice = pages::slice(first, last, after, before, within)?;
+            let rows = ledger().held_for(user.value, &slice);
+            Ok(connection(
+                rows,
+                slice.from_end,
+                after.is_some(),
+                before.is_some(),
+                pages::held_cursor,
+                |(token, trustee, kind, tag), row| Escrow::new(token, &Addr::tagged(trustee, user.value, kind, tag), &row),
+            ))
+        }
+
+        /// The transfers that wait for `user` to accept them: by token,
+        /// sender, tag. With `tokenId`, that token's only. The user only.
+        async fn waitingForMe(
+            &self,
+            user: AccountNumber,
+            tokenId: Option<u32>,
+            first: Option<i32>,
+            last: Option<i32>,
+            before: Option<String>,
+            after: Option<String>,
+        ) -> async_graphql::Result<Connection<String, Escrow>> {
+            self.check_user_auth(user)?;
+            let (after, before) =
+                (cursor(&after, pages::wait_from_cursor)?, cursor(&before, pages::wait_from_cursor)?);
+            let within = match tokenId {
+                Some(token) => (Bound::Included((token, 0, 0)), Bound::Included((token, u64::MAX, u128::MAX))),
+                None => (Bound::Unbounded, Bound::Unbounded),
+            };
+            let slice = pages::slice(first, last, after, before, within)?;
+            let rows = ledger().waiting_for(user.value, &slice);
+            Ok(connection(
+                rows,
+                slice.from_end,
+                after.is_some(),
+                before.is_some(),
+                pages::wait_cursor,
+                |(token, trustee, tag), row| {
+                    Escrow::new(token, &Addr::tagged(trustee, user.value, kind::PENDING, tag), &row)
+                },
+            ))
+        }
+
+        /// The transfers `user` sent to others that still wait: by
+        /// token, receiver, tag. With `tokenId`, that token's only. The
+        /// user only.
+        async fn waitingFromMe(
+            &self,
+            user: AccountNumber,
+            tokenId: Option<u32>,
+            first: Option<i32>,
+            last: Option<i32>,
+            before: Option<String>,
+            after: Option<String>,
+        ) -> async_graphql::Result<Connection<String, Escrow>> {
+            self.check_user_auth(user)?;
+            let (after, before) =
+                (cursor(&after, pages::wait_from_cursor)?, cursor(&before, pages::wait_from_cursor)?);
+            let within = match tokenId {
+                Some(token) => (Bound::Included((token, 0, 0)), Bound::Included((token, u64::MAX, u128::MAX))),
+                None => (Bound::Unbounded, Bound::Unbounded),
+            };
+            let slice = pages::slice(first, last, after, before, within)?;
+            let rows = ledger().waiting_from(user.value, &slice);
+            Ok(connection(
+                rows,
+                slice.from_end,
+                after.is_some(),
+                before.is_some(),
+                pages::wait_cursor,
+                |(token, beneficiary, tag), row| {
+                    Escrow::new(token, &Addr::tagged(user.value, beneficiary, kind::PENDING, tag), &row)
+                },
+            ))
         }
 
         /// A token's public details.
@@ -153,40 +274,40 @@ mod service {
             Ok(ids.into_iter().map(|id| read_token(&chain, id)).collect())
         }
 
-        /// The tokens `user` owns, and those whose ownership has been
-        /// sent to `user` and waits to be accepted (`ownershipPending`):
+        /// The tokens `user` controls, and those whose control has been
+        /// offered to `user` and waits to be taken (`ownershipPending`):
         /// a token `user` has just created, or one its owner is handing
-        /// over. By number, at most 100. Public.
+        /// over. A connection, by the token's number; a cursor is that
+        /// number. The user only: what an account controls is listed for
+        /// that account and nobody else.
         ///
-        /// Whoever holds a token's NFT owns it, and that is the `nft`
-        /// service's state, which only that service reads: it is asked
-        /// about each token's NFT in turn. So only the newest 500 tokens
-        /// are looked at. (An action of `nft` listing an account's NFTs
-        /// and pending credits would make this one call.)
-        async fn ownedTokens(&self, user: AccountNumber) -> Vec<OwnedToken> {
+        /// Read from the account's own records, which this service keeps
+        /// as the `nft` service tells it of each movement of a token's
+        /// NFT: nothing is searched and `nft` is not asked.
+        async fn ownedTokens(
+            &self,
+            user: AccountNumber,
+            first: Option<i32>,
+            last: Option<i32>,
+            before: Option<String>,
+            after: Option<String>,
+        ) -> async_graphql::Result<Connection<String, OwnedToken>> {
+            self.check_user_auth(user)?;
+            let (after, before) =
+                (cursor(&after, pages::token_from_cursor)?, cursor(&before, pages::token_from_cursor)?);
+            let slice = pages::slice(first, last, after, before, (Bound::Unbounded, Bound::Unbounded))?;
             let chain = ledger();
-            let nfts = nft::Wrapper::call();
-            let mut found: Vec<OwnedToken> = TokenTable::with_service(tokens2::SERVICE)
-                .get_index_pk()
-                .iter()
-                .rev()
-                .take(OWNER_SCAN)
-                .filter_map(|row| {
-                    let owner = nfts.getNft(row.nft)?.owner;
-                    let ownership_pending = if owner == user {
-                        false
-                    } else if nfts.getCredRecord(row.nft)?.debitor == user {
-                        true
-                    } else {
-                        return None;
-                    };
-                    let token = read_token(&chain, row.id)?;
-                    Some(OwnedToken { token, ownership_pending })
-                })
-                .take(MAX_IDS)
-                .collect();
-            found.reverse();
-            found
+            let rows = chain.owned_of(user.value, &slice);
+            // A token in the list that is no longer a token (none is ever
+            // removed today) would be left out of the page, not fail it.
+            let (previous, next) =
+                if slice.from_end { (rows.more, before.is_some()) } else { (after.is_some(), rows.more) };
+            let mut answer = Connection::new(previous, next);
+            answer.edges.extend(rows.rows.into_iter().filter_map(|(id, ownership_pending)| {
+                let token = read_token(&chain, id)?;
+                Some(async_graphql::connection::Edge::new(pages::token_cursor(&id), OwnedToken { token, ownership_pending }))
+            }));
+            Ok(answer)
         }
 
         /// The block this answer was read at: the head block. `history`
@@ -213,6 +334,7 @@ mod service {
         /// and one more when the service gives part of a price back.
         /// (Fuel bought or given, and fuel the account takes out, are
         /// always there.)
+        #[pql(skip)]
         async fn history(
             &self,
             user: AccountNumber,
@@ -233,8 +355,13 @@ mod service {
                 (_, last) => last,
             };
 
-            let mut condition = String::from("(a = ? OR b = ? OR c = ? OR d = ?)");
-            let mut params = vec![user.to_string(); 4];
+            // `any_account`: every row that names the user in one of its
+            // account columns (a, b, c, d), which the events reader takes
+            // from those columns' indexes, merged in row order. An OR of
+            // the four is not planned over the indexes at all and reads
+            // the whole table. What follows it only filters those rows.
+            let mut condition = String::from("any_account = ?");
+            let mut params = vec![user.to_string()];
             if let Some(token) = tokenId {
                 condition.push_str(&format!(" AND token_id = {token}"));
             }
@@ -281,7 +408,10 @@ mod service {
         .then_some(user)
         .flatten();
 
-        None.or_else(|| serve_graphql(&request, Query { user }))
+        // One root for both doors: who is asking is decided once, above.
+        let root = Query { user };
+        None.or_else(|| serve_pql(&request, &root))
+            .or_else(|| serve_graphql(&request, root))
             .or_else(|| serve_graphiql(&request))
     }
 }

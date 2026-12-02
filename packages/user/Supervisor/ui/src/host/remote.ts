@@ -1,0 +1,358 @@
+// A host that is NOT in this frame: the messages between the supervisor's
+// frame of a tab and the one host its user's tabs share, and both ends.
+//
+// PLAN A (built): the host runs in a SharedWorker of the supervisor's
+// origin, named for the user and the chain, so that every tab of that user
+// has one set of plugins and ONE event socket. PLAN B (the same messages
+// over a BroadcastChannel to an elected tab) is not built; a browser
+// without SharedWorker gets a host in each tab's frame.
+//
+// What only a document has stays with the frames, and the host asks for it:
+//   - who is signed in and their token: said by a frame when it connects
+//     (`hello`); the worker is named for that user and takes no other;
+//   - the key store: a transaction is sent back to a frame of the app whose
+//     page started it (`submit`), which has it signed and says what became
+//     of it (`submitted`). With no such frame open, nobody is asking.
+// A frame's port has no "closed" event: a frame holds a Web Lock for as long
+// as it lives and tells the host its name; the host is granted that lock
+// exactly when the frame is gone, and forgets its pages then.
+import { failure } from "./events";
+import type { Channel, ClientHost, HostErrorCode, Payload, SubmitRequest } from "./host";
+
+export type ToHost =
+    /**
+     * `token`: the user's, if this frame has it at hand (a guest's always);
+     * none: the host says whether it needs one (`welcome`).
+     */
+    | { t: "hello"; user: string; token: string | undefined; chain: string; siblingTemplate: string; lock: string }
+    | { t: "attach"; ch: string; app: string }
+    | { t: "detach"; ch: string }
+    | { t: "call"; ch: string; id: number; method: string; args: string }
+    | { t: "submitted"; n: number; ok: true; id: string }
+    | { t: "submitted"; n: number; ok: false; error: string }
+    /** The user's token, read from the key store (the answer to `welcome` and `renew`); none: there is none for this user. */
+    | { t: "token"; token: string | undefined };
+
+export type FromHost =
+    | { t: "payload"; ch: string; payload: Payload }
+    /** `needToken`: the host has no token for its user: read it from the key store and say it (`token`). */
+    | { t: "welcome"; needToken: boolean }
+    /** `ch`: the page of this frame the transaction is for. */
+    | { t: "submit"; n: number; ch: string; request: Omit<SubmitRequest, "channel"> }
+    /** The node no longer takes the token: read it again and say it (`token`). */
+    | { t: "renew" }
+    | { t: "refused"; reason: string };
+
+/** Either end's port: a MessagePort, or anything that carries these messages. */
+export type Port<In, Out> = {
+    post(message: Out): void;
+    onMessage(handler: (message: In) => void): void;
+};
+
+export const APP_PLACEHOLDER = "x-app-placeholder";
+
+// ------------------------------------------------------------ the host's end
+
+type Connected = { port: Port<ToHost, FromHost>; channels: Map<string, Channel> };
+
+/**
+ * Serves every frame that connects with ONE host, made at the first `hello`.
+ * `make` is given who it is for and how to have a transaction signed.
+ */
+/** How long the frames are given to state a token the node will take. */
+const TOKEN_WAIT_MS = 3000;
+/** The frames are asked for the token again at most this often. */
+const ASK_AGAIN_MS = 5000;
+const SIGNED_OUT = "signed-out: the network no longer takes this sign-in; sign in again";
+
+/**
+ * Serves every frame that connects with ONE host for their user.
+ *
+ * THE TOKEN is asked of the key store only when the host has none: the
+ * first frame of a user is told so (`welcome`), reads it and states it; a
+ * later tab or page of the same user is served with what the host holds
+ * and loads nothing to learn who it is. When the node refuses the token
+ * the frames are asked for it again, once in a while. A token that differs
+ * is taken (the host's socket is made again as it says). If none does in
+ * `TOKEN_WAIT_MS`, the session is OVER: the pages are told (their state's
+ * user is nobody and the reason says to sign in again), the socket is
+ * closed, the refused token is forgotten and not accepted again. A frame
+ * that later states another token (somebody signed in again, in any tab)
+ * starts a new host, and every page still attached is served by it without
+ * a reload.
+ */
+export const serveHost = (
+    make: (
+        hello: Extract<ToHost, { t: "hello" }>,
+        services: {
+            /** The user's token as it is now. */
+            token(): string | undefined;
+            submit(request: SubmitRequest): Promise<{ id: string }>;
+            /** The node refused the token. */
+            refused(): void;
+        },
+    ) => Promise<ClientHost>,
+    whenGone: (lock: string, run: () => void) => void,
+    clock: { now(): number; setTimeout(run: () => void, ms: number): unknown } = {
+        now: Date.now,
+        setTimeout: (run, ms) => setTimeout(run, ms),
+    },
+) => {
+    let host: Promise<ClientHost> | undefined;
+    let first: Extract<ToHost, { t: "hello" }> | undefined;
+    let token: string | undefined;
+    /** The token the node refused last: never taken again. */
+    let retired: string | undefined;
+    let signedOut = false;
+    let askedAt = -Infinity;
+    let waitingForToken = false;
+    const frames = new Set<Connected>();
+    /** What pages asked before there was a host. */
+    let held: (() => void)[] = [];
+    let lastSubmit = 0;
+    const waiting = new Map<number, { resolve(v: { id: string }): void; reject(e: Error): void; frame: Connected }>();
+
+    // The frame that signs is the one that owns the page the host found to
+    // have asked (`request.channel`): never another frame, though it may
+    // have a page of the same app. If that frame is gone, nobody signs.
+    const submit = (request: SubmitRequest) =>
+        new Promise<{ id: string }>((resolve, reject) => {
+            let found: { frame: Connected; ch: string } | undefined;
+            for (const frame of frames)
+                for (const [ch, channel] of frame.channels) if (channel === request.channel) found = { frame, ch };
+            if (!found) return reject(new Error(failure("host", `the page of ${request.origin} that asked for this is gone`)));
+            const n = ++lastSubmit;
+            waiting.set(n, { resolve, reject, frame: found.frame });
+            const { channel: _page, ...rest } = request;
+            void _page;
+            found.frame.port.post({ t: "submit", n, ch: found.ch, request: rest });
+        });
+
+    const needToken = () => !!first && first.user !== "" && token === undefined;
+
+    const tellSignedOut = (channel: Channel) =>
+        channel.send({ kind: "state", state: { status: "stale", reason: SIGNED_OUT, user: "", service: channel.app, session: 0 } });
+
+    /** The session is over: see above. */
+    const signOut = () => {
+        const ending = host;
+        host = undefined;
+        retired = token ?? retired;
+        token = undefined;
+        signedOut = true;
+        const drop = held;
+        held = [];
+        const tell = () => {
+            for (const frame of frames) frame.channels.forEach(tellSignedOut);
+            drop.forEach((run) => run());
+        };
+        // What was open is answered as ended first, then every page is told who it is now: nobody.
+        if (ending) void ending.then((h) => h.end()).then(tell, tell);
+        else tell();
+    };
+
+    /** Asks every frame for the token, and ends the session if none states one the node may take. */
+    const ask = () => {
+        if (clock.now() - askedAt < ASK_AGAIN_MS) return;
+        askedAt = clock.now();
+        for (const frame of frames) frame.port.post({ t: "renew" });
+        awaitToken();
+    };
+    const awaitToken = () => {
+        if (waitingForToken) return;
+        waitingForToken = true;
+        const before = token;
+        clock.setTimeout(() => {
+            waitingForToken = false;
+            if (token === before && (needToken() || host)) signOut();
+        }, TOKEN_WAIT_MS);
+    };
+
+    /** The pages the host of now has been given: each once. */
+    let attached = new WeakSet<Channel>();
+    const attach = (h: ClientHost, channel: Channel) => {
+        if (attached.has(channel)) return;
+        attached.add(channel);
+        h.attach(channel);
+    };
+
+    /** A host for what is known now, serving every page attached. */
+    const start = () => {
+        if (host || !first || needToken()) return;
+        signedOut = false;
+        attached = new WeakSet();
+        const made = make(first, { token: () => token, submit, refused: ask });
+        host = made;
+        // A host that could not be made is made again at the next hello.
+        made.catch(() => {
+            if (host === made) host = undefined;
+        });
+        void made.then((h) => {
+            if (host !== made) return;
+            for (const frame of frames) frame.channels.forEach((c) => attach(h, c));
+            const run = held;
+            held = [];
+            run.forEach((r) => r());
+        });
+    };
+
+    /** A token a frame states: taken if it is new and not the one the node refused. */
+    const stated = (value: string | undefined) => {
+        if (!value || value === retired || value === token) return;
+        token = value;
+        if (host) void host.then((h) => h.renewed());
+        else start();
+    };
+
+    const gone = (frame: Connected) => {
+        if (!frames.delete(frame)) return;
+        void host?.then((h) => frame.channels.forEach((c) => h.detach(c)));
+        for (const [n, w] of waiting)
+            if (w.frame === frame) {
+                waiting.delete(n);
+                // The frame that was signing is gone: nothing is known of it.
+                w.reject(new Error(failure("unknown-outcome", "the page that was signing this closed")));
+            }
+    };
+
+    return (port: Port<ToHost, FromHost>) => {
+        const frame: Connected = { port, channels: new Map() };
+        let greeted = false;
+        port.onMessage((message) => {
+            if (message.t === "hello") {
+                if (first && (message.user !== first.user || message.chain !== first.chain))
+                    return port.post({ t: "refused", reason: "this host is another account's" });
+                first ??= message;
+                greeted = true;
+                frames.add(frame);
+                whenGone(message.lock, () => gone(frame));
+                stated(message.token);
+                port.post({ t: "welcome", needToken: needToken() });
+                if (needToken()) awaitToken();
+                start();
+                return;
+            }
+            if (!greeted) return;
+            if (message.t === "token") return stated(message.token);
+            if (message.t === "submitted") {
+                const asked = waiting.get(message.n);
+                if (!asked || asked.frame !== frame) return;
+                waiting.delete(message.n);
+                if (message.ok) asked.resolve({ id: message.id });
+                else asked.reject(new Error(message.error));
+                return;
+            }
+            if (message.t === "attach") {
+                if (frame.channels.has(message.ch)) return;
+                const ch = message.ch;
+                const channel: Channel = { app: message.app, send: (payload) => port.post({ t: "payload", ch, payload }) };
+                frame.channels.set(ch, channel);
+                if (signedOut) return tellSignedOut(channel);
+                // With no host yet it is attached when there is one (`start`).
+                const now = host;
+                void now?.then(
+                    (h) => host === now && frames.has(frame) && frame.channels.get(ch) === channel && attach(h, channel),
+                    () => undefined,
+                );
+            } else if (message.t === "detach") {
+                const channel = frame.channels.get(message.ch);
+                frame.channels.delete(message.ch);
+                if (channel) void host?.then((h) => h.detach(channel));
+            } else if (message.t === "call") {
+                const channel = frame.channels.get(message.ch);
+                if (!channel) return;
+                const fail = (text: string) =>
+                    channel.send({ kind: "reply", id: message.id, ok: false, source: "host", code: "unavailable" as HostErrorCode, message: text });
+                const run = () => {
+                    if (signedOut || !host) return fail(signedOut ? SIGNED_OUT : "the host could not start");
+                    host.then(
+                        (h) => frame.channels.get(message.ch) === channel && h.call(channel, message.id, message.method, message.args),
+                        (e) => fail(`the host could not start: ${(e as Error)?.message ?? e}`),
+                    );
+                };
+                // Before the token is known the call waits for the host, or for the session's end.
+                if (!host && !signedOut) held.push(run);
+                else run();
+            }
+        });
+    };
+};
+
+/** Two ends in one context: what one posts the other receives, a turn later, in order. */
+export const memoryPorts = (): { host: Port<ToHost, FromHost>; frame: Port<FromHost, ToHost> } => {
+    let toHost: ((m: ToHost) => void) | undefined;
+    let toFrame: ((m: FromHost) => void) | undefined;
+    return {
+        host: { post: (m) => void Promise.resolve().then(() => toFrame?.(m)), onMessage: (h) => (toHost = h) },
+        frame: { post: (m) => void Promise.resolve().then(() => toHost?.(m)), onMessage: (h) => (toFrame = h) },
+    };
+};
+
+// ----------------------------------------------------------- a frame's end
+
+/** What a frame uses of a host, wherever the host is. */
+export type HostLike = Pick<ClientHost, "attach" | "detach" | "call" | "end">;
+
+/** The host behind `port`, for this frame. `sign` has a transaction signed here. */
+export const remoteHost = (
+    port: Port<FromHost, ToHost>,
+    hello: Extract<ToHost, { t: "hello" }>,
+    /** Has a transaction signed here, for `channel`: a page of this frame. */
+    sign: (request: SubmitRequest) => Promise<{ id: string }>,
+    /** The user's token, read again from the key store. */
+    renew: () => Promise<string | undefined>,
+    refused: (reason: string) => void,
+): HostLike => {
+    const channels = new Map<string, Channel>();
+    const names = new Map<Channel, string>();
+    let last = 0;
+    port.onMessage((message) => {
+        if (message.t === "payload") channels.get(message.ch)?.send(message.payload);
+        else if (message.t === "refused") refused(message.reason);
+        else if (message.t === "renew" || (message.t === "welcome" && message.needToken))
+            renew().then(
+                (token) => port.post({ t: "token", token }),
+                () => port.post({ t: "token", token: undefined }),
+            );
+        else if (message.t === "submit") {
+            const answer = (work: Promise<{ id: string }>) =>
+                work.then(
+                    ({ id }) => port.post({ t: "submitted", n: message.n, ok: true, id }),
+                    (e) => port.post({ t: "submitted", n: message.n, ok: false, error: String((e as Error)?.message ?? e) }),
+                );
+            // Signed only for a page this frame still has.
+            const channel = channels.get(message.ch);
+            answer(
+                channel
+                    ? sign({ ...message.request, channel })
+                    : Promise.reject(new Error(failure("host", "the page that asked for this is gone"))),
+            );
+        }
+    });
+    port.post(hello);
+    return {
+        attach(channel) {
+            const ch = `${++last}`;
+            channels.set(ch, channel);
+            names.set(channel, ch);
+            port.post({ t: "attach", ch, app: channel.app });
+        },
+        detach(channel) {
+            const ch = names.get(channel);
+            if (ch === undefined) return;
+            channels.delete(ch);
+            names.delete(channel);
+            port.post({ t: "detach", ch });
+        },
+        call(channel, id, method, args) {
+            const ch = names.get(channel);
+            if (ch === undefined) return;
+            port.post({ t: "call", ch, id, method, args });
+        },
+        end() {
+            for (const ch of channels.keys()) port.post({ t: "detach", ch });
+            channels.clear();
+            names.clear();
+        },
+    };
+};

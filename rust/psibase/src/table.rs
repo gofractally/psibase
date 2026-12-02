@@ -517,7 +517,11 @@ impl<'a, Key: KeyPack, Record: TableRecord> DoubleEndedIterator for TableIter<'a
             //     );
             // }
 
-            if self.back_key <= self.front_key {
+            // A front key that a row must not be returned at (an excluded
+            // lower end, or a row already returned from the front) is that
+            // row's key followed by 0, so the row's own key is below it. Equal
+            // keys are a row at an included lower end, which is in the range.
+            if self.front_key.is_some() && self.back_key < self.front_key {
                 // println!(">>> back cursor met front cursor, it's the end");
                 self.is_end = true;
                 return None;

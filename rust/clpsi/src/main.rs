@@ -1,0 +1,617 @@
+//! clpsi: the interactive terminal client for psibase.
+//!
+//! It is the second host of an app's client side (the first is a browser):
+//! it loads the app's client plugin and its terminal view, both plain wasm
+//! modules, carries every message between them as a broker, and gives them
+//! the network, the user's keys and the terminal.
+//!
+//! ```text
+//! clpsi -a https://psibase.example key import alice.pem --name alice
+//! clpsi -a https://psibase.example login alice
+//! clpsi tokens2                                   the wallet, full screen
+//! clpsi describe tokens2                          its client plugin's methods, events, tables
+//! clpsi call tokens2 balances '{"page":{"first":10}}'
+//! clpsi call tokens2 send '{"token":1,"to":"bob","amount":"5","memo":"","require_ack":false}' --yes
+//! ```
+
+mod apps;
+
+mod config;
+mod driver;
+mod events;
+mod handoff;
+mod node;
+mod reflect;
+mod screen;
+mod signin;
+mod tui;
+mod vaultd;
+mod wasm;
+
+use anyhow::{anyhow, bail, Context, Result};
+use clap::{Args, Parser, Subcommand};
+use config::{Home, Session};
+use driver::{Driver, Unattended};
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use vaultd::VaultClient;
+
+/// A line for the developer: what modules log, what the broker refused.
+/// To the file `$CLPSI_LOG`, if it is set (the terminal is the app's).
+pub fn dev_log(line: &str) {
+    use std::io::Write;
+    if let Some(path) = std::env::var_os("CLPSI_LOG") {
+        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(file, "{line}");
+        }
+    }
+}
+
+#[derive(Parser)]
+#[command(name = "clpsi", version, about = "The interactive terminal client for psibase")]
+struct Cli {
+    #[command(flatten)]
+    node: NodeOptions,
+    /// None: clpsi's home screen, the apps there are.
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Args, Clone)]
+struct NodeOptions {
+    /// The node: https://psibase.example. Remembered by `login`.
+    #[arg(short = 'a', long, global = true)]
+    api: Option<String>,
+    /// Reach the node through a local socket: unix:/path/to/socket
+    #[arg(long, global = true)]
+    proxy: Option<String>,
+    /// A certificate authority to trust besides the system's (a PEM file)
+    #[arg(long, global = true)]
+    cacert: Option<String>,
+    /// Read no earlier than this block: an answer the node gives as of an
+    /// earlier one is asked for again (for a moment) until it is of this
+    /// block or later. What `clpsi call` prints as "applied in block N"
+    /// for a transaction is what the next call passes here to read its
+    /// own write: the client asks again; the node holds nothing.
+    #[arg(long, global = true)]
+    at_least_block: Option<u32>,
+    /// An operator's allowance: say `x-psibase-local` to a node on this machine
+    #[arg(long, global = true)]
+    local: bool,
+    /// Load an app's modules (client-plugin.wasm, cli.view.wasm) from a directory: tokens2=./dir
+    #[arg(long, global = true, value_name = "SERVICE=DIR")]
+    dev: Vec<String>,
+    /// Signing in through the browser: show the link, do not open a browser
+    #[arg(long, global = true)]
+    no_browser: bool,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Sign in as an account whose key is in the vault
+    Login {
+        account: String,
+        /// The key's name in the vault (default: the account's name)
+        #[arg(long)]
+        key: Option<String>,
+    },
+    /// FOR TESTS of the sign-in page (refused unless CLPSI_TEST_SIGN_IN=1):
+    /// the real listener and unsealing of the browser sign-in, with a
+    /// GIVEN one-time key and port; what arrives is written as JSON, and
+    /// nothing touches the vault or a node
+    SignIn {
+        /// The one-time private key (P-256): a PKCS #8 PEM file, or a file of 64 hex digits
+        #[arg(long)]
+        test_key: PathBuf,
+        /// The port on 127.0.0.1 to listen on (1024 to 65535)
+        #[arg(long)]
+        port: u16,
+        /// The nonce, base64url of 16 bytes (default: a random one)
+        #[arg(long)]
+        nonce: Option<String>,
+        /// The chain id a record must name (default: any)
+        #[arg(long, default_value = "")]
+        chain: String,
+        /// The network's root host, for the link
+        #[arg(long, default_value = "psibase.localhost")]
+        root: String,
+        /// (The output is JSON lines either way.)
+        #[arg(long)]
+        json: bool,
+    },
+    /// Forget who is signed in
+    Logout,
+    /// Who is signed in, and where
+    Whoami,
+    /// The vault's keys
+    Key {
+        #[command(subcommand)]
+        command: KeyCommand,
+    },
+    /// Call a method of an app's client plugin; arguments and result are JSON
+    Call {
+        service: String,
+        method: String,
+        /// The arguments: {"name": value, ...} or [value, ...]
+        json: Option<String>,
+        /// Approve the transactions the call makes
+        #[arg(long)]
+        yes: bool,
+    },
+    /// An app's client plugin, driven by lines on standard input (for scripts)
+    Session {
+        service: String,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// The methods, events and tables of an app's client plugin
+    Describe {
+        service: String,
+        /// The schema itself, as JSON
+        #[arg(long)]
+        json: bool,
+        /// Its interface as TypeScript: the types a web view is checked with
+        #[arg(long)]
+        typescript: bool,
+    },
+    /// The apps that have a client plugin or a terminal view
+    Apps,
+    /// The vault process: the user's keys, in a process of their own
+    Vault {
+        #[command(subcommand)]
+        command: VaultCommand,
+    },
+    /// Open an app, full screen (no app: the home screen)
+    Open(OpenArgs),
+    /// `clpsi <app>` opens the app
+    #[command(external_subcommand)]
+    App(Vec<String>),
+}
+
+#[derive(Args)]
+struct OpenArgs {
+    app: Option<String>,
+    /// No terminal: play `--keys` and write the screen as text
+    #[arg(long)]
+    headless: bool,
+    /// Keys and waits for --headless, separated by spaces (see the README)
+    #[arg(long, default_value = "")]
+    keys: String,
+    /// The screen's size for --headless
+    #[arg(long, default_value = "100x30")]
+    size: String,
+    /// Approve transactions without the question (for --headless tests of other things)
+    #[arg(long)]
+    yes: bool,
+}
+
+#[derive(Subcommand)]
+enum VaultCommand {
+    /// Run the vault (clpsi starts it itself when a key is first needed)
+    Serve,
+    /// End it: every key is locked until its passphrase is given again
+    Stop,
+    /// Whether it runs
+    Status,
+}
+
+#[derive(Subcommand)]
+enum KeyCommand {
+    /// Make a key
+    Generate { name: String },
+    /// Take in a key: a PEM file (P-256 or secp256k1), or a file holding
+    /// a secp256k1 key in WIF
+    Import {
+        file: PathBuf,
+        /// The key's name in the vault (default: the file's name)
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Write a key out: as it was taken in, or in the form asked for
+    Export {
+        name: String,
+        /// As a PKCS #8 PEM document
+        #[arg(long, conflicts_with = "wif")]
+        pem: bool,
+        /// As WIF (a secp256k1 key only)
+        #[arg(long)]
+        wif: bool,
+    },
+    /// A key's public key
+    Public { name: String },
+    /// The keys in the vault
+    List,
+}
+
+/// The vault's passphrase: `$CLPSI_PASSPHRASE`, or asked for on the terminal.
+fn passphrase(prompt: &str) -> Result<String> {
+    if let Ok(passphrase) = std::env::var("CLPSI_PASSPHRASE") {
+        return Ok(passphrase);
+    }
+    Ok(rpassword::prompt_password(prompt)?)
+}
+
+struct Context_ {
+    home: Home,
+    session: Session,
+    args: apps::NodeArgs,
+    dev: HashMap<String, PathBuf>,
+    at_least: u32,
+}
+
+fn context(options: &NodeOptions) -> Result<Context_> {
+    let home = Home::locate()?;
+    let mut session = Session::load(&home);
+    // Another node than the one signed in to: nobody is signed in there.
+    if options.api.is_some() && options.api != session.api {
+        session = Session { api: options.api.clone(), ..Session::default() };
+    }
+    if options.proxy.is_some() {
+        session.proxy = options.proxy.clone();
+    }
+    if options.cacert.is_some() {
+        session.cacert = options.cacert.clone();
+    }
+    let api = session
+        .api
+        .clone()
+        .ok_or_else(|| anyhow!("which node? `clpsi -a https://<node>` once: this home has no network yet, and the first is remembered"))?;
+    // The first network this home is used with is remembered (with how it
+    // is reached), so that `clpsi` alone works afterwards. A home that has
+    // a network keeps it: another `-a` is for that run only, until somebody
+    // signs in there.
+    if Session::load(&home).api.is_none() {
+        session.save(&home)?;
+    }
+    let mut dev = HashMap::new();
+    for entry in &options.dev {
+        let (service, dir) = entry.split_once('=').ok_or_else(|| anyhow!("--dev takes SERVICE=DIR, not {entry}"))?;
+        dev.insert(service.to_string(), PathBuf::from(dir));
+    }
+    let args = apps::NodeArgs {
+        api,
+        proxy: session.proxy.clone(),
+        cacert: session.cacert.clone(),
+        local: options.local,
+        token: session.token.clone(),
+    };
+    Ok(Context_ { home, session, args, dev, at_least: options.at_least_block.unwrap_or(0) })
+}
+
+async fn driver(context: &mut Context_) -> Result<Driver> {
+    // Nobody is signed in: a guest's token for this run, where the node
+    // gives one (a node that tells its callers apart is asked for it;
+    // one that does not needs none, and its refusal is no failure).
+    if context.session.user.is_none() && context.args.token.is_none() {
+        match context.args.node()?.guest_login().await {
+            Ok(token) => context.args.token = Some(token),
+            Err(error) => dev_log(&format!("no guest token: {error:#}")),
+        }
+    }
+    let node = context.args.node()?;
+    let chain = match &context.session.chain {
+        Some(chain) => chain.clone(),
+        None => node.chain_id().await.context("asking the node which network it is")?,
+    };
+    let apps = apps::Apps {
+        engine: wasm::engine()?,
+        dev: context.dev.clone(),
+        node: context.args.clone(),
+        home: context.home.clone(),
+        running: Default::default(),
+    };
+    let user = context.session.user.clone().unwrap_or_default();
+    let mut driver = Driver::new(apps, node, context.home.clone(), &user, &chain, context.session.key.clone());
+    driver.at_least = context.at_least;
+    Ok(driver)
+}
+
+async fn run(cli: Cli) -> Result<()> {
+    let Some(command) = cli.command else {
+        let args = OpenArgs { app: None, headless: false, keys: String::new(), size: "100x30".into(), yes: false };
+        return open(&cli.node, args).await;
+    };
+    match command {
+        Command::Key { command } => {
+            let home = Home::locate()?;
+            let vault = VaultClient::new(&home);
+            match command {
+                KeyCommand::Generate { name } => {
+                    println!("{}", vault.generate(&name, &passphrase("A passphrase for the new key: ")?)?.trim_end());
+                }
+                KeyCommand::Import { file, name } => {
+                    let text = std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
+                    let name = match name {
+                        Some(name) => name,
+                        None => file.file_stem().and_then(|s| s.to_str()).unwrap_or("key").to_string(),
+                    };
+                    let public = vault.import(&name, &text, &passphrase("A passphrase to keep the key under: ")?)?;
+                    eprintln!("the key `{name}` is in the vault; its public key:");
+                    println!("{}", public.trim_end());
+                }
+                KeyCommand::Export { name, pem, wif } => {
+                    let form = if pem { "pem" } else if wif { "wif" } else { "" };
+                    println!("{}", vault.export(&name, &passphrase("The key's passphrase: ")?, form)?.trim_end());
+                }
+                KeyCommand::Public { name } => println!("{}", vault.public_key(&name)?.trim_end()),
+                KeyCommand::List => {
+                    for name in vault.names()? {
+                        println!("{name}");
+                    }
+                }
+            }
+            Ok(())
+        }
+        Command::SignIn { test_key, port, nonce, chain, root, json: _ } => test_sign_in(&test_key, port, nonce, &chain, &root),
+        Command::Login { account, key } => {
+            let mut context = context(&cli.node)?;
+            let key = key.unwrap_or_else(|| account.clone());
+            let chain = sign_in(&mut context, &account, &key).await?;
+            println!("signed in as {account} on {} (network {}…)", context.args.api, &chain[..chain.len().min(16)]);
+            Ok(())
+        }
+        Command::Logout => {
+            let home = Home::locate()?;
+            let mut session = Session::load(&home);
+            session.user = None;
+            session.token = None;
+            session.key = None;
+            session.save(&home)?;
+            Ok(())
+        }
+        Command::Whoami => {
+            let session = Session::load(&Home::locate()?);
+            match (&session.user, &session.api) {
+                (Some(user), Some(api)) => println!("{user} on {api}"),
+                (None, Some(api)) => println!("nobody on {api}"),
+                _ => println!("not signed in anywhere"),
+            }
+            Ok(())
+        }
+        Command::Describe { service, json, typescript } => {
+            let mut context = context(&cli.node)?;
+            let mut driver = driver(&mut context).await?;
+            let plugin = reflect::Plugin::start(&mut driver, &service)?;
+            if typescript {
+                print!("{}", reflect::typescript(&service, &plugin.schema));
+            } else if json {
+                println!("{}", psio::to_json(&plugin.schema));
+            } else {
+                print!("{}", reflect::describe(&service, &plugin.schema));
+            }
+            Ok(())
+        }
+        Command::Call { service, method, json, yes } => {
+            let mut context = context(&cli.node)?;
+            let mut driver = driver(&mut context).await?;
+            driver.unattended = Some(Unattended { approve: yes });
+            let plugin = reflect::Plugin::start(&mut driver, &service)?;
+            let result = plugin.call(&mut driver, &method, json.as_deref().unwrap_or(""), &mut VecDeque::new()).await?;
+            // A transaction of this call was applied: in which block (on
+            // the error stream, so that the result alone is on the output).
+            // A later call reads its write with `--at-least-block <number>`.
+            if let Some(block) = &driver.last_applied {
+                eprintln!("clpsi: applied in block {} {}", block.number, block.id);
+            }
+            println!("{result}");
+            Ok(())
+        }
+        Command::Session { service, yes } => {
+            let mut context = context(&cli.node)?;
+            let mut driver = driver(&mut context).await?;
+            driver.unattended = Some(Unattended { approve: yes });
+            let plugin = reflect::Plugin::start(&mut driver, &service)?;
+            reflect::session(&mut driver, &plugin).await
+        }
+        Command::Vault { command } => {
+            let home = Home::locate()?;
+            match command {
+                VaultCommand::Serve => vaultd::serve(home).await,
+                VaultCommand::Stop => {
+                    println!("{}", if VaultClient::new(&home).stop() { "the vault process ended: its keys are locked" } else { "no vault process runs" });
+                    Ok(())
+                }
+                VaultCommand::Status => {
+                    let pid = std::fs::read_to_string(home.path("vault.pid")).unwrap_or_default();
+                    match VaultClient::new(&home).is_running() {
+                        true => println!("the vault process runs (pid {})", pid.trim()),
+                        false => println!("no vault process runs"),
+                    }
+                    Ok(())
+                }
+            }
+        }
+        Command::Apps => {
+            let mut context = context(&cli.node)?;
+            let driver = driver(&mut context).await?;
+            println!("{:<14} {:<14} {}", "APP", "CLIENT PLUGIN", "TERMINAL VIEW");
+            for app in driver.apps.candidates() {
+                let (plugin, view) = (driver.apps.has_plugin(&app), driver.apps.has_view(&app));
+                if plugin || view {
+                    println!("{app:<14} {:<14} {}", if plugin { "yes" } else { "-" }, if view { "yes: clpsi " .to_string() + &app } else { "-".to_string() });
+                }
+            }
+            Ok(())
+        }
+        Command::Open(args) => open(&cli.node, args).await,
+        Command::App(words) => {
+            let Some(app) = words.first() else { bail!("which app?") };
+            if words.len() > 1 {
+                bail!("`clpsi {app}` opens the app; for one command use `clpsi call {app} <method> [json]`");
+            }
+            let args = OpenArgs { app: Some(app.clone()), headless: false, keys: String::new(), size: "100x30".into(), yes: false };
+            open(&cli.node, args).await
+        }
+    }
+}
+
+/// Signs in: the node gives a token for a signed `loginSys`; remembered.
+/// Returns the network's id.
+async fn sign_in(context: &mut Context_, account: &str, key: &str) -> Result<String> {
+    let vault = VaultClient::new(&context.home);
+    vault.public_key(key).with_context(|| format!("`clpsi key import <file> --name {key}` first"))?;
+    // The vault process keeps a key unlocked for the clpsi that come
+    // after: the passphrase is asked for when it is locked.
+    if !vault.is_unlocked(key) {
+        vault.unlock(key, &passphrase(&format!("The passphrase of the key `{key}`: "))?)?;
+    }
+    let user = psibase::AccountNumber::from_exact(account).map_err(|_| anyhow!("not an account name: {account}"))?;
+    context.args.token = None;
+    let node = context.args.node()?;
+    let chain = node.chain_id().await.context("asking the node which network it is")?;
+    // No plugin and no view is part of signing in, but its signature is
+    // released like every other: by the broker (of the user who signs in),
+    // which is the only thing the vault is reached through.
+    let mut broker = psibase_broker::broker::Broker::new(account, &chain);
+    let token = node
+        .login(user, |transaction| {
+            let (packed, digest) = vault.prepare(key, transaction)?;
+            let call = broker.sign_in(digest.to_vec()).map_err(|why| anyhow!("{why}"))?;
+            Ok(VaultClient::assemble(packed, vault.sign_digest(key, &call.digest)?))
+        })
+        .await
+        .map_err(|error| match format!("{error:#}").contains("sign-in refused") {
+            // The node does not take this key for the account: not its
+            // key, or no longer (replaced from the browser).
+            true => anyhow!(
+                "the network does not take the key `{key}` for {account}: the key was replaced; sign in again (run `clpsi` and choose Sign in). \
+                 If that key never was {account}'s, it is not this account's key."
+            ),
+            false => error,
+        })?;
+    context.session.chain = Some(chain.clone());
+    context.session.user = Some(account.to_string());
+    context.session.token = Some(token.clone());
+    context.session.key = Some(key.to_string());
+    context.session.save(&context.home)?;
+    context.args.token = Some(token);
+    Ok(chain)
+}
+
+async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
+    let mut context = context(options)?;
+    // One session is one user. Being somebody else (the home screen's `u`,
+    // or a view asking the client) ends it and starts another: a new
+    // broker, and new instances of every plugin and view.
+    // The app to open first in a session that follows a sign-in.
+    let mut then: Option<String> = None;
+    loop {
+        let mut driver = driver(&mut context).await?;
+        let first = then.take().or_else(|| args.app.clone());
+        let network = context.args.node()?.root_host().to_string();
+        if args.yes {
+            driver.unattended = Some(Unattended { approve: true });
+        }
+        // The apps the home screen lists: those with a terminal view.
+        let available: Vec<String> = match &args.app {
+            Some(_) => Vec::new(),
+            None => driver.apps.candidates().into_iter().filter(|app| driver.apps.has_view(app)).collect(),
+        };
+        let outcome = if args.headless {
+            let (cols, rows) = args.size.split_once('x').ok_or_else(|| anyhow!("--size is COLSxROWS"))?;
+            tui::headless(driver, first.as_deref(), available, &network, (cols.parse()?, rows.parse()?), &args.keys).await?
+        } else {
+            tui::interactive(driver, first.as_deref(), available, &network).await?
+        };
+        match outcome {
+            tui::Outcome::Quit => return Ok(()),
+            tui::Outcome::Switch(Some(account)) => {
+                // The terminal is the user's again here: the passphrase is
+                // asked on it, as `clpsi login` asks.
+                sign_in(&mut context, &account, &account).await?;
+                eprintln!("signed in as {account}");
+                then = crate::signin::take_then();
+            }
+            tui::Outcome::Switch(None) => {
+                context.session.user = None;
+                context.session.token = None;
+                context.session.key = None;
+                context.session.save(&context.home)?;
+                context.args.token = None;
+                eprintln!("signed out");
+            }
+        }
+        if args.headless {
+            // A script's keys were for the session that ended.
+            return Ok(());
+        }
+    }
+}
+
+/// `clpsi sign-in --test-key`: the terminal's half of the browser sign-in
+/// as the sign-in page's own tests need it. Two JSON lines: the link and
+/// code; then the record that arrived (its private key as its public key),
+/// or why it was refused.
+fn test_sign_in(key: &std::path::Path, port: u16, nonce: Option<String>, chain: &str, root: &str) -> Result<()> {
+    use p256::pkcs8::DecodePrivateKey;
+    if std::env::var("CLPSI_TEST_SIGN_IN").as_deref() != Ok("1") {
+        bail!("`clpsi sign-in --test-key` is for tests of the sign-in page: it signs nothing in. Set CLPSI_TEST_SIGN_IN=1 to run it.");
+    }
+    let text = std::fs::read_to_string(key).with_context(|| format!("reading {}", key.display()))?;
+    let text = text.trim();
+    let secret = if text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let bytes: Vec<u8> = (0..32).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap()).collect();
+        p256::SecretKey::from_slice(&bytes).map_err(|_| anyhow!("not a P-256 private key"))?
+    } else {
+        p256::SecretKey::from_pkcs8_pem(text).map_err(|_| anyhow!("the test key is a P-256 private key: PKCS #8 PEM, or 64 hex digits"))?
+    };
+    let nonce = match nonce {
+        Some(nonce) => handoff::unb64(&nonce)?,
+        None => handoff::random(16)?,
+    };
+    let offer = handoff::Offer { secret, nonce, port };
+    let listener = handoff::Listener::start(port, &offer.nonce)?;
+    println!("{}", serde_json::json!({ "link": offer.link(root), "code": offer.code(), "port": listener.port, "nonce": handoff::b64(&offer.nonce) }));
+    let wait = std::env::var("CLPSI_SIGNIN_TIMEOUT_S").ok().and_then(|s| s.parse().ok()).unwrap_or(300);
+    let Ok(delivery) = listener.deliveries.recv_timeout(std::time::Duration::from_secs(wait)) else {
+        println!("{}", serde_json::json!({ "ok": false, "error": "no browser reached this terminal in time" }));
+        std::process::exit(2);
+    };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let opened = offer.open(&delivery.sealed).and_then(|record| {
+        handoff::check(&record, chain, now)?;
+        // The key as the vault's own module reads it: its public key.
+        let mut vault = psibase_vault::Vault::new();
+        let sealed = vault.handle(&psibase_vault::Request {
+            method: psibase_vault::method::SEAL.to_string(),
+            name: "test".to_string(),
+            passphrase: "test".to_string(),
+            text: record.private_key.clone(),
+            entropy: handoff::random(60)?,
+            ..Default::default()
+        });
+        match sealed.error {
+            Some(error) => bail!("the record's key is not one the vault takes: {error}"),
+            None => Ok((record, sealed.text)),
+        }
+    });
+    match opened {
+        Ok((record, public)) => {
+            let _ = delivery.verdict.send(Ok((record.account.clone(), root.to_string())));
+            println!(
+                "{}",
+                serde_json::json!({ "ok": true, "v": record.v, "chain": record.chain, "account": record.account,
+                    "keyType": record.key_type, "publicKey": public, "expires": record.expires })
+            );
+        }
+        Err(error) => {
+            let _ = delivery.verdict.send(Err(format!("{error:#}")));
+            println!("{}", serde_json::json!({ "ok": false, "error": format!("{error:#}") }));
+        }
+    }
+    // The tab is answered before the listener goes.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    Ok(())
+}
+
+fn main() {
+    let cli = Cli::parse();
+    if cli.node.no_browser {
+        std::env::set_var("CLPSI_NO_BROWSER", "1");
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+    if let Err(error) = runtime.block_on(run(cli)) {
+        eprintln!("clpsi: {error:#}");
+        std::process::exit(1);
+    }
+}

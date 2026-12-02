@@ -1,0 +1,768 @@
+//! Signing in through the browser: the terminal's half of the hand-off.
+//!
+//! The design page has the whole of it ("Signing in to the terminal client
+//! through the browser"). In short: clpsi makes a one-time P-256 key pair
+//! and a nonce, listens on a port of 127.0.0.1, and shows a link to the
+//! supervisor's page with the public key, the port and the nonce in its
+//! FRAGMENT, and a code that is a checksum of those three. The page seals
+//! the account's key to the one-time public key (HPKE, RFC 9180, base
+//! mode: DHKEM(P-256, HKDF-SHA256), HKDF-SHA256, AES-128-GCM) and posts it
+//! to the port; or, where it cannot reach the port, shows it as a text
+//! for the user to paste into this terminal.
+//!
+//! Nothing here touches the vault, the node or the screen: this is the
+//! sealing, the code, the record and the listener. [`crate::signin`] is
+//! the screen and what is done with a record.
+
+use anyhow::{anyhow, bail, Result};
+use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::{PublicKey, SecretKey};
+use ring::rand::SecureRandom;
+use ring::{aead, hmac};
+use sha2::{Digest, Sha256};
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+/// What every hash and key of this protocol starts from.
+pub const LABEL: &[u8] = b"psibase cli-login v1";
+pub const VERSION: u32 = 1;
+/// The path of the one request the listener answers, and of the page.
+pub const PATH: &str = "/cli-login";
+pub const PAGE: &str = "/cli-login.html";
+/// The code's alphabet: 32 characters, none that looks like another
+/// (no 0, 1, I, O).
+pub const ALPHABET: &[u8; 32] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+
+// ---------------------------------------------------------------------
+// base64url, without padding
+
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+pub fn b64(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len() * 4 / 3 + 3);
+    for chunk in bytes.chunks(3) {
+        let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+        for i in 0..=chunk.len() {
+            text.push(B64[(n >> (18 - 6 * i) & 63) as usize] as char);
+        }
+    }
+    text
+}
+
+pub fn unb64(text: &str) -> Result<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(text.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for ch in text.trim().trim_end_matches('=').bytes() {
+        let value = B64.iter().position(|b| *b == ch).ok_or_else(|| anyhow!("not base64url"))? as u32;
+        acc = acc << 6 | value;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Ok(bytes)
+}
+
+// ---------------------------------------------------------------------
+// HPKE (RFC 9180), base mode, the suite of the RFC's appendix A.3:
+// DHKEM(P-256, HKDF-SHA256) / HKDF-SHA256 / AES-128-GCM
+// (kem_id 0x0010, kdf_id 0x0001, aead_id 0x0001). Written out here over
+// P-256, HMAC-SHA-256 and AES-GCM, and held to the RFC's own test vectors
+// (A.3.1) by the tests below: conformance, not only agreement with the
+// stand-in page.
+
+const KEM_SUITE: &[u8] = b"KEM\x00\x10";
+const HPKE_SUITE: &[u8] = b"HPKE\x00\x10\x00\x01\x00\x01";
+/// Nk and Nn of AES-128-GCM.
+const KEY_LEN: usize = 16;
+const NONCE_LEN: usize = 12;
+
+fn extract(salt: &[u8], ikm: &[u8]) -> Vec<u8> {
+    let salt = if salt.is_empty() { &[0u8; 32][..] } else { salt };
+    hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, salt), ikm).as_ref().to_vec()
+}
+
+fn expand(prk: &[u8], info: &[u8], len: usize) -> Vec<u8> {
+    let key = hmac::Key::new(hmac::HMAC_SHA256, prk);
+    let (mut out, mut block, mut counter) = (Vec::new(), Vec::new(), 1u8);
+    while out.len() < len {
+        let mut context = hmac::Context::with_key(&key);
+        context.update(&block);
+        context.update(info);
+        context.update(&[counter]);
+        block = context.sign().as_ref().to_vec();
+        out.extend_from_slice(&block);
+        counter += 1;
+    }
+    out.truncate(len);
+    out
+}
+
+fn labeled_extract(suite: &[u8], salt: &[u8], label: &[u8], ikm: &[u8]) -> Vec<u8> {
+    extract(salt, &[b"HPKE-v1", suite, label, ikm].concat())
+}
+
+fn labeled_expand(suite: &[u8], prk: &[u8], label: &[u8], info: &[u8], len: usize) -> Vec<u8> {
+    expand(prk, &[&(len as u16).to_be_bytes()[..], b"HPKE-v1", suite, label, info].concat(), len)
+}
+
+/// A public key as HPKE and the link write it: the uncompressed point, 65 bytes.
+pub fn point(public: &PublicKey) -> Vec<u8> {
+    public.to_encoded_point(false).as_bytes().to_vec()
+}
+
+/// DeriveKeyPair of DHKEM(P-256) (RFC 9180, 7.1.3): a key pair from input
+/// keying material, the same on every implementation. The test vectors
+/// are made with it; a sign-in's own keys come from the system's
+/// randomness through it.
+pub fn derive_key_pair(ikm: &[u8]) -> Result<SecretKey> {
+    let prk = labeled_extract(KEM_SUITE, b"", b"dkp_prk", ikm);
+    for counter in 0u8..=255 {
+        // (The bitmask of P-256 is 0xff: the candidate is taken whole.)
+        let candidate = labeled_expand(KEM_SUITE, &prk, b"candidate", &[counter], 32);
+        if let Ok(key) = SecretKey::from_slice(&candidate) {
+            return Ok(key);
+        }
+    }
+    bail!("no key could be derived")
+}
+
+/// The KEM's shared secret (ExtractAndExpand, RFC 9180, 4.1): from the
+/// Diffie-Hellman of the ephemeral key and the recipient's, and the two
+/// public keys.
+fn shared_secret(dh: &[u8], enc: &[u8], recipient: &[u8]) -> Vec<u8> {
+    let eae_prk = labeled_extract(KEM_SUITE, b"", b"eae_prk", dh);
+    labeled_expand(KEM_SUITE, &eae_prk, b"shared_secret", &[enc, recipient].concat(), 32)
+}
+
+/// What KeySchedule gives in base mode (RFC 9180, 5.1).
+struct Schedule {
+    context: Vec<u8>,
+    secret: Vec<u8>,
+    key: Vec<u8>,
+    base_nonce: Vec<u8>,
+    exporter_secret: Vec<u8>,
+}
+
+fn key_schedule(shared: &[u8], info: &[u8]) -> Schedule {
+    let psk_id_hash = labeled_extract(HPKE_SUITE, b"", b"psk_id_hash", b"");
+    let info_hash = labeled_extract(HPKE_SUITE, b"", b"info_hash", info);
+    // mode_base = 0x00; the default psk is empty.
+    let context = [&[0u8][..], &psk_id_hash, &info_hash].concat();
+    let secret = labeled_extract(HPKE_SUITE, shared, b"secret", b"");
+    Schedule {
+        key: labeled_expand(HPKE_SUITE, &secret, b"key", &context, KEY_LEN),
+        base_nonce: labeled_expand(HPKE_SUITE, &secret, b"base_nonce", &context, NONCE_LEN),
+        exporter_secret: labeled_expand(HPKE_SUITE, &secret, b"exp", &context, 32),
+        context,
+        secret,
+    }
+}
+
+/// The nonce of the message with sequence number `seq`: the base nonce
+/// with the number xor-ed into its end (RFC 9180, 5.2).
+fn nonce_of(base_nonce: &[u8], seq: u64) -> [u8; NONCE_LEN] {
+    let mut nonce = [0u8; NONCE_LEN];
+    nonce.copy_from_slice(base_nonce);
+    for (byte, n) in nonce[NONCE_LEN - 8..].iter_mut().zip(seq.to_be_bytes()) {
+        *byte ^= n;
+    }
+    nonce
+}
+
+fn aead_key(key: &[u8]) -> Result<aead::LessSafeKey> {
+    Ok(aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_128_GCM, key).map_err(|_| anyhow!("the sealing key"))?))
+}
+
+fn aead_seal(schedule: &Schedule, seq: u64, aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>> {
+    let mut sealed = plaintext.to_vec();
+    aead_key(&schedule.key)?
+        .seal_in_place_append_tag(aead::Nonce::assume_unique_for_key(nonce_of(&schedule.base_nonce, seq)), aead::Aad::from(aad), &mut sealed)
+        .map_err(|_| anyhow!("sealing"))?;
+    Ok(sealed)
+}
+
+fn aead_open(schedule: &Schedule, seq: u64, aad: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>> {
+    let mut buffer = ciphertext.to_vec();
+    let plain = aead_key(&schedule.key)?
+        .open_in_place(aead::Nonce::assume_unique_for_key(nonce_of(&schedule.base_nonce, seq)), aead::Aad::from(aad), &mut buffer)
+        .map_err(|_| anyhow!("it does not open with this terminal's one-time key"))?;
+    Ok(plain.to_vec())
+}
+
+/// The sender's side of the KEM and the key schedule (SetupBaseS): the
+/// encapsulated key and the schedule.
+fn setup_sender(recipient: &PublicKey, info: &[u8], ephemeral: &SecretKey) -> (Vec<u8>, Schedule) {
+    let enc = point(&ephemeral.public_key());
+    let dh = p256::ecdh::diffie_hellman(ephemeral.to_nonzero_scalar(), recipient.as_affine());
+    let shared = shared_secret(dh.raw_secret_bytes(), &enc, &point(recipient));
+    (enc, key_schedule(&shared, info))
+}
+
+/// The recipient's side (SetupBaseR).
+fn setup_recipient(recipient: &SecretKey, info: &[u8], enc: &[u8]) -> Result<Schedule> {
+    let ephemeral = PublicKey::from_sec1_bytes(enc).map_err(|_| anyhow!("not a sealed record"))?;
+    let dh = p256::ecdh::diffie_hellman(recipient.to_nonzero_scalar(), ephemeral.as_affine());
+    Ok(key_schedule(&shared_secret(dh.raw_secret_bytes(), enc, &point(&recipient.public_key())), info))
+}
+
+/// Seals `plaintext` to `recipient` (what the PAGE does; here for tests,
+/// the test vector and the stand-in). The sealed bytes are the ephemeral
+/// public key (65 bytes) followed by the ciphertext and its 16-byte tag;
+/// one message per key (sequence number 0), no associated data.
+pub fn seal(recipient: &PublicKey, info: &[u8], plaintext: &[u8], ephemeral: &SecretKey) -> Result<Vec<u8>> {
+    let (enc, schedule) = setup_sender(recipient, info, ephemeral);
+    Ok([enc, aead_seal(&schedule, 0, b"", plaintext)?].concat())
+}
+
+/// Opens what was sealed to `recipient`'s public key with the same `info`.
+pub fn open(recipient: &SecretKey, info: &[u8], sealed: &[u8]) -> Result<Vec<u8>> {
+    if sealed.len() < 65 + 16 {
+        bail!("too short to be a sealed record");
+    }
+    let (enc, ciphertext) = sealed.split_at(65);
+    aead_open(&setup_recipient(recipient, info, enc)?, 0, b"", ciphertext)
+}
+
+// ---------------------------------------------------------------------
+// One sign-in: the one-time key, the nonce, the link, the code
+
+/// What the page seals: JSON, UTF-8, these members and no others needed.
+/// `privateKey` is the account's key as text: WIF for secp256k1 (what a
+/// passkey account has), or a PKCS #8 PEM document. `expires` is seconds
+/// since 1970.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Record {
+    pub v: u32,
+    pub chain: String,
+    pub account: String,
+    pub key_type: String,
+    pub private_key: String,
+    pub expires: u64,
+}
+
+pub struct Offer {
+    pub secret: SecretKey,
+    /// 16 bytes.
+    pub nonce: Vec<u8>,
+    pub port: u16,
+}
+
+pub fn random(len: usize) -> Result<Vec<u8>> {
+    let mut bytes = vec![0u8; len];
+    ring::rand::SystemRandom::new().fill(&mut bytes).map_err(|_| anyhow!("no randomness"))?;
+    Ok(bytes)
+}
+
+impl Offer {
+    pub fn new(port: u16) -> Result<Offer> {
+        let secret = loop {
+            if let Ok(secret) = SecretKey::from_slice(&random(32)?) {
+                break secret;
+            }
+        };
+        Ok(Offer { secret, nonce: random(16)?, port })
+    }
+
+    pub fn public(&self) -> Vec<u8> {
+        point(&self.secret.public_key())
+    }
+
+    /// `info` of the sealing: a record sealed for another sign-in (another
+    /// nonce) does not open.
+    pub fn info(&self) -> Vec<u8> {
+        [LABEL, &self.nonce].concat()
+    }
+
+    /// Everything the page needs is in the fragment, which reaches no
+    /// server and no log.
+    pub fn link(&self, root_host: &str) -> String {
+        format!("https://supervisor.{root_host}{PAGE}#v={VERSION}&k={}&p={}&n={}", b64(&self.public()), self.port, b64(&self.nonce))
+    }
+
+    /// The code: a checksum of what the link carries. Not a secret.
+    pub fn code(&self) -> String {
+        code(&self.public(), &self.nonce, self.port)
+    }
+
+    /// Opens a sealed record (base64url, as posted or pasted) and reads it.
+    pub fn open(&self, sealed: &str) -> Result<Record> {
+        let sealed = unb64(sealed).map_err(|_| anyhow!("what arrived is not a response of the sign-in page"))?;
+        let plain = open(&self.secret, &self.info(), &sealed)
+            .map_err(|_| anyhow!("what arrived was not made for this sign-in: it does not open with this terminal's one-time key"))?;
+        serde_json::from_slice(&plain).map_err(|_| anyhow!("what arrived opens, and is not a sign-in record"))
+    }
+}
+
+/// The first 40 bits of SHA-256(LABEL || public key (65 bytes) || nonce
+/// (16 bytes) || port (2 bytes, big-endian)), as 8 characters of
+/// [`ALPHABET`], 5 bits each from the most significant, in two groups.
+pub fn code(public: &[u8], nonce: &[u8], port: u16) -> String {
+    let digest = Sha256::digest([LABEL, public, nonce, &port.to_be_bytes()[..]].concat());
+    let bits = digest[..5].iter().fold(0u64, |acc, byte| acc << 8 | *byte as u64);
+    let text: String = (0..8).map(|i| ALPHABET[(bits >> (35 - 5 * i) & 31) as usize] as char).collect();
+    format!("{}-{}", &text[..4], &text[4..])
+}
+
+/// What is wrong with a record, before the node is asked whether the key
+/// is the account's: in words, or nothing.
+pub fn check(record: &Record, chain: &str, now_seconds: u64) -> Result<()> {
+    if record.v != VERSION {
+        bail!("The response was made by a sign-in page of another version ({}): this terminal speaks version {VERSION}.", record.v);
+    }
+    if record.expires <= now_seconds {
+        bail!("The response had expired before it arrived. Start the sign-in again.");
+    }
+    if !chain.is_empty() && !record.chain.eq_ignore_ascii_case(chain) {
+        bail!("The response is for another network than the one this terminal is connected to. Nothing was signed in.");
+    }
+    if psibase::AccountNumber::from_exact(&record.account).is_err() || record.account.is_empty() {
+        bail!("The response names no account.");
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------
+// The listener: 127.0.0.1 only, one request that counts
+
+/// A sealed record that was posted with the right nonce, and where to say
+/// what became of it: the page in the browser's tab is written from that.
+pub struct Delivery {
+    pub sealed: String,
+    /// `Ok((account, network))`, or why not.
+    pub verdict: mpsc::Sender<std::result::Result<(String, String), String>>,
+}
+
+pub struct Listener {
+    pub port: u16,
+    pub deliveries: mpsc::Receiver<Delivery>,
+    stop: mpsc::Sender<()>,
+}
+
+/// The page the browser's new tab shows. It is whole in itself: no script, no
+/// file fetched, and the reply's policy allows nothing but its own style.
+fn html(title: &str, text: &str) -> String {
+    let escape = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let good = title == "Signed in";
+    let mark = if good {
+        "<path d=\"M7 12.5l3.2 3.2L17 9\"/>"
+    } else {
+        "<path d=\"M12 7v6\"/><path d=\"M12 16.5v.5\"/>"
+    };
+    format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+         <meta name=\"color-scheme\" content=\"light dark\"><title>{title} · psibase</title><style>\
+         :root{{--bg:#f6f7f9;--card:#fff;--ink:#16181d;--soft:#5b6270;--line:#e3e6eb;--mark:{light}}}\
+         @media(prefers-color-scheme:dark){{:root{{--bg:#0f1115;--card:#181b21;--ink:#eceef2;--soft:#9aa3b2;--line:#272b33;--mark:{dark}}}}}\
+         *{{box-sizing:border-box}}\
+         body{{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:var(--bg);color:var(--ink);\
+         font:16px/1.5 system-ui,-apple-system,\"Segoe UI\",sans-serif}}\
+         main{{width:100%;max-width:26rem;padding:40px 32px 28px;text-align:center;background:var(--card);\
+         border:1px solid var(--line);border-radius:16px;box-shadow:0 8px 30px rgba(0,0,0,.06)}}\
+         svg{{width:56px;height:56px;fill:none;stroke:var(--mark);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}}\
+         h1{{margin:16px 0 8px;font-size:1.5rem;font-weight:650;letter-spacing:-.01em}}\
+         p{{margin:0;color:var(--soft)}}\
+         footer{{margin-top:28px;padding-top:16px;border-top:1px solid var(--line);font-size:.8rem;color:var(--soft)}}\
+         code{{font:inherit;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}}\
+         </style></head><body><main>\
+         <svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"10\"/>{mark}</svg>\
+         <h1>{title}</h1><p>{text}</p>\
+         <footer>This page came from <code>clpsi</code>, running in your terminal on this computer.</footer>\
+         </main></body></html>",
+        title = escape(title),
+        text = escape(text),
+        light = if good { "#1a8f5c" } else { "#c2410c" },
+        dark = if good { "#4cc38a" } else { "#fb923c" },
+    )
+}
+
+fn respond(stream: &mut TcpStream, status: &str, body: &str) {
+    let _ = write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.flush();
+}
+
+pub const FAILED_PAGE: &str = "This did not sign the terminal in. Look at the terminal: it says why, and what to do.";
+
+/// One request: `Some((b, n))` if it is the POST of the form to [`PATH`].
+fn read_request(stream: &mut TcpStream) -> Option<(String, String)> {
+    stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    let mut data = Vec::new();
+    let mut buffer = [0u8; 4096];
+    let (head_end, length) = loop {
+        let n = stream.read(&mut buffer).ok()?;
+        if n == 0 || data.len() > 64 * 1024 {
+            return None;
+        }
+        data.extend_from_slice(&buffer[..n]);
+        if let Some(at) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&data[..at]).to_string();
+            let length = head
+                .lines()
+                .filter_map(|line| line.split_once(':'))
+                .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            break (at + 4, length.min(64 * 1024));
+        }
+    };
+    while data.len() < head_end + length {
+        let n = stream.read(&mut buffer).ok()?;
+        if n == 0 {
+            break;
+        }
+        data.extend_from_slice(&buffer[..n]);
+    }
+    let head = String::from_utf8_lossy(&data[..head_end]).to_string();
+    let mut first = head.lines().next()?.split_whitespace();
+    if (first.next()?, first.next()?) != ("POST", PATH) {
+        return None;
+    }
+    let body = String::from_utf8_lossy(&data[head_end..]).to_string();
+    let field = |name: &str| {
+        body.split('&').filter_map(|pair| pair.split_once('=')).find(|(key, _)| *key == name).map(|(_, value)| value.replace("%3D", "").replace("%3d", ""))
+    };
+    Some((field("b")?, field("n")?))
+}
+
+impl Listener {
+    /// Listens on 127.0.0.1 (never another address) on `port` (0: one the
+    /// system picks, which is above 1023). It answers `POST /cli-login`
+    /// and nothing else; a POST with another nonce is refused and does not
+    /// count; the first with the right nonce is handed out, and when its
+    /// verdict is in the listener is done, whatever the verdict.
+    pub fn start(port: u16, nonce: &[u8]) -> Result<Listener> {
+        let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))
+            .map_err(|error| anyhow!("This terminal could not listen on 127.0.0.1 for the browser ({error})."))?;
+        let port = listener.local_addr()?.port();
+        if port < 1024 {
+            bail!("This terminal could not listen on a port the sign-in page accepts (1024 to 65535).");
+        }
+        listener.set_nonblocking(true)?;
+        let nonce = b64(nonce);
+        let (deliveries_tx, deliveries) = mpsc::channel();
+        let (stop, stopped) = mpsc::channel::<()>();
+        std::thread::spawn(move || loop {
+            // Dropped or told to stop: the port is closed.
+            match stopped.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => {}
+                _ => return,
+            }
+            let mut stream = match listener.accept() {
+                Ok((stream, _)) => stream,
+                Err(_) => {
+                    std::thread::sleep(Duration::from_millis(50));
+                    continue;
+                }
+            };
+            let _ = stream.set_nonblocking(false);
+            let Some((sealed, n)) = read_request(&mut stream) else {
+                respond(&mut stream, "404 Not Found", &html("Not found", "Nothing is here."));
+                continue;
+            };
+            if n != nonce {
+                respond(&mut stream, "403 Forbidden", &html("Not signed in", FAILED_PAGE));
+                continue;
+            }
+            let (verdict, answer) = mpsc::channel();
+            if deliveries_tx.send(Delivery { sealed, verdict }).is_err() {
+                respond(&mut stream, "410 Gone", &html("Not signed in", FAILED_PAGE));
+                return;
+            }
+            // The terminal opens it, checks it and asks the node; the tab
+            // waits for that.
+            let waited = Instant::now();
+            let outcome = loop {
+                match answer.try_recv() {
+                    Ok(outcome) => break Some(outcome),
+                    Err(mpsc::TryRecvError::Disconnected) => break None,
+                    Err(mpsc::TryRecvError::Empty) if waited.elapsed() > Duration::from_secs(60) => break None,
+                    Err(mpsc::TryRecvError::Empty) => std::thread::sleep(Duration::from_millis(30)),
+                }
+            };
+            match outcome {
+                Some(Ok((account, network))) => respond(
+                    &mut stream,
+                    "200 OK",
+                    &html("Signed in", &format!("The terminal is signed in as {account} on {network}. You can close this tab.")),
+                ),
+                _ => respond(&mut stream, "200 OK", &html("Not signed in", FAILED_PAGE)),
+            }
+            // One delivery: the port is closed with the listener.
+            return;
+        });
+        Ok(Listener { port, deliveries, stop })
+    }
+
+    /// Stops listening (a paste came first; the user gave up).
+    pub fn stop(&self) {
+        let _ = self.stop.send(());
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn vector() -> (Offer, SecretKey, Record) {
+        let offer = Offer { secret: SecretKey::from_slice(&[0x11; 32]).unwrap(), nonce: (0u8..16).collect(), port: 49152 };
+        let ephemeral = SecretKey::from_slice(&[0x22; 32]).unwrap();
+        let record = Record {
+            v: 1,
+            chain: "c0ffee".into(),
+            account: "alice".into(),
+            key_type: "secp256k1".into(),
+            private_key: "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn".into(),
+            expires: 2_000_000_000,
+        };
+        (offer, ephemeral, record)
+    }
+
+    fn unhex(text: &str) -> Vec<u8> {
+        (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect()
+    }
+
+    /// RFC 9180, Appendix A.3.1 ("DHKEM(P-256, HKDF-SHA256), HKDF-SHA256,
+    /// AES-128-GCM", "Base Setup Information"), A.3.1.1 ("Encryptions")
+    /// and A.3.1.2 ("Exported Values"): the numbers as the published text
+    /// has them (https://www.rfc-editor.org/rfc/rfc9180.txt). Every step
+    /// of the hand-written HPKE is held to them: DeriveKeyPair, Encap and
+    /// Decap with the shared secret, the key schedule, the encryptions
+    /// with their sequence numbers and associated data, and the exporter.
+    #[test]
+    fn hpke_is_rfc_9180s_by_its_appendix_a_3_1() {
+        // A.3.1: mode 0, kem_id 16, kdf_id 1, aead_id 1.
+        assert_eq!((KEM_SUITE, HPKE_SUITE), (&b"KEM\x00\x10"[..], &b"HPKE\x00\x10\x00\x01\x00\x01"[..]));
+        let info = unhex("4f6465206f6e2061204772656369616e2055726e");
+        // DeriveKeyPair(ikmE), DeriveKeyPair(ikmR).
+        let ephemeral = derive_key_pair(&unhex("4270e54ffd08d79d5928020af4686d8f6b7d35dbe470265f1f5aa22816ce860e")).unwrap();
+        assert_eq!(hex(&ephemeral.to_bytes()), "4995788ef4b9d6132b249ce59a77281493eb39af373d236a1fe415cb0c2d7beb", "skEm");
+        let pk_e = "04a92719c6195d5085104f469a8b9814d5838ff72b60501e2c4466e5e67b325ac98536d7b61a1af4b78e5b7f951c0900be863c403ce65c9bfcb9382657222d18c4";
+        assert_eq!(hex(&point(&ephemeral.public_key())), pk_e, "pkEm");
+        let recipient = derive_key_pair(&unhex("668b37171f1072f3cf12ea8a236a45df23fc13b82af3609ad1e354f6ef817550")).unwrap();
+        assert_eq!(hex(&recipient.to_bytes()), "f3ce7fdae57e1a310d87f1ebbde6f328be0a99cdbcadf4d6589cf29de4b8ffd2", "skRm");
+        assert_eq!(
+            hex(&point(&recipient.public_key())),
+            "04fe8c19ce0905191ebc298a9245792531f26f0cece2460639e8bc39cb7f706a826a779b4cf969b8a0e539c7f62fb3d30ad6aa8f80e30f1d128aafd68a2ce72ea0",
+            "pkRm"
+        );
+        // Encap: enc and the shared secret; Decap gives the same.
+        let enc = point(&ephemeral.public_key());
+        assert_eq!(hex(&enc), pk_e, "enc");
+        let shared_hex = "c0d26aeab536609a572b07695d933b589dcf363ff9d93c93adea537aeabb8cb8";
+        let dh_s = p256::ecdh::diffie_hellman(ephemeral.to_nonzero_scalar(), recipient.public_key().as_affine());
+        let shared = shared_secret(dh_s.raw_secret_bytes(), &enc, &point(&recipient.public_key()));
+        assert_eq!(hex(&shared), shared_hex, "shared_secret (Encap)");
+        let dh_r = p256::ecdh::diffie_hellman(recipient.to_nonzero_scalar(), ephemeral.public_key().as_affine());
+        assert_eq!(hex(&shared_secret(dh_r.raw_secret_bytes(), &enc, &point(&recipient.public_key()))), shared_hex, "shared_secret (Decap)");
+        // The key schedule.
+        let (sent_enc, sender) = setup_sender(&recipient.public_key(), &info, &ephemeral);
+        assert_eq!(sent_enc, enc);
+        assert_eq!(
+            hex(&sender.context),
+            "00b88d4e6d91759e65e87c470e8b9141113e9ad5f0c8ceefc1e088c82e6980500798e486f9c9c09c9b5c753ac72d6005de254c607d1b534ed11d493ae1c1d9ac85",
+            "key_schedule_context"
+        );
+        assert_eq!(hex(&sender.secret), "2eb7b6bf138f6b5aff857414a058a3f1750054a9ba1f72c2cf0684a6f20b10e1", "secret");
+        assert_eq!(hex(&sender.key), "868c066ef58aae6dc589b6cfdd18f97e", "key");
+        assert_eq!(hex(&sender.base_nonce), "4e0bc5018beba4bf004cca59", "base_nonce");
+        assert_eq!(hex(&sender.exporter_secret), "14ad94af484a7ad3ef40e9f3be99ecc6fa9036df9d4920548424df127ee0d99f", "exporter_secret");
+        let receiver = setup_recipient(&recipient, &info, &enc).unwrap();
+        assert_eq!((&receiver.key, &receiver.base_nonce, &receiver.exporter_secret), (&sender.key, &sender.base_nonce, &sender.exporter_secret));
+        // A.3.1.1: the encryptions: (sequence number, aad, nonce, ct). The
+        // plaintext is the same in each.
+        let pt = unhex("4265617574792069732074727574682c20747275746820626561757479");
+        let encryptions = [
+            (0u64, "436f756e742d30", "4e0bc5018beba4bf004cca59", "5ad590bb8baa577f8619db35a36311226a896e7342a6d836d8b7bcd2f20b6c7f9076ac232e3ab2523f39513434"),
+            (1, "436f756e742d31", "4e0bc5018beba4bf004cca58", "fa6f037b47fc21826b610172ca9637e82d6e5801eb31cbd3748271affd4ecb06646e0329cbdf3c3cd655b28e82"),
+            (2, "436f756e742d32", "4e0bc5018beba4bf004cca5b", "895cabfac50ce6c6eb02ffe6c048bf53b7f7be9a91fc559402cbc5b8dcaeb52b2ccc93e466c28fb55fed7a7fec"),
+            (4, "436f756e742d34", "4e0bc5018beba4bf004cca5d", "8787491ee8df99bc99a246c4b3216d3d57ab5076e18fa27133f520703bc70ec999dd36ce042e44f0c3169a6a8f"),
+            (255, "436f756e742d323535", "4e0bc5018beba4bf004ccaa6", "2ad71c85bf3f45c6eca301426289854b31448bcf8a8ccb1deef3ebd87f60848aa53c538c30a4dac71d619ee2cd"),
+            (256, "436f756e742d323536", "4e0bc5018beba4bf004ccb59", "10f179686aa2caec1758c8e554513f16472bd0a11e2a907dde0b212cbe87d74f367f8ffe5e41cd3e9962a6afb2"),
+        ];
+        for (seq, aad, nonce, ct) in encryptions {
+            assert_eq!(hex(&nonce_of(&sender.base_nonce, seq)), nonce, "the nonce of sequence number {seq}");
+            assert_eq!(hex(&aead_seal(&sender, seq, &unhex(aad), &pt).unwrap()), ct, "the ciphertext of sequence number {seq}");
+            assert_eq!(aead_open(&receiver, seq, &unhex(aad), &unhex(ct)).unwrap(), pt, "opening sequence number {seq}");
+            // Another sequence number, or other associated data, does not open it.
+            assert!(aead_open(&receiver, seq + 1, &unhex(aad), &unhex(ct)).is_err());
+            assert!(aead_open(&receiver, seq, b"Count-x", &unhex(ct)).is_err());
+        }
+        // A.3.1.2: the exported values (L = 32): Export(exporter_context, L)
+        // = LabeledExpand(exporter_secret, "sec", exporter_context, L).
+        let exports = [
+            ("", "5e9bc3d236e1911d95e65b576a8a86d478fb827e8bdfe77b741b289890490d4d"),
+            ("00", "6cff87658931bda83dc857e6353efe4987a201b849658d9b047aab4cf216e796"),
+            ("54657374436f6e74657874", "d8f1ea7942adbba7412c6d431c62d01371ea476b823eb697e1f6e6cae1dab85a"),
+        ];
+        for (context, value) in exports {
+            assert_eq!(hex(&labeled_expand(HPKE_SUITE, &sender.exporter_secret, b"sec", &unhex(context), 32)), value, "exported value for {context:?}");
+        }
+        // And the two calls a sign-in uses are those steps: sealed with no
+        // associated data at sequence number 0, the encapsulated key first.
+        let sealed = seal(&recipient.public_key(), &info, &pt, &ephemeral).unwrap();
+        assert_eq!(&sealed[..65], &enc[..]);
+        assert_eq!(sealed[65..], aead_seal(&sender, 0, b"", &pt).unwrap()[..]);
+        assert_eq!(open(&recipient, &info, &sealed).unwrap(), pt);
+    }
+
+    /// The vector of the design page: `cargo test -p clpsi vector -- --nocapture` prints it.
+    #[test]
+    fn the_test_vector_of_the_specification() {
+        let (offer, ephemeral, record) = vector();
+        let plaintext = serde_json::to_vec(&record).unwrap();
+        let sealed = seal(&offer.secret.public_key(), &offer.info(), &plaintext, &ephemeral).unwrap();
+        println!("recipient private key  {}", hex(&offer.secret.to_bytes()));
+        println!("recipient public key   {}", hex(&offer.public()));
+        println!("k (in the link)        {}", b64(&offer.public()));
+        println!("nonce                  {}", hex(&offer.nonce));
+        println!("n (in the link)        {}", b64(&offer.nonce));
+        println!("port                   {}", offer.port);
+        println!("code                   {}", offer.code());
+        println!("info                   {}", hex(&offer.info()));
+        println!("ephemeral private key  {}", hex(&ephemeral.to_bytes()));
+        println!("plaintext              {}", String::from_utf8(plaintext.clone()).unwrap());
+        println!("sealed                 {}", hex(&sealed));
+        println!("b (posted or pasted)   {}", b64(&sealed));
+        // Pinned: a change of any byte of the protocol shows here.
+        assert_eq!(offer.code(), include_str!("../tests/cli-login-vector.txt").lines().find_map(|l| l.strip_prefix("code ")).unwrap().trim());
+        assert_eq!(b64(&sealed), include_str!("../tests/cli-login-vector.txt").lines().find_map(|l| l.strip_prefix("b ")).unwrap().trim());
+        assert_eq!(offer.open(&b64(&sealed)).unwrap(), record);
+        assert_eq!(sealed.len(), 65 + plaintext.len() + 16);
+    }
+
+    #[test]
+    fn a_record_opens_only_with_its_own_key_and_its_own_nonce() {
+        let (offer, ephemeral, record) = vector();
+        let plaintext = serde_json::to_vec(&record).unwrap();
+        let sealed = b64(&seal(&offer.secret.public_key(), &offer.info(), &plaintext, &ephemeral).unwrap());
+        let other_nonce = Offer { secret: offer.secret.clone(), nonce: vec![9; 16], port: offer.port };
+        assert!(other_nonce.open(&sealed).unwrap_err().to_string().contains("not made for this sign-in"));
+        let other_key = Offer { secret: SecretKey::from_slice(&[0x33; 32]).unwrap(), nonce: offer.nonce.clone(), port: offer.port };
+        assert!(other_key.open(&sealed).is_err());
+        let mut bent = unb64(&sealed).unwrap();
+        *bent.last_mut().unwrap() ^= 1;
+        assert!(offer.open(&b64(&bent)).is_err());
+        assert!(offer.open("not a record").is_err());
+    }
+
+    #[test]
+    fn the_code_is_a_checksum_of_the_key_the_nonce_and_the_port() {
+        let (offer, _, _) = vector();
+        let code = offer.code();
+        assert_eq!((code.len(), code.as_bytes()[4]), (9, b'-'));
+        assert!(code.bytes().all(|b| b == b'-' || ALPHABET.contains(&b)));
+        assert_ne!(code, super::code(&offer.public(), &offer.nonce, offer.port + 1));
+        assert_ne!(code, super::code(&offer.public(), &[1; 16], offer.port));
+        assert_ne!(code, super::code(&point(&SecretKey::from_slice(&[0x33; 32]).unwrap().public_key()), &offer.nonce, offer.port));
+        let link = offer.link("psibase.example");
+        assert!(link.starts_with("https://supervisor.psibase.example/cli-login.html#v=1&k=") && link.ends_with(&format!("&p=49152&n={}", b64(&offer.nonce))));
+    }
+
+    #[test]
+    fn a_record_is_checked_before_the_node_is_asked() {
+        let (_, _, record) = vector();
+        assert!(check(&record, "C0FFEE", 1_999_999_999).is_ok());
+        assert!(check(&record, "c0ffee", 2_000_000_000).unwrap_err().to_string().contains("expired"));
+        assert!(check(&record, "decaf", 1).unwrap_err().to_string().contains("another network"));
+        assert!(check(&Record { v: 2, ..record.clone() }, "c0ffee", 1).unwrap_err().to_string().contains("another version"));
+        assert!(check(&Record { account: "Not An Account".into(), ..record }, "c0ffee", 1).is_err());
+    }
+
+    fn request(port: u16, text: &str) -> std::io::Result<String> {
+        let mut stream = TcpStream::connect(("127.0.0.1", port))?;
+        stream.write_all(text.as_bytes())?;
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply)?;
+        Ok(reply)
+    }
+
+    fn post(port: u16, path: &str, b: &str, n: &str) -> std::io::Result<String> {
+        let body = format!("b={b}&n={n}");
+        request(
+            port,
+            &format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}", body.len()),
+        )
+    }
+
+    #[test]
+    fn the_listener_answers_one_post_with_the_right_nonce_on_loopback_and_then_is_gone() {
+        let nonce: Vec<u8> = (0u8..16).collect();
+        let listener = Listener::start(0, &nonce).unwrap();
+        let port = listener.port;
+        assert!(port >= 1024);
+        // Not reachable by this machine's other addresses: only 127.0.0.1 is bound.
+        if let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") {
+            if socket.connect("192.0.2.1:9").is_ok() {
+                if let Ok(local) = socket.local_addr() {
+                    if !local.ip().is_loopback() {
+                        assert!(TcpStream::connect_timeout(&(local.ip(), port).into(), Duration::from_millis(300)).is_err());
+                    }
+                }
+            }
+        }
+        // Anything but the POST of the form to the path: 404, and it does not count.
+        for other in [
+            format!("GET {PATH} HTTP/1.1\r\nHost: x\r\n\r\n"),
+            "GET /favicon.ico HTTP/1.1\r\nHost: x\r\n\r\n".to_string(),
+            "POST /other HTTP/1.1\r\nHost: x\r\nContent-Length: 7\r\n\r\nb=1&n=2".to_string(),
+        ] {
+            let reply = request(port, &other).unwrap();
+            assert!(reply.starts_with("HTTP/1.1 404"), "{reply}");
+            assert!(reply.contains("Cache-Control: no-store") && !reply.to_lowercase().contains("access-control"));
+        }
+        // Another nonce: refused, and the listener goes on waiting.
+        let reply = post(port, PATH, "AAAA", "bm90IHRoZSBub25jZQ").unwrap();
+        assert!(reply.starts_with("HTTP/1.1 403") && reply.contains("did not sign the terminal in"));
+        assert!(listener.deliveries.try_recv().is_err());
+        // The one that counts: the tab is answered from the verdict, which
+        // names the account and network as the terminal read them.
+        let n = b64(&nonce);
+        let poster = std::thread::spawn(move || post(port, PATH, "c2VhbGVk", &n).unwrap());
+        let delivery = listener.deliveries.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(delivery.sealed, "c2VhbGVk");
+        delivery.verdict.send(Ok(("alice".to_string(), "psibase.example".to_string()))).unwrap();
+        let reply = poster.join().unwrap();
+        assert!(reply.starts_with("HTTP/1.1 200") && reply.contains("signed in as alice on psibase.example. You can close this tab."), "{reply}");
+        assert!(!reply.contains("<script") && reply.contains("Cache-Control: no-store"));
+        // A second one: nobody listens any more.
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(post(port, PATH, "c2VhbGVk", &b64(&nonce)).is_err() || TcpStream::connect(("127.0.0.1", port)).is_err());
+    }
+
+    #[test]
+    fn a_failed_verdict_is_a_page_that_says_to_look_at_the_terminal_and_a_stopped_listener_is_closed() {
+        let nonce = vec![7u8; 16];
+        let listener = Listener::start(0, &nonce).unwrap();
+        let (port, n) = (listener.port, b64(&nonce));
+        let poster = std::thread::spawn(move || post(port, PATH, "eA", &n).unwrap());
+        let delivery = listener.deliveries.recv_timeout(Duration::from_secs(5)).unwrap();
+        delivery.verdict.send(Err("expired".to_string())).unwrap();
+        let reply = poster.join().unwrap();
+        assert!(reply.contains("Not signed in") && reply.contains("Look at the terminal") && !reply.contains("expired"));
+        let listener = Listener::start(0, &nonce).unwrap();
+        let port = listener.port;
+        listener.stop();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(TcpStream::connect(("127.0.0.1", port)).is_err(), "a paste came first: the port is closed");
+    }
+}

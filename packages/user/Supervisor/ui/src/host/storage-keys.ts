@@ -1,0 +1,135 @@
+// Everything the host of client plugins keeps AT REST in this browser, by
+// name, and the one function that removes all of it. This file imports
+// nothing, so that the sign-in pages can call `clearHostState()` from
+// "sign out of this browser" and from a change of the network's chain id
+// without loading the host. (Logging ONE app out does not call it: see the
+// condition at `clearHostState`.)
+//
+// WHAT IS KEPT (on the supervisor's origin):
+//   - `HOST_TABLES_DB` (IndexedDB): the client plugins' persistent tables.
+//     A row's key is [chain id, user, app, table, key]. They hold what a
+//     plugin chose to keep on the device (which apps the user let read a
+//     profile, tokens the user watches, requests waiting for a decision).
+//     No credential, no token and no key is in them: a plugin is never
+//     given one.
+//   - Nothing else. No token is kept at rest in any form: the host reads
+//     it from the legacy store each time it starts and holds it in memory.
+//     `HOST_IDENTITY_KEY` names a localStorage item an earlier form of the
+//     host wrote; it is removed here and when the host loads.
+// The host writes no cookie, no sessionStorage and no cache entry. (A table
+// BOUND to another store, tables.ts, is that store's and is not touched.)
+
+export const HOST_IDENTITY_KEY = "psibase.client-host.identity.v1";
+export const HOST_TABLES_DB = "psibase-client-plugin-tables";
+
+const ROWS = "rows";
+/** How long the removal of the database is waited for after its rows are gone. */
+const DELETE_WAIT_MS = 2000;
+
+/** The store's rows, all or one app's, removed in one transaction. Never rejects. */
+const removeRows = (idb: IDBFactory, app?: string) =>
+    new Promise<void>((resolve) => {
+        const failed = (e: unknown) => {
+            console.error("client host: the plugins' tables could not be emptied:", e);
+            resolve();
+        };
+        try {
+            const open = idb.open(HOST_TABLES_DB, 1);
+            // Never made: there is nothing to remove, and it is made as the host makes it.
+            open.onupgradeneeded = () => open.result.createObjectStore(ROWS);
+            open.onerror = () => failed(open.error);
+            open.onblocked = () => failed("blocked");
+            open.onsuccess = () => {
+                const db = open.result;
+                // This connection must not hold up the deletion that follows.
+                db.onversionchange = () => db.close();
+                const tx = db.transaction(ROWS, "readwrite");
+                const store = tx.objectStore(ROWS);
+                if (app === undefined) store.clear();
+                else {
+                    const cursor = store.openKeyCursor();
+                    cursor.onsuccess = () => {
+                        const at = cursor.result;
+                        if (!at) return;
+                        // [chain id, user, app, table, key]
+                        if (Array.isArray(at.key) && at.key[2] === app) store.delete(at.key);
+                        at.continue();
+                    };
+                }
+                tx.oncomplete = () => {
+                    db.close();
+                    resolve();
+                };
+                tx.onerror = tx.onabort = () => {
+                    db.close();
+                    failed(tx.error);
+                };
+            };
+        } catch (e) {
+            failed(e);
+        }
+    });
+
+/**
+ * With no argument: removes everything the host keeps for this browser
+ * (sign-out of the browser; a change of the network's chain id). First the
+ * rows, in one transaction, so that nothing readable remains whatever else
+ * happens; then the database itself. Every host closes its connection when
+ * it is told of the deletion (tables.ts), so the deletion completes at
+ * once; it is waited for, for at most two seconds (a connection that does
+ * not close, in a tab of an older version, cannot keep the sign-out
+ * waiting: its rows are already gone).
+ * With an app: removes only that app's rows, of every user and network.
+ *
+ * LOGGING ONE APP OUT DOES NOT CALL THIS. Logging one app out does not clear
+ * what its plugin keeps on this device (the user's kept choices survive
+ * signing back in). Some of what is kept are GRANTS another app relies on
+ * (tokens2's standing permissions, profiles' Permission table). That is safe
+ * only because a grant is honoured only while the user is signed in to the
+ * app that keeps it: the host does not deliver another app's request to the
+ * plugin of an app the user is logged out of in this browser, and that
+ * plugin does not act. TODAY nothing can exercise a kept grant across apps
+ * in the browser host (a transaction that crosses apps is refused; a plugin
+ * no page opened is not loaded), so the rule is not yet enforced by code;
+ * it MUST be enforced by the host (a check of the granting app's session
+ * before any cross-app delivery, with a test) in the same change that
+ * builds cross-app requests. If that check is ever not possible, the
+ * one-app logout must call `clearHostState(app)` instead.
+ *
+ * Resolves when that is done; never rejects (what cannot be removed is
+ * reported to the console).
+ */
+export const clearHostState = async (app?: string): Promise<void> => {
+    try {
+        globalThis.localStorage?.removeItem(HOST_IDENTITY_KEY);
+    } catch (e) {
+        console.error("client host: an old record could not be removed:", e);
+    }
+    const idb = globalThis.indexedDB;
+    if (!idb) return;
+    await removeRows(idb, app);
+    if (app !== undefined) return;
+    await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+            console.warn("client host: the plugins' tables were emptied; the database itself is still held open elsewhere");
+            resolve();
+        }, DELETE_WAIT_MS);
+        const done = () => {
+            clearTimeout(timer);
+            resolve();
+        };
+        try {
+            const request = idb.deleteDatabase(HOST_TABLES_DB);
+            request.onsuccess = done;
+            request.onerror = () => {
+                console.error("client host: the plugins' tables could not be removed:", request.error);
+                done();
+            };
+            // `onblocked` is not the end: the deletion goes on when the
+            // other connections close, which they do at once.
+        } catch (e) {
+            console.error("client host: the plugins' tables could not be removed:", e);
+            done();
+        }
+    });
+};

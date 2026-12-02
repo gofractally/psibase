@@ -1,0 +1,243 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1300" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#334155"/></marker>
+    <marker id="ai" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#4338ca"/></marker>
+    <marker id="ab" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1d4ed8"/></marker>
+    <marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#15803d"/></marker>
+    <marker id="ao" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#b45309"/></marker>
+    <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#b91c1c"/></marker>
+  </defs>
+  <rect width="1600" height="1300" fill="#ffffff"/>
+
+  <text x="30" y="40" font-size="23" font-weight="700" fill="#0f172a">psibase client architecture: one client plugin, any view</text>
+  <text x="30" y="64" font-size="14" fill="#475569">An app's client logic is one wasm, client-plugin.wasm. Views only show and ask. Every message, without exception, passes through supervisor.wasm.</text>
+
+  <!-- ============ VIEWS ============ -->
+  <text x="30" y="104" font-size="14" font-weight="700" fill="#334155">VIEWS</text>
+  <text x="82" y="104" fill="#64748b">no logic</text>
+
+  <rect x="30" y="232" width="230" height="84" rx="8" fill="#f1f5f9" stroke="#94a3b8"/>
+  <text x="44" y="255" font-weight="700" fill="#0f172a">Web page</text>
+  <text x="44" y="275" fill="#334155">tokens2.&lt;network&gt;/  wallet UI</text>
+  <text x="44" y="294" fill="#64748b">no fetch, no socket, no token</text>
+
+  <rect x="30" y="330" width="230" height="84" rx="8" fill="#f1f5f9" stroke="#94a3b8"/>
+  <text x="44" y="353" font-weight="700" fill="#0f172a">Terminal view</text>
+  <text x="44" y="373" fill="#334155">/cli.view.wasm  under clpsi</text>
+  <text x="44" y="392" fill="#64748b">a grid of cells in, keys out</text>
+
+  <rect x="30" y="428" width="230" height="62" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-dasharray="5 4"/>
+  <text x="44" y="451" font-weight="700" fill="#475569">Native window view (future)</text>
+  <text x="44" y="471" fill="#64748b">/gui.view.wasm  under gupsi</text>
+
+  <!-- ============ HOST ============ -->
+  <text x="300" y="104" font-size="14" font-weight="700" fill="#334155">HOST</text>
+  <text x="346" y="104" fill="#64748b">browser: a shared worker per user (fallback: one elected tab)  ·  terminal: clpsi.   It runs supervisor.wasm and gives it the outside world.</text>
+  <rect x="290" y="116" width="1280" height="524" rx="10" fill="#fafafa" stroke="#64748b" stroke-width="1.5"/>
+
+  <!-- client plugins -->
+  <text x="320" y="142" font-size="12" font-weight="700" fill="#475569">CLIENT PLUGINS: one live instance per app, for the signed-in user; they never block and never call each other</text>
+
+  <rect x="320" y="152" width="390" height="118" rx="8" fill="#ecfdf5" stroke="#10b981"/>
+  <text x="334" y="175" font-size="14" font-weight="700" fill="#064e3b">tokens2  /client-plugin.wasm</text>
+  <text x="334" y="195" fill="#065f46">methods  summary · balances(page) · send · history …</text>
+  <text x="334" y="213" fill="#065f46">tables   Token · Balance · Waiting · Request …</text>
+  <text x="334" y="231" fill="#065f46">events   synced · balance_changed · request_changed …</text>
+  <text x="334" y="253" fill="#047857">async Rust behind typed proxies; psio-packed messages</text>
+
+  <rect x="730" y="152" width="390" height="118" rx="8" fill="#ecfdf5" stroke="#10b981"/>
+  <text x="744" y="175" font-size="14" font-weight="700" fill="#064e3b">profiles  /client-plugin.wasm</text>
+  <text x="744" y="195" fill="#065f46">methods  profile(account) · set_profile …</text>
+  <text x="744" y="213" fill="#065f46">tables   Profile (mirror) · Permission (kept by host)</text>
+  <text x="744" y="231" fill="#065f46">decides which app may read what; its view asks the user</text>
+  <text x="744" y="253" fill="#047857">the same four-function wasm boundary as every plugin</text>
+
+  <rect x="1140" y="152" width="410" height="118" rx="8" fill="#f0fdf4" stroke="#86efac"/>
+  <text x="1154" y="175" font-size="14" font-weight="700" fill="#064e3b">symbol · nft · sites · …</text>
+  <text x="1154" y="195" fill="#065f46">each app's own client plugin, same rules</text>
+  <text x="1154" y="218" fill="#64748b">wasm boundary of a plugin and of a view:</text>
+  <text x="1154" y="236" fill="#64748b">imports  psi.send · psi.log · psi.now_ms</text>
+  <text x="1154" y="253" fill="#64748b">exports  alloc · deliver · schema</text>
+
+  <!-- supervisor.wasm band -->
+  <rect x="310" y="312" width="1240" height="82" rx="10" fill="#e0e7ff" stroke="#4338ca" stroke-width="2"/>
+  <text x="330" y="338" font-size="16" font-weight="700" fill="#1e1b4b">supervisor.wasm: the broker. Every message crosses it.</text>
+  <text x="330" y="359" fill="#3730a3">one user per broker · stamps the sender and the origin (which view started it) · a view reaches only its own app's plugin · plugin ⇄ plugin only as messages</text>
+  <text x="330" y="378" fill="#3730a3">instance and request ids · stale replies dropped · timeouts · one transaction across plugins · JSON ⇄ packed, by schema · the same code in every host</text>
+
+  <!-- plugin <-> band -->
+  <line x1="515" y1="270" x2="515" y2="310" stroke="#4338ca" stroke-width="2" marker-end="url(#ai)" marker-start="url(#ai)"/>
+  <line x1="925" y1="270" x2="925" y2="310" stroke="#4338ca" stroke-width="2" marker-end="url(#ai)" marker-start="url(#ai)"/>
+  <line x1="1345" y1="270" x2="1345" y2="310" stroke="#4338ca" stroke-width="2" marker-end="url(#ai)" marker-start="url(#ai)"/>
+
+  <!-- views <-> band -->
+  <path d="M260,274 L286,274 L286,340 L308,340" fill="none" stroke="#4338ca" stroke-width="2" marker-end="url(#ai)" marker-start="url(#ai)"/>
+  <path d="M260,372 L308,372" fill="none" stroke="#4338ca" stroke-width="2" marker-end="url(#ai)" marker-start="url(#ai)"/>
+  <path d="M260,459 L296,459 L296,386 L308,386" fill="none" stroke="#a5b4fc" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#ai)"/>
+  <text x="34" y="516" fill="#334155">call(method, args) → result</text>
+  <text x="34" y="534" fill="#334155">on(event) ← what changed</text>
+  <text x="34" y="552" fill="#64748b">every list is a page</text>
+
+  <!-- host services -->
+  <text x="320" y="428" font-size="12" font-weight="700" fill="#475569">HOST SERVICES</text>
+  <text x="460" y="566" font-size="13" fill="#475569">The host only instantiates modules and carries bytes.</text>
+
+  <rect x="320" y="440" width="250" height="92" rx="8" fill="#fff7ed" stroke="#f97316"/>
+  <text x="333" y="463" font-weight="700" fill="#7c2d12">the screen  ·  which view is in front</text>
+  <text x="333" y="483" fill="#9a3412">a plugin that needs the user has its</text>
+  <text x="333" y="501" fill="#9a3412">own app's view brought to the front;</text>
+  <text x="333" y="519" fill="#9a3412">the host's frame says who asked</text>
+
+  <rect x="590" y="440" width="200" height="92" rx="8" fill="#f8fafc" stroke="#94a3b8"/>
+  <text x="603" y="463" font-weight="700" fill="#0f172a">storage</text>
+  <text x="603" y="483" fill="#334155">persistent tables, per</text>
+  <text x="603" y="501" fill="#334155">chain, user and app</text>
+
+  <rect x="810" y="440" width="200" height="92" rx="8" fill="#fef2f2" stroke="#ef4444"/>
+  <text x="823" y="463" font-weight="700" fill="#7f1d1d">sign</text>
+  <text x="823" y="483" fill="#991b1b">a transaction's digest to</text>
+  <text x="823" y="501" fill="#991b1b">the vault, a signature back</text>
+
+  <rect x="1030" y="440" width="170" height="92" rx="8" fill="#fffbeb" stroke="#f59e0b"/>
+  <text x="1043" y="463" font-weight="700" fill="#78350f">host.transaction</text>
+  <text x="1043" y="483" fill="#92400e">each plugin adds its</text>
+  <text x="1043" y="501" fill="#92400e">own service's actions;</text>
+  <text x="1043" y="519" fill="#92400e">one push</text>
+
+  <rect x="1215" y="440" width="160" height="92" rx="8" fill="#f0fdf4" stroke="#22c55e"/>
+  <text x="1228" y="463" font-weight="700" fill="#14532d">host.query</text>
+  <text x="1228" y="483" fill="#166534">reads a plugin does</text>
+  <text x="1228" y="501" fill="#166534">not keep current</text>
+
+  <rect x="1390" y="440" width="160" height="92" rx="8" fill="#eff6ff" stroke="#3b82f6"/>
+  <text x="1403" y="463" font-weight="700" fill="#1e3a8a">host.subscribe</text>
+  <text x="1403" y="483" fill="#1e40af">one WebSocket per</text>
+  <text x="1403" y="501" fill="#1e40af">user: a query, then</text>
+  <text x="1403" y="519" fill="#1e40af">its events</text>
+
+  <text x="460" y="584" fill="#475569">All policy is in supervisor.wasm, so a browser, a terminal</text>
+  <text x="460" y="602" fill="#475569">and a native window enforce exactly the same rules.</text>
+  <!-- band <-> services -->
+  <line x1="445" y1="394" x2="445" y2="438" stroke="#4338ca" stroke-width="2" marker-end="url(#ai)" marker-start="url(#ai)"/>
+  <line x1="690" y1="394" x2="690" y2="438" stroke="#4338ca" stroke-width="2" marker-end="url(#ai)" marker-start="url(#ai)"/>
+  <line x1="910" y1="394" x2="910" y2="438" stroke="#4338ca" stroke-width="2" marker-end="url(#ai)" marker-start="url(#ai)"/>
+  <line x1="1115" y1="394" x2="1115" y2="438" stroke="#4338ca" stroke-width="2" marker-end="url(#ai)" marker-start="url(#ai)"/>
+  <line x1="1295" y1="394" x2="1295" y2="438" stroke="#4338ca" stroke-width="2" marker-end="url(#ai)" marker-start="url(#ai)"/>
+  <line x1="1470" y1="394" x2="1470" y2="438" stroke="#4338ca" stroke-width="2" marker-end="url(#ai)" marker-start="url(#ai)"/>
+
+
+  <!-- ============ OUTSIDE ============ -->
+  <rect x="30" y="676" width="560" height="124" rx="10" fill="#fff7ed" stroke="#f97316"/>
+  <text x="46" y="700" font-weight="700" fill="#7c2d12">The user's terminal or browser window</text>
+  <text x="46" y="721" fill="#9a3412">A view draws only in its own region. A request for the user is shown by the app</text>
+  <text x="46" y="739" fill="#9a3412">that owns the data, in its own view (like an OAuth redirect). The host's frame,</text>
+  <text x="46" y="757" fill="#9a3412">in the reserved colour, says who asked and which app you are in now.</text>
+  <text x="46" y="779" fill="#9a3412">Signed in: no question for the user's own app on its own service.</text>
+  <path d="M445,532 L445,674" fill="none" stroke="#f97316" stroke-width="1.8" marker-end="url(#a)"/>
+
+  <rect x="620" y="676" width="390" height="124" rx="10" fill="#fef2f2" stroke="#ef4444" stroke-width="1.5"/>
+  <text x="636" y="700" font-weight="700" fill="#7f1d1d">VAULT: its own security domain, running vault.wasm</text>
+  <text x="636" y="721" fill="#991b1b">browser:   the origin vault.&lt;network&gt;</text>
+  <text x="636" y="739" fill="#991b1b">terminal:  a separate vault process of clpsi</text>
+  <text x="636" y="760" fill="#991b1b">holds the user's active key; signs what it is handed</text>
+  <text x="636" y="778" fill="#991b1b">only supervisor.wasm can talk to it: no plugin, no view</text>
+  <line x1="910" y1="532" x2="910" y2="674" stroke="#b91c1c" stroke-width="2" marker-end="url(#ar)" marker-start="url(#ar)"/>
+
+  <rect x="1030" y="676" width="540" height="124" rx="10" fill="#fafafa" stroke="#64748b" stroke-width="1.5"/>
+  <text x="1132" y="700" font-weight="700" fill="#0f172a">NODE (psinode)</text>
+  <rect x="1040" y="712" width="160" height="76" rx="6" fill="#fffbeb" stroke="#f59e0b"/>
+  <text x="1050" y="733" font-weight="700" fill="#78350f">transact</text>
+  <text x="1050" y="752" fill="#92400e">POST</text>
+  <text x="1050" y="770" fill="#92400e">/push_transaction</text>
+  <rect x="1212" y="712" width="166" height="76" rx="6" fill="#f0fdf4" stroke="#22c55e"/>
+  <text x="1222" y="733" font-weight="700" fill="#14532d">an app's query service</text>
+  <text x="1222" y="752" fill="#166534">POST /graphql</text>
+  <text x="1222" y="770" fill="#166534">answers at head block</text>
+  <rect x="1390" y="712" width="170" height="76" rx="6" fill="#eff6ff" stroke="#3b82f6"/>
+  <text x="1400" y="733" font-weight="700" fill="#1e3a8a">x-events  /subscribe</text>
+  <text x="1400" y="752" fill="#1e40af">answer as of block B,</text>
+  <text x="1400" y="770" fill="#1e40af">then events from B+1</text>
+  <line x1="1115" y1="532" x2="1115" y2="710" stroke="#b45309" stroke-width="1.8" marker-end="url(#ao)"/>
+  <line x1="1295" y1="532" x2="1295" y2="710" stroke="#15803d" stroke-width="1.8" marker-end="url(#ag)" marker-start="url(#ag)"/>
+  <line x1="1470" y1="532" x2="1470" y2="710" stroke="#1d4ed8" stroke-width="3" marker-end="url(#ab)" marker-start="url(#ab)"/>
+  <text x="1125" y="662" font-size="12" font-weight="700" fill="#b45309">HTTPS push</text>
+  <text x="1305" y="662" font-size="12" font-weight="700" fill="#15803d">HTTPS query</text>
+  <text x="1480" y="662" font-size="12" font-weight="700" fill="#1d4ed8">WebSocket</text>
+
+  <!-- ============ FLOW ============ -->
+  <text x="30" y="846" font-size="18" font-weight="700" fill="#0f172a">Example: one app asks another for the user's data</text>
+  <text x="30" y="868" font-size="14" fill="#475569">The wallet wants a display name and icon. Only Profiles can explain a request for its data, so the user is taken to Profiles (as with OAuth), asked once, and brought back.</text>
+
+  <!-- lifelines -->
+  <g font-weight="700" font-size="13">
+    <rect x="40" y="884" width="170" height="32" rx="6" fill="#f1f5f9" stroke="#94a3b8"/><text x="125" y="905" text-anchor="middle" fill="#0f172a">tokens2 view</text>
+    <rect x="300" y="884" width="170" height="32" rx="6" fill="#e0e7ff" stroke="#4338ca"/><text x="385" y="905" text-anchor="middle" fill="#1e1b4b">supervisor.wasm</text>
+    <rect x="560" y="884" width="170" height="32" rx="6" fill="#ecfdf5" stroke="#10b981"/><text x="645" y="905" text-anchor="middle" fill="#064e3b">tokens2 plugin</text>
+    <rect x="820" y="884" width="170" height="32" rx="6" fill="#ecfdf5" stroke="#10b981"/><text x="905" y="905" text-anchor="middle" fill="#064e3b">profiles plugin</text>
+    <rect x="1080" y="884" width="170" height="32" rx="6" fill="#fff7ed" stroke="#f97316"/><text x="1165" y="905" text-anchor="middle" fill="#7c2d12">Profiles view · storage</text>
+    <rect x="1340" y="884" width="170" height="32" rx="6" fill="#fafafa" stroke="#64748b"/><text x="1425" y="905" text-anchor="middle" fill="#0f172a">node</text>
+  </g>
+  <g stroke="#cbd5e1" stroke-width="1.2">
+    <line x1="125" y1="916" x2="125" y2="1268"/>
+    <line x1="645" y1="916" x2="645" y2="1268"/>
+    <line x1="905" y1="916" x2="905" y2="1268"/>
+    <line x1="1165" y1="916" x2="1165" y2="1268"/>
+    <line x1="1425" y1="916" x2="1425" y2="1268"/>
+  </g>
+  <rect x="377" y="916" width="16" height="352" fill="#e0e7ff" stroke="#4338ca"/>
+
+  <!-- rows -->
+  <g font-size="12.5">
+    <!-- 1 view -> hub -> tokens2 -->
+    <line x1="125" y1="940" x2="375" y2="940" stroke="#334155" stroke-width="1.6" marker-end="url(#a)"/>
+    <line x1="395" y1="940" x2="643" y2="940" stroke="#334155" stroke-width="1.6" marker-end="url(#a)"/>
+    <text x="135" y="933" fill="#0f172a"><tspan font-weight="700">①</tspan> profile_of("bob")</text>
+    <text x="405" y="933" fill="#4338ca">checked: a view may call only its own app's plugin</text>
+
+    <!-- 2 tokens2 -> hub -> profiles -->
+    <line x1="645" y1="972" x2="397" y2="972" stroke="#334155" stroke-width="1.6" marker-end="url(#a)"/>
+    <path d="M395,980 L903,980" fill="none" stroke="#334155" stroke-width="1.6" marker-end="url(#a)"/>
+    <text x="405" y="965" fill="#0f172a"><tspan font-weight="700">②</tspan> profiles.profile("bob")</text>
+    <text x="655" y="996" fill="#4338ca">stamped: from tokens2, on behalf of tokens2's view</text>
+
+    <!-- 3 profiles self -->
+    <path d="M905,1010 L945,1010 L945,1026 L909,1026" fill="none" stroke="#334155" stroke-width="1.4" marker-end="url(#a)"/>
+    <text x="955" y="1022" fill="#0f172a"><tspan font-weight="700">③</tspan> its Permission table has nothing for tokens2</text>
+
+    <!-- 4 profiles -> hub -> host.ask -->
+    <line x1="905" y1="1050" x2="397" y2="1050" stroke="#334155" stroke-width="1.6" marker-end="url(#a)"/>
+    <path d="M395,1058 L1163,1058" fill="none" stroke="#f97316" stroke-width="1.8" marker-end="url(#a)"/>
+    <text x="405" y="1043" fill="#0f172a"><tspan font-weight="700">④</tspan> needs the user: bring my view forward with request #7</text>
+    <rect x="1175" y="1034" width="395" height="46" rx="6" fill="#fff7ed" stroke="#f97316"/>
+    <text x="1185" y="1052" fill="#7c2d12"><tspan font-weight="700">⑤</tspan> The Profiles view comes to the front and explains;</text>
+    <text x="1185" y="1070" fill="#7c2d12">the host's frame, reserved colour: “tokens2 is asking”</text>
+
+    <!-- 6 answer back -->
+    <line x1="1165" y1="1098" x2="397" y2="1098" stroke="#f97316" stroke-width="1.8" marker-end="url(#a)"/>
+    <path d="M395,1106 L903,1106" fill="none" stroke="#334155" stroke-width="1.6" marker-end="url(#a)"/>
+    <text x="925" y="1091" fill="#0f172a"><tspan font-weight="700">⑥</tspan> the user approves in the Profiles view; the tokens2 view returns</text>
+
+    <!-- 7 save -->
+    <line x1="905" y1="1132" x2="397" y2="1132" stroke="#334155" stroke-width="1.6" marker-end="url(#a)"/>
+    <path d="M395,1140 L1163,1140" fill="none" stroke="#334155" stroke-width="1.6" marker-end="url(#a)"/>
+    <text x="405" y="1125" fill="#0f172a"><tspan font-weight="700">⑦</tspan> save in profiles' own table: tokens2 may read names and icons</text>
+
+    <!-- 8 query node if needed -->
+    <line x1="905" y1="1166" x2="397" y2="1166" stroke="#15803d" stroke-width="1.6" marker-end="url(#ag)"/>
+    <path d="M395,1174 L1423,1174" fill="none" stroke="#15803d" stroke-width="1.6" marker-end="url(#ag)" marker-start="url(#ag)"/>
+    <text x="405" y="1159" fill="#0f172a"><tspan font-weight="700">⑧</tspan> if profiles does not already hold bob's profile: host.query of its own service</text>
+
+    <!-- 9 reply to tokens2 -->
+    <line x1="905" y1="1202" x2="397" y2="1202" stroke="#334155" stroke-width="1.6" marker-end="url(#a)"/>
+    <path d="M395,1210 L643,1210" fill="none" stroke="#334155" stroke-width="1.6" marker-end="url(#a)"/>
+    <text x="655" y="1196" fill="#0f172a"><tspan font-weight="700">⑨</tspan> reply: { display name, icon }</text>
+
+    <!-- 10 reply to view -->
+    <line x1="645" y1="1238" x2="397" y2="1238" stroke="#334155" stroke-width="1.6" marker-end="url(#a)"/>
+    <path d="M375,1246 L127,1246" fill="none" stroke="#334155" stroke-width="1.6" marker-end="url(#a)"/>
+    <text x="135" y="1232" fill="#0f172a"><tspan font-weight="700">⑩</tspan> result to the view</text>
+    <text x="655" y="1250" fill="#64748b">Next time ③ finds the permission: no redirect, straight to ⑨. The request is saved, so it survives a page change.</text>
+  </g>
+
+  <text x="30" y="1290" fill="#64748b">Status, 1 December 2026: clpsi, the broker and the tokens2 client plugin work against a real node and are on the head branch. The vault as its own domain, the profiles plugin with this flow, and the browser host are being built.</text>
+</svg>

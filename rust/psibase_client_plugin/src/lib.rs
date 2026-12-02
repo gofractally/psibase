@@ -1,0 +1,254 @@
+//! The runtime of a psibase client plugin and of a view.
+//!
+//! A client plugin is an app's client side: its state, its logic, its
+//! commands. A view draws. Both are plain wasm modules with one way in and
+//! one way out:
+//!
+//! ```text
+//! imports (module "psi"):  send(ptr, len)          one packed envelope out; returns at once
+//!                          log(ptr, len)           a line for the developer
+//!                          now_ms() -> u64         the clock
+//! exports:                 alloc(len) -> ptr       where the host writes an incoming envelope
+//!                          deliver(ptr, len)       one packed envelope in; runs tasks until all wait
+//!                          schema(out) -> len      the packed schema (out = 0: only its length)
+//!                          memory
+//! ```
+//!
+//! This crate is everything between that and the `async fn`s an author
+//! writes:
+//!
+//! - [`envelope`]: the one message.
+//! - [`rt`]: the executor. Every incoming request is its own task, woken by
+//!   the reply it awaits; nothing blocks. Who sent a request, and on whose
+//!   behalf, belong to the task ([`host::sender`], [`host::origin`]).
+//! - [`interface!`]: an interface declared once; psio makes the argument
+//!   records, the proxy and the schema, and this crate the async dispatcher.
+//! - [`call`]: what a proxy's functions return: [`Call`] (awaited),
+//!   [`Stream`] (a subscription), nothing (an event).
+//! - [`table`]: tables, transient or persistent, with one async API.
+//! - [`page`]: every list is a connection.
+//! - [`host`]: the broker's services.
+//! - [`term`]: a terminal view's side of the screen.
+//!
+//! Built natively the three imports are a thread-local outbox and clock
+//! ([`rt::testing`]), so a module's logic is tested with `cargo test`.
+
+pub mod call;
+pub mod card;
+pub mod envelope;
+pub mod host;
+mod macros;
+pub mod page;
+pub mod rt;
+pub mod stamp;
+pub mod store;
+pub mod table;
+pub mod term;
+
+pub use call::{Call, Notify, Remote, Signal, Stream, Streaming, Watcher};
+pub use envelope::Envelope;
+
+/// The version of the contract between a module (a client plugin, a view)
+/// and the client that runs it: the envelope, the host's services, a
+/// view's frame and messages. A module says the version it was built for
+/// with the export `contract() -> u32` (which `export!` makes; a module
+/// without it is of version 1). A client runs the versions it knows and
+/// REFUSES any other, in words, where the app would have been shown; the
+/// other apps keep working.
+///
+/// The number changes only for a change an older reader cannot ignore.
+/// Everything else is ADDITIVE and keeps the number: a new member is a
+/// trailing optional of its record (pssz: a reader that does not know it
+/// skips it, and a record without it reads as none), a new method or host
+/// service is one more name (asked of something older, it is answered
+/// "no such method", which the asker handles), a new failure kind is one
+/// more word. `Frame::hits` was added that way.
+pub const CONTRACT: u32 = 1;
+pub use page::{Connection, Edge, Page, PageInfo};
+pub use rt::{log, now_ms, spawn, Incoming, LocalFuture};
+pub use table::{Batch, Row, Table};
+
+#[doc(hidden)]
+pub use paste;
+
+/// Why a call did not give its result: what the callee replied, or that no
+/// reply came. Text, for a person; a module that must tell failures apart
+/// models them in its results.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Error(String);
+
+const TIMEOUT: &str = "timed out";
+const UNKNOWN_METHOD: &str = "no such method: ";
+
+/// What kind of failure it was, beside its text. A failure crosses every
+/// boundary as one text; where it has a kind, the text begins with it:
+/// `declined: you did not approve the transaction`. [`Error::kind`] reads
+/// it, [`Error::text`] is the rest, for a person. A failure without one is
+/// the answering module's own (`PLUGIN`): its sentence is all there is.
+pub mod kind {
+    /// The answering module said no, in its own words.
+    pub const PLUGIN: &str = "plugin";
+    /// The user was asked and said no (or closed the question).
+    pub const DECLINED: &str = "declined";
+    /// The chain refused the transaction: the text is the service's sentence.
+    pub const CHAIN: &str = "chain";
+    /// No reply came (a timeout, a connection lost while a transaction
+    /// was on its way): it may still have happened. A command's `Request`
+    /// and the next reads say.
+    pub const UNKNOWN_OUTCOME: &str = "unknown-outcome";
+    /// The module that was asked stopped or was started again.
+    pub const INSTANCE_ENDED: &str = "instance-ended";
+    pub const NOT_SIGNED_IN: &str = "not-signed-in";
+    /// The host could not do what was asked of it (no key, no network).
+    pub const HOST: &str = "host";
+    /// The user has to decide something first, in the answering app's own
+    /// view. The text begins with that app and the request's id
+    /// (`profiles tokens2-17…: …`). See [`crate::host::present`]. A caller
+    /// (or a view) that gets this asks again after the user decided.
+    pub const NEEDS_USER: &str = "needs-user";
+    /// How a subscription ended ([`crate::host::Update`]): the node has no
+    /// place for another subscriber now (it answered; it sends no events).
+    pub const NO_PLACE: &str = "no-place";
+    /// The connection to the node was lost.
+    pub const LOST: &str = "lost";
+    /// The node closed the connection because this client read too slowly.
+    pub const TOO_SLOW: &str = "too-slow";
+    /// The chain switched forks, or the node no longer keeps the blocks
+    /// since the answer: what was delivered cannot be continued.
+    pub const RESET: &str = "reset";
+
+    /// The node refused what was asked of the plugin's own service (a
+    /// query it does not answer, as when the service changed and the
+    /// plugin did not): nothing was read. The text is the node's own. For
+    /// a subscription the host asks again on its own schedule.
+    pub const REFUSED: &str = "refused";
+    /// The chain refused a transaction because the account that pays for
+    /// it has no fuel left (the network's resource service bills every
+    /// transaction). The account's fuel is refilled automatically where
+    /// its owner has auto-fill and the tokens for it; otherwise they buy
+    /// fuel first.
+    pub const OUT_OF_FUEL: &str = "out-of-fuel";
+
+    /// The network no longer takes the key this client holds for the
+    /// signed-in account: the account's key was replaced (that is how
+    /// access is taken back, elsewhere). Nothing was applied. The client
+    /// leads the user to sign in again; a view need only say it.
+    pub const KEY_REPLACED: &str = "key-replaced";
+
+    pub const ALL: &[&str] = &[
+        DECLINED, CHAIN, UNKNOWN_OUTCOME, INSTANCE_ENDED, NOT_SIGNED_IN, HOST, NEEDS_USER, NO_PLACE, LOST, TOO_SLOW, RESET, REFUSED, KEY_REPLACED, OUT_OF_FUEL,
+    ];
+}
+
+/// `kind: text`, the form a failure with a kind travels in.
+pub fn failure(kind: &str, text: impl std::fmt::Display) -> String {
+    format!("{kind}: {text}")
+}
+
+/// The kind and the text of a failure's message.
+pub fn failure_parts(message: &str) -> (&str, &str) {
+    if message == TIMEOUT {
+        return (kind::UNKNOWN_OUTCOME, message);
+    }
+    match message.split_once(": ") {
+        Some((first, rest)) if kind::ALL.contains(&first) => (first, rest),
+        _ => (kind::PLUGIN, message),
+    }
+}
+
+impl Error {
+    pub fn new(message: impl Into<String>) -> Error {
+        Error(message.into())
+    }
+    /// A failure of a kind ([`kind`]).
+    pub fn of(kind: &str, text: impl std::fmt::Display) -> Error {
+        Error(failure(kind, text))
+    }
+    /// "The user has to decide first, in my app's view": what a plugin
+    /// answers, at once, after it recorded the request `id` and asked the
+    /// host to present its view ([`crate::host::present`]).
+    pub fn needs_user(app: &str, id: &str, text: impl std::fmt::Display) -> Error {
+        Error(format!("{}: {app} {id}: {text}", kind::NEEDS_USER))
+    }
+    /// The app and the request's id of a `needs-user` failure.
+    pub fn needed(&self) -> Option<(&str, &str)> {
+        if self.kind() != kind::NEEDS_USER {
+            return None;
+        }
+        let (head, _) = self.text().split_once(": ")?;
+        head.split_once(' ')
+    }
+    /// Which kind of failure ([`kind`]).
+    pub fn kind(&self) -> &str {
+        failure_parts(&self.0).0
+    }
+    /// The sentence, without the kind: what a person is shown.
+    pub fn text(&self) -> &str {
+        failure_parts(&self.0).1
+    }
+    pub fn timeout() -> Error {
+        Error(TIMEOUT.to_string())
+    }
+    pub fn is_timeout(&self) -> bool {
+        self.0 == TIMEOUT
+    }
+    pub fn unknown_method(method: &str) -> Error {
+        Error(format!("{UNKNOWN_METHOD}{method}"))
+    }
+    pub fn is_unknown_method(&self) -> bool {
+        self.0.starts_with(UNKNOWN_METHOD)
+    }
+    pub fn message(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<String> for Error {
+    fn from(message: String) -> Error {
+        Error(message)
+    }
+}
+
+impl From<&str> for Error {
+    fn from(message: &str) -> Error {
+        Error(message.to_string())
+    }
+}
+
+impl From<psio::pssz::PsszError> for Error {
+    fn from(error: psio::pssz::PsszError) -> Error {
+        Error(error.to_string())
+    }
+}
+
+pub type Result<T> = core::result::Result<T, Error>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_has_a_kind_and_a_sentence() {
+        let declined = Error::of(kind::DECLINED, "you did not approve the transaction");
+        assert_eq!(declined.kind(), kind::DECLINED);
+        assert_eq!(declined.text(), "you did not approve the transaction");
+        // It travels as one text, and is read back the same on the other side.
+        assert_eq!(Error::new(declined.to_string()).kind(), kind::DECLINED);
+        // A module's own failure has no kind: its sentence is all there is,
+        // also when it has a colon in it.
+        let own = Error::new("bob: not an account");
+        assert_eq!((own.kind(), own.text()), (kind::PLUGIN, "bob: not an account"));
+        // No reply: nothing is known of what became of it.
+        assert_eq!(Error::timeout().kind(), kind::UNKNOWN_OUTCOME);
+        let chain = Error::new("chain: service 'tokens2' aborted with message: insufficient balance");
+        assert_eq!((chain.kind(), chain.text()), (kind::CHAIN, "service 'tokens2' aborted with message: insufficient balance"));
+    }
+}

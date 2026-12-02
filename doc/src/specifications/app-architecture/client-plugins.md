@@ -1,0 +1,901 @@
+# Client plugins and their hosts (design)
+
+**Status: the direction of the client side, decided on 1 December 2026, partly built.** This
+page records the design and the reasoning behind each decision, so that nobody has to
+rediscover them. Where it disagrees with the [Plugins](plugins.md) and
+[Supervisor](supervisor.md) pages, those describe the *legacy* plugins that most apps still
+ship; this page describes what replaces them. What is built and what is not is listed at the
+end and must be kept current.
+
+![One client plugin, any view](../../_img/client-plugin-architecture.svg)
+
+## The goal
+
+An app's client logic is written once, as wasm, and runs under any host: a browser tab, a
+terminal, later a native window or a server-side agent. A page or a terminal screen is only a
+view. The test for any rule on this page: *would it still make sense with no browser?*
+
+The proof is a second host. `clpsi` (`rust/clpsi`) is a terminal client that runs the same
+client plugin bytes a browser will. If something can be done from a page and not from a
+terminal view under the same rules, a principle is being broken somewhere.
+
+## The parts and their names
+
+| File at the app's domain | What it is | Runs under |
+|---|---|---|
+| `/client-plugin.wasm` | the app's client side: state, logic, permissions, commands. One per app; the same bytes on every client. | any host |
+| `/` (HTML, JS, CSS) | the web view | a browser tab |
+| `/cli.view.wasm` | the terminal view | `clpsi` |
+| `/gui.view.wasm` | the native window view (future) | `gupsi` |
+| `supervisor.wasm` | the broker: the policy of who may talk to whom. One, shared by every host (`rust/psibase_broker`). | inside every host |
+| `vault.wasm` | holds the user's keys and signs | its own security domain |
+
+"Plugin" alone does not say what it plugs into, hence *client plugin*. A view holds no logic.
+`psibase` (the existing tool) stays the tool for one-off operator commands, below this layer;
+`clpsi` is the user's interactive client.
+
+## The principles
+
+1. **The client plugin's API is the UI.** Everything that is data model, storage, permission,
+   local state and front-end business logic is in the client plugin. Every user action is a
+   method on it; every display need is answered by it. A web page, a terminal view and a native
+   window then share one data source and one command path, and a generic tool can drive an app
+   with no view at all (`clpsi call`, `clpsi describe`).
+2. **A view talks only to its own app's client plugin.** No other app's plugin, no fetch, no
+   query text, no socket, no credential. *Why:* whatever a view can do, any other view can do,
+   and the broker can enforce it with one comparison.
+3. **Every message crosses `supervisor.wasm`.** View to plugin, plugin to plugin, plugin to a
+   host service, host to the vault: all are messages the broker carries, stamps and may refuse.
+   Plugins never call each other. *Why:* one place enforces and can log every interaction
+   between apps; a callee can be loaded on demand; plugins can be moved to other workers or
+   processes; and there is no re-entrancy.
+4. **Only the host touches the outside**, and only as the broker directs: the network, the
+   screen, storage, the vault. A plugin or a view has nothing to reach anything else with: its
+   only imports are `psi.send`, `psi.log` and `psi.now_ms`.
+5. **Keys live in a vault that no app code can reach.** The vault is its own security domain
+   running `vault.wasm`: in a browser the origin `vault.<network>`, for `clpsi` a separate
+   process. Only the broker can address it.
+6. **Events go to the plugin; a view is told that something changed.** The host owns the one
+   socket; decoding, folding events into state and deciding what is shown are plugin work.
+7. **Nothing above the host knows it is in a browser.** No origins, cookies, redirect URLs,
+   popups or `localStorage` in a client plugin or its interface.
+
+## The client plugin: a live state machine that never blocks
+
+- **Live.** One instance per app for the signed-in user, kept for as long as the user is
+  signed in. It is not created per call. (Legacy plugins are disposed after every call, to get
+  a clean state after an aborted prompt or a failed transaction; with nothing blocking and
+  nothing aborted mid-call, that reason is gone.)
+- **Never blocks.** Messages in, messages out; every function returns at once. *Why:* a
+  blocking call inside a browser needs synchronous XHR (deprecated; **nothing new may depend on
+  it**) or stack switching (JSPI, not in every browser). A plugin that never blocks needs
+  neither, on any host.
+- **Async Rust inside.** Authors write `async fn`; a small single-threaded executor in
+  `rust/psibase_client_plugin` runs each incoming request as its own task and wakes it when the
+  reply it awaits is delivered. Several requests are in flight at once and Rust keeps each
+  one's state. `.await` is visible on purpose: it marks where another task may run. (Why the
+  await cannot be hidden inside a proxy: a reply can only arrive as a new call into the plugin,
+  so the plugin must return to the host first; either the compiler remembers where it was,
+  which is `async`, or the host does by switching stacks, which is JSPI.)
+- **Typed proxies, psio packing.** An interface is declared once; a proxy packs the arguments
+  (pssz), sends, awaits and unpacks: `symbol.price(name).await`. Authors never see
+  serialization. The transport is one generic "send" and one generic "deliver".
+- **Written like a service**, so front end and back end are one developer experience:
+
+  | On the chain (service) | In the client (client plugin) |
+  |---|---|
+  | actions | methods |
+  | tables with primary and secondary keys | the same declarations and calls; *transient* tables in linear memory, *persistent* tables kept by the host, one API (`.await` on each call) |
+  | `emit().ui().name(args)` to sockets | `emit().name(args)` to its views |
+  | a query answered at a block, then events | a read answered at a point, then events |
+  | schema of actions, tables, events | schema of methods, tables, events (reflection drives `clpsi call`) |
+  | `getSender` | `host.sender()` (who sent this message) and `host.origin()` (which view started the chain of messages) |
+
+- **Every message carries its instance and request.** The broker drops a reply addressed to an
+  instance that has ended or a request that timed out, so a plugin never sees a stale message.
+  The sender and origin belong to the task handling a message, not to the plugin.
+- **One user per broker (invariant).** Every plugin and view under one broker acts for the
+  same user; a plugin for one user never exchanges a message with a plugin for another. A
+  change of account is another broker with its own instances. So a plugin only ever asks
+  *which app* is calling, never which user. The first message an instance receives, once, is
+  `login(user, service, chain)`: the code is generic and is told its own name and network, as
+  a service learns its name from `getReceiver`.
+- **It can always rebuild from the node.** Linear memory is a cache. After a trap, an upgrade
+  of the wasm, or a restart of the host, the plugin asks again. A flow that must survive that
+  puts its progress in a persistent table.
+- **No automatic rollback.** Tasks interleave, so a plugin records "asked for" and "confirmed"
+  in its rows (a `Request` table) instead of relying on a transaction being undone. Between
+  two awaits another task may have changed a row: re-check, or use the host's conditional and
+  grouped writes.
+
+### Every list is a connection
+
+Whatever returns a list (a plugin's method, a table's range, a query to the node) follows the
+GraphQL pagination protocol: `first` + `after` or `last` + `before`, opaque cursors, an answer
+of `edges { node, cursor }` and `pageInfo`, a page size that is always given and capped. There
+is no "all of them" and there are no counts (a count reads every row: a view says "100+").
+*Why:* the node's rule is that linear scans are never an option and that lookups are open
+while enumeration needs permission; the client must not reintroduce what the node refuses. A
+plugin's working set is the pages its views have open, kept current by events.
+(The node's own queries are still catching up with this rule: see "What is built".)
+
+### Where a plugin's state comes from
+
+`host.subscribe(query)`: the query goes over the one WebSocket to the node's `x-events`
+service and is answered as of a block. Then one of three things is true, and a plugin and its
+host must tell them apart:
+
+- **Followed.** The node says it is subscribed and sends exactly that service's events from
+  the next block on. The plugin folds each event into its tables and tells its views; nothing
+  polls.
+- **Answered, not followed.** The node is at its limit of subscribers: the answer is good and
+  is shown, but no events come, and the node closes the socket with code 1013 shortly after.
+  This is not a dropped connection. The *host* waits 30 to 60 seconds before asking again, for
+  every plugin; a host that reconnects at once is the storm that close code exists to stop.
+- **Broken.** A reset or a gap (the chain switched forks, or the node no longer has the blocks
+  since the answer) means "query again"; a socket closed as too slow (1008) or lost is
+  reopened on the ordinary schedule.
+
+Reads a plugin does not keep (a page of history) are `host.query`, which returns the answer's
+text. The plugin must know what block such an answer was read at, to tell whether it is behind
+what its tables have reached: a service's query says so itself (tokens2 answers a root field
+`headBlock` beside `history`, and the plugin reads the page again while that is behind). A
+transaction is one push; its effect arrives as events. See [Events](events.md) and
+gofractally/psibase#2311.
+
+### One transaction across plugins
+
+A plugin opens a transaction and adds actions **of its own service only**. It may pass the
+handle to another app's plugin in a message, which adds its own service's actions; only the
+opener submits. So "buy a symbol and pay for it" is one transaction built by two plugins, and
+the rule that a plugin acts only on its own service holds.
+
+### Fuel
+
+A network bills every transaction to the account that sends it, from that account's fuel
+(tokens the resource service holds for it). Keeping it up is client work, and it is the
+resource app's own: **before a transaction is signed the broker asks the fuel app's client
+plugin** (`top_up(tx)`) whether it adds anything. If the user has auto-fill and their fuel is
+low, that plugin adds its service's `refresh_res` and has the wallet's plugin add the transfer
+into the user's fuel (`tokens2.refuel`: a plugin adds only its own service's actions), both to
+a handle the broker holds; they go first in the transaction. *Which app is asked* is a host
+setting (the resource service's name, `vserver`; `clpsi`: `$CLPSI_FUEL_APP`), not something a
+plugin or a view can say. *The user is not asked about what is added:* their auto-fill setting
+on the chain is their word for it, and whether a transaction needs their approval is decided
+by what was asked for before anything was added. The plugin has a few seconds; if it fails, is
+late or does not exist, the transaction goes on as it was: keeping fuel up never fails the
+transaction it travels with. A transaction the chain refuses for want of fuel fails with the
+kind `out-of-fuel`.
+
+### Asking the user
+
+- **The user's own app acting on its own service asks nothing.** Being signed in means the
+  host can have the vault sign.
+- **A request about another app's data is shown by the app that owns the data, in its own
+  view**, as with OAuth (only Google can explain what Slack is asking of Google Docs). The
+  owning plugin saves the request in a persistent table and has the broker bring its own
+  app's view forward; that view explains and takes the answer; the caller then gets the data
+  and the permission is remembered and can be revoked there. The host's frame (in a terminal,
+  drawn in a colour no view may use; in a browser, the address bar) says who asked and which
+  app the user is now in. *Why saved:* in a browser this is a page navigation, and nothing in
+  memory may be assumed to survive it.
+- **`host.ask` is only for the host's own questions**, such as the vault's passphrase.
+- **While the user decides, no caller's clock runs.** The broker holds the request that needs
+  the decision, and tells its requester and every requester up the chain (to the view that
+  started it) that their own waits are not timed meanwhile (`held`); when the decision is
+  made each is a request between modules again, timed from then.
+
+### The landing page is an app; signing in is the host's
+
+- **The landing page is an app's view, as on the web.** The network's `www` has a client
+  plugin and a view for each client, like any app. Signed out it shows the network, its head
+  block ticking, "Sign in" and "Create an account"; signed in, the user's apps as cards. A
+  client started with no app opens it, and one key always comes back to it. It is not host
+  chrome: the host only says which apps it can open (`apps`), opens one (`open`), and frames
+  whatever is in front.
+- **A card is the app's own to say.** A client plugin may have the method
+  `card() -> { title, lines, notice }` (a convention, documented in
+  `rust/psibase_client_plugin/src/card.rs`; the successor of legacy `host:home/view`). The
+  landing page's plugin asks each app's plugin for it through the broker; a plugin without it
+  gets a card that is its name. A plugin answers `card` to its own view and to the landing
+  page without asking the user (it is the user's own summary on the user's own home) and to
+  nobody else. An app's events go to its own views only, so the landing page asks the cards
+  again every second or two while it is looked at; a card is answered from what a plugin
+  holds, with no request to the node.
+- **What needs no account needs none.** A broker for nobody (the guest) gives every plugin
+  `login("", service, chain)`; public reads work; nothing reaches the vault. The chain's head
+  is a host subscription that asks nothing of any service (`host.subscribe_head`), so a
+  plugin whose app has no service of its own can show that the network is alive. On a node
+  that answers only whom it can tell apart, the host asks for a guest's token with a key it
+  makes for the occasion (the user's keys have no part in it); such a node tells a guest of
+  blocks only and closes the socket of one that asks a service's query, so the host does not
+  send a guest's subscription: it fails as `not-signed-in`, paced like any that came to nothing.
+- **Signing in is the host's own screen.** No view draws it and no module sees a key, a key
+  file's path or a passphrase: a view asks for it (`sign_in`), and the host draws it, takes
+  the key from its vault or from a file, asks the node whether that key is the account's, and
+  on success ends the session and starts that user's (one user per broker). Signing out and
+  signing in as somebody else go the same way.
+
+### Finding the way: keys, pointing, and what is the client's
+
+- **The way home is the client's.** One key (in `clpsi`: F1, also Ctrl-G) goes from any app to
+  the landing page, and from the landing page back to the app the user came from. The client
+  never sends that key to a view, so no view can take the way home away; the client's bar
+  says it. The bar itself is the client's too: pointing at its name is the home key, pointing
+  at the account opens the client's sign-in screen.
+- **Esc is the view's: back one level.** At its top level a view leaves (`quit`), and the
+  client shows the landing page. *Enforced:* a view that does nothing with Esc twice in a row
+  is left by the client.
+- **Pointing is a key.** A frame carries *hit regions*: for a part of what it drew, the key
+  that part stands for (`Hit { x, y, cols, rows, key }`; in a terminal view
+  `term::hit(area, key)` while drawing). The client turns a press inside a region into the
+  same `key` message that key would send, so a view has one path for what the user asks, and
+  a client with no keyboard (a window, a page) drives a view written for keys. A key may be a
+  word of the view's own that no keyboard sends (`row:7`). A press outside every region
+  reaches the view as a `mouse` message. Regions are of the view's region only: nothing a
+  view declares reaches the client's frame, as nothing it draws can use the client's colour.
+
+## The wasm boundary
+
+A client plugin and a view are plain wasm modules, not components:
+
+```
+imports (module "psi"):  send(ptr, len)       one packed envelope out; returns at once
+                         log(ptr, len)
+                         now_ms() -> u64
+exports:                 alloc(len) -> ptr
+                         deliver(ptr, len)    one packed envelope in; runs tasks until all wait
+                         schema(out) -> len   methods, events, tables
+envelope (pssz): { instance, request, in_reply_to?, from, to, method, body, … }
+```
+
+*Why not the component model:* with every message packed by psio and one way in and one way
+out, WIT typing adds nothing; a plain module needs no WASI, no `cargo component`, and no
+transpiling in a browser. The typed interface is the psio schema.
+
+### Everything read is tagged with its block; nothing polls
+
+- **Every answer says the block it was read at.** A subscription's answer and its events by
+  their number (one ordered channel); an answer over HTTP by the node's reply headers
+  `Psibase-Block` and `Psibase-Block-Id` (`host.read` gives them with the bytes); an applied
+  transaction by the block it was applied in (`Applied.block`).
+- **A write's block is not a read's.** A read's block is `Psibase-Block` with its id: the
+  head the answer was read at. A write's block is the block the transaction is IN:
+  `Psibase-In-Block` (a number only: the block is not finished and has no id yet), which a
+  node adds to the reply that says a transaction was applied (on head since 56a65f1fc); from
+  a node older than that, the reply's `Psibase-Block` + 1 (the "applied" reply is sent from inside that
+  block, whose parent is the head the reply is stamped with). A row a plugin changed by its
+  own transaction is tagged (inBlock, no id): a read stamped BELOW inBlock is older and is
+  dropped; one stamped at inBlock or above replaces it and supplies the id.
+- **"In block N" is provisional** (gofractally/psibase#2357, "A write's block"): block N is
+  still being produced when the reply is sent, and may never be finished or may be replaced.
+  A row the client wrote is tagged (N, no id) with a time by which it must have been seen:
+  a read at N or above that has the write confirms it; one at N or above WITHOUT the write
+  replaces it (the write never came to be); `EventsReset` makes it stale at once; and if
+  nothing at N or above is seen within a few block intervals (`stamp::PROVISIONAL_MS`) the
+  row is read again and the answer stands. The rule is one function, `stamp::judge`. Where a plugin can
+  tell whether an answer has its write (Profiles compares the profile it wrote) it does;
+  where it cannot (Resources: fuel is used by every transaction, so the figure read never
+  equals the figure written) an answer at N or above simply replaces what is held.
+- **State is tagged, and only moves forward.** What a plugin keeps of the chain carries the
+  block it is as of (`psibase_client_plugin::stamp`): what is of a higher block replaces it;
+  what is of a lower block is dropped (an answer that was on its way while something newer
+  arrived); the same number under another id is a reset; an answer that says no block is
+  older than anything tagged.
+- **A fork is learned of from the socket.** A lower number on another branch cannot be told
+  from an older answer by an HTTP reply alone. The event socket says it (`EventsReset`: the
+  host ends the subscription with the kind `reset`): every row tagged from that subscription
+  is then stale until read again, and the plugin's state says so (`stale`) while it
+  re-subscribes; the new answer replaces what was held whatever its block.
+- **A plugin never reads again to learn of its own write.** When its transaction is applied
+  it changes what it holds from what it wrote, tagged with that block. Where a service emits
+  an event for the change, the event does it. Where a service emits none (Profiles'
+  `setProfile`, `vserver`'s fuel being used) that is a gap in the SERVICE: a service whose
+  state a client shows emits a UI event when it changes.
+- **Reading one's own write from another process** (`clpsi call` after `clpsi call`): the
+  first says the block its transaction was applied in, the second passes it
+  (`--at-least-block N`) and the CLIENT asks again until the node's answer is of that block.
+  The node holds nothing.
+- **A transaction is trial-run against the node's last head**, always, in parallel with
+  others; that head can be older than the block whose events this client already has. What a
+  trial says is speculative: nothing is shown to the user from it but "not applied", with the
+  reason. The client's rule: re-send, a bounded number of times, when the refusal is of a
+  block older than its own state; otherwise report it.
+- **Nothing polls.** That a plugin's state changed is said by its runtime (`card_changed` to
+  the host, when a table was written, at most about once a block; a write marked as
+  bookkeeping does not count); the broker passes it to the landing page's plugin, which asks
+  that app's card again then and at no other time.
+
+### The contract has a version, and grows by adding
+
+Views and plugins are deployed by app authors; clients are upgraded by users; neither waits
+for the other. So:
+
+- **A version.** A module says the contract it was built for with one more export,
+  `contract() -> u32` (`psibase_client_plugin::CONTRACT`, today 1; a module without the
+  export is of version 1). A host checks it once, right after instantiating the module and
+  before anything is delivered to it.
+- **A host refuses what it does not know, in words.** A module of a version the host does not
+  run is not started. Where the app would have been shown the host says, in its own words
+  and its own region, which side is behind ("built for a newer client: update the client" /
+  "built for an older contract: ask the app's author"); the way home is the host's; every
+  other app keeps working. Never a garbled screen, never silence.
+- **Changes are additive, and then the number stays.** A new member of a record is a
+  *trailing optional* (pssz records carry their writer's header: a reader that does not know
+  the member skips it, and a record without it reads as none); a new method or host service
+  is one more name (something older answers "no such method", which the asker handles); a
+  new failure kind is one more word. A frame's hit regions were added this way: a client
+  built before them shows the views of now, and the client of now shows views built before.
+  The number changes only for what an older reader cannot ignore.
+  **One limit of "a trailing optional"** (found by test, `host/wasm-module.test.ts`): a pssz
+  record whose size is BOUNDED (every member of fixed or bounded size) writes its offsets as
+  wide as that bound allows, and a reader takes the width from the record it knows. So the
+  rule holds for a record that is already of unbounded size (it has text, bytes or a list
+  without a bound), and for a bounded record when the added member is itself bounded within
+  the old offset width. Appending a member of unbounded size to a bounded record changes the
+  width of its header, an older reader cannot read it, and that IS a contract change. On the
+  event socket the bounded records today are `EventsSubscribed`, `EventsReset`, `EventsGap`,
+  `EventFilterRequest`, `UiEventBody` (its data is at most 2048 bytes) and `BlockEvent`;
+  `EventsOfBlock`, `QueryResult`, `EventQueryRequest` and `EventSocketRequest` are unbounded.
+
+Every host follows the same rule: the browser host checks the same export.
+
+## The hosts
+
+- **`supervisor.wasm`** is the policy and is the same code everywhere; a host only
+  instantiates modules and carries bytes. That is what makes a browser, a terminal and a
+  native window enforce the same rules.
+- **`clpsi`**: full-screen terminal. It owns the frame around the view in front, the event
+  socket, HTTP, storage under `~/.clpsi`, and its vault process. Keys in its vault are
+  exportable to start with.
+- **Browser** (`packages/user/Supervisor/ui/src/host/`; the first part is built): one code
+  base, written against the things a host is given (`HostDeps`), so that where it runs is a
+  choice and not a rewrite. It instantiates `supervisor.wasm` (the broker, the same bytes of
+  policy `clpsi` links) and each app's `/client-plugin.wasm`, owns the one event socket and the
+  persistent tables, and answers the pages through the supervisor's frame. Two modes, chosen
+  by feature detection:
+  - ***Plan A, built:* a shared worker per signed-in user** (`host/worker.ts`, named for the
+    chain and the user): one set of plugins and ONE event socket for all of that user's tabs.
+    A tab's frame connects to it and relays (`host/remote.ts`); an event a plugin emits
+    reaches every tab's page of that app. A frame says who its page's app is entered as
+    (the device's record) and the host says whether it needs that user's token: only the
+    FIRST frame of a user reads the key store; a second tab, or a later page, loads nothing
+    to learn who it is. The worker ends when its last tab is gone, so
+    nothing may assume the host survives a navigation. A frame's port has no "closed" event:
+    each frame holds a Web Lock for as long as it lives and the worker is granted that lock
+    exactly when the frame is gone.
+  - ***Plan B, not built:* one elected tab** (Web Locks and BroadcastChannel) carrying the
+    same messages; the others relay; when it closes another takes over and plugins rebuild.
+    Until then a browser without `SharedWorker` gets a host in each tab's frame (the same
+    code, `?host=frame` forces it): tabs agree because each follows the chain, and share the
+    persistent tables, but not what is only in memory.
+  - Shared workers are recent on Chrome for Android (2026), and whether one worker is shared
+    across a network's app subdomains must be tested per browser (it is in Chromium: the
+    supervisor's frame is same-site with every app's page). Only Chromium has been tried.
+  - *What only a document of the supervisor's origin has stays with the frame* in either
+    plan, and the host asks the frame for it: who an app is entered as and their token, the
+    key store that signs, and any table bound to a store a worker cannot read (below). A
+    worker has no `localStorage` and, on WebKit, no cookie. When no tab is open no page is
+    asking either, so nothing is needed then.
+  - *Signing in the browser stays where it is for now:* the user's keys are in the legacy key
+    store, and a client plugin's transaction is handed to it (`Supervisor.hostSubmit`). The
+    vault as its own origin (`vault.<network>`, running `vault.wasm`) is the design and is
+    not built.
+  - *The token is the user's on every app's host.* The node accepts a login token whose
+    audience is the network's ROOT host (`RTransact.cpp`, `decoded.aud == rootHost`), not an
+    app's; which account an app is entered as is the device's record, not something the node
+    binds a token to. So one host uses one token for every app of its user, and takes the
+    newest token any of that user's frames states. If the node ever binds a token to an app
+    host, `host/deps.ts` is the one place that sends it (`sibling(app, ...)` with the
+    `Authorization` header) and would send each app its own.
+  - *When the node no longer takes the token* (it was retired: the user signed out
+    elsewhere), the host asks its frames for it again, at most once in five seconds. A
+    frame that states a DIFFERENT token (somebody signed in again, in any tab) is believed:
+    the host's socket is made again as that token says and every plugin subscribes again.
+    If none does within three seconds the session is OVER: every page is told so (its state
+    says nobody is signed in, with a reason that begins `signed-out:`; `onSession` fires
+    and what was open is rejected), the socket is closed, and the refused token is
+    forgotten and never taken again. Nothing is retried in a loop. When a frame later
+    states another token, a new host starts and every page still attached is served by it
+    with no reload.
+  - *What stands between a page and the key* (`host/frame.ts`, then `Supervisor.hostSubmit`):
+    the page's app is read from the origin of the window that posted, never from a message;
+    the broker writes each action's service as the plugin's own that added it, and marks a
+    transaction that crosses apps as needing confirmation; the frame refuses every
+    transaction that needs confirmation (there is no surface to ask on yet) and every
+    unconfirmed one with an action that is not the page's own app's; `hostSubmit` requires
+    that the key store has the app entered as the same account the host was started for,
+    and has each action added by `transact` as its own service. Before any of that the host
+    itself establishes WHICH PAGE asked (`pageThatAsked`, `host.ts`): a transaction is signed
+    only for a page that has a call of its own open, it goes to the frame that owns that
+    page and to no other frame, and if that frame is gone it is refused, not sent elsewhere.
+    The broker says which of the calls the host started a transaction answers
+    (`HostCall.root`), and the host knows which page made that call, so two tabs of one app
+    in the middle of a command each get their own. A transaction with no page's call at its
+    root (one a plugin starts of its own accord, from an event or a timer) is refused.
+    What this cannot see: if A's plugin serves its page's request by calling B, and the
+    broker mislabels B's action as A's, the host cannot tell. That is the wasm's own
+    correctness, and it is as far as a guard in JS can go.
+  - *A module is started only under an account's name* (`valid_app` in the broker, the same
+    rule in each host before anything is fetched for a name): a letter first, then lowercase
+    letters, digits and single hyphens, ten characters at most, no `/`. It is at least as
+    strict as the chain's rule for an account's name (the chain also takes a digit first and
+    sub-accounts, `name+N`; neither is an app here). An address is an app's name, or that with `/view`; a plugin under a name
+    of a view's form would be taken for a view and its requests for a page's. A name beginning
+    `x-` is a node-local service (one operator's node, not the chain): no client plugin is
+    loaded from one. Default deny; revisit only if someone needs it. A transaction an add fails in
+    is not sent: nothing is finished, and the next call starts by emptying what is open.
+- **Signing in to `clpsi` with an account made by passkey in a browser** is a hand-off as
+  `gh auth login` does: the terminal shows a link and a code; the sign-in page seals the
+  account's active key to a one-time key and delivers it to a port on `127.0.0.1`. The next
+  section is its specification. The terminal's half is built; the page is not.
+
+## Signing in to the terminal client through the browser
+
+Accounts are made on the web with passkeys; a terminal gets the account's active key from the
+browser where the account is. This section is the contract between `clpsi` (built:
+`rust/clpsi/src/handoff.rs`, `signin.rs`) and the supervisor's page `cli-login.html` (to be
+built by the sign-in pages' owners). The screen is the host's own: no app's view draws it.
+
+**What the terminal does.** It makes a one-time P-256 key pair and a 16-byte nonce, listens on
+`127.0.0.1` (never `localhost`, never `::1`, never another address) on a port from 1024 to
+65535, and shows:
+
+```
+https://supervisor.<root>/cli-login.html#v=1&k=<K>&p=<port>&n=<N>
+```
+
+- `<root>` is the network's root as a browser names it: its host, with the port where the
+  node's address has one (a development chain: `psibase.localhost:8713`).
+- `k`: the one-time public key, the uncompressed SEC1 point (65 bytes, `04 || X || Y`),
+  base64url without padding. `n`: the nonce, base64url without padding. `p`: the port, decimal.
+- Everything is in the FRAGMENT: it reaches no server and no log. `cli-login.html` is a real
+  file, not a route (a site answers an unknown route with its index page).
+- It tries to open the link with the system's opener (`open`, `xdg-open`); `--no-browser`
+  only shows it. BEFORE the link the screen says: *if your browser cannot reach this terminal,
+  the page will offer a text to paste; paste it HERE, in this terminal, and nowhere else: not
+  in a chat, not in a form, not to a person.* Then: *Your browser will sign this terminal in.
+  If it asks for a code, type: XXXX-XXXX*, and a countdown (5 minutes). Esc cancels.
+
+**The code** is a checksum of what the link carries, always shown:
+
+```
+code = the first 40 bits of SHA-256( "psibase cli-login v1" || K (65 bytes) || N (16 bytes) || port (2 bytes, big-endian) )
+       as 8 characters of the alphabet 23456789ABCDEFGHJKLMNPQRSTUVWXYZ (5 bits each, most
+       significant first), shown in two groups of four: XXXX-XXXX
+```
+
+The alphabet has no `0`, `1`, `I` or `O`; the page takes it in either case, with or without
+the hyphen. The terminal never needs the code back.
+
+**What the page does.** Nothing the user reads comes from the address: the fragment supplies
+only the key, the port and the nonce.
+
+1. The user TYPES the account's name. The page checks that this browser holds a passkey for
+   it, says which network this is and, plainly, *a program on this computer will be able to
+   act as `<account>` until you replace the key*, and has the user approve with the passkey.
+   (Two kinds of account cannot be handed off, and the page says so: one signed in to this
+   browser from an imported key file, and one whose passkey does not hold its owner key.)
+2. It derives the account's ACTIVE key (secp256k1 for a passkey account; the owner key stays
+   with the passkey and is never handed off) and seals the record below to `K`.
+3. It delivers by a form POST in a NEW TAB (a top-level navigation: the one thing every
+   browser lets through from an https page to loopback) to exactly
+   `http://127.0.0.1:<port>/cli-login`, port a number from 1024 to 65535, the address built by
+   the page itself: `Content-Type: application/x-www-form-urlencoded`, fields `b` (the sealed
+   record, base64url without padding) and `n` (the nonce as it was in the link). Never a GET:
+   a query string stays in the browser's history. No code is needed for this.
+4. The original page stays and says *look at your terminal; if it is not signed in, enter the
+   code it shows*. Only there, after the user typed the code and it matched the checksum of
+   the page's own fragment (a typo, or a link whose key, nonce or port was altered: "bad
+   code"), does the page show **the text to paste** (the same `b`), with the warning: *this
+   text lets whoever has it act as `<account>` until its key is replaced; paste it only into
+   the terminal that showed you the code; anybody who asks you to send it to them is trying
+   to take the account. If a website, a message or a person gave you the link or the code,
+   stop: only a terminal you started yourself shows them.* It is never shown up front.
+
+**The record** is JSON, UTF-8, these members:
+
+```json
+{"v":1,"chain":"<the network's chain id, hex>","account":"alice","keyType":"secp256k1","privateKey":"<WIF, or a PKCS #8 PEM document>","expires":<seconds since 1970>}
+```
+
+`expires` should be a few minutes ahead. It limits how long a sealed record that was made but
+not delivered (a tab left open, a text copied and not pasted) can still sign a terminal in: a
+record past it is refused. The TERMINAL's clock judges it (the page's clock only wrote it), so
+a terminal whose clock is far off refuses good records or takes old ones: the terminal says
+"expired" in words, and the remedy is to start the sign-in again.
+
+**The sealing** is HPKE (RFC 9180) in base mode with the suite of the RFC's own appendix A.3:
+DHKEM(P-256, HKDF-SHA256), HKDF-SHA256 and AES-128-GCM (`kem_id` 0x0010, `kdf_id` 0x0001,
+`aead_id` 0x0001), all of it in WebCrypto: `info = "psibase cli-login v1" || N` (the 16
+bytes), no associated data, one message (sequence number 0). What is sent is `enc || ciphertext || tag`: the
+page's ephemeral public key (65 bytes, uncompressed), then the AES-GCM output with its 16-byte
+tag. A record sealed for another sign-in (another nonce) or another terminal does not open.
+
+**What the terminal's listener answers.** `POST /cli-login` with the form, and nothing else:
+any other method or path (a GET, a favicon) gets 404 and does not count. No CORS headers, no
+preflight: nothing fetches it. Every answer is a small complete HTML page with no script and no
+outside resource, `Cache-Control: no-store`:
+
+- a POST whose `n` is not this sign-in's nonce: 403, "This did not sign the terminal in. Look
+  at the terminal…"; the terminal goes on waiting;
+- the first POST with the right nonce is THE delivery. The terminal does not know beforehand
+  which account it will be given: it learns it from the record. It opens the record, checks
+  the version, the expiry, that `chain` is the network it is connected to, shows the account
+  and the key type it received, and asks the node for a sign-in signed with the key, which is
+  the check that the key is that account's key on chain. Only a key that passed is kept in
+  the vault; one that did not is put aside and signs nothing. (The vault's passphrase is
+  asked BEFORE the link is shown, so that a delivery never arrives with nowhere to go and the
+  tab can be answered with the real verdict without waiting for somebody to type.)
+  Then the tab is answered: "The terminal is signed in as `<account>` on `<network>`. You can
+  close this tab." (both from the record it unsealed, never from the request), or the same
+  "did not sign the terminal in" page; the terminal says why in words (expired; another
+  network; not that account's key; not made for this sign-in);
+- after that delivery nobody listens: a second POST is refused by the system.
+
+**The paste** is a fallback, never offered up front: the waiting screen offers it after a
+short while (20 s) or when the wait ran out or the terminal could not listen, on a screen of
+its own that names the code and says what the text is (*this account's signing key, sealed
+for this terminal; paste it only here; anybody who asks you to send it to them is trying to
+take the account; if a website, a message or a person gave you the link or the code, stop:
+only a terminal you started yourself shows them*). It is the same record with the same checks. Whichever comes first, the
+POST or the paste, is the one; the other then reaches nobody.
+
+**Afterwards.** The one-time key is gone with the screen. Taking the terminal's access back is
+replacing the account's active key in the browser; the terminal then says "this account's key
+was replaced; sign in again".
+
+**Conformance and the test vector.** The suite is one RFC 9180 prints test vectors for
+(Appendix A.3.1, "DHKEM(P-256, HKDF-SHA256), HKDF-SHA256, AES-128-GCM", base mode). clpsi's
+HPKE is written out over P-256, HMAC-SHA-256 and AES-GCM, and a unit test
+(`hpke_is_rfc_9180s_by_its_appendix_a_3_1` in `rust/clpsi/src/handoff.rs`) holds every step to
+the published numbers: DeriveKeyPair for both key pairs, the encapsulated key and the shared
+secret from both sides, the key schedule (context, secret, key, base nonce, exporter secret),
+the encryptions with sequence numbers 0, 1, 2, 4, 255 and 256 with their associated data, and
+the exported values. The Python stand-in checks itself against the same appendix
+(`cli_login_page.py --rfc`). The page's JavaScript should be held to the appendix the same
+way, and then to this vector of the sign-in itself (`rust/clpsi/tests/cli-login-vector.txt`,
+printed by `cli_login_page.py --vector`; a test holds clpsi's Rust to the same bytes):
+
+```
+suite     DHKEM(P-256, HKDF-SHA256) / HKDF-SHA256 / AES-128-GCM, base mode (0x0010 / 0x0001 / 0x0001)
+recipient (one-time) private key  1111111111111111111111111111111111111111111111111111111111111111
+k    BAIX5hfwtkQ5KCePlpmeaaI6TywVK99tbN9m5bgCgtTtGUp968uXcS0t2jyoWqh2Wlb0X8dYWZZS8ol8ZTBuV5Q
+n    AAECAwQFBgcICQoLDA0ODw          (nonce 000102030405060708090a0b0c0d0e0f)
+port 49152
+code TGW9-U6SL
+info 7073696261736520636c692d6c6f67696e207631000102030405060708090a0b0c0d0e0f
+ephemeral private key             2222222222222222222222222222222222222222222222222222222222222222
+plaintext {"v":1,"chain":"c0ffee","account":"alice","keyType":"secp256k1","privateKey":"KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn","expires":2000000000}
+b    BNZak5d8qj0bCBhS_1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc_3bZ1XwW9UHw8Uz_OnJEoUqRFYOhzeA
+     1OIvtnhflq2JBn7SoEOKZX38q6mQR7doV5TRcbwPBnyNG4_MkcYmoOeOA9hMlNq1vlIjS9SP-f9kOtSInqMzz4kje7f2fBSj
+     GqHhAlPWsPU70MaEqR0Is5qsHOkUwL0aJymkRxXM10EZ793qDtRAbZsL1fOMbWDolnGD7h7fsPGya5cwu6xKnr8kdK2e-KPN
+     PrET888eI1mfgf3zhIXswLLF
+     (one line; `sealed` in the file is the same bytes in hex; the ephemeral key is random in use)
+```
+
+**Tools for the page's tests.**
+
+- `rust/clpsi/tests/cli_login_page.py`: the page's part with Python's standard library only
+  (P-256, HKDF, AES-GCM, the code, the POST): a reference to compare JavaScript against, and
+  the stand-in `wallet_test.py` uses. `--rfc` checks it against RFC 9180's appendix A.3.1;
+  `--vector` prints the vector above.
+- `CLPSI_TEST_SIGN_IN=1 clpsi sign-in --test-key <file> --port <n> [--nonce <N>] [--chain <id>]
+  [--root <host>] --json`: the REAL listener and unsealing with a GIVEN one-time key (a PKCS #8
+  PEM file or 64 hex digits) and port. It prints one JSON line with the link and the code,
+  then one with the record that arrived (`chain`, `account`, `keyType`, `publicKey` of the
+  private key, `expires`) or why it was refused; it answers the tab as the real one does. It
+  touches no vault and no node, and refuses to run without the environment variable.
+
+**What this does and does not defend against** (written for a reader who is not a
+cryptographer; the first item is the one that matters most).
+
+- *The danger that remains: somebody talks a user into pasting the text to them.* An attacker
+  starts a sign-in on HIS OWN terminal. He shows the victim a link to the REAL page (the
+  address is genuine, which is what makes it convincing) carrying the attacker's public key
+  and any port, tells them the matching code, and asks them to "send back the text the page
+  shows". Nothing listens on the victim's own machine, so the page's delivery goes nowhere and
+  the page offers the code box. If the victim types the code, approves with the passkey and
+  sends the text, the attacker's terminal opens it: he holds the account's signing key and can
+  act as the account until the key is replaced.
+  **No property of the code prevents this.** Whoever made the link also knows its code,
+  whether the code is a checksum (as here) or a secret mixed into the encryption: the
+  attacker is the legitimate other end of that sign-in. What stands in the way is only what
+  the two screens SAY, which is why the wording is part of this specification and not
+  decoration: the terminal says, before it shows any link, that a text is pasted HERE and
+  nowhere else; the page shows the text only after the delivery failed, only after the
+  account's name and the code were typed, and with the warning that names the scenario (*if a
+  website, a message or a person gave you the link or the code, stop: only a terminal you
+  started yourself shows them*).
+  What would remove the risk and not only warn of it: having no paste at all (then a terminal
+  on another machine than the browser needs a key file); or accounts with several keys, where
+  the TERMINAL makes its own key and the browser merely approves its public half: then no
+  secret is ever shown to the user, and there is nothing to be talked out of.
+- *Somebody remote sends a user the link and the code, and the user does NOT paste anything.*
+  The page delivers to the user's own computer (`127.0.0.1`), where the attacker is not
+  listening: he gets nothing. That is what delivering to the same machine is for.
+- *What the code is.* A checksum of the link: it catches a typing mistake and a link whose
+  key, nonce or port was changed on the way, and it makes the user consciously pair this
+  browser tab with this terminal. It is NOT a secret: anyone who has the link can compute it.
+- *A program already running as the user on the same machine* can read the terminal's files
+  and memory, or listen on the port first: it is not stopped, here or by any sign-in.
+- *An old or misdirected record.* The nonce is part of the sealing (`info`), so a record made
+  for another sign-in does not open; the chain id and the expiry are inside the record (the
+  terminal's clock judges the expiry); and the node decides whether the key is the account's
+  before anything is kept. The terminal is not told beforehand which account to expect: it
+  shows the one it was given.
+
+## Adopting the host in a web page
+
+A page is a view: it draws what its app's client plugin answers and tells it what the user
+did. Everything a page has is `clientPlugin()` of `@psibase/common-lib` (the file
+`common-lib/src/client-plugin.ts` is the reference and says every rule):
+
+```ts
+import { clientPlugin } from "@psibase/common-lib";
+
+const tokens = clientPlugin<Methods, Events>();   // this page's own app; nothing names a service
+
+// Subscribe first, then read: events are not replayed, and both come through one ordered channel.
+tokens.on("balance_changed", ({ balance }) => apply(balance));
+tokens.on("synced", ({ block }) => asOf(block));        // the plugin's state is current as of `block`
+tokens.on("stale", ({ reason }) => banner(reason));     // what is shown is from before; it recovers by itself
+tokens.onState((s) => banner(s.status, s.reason));      // "starting" | "live" | "stale" | "not live"
+tokens.onSession(() => readEverythingAgain());           // another account, or the plugin was started again
+
+const page = await tokens.call("balances", { page: { first: 20, after: null, last: null, before: null } });
+// page.edges[].node, page.pageInfo.hasNextPage ("more"), page.block (the block it was read at)
+
+const receipt = await tokens.call("send", { token: 1, to: "bob", amount: "1.5000", memo: "", require_ack: false });
+// resolves when the transaction was APPLIED in a block; rejects with the reason (a ClientPluginError)
+```
+
+- **A page holds no credential and opens no connection.** No `fetch`, no GraphQL, no socket,
+  no other plugin. The supervisor reads the app from the page's origin.
+- **Arguments and results are JSON by the plugin's schema** (`clpsi describe <service>
+  --typescript` writes the two type maps). Bytes are hex text; an absent optional is `null`,
+  and is written, not left out.
+- **Every list is a connection**: `edges`, `pageInfo.hasNextPage` / `hasPreviousPage` (the
+  "more" flags), and `block`, the block the answer is as of. A page that also holds events
+  never replaces what it has with an answer of an earlier block.
+- **Nothing is shown from a trial run.** A command resolves when its transaction was applied;
+  what the page shows changes by the plugin's events, which come from blocks. "Sent" is not
+  "done".
+- **Stale is shown as stale.** `state().status` other than `"live"` means what is on screen may
+  be behind; the page says so and does not hide it.
+- **An app without `/client-plugin.wasm`** gets the state `stale` with the reason "no client
+  plugin", and every call fails as `unavailable`. Nothing else on the page is affected: the
+  legacy supervisor and its plugins work beside the host, in the same frame.
+- **A request about this app's data from another app** arrives as `onPresent`: only this
+  app's page can explain it, so the page shows it from what its plugin recorded and tells the
+  plugin the decision. (Bringing this app's page to the front from another app's page is a
+  navigation and is not built.)
+
+To prove a page against a node: `packages/user/Supervisor/ui/e2e/client-host.mjs` (Chromium,
+a virtual passkey, harness pages at the apps' origins).
+
+### A table kept by another store
+
+A persistent table is kept by the host in IndexedDB, per user and app, unless it is **bound**
+to an adapter (`createTableStore(...).bind(app, table, adapter)`, `host/tables.ts`): three
+calls (`rows`, `get`, `put`) over records that already exist elsewhere, read and written in
+place. It is how a client plugin and a legacy plugin of one app share ONE store with no copy
+and no migration. The case it is for: tokens2's standing permissions, which are `host:db`
+records in the supervisor origin's `localStorage` (HMAC-named, AES-GCM, under the device's
+client key). The adapter lives in the supervisor's frame, because only a document there can
+read that storage; a host in a worker reaches it through the frame. A read-modify-write of
+one record is made under a Web Lock named for the record, and an app served by the host does
+not reach the legacy plugin for the same record. **The binding is built; that adapter is
+not.**
+
+## While legacy plugins exist
+
+The file name selects (`/plugin.wasm` is legacy; `/client-plugin.wasm` is this), the module's
+imports confirm, and a view's API decides which it talks to. An app may ship both. A legacy
+plugin may call a client plugin. **A client plugin never calls a legacy plugin**: legacy
+plugins block. Apps move one at a time; an app that a client plugin depends on gets a client
+plugin first.
+
+## What is built (keep this current)
+
+On `bytemaster/head` as of 2 December 2026:
+
+- `rust/psibase_client_plugin` (runtime), `rust/clpsi` (terminal host), the tokens2 client
+  plugin and terminal view (`packages/user/Tokens2/client-plugin`, `cli-view`): live balances,
+  paged lists, history, sending and settling transfers, tested against a node by
+  `rust/clpsi/tests/wallet_test.py` (not in ctest).
+- `rust/psibase_broker`: the broker as its own crate, linked by `clpsi` and built as
+  `supervisor.wasm`; no question per transaction for a user's own view on its own service; one
+  transaction across plugins.
+
+In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, and by
+`src/host/*.test.ts`):
+
+- `packages/user/Supervisor/ui/src/host/`: `supervisor.wasm` driven as wasm (it had only been
+  linked natively before), a client plugin over the plain boundary with the six inert WASI
+  imports, the one event socket (packed, not JSON), persistent tables in IndexedDB with
+  binding to an adapter, and the frame's side: who is signed in from the device's record and
+  their token from the legacy key store each time a host starts, a transaction signed by the
+  legacy key store.
+- **Nothing of a credential is kept at rest by the host.** The token is read from the legacy
+  store when a host starts and held in memory. What the host does keep is named in
+  `host/storage-keys.ts` (the plugins' persistent tables, in IndexedDB, keyed by chain, user
+  and app), and `clearHostState(app?)` there removes it: all of it when the browser is signed
+  out or the network's chain id changes. With an app it removes one app's; logging one app
+  out does NOT call it (the next point says when it must).
+- `clientPlugin()` in common-lib: calls, events, state, sessions, `onPresent`.
+- **Logging one app out does not clear what its plugin keeps on this device** (the user's
+  kept choices survive signing back in). Some of what is kept are grants another app relies
+  on: tokens2's standing permissions, profiles' Permission table. That is safe only because
+  a grant is honoured only while the user is signed in to the app that keeps it: the host
+  does not deliver another app's request to the plugin of an app the user is logged out of
+  in this browser, and that plugin does not act. TODAY nothing can exercise a kept grant
+  across apps in the browser host (a transaction that crosses apps is refused; a plugin no
+  page opened is not loaded), so the rule is not yet enforced by code; it MUST be enforced by
+  the host (a check of the granting app's session before any cross-app delivery, with a
+  test) in the same change that builds cross-app requests. If that check is ever not
+  possible, the one-app logout must call `clearHostState(app)` instead.
+- The shared worker (plan A): two tabs of one user are one host and one session; a
+  transaction is signed by the frame of a tab that has a page of the app that started it.
+- **Not built in the browser:** the elected tab (plan B); the vault as its own origin; the question to the user for a transaction that crosses
+  apps (such a transaction is refused, not sent unasked), and with it its NAMED CONDITION,
+  "a kept grant needs its app's session": before any request of one app is delivered to
+  another app's plugin, the host checks that the user is signed in to that other app in
+  this browser, with a test (see the point on logging one app out, above) and `host.ask`; bringing another
+  app's page to the front for `present`; loading a plugin that another plugin addresses and no
+  page has opened; the modules in the packages (`supervisor.wasm` in Supervisor,
+  `/client-plugin.wasm` in each app: they are uploaded by hand to try it); a query in a form
+  other than GraphQL text on the socket.
+
+Also on head, terminal only (every item is covered by `wallet_test.py` against a node):
+
+- Client plugins for symbol, nft, sites and profiles, each in `packages/user/<App>/client-plugin`
+  (interface in `api/`), and terminal views for symbol and profiles (`cli-view`).
+- The tokens2 client plugin complete: the issuer's commands, a symbol bought in one transaction
+  with its payment (through symbol's plugin), an icon (through sites'), ownership (through
+  nft's), deposits and withdrawals, standing permissions for other apps with payments under
+  them, another app's read of balances; and its terminal view with a screen or a command for
+  each. `clpsi` shows a transaction that crosses apps with its arguments decoded by the
+  services' schemas.
+- `clpsi` as a shell: a home screen of the apps that have a terminal view, apps live in the
+  background, a notice on the frame, `clpsi apps`, switching account (a new session).
+- The vault as its own domain: `rust/psibase_vault` is `vault.wasm` (no imports), run by a
+  separate process (`clpsi vault serve`) behind a unix socket; no module can address it; a
+  plugin's transaction reaches it as a digest the broker released (`Broker::sign`).
+- A decision about another app's data is shown by that app's own view: `host.present` /
+  `host.dismiss`, the failure kind `needs-user`, the broker holding the caller's request and
+  delivering the call once more. Built for profiles (the wallet asking for a display name).
+- What a plugin asks its own service is opaque to the host and the broker: `host.query` and
+  `host.subscribe` take a content type and bytes and give the answer's bytes (today GraphQL
+  text and JSON; a compiled query with a packed answer is another content type). Query text
+  and answer parsing are in one module per plugin.
+- Failures carry a kind (`declined`, `chain`, `unknown-outcome`, `instance-ended`,
+  `not-signed-in`, `host`, `needs-user`, `refused`); a subscription's end too (`no-place`,
+  `lost`, `too-slow`, `reset`), and the wait before a full node is asked again is the host's.
+
+On the branch `claude/clpsi-next` (terminal only; each covered by `wallet_test.py` and native
+tests):
+
+- tokens2's `request_permission` and `balances_of_user` are redirects to the wallet's own view
+  (the same mechanism as profiles: a persistent request table, `host.present`, `needs-user`,
+  the broker delivering the caller's request once more). The wallet's view explains the limits
+  and takes the decision; a request can be decided in another run of the program; a decision
+  waits on record until the app that asked has heard it. Nothing of tokens2 uses `host.ask`.
+- The landing page as an app: `packages/user/Www/client-plugin` and `cli-view`; `card()` in
+  the tokens2, profiles and symbol client plugins; `clpsi` with no app opens `www`, F1 comes
+  back to it, Enter on a card opens the app; the head block ticks with nobody signed in. The
+  host's sign-in screen (`rust/clpsi/src/signin.rs`): an account whose key is in the vault
+  (the passphrase asked by the host), or an account name and a key file; a key that is not
+  the account's, or an account that does not exist, is said in words. Signing in through the browser, the terminal's
+  half (the first entry of that screen; "Signing in to the terminal client through the
+  browser" above is its specification): the one-time key, the link and the checksum code,
+  the listener on 127.0.0.1 for the page's form POST, the paste as a fallback only, the
+  checks, the key into the vault, "this account's key was replaced; sign in again" when the
+  node no longer takes the terminal's key; with a stand-in for the page
+  (`rust/clpsi/tests/cli_login_page.py`) and a test mode of the real listener for the page's
+  own tests (`clpsi sign-in --test-key`). NOT built: the page itself
+  (`supervisor`'s `cli-login.html`, its owners'), and creating an account from the terminal:
+  accounts are made in the browser with a passkey, and the landing page says so. Where a chain's `www` has no client plugin
+  and terminal view yet, clpsi shows its own list of apps as before.
+- A caller's wait while a presentation is open: held, as said under "Asking the user".
+- A subscription the node refuses, or whose answer the plugin cannot read, is no longer waited
+  on forever: the plugin's sync state says `failed` with the node's word, reads that waited
+  for the first answer fail with the kind `refused`, the plugin asks again at once and the
+  HOST holds an app's next subscription back on a schedule (3 s, doubling, at most a minute)
+  after one came to nothing. A stream a plugin lets go of is cancelled at the node (`cancel`).
+- The vault takes both curves the chain's signature service accepts: P-256 (PEM) and secp256k1
+  (PEM or WIF), keeping a secp256k1 public key's point in the form the key says; `clpsi key
+  import` / `export [--pem|--wif]`. Signing in is signed through the broker like everything
+  else (`Broker::sign_in`: for the broker's user, once). The exception had been made because
+  no module is part of signing in; that is no reason for the vault to be reached any other way.
+- Fuel: `packages/system/VirtualServer/client-plugin` (`fuel()`, `top_up(tx)`), tokens2's
+  `refuel`, the broker's question to the fuel app before a transaction is signed
+  (`Broker::set_fuel_app`), and the failure kind `out-of-fuel`. On a chain with billing an
+  account whose fuel is below its threshold has it refilled in the same transaction, whatever
+  app the transaction is of.
+- A running instance learns that its module changed: clpsi compares what it started with what
+  the app has now (the site's ETag makes that a request without a body when nothing changed;
+  the SHA-256 of the bytes decides), every minute; a changed client plugin is started again
+  as a new instance that rebuilds from the node, its view is started again, and the frame
+  says so.
+
+- tokens2's node queries are connections (landed in e74e0cce0 and 6dc0f9d60): `holdings`,
+  `heldForMe`, `waitingForMe`, `waitingFromMe` and `ownedTokens`, with stored keys token-first;
+  a view holds the first page of each list and knows how far it reaches. The client plugin's
+  subscription is that first page, kept current by events; what is beyond it is read with
+  `host.query` from the same connections. Two known shortcuts: a live view does not yet read
+  past its first page (rows beyond it are a read at a block, asked again when a movement is
+  taken, not folded with events), and `ownedTokens` still finds its rows by a bounded scan of
+  nft, awaiting the decision on how tokens2 learns who owns a token.
+
+- The way home and pointing (see "Finding the way"): the client's home key with a way back,
+  Esc as the view's "back" with the client leaving a view that ignores it, the bar's own
+  regions, and hit regions in a frame (the wallet's tabs, the landing page's cards).
+- A transaction is pushed for "applied" and its outcome told at once (a failure within
+  seconds, not when it expires). The node trial-runs a transaction against its last head,
+  which can be older than the block whose events the client already has; the client's rule
+  is to re-send a refused transaction, a bounded number of times, when the refusal is of an
+  older block than its own state. Interim: the node does not say yet which block a trial ran
+  on (gofractally/psibase#2311, 9a), so every refusal is re-sent twice, a block apart.
+- The contract's version (`contract()`, refused in words on a mismatch) and `Frame::hits`
+  as a trailing optional, with a test that an older clpsi runs today's views and today's
+  clpsi runs older views.
+- Resources (`vserver`'s client plugin: `fuel`, `card`, `fill`, `set_auto_fill`; its terminal
+  view; a card on the landing page). It is NOT live: `vserver` emits no event when fuel is
+  used, so the page reads when opened, after a command, and on `r`. That is a gap in the
+  service against "a service whose state a client shows emits a UI event when it changes".
+- Block tags (`stamp`, `host.read`, `Applied.block`), used by Profiles and Resources so that
+  neither reads again to learn of its own write; `clpsi call` prints the applied block and
+  takes `--at-least-block`; `card_changed` from the runtime through the broker, and the
+  landing page without its timer. NOT the end state: reads still travel by HTTP (stamped);
+  they move onto the event socket with the protocol revision that adds the pql body
+  (gofractally/psibase#2311). The refused-transaction re-send is unconditional (twice) until
+  the node says which block a trial ran on (#2311, 9a). One timed re-read remains, labelled
+  in the code: tokens2's owned tokens after an issuer's command (three reads over 1.6 s),
+  until the service's `OwnedSet` event is on head. `www` still keeps the head by a
+  subscription that asks no service, and waits 2 s before asking again when that ends.
+- Sub-accounts in the wallet (the client plugin's `sub_accounts`, `create_sub_account`,
+  `sub_deposit`, `sub_withdraw`, `sub_move`, `name_sub_account`, `set_offer`; the terminal
+  wallet's screen 7): an amount set apart under a name is an escrow the user holds for
+  themselves. With it every write action of tokens2's service has a client method and a
+  screen: the table is in `packages/user/Tokens2/client-plugin/README.md`.
+
+Built but not exercised by any host: `supervisor.wasm`'s interface for a host that is not Rust
+(`rust/psibase_broker/src/wasm.rs`); it does not yet carry `Broker::sign` or
+`end_presentation`. Written and not wired to anything: the view API for a web page
+(`client-plugin.ts`, on the side branch `claude/web-view-api`).
+
+Not started: the browser host; moving the web wallet onto the client plugin; serving the
+modules from packages (a script uploads them to a test chain: `tools/clpsi-demo`); the passkey
+hand-off; `gupsi`.
+
+Known shortcuts and gaps in the prototype:
+
+- `clpsi` assembles and pushes transactions itself (the design gives that to client plugins
+  for `transact` and `auth-sig`).
+- A refill takes up to what is missing from the user's balance of the billing token, as the
+  legacy path does: the transaction it travels with can then find less than it meant to spend.
+  Nothing serves `vserver`'s `/client-plugin.wasm` from a package yet (`--dev vserver=<dir>`
+  meanwhile; without it clpsi says once that fuel is not kept up).
+- The client plugins that pack a service's actions are built for `wasm32-wasip1` with six
+  inert WASI imports because the `psibase` crate needs them.
+- Standing permissions have two stores while both kinds of plugin exist: the legacy plugin's (the
+  browser) and the client plugin's persistent table (`clpsi`).
+- The tokens2 client plugin keeps the first page of each list current by events; rows beyond
+  it are read from the node at a block and not folded with events. A list goes on after the
+  last key the plugin's view holds of it (its reach), one query a call. Its table of owned tokens
+  is read again on a token's change, a movement and the user's own commands, not on a change
+  of owner made elsewhere.
+- Two `clpsi` of one user are two brokers; they share only the plugins' persistent tables
+  (a file, written whole under a lock). One broker per user that others attach to is not built.
+- A module's change is found by asking (a minute apart), not told by the chain: there is no
+  notice of a site's file changing yet.
+
+## Where legacy code departs from these principles
+
+Recorded so that new work does not copy it: pages calling other apps' plugins and fetching
+other services (principle 2 is a convention in legacy code, not enforced); supervisor
+JavaScript calling non-host plugins by the name `"supervisor"`; keys held in the supervisor's
+own origin; raw events relayed to a page; prompts as web pages reached by a redirect that
+abandons the call; sessions as cookies; sign-in logic in TypeScript; synchronous XHR under
+every legacy plugin call.

@@ -291,8 +291,27 @@ const signUpKept = (p) => p.page.evaluate(() => sessionStorage.getItem("psibase.
 const signOutEverywhere = async (p) => {
     await p.page.goto(`${SIGN_IN}?step=manage&app=${app}&path=/`);
     await p.page.waitForSelector("#btn-forget:not([hidden])", { timeout: T });
+    // What the host of client plugins keeps on this device, filed under the account's name
+    // (src/host/storage-keys.ts), and the record an earlier form of it kept: put there here,
+    // so that every sign-out in this script shows that signing out removes both.
+    await p.page.evaluate(() => new Promise((resolve, reject) => {
+        localStorage.setItem("psibase.client-host.identity.v1", JSON.stringify({ wallet: { user: "somebody", token: "t" } }));
+        const open = indexedDB.open("psibase-client-plugin-tables", 1);
+        open.onupgradeneeded = () => open.result.createObjectStore("rows");
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+            const db = open.result;
+            const tx = db.transaction("rows", "readwrite");
+            tx.objectStore("rows").put(new Uint8Array([1]), ["chain", "somebody", "wallet", "watched", "k"]);
+            tx.oncomplete = () => { db.close(); resolve(); };
+            tx.onerror = () => reject(tx.error);
+        };
+    }));
     await p.page.click("#btn-forget");
     await welcome(p.page);
+    const left = await p.page.evaluate(async () => ({ item: localStorage.getItem("psibase.client-host.identity.v1"), kept: (await indexedDB.databases()).map((d) => d.name) }));
+    check(left.item === null, "signing out left the client-plugin host's old record of who was signed in");
+    check(!left.kept.includes("psibase-client-plugin-tables"), "signing out left the client plugins' tables: " + left.kept.join(", "));
 };
 
 // ====================================================== with a secret (PRF)

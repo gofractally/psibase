@@ -155,6 +155,8 @@ fn wallet(view: &View) -> types::Wallet {
     types::Wallet {
         user: data.user,
         block: data.block,
+        since: data.since,
+        moves: data.moves,
         tokens: data.tokens.into_iter().map(token_info).collect(),
         balances: data
             .balances
@@ -193,6 +195,9 @@ fn wallet(view: &View) -> types::Wallet {
                 whole_only: line.whole_only,
             })
             .collect(),
+        more_balances: data.more_balances,
+        more_pending: data.more_pending,
+        more_held: data.more_held,
     }
 }
 
@@ -526,17 +531,24 @@ impl Queries for Tokens2Plugin {
         Ok(found.map(|(id, info)| token_info(logic::token_details(id, &info))))
     }
 
-    #[psibase_plugin::authorized(None, whitelist = [HOME_PAGE_APP])]
-    fn owned_tokens() -> Result<Vec<types::OwnedToken>, Error> {
+    // What an account owns is listed for that account: another app is
+    // given the list only once the user has agreed, as with history.
+    #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP])]
+    fn owned_tokens() -> Result<types::OwnedTokenList, Error> {
         let query = logic::owned_tokens_query(&current_user()?)?;
         let json = server::post_graphql_get_json(&query)?;
-        Ok(logic::owned_from_json(&json)?
-            .into_iter()
-            .map(|owned| types::OwnedToken {
-                token: token_info(logic::token_details(owned.id, &owned.info)),
-                ownership_pending: owned.ownership_pending,
-            })
-            .collect())
+        let page = logic::owned_page_from_json(&json)?;
+        Ok(types::OwnedTokenList {
+            tokens: page
+                .tokens
+                .into_iter()
+                .map(|owned| types::OwnedToken {
+                    token: token_info(logic::token_details(owned.id, &owned.info)),
+                    ownership_pending: owned.ownership_pending,
+                })
+                .collect(),
+            more: page.more,
+        })
     }
 
     #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP])]
@@ -597,6 +609,21 @@ impl Helpers for Tokens2Plugin {
                 icon_hash: line.icon_hash,
             })
             .collect())
+    }
+
+    // One token's, by its key: what the resource service's plugin needs
+    // before a transaction, however many tokens the user holds.
+    #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP, RESOURCE_APP])]
+    fn get_user_balance(token_id: u32) -> Result<Option<types::UserBalance>, Error> {
+        let user = current_user()?;
+        let json = server::post_graphql_get_json(&logic::holding_query(&user, token_id)?)?;
+        Ok(logic::user_balance_from_json(&json)?.map(|line| types::UserBalance {
+            token_id: line.token_id,
+            balance: line.balance,
+            symbol: line.symbol,
+            precision: line.precision,
+            icon_hash: line.icon_hash,
+        }))
     }
 
     // A token's decimal places are public.

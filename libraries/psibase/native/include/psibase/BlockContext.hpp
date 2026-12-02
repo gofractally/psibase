@@ -8,6 +8,7 @@
 #include <string>
 #include <psibase/UiEvents.hpp>
 #include <psibase/Prover.hpp>
+#include <psibase/Socket.hpp>
 #include <psibase/SystemContext.hpp>
 #include <psibase/UiEvent.hpp>
 #include <psibase/log.hpp>
@@ -160,6 +161,16 @@ namespace psibase
                    std::shared_ptr<const Revision> revision);  // Read-only mode
 
       void checkActive() { check(active, "block is not active"); }
+
+      // The head block as a service running in this context sees it (the
+      // status row of this context's state). For a query or a posted run
+      // that is the block the state was read from; for a block being
+      // built, the one before it, until the block is complete (onBlock
+      // sees the block itself). Empty before the chain has a block.
+      std::optional<BlockStamp> headStamp();
+      // The block being executed, while the callbacks of a transaction
+      // applied in it run; 0 at any other time (see BlockStamp::inBlock)
+      BlockNum reportingInBlock = 0;
 
       StatusRow start(std::optional<BlockTime> time     = {},
                       AccountNumber            producer = {},

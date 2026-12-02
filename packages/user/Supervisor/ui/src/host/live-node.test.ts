@@ -1,0 +1,76 @@
+// The host against a RUNNING node, with the real supervisor.wasm and a real
+// client plugin. Skipped unless HOST_LIVE is set:
+//
+//   HOST_LIVE=https://psibase.localhost:8703 HOST_MODULES=<dir with supervisor.wasm and <app>/client-plugin.wasm> \
+//   HOST_USER=alice HOST_TOKEN=<token> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem yarn vitest run src/host/live-node.test.ts
+// @vitest-environment node
+import { readFileSync } from "node:fs";
+import { describe, expect, it, vi } from "vitest";
+
+import { accountNumber } from "../sign-in/account-keys";
+import { socketCodec } from "./codec";
+import { ClientHost, type Payload } from "./host";
+import { createTableStore, memoryBackend } from "./tables";
+
+const env = process.env;
+const live = env.HOST_LIVE;
+
+describe.skipIf(!live)("the host against a node", () => {
+    it("starts tokens2's client plugin, answers a page and follows the chain", async () => {
+        vi.unstubAllGlobals();
+        (globalThis as any).HOST_TRACE = !!env.HOST_TRACE;
+        const root = new URL(live!);
+        const sibling = (app: string, path: string) => `${root.protocol}//${app}.${root.host}${path}`;
+        const dir = env.HOST_MODULES!;
+        const user = env.HOST_USER ?? "";
+        const token = env.HOST_TOKEN;
+        const chain = (await (await fetch(`${root.origin}/common/chainid`)).text()).replace(/"/g, "");
+        const log: string[] = [];
+        const host = new ClientHost({
+            user,
+            chain,
+            token: () => token,
+            session: 1,
+            broker: await WebAssembly.compile(readFileSync(`${dir}/supervisor.wasm`)),
+            loadPlugin: async (app) => {
+                try {
+                    return await WebAssembly.compile(readFileSync(`${dir}/${app}/client-plugin.wasm`));
+                } catch {
+                    return undefined;
+                }
+            },
+            query: async (app, contentType, body) => {
+                const res = await fetch(sibling(app, "/graphql"), {
+                    method: "POST",
+                    headers: { "Content-Type": contentType, ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+                    body: body as BodyInit,
+                });
+                if (!res.ok) throw new Error(`refused: the node refused the query (${res.status}): ${(await res.text()).slice(0, 200)}`);
+                return new Uint8Array(await res.arrayBuffer());
+            },
+            submit: async () => {
+                throw new Error("host: this test signs nothing");
+            },
+            socket: {
+                codec: socketCodec,
+                accountNumber,
+                connect: () => new WebSocket(sibling("x-events", "/subscribe").replace(/^http/, "ws")) as any,
+            },
+            tables: createTableStore(user, memoryBackend()),
+            now: Date.now,
+            setTimeout: (run, ms) => setTimeout(run, ms),
+            clearTimeout: (h) => clearTimeout(h as any),
+            log: (line) => void log.push(line),
+        });
+        const got: Payload[] = [];
+        const channel = { app: env.HOST_APP ?? "tokens2", send: (p: Payload) => void got.push(p) };
+        host.attach(channel);
+        host.call(channel, 1, env.HOST_METHOD ?? "wallet", env.HOST_ARGS ?? "{}");
+        await new Promise((r) => setTimeout(r, Number(env.HOST_WAIT ?? 6000)));
+        console.log(log.join("\n"));
+        for (const p of got) console.log(JSON.stringify(p).slice(0, 600));
+        const reply = got.find((p) => p.kind === "reply");
+        expect(reply).toBeDefined();
+        host.end();
+    }, 30_000);
+});

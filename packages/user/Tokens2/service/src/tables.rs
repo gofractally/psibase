@@ -104,8 +104,10 @@ pub mod tables {
     /// An escrow with a row of its own that is not a waiting transfer:
     /// one its beneficiary may not withdraw from (fuel), or one with a tag
     /// (a credential's, an invite's). Read by its two accounts and the
-    /// token's owner. Beneficiary first, so "what is held for me" is a
-    /// range read with no second index.
+    /// token's owner. Beneficiary first, then the token: "what is held
+    /// for me", and "what of this token is held for me", are each a range
+    /// of the one key, read a page at a time, with no second index and
+    /// nothing filtered.
     #[table(name = "EscrowTable", index = 4)]
     #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct EscrowRow {
@@ -123,8 +125,8 @@ pub mod tables {
     }
     impl EscrowRow {
         #[primary_key]
-        fn pk(&self) -> (AccountNumber, AccountNumber, u8, u32, u64, u64) {
-            (self.beneficiary, self.trustee, self.kind, self.token, self.tag_hi, self.tag_lo)
+        fn pk(&self) -> (AccountNumber, u32, AccountNumber, u8, u64, u64) {
+            (self.beneficiary, self.token, self.trustee, self.kind, self.tag_hi, self.tag_lo)
         }
     }
 
@@ -132,7 +134,9 @@ pub mod tables {
     /// it for the receiver (beneficiary). Its settings are the default
     /// ones and are not stored. It has a table of its own so that the
     /// transfers an account SENT can be listed too, which nothing else a
-    /// trustee holds needs.
+    /// trustee holds needs. Both keys have the token after the account
+    /// whose list it is, so that either list, of all tokens or of one, is
+    /// a range.
     #[table(name = "PendingTable", index = 5)]
     #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct PendingRow {
@@ -148,12 +152,35 @@ pub mod tables {
     }
     impl PendingRow {
         #[primary_key]
-        fn pk(&self) -> (AccountNumber, AccountNumber, u32, u64, u64) {
-            (self.beneficiary, self.trustee, self.token, self.tag_hi, self.tag_lo)
+        fn pk(&self) -> (AccountNumber, u32, AccountNumber, u64, u64) {
+            (self.beneficiary, self.token, self.trustee, self.tag_hi, self.tag_lo)
         }
         #[secondary_key(1)]
-        fn by_trustee(&self) -> (AccountNumber, AccountNumber, u32, u64, u64) {
-            (self.trustee, self.beneficiary, self.token, self.tag_hi, self.tag_lo)
+        fn by_trustee(&self) -> (AccountNumber, u32, AccountNumber, u64, u64) {
+            (self.trustee, self.token, self.beneficiary, self.tag_hi, self.tag_lo)
+        }
+    }
+
+    /// A stretch of an account's list of the tokens it controls and is
+    /// offered: at most 128 entries in the order of the tokens' numbers,
+    /// from `start` up. An entry is twice the token's number, plus one if
+    /// control of it was offered to the account and not taken yet
+    /// (`tokens2_core::owned`). The account's first record has `start` 0,
+    /// and for most accounts it is the only one. Kept by this service as the
+    /// `nft` service tells it of each NFT's movement, so that listing an
+    /// account's tokens reads that account's records and searches
+    /// nothing. Read by the account only.
+    #[table(name = "OwnedTable", index = 6)]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct OwnedRow {
+        pub account: AccountNumber,
+        pub start: u32,
+        pub entries: Vec<u32>,
+    }
+    impl OwnedRow {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, u32) {
+            (self.account, self.start)
         }
     }
 }

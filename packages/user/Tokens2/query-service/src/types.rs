@@ -1,17 +1,24 @@
 //! What the queries return.
+//!
+//! Each type has async-graphql's derive, for a query sent as text, and
+//! psio's, for one sent as pql (`psibase::serve_pql`): the same fields
+//! under the same names from one declaration. A computed field's `impl`
+//! block has both attributes, psio's outermost.
 
-use async_graphql::SimpleObject;
+use async_graphql::{ComplexObject, SimpleObject};
 use psibase::AccountNumber;
 use serde::Deserialize;
 use serde_aux::field_attributes::{deserialize_number_from_string, deserialize_string_from_number};
-use tokens2_core::view::{TokenInfo, View};
+use tokens2::chain::Chain;
+use tokens2_core::ledger::{Addr, Record, Row};
+use tokens2_core::view::{self, TokenInfo};
 
 fn name(account: u64) -> String {
     AccountNumber::new(account).to_string()
 }
 
 /// A token's public details. Amounts are the stored integers as digits.
-#[derive(SimpleObject)]
+#[derive(SimpleObject, psio::GraphqlObject)]
 pub struct Token {
     pub id: u32,
     pub precision: u8,
@@ -45,18 +52,36 @@ impl Token {
     }
 }
 
+/// A token's details as of this request, by its number.
+pub fn token_details(id: u32) -> Option<Token> {
+    view::read_token(&Chain::reader(tokens2::SERVICE), id).map(|info| Token::new(id, &info))
+}
+
 /// A token on its owner's page: the token's details, and whether the
 /// account still has to accept its ownership.
-#[derive(SimpleObject)]
+#[derive(SimpleObject, psio::GraphqlObject)]
 pub struct OwnedToken {
-    #[graphql(flatten)]
     pub token: Token,
     /// The token's NFT was sent to the account and is not yet accepted.
     pub ownership_pending: bool,
 }
 
-/// The reader's own figures for one token.
-#[derive(SimpleObject)]
+/// An escrow kept in its beneficiary's record for the token: one the
+/// beneficiary may withdraw from and that has no tag.
+#[derive(SimpleObject, psio::GraphqlObject)]
+pub struct InlineEscrow {
+    pub trustee: String,
+    /// From 16 up, the trustee's own.
+    pub kind: u8,
+    pub amount: String,
+    /// `tokens2_core::setting` bits.
+    pub settings: u8,
+}
+
+/// The reader's record for one token: its own figures, and the escrows
+/// kept in the record.
+#[derive(SimpleObject, psio::GraphqlObject)]
+#[graphql(complex)]
 pub struct Holding {
     pub token_id: u32,
     /// What the reader can spend itself.
@@ -67,11 +92,44 @@ pub struct Holding {
     pub held_for_me: String,
     /// 0 ask, 1 accept, 2 reject.
     pub state: u8,
+    pub claimable: Vec<InlineEscrow>,
 }
 
-/// An escrow the reader is the beneficiary of, or a transfer it sent that
-/// still waits.
-#[derive(SimpleObject)]
+impl Holding {
+    pub fn new(token_id: u32, record: &Record) -> Holding {
+        Holding {
+            token_id,
+            own: record.own.to_string(),
+            held_for_others: record.held_for_others.to_string(),
+            held_for_me: record.held_for_me.to_string(),
+            state: record.state as u8,
+            claimable: record
+                .claimable
+                .iter()
+                .map(|e| InlineEscrow {
+                    trustee: name(e.trustee),
+                    kind: e.kind,
+                    amount: e.amount.to_string(),
+                    settings: e.settings,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[psio::graphql_object(complex)]
+#[ComplexObject]
+impl Holding {
+    /// The token's public details, looked up by its number.
+    async fn token(&self) -> Option<Token> {
+        token_details(self.token_id)
+    }
+}
+
+/// An escrow with a row of its own that the reader is the beneficiary
+/// of, or a transfer that waits which the reader sent or is to accept.
+#[derive(SimpleObject, psio::GraphqlObject)]
+#[graphql(complex)]
 pub struct Escrow {
     pub token_id: u32,
     pub trustee: String,
@@ -88,45 +146,28 @@ pub struct Escrow {
     pub data: String,
 }
 
-/// One reader's view of the ledger, as of the block the query was run at.
-#[derive(SimpleObject)]
-pub struct WalletSnapshot {
-    pub tokens: Vec<Token>,
-    pub holdings: Vec<Holding>,
-    pub escrows: Vec<Escrow>,
+impl Escrow {
+    pub fn new(token_id: u32, addr: &Addr, row: &Row) -> Escrow {
+        Escrow {
+            token_id,
+            trustee: name(addr.trustee),
+            beneficiary: name(addr.beneficiary),
+            kind: addr.kind,
+            tag: tokens2::tag_text(addr.tag),
+            amount: row.amount.to_string(),
+            settings: row.settings,
+            memo: row.memo.clone(),
+            data: psio::to_hex(&row.data),
+        }
+    }
 }
 
-impl WalletSnapshot {
-    pub fn new(view: &View) -> WalletSnapshot {
-        WalletSnapshot {
-            tokens: view.tokens.iter().map(|(id, info)| Token::new(*id, info)).collect(),
-            holdings: view
-                .holdings
-                .iter()
-                .map(|(token, h)| Holding {
-                    token_id: *token,
-                    own: h.own.to_string(),
-                    held_for_others: h.held_for_others.to_string(),
-                    held_for_me: h.held_for_me.to_string(),
-                    state: h.state as u8,
-                })
-                .collect(),
-            escrows: view
-                .escrows
-                .iter()
-                .map(|((token, addr), e)| Escrow {
-                    token_id: *token,
-                    trustee: name(addr.trustee),
-                    beneficiary: name(addr.beneficiary),
-                    kind: addr.kind,
-                    tag: tokens2::tag_text(addr.tag),
-                    amount: e.amount.to_string(),
-                    settings: e.settings,
-                    memo: e.memo.clone(),
-                    data: psio::to_hex(&e.data),
-                })
-                .collect(),
-        }
+#[psio::graphql_object(complex)]
+#[ComplexObject]
+impl Escrow {
+    /// The token's public details, looked up by its number.
+    async fn token(&self) -> Option<Token> {
+        token_details(self.token_id)
     }
 }
 
@@ -134,8 +175,10 @@ impl WalletSnapshot {
 /// is the number of the event in `tokens2_core::events`. `a` and `b` are
 /// the trustee and beneficiary of the address the funds left, `c` and `d`
 /// of the address they are at, with the two addresses' types; an address
-/// that does not apply is empty accounts. `tag` names a transfer that
-/// waited, in the entry that made it and the one that ended it.
+/// that does not apply is empty accounts. `from_tag` and `to_tag` are
+/// the two addresses' tags (empty for none): a transfer that waited is
+/// named by `to_tag` in the entry that made it and by `from_tag` in the
+/// one that ended it.
 #[derive(Deserialize, SimpleObject)]
 pub struct Activity {
     #[serde(deserialize_with = "deserialize_number_from_string")]
@@ -150,7 +193,8 @@ pub struct Activity {
     pub from_kind: u8,
     #[serde(deserialize_with = "deserialize_number_from_string")]
     pub to_kind: u8,
-    pub tag: String,
+    pub from_tag: String,
+    pub to_tag: String,
     /// The stored integer, as digits.
     #[serde(deserialize_with = "deserialize_string_from_number")]
     pub amount: String,

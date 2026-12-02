@@ -2,9 +2,11 @@
 
 #include <boost/dynamic_bitset.hpp>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <psibase/SocketInfo.hpp>
 #include <psibase/check.hpp>
 #include <psibase/db.hpp>
@@ -33,10 +35,36 @@ namespace psibase
       std::int32_t socket;
    };
 
+   // The head block of a run: the block whose state the run reads
+   // (gofractally/psibase#2357).
+   struct BlockStamp
+   {
+      BlockNum    blockNum = 0;
+      Checksum256 blockId  = {};
+      // Not 0 when the run is the callback of a transaction that was
+      // applied in a block being executed: the number of that block. It
+      // has no id yet. The transaction is in this block, not in
+      // `blockNum`, and its effect is in the state from this block on.
+      BlockNum inBlock = 0;
+   };
+   // Looks the head of the sending run up. Only a socket that reports it
+   // calls this, and only while it is being sent to; the others (peers,
+   // the log) cost the run nothing. Empty before the chain has a block.
+   using HeadBlock = std::function<std::optional<BlockStamp>()>;
+
    struct Socket
    {
       ~Socket();
       virtual void       send(Writer&, std::span<const char>, std::uint32_t flags) = 0;
+      /// What a service's socketSend calls: `send`, with the means to ask
+      /// for the head block of the run that is sending (null if the sender
+      /// is not a run). A socket that says which block its answers were
+      /// read at (an HTTP request's) overrides this; the others have no
+      /// use for the block. `head` is valid only during the call.
+      virtual void sendAt(Writer&               writer,
+                          std::span<const char> data,
+                          std::uint32_t         flags,
+                          const HeadBlock*      head);
       virtual bool       canAutoClose() const;
       virtual bool       supportsP2P() const;
       virtual SocketInfo info() const = 0;
@@ -134,10 +162,12 @@ namespace psibase
       std::mutex                           mutex;
       explicit Sockets(SharedDatabase sharedDb);
       void         shutdown();
+      // `head`: gives the head block of the run that sends, if it is a run
       std::int32_t send(Writer&               writer,
                         std::int32_t          fd,
                         std::span<const char> buf,
-                        std::uint32_t         flags);
+                        std::uint32_t         flags,
+                        const HeadBlock*      head = nullptr);
       void         add(Writer&                        writer,
                        const std::shared_ptr<Socket>& socket,
                        SocketAutoCloseSet*            owner = nullptr,

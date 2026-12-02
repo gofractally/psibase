@@ -72,8 +72,11 @@ fn recorded_events_take_the_first_query_to_the_last() {
             }
         }
         assert!(applied > 0, "{user}: the recording holds no events");
+        // The last query was read afresh: it names no block and has taken
+        // no movement. In everything else the two are one view.
         last.block = view.block;
         last.since = view.since;
+        last.moves = view.moves;
         assert_eq!(view, last, "reader {user:?} watching {watch:?}");
         eprintln!("{user:>8} watching {watch:?}: {applied} events applied, views agree");
     }

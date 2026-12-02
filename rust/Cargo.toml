@@ -9,6 +9,10 @@ members = [
     "psibase",
     "psibase_macros",
     "psibase_plugin",
+    "psibase_client_plugin",
+    "psibase_broker",
+    "psibase_vault",
+    "clpsi",
     "psibase_service",
     "reserved-names",
     # must be present for `caro hakari` to find the workspace-hack
@@ -33,6 +37,10 @@ default-members = [
     "psibase_macros",
     "psibase",
     "psibase_plugin",
+    "psibase_client_plugin",
+    "psibase_broker",
+    "psibase_vault",
+    "clpsi",
     "reserved-names",
 ]
 

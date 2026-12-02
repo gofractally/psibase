@@ -322,6 +322,98 @@ TEST_CASE("The compiled-module store stays within its size and evicts the least 
 
 namespace
 {
+   // What is in the store itself, whatever the accounting says.
+   struct Stored
+   {
+      std::size_t   records = 0;
+      std::uint64_t bytes   = 0;
+   };
+   Stored stored(SharedDatabase& shared)
+   {
+      Stored result;
+      for (const auto& [name, size] : shared.cacheRoot().sizes())
+      {
+         ++result.records;
+         result.bytes += size;
+      }
+      return result;
+   }
+}  // namespace
+
+TEST_CASE("A smaller bound for the compiled-module store holds from the start of the next run")
+{
+   TempDirectory         root;
+   const auto            path = root.path / "node";
+   constexpr std::size_t size = 200000;
+   {
+      Node node{path, 4 << 20};
+      for (std::uint32_t i = 1; i <= 8; ++i)
+         node.cache.store(key(i), artifact(i, size));
+      CHECK(node.store->entries() == 8);
+   }
+   // The bound is now smaller than what was stored. Nothing has been
+   // written in this run, and it holds already: in the accounting and in
+   // the store.
+   constexpr std::uint64_t limit = 3 * (size + 64) + 100;
+   Node                    node{path, limit};
+   CHECK(node.store->bytes() <= limit);
+   CHECK(node.store->entries() == 3);
+   auto found = stored(node.shared);
+   CHECK(found.bytes == node.store->bytes());
+   CHECK(found.records == node.store->entries());
+   // What is left is still good, and the store still takes more.
+   std::uint32_t loaded = 0;
+   for (std::uint32_t i = 1; i <= 8; ++i)
+      if (auto record = node.cache.load(key(i)))
+      {
+         CHECK(*record == artifact(i, size));
+         ++loaded;
+      }
+   CHECK(loaded == 3);
+   node.cache.store(key(9), artifact(9, size));
+   CHECK(node.store->bytes() <= limit);
+   CHECK(node.cache.load(key(9)) == artifact(9, size));
+}
+
+TEST_CASE("Writers at once leave nothing in the compiled-module store that is not accounted for")
+{
+   TempDirectory           root;
+   const auto              path    = root.path / "node";
+   constexpr std::uint32_t threads = 12, each = 60;
+   constexpr std::size_t   size    = 20000;
+   // Room for a few records only, so that every write evicts and a writer's
+   // record is a candidate for another writer's eviction at once.
+   constexpr std::uint64_t limit = 5 * (size + 64);
+   {
+      Node                     node{path, limit};
+      std::atomic<bool>        go{false};
+      std::vector<std::thread> workers;
+      for (std::uint32_t t = 0; t < threads; ++t)
+         workers.emplace_back(
+             [&, t]
+             {
+                while (!go)
+                   std::this_thread::yield();
+                for (std::uint32_t i = 0; i < each; ++i)
+                   node.cache.store(key(1000 * (t + 1) + i), artifact(t * each + i, size));
+             });
+      go = true;
+      for (auto& worker : workers)
+         worker.join();
+      // Every record that is stored is one the accounting knows, so that
+      // eviction can reach it; and the bound holds for what is stored.
+      auto found = stored(node.shared);
+      CHECK(found.records == node.store->entries());
+      CHECK(found.bytes == node.store->bytes());
+      CHECK(found.bytes <= limit);
+   }
+   Node node{path, limit};
+   CHECK(stored(node.shared).bytes <= limit);
+   CHECK(node.store->bytes() <= limit);
+}
+
+namespace
+{
    // A place where a thread is stopped, and is known to be standing.
    struct Hold
    {

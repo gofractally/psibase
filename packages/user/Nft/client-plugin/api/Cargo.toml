@@ -1,0 +1,11 @@
+[package]
+name = "nft-client-api"
+description = "The interface of the nft service's client plugin: what is offered to the user, and the actions it adds to a transaction it is handed"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../../rust/psibase_client_plugin" }

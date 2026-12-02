@@ -18,6 +18,12 @@ export const zOwnedToken = z.object({
     ownershipPending: z.boolean(),
 });
 
+/** The first hundred tokens a user owns, and whether there are more. */
+export const zOwnedTokens = z.object({
+    tokens: zOwnedToken.array(),
+    more: z.boolean(),
+});
+
 /**
  * What the user does with deposits of a token to their balance: they wait
  * to be accepted (ask, the default), they land (accept), or they fail
@@ -67,12 +73,23 @@ const zHeld = z.object({
 export const zWallet = z.object({
     user: z.string(),
     block: z.number().int(),
+    /** The block the view was read at. */
+    since: z.number().int(),
+    /** Movements naming the user that the view has taken since then. */
+    moves: z.number().int(),
     tokens: zTokenInfo.array(),
     balances: zBalance.array(),
     /** Transfers that wait, either way. */
     pending: zPendingTransfer.array(),
     /** What others hold for the user, other than waiting transfers. */
     heldForMe: zHeld.array(),
+    /**
+     * Whether the user has more of each list than is here: the wallet
+     * holds the first hundred rows of each, and counts nothing past them.
+     */
+    moreBalances: z.boolean(),
+    morePending: z.boolean(),
+    moreHeld: z.boolean(),
 });
 
 /** `state` is opaque: it goes back to the plugin as it came. */

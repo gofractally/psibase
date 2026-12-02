@@ -306,6 +306,20 @@ export const runManageStep = async (ctx: PageContext) => {
                 row("State", stateText(record)),
                 row("Signing key", `number ${record.active.seq}`),
             );
+            // This signing key was sealed for a terminal from this browser
+            // (cli-login.ts). Whether it arrived this browser cannot
+            // know, so that is not said; if it did, the terminal holds
+            // the key until it is replaced.
+            const terminal = loadDevice().accounts.find((a) => a.name === name)?.terminal;
+            if (terminal && terminal.activeSeq === record.active.seq.toString()) {
+                facts.append(
+                    row("Terminal", `Key handed over ${when(new Date(terminal.at * 1000))}`),
+                    el("p", {
+                        class: "si-hint",
+                        text: `This signing key was sealed for a terminal from this browser. If it reached that terminal, the terminal can act as ${name} until the key is replaced: "Sign out other devices" does that.`,
+                    }),
+                );
+            }
             if (!troubled) {
                 box.append(
                     action(

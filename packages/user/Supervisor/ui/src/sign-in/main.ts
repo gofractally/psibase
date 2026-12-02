@@ -25,6 +25,7 @@ import {
     SAY_ONCE_KEY,
     type View,
 } from "./context";
+import { clearHostState } from "../host/storage-keys";
 import { dropHeld, holdRoot, takeHeldRoot } from "./held-root";
 import { takeVaultLocked } from "../vault-locked";
 import {
@@ -544,6 +545,9 @@ const signOutEverywhere = async () => {
     await dropHeld();
     // And a sign-up that was under way, with the session it made for itself.
     await endSignUp();
+    // Nor what the host of client plugins kept on this device: its rows
+    // are filed under the account's name (host/storage-keys.ts).
+    await clearHostState();
 };
 
 // The origin that actually serves an app. Some names are aliases that the
@@ -1348,6 +1352,8 @@ const forgetOtherNetwork = async () => {
         clearGuestSession();
         window.localStorage.removeItem(WHO_KEY);
         window.localStorage.removeItem(APPS_KEY);
+        // What client plugins kept on this device is about that chain too.
+        await clearHostState();
         window.localStorage.setItem(NETWORK_KEY, id);
     }
 };

@@ -14,3 +14,6 @@ export {
     type Supervisor,
     type AutoRedirectConfig,
 } from "./supervisor";
+
+// The view API of an app's client plugin (`/client-plugin.wasm`).
+export * from "./client-plugin";

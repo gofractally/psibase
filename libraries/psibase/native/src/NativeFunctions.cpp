@@ -24,6 +24,18 @@ namespace psibase
 {
    namespace
    {
+      // The table a native key is of: its first bytes, most significant
+      // first, whatever the byte order of the host. (Copying them into an
+      // integer and reversing it is the same only on a little-endian host.)
+      // The key is at least that long.
+      NativeTableNum nativeTableOf(std::span<const char> key)
+      {
+         NativeTableNum table = 0;
+         for (std::size_t i = 0; i < sizeof(table); ++i)
+            table = static_cast<NativeTableNum>((table << 8) | static_cast<unsigned char>(key[i]));
+         return table;
+      }
+
       inline constexpr uint16_t wasi_errno_inval = 28;
       inline constexpr uint16_t wasi_errno_nosys = 52;
       inline constexpr uint16_t wasi_errno_badf   = 8;
@@ -169,8 +181,7 @@ namespace psibase
          NativeTableNum table;
          if (key.size() < sizeof(table))
             return;
-         memcpy(&table, key.data(), sizeof(table));
-         std::reverse((char*)&table, (char*)(&table + 1));
+         table = nativeTableOf(key);
          if (table != codeByHashTable)
             return;
          auto code = psio::pssz_view<CodeByHashRow>(
@@ -426,8 +437,7 @@ namespace psibase
       {
          NativeTableNum table;
          check(key.size() >= sizeof(table), "Unrecognized key in nativeConstrained");
-         memcpy(&table, key.data(), sizeof(table));
-         std::reverse((char*)&table, (char*)(&table + 1));
+         table = nativeTableOf(key);
          if (table == statusTable)
             verifyStatusRow(key, value, existing);
          else if (table == codeTable)
@@ -450,8 +460,7 @@ namespace psibase
       {
          NativeTableNum table;
          check(key.size() >= sizeof(table), "Unrecognized key in nativeSubjective");
-         memcpy(&table, key.data(), sizeof(table));
-         std::reverse((char*)&table, (char*)(&table + 1));
+         table = nativeTableOf(key);
          if (table == notifyTable)
             verifySubjectiveNotifyTableRow(db, key, value);
          else if (table == codeTable)
@@ -528,8 +537,7 @@ namespace psibase
       {
          NativeTableNum table;
          check(key.size() >= sizeof(table), "Unrecognized key in nativeSession");
-         memcpy(&table, key.data(), sizeof(table));
-         std::reverse((char*)&table, (char*)(&table + 1));
+         table = nativeTableOf(key);
          if (table == socketTable)
             verifySocketRow(context, key, value);
          else if (table == envTable)
@@ -556,8 +564,7 @@ namespace psibase
       {
          NativeTableNum table;
          check(key.size() >= sizeof(table), "Unrecognized key in nativeConstrained");
-         memcpy(&table, key.data(), sizeof(table));
-         std::reverse((char*)&table, (char*)(&table + 1));
+         table = nativeTableOf(key);
          if (table == codeTable)
             verifyRemoveCodeRow(context, key, value);
          else if (table == codeByHashTable)
@@ -1193,8 +1200,12 @@ namespace psibase
       check(code.flags & CodeRow::isPrivileged, "Service is not allowed to write to socket");
       check(code.flags & ExecutionContext::isLocal, "Service is not allowed to write to socket");
       check(dbMode.sockets, "Sockets disabled during speculative execution");
+      // The reply to an HTTP request says which block it was read at: the
+      // head of this run, which is not the run that accepted the request
+      // if the reply was deferred (gofractally/psibase#2357).
+      HeadBlock head = [bc = &transactionContext.blockContext] { return bc->headStamp(); };
       return transactionContext.blockContext.systemContext.sockets->send(
-          *transactionContext.blockContext.writer, fd, msg, flags);
+          *transactionContext.blockContext.writer, fd, msg, flags, &head);
    }
 
    int32_t NativeFunctions::socketSetFlags(int32_t fd, std::uint32_t mask, std::uint32_t value)

@@ -1,0 +1,2290 @@
+//! The broker: carries every message between views, client plugins and the
+//! host's services, and enforces who may talk to whom.
+//!
+//! This is the policy, with no I/O in it: modules are behind [`ModuleIo`]
+//! and the host's services are calls handed to whoever drives the broker
+//! ([`Broker::pump`] returns them; [`Broker::host_reply`] answers them). It
+//! is what a browser's supervisor would implement the same way.
+//!
+//! The rules:
+//! - **One user per broker.** Every instance is told the same user at its
+//!   start; there is no way to tell one anything else later.
+//! - **`login` first.** An instance's first message is
+//!   `login(user, service, chain)`, once.
+//! - **`from` is the broker's.** Whatever a module writes there is replaced.
+//! - **A view talks only to its own app's plugin** (and to the screen).
+//! - **Instances and requests.** Every request gets a number of the
+//!   broker's; a reply is delivered only while that request is open and its
+//!   requester is the same instance that asked. A reply that comes after a
+//!   timeout, or for an instance that has ended, is dropped.
+//! - **Origin.** Each request records the app whose view started the chain
+//!   it belongs to; the callee is told.
+//! - **Timeouts.** A request between modules that is not answered in time
+//!   is answered by the broker with a failure.
+//! - **A plugin names actions of its own service only.** An action a plugin
+//!   adds to a transaction has a method and arguments; the service is the
+//!   plugin's, written by the broker.
+//! - **One transaction across plugins.** A plugin opens a transaction and
+//!   may pass its handle, in a message, to another app's plugin, which adds
+//!   actions of its own service. Only a plugin that is serving a request
+//!   that descends from the opener's can add; only the opener submits; the
+//!   transaction ends with the request the opener was serving.
+//! - **Only the broker talks to the vault.** No plugin and no view can
+//!   address it (a message to `vault` is refused). What reaches it is the
+//!   digest of a transaction the broker handed its host to sign
+//!   ([`Broker::sign`]), once for each.
+//! - **A decision about an app's data is shown by that app's own view.** A
+//!   plugin asks to have its own app's view presented (`present`; never
+//!   another app's, never by a view), and answers its caller `needs-user`
+//!   at once. The broker tells the host who asked (the sender and the
+//!   origin it stamped), holds the caller's request, and when the plugin
+//!   says the decision is made (`dismiss`) delivers the original call to
+//!   it once more: its answer then is the caller's answer.
+//! - **When the user is asked.** Not for a transaction the signed-in user's
+//!   own view started at its own app's plugin with actions of that app's
+//!   service only: being signed in is the approval. For everything that
+//!   crosses apps the driver is told to ask ([`HostCall::confirm`]), unless
+//!   the plugin whose service's actions they all are says the user allowed
+//!   it beforehand (`submit_under`: a standing permission that plugin keeps).
+
+use anyhow::Result;
+use psibase_client_plugin::envelope::{self, Envelope, ERROR, HELD, HOST, LOGIN, NEXT, OK, VAULT, VIEWS};
+use psibase_client_plugin::host::api::args;
+use psibase_client_plugin::{failure, kind};
+use psio::{JsonText, PsszPack, PsszUnpack};
+use std::collections::{HashMap, VecDeque};
+
+/// How long a module may take to answer another.
+pub const REQUEST_TIMEOUT_MS: u64 = 120_000;
+
+/// The most actions of one transaction.
+pub const MAX_ACTIONS: usize = 64;
+
+/// How long the fuel app's plugin has to say what it adds to a transaction
+/// before the transaction goes on without it.
+pub const FUEL_TIMEOUT_MS: u64 = 8_000;
+
+/// What the broker asks the fuel app's plugin before a transaction is
+/// handed out to be signed: `top_up(tx: u64)`, `tx` a transaction's handle
+/// it (and the plugins it calls for it) may add to.
+pub const TOP_UP: &str = "top_up";
+
+/// The host service the broker hands the driver for a transaction: its
+/// body is a packed [`Submit`].
+pub const SUBMIT: &str = "submit";
+
+/// An action of a transaction, with the service the broker wrote: the app
+/// of the plugin that added it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, JsonText)]
+pub struct TxAction {
+    pub service: String,
+    pub method: String,
+    pub data: Vec<u8>,
+}
+
+/// One transaction for the driver to sign and push, as the signed-in user.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, JsonText)]
+pub struct Submit {
+    pub actions: Vec<TxAction>,
+}
+
+/// How long a request waits for the user's decision in another app's view.
+pub const PRESENTATION_TIMEOUT_MS: u64 = 30 * 60_000;
+
+/// The host service the broker hands the driver to bring an app's view to
+/// the front for a decision: its body is a packed [`Presentation`].
+pub const PRESENT: &str = "present";
+/// The host call (a notification) that says a call handed out before is no
+/// longer wanted: its `id` is that call's. A subscription is ended by it.
+pub const CANCELLED: &str = "cancelled";
+pub const DISMISS: &str = "dismiss";
+
+/// An app's view to bring to the front, and on whose account. Everything
+/// but `route` and `request` is the broker's word, not the plugin's.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, JsonText)]
+pub struct Presentation {
+    /// The app whose view is presented: the plugin that asked for it.
+    pub app: String,
+    pub route: String,
+    pub request: String,
+    /// The app whose plugin's call needs the decision.
+    pub asker: String,
+    /// The app whose view started the chain that call belongs to.
+    pub origin: String,
+}
+
+/// What the host is to have the vault do: sign this digest with the
+/// signed-in user's key. Only [`Broker::sign`] makes one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VaultCall {
+    /// The transaction (the host call's id) it is the signature of.
+    pub submit: u64,
+    pub user: String,
+    /// SHA-256 of the packed transaction: 32 bytes.
+    pub digest: Vec<u8>,
+}
+
+/// A transaction that is open: actions are being added.
+struct Tx {
+    opener: String,
+    opener_instance: u64,
+    /// The request the opener was serving when it opened it: the
+    /// transaction ends with it. None: opened by a task of the plugin's own.
+    request: Option<u64>,
+    actions: Vec<TxAction>,
+}
+
+/// A transaction that waits for the fuel app's plugin: what it was, and
+/// the handle the plugin adds to.
+struct FuelWait {
+    call: HostCall,
+    actions: Vec<TxAction>,
+    confirm: bool,
+    handle: u64,
+}
+
+/// A loaded module: one envelope in, the envelopes it sent out.
+pub trait ModuleIo {
+    fn deliver(&mut self, envelope: &Envelope) -> Result<Vec<Envelope>>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Plugin,
+    View,
+}
+
+struct Member {
+    app: String,
+    kind: Kind,
+    instance: u64,
+    module: Box<dyn ModuleIo>,
+    /// Stopped (it trapped): nothing more is delivered to this start of it.
+    dead: bool,
+}
+
+/// An open request.
+#[derive(Debug, Clone)]
+struct Pending {
+    /// Who asked: a member's address, or an outside caller's.
+    requester: String,
+    requester_instance: u64,
+    /// The number the requester gave it.
+    local: u64,
+    /// Who is to answer.
+    callee: String,
+    origin: String,
+    /// 0: no limit (the host answers in its own time).
+    deadline: u64,
+    /// The request the requester was serving when it made this one.
+    parent: Option<u64>,
+    /// A request to a plugin as it was delivered (method and arguments),
+    /// kept so that it can be delivered once more after a decision.
+    call: Option<(String, Vec<u8>)>,
+    /// It waits for the decision of this presentation of its callee's.
+    parked: Option<String>,
+    /// It, or a request made for it, waits for the user: its deadline is
+    /// a decision's, and its requester was told so.
+    held: bool,
+    redelivered: bool,
+}
+
+/// A request to one of the host's own services, for the driver to perform.
+#[derive(Debug, Clone)]
+pub struct HostCall {
+    /// What to answer it by.
+    pub id: u64,
+    /// The asking module's address and what it is.
+    pub from: String,
+    pub app: String,
+    pub kind: Kind,
+    pub origin: String,
+    /// The request of a VIEW at the root of the chain of requests this call
+    /// belongs to, as that view numbered it (for a request made from
+    /// outside, what [`Broker::request_as`] returned); 0 if there is none:
+    /// a call a plugin makes of its own accord (from a subscription's
+    /// message, a timer, its login), or one whose chain no longer leads to
+    /// an open request of a view. With `origin` it lets a host that serves
+    /// several views of one app know WHICH of them asked.
+    pub root: u64,
+    pub method: String,
+    pub body: Vec<u8>,
+    /// A notification: there is nobody to answer.
+    pub notification: bool,
+    /// For [`SUBMIT`]: the user is to be asked before it is signed (it
+    /// crosses apps). False: the signed-in user's own view asked its own
+    /// app's plugin for actions of that app's service; nothing is asked.
+    pub confirm: bool,
+}
+
+/// What reached somebody who is not a module: a reply to a request made
+/// from outside ([`Broker::request_as`]), or an event for an app's views
+/// when the listener stands in for one.
+#[derive(Debug, Clone)]
+pub struct Outside {
+    pub to: String,
+    pub from: String,
+    /// The outside request this answers, if it is a reply.
+    pub in_reply_to: Option<u64>,
+    pub method: String,
+    pub body: Vec<u8>,
+}
+
+/// Loads an app's client plugin when something first addresses it.
+pub type Loader = Box<dyn FnMut(&str) -> Result<Box<dyn ModuleIo>>>;
+
+#[derive(Default)]
+pub struct Counters {
+    /// Replies dropped because nobody was waiting any more.
+    pub stale_replies: u64,
+    /// Messages dropped because they were not the sender's to send.
+    pub refused: u64,
+}
+
+pub struct Broker {
+    user: String,
+    chain: String,
+    members: HashMap<String, Member>,
+    pending: HashMap<u64, Pending>,
+    txs: HashMap<u64, Tx>,
+    /// Transactions handed to the host to be signed and pushed, by their
+    /// host call's id: whether a signature was asked for already.
+    submits: HashMap<u64, bool>,
+    /// The presentations that are open, by app and request id.
+    presentations: HashMap<(String, String), Presentation>,
+    next_id: u64,
+    next_instance: u64,
+    /// (sender's address, what it sent)
+    queue: VecDeque<(String, Envelope)>,
+    host_calls: Vec<HostCall>,
+    outside: Vec<Outside>,
+    /// Apps for which events to views also go outside (`clpsi call` is the view).
+    listening: Vec<String>,
+    /// The app whose plugin is asked, before a transaction is signed,
+    /// whether it adds anything to keep the payer's fuel up. A host
+    /// setting ([`Broker::set_fuel_app`]); none: nobody is asked.
+    fuel_app: Option<String>,
+    /// Transactions that wait for its answer, by the request to it.
+    fuel_waits: HashMap<u64, FuelWait>,
+    /// The sign-in's signature was asked for ([`Broker::sign_in`]).
+    signed_in: bool,
+    loader: Option<Loader>,
+    pub counters: Counters,
+    now: u64,
+    pub log: Vec<String>,
+}
+
+impl Broker {
+    /// A broker is for one user (empty: nobody is signed in) on one network.
+    pub fn new(user: &str, chain: &str) -> Broker {
+        Broker {
+            user: user.to_string(),
+            chain: chain.to_string(),
+            members: HashMap::new(),
+            pending: HashMap::new(),
+            txs: HashMap::new(),
+            submits: HashMap::new(),
+            presentations: HashMap::new(),
+            next_id: 0,
+            next_instance: 0,
+            queue: VecDeque::new(),
+            host_calls: Vec::new(),
+            outside: Vec::new(),
+            listening: Vec::new(),
+            fuel_app: None,
+            fuel_waits: HashMap::new(),
+            signed_in: false,
+            loader: None,
+            counters: Counters::default(),
+            now: 0,
+            log: Vec::new(),
+        }
+    }
+
+    pub fn user(&self) -> &str {
+        &self.user
+    }
+
+    pub fn set_loader(&mut self, loader: Loader) {
+        self.loader = Some(loader);
+    }
+
+    /// Names the app that keeps a payer's fuel up (the network's resource
+    /// service: `vserver`). Before a transaction is handed out to be
+    /// signed, that app's client plugin is asked `top_up(tx)`: it, and the
+    /// plugins it calls for it (the wallet's, for the transfer), may add
+    /// actions of their own services to the handle `tx`; they go FIRST in
+    /// the transaction. What they add is not what the user is asked about:
+    /// the user's own setting on the chain (auto-fill, kept by the resource
+    /// service) is their word for it, and the plugin acts only on that.
+    /// The plugin has [`FUEL_TIMEOUT_MS`]; if it fails, is late or cannot
+    /// be loaded, the transaction goes on as it was. Not asked for the
+    /// fuel app's own transactions, nor for one that already has an action
+    /// of its service.
+    pub fn set_fuel_app(&mut self, app: &str) {
+        self.fuel_app = Some(app.to_string()).filter(|app| !app.is_empty());
+    }
+
+    pub fn fuel_app(&self) -> Option<&str> {
+        self.fuel_app.as_deref()
+    }
+
+    pub fn set_now(&mut self, now_ms: u64) {
+        self.now = now_ms;
+    }
+
+    pub fn has(&self, address: &str) -> bool {
+        self.members.get(address).map_or(false, |m| !m.dead)
+    }
+
+    pub fn instance_of(&self, address: &str) -> Option<u64> {
+        self.members.get(address).map(|m| m.instance)
+    }
+
+    /// Events an app's plugin emits to its views are also handed outside.
+    pub fn listen(&mut self, app: &str) {
+        self.listening.push(app.to_string());
+    }
+
+    /// Starts an app's client plugin: a new instance, and its `login`.
+    /// `false`: `app` is not an account's name ([`valid_app`]) and nothing
+    /// was started. (An address tells a plugin from a view by its form,
+    /// `app` or `app/view`: a plugin registered under a name of a view's
+    /// form would be taken for a view.)
+    pub fn add_plugin(&mut self, app: &str, module: Box<dyn ModuleIo>) -> bool {
+        if !self.named(app) {
+            return false;
+        }
+        self.add(app.to_string(), app, Kind::Plugin, module);
+        true
+    }
+
+    /// Starts an app's view. `false`: `app` is not an account's name and
+    /// nothing was started.
+    pub fn add_view(&mut self, app: &str, module: Box<dyn ModuleIo>) -> bool {
+        if !self.named(app) {
+            return false;
+        }
+        self.add(envelope::view_address(app), app, Kind::View, module);
+        true
+    }
+
+    fn named(&mut self, app: &str) -> bool {
+        let valid = valid_app(app);
+        if !valid {
+            self.counters.refused += 1;
+            self.log.push(format!("{app:?} is not an account's name: no module is started under it"));
+        }
+        valid
+    }
+
+    fn add(&mut self, address: String, app: &str, kind: Kind, module: Box<dyn ModuleIo>) {
+        self.end_instance(&address, &failure(kind::INSTANCE_ENDED, "the module was started again"));
+        self.next_instance += 1;
+        let instance = self.next_instance;
+        self.members
+            .insert(address.clone(), Member { app: app.to_string(), kind, instance, module, dead: false });
+        let login = Envelope {
+            instance,
+            from: HOST.to_string(),
+            to: address.clone(),
+            method: LOGIN.to_string(),
+            body: psio::to_pssz(&(self.user.clone(), app.to_string(), self.chain.clone())),
+            ..Envelope::default()
+        };
+        self.hand(&address, login);
+    }
+
+    /// What ends with an instance: the requests it made are forgotten (their
+    /// replies will be dropped) and the requests it was to answer fail.
+    fn end_instance(&mut self, address: &str, why: &str) {
+        let Some(member) = self.members.get(address) else { return };
+        let instance = member.instance;
+        let mut failed = Vec::new();
+        self.pending.retain(|id, p| {
+            if p.requester == address && p.requester_instance == instance {
+                return false;
+            }
+            if p.callee == address {
+                failed.push(*id);
+            }
+            true
+        });
+        for id in failed {
+            self.fail(id, why);
+        }
+    }
+
+    /// Delivers to a member and queues what it sends in turn.
+    fn hand(&mut self, address: &str, envelope: Envelope) {
+        let Some(member) = self.members.get_mut(address) else { return };
+        if member.dead || member.instance != envelope.instance {
+            return;
+        }
+        match member.module.deliver(&envelope) {
+            Ok(sent) => {
+                for out in sent {
+                    self.queue.push_back((address.to_string(), out));
+                }
+            }
+            Err(error) => {
+                member.dead = true;
+                self.log.push(format!("{address} stopped: {error:#}"));
+                self.end_instance(address, &failure(kind::INSTANCE_ENDED, "the module stopped"));
+            }
+        }
+    }
+
+    /// A message to a view or a plugin from the host itself (a key, a
+    /// resize): a notification, from `host`.
+    pub fn notify(&mut self, address: &str, method: &str, body: Vec<u8>) {
+        let Some(instance) = self.instance_of(address) else { return };
+        let envelope = Envelope {
+            instance,
+            from: HOST.to_string(),
+            to: address.to_string(),
+            method: method.to_string(),
+            body,
+            ..Envelope::default()
+        };
+        self.hand(address, envelope);
+    }
+
+    /// A request made from outside any module, as `from` (`clpsi call` asks
+    /// as the app's own view). Its reply comes out of [`Broker::take_outside`]
+    /// with `in_reply_to` the number returned here.
+    pub fn request_as(&mut self, from: &str, to: &str, method: &str, body: Vec<u8>) -> u64 {
+        self.next_id += 1;
+        let local = self.next_id;
+        let envelope = Envelope {
+            request: local,
+            to: to.to_string(),
+            method: method.to_string(),
+            body,
+            ..Envelope::default()
+        };
+        self.route_request(from, envelope::app_of(from).to_string(), Kind::View, 0, envelope);
+        local
+    }
+
+    /// Answers a host call: `method` is `ok`, `error` or `next` (more follow).
+    pub fn host_reply(&mut self, id: u64, method: &str, body: Vec<u8>) {
+        self.reply(HOST, id, method, body);
+    }
+
+    pub fn host_fail(&mut self, id: u64, why: &str) {
+        self.reply(HOST, id, ERROR, psio::to_pssz(&why.to_string()));
+    }
+
+    /// Whether a host call is still wanted (its asker has not ended).
+    pub fn is_open(&self, id: u64) -> bool {
+        self.pending.contains_key(&id)
+    }
+
+    fn fail(&mut self, id: u64, why: &str) {
+        let Some(callee) = self.pending.get(&id).map(|p| p.callee.clone()) else { return };
+        self.reply(&callee, id, ERROR, psio::to_pssz(&why.to_string()));
+    }
+
+    /// A reply from `from` to the open request `id`.
+    fn reply(&mut self, from: &str, id: u64, method: &str, body: Vec<u8>) {
+        let Some(pending) = self.pending.get(&id) else {
+            self.counters.stale_replies += 1;
+            return;
+        };
+        if pending.callee != from {
+            // Not the one that was asked.
+            self.counters.refused += 1;
+            return;
+        }
+        // The broker's own question to the fuel app.
+        if self.fuel_waits.contains_key(&id) {
+            if method != NEXT {
+                self.fuel_answered(id, method == OK);
+            }
+            return;
+        }
+        // "The user has to decide first, in my app's view": if that view
+        // is being presented, the request waits here for the decision and
+        // is then delivered to the callee once more. Its requester hears
+        // nothing meanwhile, and does nothing special.
+        if method == ERROR && !pending.redelivered && pending.call.is_some() {
+            let text = psio::from_pssz::<String>(&body).unwrap_or_default();
+            let error = psibase_client_plugin::Error::new(text);
+            if let Some((app, request)) = error.needed() {
+                if app == from && self.presentations.contains_key(&(app.to_string(), request.to_string())) {
+                    let request = request.to_string();
+                    let deadline = self.now + PRESENTATION_TIMEOUT_MS;
+                    let pending = self.pending.get_mut(&id).unwrap();
+                    pending.parked = Some(request);
+                    pending.deadline = deadline;
+                    self.hold(id, deadline);
+                    return;
+                }
+            }
+        }
+        let pending = if method == NEXT { pending.clone() } else { self.pending.remove(&id).unwrap() };
+        match self.members.get(&pending.requester) {
+            Some(member) => {
+                if member.instance != pending.requester_instance {
+                    self.pending.remove(&id);
+                    self.counters.stale_replies += 1;
+                    return;
+                }
+                let envelope = Envelope {
+                    instance: member.instance,
+                    in_reply_to: Some(pending.local),
+                    from: from.to_string(),
+                    to: pending.requester.clone(),
+                    method: method.to_string(),
+                    body,
+                    ..Envelope::default()
+                };
+                self.hand(&pending.requester, envelope);
+            }
+            None => self.outside.push(Outside {
+                to: pending.requester,
+                from: from.to_string(),
+                in_reply_to: Some(pending.local),
+                method: method.to_string(),
+                body,
+            }),
+        }
+    }
+
+    /// The request `id` waits for the user's decision in another app's
+    /// view. Neither it nor the requests it was made for (whoever asked
+    /// for what led to it, up to the view that started it) are timed as
+    /// requests between modules while that lasts: each gets the time a
+    /// decision may take, and each requester that is a module is told
+    /// (`held`), so that its own clock stops too. They are timed again
+    /// when the presentation ends ([`Broker::end_presentation`]).
+    fn hold(&mut self, id: u64, deadline: u64) {
+        let mut at = Some(id);
+        let mut told = Vec::new();
+        for _ in 0..32 {
+            let Some(pending) = at.and_then(|id| self.pending.get_mut(&id)) else { break };
+            if pending.deadline != 0 {
+                pending.deadline = pending.deadline.max(deadline);
+            }
+            pending.held = true;
+            told.push((pending.requester.clone(), pending.requester_instance, pending.local));
+            at = pending.parent;
+        }
+        for (requester, instance, local) in told {
+            let envelope = Envelope {
+                instance,
+                in_reply_to: Some(local),
+                from: HOST.to_string(),
+                to: requester.clone(),
+                method: HELD.to_string(),
+                ..Envelope::default()
+            };
+            // (An outside requester has no clock of the broker's kind.)
+            self.hand(&requester, envelope);
+        }
+    }
+
+    fn refuse(&mut self, sender: &str, instance: u64, envelope: &Envelope, why: &str) {
+        self.counters.refused += 1;
+        if envelope.request == 0 {
+            self.log.push(format!("{sender}: {} to {} refused: {why}", envelope.method, envelope.to));
+            return;
+        }
+        let reply = Outside {
+            to: sender.to_string(),
+            from: HOST.to_string(),
+            in_reply_to: Some(envelope.request),
+            method: ERROR.to_string(),
+            body: psio::to_pssz(&why.to_string()),
+        };
+        if self.members.contains_key(sender) {
+            let envelope = Envelope {
+                instance,
+                in_reply_to: reply.in_reply_to,
+                from: reply.from,
+                to: reply.to,
+                method: reply.method,
+                body: reply.body,
+                ..Envelope::default()
+            };
+            self.hand(sender, envelope);
+        } else {
+            self.outside.push(reply);
+        }
+    }
+
+    /// The view's request at the root of the chain the open request
+    /// `serving` belongs to: see [`HostCall::root`].
+    fn root_of(&self, serving: Option<u64>) -> u64 {
+        let Some(mut id) = serving else { return 0 };
+        // A chain is as deep as plugins call plugins; the bound is against a loop that cannot be.
+        for _ in 0..64 {
+            let Some(pending) = self.pending.get(&id) else { return 0 };
+            match pending.parent {
+                Some(up) => id = up,
+                None => return if envelope::is_view(&pending.requester) { pending.local } else { 0 },
+            }
+        }
+        0
+    }
+
+    /// Routes a request or notification from `sender`.
+    fn route_request(&mut self, sender: &str, app: String, kind: Kind, instance: u64, envelope: Envelope) {
+        // On whose behalf: a view's requests are its own app's; a plugin's
+        // are whoever's the request it is serving was.
+        let origin = match kind {
+            Kind::View => app.clone(),
+            Kind::Plugin => envelope
+                .on_behalf_of
+                .and_then(|id| self.pending.get(&id))
+                .filter(|p| p.callee == sender)
+                .map(|p| p.origin.clone())
+                .unwrap_or_else(|| app.clone()),
+        };
+        // The request the sender is serving, if it says one that is its own.
+        let serving = envelope.on_behalf_of.filter(|id| self.pending.get(id).map_or(false, |p| p.callee == sender));
+        let root = self.root_of(serving);
+        let to = envelope.to.clone();
+        if to == HOST && envelope.request == 0 && envelope.method == envelope::CANCEL {
+            // A request of the sender's own that it no longer wants (a
+            // stream it let go of): forgotten here, so that what still
+            // comes for it is dropped, and the host is told to stop.
+            let Ok(local) = psio::from_pssz::<u64>(&envelope.body) else { return };
+            let found = self
+                .pending
+                .iter()
+                .find(|(_, p)| p.requester == sender && p.requester_instance == instance && p.local == local && p.callee == HOST)
+                .map(|(id, _)| *id);
+            if let Some(id) = found {
+                self.pending.remove(&id);
+                self.host_calls.push(HostCall {
+                    id,
+                    from: sender.to_string(),
+                    app,
+                    kind,
+                    origin,
+                    root,
+                    method: CANCELLED.to_string(),
+                    body: Vec::new(),
+                    notification: true,
+                    confirm: false,
+                });
+            }
+            return;
+        }
+        if to == HOST {
+            let notification = envelope.request == 0;
+            let mut id = 0;
+            if !notification {
+                self.next_id += 1;
+                id = self.next_id;
+                self.pending.insert(
+                    id,
+                    Pending {
+                        requester: sender.to_string(),
+                        requester_instance: instance,
+                        local: envelope.request,
+                        callee: HOST.to_string(),
+                        origin: origin.clone(),
+                        deadline: 0,
+                        parent: serving,
+                        call: None,
+                        parked: None,
+                        held: false,
+                        redelivered: false,
+                    },
+                );
+            }
+            let call = HostCall {
+                id,
+                from: sender.to_string(),
+                app,
+                kind,
+                origin,
+                root,
+                method: envelope.method,
+                body: envelope.body,
+                notification,
+                confirm: false,
+            };
+            // Transactions are the broker's own: who may add what is policy.
+            if kind == Kind::Plugin && matches!(call.method.as_str(), "submit" | "submit_under" | "tx_open" | "tx_add" | "tx_submit" | "tx_drop") {
+                return self.transaction(call, instance, serving);
+            }
+            // A plugin's runtime says its state changed: the landing
+            // page's plugin is told which app's, by the broker's word, so
+            // that it asks that app's card again (nothing polls). Nobody
+            // else is told, and nothing is told when no landing page runs.
+            if kind == Kind::Plugin && call.notification && call.method == psibase_client_plugin::card::CHANGED {
+                let landing = psibase_client_plugin::card::LANDING;
+                if call.app != landing {
+                    if let Some(instance) = self.instance_of(landing).filter(|_| self.has(landing)) {
+                        let told = Envelope {
+                            instance,
+                            from: call.from.clone(),
+                            to: landing.to_string(),
+                            method: psibase_client_plugin::card::CHANGED.to_string(),
+                            body: psio::to_pssz(&(call.app.clone(),)),
+                            ..Envelope::default()
+                        };
+                        self.hand(landing, told);
+                    }
+                }
+                return;
+            }
+            // Presenting a view is the broker's too: whose, and for whom.
+            if matches!(call.method.as_str(), "present" | "dismiss") {
+                return self.presentation(call, serving);
+            }
+            self.host_calls.push(call);
+            return;
+        }
+        if to == VIEWS {
+            // An event: from a plugin to its own app's views, nobody else's.
+            if kind != Kind::Plugin || envelope.request != 0 {
+                return self.refuse(sender, instance, &envelope, "only a plugin's events go to views");
+            }
+            let view = envelope::view_address(&app);
+            if self.listening.contains(&app) {
+                self.outside.push(Outside {
+                    to: view.clone(),
+                    from: sender.to_string(),
+                    in_reply_to: None,
+                    method: envelope.method.clone(),
+                    body: envelope.body.clone(),
+                });
+            }
+            if let Some(view_instance) = self.instance_of(&view) {
+                let event = Envelope {
+                    instance: view_instance,
+                    from: sender.to_string(),
+                    to: view.clone(),
+                    method: envelope.method,
+                    body: envelope.body,
+                    ..Envelope::default()
+                };
+                self.hand(&view, event);
+            }
+            return;
+        }
+        // The vault is nobody's to address: only the broker has something
+        // sent to it (`sign`).
+        if to == VAULT {
+            return self.refuse(sender, instance, &envelope, "the vault is not a module's to reach: only the broker talks to it");
+        }
+        // To an app's plugin.
+        if envelope::is_view(&to) || to.is_empty() {
+            return self.refuse(sender, instance, &envelope, "a view is not called; its plugin emits events to it");
+        }
+        if kind == Kind::View && to != app {
+            return self.refuse(sender, instance, &envelope, "a view talks only to its own app's plugin");
+        }
+        if !self.has(&to) {
+            // Before anything is fetched for a name a module gave: it must be an account's.
+            if !valid_app(&to) {
+                return self.refuse(sender, instance, &envelope, &format!("{to:?} is not an account's name"));
+            }
+            // Loaded when first addressed.
+            let loaded = match self.loader.as_mut() {
+                Some(loader) => loader(&to),
+                None => Err(anyhow::anyhow!("no client plugin {to}")),
+            };
+            match loaded {
+                Ok(module) => {
+                    self.add_plugin(&to, module);
+                }
+                Err(error) => return self.refuse(sender, instance, &envelope, &format!("{error:#}")),
+            }
+        }
+        let Some(target_instance) = self.instance_of(&to) else { return };
+        let mut id = 0;
+        if envelope.request != 0 {
+            self.next_id += 1;
+            id = self.next_id;
+            self.pending.insert(
+                id,
+                Pending {
+                    requester: sender.to_string(),
+                    requester_instance: instance,
+                    local: envelope.request,
+                    callee: to.clone(),
+                    origin: origin.clone(),
+                    deadline: self.now + REQUEST_TIMEOUT_MS,
+                    parent: serving,
+                    call: Some((envelope.method.clone(), envelope.body.clone())),
+                    parked: None,
+                    held: false,
+                    redelivered: false,
+                },
+            );
+        }
+        let delivered = Envelope {
+            instance: target_instance,
+            request: id,
+            in_reply_to: None,
+            from: sender.to_string(),
+            to: to.clone(),
+            method: envelope.method,
+            body: envelope.body,
+            on_behalf_of: None,
+            origin: Some(origin),
+        };
+        self.hand(&to, delivered);
+    }
+
+    /// `present` and `dismiss`: a plugin has its own app's view brought to
+    /// the front for a decision, and says when the decision is made.
+    fn presentation(&mut self, mut call: HostCall, serving: Option<u64>) {
+        let id = call.id;
+        let answer = |broker: &mut Broker, result: std::result::Result<(), String>| {
+            if id != 0 {
+                match result {
+                    Ok(()) => broker.reply(HOST, id, OK, Vec::new()),
+                    Err(why) => broker.reply(HOST, id, ERROR, psio::to_pssz(&why)),
+                }
+            }
+        };
+        if call.kind != Kind::Plugin {
+            self.counters.refused += 1;
+            return answer(self, Err("a view is presented at its plugin's asking, not its own".to_string()));
+        }
+        if call.method == "present" {
+            let Ok(a) = psio::from_pssz::<args::present>(&call.body) else {
+                return answer(self, Err("present: bad arguments".to_string()));
+            };
+            // Who asked: the sender of the request the plugin is serving,
+            // by the broker's own record of it. (None: the plugin's own.)
+            let asker = serving
+                .and_then(|r| self.pending.get(&r))
+                .map(|p| envelope::app_of(&p.requester).to_string())
+                .unwrap_or_else(|| call.app.clone());
+            let presentation = Presentation {
+                // A plugin presents its OWN app's view: there is no way to name another.
+                app: call.app.clone(),
+                route: a.route,
+                request: a.request.clone(),
+                asker,
+                origin: call.origin.clone(),
+            };
+            self.presentations.insert((call.app.clone(), a.request), presentation.clone());
+            // The host shows it, and answers whether it could.
+            call.method = PRESENT.to_string();
+            call.body = psio::to_pssz(&presentation);
+            self.host_calls.push(call);
+            return;
+        }
+        let Ok(a) = psio::from_pssz::<args::dismiss>(&call.body) else {
+            return answer(self, Err("dismiss: bad arguments".to_string()));
+        };
+        self.end_presentation(&call.app.clone(), &a.request);
+        // The host goes back to what was in front.
+        let app = call.app.clone();
+        self.host_calls.push(HostCall {
+            id: 0,
+            notification: true,
+            method: DISMISS.to_string(),
+            body: psio::to_pssz(&Presentation { app, request: a.request, ..Presentation::default() }),
+            ..call
+        });
+        answer(self, Ok(()));
+    }
+
+    /// A presentation is over (its plugin said so, or the host could not
+    /// show it): the requests that waited for it are delivered to the
+    /// plugin once more, as they were.
+    pub fn end_presentation(&mut self, app: &str, request: &str) {
+        if self.presentations.remove(&(app.to_string(), request.to_string())).is_none() {
+            return;
+        }
+        let Some(instance) = self.instance_of(app) else { return };
+        let now = self.now;
+        let mut again = Vec::new();
+        for (id, pending) in self.pending.iter_mut() {
+            if pending.callee == app && pending.parked.as_deref() == Some(request) {
+                pending.parked = None;
+                pending.redelivered = true;
+                pending.deadline = now + REQUEST_TIMEOUT_MS;
+                if let Some((method, body)) = pending.call.clone() {
+                    again.push(Envelope {
+                        instance,
+                        request: *id,
+                        in_reply_to: None,
+                        from: pending.requester.clone(),
+                        to: app.to_string(),
+                        method,
+                        body,
+                        on_behalf_of: None,
+                        origin: Some(pending.origin.clone()),
+                    });
+                }
+            }
+        }
+        again.sort_by_key(|e| e.request);
+        // What was held for it is a request between modules again, with a
+        // request's time from now (unless something else still holds it).
+        let mut still = std::collections::HashSet::new();
+        for (id, pending) in self.pending.iter() {
+            if pending.parked.is_some() {
+                let mut at = Some(*id);
+                for _ in 0..32 {
+                    let Some(id) = at else { break };
+                    still.insert(id);
+                    at = self.pending.get(&id).and_then(|p| p.parent);
+                }
+            }
+        }
+        for (id, pending) in self.pending.iter_mut() {
+            if pending.held && !still.contains(id) {
+                pending.held = false;
+                if pending.deadline != 0 {
+                    pending.deadline = now + REQUEST_TIMEOUT_MS;
+                }
+            }
+        }
+        for envelope in again {
+            self.hand(app, envelope);
+        }
+    }
+
+    /// Whether the request `id` is `ancestor` or was made, however
+    /// indirectly, while serving it.
+    fn descends(&self, id: Option<u64>, ancestor: u64) -> bool {
+        let mut at = id;
+        for _ in 0..32 {
+            match at {
+                Some(id) if id == ancestor => return true,
+                Some(id) => at = self.pending.get(&id).and_then(|p| p.parent),
+                None => return false,
+            }
+        }
+        false
+    }
+
+    /// A transaction ends with the request its opener was serving, and with
+    /// the opener.
+    fn sweep_transactions(&mut self) {
+        let (pending, members) = (&self.pending, &self.members);
+        self.txs.retain(|_, tx| {
+            tx.request.map_or(true, |r| pending.contains_key(&r))
+                // (The broker's own, held for the fuel app: it ends with its request.)
+                && (tx.opener == HOST || members.get(&tx.opener).map_or(false, |m| !m.dead && m.instance == tx.opener_instance))
+        });
+    }
+
+    /// The transaction services: `submit` (one plugin's actions, at once),
+    /// and `tx_open`, `tx_add`, `tx_submit`, `tx_drop` (one transaction
+    /// that several plugins add to).
+    fn transaction(&mut self, call: HostCall, instance: u64, serving: Option<u64>) {
+        self.sweep_transactions();
+        let id = call.id;
+        let result = self.transaction_step(call, instance, serving);
+        if id == 0 {
+            return;
+        }
+        match result {
+            Ok(Some(body)) => self.reply(HOST, id, OK, body),
+            // Handed to the driver: it answers.
+            Ok(None) => {}
+            Err(why) => self.reply(HOST, id, ERROR, psio::to_pssz(&why)),
+        }
+    }
+
+    fn transaction_step(&mut self, call: HostCall, instance: u64, serving: Option<u64>) -> std::result::Result<Option<Vec<u8>>, String> {
+        let bad = |e: psio::pssz::PsszError| format!("{}: bad arguments: {e}", call.method);
+        let stamp = |service: &str, actions: Vec<psibase_client_plugin::host::Action>| -> Vec<TxAction> {
+            actions.into_iter().map(|a| TxAction { service: service.to_string(), method: a.method, data: a.data }).collect()
+        };
+        const GONE: &str = "no such transaction (it ends with the request it was opened for)";
+        match call.method.as_str() {
+            "submit" => {
+                let a: args::submit = psio::from_pssz(&call.body).map_err(bad)?;
+                let actions = stamp(&call.app, a.actions);
+                self.hand_to_driver(call, actions, false)
+            }
+            "submit_under" => {
+                // The plugin holds the user's earlier word for it (a
+                // standing permission). Its actions are its own service's
+                // only, which is all a plugin can vouch for.
+                let a: args::submit_under = psio::from_pssz(&call.body).map_err(bad)?;
+                self.log.push(format!("{}: a transaction under a permission given before: {}", call.app, a.permission));
+                let actions = stamp(&call.app, a.actions);
+                self.hand_to_driver(call, actions, true)
+            }
+            "tx_open" => {
+                self.next_id += 1;
+                let handle = self.next_id;
+                self.txs.insert(
+                    handle,
+                    Tx { opener: call.from.clone(), opener_instance: instance, request: serving, actions: Vec::new() },
+                );
+                Ok(Some(psio::to_pssz(&handle)))
+            }
+            "tx_add" => {
+                let a: args::tx_add = psio::from_pssz(&call.body).map_err(bad)?;
+                let allowed = match self.txs.get(&a.handle) {
+                    None => return Err(GONE.to_string()),
+                    Some(tx) if tx.opener == call.from => tx.opener_instance == instance,
+                    // Another plugin: only while it serves a request that
+                    // the opener made, directly or not, for this transaction's.
+                    Some(tx) => tx.request.map_or(false, |root| serving.is_some() && self.descends(serving, root)),
+                };
+                if !allowed {
+                    self.counters.refused += 1;
+                    return Err("this transaction is not yours to add to: its opener did not ask you".to_string());
+                }
+                let tx = self.txs.get_mut(&a.handle).unwrap();
+                if tx.actions.len() + a.actions.len() > MAX_ACTIONS {
+                    return Err(format!("a transaction has at most {MAX_ACTIONS} actions"));
+                }
+                tx.actions.extend(stamp(&call.app, a.actions));
+                Ok(Some(Vec::new()))
+            }
+            "tx_submit" | "tx_drop" => {
+                let a: args::tx_drop = psio::from_pssz(&call.body).map_err(bad)?;
+                match self.txs.get(&a.handle) {
+                    None => return Err(GONE.to_string()),
+                    Some(tx) if tx.opener != call.from || tx.opener_instance != instance => {
+                        self.counters.refused += 1;
+                        return Err("only the plugin that opened a transaction submits or drops it".to_string());
+                    }
+                    Some(_) => {}
+                }
+                let tx = self.txs.remove(&a.handle).unwrap();
+                if call.method == "tx_drop" {
+                    return Ok(Some(Vec::new()));
+                }
+                self.hand_to_driver(call, tx.actions, false)
+            }
+            other => Err(format!("the host has no service `{other}`")),
+        }
+    }
+
+    fn hand_to_driver(&mut self, mut call: HostCall, actions: Vec<TxAction>, approved_before: bool) -> std::result::Result<Option<Vec<u8>>, String> {
+        if call.notification {
+            return Err("a transaction is a request: its result is awaited".to_string());
+        }
+        if self.user.is_empty() {
+            return Err(failure(kind::NOT_SIGNED_IN, "sign in first"));
+        }
+        if actions.is_empty() {
+            return Err("a transaction has actions".to_string());
+        }
+        if actions.len() > MAX_ACTIONS {
+            return Err(format!("a transaction has at most {MAX_ACTIONS} actions"));
+        }
+        // Whether the user is asked is decided by what was asked for,
+        // before anything is added for fuel.
+        let confirm = !approved_before && must_confirm(&call.origin, &call.app, &actions);
+        if let Some(wait) = self.ask_for_fuel(call, actions, confirm) {
+            self.hand_out(wait.call, wait.actions, wait.confirm);
+        }
+        Ok(None)
+    }
+
+    /// The transaction, to the driver: signed (after the user's word, if
+    /// `confirm`) and pushed.
+    fn hand_out(&mut self, mut call: HostCall, actions: Vec<TxAction>, confirm: bool) {
+        call.confirm = confirm;
+        call.method = SUBMIT.to_string();
+        call.body = psio::to_pssz(&Submit { actions });
+        self.submits.insert(call.id, false);
+        self.host_calls.push(call);
+    }
+
+    /// Asks the fuel app's plugin what it adds to this transaction. `None`:
+    /// it was asked, and the transaction waits for its answer
+    /// ([`Broker::fuel_answered`]). Otherwise nobody is asked and the
+    /// transaction is given back as it was.
+    fn ask_for_fuel(&mut self, call: HostCall, actions: Vec<TxAction>, confirm: bool) -> Option<FuelWait> {
+        let wait = FuelWait { call, actions, confirm, handle: 0 };
+        let Some(fuel) = self.fuel_app.clone() else { return Some(wait) };
+        if wait.call.app == fuel || wait.actions.iter().any(|a| a.service == fuel) || wait.actions.len() + 2 > MAX_ACTIONS {
+            return Some(wait);
+        }
+        if !self.has(&fuel) {
+            let loaded = match self.loader.as_mut() {
+                Some(loader) => loader(&fuel),
+                None => Err(anyhow::anyhow!("no client plugin {fuel}")),
+            };
+            match loaded {
+                Ok(module) => {
+                    self.add_plugin(&fuel, module);
+                }
+                Err(error) => {
+                    // Said once; nobody is asked again in this session.
+                    self.log.push(format!("fuel is not kept up: the fuel app {fuel} has no client plugin here ({error:#})"));
+                    self.fuel_app = None;
+                    return Some(wait);
+                }
+            }
+        }
+        let Some(instance) = self.instance_of(&fuel).filter(|_| self.has(&fuel)) else { return Some(wait) };
+        self.next_id += 2;
+        let (handle, id) = (self.next_id - 1, self.next_id);
+        // The broker's own transaction, open while the plugin is asked:
+        // whoever serves that request, or one made for it, may add.
+        self.txs.insert(handle, Tx { opener: HOST.to_string(), opener_instance: 0, request: Some(id), actions: Vec::new() });
+        self.pending.insert(
+            id,
+            Pending {
+                requester: HOST.to_string(),
+                requester_instance: 0,
+                local: 0,
+                callee: fuel.clone(),
+                origin: fuel.clone(),
+                deadline: self.now + FUEL_TIMEOUT_MS,
+                parent: Some(wait.call.id),
+                call: None,
+                parked: None,
+                held: false,
+                redelivered: false,
+            },
+        );
+        self.fuel_waits.insert(id, FuelWait { handle, ..wait });
+        let envelope = Envelope {
+            instance,
+            request: id,
+            in_reply_to: None,
+            from: HOST.to_string(),
+            to: fuel.clone(),
+            method: TOP_UP.to_string(),
+            body: psio::to_pssz(&(handle,)),
+            on_behalf_of: None,
+            origin: Some(fuel.clone()),
+        };
+        self.hand(&fuel, envelope);
+        None
+    }
+
+    /// The fuel app's plugin answered (or failed, or was late): the
+    /// transaction goes to the driver, with what was added for fuel first.
+    /// A failure adds nothing: keeping fuel up never fails the transaction
+    /// it travels with.
+    fn fuel_answered(&mut self, id: u64, ok: bool) {
+        let Some(wait) = self.fuel_waits.remove(&id) else { return };
+        self.pending.remove(&id);
+        let added = self.txs.remove(&wait.handle).map(|tx| tx.actions).unwrap_or_default();
+        let mut actions = wait.actions;
+        if ok && !added.is_empty() && added.len() + actions.len() <= MAX_ACTIONS {
+            self.log.push(format!(
+                "fuel: {} added before {}'s transaction",
+                added.iter().map(|a| format!("{}.{}", a.service, a.method)).collect::<Vec<_>>().join(" + "),
+                wait.call.app
+            ));
+            let mut all = added;
+            all.append(&mut actions);
+            actions = all;
+        } else if !ok {
+            self.log.push(format!("fuel: nothing added to {}'s transaction (the fuel app did not answer)", wait.call.app));
+        }
+        // Still wanted? (Its asker may have ended while the plugin was asked.)
+        if self.pending.contains_key(&wait.call.id) {
+            self.hand_out(wait.call, actions, wait.confirm);
+        }
+    }
+
+    /// The host asks for the signature of the transaction it was handed as
+    /// the host call `submit`. This is the only way anything reaches the
+    /// vault: for a transaction the broker let through (its policy on who
+    /// added what, and the user's word where it was needed, are behind
+    /// it), that is still wanted, and once.
+    pub fn sign(&mut self, submit: u64, digest: Vec<u8>) -> std::result::Result<VaultCall, String> {
+        if digest.len() != 32 {
+            return Err("what the vault signs is a transaction's digest: 32 bytes".to_string());
+        }
+        if !self.pending.contains_key(&submit) {
+            self.submits.remove(&submit);
+        }
+        match self.submits.get_mut(&submit) {
+            None => {
+                self.counters.refused += 1;
+                Err("the vault signs only a transaction the broker handed out, while it is still wanted".to_string())
+            }
+            Some(true) => {
+                self.counters.refused += 1;
+                Err("a transaction is signed once".to_string())
+            }
+            Some(asked) => {
+                *asked = true;
+                Ok(VaultCall { submit, user: self.user.clone(), digest })
+            }
+        }
+    }
+
+    /// The host asks for the signature that signs this broker's user in:
+    /// the digest of the node's sign-in transaction. No module is part of
+    /// signing in, but the vault is still reached through the broker and
+    /// by nothing else: for the user this broker is for, and once (a
+    /// session signs in once; another sign-in is another broker).
+    pub fn sign_in(&mut self, digest: Vec<u8>) -> std::result::Result<VaultCall, String> {
+        if digest.len() != 32 {
+            return Err("what the vault signs is a transaction's digest: 32 bytes".to_string());
+        }
+        if self.user.is_empty() {
+            return Err("nobody to sign in: a broker is for one user".to_string());
+        }
+        if std::mem::replace(&mut self.signed_in, true) {
+            self.counters.refused += 1;
+            return Err("a session signs in once".to_string());
+        }
+        self.log.push(format!("{} signs in", self.user));
+        Ok(VaultCall { submit: 0, user: self.user.clone(), digest })
+    }
+
+    /// Carries messages until every module waits. Returns the calls to the
+    /// host's services that came up.
+    pub fn pump(&mut self) -> Vec<HostCall> {
+        while let Some((sender, envelope)) = self.queue.pop_front() {
+            let Some(member) = self.members.get(&sender) else { continue };
+            let (app, kind, instance) = (member.app.clone(), member.kind, member.instance);
+            // Only what the current start of the module says counts.
+            if member.dead || envelope.instance != instance {
+                self.counters.refused += 1;
+                continue;
+            }
+            match envelope.in_reply_to {
+                Some(id) => self.reply(&sender, id, &envelope.method.clone(), envelope.body),
+                None => self.route_request(&sender, app, kind, instance, envelope),
+            }
+        }
+        self.sweep_transactions();
+        let pending = &self.pending;
+        self.submits.retain(|id, _| pending.contains_key(id));
+        std::mem::take(&mut self.host_calls)
+    }
+
+    /// Transactions that are open (for tests and for the curious).
+    pub fn open_transactions(&self) -> usize {
+        self.txs.len()
+    }
+
+    /// Fails the requests whose time is up. A module that is waited on by a
+    /// person is not timed: `paused_ms` is how long a question was open
+    /// since the last call, and every deadline moves by it.
+    pub fn expire(&mut self, now_ms: u64, paused_ms: u64) {
+        self.now = now_ms;
+        let mut late = Vec::new();
+        for (id, pending) in self.pending.iter_mut() {
+            if pending.deadline == 0 {
+                continue;
+            }
+            pending.deadline += paused_ms;
+            if now_ms >= pending.deadline {
+                late.push(*id);
+            }
+        }
+        late.sort_unstable();
+        for id in late {
+            self.fail(id, "timed out");
+        }
+    }
+
+    /// When the next request times out, if any is timed.
+    pub fn next_deadline(&self) -> Option<u64> {
+        self.pending.values().filter(|p| p.deadline != 0).map(|p| p.deadline).min()
+    }
+
+    pub fn take_outside(&mut self) -> Vec<Outside> {
+        std::mem::take(&mut self.outside)
+    }
+
+    pub fn open_requests(&self) -> usize {
+        self.pending.len()
+    }
+}
+
+/// Whether the user is asked before a transaction is signed. Not when the
+/// signed-in user's own view of an app asked that app's plugin, and every
+/// action is of that app's service: being signed in is the approval.
+/// Whatever crosses apps is asked: another app's view started it, or
+/// another app's plugin added to it.
+/// Whether `name` can be an app: a psibase account name, by a rule at
+/// least as strict as the chain's (`account_number_from_str`,
+/// rust/psibase_names/src/account_number.rs, and `Accounts::newAccount`):
+/// lowercase letters, digits and hyphens, at most 10 characters, not
+/// ending with a hyphen and with no two hyphens together. Stricter than
+/// the chain in three ways: it begins with a LETTER (the chain's encoding
+/// also takes a digit first), it is never a sub-account (`name+N`), and
+/// no upper case is folded. Above all it has no `/`: a member's address
+/// is its app's name, or that with `/view`, and nothing else may read as
+/// either. A host checks this before it fetches anything for a name a
+/// module gave it. Names beginning `x-` (node-local services) are refused.
+pub fn valid_app(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 10
+        && bytes[0].is_ascii_lowercase()
+        && bytes[bytes.len() - 1] != b'-'
+        && !name.contains("--")
+        && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+        // A name beginning `x-` is a node-local service: served by one
+        // operator's node, not by the chain. No client plugin is loaded
+        // from one. (Default deny; revisit only if someone needs it.)
+        && !name.starts_with("x-")
+}
+
+pub fn must_confirm(origin: &str, opener_app: &str, actions: &[TxAction]) -> bool {
+    origin != opener_app || actions.iter().any(|a| a.service != opener_app)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// A module that records what it is delivered and sends what the test
+    /// has lined up for it.
+    #[derive(Default)]
+    struct Script {
+        seen: Vec<Envelope>,
+        /// Sent after the next delivery.
+        to_send: Vec<Envelope>,
+        /// Answers every request with its own body.
+        echo: bool,
+        trap: bool,
+    }
+
+    #[derive(Clone, Default)]
+    struct Fake(Rc<RefCell<Script>>);
+
+    impl ModuleIo for Fake {
+        fn deliver(&mut self, envelope: &Envelope) -> Result<Vec<Envelope>> {
+            let mut script = self.0.borrow_mut();
+            if script.trap {
+                anyhow::bail!("unreachable executed");
+            }
+            script.seen.push(envelope.clone());
+            let mut out: Vec<Envelope> = script.to_send.drain(..).collect();
+            for e in &mut out {
+                if e.instance == 0 {
+                    e.instance = envelope.instance;
+                }
+            }
+            if script.echo && envelope.request != 0 && envelope.in_reply_to.is_none() {
+                out.push(Envelope {
+                    instance: envelope.instance,
+                    in_reply_to: Some(envelope.request),
+                    // A lie the broker must not carry.
+                    from: "host".to_string(),
+                    method: "ok".to_string(),
+                    body: envelope.body.clone(),
+                    ..Envelope::default()
+                });
+            }
+            Ok(out)
+        }
+    }
+
+    impl Fake {
+        fn seen(&self) -> Vec<Envelope> {
+            self.0.borrow().seen.clone()
+        }
+        fn last(&self) -> Envelope {
+            self.0.borrow().seen.last().cloned().expect("a delivery")
+        }
+        fn send_next(&self, envelope: Envelope) {
+            self.0.borrow_mut().to_send.push(envelope);
+        }
+        fn echo() -> Fake {
+            let fake = Fake::default();
+            fake.0.borrow_mut().echo = true;
+            fake
+        }
+    }
+
+    fn request(to: &str, method: &str, request: u64) -> Envelope {
+        Envelope { to: to.into(), method: method.into(), request, body: vec![7], ..Envelope::default() }
+    }
+
+    #[test]
+    fn login_is_the_first_message_and_says_user_service_chain() {
+        let mut broker = Broker::new("alice", "c0ffee");
+        let plugin = Fake::default();
+        broker.add_plugin("tokens2", Box::new(plugin.clone()));
+        let first = &plugin.seen()[0];
+        assert_eq!((first.from.as_str(), first.method.as_str()), ("host", "login"));
+        assert_eq!(
+            psio::from_pssz::<(String, String, String)>(&first.body).unwrap(),
+            ("alice".to_string(), "tokens2".to_string(), "c0ffee".to_string())
+        );
+        assert_eq!(first.instance, broker.instance_of("tokens2").unwrap());
+        assert_eq!(plugin.seen().len(), 1);
+    }
+
+    #[test]
+    fn a_request_is_stamped_with_its_sender_and_its_reply_finds_the_way_back() {
+        let mut broker = Broker::new("alice", "c");
+        let (view, plugin) = (Fake::default(), Fake::echo());
+        broker.add_plugin("tokens2", Box::new(plugin.clone()));
+        // The view claims to be somebody else.
+        view.send_next(Envelope { from: "symbol".into(), ..request("tokens2", "summary", 5) });
+        broker.add_view("tokens2", Box::new(view.clone()));
+        assert!(broker.pump().is_empty());
+        let got = plugin.last();
+        assert_eq!((got.from.as_str(), got.method.as_str()), ("tokens2/view", "summary"));
+        assert_eq!(got.origin.as_deref(), Some("tokens2"));
+        // The reply reaches the view under the number the view chose, from
+        // the plugin (not from "host", as the plugin wrote).
+        let reply = view.last();
+        assert_eq!((reply.in_reply_to, reply.from.as_str(), reply.body.as_slice()), (Some(5), "tokens2", &[7u8][..]));
+        assert_eq!(broker.open_requests(), 0);
+    }
+
+    #[test]
+    fn a_view_talks_only_to_its_own_apps_plugin() {
+        let mut broker = Broker::new("alice", "c");
+        let (view, symbol) = (Fake::default(), Fake::echo());
+        broker.add_plugin("symbol", Box::new(symbol.clone()));
+        view.send_next(request("symbol", "price", 1));
+        broker.add_view("tokens2", Box::new(view.clone()));
+        broker.pump();
+        assert_eq!(symbol.seen().len(), 1, "only its login");
+        let reply = view.last();
+        assert_eq!((reply.in_reply_to, reply.method.as_str()), (Some(1), "error"));
+        assert!(psio::from_pssz::<String>(&reply.body).unwrap().contains("only to its own app"));
+        // Nor may a view send an event, or call another view.
+        view.send_next(Envelope { to: "view".into(), method: "balance_changed".into(), ..Envelope::default() });
+        broker.notify("tokens2/view", "key", vec![]);
+        broker.pump();
+        assert_eq!(broker.counters.refused, 2);
+    }
+
+    #[test]
+    fn a_plugin_reaches_another_and_the_origin_is_the_view_that_started_it() {
+        let mut broker = Broker::new("alice", "c");
+        let (view, tokens, symbol) = (Fake::default(), Fake::default(), Fake::echo());
+        broker.add_plugin("tokens2", Box::new(tokens.clone()));
+        broker.add_plugin("symbol", Box::new(symbol.clone()));
+        view.send_next(request("tokens2", "buy_symbol", 1));
+        broker.add_view("tokens2", Box::new(view.clone()));
+        broker.pump();
+        let incoming = tokens.last();
+        // tokens2 asks symbol while serving the view's request...
+        tokens.send_next(Envelope { on_behalf_of: Some(incoming.request), ..request("symbol", "price", 9) });
+        broker.notify("tokens2", "poke", vec![]);
+        broker.pump();
+        let at_symbol = symbol.seen()[1].clone();
+        assert_eq!((at_symbol.from.as_str(), at_symbol.origin.as_deref()), ("tokens2", Some("tokens2")));
+        // ...and on its own account when it names no request (or one that
+        // is not its to serve).
+        tokens.send_next(Envelope { on_behalf_of: Some(9999), ..request("symbol", "price", 10) });
+        broker.notify("tokens2", "poke", vec![]);
+        broker.pump();
+        assert_eq!(symbol.last().origin.as_deref(), Some("tokens2"));
+
+        // A different app's view starts a chain through its own plugin.
+        let (shop_view, shop) = (Fake::default(), Fake::default());
+        broker.add_plugin("shop", Box::new(shop.clone()));
+        shop_view.send_next(request("shop", "checkout", 1));
+        broker.add_view("shop", Box::new(shop_view.clone()));
+        broker.pump();
+        shop.send_next(Envelope { on_behalf_of: Some(shop.last().request), ..request("symbol", "price", 3) });
+        broker.notify("shop", "poke", vec![]);
+        broker.pump();
+        let got = symbol.last();
+        assert_eq!((got.from.as_str(), got.origin.as_deref()), ("shop", Some("shop")));
+    }
+
+    #[test]
+    fn a_plugins_event_goes_to_its_own_views_only() {
+        let mut broker = Broker::new("alice", "c");
+        let (tokens, tokens_view, shop_view) = (Fake::default(), Fake::default(), Fake::default());
+        broker.add_plugin("tokens2", Box::new(tokens.clone()));
+        broker.add_view("tokens2", Box::new(tokens_view.clone()));
+        broker.add_view("shop", Box::new(shop_view.clone()));
+        tokens.send_next(Envelope { to: "view".into(), method: "synced".into(), ..Envelope::default() });
+        broker.notify("tokens2", "poke", vec![]);
+        broker.pump();
+        assert_eq!((tokens_view.last().from.as_str(), tokens_view.last().method.as_str()), ("tokens2", "synced"));
+        assert_eq!(shop_view.seen().len(), 1);
+    }
+
+    #[test]
+    fn a_request_times_out_and_the_late_reply_is_dropped() {
+        let mut broker = Broker::new("alice", "c");
+        let (view, plugin) = (Fake::default(), Fake::default());
+        broker.add_plugin("tokens2", Box::new(plugin.clone()));
+        view.send_next(request("tokens2", "history", 4));
+        broker.add_view("tokens2", Box::new(view.clone()));
+        broker.pump();
+        let asked = plugin.last();
+        broker.expire(REQUEST_TIMEOUT_MS - 1, 0);
+        assert_eq!(view.seen().len(), 1);
+        // A question was open for 10 s of that: the request has 10 s more.
+        broker.expire(REQUEST_TIMEOUT_MS + 5_000, 10_000);
+        assert_eq!(view.seen().len(), 1);
+        broker.expire(REQUEST_TIMEOUT_MS + 10_000, 0);
+        let reply = view.last();
+        assert_eq!((reply.in_reply_to, reply.method.as_str()), (Some(4), "error"));
+        assert_eq!(psio::from_pssz::<String>(&reply.body).unwrap(), "timed out");
+        // The plugin answers after all.
+        plugin.send_next(Envelope { in_reply_to: Some(asked.request), method: "ok".into(), ..Envelope::default() });
+        broker.notify("tokens2", "poke", vec![]);
+        broker.pump();
+        assert_eq!(view.seen().len(), 2);
+        assert_eq!(broker.counters.stale_replies, 1);
+    }
+
+    #[test]
+    fn what_an_ended_instance_asked_is_never_answered_to_its_successor() {
+        let mut broker = Broker::new("alice", "c");
+        let (view, plugin) = (Fake::default(), Fake::default());
+        broker.add_plugin("tokens2", Box::new(plugin.clone()));
+        view.send_next(request("tokens2", "history", 4));
+        broker.add_view("tokens2", Box::new(view.clone()));
+        broker.pump();
+        let asked = plugin.last();
+        // The view is started again (an upgrade): a new instance.
+        let view2 = Fake::default();
+        broker.add_view("tokens2", Box::new(view2.clone()));
+        plugin.send_next(Envelope { in_reply_to: Some(asked.request), method: "ok".into(), ..Envelope::default() });
+        broker.notify("tokens2", "poke", vec![]);
+        broker.pump();
+        assert_eq!(view2.seen().len(), 1, "only its login");
+        assert_eq!(broker.counters.stale_replies, 1);
+        // And a message that names an old instance is not carried.
+        view2.send_next(Envelope { instance: 1, ..request("tokens2", "summary", 1) });
+        broker.notify("tokens2/view", "key", vec![]);
+        broker.pump();
+        assert_eq!(broker.counters.refused, 1);
+    }
+
+    #[test]
+    fn a_module_that_traps_fails_the_requests_it_was_to_answer() {
+        let mut broker = Broker::new("alice", "c");
+        let (view, plugin) = (Fake::default(), Fake::default());
+        broker.add_plugin("tokens2", Box::new(plugin.clone()));
+        plugin.0.borrow_mut().trap = true;
+        view.send_next(request("tokens2", "summary", 2));
+        broker.add_view("tokens2", Box::new(view.clone()));
+        broker.pump();
+        let reply = view.last();
+        assert_eq!((reply.in_reply_to, reply.method.as_str()), (Some(2), "error"));
+        assert!(!broker.has("tokens2"));
+    }
+
+    #[test]
+    fn host_calls_come_out_and_their_answers_go_back_also_as_a_stream() {
+        let mut broker = Broker::new("alice", "c");
+        let plugin = Fake::default();
+        plugin.send_next(request("host", "subscribe", 3));
+        broker.add_plugin("tokens2", Box::new(plugin.clone()));
+        let calls = broker.pump();
+        assert_eq!(calls.len(), 1);
+        assert_eq!((calls[0].from.as_str(), calls[0].method.as_str(), calls[0].kind), ("tokens2", "subscribe", Kind::Plugin));
+        broker.host_reply(calls[0].id, "next", vec![1]);
+        broker.host_reply(calls[0].id, "next", vec![2]);
+        assert_eq!(plugin.seen().len(), 3);
+        assert!(broker.is_open(calls[0].id));
+        broker.host_fail(calls[0].id, "the connection dropped");
+        assert_eq!((plugin.last().in_reply_to, plugin.last().method.as_str()), (Some(3), "error"));
+        assert!(!broker.is_open(calls[0].id));
+        broker.host_reply(calls[0].id, "next", vec![3]);
+        assert_eq!(broker.counters.stale_replies, 1);
+    }
+
+    #[test]
+    fn a_plugins_changed_state_is_told_to_the_landing_pages_plugin_and_to_nobody_else() {
+        let mut broker = Broker::new("alice", "c");
+        let (tokens, www, shop) = (Fake::default(), Fake::default(), Fake::default());
+        broker.add_plugin("tokens2", Box::new(tokens.clone()));
+        broker.add_plugin("shop", Box::new(shop.clone()));
+        let changed = || Envelope { to: "host".into(), method: "card_changed".into(), ..Envelope::default() };
+        // No landing page runs: it goes nowhere, and is no host call.
+        tokens.send_next(changed());
+        assert!(poke(&mut broker, "tokens2").is_empty());
+        broker.add_plugin("www", Box::new(www.clone()));
+        tokens.send_next(changed());
+        assert!(poke(&mut broker, "tokens2").is_empty(), "the driver is not asked anything");
+        let told = www.last();
+        assert_eq!((told.from.as_str(), told.method.as_str(), told.request), ("tokens2", "card_changed", 0));
+        assert_eq!(psio::from_pssz::<(String,)>(&told.body).unwrap().0, "tokens2", "which app: the broker's word");
+        assert!(shop.seen().iter().all(|e| e.method != "card_changed"));
+        // The landing page's own changes are not told to itself.
+        let before = www.seen().len();
+        www.send_next(changed());
+        poke(&mut broker, "www");
+        assert_eq!(www.seen().iter().filter(|e| e.method == "card_changed").count(), 1);
+        assert!(www.seen().len() > before);
+    }
+
+    #[test]
+    fn a_stream_its_asker_let_go_of_is_cancelled_at_the_host() {
+        let mut broker = Broker::new("alice", "c");
+        let plugin = Fake::default();
+        plugin.send_next(request("host", "subscribe", 3));
+        broker.add_plugin("tokens2", Box::new(plugin.clone()));
+        let calls = broker.pump();
+        let subscription = calls[0].id;
+        // Somebody else's number, or a number that is nobody's: nothing.
+        plugin.send_next(Envelope { to: "host".into(), method: "cancel".into(), body: psio::to_pssz(&99u64), ..Envelope::default() });
+        assert!(poke(&mut broker, "tokens2").is_empty());
+        assert!(broker.is_open(subscription));
+        plugin.send_next(Envelope { to: "host".into(), method: "cancel".into(), body: psio::to_pssz(&3u64), ..Envelope::default() });
+        let calls = poke(&mut broker, "tokens2");
+        assert_eq!((calls[0].method.as_str(), calls[0].id, calls[0].notification), (CANCELLED, subscription, true));
+        assert!(!broker.is_open(subscription));
+        // What the host still sends for it is dropped.
+        broker.host_reply(subscription, "next", vec![1]);
+        assert_eq!(broker.counters.stale_replies, 1);
+    }
+
+    #[test]
+    fn a_plugin_is_loaded_when_first_addressed_and_an_outside_caller_is_answered() {
+        let mut broker = Broker::new("alice", "c");
+        let loaded = Rc::new(RefCell::new(Vec::new()));
+        let log = loaded.clone();
+        broker.set_loader(Box::new(move |service| {
+            log.borrow_mut().push(service.to_string());
+            if service == "tokens2" {
+                Ok(Box::new(Fake::echo()) as Box<dyn ModuleIo>)
+            } else {
+                anyhow::bail!("{service} has no client plugin")
+            }
+        }));
+        let id = broker.request_as("tokens2/view", "tokens2", "summary", vec![1]);
+        broker.pump();
+        let out = broker.take_outside();
+        assert_eq!((out[0].in_reply_to, out[0].method.as_str(), out[0].body.as_slice()), (Some(id), "ok", &[1u8][..]));
+        // As a view it reaches its own app only.
+        let id = broker.request_as("tokens2/view", "nosuch", "x", vec![]);
+        broker.pump();
+        let out = broker.take_outside();
+        assert_eq!((out[0].in_reply_to, out[0].method.as_str()), (Some(id), "error"));
+        assert_eq!(*loaded.borrow(), ["tokens2"]);
+    }
+
+    // ---- transactions ----
+
+    use psibase_client_plugin::host::Action;
+
+    fn host_request(method: &str, request: u64, body: Vec<u8>, serving: u64) -> Envelope {
+        Envelope { to: "host".into(), method: method.into(), request, body, on_behalf_of: Some(serving), ..Envelope::default() }
+    }
+
+    fn action(method: &str) -> Vec<Action> {
+        vec![Action { method: method.into(), data: vec![1, 2] }]
+    }
+
+    /// Delivers something to `module` so that what the test lined up is sent.
+    fn poke(broker: &mut Broker, address: &str) -> Vec<HostCall> {
+        broker.notify(address, "poke", vec![]);
+        broker.pump()
+    }
+
+    #[test]
+    fn a_users_own_view_on_its_own_service_is_not_asked_and_the_service_is_the_brokers() {
+        let mut broker = Broker::new("alice", "c");
+        let (view, tokens) = (Fake::default(), Fake::default());
+        broker.add_plugin("tokens2", Box::new(tokens.clone()));
+        view.send_next(request("tokens2", "send", 1));
+        broker.add_view("tokens2", Box::new(view.clone()));
+        broker.pump();
+        let serving = tokens.last().request;
+        tokens.send_next(host_request("submit", 7, psio::to_pssz(&(action("credit"),)), serving));
+        let calls = poke(&mut broker, "tokens2");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].method, SUBMIT);
+        assert!(!calls[0].confirm, "signed in is the approval");
+        let submit: Submit = psio::from_pssz(&calls[0].body).unwrap();
+        assert_eq!(submit.actions, [TxAction { service: "tokens2".into(), method: "credit".into(), data: vec![1, 2] }]);
+    }
+
+    #[test]
+    fn a_module_is_started_only_under_an_accounts_name() {
+        let mut broker = Broker::new("alice", "c");
+        // A plugin under a name of a view's form would be taken for a view,
+        // and its requests for a page's.
+        for name in ["a/view", "tokens2/view", "", "a/b", "Tokens2", "tokens2 ", "-a", "a-", "1a", "a.b", "abcdefghijk", "abcdefghijklmnopqr", "a--b", "a+1", "x-events", "x-admin", "x-"] {
+            assert!(!valid_app(name), "{name:?}");
+            assert!(!broker.add_plugin(name, Box::new(Fake::default())), "plugin {name:?}");
+            assert!(!broker.add_view(name, Box::new(Fake::default())), "view {name:?}");
+            assert!(!broker.has(name) && !broker.has(&envelope::view_address(name)));
+        }
+        for name in ["a", "tokens2", "auth-sig", "x", "xa-b", "abcdefghij", "common-api", "a-b-c"] {
+            assert!(valid_app(name), "{name:?}");
+        }
+        assert!(broker.add_plugin("tokens2", Box::new(Fake::default())));
+        assert!(broker.add_view("tokens2", Box::new(Fake::default())));
+        assert!(broker.has("tokens2") && broker.has("tokens2/view"));
+    }
+
+    #[test]
+    fn a_host_call_names_the_views_request_at_the_root_of_its_chain() {
+        let mut broker = Broker::new("alice", "c");
+        let (tokens, symbol) = (Fake::default(), Fake::default());
+        broker.add_plugin("tokens2", Box::new(tokens.clone()));
+        broker.add_plugin("symbol", Box::new(symbol.clone()));
+        broker.pump();
+        // Two requests from outside, as two pages of one app make them.
+        let first = broker.request_as("tokens2/view", "tokens2", "send", vec![]);
+        broker.pump();
+        let serving_first = tokens.last().request;
+        let second = broker.request_as("tokens2/view", "tokens2", "send", vec![]);
+        broker.pump();
+        let serving_second = tokens.last().request;
+        assert_ne!(first, second);
+        // The plugin submits for the SECOND while the first is still open:
+        // the host call says which of them it answers.
+        tokens.send_next(host_request("submit", 7, psio::to_pssz(&(action("credit"),)), serving_second));
+        let calls = poke(&mut broker, "tokens2");
+        assert_eq!((calls[0].method.as_str(), calls[0].root, calls[0].origin.as_str()), (SUBMIT, second, "tokens2"));
+        tokens.send_next(host_request("submit", 8, psio::to_pssz(&(action("credit"),)), serving_first));
+        let calls = poke(&mut broker, "tokens2");
+        assert_eq!(calls[0].root, first);
+        // Through another plugin the root is still the view's request.
+        tokens.send_next(Envelope { on_behalf_of: Some(serving_first), ..request("symbol", "price", 9) });
+        poke(&mut broker, "tokens2");
+        let at_symbol = symbol.last().request;
+        symbol.send_next(host_request("query", 3, psio::to_pssz(&(psibase_client_plugin::host::Query::default(),)), at_symbol));
+        let calls = poke(&mut broker, "symbol");
+        assert_eq!((calls[0].method.as_str(), calls[0].root, calls[0].origin.as_str()), ("query", first, "tokens2"));
+        // Of its own accord (serving nothing, or naming a request that is
+        // not its to serve): no root.
+        tokens.send_next(host_request("submit", 10, psio::to_pssz(&(action("credit"),)), 0));
+        let calls = poke(&mut broker, "tokens2");
+        assert_eq!(calls[0].root, 0);
+        symbol.send_next(host_request("query", 4, psio::to_pssz(&(psibase_client_plugin::host::Query::default(),)), serving_first));
+        let calls = poke(&mut broker, "symbol");
+        assert_eq!(calls[0].root, 0, "another plugin's request is not this one's to serve");
+    }
+
+    #[test]
+    fn what_another_apps_view_started_is_asked() {
+        let mut broker = Broker::new("alice", "c");
+        let (shop_view, shop, tokens) = (Fake::default(), Fake::default(), Fake::default());
+        broker.add_plugin("shop", Box::new(shop.clone()));
+        broker.add_plugin("tokens2", Box::new(tokens.clone()));
+        shop_view.send_next(request("shop", "checkout", 1));
+        broker.add_view("shop", Box::new(shop_view.clone()));
+        broker.pump();
+        shop.send_next(Envelope { on_behalf_of: Some(shop.last().request), ..request("tokens2", "pay", 2) });
+        poke(&mut broker, "shop");
+        let serving = tokens.last().request;
+        assert_eq!(tokens.last().origin.as_deref(), Some("shop"));
+        tokens.send_next(host_request("submit", 7, psio::to_pssz(&(action("credit"),)), serving));
+        let calls = poke(&mut broker, "tokens2");
+        assert!(calls[0].confirm, "it crosses apps");
+        assert_eq!((calls[0].app.as_str(), calls[0].origin.as_str()), ("tokens2", "shop"));
+        // Nobody signed in: no transaction at all.
+        let mut nobody = Broker::new("", "c");
+        let plugin = Fake::default();
+        plugin.send_next(Envelope { to: "host".into(), method: "submit".into(), request: 1, body: psio::to_pssz(&(action("credit"),)), ..Envelope::default() });
+        nobody.add_plugin("tokens2", Box::new(plugin.clone()));
+        assert!(nobody.pump().is_empty());
+        assert_eq!(psio::from_pssz::<String>(&plugin.last().body).unwrap(), "not-signed-in: sign in first");
+    }
+
+    /// symbol's view asks symbol to buy a name; symbol opens a transaction,
+    /// adds its action and hands the handle to tokens2 for the payment.
+    struct Purchase {
+        broker: Broker,
+        view: Fake,
+        symbol: Fake,
+        tokens: Fake,
+        handle: u64,
+        /// The view's request as symbol sees it, and symbol's as tokens2 does.
+        at_symbol: u64,
+        at_tokens: u64,
+    }
+
+    fn purchase() -> Purchase {
+        let mut broker = Broker::new("alice", "c");
+        let (view, symbol, tokens) = (Fake::default(), Fake::default(), Fake::default());
+        broker.add_plugin("symbol", Box::new(symbol.clone()));
+        broker.add_plugin("tokens2", Box::new(tokens.clone()));
+        view.send_next(request("symbol", "buy", 1));
+        broker.add_view("symbol", Box::new(view.clone()));
+        broker.pump();
+        let at_symbol = symbol.last().request;
+        symbol.send_next(host_request("tx_open", 1, vec![], at_symbol));
+        poke(&mut broker, "symbol");
+        let opened = symbol.seen().into_iter().find(|e| e.in_reply_to == Some(1)).expect("tx_open is answered");
+        assert_eq!(opened.method, "ok");
+        let handle: u64 = psio::from_pssz(&opened.body).unwrap();
+        symbol.send_next(host_request("tx_add", 2, psio::to_pssz(&(handle, action("create"))), at_symbol));
+        symbol.send_next(Envelope { on_behalf_of: Some(at_symbol), ..request("tokens2", "pay_into", 3) });
+        poke(&mut broker, "symbol");
+        let at_tokens = tokens.last().request;
+        Purchase { broker, view, symbol, tokens, handle, at_symbol, at_tokens }
+    }
+
+    fn answer_to(module: &Fake, local: u64) -> Envelope {
+        module.seen().into_iter().rev().find(|e| e.in_reply_to == Some(local)).expect("an answer")
+    }
+
+    #[test]
+    fn one_transaction_across_plugins_each_adds_its_own_service_and_the_opener_submits() {
+        let mut p = purchase();
+        // tokens2, serving symbol's request, adds the payment.
+        p.tokens.send_next(host_request("tx_add", 5, psio::to_pssz(&(p.handle, action("credit"))), p.at_tokens));
+        // It cannot submit what it did not open.
+        p.tokens.send_next(host_request("tx_submit", 6, psio::to_pssz(&(p.handle,)), p.at_tokens));
+        assert!(poke(&mut p.broker, "tokens2").is_empty());
+        assert_eq!(answer_to(&p.tokens, 5).method, "ok");
+        let refused = answer_to(&p.tokens, 6);
+        assert_eq!(refused.method, "error");
+        assert!(psio::from_pssz::<String>(&refused.body).unwrap().contains("only the plugin that opened"));
+        // The opener submits: one transaction, each action under the
+        // service of the plugin that added it, and the user is asked.
+        p.symbol.send_next(host_request("tx_submit", 9, psio::to_pssz(&(p.handle,)), p.at_symbol));
+        let calls = poke(&mut p.broker, "symbol");
+        assert_eq!(calls.len(), 1);
+        let submit: Submit = psio::from_pssz(&calls[0].body).unwrap();
+        let named: Vec<(&str, &str)> = submit.actions.iter().map(|a| (a.service.as_str(), a.method.as_str())).collect();
+        assert_eq!(named, [("symbol", "create"), ("tokens2", "credit")]);
+        assert!(calls[0].confirm, "another app's actions are in it");
+        assert_eq!((calls[0].app.as_str(), calls[0].origin.as_str()), ("symbol", "symbol"));
+        assert_eq!(p.broker.open_transactions(), 0);
+        // The driver's answer reaches the opener.
+        p.broker.host_reply(calls[0].id, "ok", vec![9]);
+        assert_eq!(answer_to(&p.symbol, 9).body, [9]);
+    }
+
+    #[test]
+    fn a_plugin_the_opener_did_not_ask_cannot_add_to_its_transaction() {
+        let mut p = purchase();
+        // A plugin that guessed the handle, serving nothing of the opener's.
+        let (evil, evil_view) = (Fake::default(), Fake::default());
+        p.broker.add_plugin("evil", Box::new(evil.clone()));
+        evil_view.send_next(request("evil", "go", 1));
+        p.broker.add_view("evil", Box::new(evil_view.clone()));
+        p.broker.pump();
+        let serving = evil.last().request;
+        evil.send_next(host_request("tx_add", 4, psio::to_pssz(&(p.handle, action("drain"))), serving));
+        // Nor by claiming to serve a request that is not its own.
+        evil.send_next(host_request("tx_add", 5, psio::to_pssz(&(p.handle, action("drain"))), p.at_tokens));
+        poke(&mut p.broker, "evil");
+        for local in [4, 5] {
+            let answer = answer_to(&evil, local);
+            assert_eq!(answer.method, "error");
+            assert!(psio::from_pssz::<String>(&answer.body).unwrap().contains("not yours to add to"));
+        }
+        // And tokens2 itself, once it has answered symbol, no longer can.
+        p.tokens.send_next(Envelope { in_reply_to: Some(p.at_tokens), method: "ok".into(), ..Envelope::default() });
+        poke(&mut p.broker, "tokens2");
+        p.tokens.send_next(host_request("tx_add", 8, psio::to_pssz(&(p.handle, action("credit"))), p.at_tokens));
+        poke(&mut p.broker, "tokens2");
+        assert_eq!(answer_to(&p.tokens, 8).method, "error");
+        p.symbol.send_next(host_request("tx_submit", 9, psio::to_pssz(&(p.handle,)), p.at_symbol));
+        let calls = poke(&mut p.broker, "symbol");
+        let submit: Submit = psio::from_pssz(&calls[0].body).unwrap();
+        assert_eq!(submit.actions.len(), 1, "only the opener's own action");
+        assert!(!calls[0].confirm, "symbol's own view, symbol's own actions");
+    }
+
+    #[test]
+    fn a_transaction_ends_with_the_request_its_opener_was_serving() {
+        let mut p = purchase();
+        assert_eq!(p.broker.open_transactions(), 1);
+        // symbol answers its view without submitting.
+        p.symbol.send_next(Envelope { in_reply_to: Some(p.at_symbol), method: "ok".into(), ..Envelope::default() });
+        poke(&mut p.broker, "symbol");
+        assert_eq!(p.view.last().in_reply_to, Some(1));
+        assert_eq!(p.broker.open_transactions(), 0);
+        p.symbol.send_next(Envelope { to: "host".into(), method: "tx_submit".into(), request: 9, body: psio::to_pssz(&(p.handle,)), ..Envelope::default() });
+        assert!(poke(&mut p.broker, "symbol").is_empty());
+        assert!(psio::from_pssz::<String>(&answer_to(&p.symbol, 9).body).unwrap().contains("no such transaction"));
+
+        // And with a timeout of that request.
+        let mut p = purchase();
+        p.broker.expire(REQUEST_TIMEOUT_MS + 1, 0);
+        p.broker.pump();
+        assert_eq!(p.broker.open_transactions(), 0);
+    }
+
+    #[test]
+    fn a_reply_and_the_events_after_it_come_out_in_the_order_they_were_sent() {
+        // One ordered channel to a view: what a plugin emits after it
+        // answered a read arrives after that read's reply, and what it
+        // emitted before, before.
+        let mut broker = Broker::new("alice", "c");
+        let plugin = Fake::default();
+        broker.add_plugin("tokens2", Box::new(plugin.clone()));
+        broker.listen("tokens2");
+        let id = broker.request_as("tokens2/view", "tokens2", "balances", vec![]);
+        broker.pump();
+        let asked = plugin.last().request;
+        let event = |name: &str| Envelope { to: "view".into(), method: name.into(), ..Envelope::default() };
+        plugin.send_next(event("before"));
+        plugin.send_next(Envelope { in_reply_to: Some(asked), method: "ok".into(), ..Envelope::default() });
+        plugin.send_next(event("after"));
+        poke(&mut broker, "tokens2");
+        let out: Vec<(Option<u64>, String)> = broker.take_outside().into_iter().map(|m| (m.in_reply_to, m.method)).collect();
+        assert_eq!(out, [(None, "before".to_string()), (Some(id), "ok".to_string()), (None, "after".to_string())]);
+        // The same to a view that is a module.
+        let view = Fake::default();
+        view.send_next(request("tokens2", "balances", 5));
+        broker.add_view("tokens2", Box::new(view.clone()));
+        broker.pump();
+        let asked = plugin.last().request;
+        plugin.send_next(event("before"));
+        plugin.send_next(Envelope { in_reply_to: Some(asked), method: "ok".into(), ..Envelope::default() });
+        plugin.send_next(event("after"));
+        poke(&mut broker, "tokens2");
+        let got: Vec<String> = view.seen().into_iter().skip(1).map(|e| e.method).collect();
+        assert_eq!(got, ["before", "ok", "after"]);
+    }
+
+    #[test]
+    fn a_plugin_may_vouch_for_its_own_services_actions_under_a_permission_given_before() {
+        let mut broker = Broker::new("alice", "c");
+        let (shop_view, shop, tokens) = (Fake::default(), Fake::default(), Fake::default());
+        broker.add_plugin("shop", Box::new(shop.clone()));
+        broker.add_plugin("tokens2", Box::new(tokens.clone()));
+        shop_view.send_next(request("shop", "checkout", 1));
+        broker.add_view("shop", Box::new(shop_view.clone()));
+        broker.pump();
+        shop.send_next(Envelope { on_behalf_of: Some(shop.last().request), ..request("tokens2", "pay", 2) });
+        poke(&mut broker, "shop");
+        let serving = tokens.last().request;
+        let body = psio::to_pssz(&(action("transfer"), "shop: 5 PSI a payment".to_string()));
+        tokens.send_next(host_request("submit_under", 7, body, serving));
+        let calls = poke(&mut broker, "tokens2");
+        assert_eq!(calls[0].method, SUBMIT);
+        assert!(!calls[0].confirm, "the user said so before, to tokens2");
+        let submit: Submit = psio::from_pssz(&calls[0].body).unwrap();
+        assert_eq!(submit.actions[0].service, "tokens2", "and it is tokens2's own action, nobody else's");
+        assert!(broker.log.iter().any(|line| line.contains("shop: 5 PSI a payment")));
+    }
+
+    #[test]
+    fn no_plugin_and_no_view_reaches_the_vault() {
+        let mut broker = Broker::new("alice", "c");
+        let loaded = Rc::new(RefCell::new(Vec::new()));
+        let log = loaded.clone();
+        broker.set_loader(Box::new(move |service| {
+            log.borrow_mut().push(service.to_string());
+            anyhow::bail!("{service} has no client plugin")
+        }));
+        let (view, plugin) = (Fake::default(), Fake::default());
+        plugin.send_next(request("vault", "sign", 1));
+        // A notification too: nothing is delivered, nothing is answered.
+        plugin.send_next(Envelope { to: "vault".into(), method: "export".into(), ..Envelope::default() });
+        broker.add_plugin("tokens2", Box::new(plugin.clone()));
+        view.send_next(request("vault", "sign", 2));
+        broker.add_view("tokens2", Box::new(view.clone()));
+        assert!(broker.pump().is_empty(), "nothing for the host to do");
+        for (module, local) in [(&plugin, 1), (&view, 2)] {
+            let reply = answer_to(module, local);
+            assert_eq!(reply.method, "error");
+            assert!(psio::from_pssz::<String>(&reply.body).unwrap().contains("only the broker talks to it"));
+        }
+        assert_eq!(broker.counters.refused, 3);
+        assert!(loaded.borrow().is_empty(), "and no plugin called `vault` is looked for");
+    }
+
+    #[test]
+    fn the_vault_signs_only_a_transaction_the_broker_handed_out_and_once() {
+        let mut broker = Broker::new("alice", "c");
+        let plugin = Fake::default();
+        plugin.send_next(Envelope { to: "host".into(), method: "submit".into(), request: 4, body: psio::to_pssz(&(action("credit"),)), ..Envelope::default() });
+        broker.add_plugin("tokens2", Box::new(plugin.clone()));
+        let calls = broker.pump();
+        let submit = calls[0].id;
+        assert!(broker.sign(submit + 100, vec![0; 32]).is_err(), "not a transaction of the broker's");
+        assert!(broker.sign(submit, vec![0; 5]).is_err(), "not a digest");
+        let call = broker.sign(submit, vec![9; 32]).unwrap();
+        assert_eq!((call.submit, call.user.as_str(), call.digest.len()), (submit, "alice", 32));
+        assert!(broker.sign(submit, vec![9; 32]).unwrap_err().contains("once"));
+        // Answered (or given up): it is no longer a transaction to sign.
+        broker.host_fail(submit, "no");
+        assert!(broker.sign(submit, vec![9; 32]).is_err());
+        // Nor is a host call that is not a transaction.
+        plugin.send_next(request("host", "query", 5));
+        let calls = poke(&mut broker, "tokens2");
+        assert!(broker.sign(calls[0].id, vec![9; 32]).is_err());
+    }
+
+    #[test]
+    fn signing_in_reaches_the_vault_through_the_broker_for_its_user_and_once() {
+        let mut broker = Broker::new("alice", "c");
+        assert!(broker.sign_in(vec![1; 5]).is_err(), "not a digest");
+        let call = broker.sign_in(vec![1; 32]).unwrap();
+        assert_eq!((call.user.as_str(), call.digest.len()), ("alice", 32));
+        assert!(broker.sign_in(vec![1; 32]).unwrap_err().contains("once"));
+        assert!(Broker::new("", "c").sign_in(vec![1; 32]).is_err(), "nobody to sign in");
+    }
+
+    // ---- fuel ----
+
+    /// alice's wallet view asks the wallet to send; the wallet submits one
+    /// action. Returns what came out of the pump, and the wallet's request.
+    fn a_send(broker: &mut Broker) -> (Fake, Fake, Vec<HostCall>) {
+        let (view, tokens) = (Fake::default(), Fake::default());
+        broker.add_plugin("tokens2", Box::new(tokens.clone()));
+        view.send_next(request("tokens2", "send", 1));
+        broker.add_view("tokens2", Box::new(view.clone()));
+        broker.pump();
+        tokens.send_next(host_request("submit", 4, psio::to_pssz(&(action("transfer"),)), tokens.last().request));
+        let calls = poke(broker, "tokens2");
+        (view, tokens, calls)
+    }
+
+    fn submitted(call: &HostCall) -> Vec<String> {
+        assert_eq!(call.method, SUBMIT);
+        psio::from_pssz::<Submit>(&call.body).unwrap().actions.iter().map(|a| format!("{}.{}", a.service, a.method)).collect()
+    }
+
+    #[test]
+    fn the_fuel_app_is_asked_before_a_transaction_is_signed_and_what_it_adds_goes_first_unasked() {
+        let mut broker = Broker::new("alice", "c");
+        broker.set_fuel_app("vserver");
+        let vserver = Fake::default();
+        broker.add_plugin("vserver", Box::new(vserver.clone()));
+        let (_view, tokens, calls) = a_send(&mut broker);
+        // Nothing is handed out yet: the fuel app's plugin is asked first,
+        // by the broker, with a handle to add to.
+        assert!(calls.is_empty());
+        let asked = vserver.last();
+        assert_eq!((asked.from.as_str(), asked.method.as_str()), ("host", TOP_UP));
+        let (handle,): (u64,) = psio::from_pssz(&asked.body).unwrap();
+        // It asks the wallet's plugin for the transfer (the wallet adds its
+        // own service's action), and adds its own.
+        vserver.send_next(Envelope { on_behalf_of: Some(asked.request), ..request("tokens2", "refuel", 7) });
+        poke(&mut broker, "vserver");
+        let at_tokens = tokens.last();
+        assert_eq!((at_tokens.from.as_str(), at_tokens.method.as_str(), at_tokens.origin.as_deref()), ("vserver", "refuel", Some("vserver")));
+        tokens.send_next(host_request("tx_add", 5, psio::to_pssz(&(handle, action("transfer"))), at_tokens.request));
+        poke(&mut broker, "tokens2");
+        assert_eq!(answer_to(&tokens, 5).method, "ok");
+        vserver.send_next(host_request("tx_add", 8, psio::to_pssz(&(handle, action("refresh_res"))), asked.request));
+        // A plugin that was not asked for this transaction adds nothing.
+        let other = Fake::default();
+        broker.add_plugin("symbol", Box::new(other.clone()));
+        other.send_next(Envelope { to: "host".into(), method: "tx_add".into(), request: 2, body: psio::to_pssz(&(handle, action("grab"))), ..Envelope::default() });
+        poke(&mut broker, "symbol");
+        assert_eq!(answer_to(&other, 2).method, "error");
+        vserver.send_next(Envelope { in_reply_to: Some(asked.request), method: "ok".into(), ..Envelope::default() });
+        let calls = poke(&mut broker, "vserver");
+        assert_eq!(answer_to(&vserver, 8).method, "ok");
+        // Handed out: the fuel actions first, then what was asked for; and
+        // the user is not asked (their own view, their own service: what
+        // was added for fuel does not count).
+        assert_eq!(calls.len(), 1);
+        assert_eq!(submitted(&calls[0]), ["tokens2.transfer", "vserver.refresh_res", "tokens2.transfer"]);
+        assert!(!calls[0].confirm);
+        assert_eq!(broker.open_transactions(), 0);
+        // The transaction is the wallet's: its answer goes to the wallet.
+        broker.host_reply(calls[0].id, "ok", vec![9]);
+        assert_eq!(answer_to(&tokens, 4).body, [9]);
+    }
+
+    #[test]
+    fn a_fuel_app_that_fails_or_is_late_adds_nothing_and_the_transaction_goes_on() {
+        // It answers with a failure: what it had added is dropped.
+        let mut broker = Broker::new("alice", "c");
+        broker.set_fuel_app("vserver");
+        let vserver = Fake::default();
+        broker.add_plugin("vserver", Box::new(vserver.clone()));
+        let (_view, _tokens, calls) = a_send(&mut broker);
+        assert!(calls.is_empty());
+        let asked = vserver.last();
+        let (handle,): (u64,) = psio::from_pssz(&asked.body).unwrap();
+        vserver.send_next(host_request("tx_add", 8, psio::to_pssz(&(handle, action("refresh_res"))), asked.request));
+        vserver.send_next(Envelope { in_reply_to: Some(asked.request), method: "error".into(), body: psio::to_pssz(&"the node did not answer".to_string()), ..Envelope::default() });
+        let calls = poke(&mut broker, "vserver");
+        assert_eq!(submitted(&calls[0]), ["tokens2.transfer"]);
+
+        // It does not answer: after a few seconds the transaction goes on.
+        let mut broker = Broker::new("alice", "c");
+        broker.set_fuel_app("vserver");
+        let vserver = Fake::default();
+        broker.add_plugin("vserver", Box::new(vserver.clone()));
+        let (_view, _tokens, calls) = a_send(&mut broker);
+        assert!(calls.is_empty());
+        broker.expire(FUEL_TIMEOUT_MS - 1, 0);
+        assert!(broker.pump().is_empty());
+        broker.expire(FUEL_TIMEOUT_MS + 1, 0);
+        let calls = broker.pump();
+        assert_eq!(submitted(&calls[0]), ["tokens2.transfer"]);
+        // Its late answer is nobody's.
+        vserver.send_next(Envelope { in_reply_to: Some(vserver.last().request), method: "ok".into(), ..Envelope::default() });
+        assert!(poke(&mut broker, "vserver").is_empty());
+
+        // It traps when asked.
+        let mut broker = Broker::new("alice", "c");
+        broker.set_fuel_app("vserver");
+        let vserver = Fake::default();
+        broker.add_plugin("vserver", Box::new(vserver.clone()));
+        vserver.0.borrow_mut().trap = true;
+        let (_view, _tokens, calls) = a_send(&mut broker);
+        assert_eq!(submitted(&calls[0]), ["tokens2.transfer"]);
+    }
+
+    #[test]
+    fn the_fuel_app_is_not_asked_about_its_own_transactions_nor_when_it_has_no_plugin() {
+        // Its own transaction: no question (it would be asking itself).
+        let mut broker = Broker::new("alice", "c");
+        broker.set_fuel_app("vserver");
+        let vserver = Fake::default();
+        vserver.send_next(Envelope { to: "host".into(), method: "submit".into(), request: 4, body: psio::to_pssz(&(action("conf_buffer"),)), ..Envelope::default() });
+        broker.add_plugin("vserver", Box::new(vserver.clone()));
+        let calls = broker.pump();
+        assert_eq!(submitted(&calls[0]), ["vserver.conf_buffer"]);
+        assert!(vserver.seen().iter().all(|e| e.method != TOP_UP));
+
+        // No plugin to load: said once, and nobody is asked again.
+        let mut broker = Broker::new("alice", "c");
+        broker.set_fuel_app("vserver");
+        let loads = Rc::new(RefCell::new(0));
+        let count = loads.clone();
+        broker.set_loader(Box::new(move |service| {
+            *count.borrow_mut() += 1;
+            anyhow::bail!("{service} has no client plugin")
+        }));
+        let (_view, tokens, calls) = a_send(&mut broker);
+        assert_eq!(submitted(&calls[0]), ["tokens2.transfer"]);
+        assert_eq!(broker.fuel_app(), None);
+        assert_eq!(broker.log.iter().filter(|line| line.contains("fuel is not kept up")).count(), 1);
+        tokens.send_next(host_request("submit", 6, psio::to_pssz(&(action("transfer"),)), 0));
+        let calls = poke(&mut broker, "tokens2");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(*loads.borrow(), 1);
+
+        // No fuel app named: as before.
+        let mut broker = Broker::new("alice", "c");
+        let (_view, _tokens, calls) = a_send(&mut broker);
+        assert_eq!(submitted(&calls[0]), ["tokens2.transfer"]);
+    }
+
+    // ---- a decision in another app's own view ----
+
+    /// tokens2's view asks tokens2, which asks profiles; profiles has no
+    /// permission on record, asks for its view to be presented and answers
+    /// `needs-user` at once.
+    fn asked() -> (Broker, Fake, Fake, Fake, u64, HostCall) {
+        let mut broker = Broker::new("bob", "c");
+        let (view, tokens, profiles) = (Fake::default(), Fake::default(), Fake::default());
+        broker.add_plugin("tokens2", Box::new(tokens.clone()));
+        broker.add_plugin("profiles", Box::new(profiles.clone()));
+        view.send_next(request("tokens2", "profile_of", 1));
+        broker.add_view("tokens2", Box::new(view.clone()));
+        broker.pump();
+        tokens.send_next(Envelope { on_behalf_of: Some(tokens.last().request), ..request("profiles", "profile", 2) });
+        poke(&mut broker, "tokens2");
+        let at_profiles = profiles.last().request;
+        profiles.send_next(host_request("present", 1, psio::to_pssz(&("request".to_string(), "r7".to_string())), at_profiles));
+        profiles.send_next(Envelope {
+            in_reply_to: Some(at_profiles),
+            method: "error".into(),
+            body: psio::to_pssz(&"needs-user: profiles r7: decide in Profiles".to_string()),
+            ..Envelope::default()
+        });
+        let calls = poke(&mut broker, "profiles");
+        assert_eq!(calls.len(), 1);
+        let call = calls.into_iter().next().unwrap();
+        (broker, view, tokens, profiles, at_profiles, call)
+    }
+
+    #[test]
+    fn a_plugin_has_its_own_view_presented_and_the_broker_says_who_asked() {
+        let (mut broker, view, tokens, profiles, at_profiles, call) = asked();
+        assert_eq!(call.method, PRESENT);
+        let shown: Presentation = psio::from_pssz(&call.body).unwrap();
+        assert_eq!(
+            shown,
+            Presentation { app: "profiles".into(), route: "request".into(), request: "r7".into(), asker: "tokens2".into(), origin: "tokens2".into() },
+            "whose view, and for whom: the broker's own record, not a claim"
+        );
+        // The caller has no answer yet: its request waits for the decision.
+        // It, and the view whose request it was serving, are told that
+        // their own clocks do not run meanwhile, and nothing else.
+        let about = |module: &Fake, request: u64| -> Vec<String> {
+            module.seen().iter().filter(|e| e.in_reply_to == Some(request)).map(|e| e.method.clone()).collect()
+        };
+        assert_eq!(about(&tokens, 2), ["held"]);
+        assert_eq!(about(&view, 1), ["held"]);
+        broker.host_reply(call.id, "ok", vec![]);
+        // The decision is made: the original call is delivered once more,
+        // as it was, under the same number, from the same sender.
+        profiles.send_next(Envelope { to: "host".into(), method: "dismiss".into(), body: psio::to_pssz(&("r7".to_string(),)), ..Envelope::default() });
+        let calls = poke(&mut broker, "profiles");
+        assert_eq!(calls.iter().map(|c| c.method.as_str()).collect::<Vec<_>>(), [DISMISS]);
+        let again = profiles.seen().into_iter().rev().find(|e| e.method == "profile").unwrap();
+        assert_eq!((again.request, again.from.as_str(), again.origin.as_deref(), again.body.as_slice()), (at_profiles, "tokens2", Some("tokens2"), &[7u8][..]));
+        assert_eq!(profiles.seen().iter().filter(|e| e.method == "profile").count(), 2);
+        // Its answer now is the caller's answer.
+        profiles.send_next(Envelope { in_reply_to: Some(at_profiles), method: "ok".into(), body: vec![42], ..Envelope::default() });
+        poke(&mut broker, "profiles");
+        assert_eq!(answer_to(&tokens, 2).body, [42]);
+    }
+
+    #[test]
+    fn a_second_needs_user_is_the_callers_answer_and_one_without_a_presentation_is_at_once() {
+        let (mut broker, _view, tokens, profiles, at_profiles, _call) = asked();
+        profiles.send_next(Envelope { to: "host".into(), method: "dismiss".into(), body: psio::to_pssz(&("r7".to_string(),)), ..Envelope::default() });
+        poke(&mut broker, "profiles");
+        // Delivered once more, the plugin says needs-user again: not a loop.
+        profiles.send_next(Envelope {
+            in_reply_to: Some(at_profiles),
+            method: "error".into(),
+            body: psio::to_pssz(&"needs-user: profiles r8: decide in Profiles".to_string()),
+            ..Envelope::default()
+        });
+        poke(&mut broker, "profiles");
+        let reply = answer_to(&tokens, 2);
+        assert_eq!(reply.method, "error");
+        assert!(psio::from_pssz::<String>(&reply.body).unwrap().starts_with("needs-user: profiles r8"));
+
+        // No presentation open (the host could not show one; or a client
+        // where presenting means leaving): the caller is told at once, and
+        // asks again after the user decided.
+        let mut broker = Broker::new("bob", "c");
+        let (view, profiles) = (Fake::default(), Fake::default());
+        broker.add_plugin("profiles", Box::new(profiles.clone()));
+        view.send_next(request("profiles", "x", 1));
+        broker.add_view("profiles", Box::new(view.clone()));
+        broker.pump();
+        profiles.send_next(Envelope {
+            in_reply_to: Some(profiles.last().request),
+            method: "error".into(),
+            body: psio::to_pssz(&"needs-user: profiles r1: decide".to_string()),
+            ..Envelope::default()
+        });
+        poke(&mut broker, "profiles");
+        assert_eq!(answer_to(&view, 1).method, "error");
+    }
+
+    #[test]
+    fn a_view_presents_nothing_and_a_presentation_that_never_ends_times_out() {
+        let mut broker = Broker::new("bob", "c");
+        let view = Fake::default();
+        view.send_next(host_request("present", 1, psio::to_pssz(&("request".to_string(), "r1".to_string())), 0));
+        broker.add_view("tokens2", Box::new(view.clone()));
+        assert!(broker.pump().is_empty());
+        assert_eq!(answer_to(&view, 1).method, "error");
+
+        let (mut broker, _view, tokens, _profiles, _at, _call) = asked();
+        broker.expire(REQUEST_TIMEOUT_MS + 1, 0);
+        assert!(tokens.seen().iter().all(|e| e.in_reply_to != Some(2) || e.method == "held"), "it waits longer than a call between modules");
+        broker.expire(PRESENTATION_TIMEOUT_MS + 2, 0);
+        assert_eq!(psio::from_pssz::<String>(&answer_to(&tokens, 2).body).unwrap(), "timed out");
+    }
+
+    #[test]
+    fn while_the_user_decides_no_caller_in_the_chain_times_out_and_afterwards_each_is_timed_again() {
+        let (mut broker, view, tokens, profiles, at_profiles, call) = asked();
+        broker.host_reply(call.id, "ok", vec![]);
+        // The user takes ten minutes. Neither tokens2's request to
+        // profiles nor the view's request to tokens2 (which is not parked
+        // itself: it waits for tokens2) is failed.
+        broker.expire(10 * 60_000, 0);
+        assert!(view.seen().iter().chain(tokens.seen().iter()).all(|e| e.method != "error"), "nobody timed out");
+        // Decided: delivered once more; profiles answers; tokens2 answers its view.
+        broker.set_now(10 * 60_000);
+        profiles.send_next(Envelope { to: "host".into(), method: "dismiss".into(), body: psio::to_pssz(&("r7".to_string(),)), ..Envelope::default() });
+        poke(&mut broker, "profiles");
+        profiles.send_next(Envelope { in_reply_to: Some(at_profiles), method: "ok".into(), body: vec![42], ..Envelope::default() });
+        poke(&mut broker, "profiles");
+        assert_eq!(answer_to(&tokens, 2).body, [42]);
+        // The view's request is a request between modules again: tokens2
+        // has a request's time from the decision on, no more.
+        broker.expire(10 * 60_000 + REQUEST_TIMEOUT_MS - 1, 0);
+        assert!(view.seen().iter().all(|e| e.method != "error"));
+        broker.expire(10 * 60_000 + REQUEST_TIMEOUT_MS + 1, 0);
+        assert_eq!(psio::from_pssz::<String>(&answer_to(&view, 1).body).unwrap(), "timed out");
+    }
+}

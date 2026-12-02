@@ -122,9 +122,11 @@ const Issued = ({ user }: { user: string }) => {
         <>
             <h3 className="text-muted-foreground mx-5 mb-1 mt-2 text-xs font-semibold uppercase tracking-wider">
                 Tokens you issue
+                {/* The first hundred are read: with more, no number. */}
+                {owned.data?.more && " (100+)"}
             </h3>
             <ul className="px-1.5 pb-4" data-testid="issued-tokens">
-                {(owned.data ?? []).map(({ token }) => (
+                {(owned.data?.tokens ?? []).map(({ token }) => (
                     <li key={token.id}>
                         <Link
                             to="/issuer"

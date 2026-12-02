@@ -1,8 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
-import { z } from "zod";
 
 import QueryKey from "@/lib/query-keys";
-import { zOwnedToken, zTokenInfo } from "@/lib/schemas";
+import { zOwnedTokens, zTokenInfo } from "@/lib/schemas";
 import { TOKEN_NAME_PATTERN, followsToken, noteTokens } from "@/lib/wallet";
 
 import { callPluginFunction, tokens2 } from "@shared/lib/plugins";
@@ -73,12 +72,10 @@ export const useOwnedTokens = (user: string) =>
     useQuery({
         queryKey: QueryKey.ownedTokens(user),
         queryFn: async () => {
-            const owned = z
-                .array(zOwnedToken)
-                .parse(
-                    await callPluginFunction(tokens2.queries.ownedTokens, []),
-                );
-            noteTokens(owned.map((o) => o.token));
+            const owned = zOwnedTokens.parse(
+                await callPluginFunction(tokens2.queries.ownedTokens, []),
+            );
+            noteTokens(owned.tokens.map((o) => o.token));
             return owned;
         },
     });

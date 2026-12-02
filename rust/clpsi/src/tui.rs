@@ -1,0 +1,965 @@
+//! An app on the terminal: its view in its region, clpsi's frame around it,
+//! the keyboard and mouse to whoever they belong to.
+//!
+//! Interactive, on the real terminal with crossterm; or headless, for tests
+//! and scripts: a list of keys in, the screen as text out.
+
+use crate::driver::{Answer, Driver};
+use crate::screen::{self, Chrome, Grid};
+use anyhow::{anyhow, bail, Result};
+use crossterm::event::{self as ct, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
+use psibase_client_plugin::envelope::view_address;
+use psibase_client_plugin::term::{self, Key, Mouse};
+use std::io::Write;
+use std::time::{Duration, Instant};
+
+/// How a run on the terminal ended.
+pub enum Outcome {
+    /// The user left.
+    Quit,
+    /// The user asked to be somebody else (`None`: nobody). One user per
+    /// broker: the caller ends this session and starts another.
+    Switch(Option<String>),
+}
+
+/// clpsi on the terminal: the apps that are open (their plugins and views
+/// all live), the one in front, and clpsi's own frame around it. With no
+/// app in front it shows its home: the apps there are, and who could sign
+/// in.
+pub struct App {
+    pub driver: Driver,
+    /// The apps that have a terminal view: what the home screen lists.
+    available: Vec<String>,
+    /// The apps whose view was started.
+    open: Vec<String>,
+    /// The app in front; none: the home screen.
+    front: Option<String>,
+    /// Opened as `clpsi <app>`: when its view is done, so is clpsi.
+    direct: bool,
+    home_selected: usize,
+    /// What an app in the background said last, and which app.
+    notice: String,
+    /// A view that is in front because its plugin asked for it, for a
+    /// decision about its app's data that another app's call needs; and
+    /// what was in front before.
+    presenting: Option<(psibase_broker::Presentation, Option<String>)>,
+    /// Requests whose presentation the user left undecided: not brought
+    /// up again in this run (they wait in their app).
+    left: std::collections::HashSet<(String, String)>,
+    network: String,
+    size: (u16, u16),
+    selected: usize,
+    typed: String,
+    /// The landing page: the app whose view is "home" (the network's
+    /// `www`), if this client can show it. Without one, clpsi's own list.
+    home: Option<String>,
+    /// The client's own sign-in screen, while it is shown.
+    signin: Option<crate::signin::SignIn>,
+    /// The app the user came home from: the home key, pressed at home,
+    /// goes back to it.
+    back: Option<String>,
+    /// How many Esc in a row the view in front did nothing with.
+    esc_idle: u8,
+    /// The sign-in screen was brought up once because the key was replaced.
+    key_replaced_shown: bool,
+}
+
+impl App {
+    /// `first`: the app to open at once; none: the home screen.
+    pub fn start(driver: Driver, first: Option<&str>, available: Vec<String>, network: &str, size: (u16, u16)) -> Result<App> {
+        let mut driver = driver;
+        // The landing page is an app; the others are what it lists.
+        let landing = psibase_client_plugin::card::LANDING;
+        let home = available.iter().any(|app| app == landing).then(|| landing.to_string());
+        let available: Vec<String> = available.into_iter().filter(|app| app != landing).collect();
+        driver.listed = available.clone();
+        let direct = first.is_some() && home.is_none();
+        // A terminal is open: a view can be brought to the front.
+        driver.can_present = true;
+        driver.check_key();
+        let mut app = App {
+            driver,
+            available,
+            open: Vec::new(),
+            front: None,
+            direct,
+            home_selected: 0,
+            notice: String::new(),
+            presenting: None,
+            left: std::collections::HashSet::new(),
+            network: network.to_string(),
+            size,
+            selected: 0,
+            typed: String::new(),
+            home,
+            signin: None,
+            back: None,
+            esc_idle: 0,
+            key_replaced_shown: false,
+        };
+        match first {
+            Some(service) => app.open(service)?,
+            None => app.go_home(),
+        }
+        Ok(app)
+    }
+
+    /// Brings an app to the front, starting its client plugin and its view
+    /// if this is the first time. What was in front stays live behind it.
+    pub fn open(&mut self, service: &str) -> Result<()> {
+        if !self.open.iter().any(|open| open == service) {
+            let modules = (|| -> Result<_> {
+                let plugin = match self.driver.broker.has(service) {
+                    true => None,
+                    false => Some(self.driver.apps.plugin(service)?.start()?),
+                };
+                Ok((plugin, self.driver.apps.view(service)?.start()?))
+            })();
+            let (plugin, view) = match modules {
+                Ok(modules) => modules,
+                Err(error) => {
+                    let text = format!("{error:#}");
+                    let Some(why) = [crate::wasm::BUILT_FOR_NEWER, crate::wasm::BUILT_FOR_OLDER].into_iter().find(|why| text.contains(why)) else {
+                        return Err(error);
+                    };
+                    // A module of a contract this client does not run: the
+                    // app is not started, and where it would have been
+                    // shown the client says so, in its own words. Every
+                    // other app keeps working; the way home is the client's.
+                    let (_, _, cols, rows) = screen::view_region(self.size.0, self.size.1);
+                    let line = |y: u16, text: String, fg: term::Color, style: u16| term::Run { x: 2, y, text, fg, bg: 0, style };
+                    let runs = vec![
+                        line(1, format!("{service} cannot be shown here"), term::indexed(11), term::style::BOLD),
+                        line(3, format!("This app's part for a terminal does not fit this clpsi: {why}."), term::COLOR_DEFAULT, 0),
+                        line(4, "Nothing of it was started. Your other apps are not affected.".to_string(), term::COLOR_DEFAULT, 0),
+                        line(6, "F1 (or Esc twice): back.".to_string(), term::indexed(8), 0),
+                    ];
+                    self.driver.frames.insert(service.to_string(), term::Frame { cols, rows, runs, cursor: None, hits: None });
+                    self.driver.hints.insert(service.to_string(), String::new());
+                    self.front = Some(service.to_string());
+                    self.notice.clear();
+                    return Ok(());
+                }
+            };
+            if let Some(plugin) = plugin {
+                self.driver.broker.add_plugin(service, Box::new(plugin));
+            }
+            self.driver.broker.add_view(service, Box::new(view));
+            // What its plugin tells its views is also clpsi's to hear: a
+            // notice is shown on the frame while the app is in the background.
+            self.driver.broker.listen(service);
+            self.open.push(service.to_string());
+            self.driver.open_apps = self.open.clone();
+        }
+        self.front = Some(service.to_string());
+        self.notice.clear();
+        let (_, _, cols, rows) = screen::view_region(self.size.0, self.size.1);
+        self.driver.broker.notify(&view_address(service), "resize", psio::to_pssz(&(cols, rows)));
+        self.settle();
+        Ok(())
+    }
+
+    /// Back to the landing page (the app that is home), or to clpsi's own
+    /// list where the network has none this client can show.
+    fn go_home(&mut self) {
+        self.front = None;
+        if let Some(home) = self.home.clone() {
+            if let Err(error) = self.open(&home) {
+                self.notice = format!("{home} could not be opened: {error:#}");
+                self.home = None;
+            }
+        }
+    }
+
+    /// Whether the landing page (or clpsi's own list) is in front.
+    fn at_home(&self) -> bool {
+        self.front.is_none() || self.front == self.home
+    }
+
+    /// The home key (F1, Ctrl-G, a press on the bar's `clpsi`): from an
+    /// app to the landing page; from the landing page back to the app the
+    /// user came from. It is the client's: no view is sent it, so no view
+    /// can take the way home away.
+    fn toggle_home(&mut self) {
+        self.esc_idle = 0;
+        if self.at_home() {
+            if let Some(back) = self.back.take() {
+                if let Err(error) = self.open(&back) {
+                    self.notice = format!("{back} could not be opened: {error:#}");
+                }
+            }
+        } else {
+            self.back = self.front.clone();
+            self.go_home();
+        }
+    }
+
+    fn view(&self) -> Option<String> {
+        self.front.as_deref().map(view_address)
+    }
+
+    /// Carries messages, then hears what plugins told their views: a
+    /// `notice(text)` from an app that is not in front goes on the frame.
+    pub fn settle(&mut self) {
+        self.driver.settle();
+        for message in self.driver.broker.take_outside() {
+            if message.in_reply_to.is_some() || message.method != "notice" {
+                continue;
+            }
+            let app = psibase_client_plugin::envelope::app_of(&message.from).to_string();
+            if self.front.as_deref() == Some(app.as_str()) {
+                continue;
+            }
+            if let Ok((text,)) = psio::from_pssz::<(String,)>(&message.body) {
+                self.notice = format!("{app}: {text}");
+            }
+        }
+        // A view asked the client to open an app, or for the sign-in screen.
+        if let Some(app) = self.driver.open_request.take() {
+            let known = self.driver.listed.contains(&app) || self.home.as_deref() == Some(app.as_str());
+            if !known {
+                self.notice = format!("{app} has no view for a terminal");
+            } else if let Err(error) = self.open(&app) {
+                self.notice = format!("{app} could not be opened: {error:#}");
+                self.go_home();
+            }
+        }
+        if let Some(then) = self.driver.sign_in_request.take() {
+            let signin = crate::signin::SignIn::new(&self.driver.user, self.driver.accounts(), &then);
+            self.signin = Some(signin.at(&self.driver.root_authority()).on(&self.network, &self.driver.chain));
+        }
+        // The account's key was replaced: said on the frame, and the
+        // client's sign-in screen comes up for signing in again.
+        if std::mem::take(&mut self.driver.key_replaced) && self.signin.is_none() && !self.key_replaced_shown {
+            self.key_replaced_shown = true;
+            self.notice = format!("{}'s key was replaced: sign in again", self.driver.user);
+            let signin = crate::signin::SignIn::new(&self.driver.user, self.driver.accounts(), "").again();
+            self.signin = Some(signin.at(&self.driver.root_authority()).on(&self.network, &self.driver.chain));
+        }
+        // A module changed on the network. Its plugin was started again by
+        // the driver; the view is started again here, so that it reads
+        // everything anew (and is itself the new one, if it changed).
+        while let Some((app, plugin)) = self.driver.restarted.pop_front() {
+            if !self.open.iter().any(|open| *open == app) {
+                continue;
+            }
+            match self.driver.apps.view(&app).and_then(|code| code.start()) {
+                Ok(view) => {
+                    self.driver.broker.add_view(&app, Box::new(view));
+                    let (_, _, cols, rows) = screen::view_region(self.size.0, self.size.1);
+                    self.driver.broker.notify(&view_address(&app), "resize", psio::to_pssz(&(cols, rows)));
+                    self.driver.settle();
+                    self.notice = format!("{app} was updated on the network: {} started again", if plugin { "it was" } else { "its view was" });
+                }
+                Err(error) => self.notice = format!("{app} was updated, and its view does not start: {error:#}"),
+            }
+        }
+        // A plugin asked for its own app's view, for a decision: the view
+        // comes to the front and is told which request; clpsi's frame
+        // says who asked. Input goes to that view: the decision is its
+        // app's to explain and to take.
+        while let Some(presentation) = self.driver.presentations.pop_front() {
+            let already = self.presenting.as_ref().map_or(false, |(p, _)| p.app == presentation.app && p.request == presentation.request);
+            if already {
+                continue;
+            }
+            if self.left.contains(&(presentation.app.clone(), presentation.request.clone())) {
+                // The user walked away from this one: it waits in its app.
+                self.driver.broker.end_presentation(&presentation.app, &presentation.request);
+                self.driver.settle();
+                continue;
+            }
+            // One at a time: an earlier one that was not decided is over.
+            self.leave_presentation();
+            let back = self.front.clone();
+            match self.open(&presentation.app) {
+                Ok(()) => {
+                    let body = psio::to_pssz(&(presentation.route.clone(), presentation.request.clone()));
+                    self.driver.broker.notify(&view_address(&presentation.app), "present", body);
+                    self.presenting = Some((presentation, back));
+                    self.driver.settle();
+                }
+                Err(error) => {
+                    crate::dev_log(&format!("{} could not be presented: {error:#}", presentation.app));
+                    self.front = back;
+                    self.driver.broker.end_presentation(&presentation.app, &presentation.request);
+                    self.driver.settle();
+                }
+            }
+        }
+        // The decision is made: back to where the user was.
+        while let Some(done) = self.driver.dismissed.pop_front() {
+            if self.presenting.as_ref().map_or(false, |(p, _)| p.app == done.app && p.request == done.request) {
+                let (_, back) = self.presenting.take().unwrap();
+                self.front = back;
+            }
+        }
+        // A view said it is done: back to the home screen, or out.
+        if let Some(done) = self.driver.view_done.take() {
+            if self.presenting.as_ref().map_or(false, |(p, _)| p.app == done) {
+                // The user left the presented view without deciding.
+                self.leave_presentation();
+            } else if self.direct || self.home.as_deref() == Some(done.as_str()) {
+                // The app clpsi was started for, or the landing page: out.
+                self.driver.quit = true;
+            } else if self.front.as_deref() == Some(done.as_str()) {
+                // Left with Esc: the home key, at home, goes back to it.
+                self.back = Some(done);
+                self.go_home();
+            }
+        }
+    }
+
+    /// The user left a presented view without deciding (or another one
+    /// takes its place): back to where they were. The call that needed
+    /// the decision is delivered to the plugin once more, which says
+    /// again that the user has to decide; the request stays on its record.
+    fn leave_presentation(&mut self) {
+        if let Some((presentation, back)) = self.presenting.take() {
+            self.front = back;
+            self.left.insert((presentation.app.clone(), presentation.request.clone()));
+            self.driver.broker.end_presentation(&presentation.app, &presentation.request);
+            self.driver.settle();
+        }
+    }
+
+    pub async fn step(&mut self, limit: Duration) -> bool {
+        let handled = self.driver.step(limit).await;
+        self.settle();
+        // What the browser brought to the sign-in screen, and its countdown.
+        let mut handled = handled;
+        if let Some(signin) = self.signin.as_mut() {
+            handled |= signin.poll(self.driver.vault());
+        }
+        // The sign-in screen has something to ask the node.
+        if let Some(attempt) = self.signin.as_mut().and_then(|signin| signin.attempt.take()) {
+            let result = self.driver.try_sign_in(&attempt.account, &attempt.key).await;
+            if let Some(signin) = self.signin.as_mut() {
+                match result {
+                    Ok(()) => {
+                        signin.succeeded();
+                        // One user per broker: this session ends, the next is theirs.
+                        self.driver.switch = Some(Some(attempt.account));
+                        self.driver.quit = true;
+                    }
+                    Err(error) => signin.failed(format!("{error:#}"), self.driver.vault()),
+                }
+            }
+            return true;
+        }
+        handled
+    }
+
+    pub fn resize(&mut self, size: (u16, u16)) {
+        if size == self.size {
+            return;
+        }
+        self.size = size;
+        let (_, _, cols, rows) = screen::view_region(size.0, size.1);
+        for service in self.open.clone() {
+            self.driver.broker.notify(&view_address(&service), "resize", psio::to_pssz(&(cols, rows)));
+        }
+        self.settle();
+    }
+
+    /// A key: to the open question if there is one, and to nobody else then;
+    /// clpsi's own (F1: the home screen); otherwise to the view in front.
+    pub fn key(&mut self, key: Key) {
+        let Some(question) = self.driver.question() else {
+            // The client's own sign-in screen takes every key while shown.
+            if let Some(signin) = self.signin.as_mut() {
+                if let crate::signin::Step::Leave = signin.key(&key, self.driver.vault()) {
+                    self.signin = None;
+                }
+                return;
+            }
+            // The client's own keys: F1 and Ctrl-G. Never sent to a view.
+            let home_key = key.code == "F1" || (key.ctrl && key.code.eq_ignore_ascii_case("g"));
+            if home_key && self.presenting.is_some() {
+                // Out of the presented view, undecided.
+                self.leave_presentation();
+                self.settle();
+                return;
+            }
+            if home_key {
+                if !self.direct {
+                    self.toggle_home();
+                }
+                return;
+            }
+            match self.view() {
+                Some(view) => {
+                    // Esc is the view's: back one level, and at its top
+                    // level it leaves (the contract). A view that does
+                    // nothing with it twice in a row is left by the client:
+                    // no view can keep the user in.
+                    let app = self.front.clone().unwrap_or_default();
+                    let before = (key.code == "Esc").then(|| self.driver.frames.get(&app).cloned());
+                    self.driver.broker.notify(&view, "key", psio::to_pssz(&(key,)));
+                    self.settle();
+                    match before {
+                        Some(before) => {
+                            let nothing = self.front.as_deref() == Some(app.as_str())
+                                && self.driver.frames.get(&app).cloned() == before
+                                && self.signin.is_none()
+                                && self.driver.question().is_none()
+                                && !self.driver.quit;
+                            self.esc_idle = if nothing { self.esc_idle + 1 } else { 0 };
+                            if self.esc_idle >= 2 && !self.direct && !self.at_home() && self.presenting.is_none() {
+                                self.toggle_home();
+                            }
+                        }
+                        None => self.esc_idle = 0,
+                    }
+                }
+                None => self.home_key(&key),
+            }
+            return;
+        };
+        let choices = question.choices().len();
+        let secret = question.is_secret();
+        let answer = match key.code.as_str() {
+            "Esc" => Some(Answer::Dismiss),
+            "Enter" if secret => Some(Answer::Text(std::mem::take(&mut self.typed))),
+            "Enter" => Some(Answer::Choice(self.selected)),
+            "Backspace" if secret => {
+                self.typed.pop();
+                None
+            }
+            "Up" if !secret => {
+                self.selected = self.selected.saturating_sub(1);
+                None
+            }
+            "Down" | "Tab" if !secret => {
+                self.selected = (self.selected + 1).min(choices.saturating_sub(1));
+                None
+            }
+            code if secret && code.chars().count() == 1 && !key.ctrl => {
+                self.typed.push_str(code);
+                None
+            }
+            code if !secret && code.len() == 1 => {
+                // A number picks a choice; it is still confirmed with Enter.
+                if let Some(n) = code.chars().next().and_then(|c| c.to_digit(10)).filter(|n| *n >= 1 && *n as usize <= choices) {
+                    self.selected = n as usize - 1;
+                }
+                None
+            }
+            _ => None,
+        };
+        if let Some(answer) = answer {
+            self.selected = 0;
+            self.typed.clear();
+            self.driver.answer(answer);
+            self.settle();
+        }
+    }
+
+    /// The home screen's keys: an app by its row or its number; `u`: the
+    /// next account of the vault; `o`: sign out; `q`: leave.
+    fn home_key(&mut self, key: &Key) {
+        let count = self.available.len();
+        match key.code.as_str() {
+            "q" => self.driver.quit = true,
+            "Up" | "k" => self.home_selected = self.home_selected.saturating_sub(1),
+            "Down" | "j" => self.home_selected = (self.home_selected + 1).min(count.saturating_sub(1)),
+            "Enter" => self.open_listed(self.home_selected),
+            "u" => {
+                let accounts = self.driver.accounts();
+                if let Some(next) = next_account(&accounts, &self.driver.user) {
+                    self.driver.switch = Some(Some(next));
+                    self.driver.quit = true;
+                }
+            }
+            "o" if !self.driver.user.is_empty() => {
+                self.driver.switch = Some(None);
+                self.driver.quit = true;
+            }
+            code => {
+                if let Some(n) = code.chars().next().and_then(|c| c.to_digit(10)).filter(|n| *n >= 1 && *n as usize <= count) {
+                    self.open_listed(n as usize - 1);
+                }
+            }
+        }
+    }
+
+    fn open_listed(&mut self, index: usize) {
+        let Some(service) = self.available.get(index).cloned() else { return };
+        self.home_selected = index;
+        if let Err(error) = self.open(&service) {
+            self.notice = format!("{service} could not be opened: {error:#}");
+            self.front = None;
+        }
+    }
+
+    pub fn mouse(&mut self, kind: &str, x: u16, y: u16) {
+        if self.driver.question().is_some() {
+            return;
+        }
+        // The client's bar: its own regions, which no view declares or sees.
+        if y == 0 {
+            if kind == "down" && self.presenting.is_none() {
+                self.bar_press(x);
+            }
+            return;
+        }
+        let (vx, vy, cols, rows) = screen::view_region(self.size.0, self.size.1);
+        if x < vx || y < vy || x >= vx + cols || y >= vy + rows {
+            return;
+        }
+        // The client's own sign-in screen declares its rows as a view does.
+        if let Some(signin) = self.signin.as_ref() {
+            if kind == "down" {
+                if let Some(code) = signin.frame(cols, rows).hit_at(x - vx, y - vy).map(str::to_string) {
+                    self.key(Key { code, ctrl: false, alt: false });
+                }
+            }
+            return;
+        }
+        match self.view() {
+            Some(view) => {
+                // A press on a region the view declared for what it drew
+                // is the key that region stands for: the same message.
+                let key = match kind {
+                    "down" => self
+                        .front
+                        .as_ref()
+                        .and_then(|app| self.driver.frames.get(app))
+                        .and_then(|frame| frame.hit_at(x - vx, y - vy))
+                        .map(str::to_string),
+                    _ => None,
+                };
+                if let Some(code) = key {
+                    return self.key(Key { code, ctrl: false, alt: false });
+                }
+                let mouse = Mouse { kind: kind.to_string(), x: x - vx, y: y - vy };
+                self.driver.broker.notify(&view, "mouse", psio::to_pssz(&(mouse,)));
+                self.settle();
+            }
+            // The home screen: a click on an app's row opens it.
+            None if kind == "down" => {
+                if let Some(index) = (y - vy).checked_sub(HOME_FIRST_ROW).map(usize::from).filter(|i| *i < self.available.len()) {
+                    self.open_listed(index);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// A press on the bar: `clpsi` is the home key; the account opens the
+    /// client's sign-in screen (another account, or signing in).
+    fn bar_press(&mut self, x: u16) {
+        let app = self.bar_name();
+        let (home, _, account) = screen::bar_regions(&app, &self.driver.user, &self.network);
+        if home.contains(&x) {
+            if self.signin.take().is_none() && !self.direct {
+                self.toggle_home();
+            }
+        } else if account.contains(&x) && self.signin.is_none() {
+            self.driver.sign_in_request = Some(String::new());
+            self.settle();
+        }
+    }
+
+    /// What the bar calls what is in front.
+    fn bar_name(&self) -> String {
+        match (&self.signin, &self.front) {
+            (Some(_), _) => "sign in".to_string(),
+            (None, Some(service)) => service.clone(),
+            (None, None) => "home".to_string(),
+        }
+    }
+
+    /// The home screen, as a frame: clpsi draws it as a view draws its own.
+    fn home(&self) -> term::Frame {
+        let (_, _, cols, rows) = screen::view_region(self.size.0, self.size.1);
+        let mut runs = Vec::new();
+        let mut line = |y: u16, text: String, fg: term::Color, style: u16| {
+            runs.push(term::Run { x: 2, y, text, fg, bg: 0, style });
+        };
+        line(1, "Your apps".to_string(), 15, term::style::BOLD);
+        if self.available.is_empty() {
+            line(HOME_FIRST_ROW, "No app with a terminal view was found. (`clpsi apps` says what there is.)".to_string(), 9, 0);
+        }
+        for (i, service) in self.available.iter().enumerate() {
+            let open = self.open.iter().any(|o| o == service);
+            let mark = if i == self.home_selected { "▸" } else { " " };
+            let text = format!("{mark} {}  {service:<14}{}", i + 1, if open { "open, live in the background" } else { "" });
+            line(HOME_FIRST_ROW + i as u16, text, 0, if i == self.home_selected { term::style::BOLD } else { 0 });
+        }
+        let below = HOME_FIRST_ROW + self.available.len().max(1) as u16 + 1;
+        let accounts = self.driver.accounts();
+        let who = if self.driver.user.is_empty() { "nobody is signed in".to_string() } else { format!("signed in as {}", self.driver.user) };
+        line(below, format!("Accounts: {who}"), 15, term::style::BOLD);
+        let others: Vec<&String> = accounts.iter().filter(|a| **a != self.driver.user).collect();
+        let text = match others.len() {
+            0 => "No other account's key is in the vault (`clpsi key import`).".to_string(),
+            _ => format!("Also in the vault: {}.  u switches to the next.", others.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(", ")),
+        };
+        line(below + 1, text, 9, 0);
+        term::Frame { cols, rows, runs, cursor: None, hits: None }
+    }
+
+    pub fn grid(&self) -> Grid {
+        let home;
+        let (name, frame, hint) = match (&self.signin, &self.front) {
+            (Some(signin), _) => {
+                let (_, _, cols, rows) = screen::view_region(self.size.0, self.size.1);
+                home = signin.frame(cols, rows);
+                ("sign in", Some(&home), signin.hint())
+            }
+            (None, front) => match front {
+            Some(service) => (
+                service.as_str(),
+                self.driver.frames.get(service),
+                self.driver.hints.get(service).map(String::as_str).unwrap_or(""),
+            ),
+            None => {
+                home = self.home();
+                ("home", Some(&home), "↑↓ and Enter, or a number: open an app   u switch account   o sign out   q quit")
+            }
+            },
+        };
+        // The way out is always said, and is always the client's.
+        let leave = if self.presenting.is_some() {
+            "F1 back, undecided".to_string()
+        } else if self.signin.is_some() {
+            "Esc back  Ctrl-C leaves".to_string()
+        } else if self.direct {
+            "Ctrl-C leaves".to_string()
+        } else if self.at_home() {
+            match &self.back {
+                Some(back) => format!("F1 back to {back}  Ctrl-C leaves"),
+                None => "Ctrl-C leaves".to_string(),
+            }
+        } else {
+            "Esc back  F1 or ^G home  Ctrl-C leaves".to_string()
+        };
+        let chrome = Chrome {
+            app: name,
+            user: &self.driver.user,
+            network: &self.network,
+            connection: &self.driver.connection,
+            block: self.driver.head.map(|h| h.block),
+            hint,
+            notice: &self.notice,
+            presenting: self.presenting.as_ref().map(|(p, _)| (p.asker.as_str(), p.app.as_str())),
+            leave: &leave,
+            question: self.driver.question(),
+            selected: self.selected,
+            typed: &self.typed,
+        };
+        screen::compose(self.size.0, self.size.1, &chrome, frame)
+    }
+}
+
+/// The row of the home screen its first app is on.
+const HOME_FIRST_ROW: u16 = 3;
+
+/// The account after `current` among those the vault has a key for.
+fn next_account(accounts: &[String], current: &str) -> Option<String> {
+    let others: Vec<&String> = accounts.iter().filter(|a| a.as_str() != current).collect();
+    let at = accounts.iter().position(|a| a == current);
+    match at {
+        Some(at) => accounts.iter().cycle().skip(at + 1).take(accounts.len()).find(|a| a.as_str() != current).cloned(),
+        None => others.first().map(|a| a.to_string()),
+    }
+}
+
+fn key_of(event: ct::KeyEvent) -> Option<Key> {
+    let code = match event.code {
+        KeyCode::Char(c) => c.to_string(),
+        KeyCode::Enter => "Enter".into(),
+        KeyCode::Esc => "Esc".into(),
+        KeyCode::Tab => "Tab".into(),
+        KeyCode::BackTab => "BackTab".into(),
+        KeyCode::Backspace => "Backspace".into(),
+        KeyCode::Delete => "Delete".into(),
+        KeyCode::Up => "Up".into(),
+        KeyCode::Down => "Down".into(),
+        KeyCode::Left => "Left".into(),
+        KeyCode::Right => "Right".into(),
+        KeyCode::Home => "Home".into(),
+        KeyCode::End => "End".into(),
+        KeyCode::PageUp => "PageUp".into(),
+        KeyCode::PageDown => "PageDown".into(),
+        KeyCode::F(n) => format!("F{n}"),
+        _ => return None,
+    };
+    Some(Key {
+        code,
+        ctrl: event.modifiers.contains(KeyModifiers::CONTROL),
+        alt: event.modifiers.contains(KeyModifiers::ALT),
+    })
+}
+
+fn colour(color: term::Color) -> crossterm::style::Color {
+    use crossterm::style::Color as C;
+    match color >> 24 {
+        1 => C::AnsiValue(color as u8),
+        2 => C::Rgb { r: (color >> 16) as u8, g: (color >> 8) as u8, b: color as u8 },
+        _ => match color {
+            1 => C::Black,
+            2 => C::DarkRed,
+            3 => C::DarkGreen,
+            4 => C::DarkYellow,
+            5 => C::DarkBlue,
+            6 => C::DarkMagenta,
+            7 => C::DarkCyan,
+            8 => C::Grey,
+            9 => C::DarkGrey,
+            10 => C::Red,
+            11 => C::Green,
+            12 => C::Yellow,
+            13 => C::Blue,
+            14 => C::Magenta,
+            15 => C::Cyan,
+            16 => C::White,
+            _ => C::Reset,
+        },
+    }
+}
+
+/// Puts a grid on the terminal: the rows that changed.
+fn paint(out: &mut impl Write, grid: &Grid, previous: Option<&Grid>) -> Result<()> {
+    use crossterm::style::{Attribute, Print, SetAttribute, SetBackgroundColor, SetForegroundColor};
+    use crossterm::{cursor, queue};
+    let same_size = previous.map_or(false, |p| p.cols == grid.cols && p.rows == grid.rows);
+    for y in 0..grid.rows {
+        let row = |g: &Grid| g.cells[y as usize * g.cols as usize..(y as usize + 1) * g.cols as usize].to_vec();
+        if same_size && previous.map(row) == Some(row(grid)) {
+            continue;
+        }
+        queue!(out, cursor::MoveTo(0, y))?;
+        let mut current: Option<(u32, u32, u16)> = None;
+        for x in 0..grid.cols {
+            let cell = grid.at(x, y);
+            if cell.ch == '\0' {
+                continue;
+            }
+            if current != Some((cell.fg, cell.bg, cell.style)) {
+                queue!(out, SetAttribute(Attribute::Reset), SetForegroundColor(colour(cell.fg)), SetBackgroundColor(colour(cell.bg)))?;
+                for (bit, attribute) in [
+                    (term::style::BOLD, Attribute::Bold),
+                    (term::style::DIM, Attribute::Dim),
+                    (term::style::ITALIC, Attribute::Italic),
+                    (term::style::UNDERLINE, Attribute::Underlined),
+                    (term::style::REVERSE, Attribute::Reverse),
+                ] {
+                    if cell.style & bit != 0 {
+                        queue!(out, SetAttribute(attribute))?;
+                    }
+                }
+                current = Some((cell.fg, cell.bg, cell.style));
+            }
+            queue!(out, Print(cell.ch))?;
+        }
+    }
+    queue!(out, SetAttribute(Attribute::Reset))?;
+    match grid.cursor {
+        Some((x, y)) => queue!(out, cursor::MoveTo(x, y), cursor::Show)?,
+        None => queue!(out, cursor::Hide)?,
+    }
+    out.flush()?;
+    Ok(())
+}
+
+/// Puts the terminal back however this ends.
+struct Restore;
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        let mut out = std::io::stdout();
+        let _ = crossterm::execute!(
+            out,
+            ct::DisableMouseCapture,
+            crossterm::terminal::LeaveAlternateScreen,
+            crossterm::cursor::Show
+        );
+        let _ = crossterm::terminal::disable_raw_mode();
+    }
+}
+
+/// clpsi, full screen, until the user leaves it (or asks to be somebody else).
+pub async fn interactive(driver: Driver, first: Option<&str>, available: Vec<String>, network: &str) -> Result<Outcome> {
+    let size = crossterm::terminal::size()?;
+    if size.0 == 0 || size.1 == 0 {
+        bail!("this is not a terminal: for scripts there are `clpsi call` and `clpsi open --headless`");
+    }
+    let mut app = App::start(driver, first, available, network, size)?;
+    crossterm::terminal::enable_raw_mode()?;
+    let _restore = Restore;
+    let mut out = std::io::stdout();
+    crossterm::execute!(out, crossterm::terminal::EnterAlternateScreen, ct::EnableMouseCapture)?;
+
+    // The terminal is read on a thread of its own: ONE for the life of the
+    // program. A session ends and another begins when the user signs in or
+    // out; a reader per session would leave the old one waiting in `read`,
+    // where it takes the next key and drops it.
+    static EVENTS: std::sync::OnceLock<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<ct::Event>>> = std::sync::OnceLock::new();
+    let mut rx = EVENTS
+        .get_or_init(|| {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            std::thread::spawn(move || {
+                while let Ok(event) = ct::read() {
+                    if tx.send(event).is_err() {
+                        break;
+                    }
+                }
+            });
+            tokio::sync::Mutex::new(rx)
+        })
+        .lock()
+        .await;
+
+    let mut shown: Option<Grid> = None;
+    loop {
+        if app.driver.quit {
+            return Ok(match app.driver.switch.take() {
+                Some(to) => Outcome::Switch(to),
+                None => Outcome::Quit,
+            });
+        }
+        let grid = app.grid();
+        if shown.as_ref() != Some(&grid) {
+            paint(&mut out, &grid, shown.as_ref())?;
+            shown = Some(grid);
+        }
+        // Whichever comes first: the terminal, or the network and the socket.
+        tokio::select! {
+            _ = app.step(Duration::from_millis(250)) => {}
+            event = rx.recv() => {
+                let Some(event) = event else { return Ok(Outcome::Quit) };
+                if terminal_event(&mut app, event) {
+                    return Ok(Outcome::Quit);
+                }
+                while let Ok(event) = rx.try_recv() {
+                    if terminal_event(&mut app, event) {
+                        return Ok(Outcome::Quit);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One event of the terminal. `true`: the user leaves.
+fn terminal_event(app: &mut App, event: ct::Event) -> bool {
+    match event {
+        ct::Event::Key(key) if key.kind != KeyEventKind::Release => {
+            // clpsi's own keys: no view sees them.
+            if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('q')) {
+                return true;
+            }
+            if let Some(key) = key_of(key) {
+                app.key(key);
+            }
+        }
+        ct::Event::Mouse(mouse) => {
+            let kind = match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) => "down",
+                MouseEventKind::Up(MouseButton::Left) => "up",
+                MouseEventKind::ScrollUp => "scroll-up",
+                MouseEventKind::ScrollDown => "scroll-down",
+                _ => return false,
+            };
+            app.mouse(kind, mouse.column, mouse.row);
+        }
+        ct::Event::Resize(cols, rows) => app.resize((cols, rows)),
+        _ => {}
+    }
+    false
+}
+
+/// Lets the session run until nothing has happened for `quiet`, at most `limit`.
+async fn idle(app: &mut App, quiet: Duration, limit: Duration) {
+    let end = Instant::now() + limit;
+    while Instant::now() < end {
+        if !app.step(quiet).await {
+            break;
+        }
+    }
+}
+
+/// The app with no terminal: `script` is keys and waits, separated by
+/// spaces; the screen as text is written where a `dump` says, and at the end.
+///
+/// ```text
+/// a  :  Enter Esc Tab Up Down Left Right Backspace Space PageDown ...   a key
+/// F1                               clpsi's own: the home screen (the apps)
+/// text:alice                       the characters, one key each
+/// wait:500                         let 500 ms pass
+/// until:105.0000                   wait until the screen shows this text (at most 30 s)
+/// gone:Sending                     wait until the screen no longer shows it
+/// dump                             write the screen now
+/// colours                          write where clpsi's reserved colour is
+/// ```
+pub async fn headless(
+    driver: Driver,
+    first: Option<&str>,
+    available: Vec<String>,
+    network: &str,
+    size: (u16, u16),
+    script: &str,
+) -> Result<Outcome> {
+    // Nobody is at this screen: no browser is opened for a sign-in.
+    std::env::set_var("CLPSI_NO_BROWSER", "1");
+    let mut app = App::start(driver, first, available, network, size)?;
+    let mut out = std::io::stdout();
+    idle(&mut app, Duration::from_millis(150), Duration::from_secs(5)).await;
+    for token in script.split_whitespace() {
+        if let Some(ms) = token.strip_prefix("wait:") {
+            let end = Instant::now() + Duration::from_millis(ms.parse()?);
+            while Instant::now() < end {
+                app.step(end - Instant::now()).await;
+            }
+        } else if let Some(text) = token.strip_prefix("until:").or_else(|| token.strip_prefix("gone:")) {
+            let want = token.starts_with("until:");
+            let text = text.replace('_', " ");
+            let end = Instant::now() + Duration::from_secs(30);
+            while app.grid().to_text().contains(&text) != want {
+                if Instant::now() >= end {
+                    write!(out, "{}", app.grid().to_text())?;
+                    bail!("the screen never {} `{text}`", if want { "showed" } else { "lost" });
+                }
+                app.step(Duration::from_millis(100)).await;
+            }
+        } else if token == "dump" {
+            writeln!(out, "{}----", app.grid().to_text())?;
+        } else if token == "colours" {
+            writeln!(out, "{}----", app.grid().reserved_map())?;
+        } else if let Some(text) = token.strip_prefix("text:") {
+            for ch in text.chars() {
+                let ch = if ch == '_' { ' ' } else { ch };
+                app.key(Key { code: ch.to_string(), ctrl: false, alt: false });
+            }
+        } else if let Some(at) = token.strip_prefix("click:") {
+            // A press of the pointer at a cell of the terminal: `click:x,y`.
+            let (x, y) = at.split_once(',').ok_or_else(|| anyhow!("click:x,y"))?;
+            app.mouse("down", x.parse()?, y.parse()?);
+        } else if let Some(text) = token.strip_prefix("clickon:") {
+            // A press on the first place the screen shows a text.
+            let text = text.replace('_', " ");
+            let screen = app.grid().to_text();
+            let found = screen.lines().enumerate().find_map(|(y, line)| line.find(&text).map(|at| (line[..at].chars().count() as u16, y as u16)));
+            let (x, y) = found.ok_or_else(|| anyhow!("the screen does not show `{text}` to press on"))?;
+            app.mouse("down", x, y);
+        } else {
+            let (code, ctrl) = match token {
+                "Space" => (" ".to_string(), false),
+                "Ctrl-G" => ("g".to_string(), true),
+                other => (other.to_string(), false),
+            };
+            app.key(Key { code, ctrl, alt: false });
+        }
+        idle(&mut app, Duration::from_millis(60), Duration::from_secs(2)).await;
+        if app.driver.quit {
+            break;
+        }
+    }
+    write!(out, "{}", app.grid().to_text())?;
+    Ok(match app.driver.switch.take() {
+        Some(to) => Outcome::Switch(to),
+        None => Outcome::Quit,
+    })
+}

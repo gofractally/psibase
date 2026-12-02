@@ -1,0 +1,98 @@
+// The messages between a page and the supervisor's frame for an app's
+// client plugin. A UI does not use these: it uses `clientPlugin()`
+// (../client-plugin.ts). The supervisor's side is Supervisor/ui/src/host/.
+
+export type ClientPluginStatus = "starting" | "live" | "stale" | "not live";
+
+export interface ClientPluginState {
+    status: ClientPluginStatus;
+    /** Why it is "stale" or "not live", in words; "" otherwise. */
+    reason: string;
+    /** Who is signed in at this app; "": nobody. */
+    user: string;
+    /** This page's app: the service whose client plugin this is. */
+    service: string;
+    /** The session's number; 0 before the first. See SESSIONS. */
+    session: number;
+}
+
+export type ClientPluginErrorCode =
+    | "bad-arguments"
+    | "no-method"
+    | "timeout"
+    | "session-ended"
+    | "unavailable";
+
+export const CLIENT_PLUGIN_REQUEST = "CLIENT_PLUGIN_REQUEST" as const;
+export const CLIENT_PLUGIN_MESSAGE = "CLIENT_PLUGIN_MESSAGE" as const;
+
+/**
+ * Page to supervisor. `channel` names this page's connection (one per page
+ * load); it names no service: the supervisor reads the app from the
+ * origin of the window that posted.
+ * - `open`: start (or join) this app's plugin and tell me its state and
+ *   events from now on;
+ * - `call`: `args` is the JSON text of the arguments; answered by a
+ *   `reply` with the same `id`;
+ * - `close`: nothing more for this channel.
+ */
+export type ClientPluginRequest = {
+    type: typeof CLIENT_PLUGIN_REQUEST;
+    channel: string;
+} & (
+    | { action: "open" }
+    | { action: "call"; id: number; method: string; args: string }
+    | { action: "close" }
+);
+
+/** Supervisor to page. `json` is JSON text. */
+export type ClientPluginPayload =
+    | { kind: "state"; state: ClientPluginState }
+    | { kind: "reply"; id: number; ok: true; json: string }
+    | {
+          kind: "reply";
+          id: number;
+          ok: false;
+          source: "plugin" | "host";
+          code?: ClientPluginErrorCode;
+          message: string;
+      }
+    | { kind: "event"; session: number; name: string; json: string }
+    | {
+          kind: "present";
+          session: number;
+          route: string;
+          request: string;
+          asker: string;
+          origin: string;
+      };
+
+export interface ClientPluginMessage {
+    type: typeof CLIENT_PLUGIN_MESSAGE;
+    channel: string;
+    payload: ClientPluginPayload;
+}
+
+export const isClientPluginRequest = (data: any): data is ClientPluginRequest =>
+    !!data &&
+    data.type === CLIENT_PLUGIN_REQUEST &&
+    typeof data.channel === "string" &&
+    (data.action === "open" ||
+        data.action === "close" ||
+        (data.action === "call" &&
+            typeof data.id === "number" &&
+            typeof data.method === "string" &&
+            typeof data.args === "string"));
+
+export const isClientPluginMessage = (data: any): data is ClientPluginMessage =>
+    !!data &&
+    data.type === CLIENT_PLUGIN_MESSAGE &&
+    typeof data.channel === "string" &&
+    !!data.payload &&
+    typeof data.payload.kind === "string";
+
+export const buildClientPluginMessage = (
+    channel: string,
+    payload: ClientPluginPayload,
+): ClientPluginMessage => ({ type: CLIENT_PLUGIN_MESSAGE, channel, payload });
+

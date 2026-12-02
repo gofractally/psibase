@@ -12,8 +12,9 @@
 
 use crate::events::{Audience, Event};
 use crate::ledger::{claimable, is_inline, Addr, IconType, Inline, Ledger, Offer, Record, Row, Token};
+use crate::owned::{self, moved};
 use crate::{
-    kind, setting, token_flag, Account, Amount, Error, Hash, Result, State, Tid, MAX_DATA,
+    kind, setting, token_flag, Account, Amount, Error, Hash, Nid, Result, State, Tid, MAX_DATA,
     MAX_ICON_SIZE, MAX_INLINE, MAX_MEMO, MAX_PRECISION,
 };
 
@@ -39,6 +40,10 @@ pub enum Action {
         data: Vec<u8>,
         require_ack: bool,
     },
+    /// From the `nft` service and nobody else: an NFT this service issued
+    /// moved, by somebody else's act. `what` is one of `owned::moved`.
+    /// Keeps the lists of who controls which token.
+    NftMoved { nft: Nid, what: u8, from: Account, to: Account },
     /// What the sender does with deposits of this token to its balance
     /// from now on. What it holds and what already waits are untouched.
     SetState { token: Tid, state: State },
@@ -77,6 +82,7 @@ pub fn execute<L: Ledger>(
         Action::Transfer { token, from, to, amount, memo, data, require_ack } => {
             transfer(l, sender, *token, from, to, *amount, memo, data, *require_ack)
         }
+        Action::NftMoved { nft, what, from, to } => nft_moved(l, sender, *nft, *what, *from, *to),
         Action::SetState { token, state } => set_state(l, sender, *token, *state),
         Action::SetOffer { token, kind, settings } => {
             set_offer(l, sender, *token, *kind, *settings)
@@ -220,6 +226,8 @@ fn take<L: Ledger>(w: &mut Work<L>, addr: &Addr, found: Found, amount: Amount) -
 
 /// Puts `amount` into an escrow: the one `found`, or a new one with
 /// `settings`, which keeps the memo and data of the transfer opening it.
+/// Says whether the escrow is kept in its beneficiary's record (`true`)
+/// or has a row of its own.
 fn put<L: Ledger>(
     w: &mut Work<L>,
     addr: &Addr,
@@ -228,7 +236,7 @@ fn put<L: Ledger>(
     amount: Amount,
     memo: &str,
     data: &[u8],
-) -> Result<()> {
+) -> Result<bool> {
     let settings = found.map_or(settings, |f| f.settings);
     let trustee = w.record(addr.trustee);
     trustee.held_for_others = trustee.held_for_others.checked_add(amount).ok_or(Error::Overflow)?;
@@ -269,7 +277,7 @@ fn put<L: Ledger>(
         };
         w.l.set_row(token, addr, Some(&row));
     }
-    Ok(())
+    Ok(inline)
 }
 
 fn add_own<L: Ledger>(w: &mut Work<L>, account: Account, amount: Amount) -> Result<()> {
@@ -322,7 +330,8 @@ fn create<L: Ledger>(
     require(precision <= MAX_PRECISION, Error::BadPrecision)?;
     require(max_issued > 0, Error::ZeroAmount)?;
     let mut config = l.config();
-    let id = config.last_token.checked_add(1).ok_or(Error::TooManyTokens)?;
+    // (An account's list of its tokens holds a number in 31 bits.)
+    let id = config.last_token.checked_add(1).filter(|id| *id <= owned::MAX_TOKEN).ok_or(Error::TooManyTokens)?;
     config.last_token = id;
     l.set_config(&config);
     let nft = l.nft_mint();
@@ -332,9 +341,39 @@ fn create<L: Ledger>(
     // an act of the creator's). The service itself holds what it mints.
     if sender != service {
         l.nft_credit(nft, sender, id);
+        // This service is not told of what it does itself: it records it.
+        // The creator has the NFT already if it takes NFTs as they come,
+        // and has been offered it otherwise.
+        let taken = l.nft_owner(nft) == Some(sender);
+        owned::put(l, sender, id, !taken);
+    } else {
+        owned::put(l, service, id, false);
     }
     l.emit(Audience::Public, Event::TokenCreated { token: id, precision, max_issued, nft });
     Ok(id)
+}
+
+/// An NFT of this service's moved, as `nft` tells it. Nothing here can
+/// refuse: an account's list has no limit, taking out what is not there
+/// is nothing, and an NFT that is no token's is not this function's
+/// business. (The issuer of an NFT may refuse a movement by failing this
+/// call; this issuer never does.)
+fn nft_moved<L: Ledger>(l: &mut L, sender: Account, nft: Nid, what: u8, from: Account, to: Account) -> Result<Option<Tid>> {
+    require(sender == l.nft_service(), Error::Unauthorized)?;
+    let Some(token) = l.token_of_nft(nft) else {
+        return Ok(None);
+    };
+    match what {
+        moved::OFFERED => owned::put(l, to, token, true),
+        moved::TAKEN_BACK => owned::remove(l, to, token, true),
+        moved::TAKEN => {
+            owned::remove(l, from, token, false);
+            owned::put(l, to, token, false);
+        }
+        moved::BURNED => owned::remove(l, from, token, false),
+        _ => {}
+    }
+    Ok(None)
 }
 
 fn mint<L: Ledger>(l: &mut L, sender: Account, token: Tid, amount: Amount, memo: &str) -> Result<Option<Tid>> {
@@ -381,19 +420,21 @@ fn recall<L: Ledger>(
     check_memo(memo)?;
     check_addr(from)?;
     let mut w = Work::new(l, token);
-    if from.is_own() {
+    let (from_settings, from_has_row) = if from.is_own() {
         sub_own(&mut w, from.trustee, amount)?;
+        (0, false)
     } else {
         // The owner takes what it names: an escrow that otherwise moves
         // only in full can lose part of itself to a recall.
         let found = find(&mut w, from).ok_or(Error::Insufficient)?;
         take(&mut w, from, found, amount)?;
-    }
+        (found.settings, !found.inline)
+    };
     w.finish();
     let t = destroyed(l, token, amount)?;
     l.emit(
         readers(&[from], &[sender]),
-        Event::Recalled { token, from: *from, amount, memo: memo.into() },
+        Event::Recalled { token, from: *from, from_settings, from_has_row, amount, memo: memo.into() },
     );
     emit_supply(l, &t);
     Ok(None)
@@ -471,7 +512,7 @@ fn transfer<L: Ledger>(
                 State::Accept if !require_ack => Arrival::Balance(account),
                 _ => {
                     // It waits: the sender holds it for the receiver.
-                    let mut about = Vec::with_capacity(64 + memo.len() + data.len());
+                    let mut about = Vec::with_capacity(96 + memo.len() + data.len());
                     for a in [from, to] {
                         about.extend_from_slice(&a.trustee.to_le_bytes());
                         about.extend_from_slice(&a.beneficiary.to_le_bytes());
@@ -479,6 +520,12 @@ fn transfer<L: Ledger>(
                         about.extend_from_slice(&a.tag.to_le_bytes());
                     }
                     about.extend_from_slice(&token.to_le_bytes());
+                    // The amount too: two transfers in one transaction
+                    // that differ only in it are two transfers, each to
+                    // be taken or sent back by itself. (Without it they
+                    // shared a tag and waited as one sum, which moves
+                    // only whole.)
+                    about.extend_from_slice(&amount.to_le_bytes());
                     about.push(memo.len() as u8);
                     about.extend_from_slice(memo.as_bytes());
                     about.extend_from_slice(data);
@@ -544,18 +591,19 @@ fn transfer<L: Ledger>(
     };
 
     // ---- move them ----
+    let (from_settings, from_has_row) = source.as_ref().map_or((0, false), |found| (found.settings, !found.inline));
     match source {
         None => sub_own(&mut w, from.trustee, amount)?,
         Some(found) => take(&mut w, from, found, amount)?,
     }
-    let (now_at, to_settings) = match arrival {
+    let (now_at, to_settings, to_has_row) = match arrival {
         Arrival::Balance(account) => {
             add_own(&mut w, account, amount)?;
-            (Addr::own(account), 0)
+            (Addr::own(account), 0, false)
         }
         Arrival::Escrow(addr, found, settings) => {
-            put(&mut w, &addr, found, settings, amount, memo, data)?;
-            (addr, found.map_or(settings, |f| f.settings))
+            let in_record = put(&mut w, &addr, found, settings, amount, memo, data)?;
+            (addr, found.map_or(settings, |f| f.settings), !in_record)
         }
     };
     w.finish();
@@ -564,9 +612,12 @@ fn transfer<L: Ledger>(
         Event::Transferred {
             token,
             from: *from,
+            from_settings,
+            from_has_row,
             to: now_at,
             amount,
             to_settings,
+            to_has_row,
             memo: memo.into(),
             data: data.into(),
         },

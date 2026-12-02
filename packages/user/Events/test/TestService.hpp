@@ -1,4 +1,5 @@
 #include <cstdint>
+#include <string>
 #include <psibase/AccountNumber.hpp>
 #include <psibase/Service.hpp>
 
@@ -12,6 +13,111 @@ struct TestService : psibase::Service
    void sendString(const std::string& s);
    void sendAccount(psibase::AccountNumber account);
    void sendTime(psibase::TimePointSec t);
+   // Rows [first, first + count) of the activity table (activityRow)
+   void fillActivity(std::uint32_t first, std::uint32_t count);
+
+   // A table shaped as a token service's history is: four account
+   // columns, where funds were (a, b) and where they went (c, d). One
+   // account, the system's, is in a and c of every row, and another in d
+   // of every third; an ordinary account is in one column (b or d) of a
+   // handful of rows, and every other of those is one a wallet leaves out
+   // (kind 2).
+   struct ActivityRow
+   {
+      std::uint32_t          token_id;
+      std::uint8_t           kind;
+      psibase::AccountNumber a, b, c, d;
+      std::string            memo;
+   };
+   static constexpr std::uint32_t activityPayers = 500;
+   static ActivityRow             activityRow(std::uint32_t i)
+   {
+      using psibase::AccountNumber;
+      const auto  vserver = AccountNumber{"vserver"};
+      ActivityRow row{.token_id = 1 + i % 3,
+                      .kind     = static_cast<std::uint8_t>(i % 2 ? 2 : 0),
+                      .a        = vserver,
+                      .b        = AccountNumber{"u" + std::to_string(i % activityPayers)},
+                      .c        = vserver,
+                      .d        = i % 3 == 0 ? AccountNumber{"fees"} : vserver,
+                      .memo     = std::to_string(i)};
+      // Eight rows in fifty thousand name `rare`, as the payer
+      if (i % 7001 == 13)
+         row.b = AccountNumber{"rare"};
+      // and one row in 613 names alice: as the payer, or as who is paid
+      if (i % 613 == 5)
+         (i % 2 ? row.b : row.d) = AccountNumber{"alice"};
+      return row;
+   }
+
+   // Rows [first, first + count) of the ledger table (ledgerRow)
+   void fillLedger(std::uint32_t first, std::uint32_t count);
+
+   // A table with the columns of tokens2's `activity`, and the rows of an
+   // account that is paid a fee by every billed transaction: `fees` is in
+   // d of every row (and in c too of every other), fifty thousand of
+   // them of token 1 and five of token 2. alice is in one row in 97, of
+   // token 1 or 3, in the four shapes a wallet's filter tells apart.
+   struct LedgerRow
+   {
+      std::uint32_t          token_id;
+      std::uint8_t           kind;
+      psibase::AccountNumber a, b, c, d;
+      std::uint8_t           from_kind;
+      std::uint8_t           to_kind;
+      std::string            tag;
+      std::uint64_t          amount;
+      std::string            memo;
+   };
+   static constexpr std::uint32_t ledgerRows = 50005;
+   static LedgerRow               ledgerRow(std::uint32_t i)
+   {
+      using psibase::AccountNumber;
+      const auto vserver = AccountNumber{"vserver"};
+      const auto fees    = AccountNumber{"fees"};
+      const auto alice   = AccountNumber{"alice"};
+      const auto payer   = AccountNumber{"u" + std::to_string(i % activityPayers)};
+      // A fee: out of what is held for the payer as fuel, to the receiver
+      LedgerRow row{.token_id  = 1,
+                    .kind      = 0,
+                    .a         = vserver,
+                    .b         = payer,
+                    .c         = i % 2 ? vserver : fees,
+                    .d         = fees,
+                    .from_kind = 2,
+                    .to_kind   = 0,
+                    .tag       = "",
+                    .amount    = i,
+                    .memo      = std::to_string(i)};
+      if (i % 10001 == 77)
+         row.token_id = 2;
+      if (i % 97 == 3)
+      {
+         row.token_id = (i / 97) % 3 == 0 ? 3 : 1;
+         switch ((i / 97) % 4)
+         {
+            case 0:  // alice's fuel, used: left out
+               row.b = alice;
+               break;
+            case 1:  // alice takes her fuel out, into her balance: kept
+               row.b = row.c = row.d = alice;
+               break;
+            case 2:  // part of a price given back into her fuel: left out
+               row.a = row.b = row.c = vserver;
+               row.d                 = alice;
+               row.from_kind         = 0;
+               row.to_kind           = 2;
+               break;
+            case 3:  // she pays someone: kept
+               row.a = row.b = alice;
+               row.c = row.d = payer;
+               row.from_kind = 0;
+               break;
+         }
+      }
+      return row;
+   }
+
    struct Events
    {
       struct History
@@ -22,6 +128,24 @@ struct TestService : psibase::Service
          void str(std::string s);
          void account(psibase::AccountNumber a);
          void time(psibase::TimePointSec t);
+         void activity(std::uint32_t          token_id,
+                       std::uint8_t           kind,
+                       psibase::AccountNumber a,
+                       psibase::AccountNumber b,
+                       psibase::AccountNumber c,
+                       psibase::AccountNumber d,
+                       std::string            memo);
+         void ledger(std::uint32_t          token_id,
+                     std::uint8_t           kind,
+                     psibase::AccountNumber a,
+                     psibase::AccountNumber b,
+                     psibase::AccountNumber c,
+                     psibase::AccountNumber d,
+                     std::uint8_t           from_kind,
+                     std::uint8_t           to_kind,
+                     std::string            tag,
+                     std::uint64_t          amount,
+                     std::string            memo);
       };
    };
 };
@@ -31,7 +155,9 @@ PSIO_REFLECT(TestService,
              method(sendOptional8, opt),
              method(sendString, s),
              method(sendAccount, a),
-             method(sendTime, t))
+             method(sendTime, t),
+             method(fillActivity, first, count),
+             method(fillLedger, first, count))
 
 PSIBASE_REFLECT_HISTORY_EVENTS(TestService,
                                method(testEvent, i, d, v, s),
@@ -39,6 +165,19 @@ PSIBASE_REFLECT_HISTORY_EVENTS(TestService,
                                method(optb, opt),
                                method(str, s),
                                method(account, a),
-                               method(time, t));
+                               method(time, t),
+                               method(activity, token_id, kind, a, b, c, d, memo),
+                               method(ledger,
+                                      token_id,
+                                      kind,
+                                      a,
+                                      b,
+                                      c,
+                                      d,
+                                      from_kind,
+                                      to_kind,
+                                      tag,
+                                      amount,
+                                      memo));
 
 PSIBASE_REFLECT_TABLES(TestService)

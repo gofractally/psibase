@@ -1,0 +1,84 @@
+// What a host is given, made from what any context of the supervisor's
+// origin has: `fetch`, `WebSocket`, timers, IndexedDB. Nothing here touches
+// `window`, a document or localStorage, so the same function serves a host
+// in the supervisor's frame and a host in a worker. What only a document
+// has (who is signed in, the key store) is passed in.
+import { accountNumber } from "../sign-in/account-keys";
+import { socketCodec } from "./codec";
+import { failure } from "./events";
+import type { HostDeps, SubmitRequest } from "./host";
+import { createTableStore, indexedDbBackend, memoryBackend } from "./tables";
+import { compileResponse } from "./wasm-module";
+
+export type Environment = {
+    user: string;
+    /** The user's token as it is now. */
+    token(): string | undefined;
+    /** The chain's id, hex. */
+    chain: string;
+    session: number;
+    /** The address of `path` at `app`'s host on this network. */
+    sibling(app: string, path: string): string;
+    /** Signs and pushes: only a document of the supervisor's origin can. */
+    submit(request: SubmitRequest): Promise<{ id: string }>;
+    /** The node no longer takes the token. */
+    refused?(): void;
+    log(line: string): void;
+};
+
+let broker: Promise<WebAssembly.Module> | undefined;
+
+export const makeDeps = async (env: Environment): Promise<HostDeps> => {
+    const { user, chain } = env;
+    const module = await (broker ??= compileResponse(fetch(env.sibling("supervisor", "/supervisor.wasm"))));
+    // A load that failed is tried again by the next host.
+    broker.catch(() => (broker = undefined));
+    let tables;
+    try {
+        tables = createTableStore(user, indexedDbBackend(chain, user));
+    } catch {
+        tables = createTableStore(user, memoryBackend());
+    }
+    const authorized = (): Record<string, string> => {
+        const token = env.token();
+        return token ? { Authorization: `Bearer ${token}` } : {};
+    };
+    return {
+        user,
+        chain,
+        token: env.token,
+        session: env.session,
+        broker: module,
+        loadPlugin: async (app) => {
+            // A network that lets nobody in unidentified asks who this is
+            // for an app's files too.
+            const res = await fetch(env.sibling(app, "/client-plugin.wasm"), { headers: authorized() });
+            return res.ok ? res : undefined;
+        },
+        query: async (app, contentType, body) => {
+            const res = await fetch(env.sibling(app, "/graphql"), {
+                method: "POST",
+                headers: { "Content-Type": contentType, ...authorized() },
+                body: body as BodyInit,
+            });
+            if (res.status === 401 || res.status === 403) {
+                env.refused?.();
+                throw new Error(failure("not-signed-in", "the network no longer takes this sign-in"));
+            }
+            if (!res.ok)
+                throw new Error(failure("refused", `the node refused the query (${res.status}): ${(await res.text()).slice(0, 200)}`));
+            return new Uint8Array(await res.arrayBuffer());
+        },
+        submit: env.submit,
+        socket: {
+            codec: socketCodec,
+            accountNumber,
+            connect: () => new WebSocket(env.sibling("x-events", "/subscribe").replace(/^http/, "ws")) as any,
+        },
+        tables,
+        now: () => Date.now(),
+        setTimeout: (run, ms) => setTimeout(run, ms),
+        clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+        log: env.log,
+    };
+};

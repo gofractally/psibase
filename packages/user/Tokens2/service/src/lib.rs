@@ -113,8 +113,22 @@ pub mod service {
             };
             for column in 2..=5 {
                 add_index("activity", column);
+                // And over the same column with the token (column 0), so
+                // that an account's history in ONE token is read from an
+                // index too, however much the account did in others.
+                events::Wrapper::call().addCompositeIndex(
+                    EventDb::HistoryEvent,
+                    Wrapper::SERVICE,
+                    MethodNumber::from("activity"),
+                    column,
+                    0,
+                );
             }
             add_index("tokenLog", 0);
+            // To be told by `nft` of every movement of the NFTs this
+            // service issues, each of which changes somebody's list of
+            // tokens (`nftMoved`).
+            psibase::services::nft::Wrapper::call().setNotify(psibase::services::nft::notify::ALL);
         }
     }
 
@@ -289,15 +303,29 @@ pub mod service {
         reading().record(account.value, token_id).and_then(|r| r.offer(kind))
     }
 
+    /// From the `nft` service and nobody else: an NFT this service
+    /// issued, which carries the control of a token, moved by somebody
+    /// else's act (`what` is one bit of `nft`'s `notify`: offered, an
+    /// offer taken back, taken, burned). Keeps each account's list of the
+    /// tokens it controls and is offered, which `ownedTokens` reads. It
+    /// refuses no movement.
+    #[action]
+    fn nftMoved(nft_id: u32, what: u8, from: AccountNumber, to: AccountNumber) {
+        run(Action::NftMoved { nft: nft_id, what, from: from.value, to: to.value });
+    }
+
     // The stored history, until the node's own history index is fed from
     // the events it is given.
 
     /// One movement of funds. `kind` is the number of the event in
     /// `tokens2_core::events`. `a` and `b` are the trustee and the
     /// beneficiary of the address the funds left, `c` and `d` of the
-    /// address they are at now, with the types of the two addresses; an
-    /// address that does not apply (what was minted came from nowhere) is
-    /// empty accounts.
+    /// address they are at now, with the type and the tag of each of the
+    /// two addresses; an address that does not apply (what was minted came
+    /// from nowhere) is empty accounts and an empty tag. Each address is
+    /// recorded whole: a transfer that waited keeps its tag in the entry
+    /// that ends it wherever it goes next, so the two can be told to be
+    /// the same transfer.
     #[event(history)]
     pub fn activity(
         token_id: u32,
@@ -308,7 +336,8 @@ pub mod service {
         d: AccountNumber,
         from_kind: u8,
         to_kind: u8,
-        tag: String,
+        from_tag: String,
+        to_tag: String,
         amount: u64,
         memo: String,
     ) {
@@ -337,12 +366,12 @@ pub(crate) mod stored {
                 log.tokenLog(token, kind, flags as u64, n(0));
             }
             Event::Minted { token, to, amount, memo } => {
-                log.activity(token, kind, n(0), n(0), n(to), n(to), 0, 0, String::new(), amount, memo);
+                log.activity(token, kind, n(0), n(0), n(to), n(to), 0, 0, String::new(), String::new(), amount, memo);
             }
             Event::Burned { token, account, amount, memo } => {
-                log.activity(token, kind, n(account), n(account), n(0), n(0), 0, 0, String::new(), amount, memo);
+                log.activity(token, kind, n(account), n(account), n(0), n(0), 0, 0, String::new(), String::new(), amount, memo);
             }
-            Event::Recalled { token, from, amount, memo } => {
+            Event::Recalled { token, from, amount, memo, .. } => {
                 log.activity(
                     token,
                     kind,
@@ -353,14 +382,17 @@ pub(crate) mod stored {
                     from.kind,
                     0,
                     tag_text(from.tag),
+                    String::new(),
                     amount,
                     memo,
                 );
             }
             Event::Transferred { token, from, to, amount, memo, .. } => {
-                // The tag of whichever address is a waiting transfer: it
-                // names the transfer in both of its entries.
-                let tag = if to.tag != 0 { to.tag } else { from.tag };
+                // Both tags, each with its own address. (One column held
+                // the destination's if it had one: a waiting transfer
+                // passed on into a tagged holding, or on to somebody it
+                // waits for again, was then recorded under the new tag
+                // and its own was lost.)
                 log.activity(
                     token,
                     kind,
@@ -370,7 +402,8 @@ pub(crate) mod stored {
                     n(to.beneficiary),
                     from.kind,
                     to.kind,
-                    tag_text(tag),
+                    tag_text(from.tag),
+                    tag_text(to.tag),
                     amount,
                     memo,
                 );

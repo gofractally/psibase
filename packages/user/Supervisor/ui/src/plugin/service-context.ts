@@ -38,7 +38,7 @@ export async function getServiceMap(service: string): Promise<ServiceMap | null>
         throw e;
     });
     if (result.data.depsFor) {
-        let map = new Object() as ServiceMap;
+        const map = new Object() as ServiceMap;
         for (const { name, service } of result.data.depsFor.deps) {
             map[name] = service;
         }

@@ -55,6 +55,12 @@ if(DEFINED IS_WASM)
     add_usr_cargo_psibase_test(TokenStream)
     add_usr_cargo_psibase_test(TokenSwap)
     add_usr_cargo_psibase_test(Tokens)
+    # The token ledger held to its model on a simulated chain, its reads
+    # for other services, and its history read from a long table.
+    add_usr_cargo_psibase_test(Tokens2)
+    # Their own chain tests, which were run by hand only.
+    add_usr_cargo_psibase_test(Nft)
+    add_usr_cargo_psibase_test(Symbol)
 endif()
 
 if(DEFINED IS_WASM)

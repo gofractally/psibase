@@ -71,7 +71,6 @@ import {
     isEmbedded,
     networkName,
     networkNamePromise,
-    parser,
     serviceFromOrigin,
     setQueryToken,
 } from "./utils";
@@ -724,6 +723,132 @@ export class Supervisor implements AppInterface {
                 const { app, origin } = this.parentOrigination!;
                 assertTruthy(app, "Root app unrecognized");
                 return { app, origin, token: this.getActiveQueryToken() };
+            } finally {
+                this.plugins.disposeAll();
+                this.cleanupSessionState();
+            }
+        };
+        const next = this.entryQueue.then(run, run);
+        this.entryQueue = next.catch(() => undefined);
+        return next;
+    }
+
+    // For host/frame.ts only (the host of client plugins): who the calling
+    // page's app is entered as, and their query token for it. Like
+    // `ownEventsIdentity`, it takes its turn and loads `host:auth`; the
+    // host remembers the answer so that it is not asked on every page load.
+    hostIdentity(callerOrigin: string): Promise<{ user: string | undefined; token: string | undefined }> {
+        const run = async () => {
+            try {
+                await networkNamePromise;
+                this.setParentOrigination(callerOrigin);
+                await this.preload([pluginId("host", "auth")]);
+                const user: string | undefined =
+                    this.supervisorCall(getCallArgs("host", "accounts", "api", "get-current-user", [])) ?? undefined;
+                return { user, token: user ? this.getActiveQueryToken() : undefined };
+            } finally {
+                this.plugins.disposeAll();
+                this.cleanupSessionState();
+            }
+        };
+        const next = this.entryQueue.then(run, run);
+        this.entryQueue = next.catch(() => undefined);
+        return next;
+    }
+
+    // For host/frame.ts only: ONE transaction of `actions`, as `user`, signed
+    // by the key store behind `transact` exactly as a legacy plugin's
+    // actions are. Each action is added as its own service's (the broker of
+    // client plugins has already established that the plugin of that
+    // service asked for it): `transact` reads the service from the call
+    // stack, so the service is pushed as the caller for that one call.
+    //
+    // WHAT IS CHECKED HERE, whatever the caller did: the page's app is read
+    // from the calling window's origin (never from a message); every
+    // action's service must be that app; the account the app is entered as
+    // in the key store must be `user`. Anything else is refused before a
+    // plugin is loaded.
+    // Resolves when `finish-tx` returns (the node has the transaction in a
+    // block); rejects with the plugin's or the node's reason, as text with
+    // a kind (psibase_client_plugin::kind).
+    hostSubmit(
+        callerOrigin: string,
+        user: string,
+        actions: { service: string; method: string; data: Uint8Array }[],
+    ): Promise<void> {
+        const run = async () => {
+            try {
+                await networkNamePromise;
+                // The page this frame belongs to, as the browser says it
+                // where it does (not from what the caller passed): the two
+                // must agree.
+                const parent = window.location.ancestorOrigins?.[0];
+                if (parent !== undefined && parent !== callerOrigin)
+                    throw new Error("host: the transaction is not from this frame's page");
+                this.setParentOrigination(callerOrigin);
+                // The app of the origin the supervisor recorded just now;
+                // nothing below reads `callerOrigin` again.
+                const app = this.parentOrigination?.app;
+                assertTruthy(app, "Not an app of this network");
+                // Refused whole, before any plugin is loaded and before a
+                // transaction is started: an empty list, and any action
+                // that is not the page's own app's.
+                if (actions.length === 0) throw new Error("host: a transaction with no action");
+                const foreign = actions.find((action) => action.service !== app);
+                if (foreign)
+                    throw new Error(
+                        `host: an action of ${foreign.service} is not signed for a page of ${app}`,
+                    );
+                await this.preload([pluginId("transact", "plugin")]);
+                await this.plugins.instantiateAll();
+                await withTransactionLock(async () => {
+                    this.context = this.getCallContext();
+                    const current = this.supervisorCall(
+                        getCallArgs("host", "accounts", "api", "get-current-user", []),
+                    );
+                    if (current !== user)
+                        throw new Error(`not-signed-in: this app is no longer entered as ${user}`);
+                    const startTx = () =>
+                        this.supervisorCall(getCallArgs("transact", "admin", "admin", "start-tx", []));
+                    startTx();
+                    let finished = false;
+                    try {
+                        for (const action of actions) {
+                            this.context.stack.push(action.service, "client-plugin");
+                            try {
+                                this.call(
+                                    getCallArgs("transact", "plugin", "api", "add-action-to-transaction", [
+                                        action.method,
+                                        action.data,
+                                    ]),
+                                );
+                            } finally {
+                                this.context.stack.pop();
+                            }
+                        }
+                        finished = true;
+                        this.supervisorCall(getCallArgs("transact", "admin", "admin", "finish-tx", []));
+                    } finally {
+                        // An action could not be added: what was added is
+                        // ABANDONED here, not left for a later call. (A
+                        // later call would discard it too, since every
+                        // call begins with `start-tx`, which empties the
+                        // open transaction; this does not rely on that.)
+                        if (!finished) {
+                            try {
+                                startTx();
+                            } catch (e) {
+                                console.error("Supervisor: an unfinished transaction could not be emptied:", e);
+                            }
+                        }
+                    }
+                });
+            } catch (e) {
+                if (e instanceof PromptSignal)
+                    throw new Error("needs-user: this needs a question the supervisor cannot ask from here");
+                const err = getRecoverableError(e);
+                if (err) throw new Error(`chain: ${err.message}`);
+                throw e;
             } finally {
                 this.plugins.disposeAll();
                 this.cleanupSessionState();

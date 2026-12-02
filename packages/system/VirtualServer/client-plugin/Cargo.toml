@@ -1,0 +1,29 @@
+[package]
+name = "vserver-client-plugin"
+description = "The resource service's client plugin (vserver's /client-plugin.wasm): the user's fuel, and keeping it up before a transaction is signed"
+version = "0.29.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+psio = { path = "../../../../external/psio/rust/psio" }
+psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
+# The wallet's client plugin adds the transfer: a plugin adds only its own
+# service's actions.
+tokens2-client-api = { path = "../../../user/Tokens2/client-plugin/api" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+
+# A workspace of its own: packages/system's workspace is what CMake builds
+# the system packages from (cargo-component, the workspace hack), and a
+# plain wasm module for wasm32-unknown-unknown is not one of those.
+[workspace]

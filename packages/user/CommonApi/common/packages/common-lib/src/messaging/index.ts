@@ -116,3 +116,17 @@ export {
     buildLiveAppsRequest,
     buildLiveAppsMessage,
 } from "./live-apps";
+
+export {
+    CLIENT_PLUGIN_REQUEST,
+    CLIENT_PLUGIN_MESSAGE,
+    type ClientPluginRequest,
+    type ClientPluginPayload,
+    type ClientPluginMessage,
+    type ClientPluginState,
+    type ClientPluginStatus,
+    type ClientPluginErrorCode,
+    isClientPluginRequest,
+    isClientPluginMessage,
+    buildClientPluginMessage,
+} from "./client-plugin";

@@ -55,6 +55,24 @@ namespace
 
 namespace psibase
 {
+   namespace
+   {
+      // The sizes in a leaf are 32-bit little-endian: the leaf is hashed, so
+      // its bytes are the same on every host, whatever its byte order.
+      void putSize(char* to, std::uint32_t size)
+      {
+         for (int i = 0; i < 4; ++i)
+            to[i] = static_cast<char>(size >> (8 * i));
+      }
+      std::uint32_t getSize(const char* from)
+      {
+         std::uint32_t size = 0;
+         for (int i = 0; i < 4; ++i)
+            size |= static_cast<std::uint32_t>(static_cast<unsigned char>(from[i])) << (8 * i);
+         return size;
+      }
+   }  // namespace
+
    KvMerkle::Item::Item() : data{0} {}
    KvMerkle::Item::Item(std::span<const char> key, std::span<const char> value)
    {
@@ -65,9 +83,9 @@ namespace psibase
    {
       std::uint32_t keySize = psibase::raw::getKey(nullptr, 0);
       data.resize(9 + keySize + valueSize);
-      std::memcpy(data.data() + 1, &keySize, 4);
+      putSize(data.data() + 1, keySize);
       psibase::raw::getKey(data.data() + 5, keySize);
-      std::memcpy(data.data() + 5 + keySize, &valueSize, 4);
+      putSize(data.data() + 5 + keySize, valueSize);
       psibase::raw::getResult(data.data() + 9 + keySize, valueSize, 0);
    }
 #endif
@@ -76,34 +94,30 @@ namespace psibase
       std::uint32_t keySize   = key.size();
       std::uint32_t valueSize = value.size();
       data.resize(9 + keySize + valueSize);
-      std::memcpy(data.data() + 1, &keySize, 4);
+      putSize(data.data() + 1, keySize);
       if (keySize != 0)
          std::memcpy(data.data() + 5, key.data(), keySize);
-      std::memcpy(data.data() + 5 + keySize, &valueSize, 4);
+      putSize(data.data() + 5 + keySize, valueSize);
       if (valueSize != 0)
          std::memcpy(data.data() + 9 + keySize, value.data(), valueSize);
    }
    void KvMerkle::Item::nextKey()
    {
-      std::uint32_t keySize;
-      std::memcpy(&keySize, data.data() + 1, 4);
+      std::uint32_t keySize = getSize(data.data() + 1);
       keySize += 1;
       data.resize(5 + keySize);
-      std::memcpy(data.data() + 1, &keySize, 4);
+      putSize(data.data() + 1, keySize);
       data.back() = 0;
    }
    std::span<const char> KvMerkle::Item::key() const
    {
-      std::uint32_t keySize;
-      std::memcpy(&keySize, data.data() + 1, 4);
+      std::uint32_t keySize = getSize(data.data() + 1);
       return std::span{data.data() + 5, keySize};
    }
    std::span<const char> KvMerkle::Item::value() const
    {
-      std::uint32_t keySize;
-      std::memcpy(&keySize, data.data() + 1, 4);
-      std::uint32_t valueSize;
-      std::memcpy(&valueSize, data.data() + 5 + keySize, 4);
+      std::uint32_t keySize = getSize(data.data() + 1);
+      std::uint32_t valueSize = getSize(data.data() + 5 + keySize);
       return std::span{data.data() + 9 + keySize, valueSize};
    }
    Checksum256 KvMerkle::Item::get_hash() const

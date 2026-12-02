@@ -17,7 +17,9 @@
 //! no event shows whether one exists.
 
 use crate::events::{Audience, Event};
+use crate::owned::Entry;
 use crate::{kind, setting, Account, Amount, Hash, Nid, State, Tid};
+use core::ops::Bound;
 
 /// The one row of service-wide settings.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -212,7 +214,21 @@ pub trait Ledger {
     /// `None` removes it.
     fn set_row(&mut self, token: Tid, addr: &Addr, row: Option<&Row>);
 
+    /// The record of `account`'s list of tokens (see `owned`) that holds
+    /// `token` if any does: the one with the greatest lowest-number not
+    /// above `token`, as that number and the record's entries in order.
+    fn owned_at(&self, account: Account, token: Tid) -> Option<(Tid, Vec<Entry>)>;
+    /// Writes the record of `account`'s list whose lowest number is
+    /// `start`; `None` removes it. The entries are given up to it: it
+    /// stores them as they are.
+    fn set_owned(&mut self, account: Account, start: Tid, entries: Option<Vec<Entry>>);
+    /// The token whose control `nft` carries, if it is a token's.
+    fn token_of_nft(&self, nft: Nid) -> Option<Tid>;
+
     // Other services, and the transaction.
+    /// The account of the service that holds the NFTs: the only one that
+    /// may say an NFT moved.
+    fn nft_service(&self) -> Account;
     fn account_exists(&self, account: Account) -> bool;
     fn nft_owner(&self, nft: Nid) -> Option<Account>;
     /// A new NFT, held by this service.
@@ -236,14 +252,84 @@ pub trait Ledger {
     fn emit(&mut self, audience: Audience, event: Event);
 }
 
-/// One account's rows, for the query that starts a view. Every list is
-/// one account's and is bounded by what that account has.
+/// A stretch of one of an account's lists, in the order of the list's
+/// key, and how much of it to read: at most `limit` rows from its start,
+/// or from its end. Every read of a list is one of these: nothing reads a
+/// whole list, however long an account's is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Slice<K> {
+    pub from: Bound<K>,
+    pub to: Bound<K>,
+    pub limit: usize,
+    pub from_end: bool,
+}
+
+impl<K> Slice<K> {
+    /// The first `limit` rows of the whole list.
+    pub fn first(limit: usize) -> Slice<K> {
+        Slice { from: Bound::Unbounded, to: Bound::Unbounded, limit, from_end: false }
+    }
+    /// The first `limit` rows after `key`.
+    pub fn after(key: K, limit: usize) -> Slice<K> {
+        Slice { from: Bound::Excluded(key), to: Bound::Unbounded, limit, from_end: false }
+    }
+    /// The rows up to and with `key`, at most `limit` of them.
+    pub fn through(key: K, limit: usize) -> Slice<K> {
+        Slice { from: Bound::Unbounded, to: Bound::Included(key), limit, from_end: false }
+    }
+}
+
+/// The rows a [`Slice`] gave, in key order, and whether its stretch has
+/// more of them than were taken (after them, or before them for a slice
+/// read from its end).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rows<K, T> {
+    pub rows: Vec<(K, T)>,
+    pub more: bool,
+}
+
+/// Takes a slice's rows from the rows of its stretch, which are read only
+/// as far as needed: one more than `limit`, to know whether there are more.
+pub fn take_rows<K, T>(stretch: impl DoubleEndedIterator<Item = (K, T)>, limit: usize, from_end: bool) -> Rows<K, T> {
+    let wanted = limit.saturating_add(1);
+    let mut rows: Vec<(K, T)> =
+        if from_end { stretch.rev().take(wanted).collect() } else { stretch.take(wanted).collect() };
+    let more = rows.len() > limit;
+    rows.truncate(limit);
+    if from_end {
+        rows.reverse();
+    }
+    Rows { rows, more }
+}
+
+/// The key of an escrow with a row of its own in its beneficiary's list:
+/// token, trustee, type, tag.
+pub type HeldKey = (Tid, Account, u8, u128);
+/// The key of a waiting transfer in the list of one of its two accounts:
+/// token, the other account, tag.
+pub type WaitKey = (Tid, Account, u128);
+
+/// Where an escrow with a row of its own is in its beneficiary's list.
+pub const fn held_key(token: Tid, addr: &Addr) -> HeldKey {
+    (token, addr.trustee, addr.kind, addr.tag)
+}
+
+/// One account's rows, for the queries that start a view and page through
+/// what an account has. Each list is one account's, is in the order of
+/// its key, token first, and is read a [`Slice`] at a time.
 pub trait LedgerRead: Ledger {
-    /// The account's balance records.
-    fn records_of(&self, account: Account) -> Vec<(Tid, Record)>;
+    /// The account's balance records, by token.
+    fn records_of(&self, account: Account, slice: &Slice<Tid>) -> Rows<Tid, Record>;
     /// The escrows with rows of their own that the account is the
-    /// beneficiary of.
-    fn rows_for(&self, beneficiary: Account) -> Vec<(Tid, Addr, Row)>;
-    /// The transfers the account sent that are still waiting.
-    fn pending_from(&self, trustee: Account) -> Vec<(Tid, Addr, Row)>;
+    /// beneficiary of, other than transfers that wait.
+    fn held_for(&self, beneficiary: Account, slice: &Slice<HeldKey>) -> Rows<HeldKey, Row>;
+    /// The transfers that wait for the account to accept them; the key's
+    /// account is the sender.
+    fn waiting_for(&self, beneficiary: Account, slice: &Slice<WaitKey>) -> Rows<WaitKey, Row>;
+    /// The transfers the account sent to others that still wait; the
+    /// key's account is the receiver.
+    fn waiting_from(&self, trustee: Account, slice: &Slice<WaitKey>) -> Rows<WaitKey, Row>;
+    /// The tokens the account controls and those offered to it, by
+    /// number; `true` for one that is only offered.
+    fn owned_of(&self, account: Account, slice: &Slice<Tid>) -> Rows<Tid, bool>;
 }

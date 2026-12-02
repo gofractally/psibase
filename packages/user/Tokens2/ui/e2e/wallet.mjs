@@ -87,7 +87,7 @@ const watchPage = (p, page) => {
     page.on("request", (r) => {
         if (r.method() !== "POST" || !r.url().includes("/graphql")) return;
         const body = r.postData() ?? "";
-        if (/\b(wallet|publicView)\s*\(/.test(body)) p.walletOverHttp.push(`${r.url()} ${body.slice(0, 80)}`);
+        if (/\b(holdings|heldForMe|waitingForMe|waitingFromMe)\s*\(/.test(body)) p.walletOverHttp.push(`${r.url()} ${body.slice(0, 80)}`);
     });
     page.on("response", (r) => {
         if (r.status() >= 400)
@@ -491,7 +491,9 @@ await step("4a", "the supervisor's frame, not the page, opens the socket to x-ev
     const q = readQuery(out[1]);
     if (!q || q.service !== TOKENS2 || q.target !== "/graphql")
         throw new Error("the second message is not one query to tokens2: " + describeFrames(sock));
-    if (!q.body.includes(`wallet(user: "${A}"`)) throw new Error("the query is not A's wallet: " + q.body.slice(0, 120));
+    // The wallet: the first page of each of A's four lists, in one query.
+    for (const list of ["holdings", "heldForMe", "waitingForMe", "waitingFromMe"])
+        if (!q.body.includes(`${list}(user: "${A}", first: 100)`)) throw new Error(`the query does not ask for A's ${list}: ` + q.body.slice(0, 160));
     if (q.body.includes(readToken(out[0]))) throw new Error("the query carries the token");
     // The node's answer (a packed QueryResult: [u32 14], the size of its
     // fixed part, then sub, block, status and where the body is, 14 bytes
@@ -1037,6 +1039,7 @@ const LOCKED = 17;
 // An escrow's settings: the beneficiary may not withdraw, deposits land,
 // anyone may deposit, it may leave in part.
 const ONE_WAY = 1, AUTO_DEPOSIT = 2, THIRD_PARTY = 4, PARTIAL = 16;
+const ORDER_PJSON = "c0006f72646572276974656d73b501020303006e6f74659074776f206f66206561636879f88e0005060511040300";
 
 // A trustee is a service. Here it is an account nobody signs for, which
 // the command-line client acts as: it is sent tokens by A and holds some
@@ -1048,8 +1051,13 @@ if (!cli) {
     console.log("SKIP 3f.2-3f.6, 3s.1-3s.9 a custodian holds tokens for B, and tokens with symbols: no psibase client or no socket of the node (set PSIBASE and CHAIN_DIR)");
 } else {
     const asCustodian = (method, data) => cli.push([{ sender: custodian, service: "tokens2", method, data }]);
+    // Every movement the custodian makes carries an order as `data`: the
+    // canonical pjson of {"order":7,"items":[1,2,3],"note":"two of each"}
+    // (the token service's chain test holds these bytes to what psio's
+    // encoder writes). No page sends data, so this is where a transfer
+    // with some goes through the node, the event and the live view.
     const move = (from, to, units, memo = "") =>
-        asCustodian("transfer", { token_id: token, from, to, amount: { value: units }, memo, data: "", requireAck: false });
+        asCustodian("transfer", { token_id: token, from, to, amount: { value: units }, memo, data: ORDER_PJSON, requireAck: false });
     const held = (page) => card(page, "Held for you").locator('[data-testid="held"]');
     await step("3f.2", `a custodian, ${custodian}, says it accepts the token and is sent 11 by A, which lands`, a, async (page) => {
         cliAccount(custodian);
@@ -1123,6 +1131,10 @@ if (!cli) {
         await held(page).getByText(`2.0000 more is held for you by ${custodian}.`).waitFor({ timeout: T });
         await held(page).getByText(`only ${custodian} can move it`).waitFor({ timeout: T });
         if (await card(page, "Held for you").getByRole("button").count()) throw new Error("there is a button for what B may not take");
+        // An escrow with a row of its own keeps the data of the transfer
+        // that opened it: the service gives B the bytes as they were sent.
+        const kept = await askService(`{ heldForMe(user: "${B}", tokenId: ${token}) { edges { node { kind data } } } }`, await b.context.cookies(`${APP}/`));
+        if (!kept.body.toLowerCase().includes(`"data":"${ORDER_PJSON}"`)) throw new Error("the escrow does not hold the data its opening transfer carried: " + kept.body.slice(0, 300));
         await balanceIs(page, amount(bal.b));
         if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
         return await snap(b, "held-locked");
@@ -1544,9 +1556,13 @@ await step("3g.1", "a visitor who is not signed in is given no private data", nu
     for (const secret of [B, A, "lunch on friday", amount(bal.b)])
         if (text.includes(secret)) throw new Error(`a signed-out page shows "${secret}"`);
     await page.screenshot({ path: `${shots}/${String(++shotNo).padStart(2, "0")}-V-signed-out.png`, fullPage: true });
-    const w = await askService(`{ wallet(user: "${B}") { balances { tokenId amount } } }`);
+    const w = await askService(`{ holdings(user: "${B}") { edges { node { tokenId own } } } }`);
     const h = await askService(`{ history(user: "${B}") { edges { node { amount memo } } } }`);
-    for (const r of [w, h]) if (/"amount"|lunch/.test(r.body)) throw new Error("a private query was answered: " + r.body);
+    for (const r of [w, h]) if (/"own"|"amount"|lunch/.test(r.body)) throw new Error("a private query was answered: " + r.body);
+    // And it is refused for what it asks, not for how it is written: by
+    // the node, which asks a visitor with no session to sign in before
+    // the service is reached, or by the service.
+    if (!/sign-in required|permission denied/.test(w.body)) throw new Error("the wallet query was not refused as private: " + w.body.slice(0, 200));
     const where = new URL(page.url());
     await context.close();
     return `page is ${where.host}${where.pathname}; wallet query -> ${w.status} ${w.body.slice(0, 90)}; history query -> ${h.status}`;
@@ -1561,8 +1577,9 @@ await step("3g.2", "B signs out from the account menu; nothing of B's is left on
     const text = await page.locator("body").innerText();
     for (const secret of ["lunch on friday", "Your tokens", "Waiting for you"])
         if (text.includes(secret)) throw new Error(`after signing out the page shows "${secret}"`);
-    const r = await askService(`{ wallet(user: "${B}") { balances { tokenId amount } } }`, await b.context.cookies(`${APP}/`));
-    if (/"amount"/.test(r.body)) throw new Error("the wallet query is still answered: " + r.body);
+    const r = await askService(`{ holdings(user: "${B}") { edges { node { tokenId own } } } }`, await b.context.cookies(`${APP}/`));
+    if (/"own"/.test(r.body)) throw new Error("the wallet query is still answered: " + r.body);
+    if (!/permission denied/.test(r.body)) throw new Error("the wallet query was not refused as private: " + r.body.slice(0, 200));
     const where = new URL(page.url());
     return `page is ${where.host}${where.pathname}; wallet query with what cookies are left -> ${r.status} ${r.body.slice(0, 80)}; ${await snap(b, "signed-out")}`;
 });
