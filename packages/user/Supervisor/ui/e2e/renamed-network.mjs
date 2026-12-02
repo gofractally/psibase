@@ -8,7 +8,14 @@ import os from "node:os";
 import path from "node:path";
 
 const S = "https";
-const port = process.argv[2] ?? "8443";
+// The chain under test is named by whoever runs this: there is no default
+// port, so that a script run without one never reaches a chain it was not
+// meant for.
+const port = process.argv[2];
+if (!/^\d+$/.test(port ?? "")) {
+    console.error("usage: the first argument is the port of the chain under test (there is no default)");
+    process.exit(2);
+}
 const A = process.argv[3] ?? "alicetest1";
 const B = process.argv[4] ?? "bobtester1";
 const A2 = process.argv[5] ?? A.slice(0, -1) + "z";

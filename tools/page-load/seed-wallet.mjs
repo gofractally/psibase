@@ -45,7 +45,12 @@ const opt = (name, fallback) => {
     const i = args.indexOf("--" + name);
     return i < 0 ? fallback : args[i + 1];
 };
-const target = new URL(opt("target", "https://psibase.localhost:8563"));
+// The chain is named by whoever runs this: there is no default target.
+if (!opt("target", "")) {
+    console.error("usage: --target https://psibase.localhost:<port> is required (there is no default)");
+    process.exit(2);
+}
+const target = new URL(opt("target", ""));
 const PORT = target.port || "443";
 const HOST = target.hostname;
 const BUILD = opt("build", path.join(os.homedir(), "psibase-tokens2-build"));

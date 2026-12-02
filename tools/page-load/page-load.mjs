@@ -30,7 +30,12 @@ if (flag("help")) {
     console.log(fs.readFileSync(path.join(HERE, "README.md"), "utf8"));
     process.exit(0);
 }
-const target = new URL(opt("target", "https://psibase.localhost:8553"));
+// The chain is named by whoever runs this: there is no default target.
+if (!opt("target", "")) {
+    console.error("usage: --target https://psibase.localhost:<port> is required (there is no default)");
+    process.exit(2);
+}
+const target = new URL(opt("target", ""));
 const ROOT = target.host; // host[:port]; apps live at <app>.<ROOT>
 const LOCAL = /(^|\.)localhost$/.test(target.hostname) || target.hostname === "127.0.0.1";
 const REPEATS = Number(opt("repeats", LOCAL ? 5 : 3));

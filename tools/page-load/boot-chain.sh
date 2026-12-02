@@ -21,8 +21,8 @@
 # psibase.localhost and *.psibase.localhost that the system trusts). Passkeys
 # need a secure context, hence https.
 set -euo pipefail
-BUILD=${1:?usage: boot-chain.sh <build-dir> [port] [chain-dir]}
-PORT=${2:-8553}
+BUILD=${1:?usage: boot-chain.sh <build-dir> <port> [chain-dir]}
+PORT=${2:?usage: boot-chain.sh <build-dir> <port> [chain-dir]  (there is no default port)}
 DIR=${3:-$(mktemp -d /tmp/pl-chain.XXXXXX)}
 CERT=${PSIBASE_TLS_CERT:-$HOME/.psibase-dev-ca/psibase.localhost.pem}
 KEY=${PSIBASE_TLS_KEY:-$HOME/.psibase-dev-ca/psibase.localhost.key}
