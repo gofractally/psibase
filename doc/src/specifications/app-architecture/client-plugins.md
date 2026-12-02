@@ -150,6 +150,46 @@ handle to another app's plugin in a message, which adds its own service's action
 opener submits. So "buy a symbol and pay for it" is one transaction built by two plugins, and
 the rule that a plugin acts only on its own service holds.
 
+### Evidence in a transaction
+
+A service may accept an action only if the transaction carries *evidence*: a claim that one
+of the chain's verify services checks against a proof before any action runs (a finality
+proof of another chain, a receipt's inclusion). The claim sits among the transaction's
+claims and its proof at the same place among the proofs, as the signer's key and signature
+do. A client plugin adds it with `host.submit_with(actions, evidence)`
+(`Transaction::evidence(verify_service, claim, proof)`), and these rules hold on every host:
+
+1. **Which verify service is the host's to say, from the chain.** A plugin of app `a` may
+   name `a`'s own account, or an account that ONE installed package lists together with `a`
+   where that package's owner is the account that owns `a` (the `packages` service's
+   installed packages; the owner by `auth-delg`). The second half matters:
+   `packages.postinstall` records what its sender says under the sender's own name, so only
+   the owner of an app speaks for it. The broker has no I/O: the host reads the list
+   (`Broker::set_allowed_verifiers`; the broker asks for it with the host call `verifiers`
+   and the transaction waits) and the broker refuses anything else. With no list, every
+   evidence is refused. The chain's key verifiers (`verify-sig`, `verify-k1`, `verify-r1`,
+   `verify-br1`) are refused whatever a package lists.
+2. **Only on the app's own transaction, started in its own view.** `submit_with` is the only
+   door: a shared transaction (`tx_open` / `tx_add`) carries none, a transaction under a
+   standing permission carries none, and a transaction with evidence that would need the
+   user's word (another app's view started it) is refused, not asked about. Evidence
+   authorizes nothing by itself and names no sender: it is consumed only by an action that
+   recomputes the claim and requires it.
+3. **Bounds, in the contract, checked by the broker and again by the host before it signs:**
+   at most 8 pieces in a transaction; a proof at most 1 MiB; the proofs of one transaction at
+   most 1 MiB together; a claim 1 to 64 bytes (`host::MAX_EVIDENCE`, `MAX_PROOF`,
+   `MAX_PROOFS_TOTAL`, `MAX_CLAIM`). The bounds are the client's because a node does not
+   bill a proof to the sender today (gofractally/psibase#2367): a proof is checked in a
+   context of its own under the node's proof watchdog (`ForkDb.hpp`, `proofBC.verifyProof`;
+   `BlockContext::verifyProof`), while `transact` bills the packed transaction's bytes,
+   which hold the claims and not the proofs, and the transaction's own time
+   (`Transact.cpp`, `useNetSys` / `useCpuSys`). For the same reason the fuel app is asked
+   nothing about evidence: a quote for a charge the chain does not make would mislead.
+4. **Opaque.** The claim and the proof are the plugin's bytes. No host interprets them and
+   they have no part in which keys sign: claims = the signer's key claim, then the
+   evidence's claims; proofs = the signature, then the evidence's proofs; in the plugin's
+   order. What is signed is the transaction with those claims.
+
 ### Fuel
 
 A network bills every transaction to the account that sends it, from that account's fuel
@@ -920,6 +960,16 @@ fail as `instance-ended`).
 
 On `bytemaster/head` as of 2 December 2026:
 
+- **Evidence in a transaction (a candidate, not on head when this was written):**
+  `host.submit_with` and its bounds in the runtime; the broker's rules (the host's list of
+  an app's verify services, the key verifiers refused, the app's own transaction only) with
+  tests; `clpsi` reads the list from `packages` and `auth-delg`, puts the claims after
+  the key's claim and the proofs after the signature, and says what a transaction carried;
+  `rust/clpsi/tests/evidence_test.py` publishes an ETH bridge deposit with its proof from a
+  client plugin against a node. NOT built: the browser host's side (the list from the
+  chain, the claims and proofs on its signing path, and the comparison of what is pushed
+  with what was checked extended to them); until then a page's plugin that calls
+  `submit_with` is refused there (no list: default deny).
 - `rust/psibase_client_plugin` (runtime), `rust/clpsi` (terminal host), the tokens2 client
   plugin and terminal view (`packages/user/Tokens2/client-plugin`, `cli-view`): live balances,
   paged lists, history, sending and settling transfers, tested against a node by
