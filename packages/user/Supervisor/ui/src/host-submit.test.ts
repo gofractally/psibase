@@ -501,6 +501,11 @@ const signingSupervisor = (user: string | null, tamper?: (added: Added[]) => Add
     });
     return { ...made, signatures };
 };
+/** getJson answers from a plugin's description: a stand-in, so that no real plugin file is fetched or read. */
+const describedPlugins = (supervisor: Supervisor) =>
+    vi
+        .spyOn((supervisor as unknown as { plugins: { getPlugin: (id: unknown) => unknown } }).plugins, "getPlugin")
+        .mockImplementation(() => ({ new: false, plugin: { getJson: () => ({}) } }));
 /** A promise and the function that settles it. */
 const deferred = <T>() => {
     let resolve!: (value: T) => void;
@@ -620,6 +625,7 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         const legacy = supervisor.entry(ORIGIN, "id-1", { service: "tokens2", plugin: "plugin", intf: "queries", method: "holdings", params: [] });
         const two = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2", "b")])).then(() => order.push("second submit done"));
         const preload = supervisor.preloadPlugins(ORIGIN, "id-2", [{ service: "tokens2", plugin: "plugin" }]).then(() => order.push("preload done"));
+        describedPlugins(supervisor);
         const json = supervisor.getJson(ORIGIN, "id-3", { service: "tokens2", plugin: "plugin" }).then(() => order.push("getJson done"));
         expect(await settled(legacy)).toBe(false);
         expect(await settled(two)).toBe(false);
@@ -645,6 +651,7 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         expect(await settled(legacy)).toBe(false);
         expect((supervisor as unknown as { hostTx?: unknown }).hostTx).toBeUndefined();
         const preload = supervisor.preloadPlugins(ORIGIN, "id-2", [{ service: "tokens2", plugin: "plugin" }]);
+        describedPlugins(supervisor);
         const json = supervisor.getJson(ORIGIN, "id-3", { service: "tokens2", plugin: "plugin" });
         // Both are over while the legacy call is still running.
         expect(await settled(preload)).toBe(true);
