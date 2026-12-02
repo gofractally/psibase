@@ -7,6 +7,7 @@
 from predicates import *
 from test_psibase import TestPackage, make_package_repository
 from services import XAdmin
+from psibase import Transaction, Action
 import testutil
 import os
 import re
@@ -15,6 +16,7 @@ import unittest
 
 NUM = 'Psibase-Block'
 ID = 'Psibase-Block-Id'
+IN = 'Psibase-In-Block'
 EXPOSE = 'Access-Control-Expose-Headers'
 FOREVER = 'max-age=31536000, immutable'
 
@@ -136,6 +138,39 @@ class TestBlockStamp(unittest.TestCase):
         with a.post('/abort', service='as-query', json={}) as reply:
             self.assertEqual(reply.status_code, 500)
             self.assertUnstamped(reply)
+
+    @testutil.psinode_test
+    def test_applied_transaction(self, cluster):
+        a = cluster.complete(*testutil.generate_names(1))[0]
+        a.boot(packages=['Minimal', 'Explorer'])
+        a.wait(new_block())
+
+        # A query is read at a block and is in none
+        with a.get('/common/tapos/head') as reply:
+            reply.raise_for_status()
+            self.stamp(reply)
+            self.assertNotIn(IN, reply.headers)
+
+        # The reply that says a transaction was applied is sent from inside
+        # the block the transaction is in. That block is not the one the
+        # reply was read at (it has no id yet): it is named beside it, and
+        # the transaction's effect is in the state from that block on.
+        trx = Transaction(a.get_tapos(), actions=[
+            Action('transact', 'transact', 'setSnapTime', {'seconds': 1000000})], claims=[])
+        packed = a.pack_signed_transaction(trx, [])
+        with a.post('/push_transaction?wait_for=applied', service='transact',
+                    headers={'Content-Type': 'application/octet-stream'}, data=packed) as reply:
+            reply.raise_for_status()
+            self.assertIsNone(reply.json()['error'])
+            (num, id) = self.stamp(reply)
+            self.assertEqual(len(reply.raw.headers.getlist(IN)), 1, reply.raw.headers)
+            inBlock = int(reply.headers[IN])
+            self.assertIn(IN, [name.strip() for name in reply.headers[EXPOSE].split(',')])
+        self.assertEqual(inBlock, num + 1)
+        # The block it named becomes the head, on top of the one stamped
+        while self.head(a) < inBlock:
+            a.wait(new_block())
+        self.assertEqual(self.block_id(a, num), id)
 
     def head(self, node):
         return node.get_block_header()['blockNum']

@@ -144,6 +144,10 @@ namespace psibase::http
    // nowhere else: a service cannot set or alter them.
    constexpr std::string_view blockHeader   = "Psibase-Block";
    constexpr std::string_view blockIdHeader = "Psibase-Block-Id";
+   // Set beside the two above on the reply that says a transaction was
+   // applied: the number of the block it is in, which is being executed
+   // and has no id yet (BlockStamp::inBlock).
+   constexpr std::string_view inBlockHeader = "Psibase-In-Block";
 
    // Whether a Cache-Control value lets a cache answer with this reply
    // later: `immutable`, `max-age` or `s-maxage`. Directive names are
@@ -178,8 +182,11 @@ namespace psibase::http
    // another origin may read, after whatever the service exposed.
    void stampBlock(auto& res, const BlockStamp* head)
    {
+      // A service can put a stamp on no reply, cached or not: the names
+      // are removed whether or not the node then sets them.
       res.erase(blockHeader);
       res.erase(blockIdHeader);
+      res.erase(inBlockHeader);
       if (!head || res.result() == bhttp::status::not_modified)
          return;
       for (auto [iter, end] = res.equal_range(bhttp::field::cache_control); iter != end; ++iter)
@@ -230,6 +237,12 @@ namespace psibase::http
          expose += blockHeader;
          expose += ", ";
          expose += blockIdHeader;
+      }
+      if (head->inBlock)
+      {
+         res.set(inBlockHeader, std::to_string(head->inBlock));
+         expose += ", ";
+         expose += inBlockHeader;
       }
       res.set(bhttp::field::access_control_expose_headers, expose);
    }

@@ -41,6 +41,11 @@ namespace psibase
    {
       BlockNum    blockNum = 0;
       Checksum256 blockId  = {};
+      // Not 0 when the run is the callback of a transaction that was
+      // applied in a block being executed: the number of that block. It
+      // has no id yet. The transaction is in this block, not in
+      // `blockNum`, and its effect is in the state from this block on.
+      BlockNum inBlock = 0;
    };
    // Looks the head of the sending run up. Only a socket that reports it
    // calls this, and only while it is being sent to; the others (peers,

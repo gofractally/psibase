@@ -168,6 +168,9 @@ namespace psibase
       // built, the one before it, until the block is complete (onBlock
       // sees the block itself). Empty before the chain has a block.
       std::optional<BlockStamp> headStamp();
+      // The block being executed, while the callbacks of a transaction
+      // applied in it run; 0 at any other time (see BlockStamp::inBlock)
+      BlockNum reportingInBlock = 0;
 
       StatusRow start(std::optional<BlockTime> time     = {},
                       AccountNumber            producer = {},

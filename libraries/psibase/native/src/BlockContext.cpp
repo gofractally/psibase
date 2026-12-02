@@ -41,7 +41,7 @@ namespace psibase
       auto status = db.kvGet<StatusRow>(StatusRow::db, statusKey());
       if (!status || !status->head)
          return {};
-      return BlockStamp{status->head->header.blockNum, status->head->blockId};
+      return BlockStamp{status->head->header.blockNum, status->head->blockId, reportingInBlock};
    }
 
    static bool singleProducer(const StatusRow& status, AccountNumber producer)
@@ -257,8 +257,16 @@ namespace psibase
       auto actions = psio::pssz_view<NotifyRow>(notifySpan).actions().unpack();
 
       auto oldIsProducing = isProducing;
-      auto restore        = psibase::finally{[&] { isProducing = oldIsProducing; }};
+      auto oldReporting   = reportingInBlock;
+      auto restore        = psibase::finally{[&]
+                                      {
+                                         isProducing      = oldIsProducing;
+                                         reportingInBlock = oldReporting;
+                                      }};
       isProducing         = true;
+      // A reply sent from here says a transaction was applied in the block
+      // being executed; a rejected one is in no block.
+      reportingInBlock = trace.error ? 0 : current.header.blockNum;
 
       Action action{.sender = AccountNumber{}, .rawData = psio::to_pssz(std::tuple(id, trace))};
 
