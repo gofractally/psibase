@@ -75,18 +75,27 @@ export const Summary = ({
     rows: Row[];
 }) => {
     const waiting = wallet.pending.filter((p) => p.debitor === user).length;
+    // The wallet holds the first hundred of each list and counts nothing
+    // past them: with more than that, it says so instead of a number
+    // that would be wrong.
     return (
         <div className="px-5 pb-3.5 pt-1.5">
             <div className="text-muted-foreground text-[13px]">{user}</div>
             <div className="my-1 text-3xl font-bold tracking-tight">
-                {rows.length === 1 ? "1 token" : `${rows.length} tokens`}
+                {wallet.moreBalances
+                    ? `${rows.length} tokens and more`
+                    : rows.length === 1
+                      ? "1 token"
+                      : `${rows.length} tokens`}
             </div>
             <div className="text-muted-foreground text-[13px]">
-                {waiting === 0
-                    ? "Nothing is waiting for you"
-                    : waiting === 1
-                      ? "1 transfer waiting for you"
-                      : `${waiting} transfers waiting for you`}
+                {wallet.morePending
+                    ? `${waiting} transfers waiting for you, and more`
+                    : waiting === 0
+                      ? "Nothing is waiting for you"
+                      : waiting === 1
+                        ? "1 transfer waiting for you"
+                        : `${waiting} transfers waiting for you`}
             </div>
         </div>
     );

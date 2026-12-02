@@ -22,19 +22,34 @@ pub enum Event {
     // History, to the accounts named
     Minted { token: Tid, to: Account, amount: Amount, memo: String },
     Burned { token: Tid, account: Account, amount: Amount, memo: String },
-    /// The token's owner destroyed `amount` at `from`.
-    Recalled { token: Tid, from: Addr, amount: Amount, memo: String },
+    /// The token's owner destroyed `amount` at `from`, an escrow with
+    /// `from_settings` if it is one (0 for a balance), stored in a row of
+    /// its own if `from_has_row`.
+    Recalled { token: Tid, from: Addr, from_settings: u8, from_has_row: bool, amount: Amount, memo: String },
     /// `amount` moved from `from` to `to`. `to` is where it is now: for a
     /// transfer that waits, the escrow it waits in (the sender holds it
     /// for the receiver), not the receiver's balance. `to_settings` are
     /// the settings of the escrow at `to` (0 for a balance), so that a
-    /// reader who did not know of it does now.
+    /// reader who did not know of it does now; `from_settings` those of
+    /// the escrow at `from`, so that a reader who does not hold that
+    /// escrow (its list is longer than what the reader has read of it)
+    /// still knows what the movement did to its totals.
+    ///
+    /// `from_has_row` and `to_has_row` say where each escrow is stored:
+    /// in a row of its own, or (false) in its beneficiary's record, as is
+    /// a balance. An escrow that may be withdrawn from and has no tag is
+    /// in the record while the record has room and in a row once it is
+    /// full, which only the service knows; a reader that holds part of
+    /// each list has to know which list a movement is in.
     Transferred {
         token: Tid,
         from: Addr,
+        from_settings: u8,
+        from_has_row: bool,
         to: Addr,
         amount: Amount,
         to_settings: u8,
+        to_has_row: bool,
         memo: String,
         data: Vec<u8>,
     },
@@ -107,14 +122,27 @@ impl Event {
             | Event::Burned { token, account, amount, memo } => {
                 w.u32(*token).u64(*account).u64(*amount).str(memo);
             }
-            Event::Recalled { token, from, amount, memo } => {
+            Event::Recalled { token, from, from_settings, from_has_row, amount, memo } => {
                 w.u32(*token);
                 put_addr(&mut w, from);
-                w.u64(*amount).str(memo);
+                w.u8(*from_settings).u8(*from_has_row as u8).u64(*amount).str(memo);
             }
-            Event::Transferred { token, from, to, amount, to_settings, memo, data } => {
+            Event::Transferred {
+                token,
+                from,
+                from_settings,
+                from_has_row,
+                to,
+                amount,
+                to_settings,
+                to_has_row,
+                memo,
+                data,
+            } => {
                 w.u32(*token);
                 put_addr(&mut w, from);
+                // Which of the two has a row: bit 0 `from`, bit 1 `to`.
+                w.u8(*from_settings).u8(*from_has_row as u8 | (*to_has_row as u8) << 1);
                 put_addr(&mut w, to);
                 w.u64(*amount).u8(*to_settings).str(memo).bytes(data);
             }
@@ -166,18 +194,36 @@ impl Event {
             4 => Event::Recalled {
                 token: r.u32()?,
                 from: get_addr(&mut r)?,
+                from_settings: r.u8()?,
+                from_has_row: match r.u8()? {
+                    0 => false,
+                    1 => true,
+                    _ => return None,
+                },
                 amount: r.u64()?,
                 memo: r.str()?,
             },
-            5 => Event::Transferred {
-                token: r.u32()?,
-                from: get_addr(&mut r)?,
-                to: get_addr(&mut r)?,
-                amount: r.u64()?,
-                to_settings: r.u8()?,
-                memo: r.str()?,
-                data: r.bytes()?,
-            },
+            5 => {
+                let token = r.u32()?;
+                let from = get_addr(&mut r)?;
+                let from_settings = r.u8()?;
+                let rows = r.u8()?;
+                if rows > 3 {
+                    return None;
+                }
+                Event::Transferred {
+                    token,
+                    from,
+                    from_settings,
+                    from_has_row: rows & 1 != 0,
+                    to: get_addr(&mut r)?,
+                    amount: r.u64()?,
+                    to_settings: r.u8()?,
+                    to_has_row: rows & 2 != 0,
+                    memo: r.str()?,
+                    data: r.bytes()?,
+                }
+            }
             6 => Event::Supply { token: r.u32()?, issued: r.u64()?, burned: r.u64()? },
             7 => Event::IconSet { token: r.u32()?, hash: r.hash()? },
             8 => Event::IconRemoved { token: r.u32()? },

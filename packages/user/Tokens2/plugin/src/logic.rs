@@ -8,8 +8,8 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use tokens2_core::events::{self, Event};
-use tokens2_core::ledger::{claimable, Addr};
-use tokens2_core::view::{Escrow, Holding, TokenInfo, View};
+use tokens2_core::ledger::{claimable, held_key, Addr};
+use tokens2_core::view::{Escrow, Holding, TokenInfo, View, PAGE};
 use tokens2_core::{decimal, kind, setting, token_flag, Hash, State};
 
 /// The token service's account name, and its site.
@@ -137,11 +137,14 @@ pub fn temp_icon_path(hash: &Hash) -> String {
 
 const TOKEN_FIELDS: &str = "id precision flags nft issued burned maxIssued iconHash symbol";
 
-fn snapshot_fields() -> String {
+const ESCROW_FIELDS: &str = "tokenId trustee beneficiary kind tag amount settings memo data";
+
+/// One of an account's four lists: its first rows, each with its token's
+/// details, and whether there are more.
+fn list(name: &str, user: &AccountNumber, fields: &str) -> String {
     format!(
-        "tokens {{ {TOKEN_FIELDS} }} \
-         holdings {{ tokenId own heldForOthers heldForMe state }} \
-         escrows {{ tokenId trustee beneficiary kind tag amount settings memo data }}"
+        "{name}(user: \"{user}\", first: {PAGE}) {{ edges {{ node {{ {fields} token {{ {TOKEN_FIELDS} }} }} }} \
+         pageInfo {{ hasNextPage }} }}"
     )
 }
 
@@ -161,16 +164,26 @@ pub fn watch_list(watch: &[u32]) -> Result<Vec<u32>> {
     Ok(ids)
 }
 
-/// `user` is a signed-in account's name; `None` asks for what is public.
+/// The query a view starts from: the first page of each of the user's
+/// four lists and the watched tokens, read at one block. `user` is a
+/// signed-in account's name; `None` asks for what is public, which is the
+/// watched tokens.
 pub fn snapshot_query(user: Option<&str>, watch: &[u32]) -> Result<String> {
-    let watch = id_list(watch);
-    let fields = snapshot_fields();
+    let watched = format!("tokens(ids: {}) {{ {TOKEN_FIELDS} }}", id_list(watch));
     Ok(match user {
         Some(user) => {
             let user = account(user)?;
-            format!("query {{ wallet(user: \"{user}\", watch: {watch}) {{ {fields} }} }}")
+            let holdings = list(
+                "holdings",
+                &user,
+                "tokenId own heldForOthers heldForMe state claimable { trustee kind amount settings }",
+            );
+            let held = list("heldForMe", &user, ESCROW_FIELDS);
+            let to_me = list("waitingForMe", &user, ESCROW_FIELDS);
+            let from_me = list("waitingFromMe", &user, ESCROW_FIELDS);
+            format!("query {{ {holdings} {held} {to_me} {from_me} {watched} }}")
         }
-        None => format!("query {{ publicView(watch: {watch}) {{ {fields} }} }}"),
+        None => format!("query {{ {watched} }}"),
     })
 }
 
@@ -318,6 +331,14 @@ impl TokenJson {
 }
 
 #[derive(Deserialize)]
+struct InlineJson {
+    trustee: String,
+    kind: u8,
+    amount: String,
+    settings: u8,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct HoldingJson {
     token_id: u32,
@@ -325,6 +346,8 @@ struct HoldingJson {
     held_for_others: String,
     held_for_me: String,
     state: u8,
+    claimable: Vec<InlineJson>,
+    token: Option<TokenJson>,
 }
 
 #[derive(Deserialize)]
@@ -339,31 +362,59 @@ struct EscrowJson {
     settings: u8,
     memo: String,
     data: String,
+    token: Option<TokenJson>,
+}
+
+impl EscrowJson {
+    fn addr(&self) -> Result<Addr> {
+        Ok(Addr {
+            trustee: account_value(&self.trustee)?,
+            beneficiary: account_value(&self.beneficiary)?,
+            kind: self.kind,
+            tag: tag_value(&self.tag).ok_or_else(|| query_error("bad tag"))?,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct RowJson<T> {
+    node: T,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct SnapshotJson {
-    tokens: Vec<TokenJson>,
-    holdings: Vec<HoldingJson>,
-    escrows: Vec<EscrowJson>,
+struct MoreJson {
+    has_next_page: bool,
+}
+
+/// A page of a list, in the list's order.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ListJson<T> {
+    edges: Vec<RowJson<T>>,
+    page_info: MoreJson,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SnapshotData {
-    wallet: Option<SnapshotJson>,
-    public_view: Option<SnapshotJson>,
+    holdings: Option<ListJson<HoldingJson>>,
+    held_for_me: Option<ListJson<EscrowJson>>,
+    waiting_for_me: Option<ListJson<EscrowJson>>,
+    waiting_from_me: Option<ListJson<EscrowJson>>,
+    tokens: Vec<Option<TokenJson>>,
 }
 
-/// The view a `wallet` or `publicView` answer describes. `me` is the
+/// The view an answer to [`snapshot_query`] describes. `me` is the
 /// account asked about (0 for the public view), `block` the block the
 /// answer was read at, as whoever ran the query says (the node's socket
 /// does, in its result message), and `watch` the tokens asked for: the
 /// answer repeats none of them.
+///
+/// Each list is held as far as its page went: through its last row if
+/// the answer says there are more, whole otherwise (`View::reach`).
 pub fn view_from_snapshot(json: &str, me: u64, block: u32, watch: &[u32]) -> Result<View> {
-    let data: SnapshotData = data(json)?;
-    let snapshot = data.wallet.or(data.public_view).ok_or_else(|| query_error("no view"))?;
+    let snapshot: SnapshotData = data(json)?;
     let mut view = View {
         me,
         block,
@@ -371,37 +422,78 @@ pub fn view_from_snapshot(json: &str, me: u64, block: u32, watch: &[u32]) -> Res
         watched: watch.iter().copied().filter(|id| *id != 0).collect(),
         ..View::default()
     };
-    for token in &snapshot.tokens {
-        let (id, info) = token.info()?;
-        view.tokens.insert(id, info);
+    fn token(view: &mut View, token: &Option<TokenJson>) -> Result<()> {
+        if let Some(token) = token {
+            let (id, info) = token.info()?;
+            view.tokens.insert(id, info);
+        }
+        Ok(())
     }
-    for row in &snapshot.holdings {
-        view.holdings.insert(
-            row.token_id,
-            Holding {
+    for watched in &snapshot.tokens {
+        token(&mut view, watched)?;
+    }
+    // How far a list is held: through its last row when there are more.
+    fn end<T, K>(list: &ListJson<T>, key: impl Fn(&T) -> Result<K>) -> Result<Option<K>> {
+        match list.edges.last() {
+            Some(edge) if list.page_info.has_next_page => key(&edge.node).map(Some),
+            _ => Ok(None),
+        }
+    }
+    if let Some(list) = &snapshot.holdings {
+        for row in list.edges.iter().map(|edge| &edge.node) {
+            token(&mut view, &row.token)?;
+            let holding = Holding {
                 own: raw_amount(&row.own)?,
                 held_for_others: raw_amount(&row.held_for_others)?,
                 held_for_me: raw_amount(&row.held_for_me)?,
                 state: State::from_u8(row.state).ok_or_else(|| query_error("bad state"))?,
-            },
-        );
+            };
+            // A record with nothing in it but offers, or escrows kept at
+            // zero, is no holding.
+            if holding != Holding::default() {
+                view.holdings.insert(row.token_id, holding);
+            }
+            for e in &row.claimable {
+                view.escrows.insert(
+                    (row.token_id, Addr::escrow(account_value(&e.trustee)?, me, e.kind)),
+                    Escrow { amount: raw_amount(&e.amount)?, settings: e.settings, ..Escrow::default() },
+                );
+            }
+        }
+        view.reach.holdings = end(list, |row| Ok(row.token_id))?;
     }
-    for row in &snapshot.escrows {
-        let addr = Addr {
-            trustee: account_value(&row.trustee)?,
-            beneficiary: account_value(&row.beneficiary)?,
-            kind: row.kind,
-            tag: tag_value(&row.tag).ok_or_else(|| query_error("bad tag"))?,
-        };
-        view.escrows.insert(
-            (row.token_id, addr),
-            Escrow {
-                amount: raw_amount(&row.amount)?,
-                settings: row.settings,
-                memo: row.memo.clone(),
-                data: bytes_from_hex(&row.data).ok_or_else(|| query_error("bad data"))?,
-            },
-        );
+    fn escrows(view: &mut View, list: &Option<ListJson<EscrowJson>>) -> Result<()> {
+        for row in list.iter().flat_map(|list| &list.edges).map(|edge| &edge.node) {
+            token(view, &row.token)?;
+            view.escrows.insert(
+                (row.token_id, row.addr()?),
+                Escrow {
+                    amount: raw_amount(&row.amount)?,
+                    settings: row.settings,
+                    memo: row.memo.clone(),
+                    data: bytes_from_hex(&row.data).ok_or_else(|| query_error("bad data"))?,
+                },
+            );
+        }
+        Ok(())
+    }
+    escrows(&mut view, &snapshot.held_for_me)?;
+    escrows(&mut view, &snapshot.waiting_for_me)?;
+    escrows(&mut view, &snapshot.waiting_from_me)?;
+    if let Some(list) = &snapshot.held_for_me {
+        view.reach.held = end(list, |row| Ok(held_key(row.token_id, &row.addr()?)))?;
+    }
+    if let Some(list) = &snapshot.waiting_for_me {
+        view.reach.waiting_for_me = end(list, |row| {
+            let addr = row.addr()?;
+            Ok((row.token_id, addr.trustee, addr.tag))
+        })?;
+    }
+    if let Some(list) = &snapshot.waiting_from_me {
+        view.reach.waiting_from_me = end(list, |row| {
+            let addr = row.addr()?;
+            Ok((row.token_id, addr.beneficiary, addr.tag))
+        })?;
     }
     Ok(view)
 }
@@ -639,7 +731,7 @@ pub fn notices(me: u64, precisions: &BTreeMap<u32, (u8, String)>, events: &[Even
                 }
             }
             // Recalled by the token's issuer from somewhere I am part of.
-            Event::Recalled { token, from, amount: raw, memo } => {
+            Event::Recalled { token, from, amount: raw, memo, .. } => {
                 let what = amount(*token, *raw);
                 let title = if from.is_own() && from.trustee == me {
                     format!("The issuer recalled {what} from you")
@@ -762,7 +854,7 @@ pub struct HeldLine {
     pub whole_only: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WalletData {
     pub user: String,
     pub block: u32,
@@ -776,6 +868,12 @@ pub struct WalletData {
     pub pending: Vec<PendingLine>,
     /// What others hold for the user, other than waiting transfers.
     pub held_for_me: Vec<HeldLine>,
+    /// Whether the user has more of each list than is here. A wallet is
+    /// started with the first rows of each (`tokens2_core::view::PAGE`),
+    /// and what is past them is neither shown nor counted.
+    pub more_balances: bool,
+    pub more_pending: bool,
+    pub more_held: bool,
 }
 
 /// A line of what the user holds, for another app to show.
@@ -875,6 +973,11 @@ pub fn wallet(view: &View) -> WalletData {
                 whole_only: e.settings & setting::PARTIAL == 0,
             })
             .collect(),
+        more_balances: view.reach.holdings.is_some(),
+        more_pending: view.reach.waiting_for_me.is_some() || view.reach.waiting_from_me.is_some(),
+        // Held for the user are the escrows with rows of their own and
+        // those kept in the records.
+        more_held: view.reach.held.is_some() || view.reach.holdings.is_some(),
     }
 }
 

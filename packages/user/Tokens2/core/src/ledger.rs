@@ -18,6 +18,7 @@
 
 use crate::events::{Audience, Event};
 use crate::{kind, setting, Account, Amount, Hash, Nid, State, Tid};
+use core::ops::Bound;
 
 /// The one row of service-wide settings.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -236,14 +237,81 @@ pub trait Ledger {
     fn emit(&mut self, audience: Audience, event: Event);
 }
 
-/// One account's rows, for the query that starts a view. Every list is
-/// one account's and is bounded by what that account has.
+/// A stretch of one of an account's lists, in the order of the list's
+/// key, and how much of it to read: at most `limit` rows from its start,
+/// or from its end. Every read of a list is one of these: nothing reads a
+/// whole list, however long an account's is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Slice<K> {
+    pub from: Bound<K>,
+    pub to: Bound<K>,
+    pub limit: usize,
+    pub from_end: bool,
+}
+
+impl<K> Slice<K> {
+    /// The first `limit` rows of the whole list.
+    pub fn first(limit: usize) -> Slice<K> {
+        Slice { from: Bound::Unbounded, to: Bound::Unbounded, limit, from_end: false }
+    }
+    /// The first `limit` rows after `key`.
+    pub fn after(key: K, limit: usize) -> Slice<K> {
+        Slice { from: Bound::Excluded(key), to: Bound::Unbounded, limit, from_end: false }
+    }
+    /// The rows up to and with `key`, at most `limit` of them.
+    pub fn through(key: K, limit: usize) -> Slice<K> {
+        Slice { from: Bound::Unbounded, to: Bound::Included(key), limit, from_end: false }
+    }
+}
+
+/// The rows a [`Slice`] gave, in key order, and whether its stretch has
+/// more of them than were taken (after them, or before them for a slice
+/// read from its end).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rows<K, T> {
+    pub rows: Vec<(K, T)>,
+    pub more: bool,
+}
+
+/// Takes a slice's rows from the rows of its stretch, which are read only
+/// as far as needed: one more than `limit`, to know whether there are more.
+pub fn take_rows<K, T>(stretch: impl DoubleEndedIterator<Item = (K, T)>, limit: usize, from_end: bool) -> Rows<K, T> {
+    let wanted = limit.saturating_add(1);
+    let mut rows: Vec<(K, T)> =
+        if from_end { stretch.rev().take(wanted).collect() } else { stretch.take(wanted).collect() };
+    let more = rows.len() > limit;
+    rows.truncate(limit);
+    if from_end {
+        rows.reverse();
+    }
+    Rows { rows, more }
+}
+
+/// The key of an escrow with a row of its own in its beneficiary's list:
+/// token, trustee, type, tag.
+pub type HeldKey = (Tid, Account, u8, u128);
+/// The key of a waiting transfer in the list of one of its two accounts:
+/// token, the other account, tag.
+pub type WaitKey = (Tid, Account, u128);
+
+/// Where an escrow with a row of its own is in its beneficiary's list.
+pub const fn held_key(token: Tid, addr: &Addr) -> HeldKey {
+    (token, addr.trustee, addr.kind, addr.tag)
+}
+
+/// One account's rows, for the queries that start a view and page through
+/// what an account has. Each list is one account's, is in the order of
+/// its key, token first, and is read a [`Slice`] at a time.
 pub trait LedgerRead: Ledger {
-    /// The account's balance records.
-    fn records_of(&self, account: Account) -> Vec<(Tid, Record)>;
+    /// The account's balance records, by token.
+    fn records_of(&self, account: Account, slice: &Slice<Tid>) -> Rows<Tid, Record>;
     /// The escrows with rows of their own that the account is the
-    /// beneficiary of.
-    fn rows_for(&self, beneficiary: Account) -> Vec<(Tid, Addr, Row)>;
-    /// The transfers the account sent that are still waiting.
-    fn pending_from(&self, trustee: Account) -> Vec<(Tid, Addr, Row)>;
+    /// beneficiary of, other than transfers that wait.
+    fn held_for(&self, beneficiary: Account, slice: &Slice<HeldKey>) -> Rows<HeldKey, Row>;
+    /// The transfers that wait for the account to accept them; the key's
+    /// account is the sender.
+    fn waiting_for(&self, beneficiary: Account, slice: &Slice<WaitKey>) -> Rows<WaitKey, Row>;
+    /// The transfers the account sent to others that still wait; the
+    /// key's account is the receiver.
+    fn waiting_from(&self, trustee: Account, slice: &Slice<WaitKey>) -> Rows<WaitKey, Row>;
 }

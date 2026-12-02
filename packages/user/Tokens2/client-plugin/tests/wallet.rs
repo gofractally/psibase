@@ -27,10 +27,16 @@ fn body(event: Event) -> Vec<u8> {
     body
 }
 
-const SNAPSHOT: &str = r#"{"data":{"wallet":{
-  "tokens":[{"id":1,"precision":4,"flags":0,"nft":1,"issued":"10000000","burned":"0","maxIssued":"1000000000","iconHash":null,"symbol":"psi"}],
-  "holdings":[{"tokenId":1,"own":"1000000","heldForOthers":"0","heldForMe":"0","state":0}],
-  "escrows":[]}}}"#;
+/// What the node answers the wallet query: the first page of each of the
+/// account's four lists, each row with its token, and the watched tokens.
+const SNAPSHOT: &str = r#"{"data":{
+  "holdings":{"edges":[{"node":{"tokenId":1,"own":"1000000","heldForOthers":"0","heldForMe":"0","state":0,"claimable":[],
+    "token":{"id":1,"precision":4,"flags":0,"nft":1,"issued":"10000000","burned":"0","maxIssued":"1000000000","iconHash":null,"symbol":"psi"}}}],
+    "pageInfo":{"hasNextPage":false}},
+  "heldForMe":{"edges":[],"pageInfo":{"hasNextPage":false}},
+  "waitingForMe":{"edges":[],"pageInfo":{"hasNextPage":false}},
+  "waitingFromMe":{"edges":[],"pageInfo":{"hasNextPage":false}},
+  "tokens":[]}}"#;
 
 fn sent() -> Vec<Envelope> {
     broker::sent()
@@ -58,7 +64,7 @@ fn start() -> u64 {
     // Then one subscription: the wallet query.
     let subscribe = one(sent(), "subscribe");
     let query = psio::from_pssz::<args::subscribe>(&subscribe.body).unwrap().query;
-    assert!(query.contains("wallet(user: \"alice\""), "{query}");
+    assert!(query.contains("holdings(user: \"alice\", first: 100)"), "{query}");
     subscribe.request
 }
 
@@ -120,9 +126,12 @@ fn events_change_the_tables_and_say_so() {
     let paid = Event::Transferred {
         token: 1,
         from: Addr::own(bob),
+        from_settings: 0,
+        from_has_row: false,
         to: Addr::own(alice),
         amount: 25000,
         to_settings: 0,
+        to_has_row: false,
         memo: "hi".into(),
         data: vec![],
     };
@@ -138,9 +147,13 @@ fn events_change_the_tables_and_say_so() {
     let waits = Event::Transferred {
         token: 1,
         from: Addr::own(alice),
+        from_settings: 0,
+        from_has_row: false,
         to: Addr { trustee: alice, beneficiary: carol, kind: tokens2_core::kind::PENDING, tag: 7 },
         amount: 10000,
         to_settings: 0,
+        // A transfer that waits has a row of its own.
+        to_has_row: true,
         memo: "wait".into(),
         data: vec![],
     };

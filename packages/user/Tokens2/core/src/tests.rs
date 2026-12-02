@@ -13,7 +13,7 @@ use crate::events::{self, Audience, Event, Kind};
 use crate::ledger::{Addr, IconType, Ledger};
 use crate::model::fuzz::{likely_action, random_action, Cast, Rng, SAVINGS, TRADING};
 use crate::model::{MemLedger, SERVICE, SYMBOLS};
-use crate::view::{read_token, snapshot, View};
+use crate::view::{read_token, snapshot, snapshot_first, snapshot_within, Reach, View};
 use crate::{kind, setting, token_flag, Account, Amount, Error, State, Tid};
 use std::collections::BTreeSet;
 
@@ -639,9 +639,12 @@ fn packed_events_carry_their_readers_and_read_back() {
     let largest = Event::Transferred {
         token: t,
         from: Addr::tagged(1, 2, 3, u128::MAX),
+        from_settings: setting::ALL,
+        from_has_row: true,
         to: Addr::tagged(4, 5, 6, u128::MAX),
         amount: u64::MAX,
         to_settings: setting::ALL,
+        to_has_row: true,
         memo: "é".repeat(40),
         data: vec![7; 256],
     };
@@ -812,6 +815,132 @@ fn a_view_counts_every_movement_that_names_its_reader_whatever_it_changes() {
     l.check(t);
 }
 
+#[test]
+fn a_view_that_holds_part_of_a_list_takes_the_events_inside_it_and_leaves_the_rest() {
+    let mut l = ledger();
+    // Four tokens of alice's. Bob accepts the first, the third and the
+    // fourth and has some of each; of the second he has nothing and has
+    // said nothing. (Alice accepts the fourth, to be paid back in it.)
+    let tokens: Vec<Tid> = (0..4).map(|_| token(&mut l, ALICE, 1000)).collect();
+    for t in [tokens[0], tokens[2], tokens[3]] {
+        l.push(BOB, &Action::SetState { token: t, state: State::Accept }).unwrap();
+        send(&mut l, ALICE, t, own(ALICE), own(BOB), 10).unwrap();
+    }
+    l.push(ALICE, &Action::SetState { token: tokens[3], state: State::Accept }).unwrap();
+    l.take_events();
+    let mine = |emitted: &[(Audience, Event)]| -> Vec<Event> {
+        emitted.iter().filter(|(audience, _)| audience.includes(Some(BOB))).map(|(_, e)| e.clone()).collect()
+    };
+    let settle = |view: &mut View, l: &MemLedger| {
+        for id in view.missing_tokens() {
+            view.supply_token(id, read_token(l, id).unwrap());
+        }
+    };
+
+    // Pages of two: bob's records for the first and the third token, and
+    // the view knows it holds his records through the third.
+    let mut bob = snapshot_first(&l, BOB, 1, &BTreeSet::new(), 2);
+    assert_eq!(bob.holdings.keys().copied().collect::<Vec<_>>(), vec![tokens[0], tokens[2]]);
+    assert_eq!(bob.reach.holdings, Some(tokens[2]));
+    // One that reads a hundred rows holds all three and says so.
+    let whole = snapshot(&l, BOB, 1, &BTreeSet::new());
+    assert_eq!((whole.holdings.len(), whole.reach), (3, Reach::default()));
+
+    // A payment in a token the view holds: applied.
+    send(&mut l, ALICE, tokens[0], own(ALICE), own(BOB), 5).unwrap();
+    // One in a token inside what it holds, of which bob had nothing: it
+    // had nothing, so this is all of it. (It waits: bob asks for this
+    // token, so the transfer is in the list of what waits for him, which
+    // the view holds whole, and in the record's total.)
+    send(&mut l, ALICE, tokens[1], own(ALICE), own(BOB), 7).unwrap();
+    // One in the fourth token, past what it holds: nothing here changes,
+    // though it is a movement of bob's all the same.
+    send(&mut l, ALICE, tokens[3], own(ALICE), own(BOB), 9).unwrap();
+    assert!(bob.apply_block(2, &mine(&l.take_events())));
+    settle(&mut bob, &l);
+    assert_eq!(bob.holdings[&tokens[0]].own, 15);
+    assert_eq!(bob.holdings[&tokens[1]].held_for_me, 7);
+    assert!(!bob.holdings.contains_key(&tokens[3]));
+    assert_eq!(bob.moves, 3);
+    assert_eq!(bob, View { since: 1, moves: 3, ..snapshot_within(&l, BOB, 2, &BTreeSet::new(), &bob.reach) });
+
+    // Out of the fourth token and gone: the view never held it and is
+    // not told it missed anything.
+    send(&mut l, BOB, tokens[3], own(BOB), own(ALICE), 19).unwrap();
+    assert!(bob.apply_block(3, &mine(&l.take_events())));
+    assert_eq!(bob, View { since: 1, moves: 4, ..snapshot_within(&l, BOB, 3, &BTreeSet::new(), &bob.reach) });
+
+    // The lists of escrows have their own reach. Three transfers wait for
+    // carol; a view of pages of two holds the first two.
+    for t in &tokens[..3] {
+        send(&mut l, ALICE, *t, own(ALICE), own(CAROL), 1).unwrap();
+    }
+    l.take_events();
+    let mut carol = snapshot_first(&l, CAROL, 3, &BTreeSet::new(), 2);
+    assert_eq!(carol.escrows.len(), 2);
+    let (last, _) = carol.escrows.iter().next_back().unwrap();
+    assert_eq!(carol.reach.waiting_for_me, Some((last.0, ALICE, last.1.tag)));
+    // She takes the third, which the view does not hold: its record for
+    // that token is past what it holds too, so nothing changes. Then the
+    // first, which it holds: that one goes, and her balance comes.
+    let waiting = |l: &MemLedger, t: Tid| {
+        l.state.rows.keys().find(|key| key.0 == t && key.1.is_pending() && key.1.beneficiary == CAROL).unwrap().1
+    };
+    let third = waiting(&l, tokens[2]);
+    send(&mut l, CAROL, tokens[2], third, own(CAROL), 1).unwrap();
+    let first = waiting(&l, tokens[0]);
+    send(&mut l, CAROL, tokens[0], first, own(CAROL), 1).unwrap();
+    assert!(carol.apply_block(4, &mine_of(&l.take_events(), CAROL)), "an event past the view's reach was taken for a gap");
+    assert_eq!(carol.escrows.len(), 1);
+    assert_eq!(carol.holdings[&tokens[0]].own, 1);
+    assert_eq!(carol, View { since: 3, moves: 2, ..snapshot_within(&l, CAROL, 4, &BTreeSet::new(), &carol.reach) });
+    // Held as bytes, it still knows how far it reaches.
+    assert_eq!(View::from_bytes(&carol.to_bytes()).unwrap(), carol);
+}
+
+#[test]
+fn an_escrow_in_a_row_because_its_record_was_full_is_held_by_the_list_of_rows() {
+    let (mut l, t) = world();
+    // Alice, as a trustee, opens eighteen escrows for bob, each of a type
+    // of her own, with no tag and his to withdraw from. Sixteen fill his
+    // record; the last two, which would have been kept there too, have
+    // rows of their own.
+    let kinds: Vec<u8> = (0..crate::MAX_INLINE as u8 + 2).map(|k| kind::FIRST_FREE + 2 + k).collect();
+    for kind in &kinds {
+        send(&mut l, ALICE, t, own(ALICE), Addr::escrow(ALICE, BOB, *kind), 1).unwrap();
+    }
+    let (first_row, second_row) = (Addr::escrow(ALICE, BOB, kinds[16]), Addr::escrow(ALICE, BOB, kinds[17]));
+    assert_eq!(l.record(BOB, t).unwrap().claimable.len(), crate::MAX_INLINE);
+    assert!(l.row(t, &first_row).is_some() && l.row(t, &second_row).is_some());
+    l.take_events();
+
+    // A view with pages of one row: bob's one record, whole, with the
+    // sixteen kept in it; and the first of the two rows.
+    let mut bob = snapshot_first(&l, BOB, 0, &BTreeSet::new(), 1);
+    assert_eq!(bob.reach, Reach { held: Some((t, ALICE, kinds[16], 0)), ..Reach::default() });
+    assert_eq!(bob.escrows.len(), crate::MAX_INLINE + 1);
+    assert_eq!(bob.holdings[&t].held_for_me, 18);
+
+    // Into the second row, which the view does not hold: the record's
+    // total moves, since the view holds the record, and no escrow appears
+    // (an escrow with no tag that can be withdrawn from is not thereby in
+    // the record: the event says where it is).
+    send(&mut l, ALICE, t, own(ALICE), second_row, 2).unwrap();
+    // Into the first row, which it holds.
+    send(&mut l, ALICE, t, own(ALICE), first_row, 3).unwrap();
+    // Bob takes what is in the second row.
+    send(&mut l, BOB, t, second_row, own(BOB), 3).unwrap();
+    assert!(bob.apply_block(1, &mine_of(&l.take_events(), BOB)), "a row past the view's reach was taken for a gap");
+    assert!(!bob.escrows.contains_key(&(t, second_row)));
+    assert_eq!(bob.escrows[&(t, first_row)].amount, 4);
+    assert_eq!((bob.holdings[&t].own, bob.holdings[&t].held_for_me), (3, 20));
+    assert_eq!(bob, View { since: 0, moves: 3, ..snapshot_within(&l, BOB, 1, &BTreeSet::new(), &bob.reach) });
+}
+
+fn mine_of(emitted: &[(Audience, Event)], reader: Account) -> Vec<Event> {
+    emitted.iter().filter(|(audience, _)| audience.includes(Some(reader))).map(|(_, e)| e.clone()).collect()
+}
+
 // ---- the invariant ----
 
 /// Gives a view the events of one block that its reader may read, through
@@ -920,8 +1049,13 @@ fn run(seed: u64, blocks: u32, counts: &mut std::collections::BTreeMap<String, u
 
         for view in &mut views {
             deliver(view, block, &emitted, &l);
-            // The same but for the block it was read at.
-            let fresh = View { since: view.since, moves: view.moves, ..snapshot(&l, view.me, block, &view.watched) };
+            // The same but for the block it was read at: what the view
+            // holds, read afresh as far as the view reaches.
+            let fresh = View {
+                since: view.since,
+                moves: view.moves,
+                ..snapshot_within(&l, view.me, block, &view.watched, &view.reach)
+            };
             assert_eq!(*view, fresh, "seed {seed} block {block} reader {}", view.me);
             // Held as bytes between blocks, as a page holds it.
             *view = View::from_bytes(&view.to_bytes()).expect("a view reads its own bytes");
@@ -929,6 +1063,20 @@ fn run(seed: u64, blocks: u32, counts: &mut std::collections::BTreeMap<String, u
         }
         for id in &tokens {
             l.check(*id);
+        }
+        // Readers who start now with pages of one row and of two: by now
+        // most accounts have more than that, so these views hold part of
+        // their lists and must leave the rest alone.
+        if [20, 60, 120].contains(&block) {
+            for user in USERS.into_iter().chain([EXCHANGE, VSERVER]) {
+                for limit in [1, 2] {
+                    let view = snapshot_first(&l, user, block, &BTreeSet::new(), limit);
+                    if view.reach != Reach::default() {
+                        *counts.entry("partial-views".to_string()).or_default() += 1;
+                    }
+                    views.push(view);
+                }
+            }
         }
     }
     accepted
@@ -952,6 +1100,9 @@ fn query_plus_events_is_the_next_query() {
         let n = counts.get(kind).copied().unwrap_or(0);
         assert!(n >= 20, "{kind} succeeded only {n} times: {counts:?}");
     }
+    // And many of the views held only part of what their reader had.
+    let partial = counts.get("partial-views").copied().unwrap_or(0);
+    assert!(partial >= 2_000, "only {partial} views held part of a list: {counts:?}");
     for way in ["landed", "waits", "left-waiting", "withdrawn", "deposited", "between-escrows"] {
         let n = counts.get(&format!("moved:{way}")).copied().unwrap_or(0);
         assert!(n >= 300, "funds {way} only {n} times: {counts:?}");

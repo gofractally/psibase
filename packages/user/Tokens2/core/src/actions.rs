@@ -220,6 +220,8 @@ fn take<L: Ledger>(w: &mut Work<L>, addr: &Addr, found: Found, amount: Amount) -
 
 /// Puts `amount` into an escrow: the one `found`, or a new one with
 /// `settings`, which keeps the memo and data of the transfer opening it.
+/// Says whether the escrow is kept in its beneficiary's record (`true`)
+/// or has a row of its own.
 fn put<L: Ledger>(
     w: &mut Work<L>,
     addr: &Addr,
@@ -228,7 +230,7 @@ fn put<L: Ledger>(
     amount: Amount,
     memo: &str,
     data: &[u8],
-) -> Result<()> {
+) -> Result<bool> {
     let settings = found.map_or(settings, |f| f.settings);
     let trustee = w.record(addr.trustee);
     trustee.held_for_others = trustee.held_for_others.checked_add(amount).ok_or(Error::Overflow)?;
@@ -269,7 +271,7 @@ fn put<L: Ledger>(
         };
         w.l.set_row(token, addr, Some(&row));
     }
-    Ok(())
+    Ok(inline)
 }
 
 fn add_own<L: Ledger>(w: &mut Work<L>, account: Account, amount: Amount) -> Result<()> {
@@ -381,19 +383,21 @@ fn recall<L: Ledger>(
     check_memo(memo)?;
     check_addr(from)?;
     let mut w = Work::new(l, token);
-    if from.is_own() {
+    let (from_settings, from_has_row) = if from.is_own() {
         sub_own(&mut w, from.trustee, amount)?;
+        (0, false)
     } else {
         // The owner takes what it names: an escrow that otherwise moves
         // only in full can lose part of itself to a recall.
         let found = find(&mut w, from).ok_or(Error::Insufficient)?;
         take(&mut w, from, found, amount)?;
-    }
+        (found.settings, !found.inline)
+    };
     w.finish();
     let t = destroyed(l, token, amount)?;
     l.emit(
         readers(&[from], &[sender]),
-        Event::Recalled { token, from: *from, amount, memo: memo.into() },
+        Event::Recalled { token, from: *from, from_settings, from_has_row, amount, memo: memo.into() },
     );
     emit_supply(l, &t);
     Ok(None)
@@ -550,18 +554,19 @@ fn transfer<L: Ledger>(
     };
 
     // ---- move them ----
+    let (from_settings, from_has_row) = source.as_ref().map_or((0, false), |found| (found.settings, !found.inline));
     match source {
         None => sub_own(&mut w, from.trustee, amount)?,
         Some(found) => take(&mut w, from, found, amount)?,
     }
-    let (now_at, to_settings) = match arrival {
+    let (now_at, to_settings, to_has_row) = match arrival {
         Arrival::Balance(account) => {
             add_own(&mut w, account, amount)?;
-            (Addr::own(account), 0)
+            (Addr::own(account), 0, false)
         }
         Arrival::Escrow(addr, found, settings) => {
-            put(&mut w, &addr, found, settings, amount, memo, data)?;
-            (addr, found.map_or(settings, |f| f.settings))
+            let in_record = put(&mut w, &addr, found, settings, amount, memo, data)?;
+            (addr, found.map_or(settings, |f| f.settings), !in_record)
         }
     };
     w.finish();
@@ -570,9 +575,12 @@ fn transfer<L: Ledger>(
         Event::Transferred {
             token,
             from: *from,
+            from_settings,
+            from_has_row,
             to: now_at,
             amount,
             to_settings,
+            to_has_row,
             memo: memo.into(),
             data: data.into(),
         },

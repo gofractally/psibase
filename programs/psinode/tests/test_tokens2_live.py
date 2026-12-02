@@ -48,9 +48,34 @@ ASK, ACCEPT, REJECT = 0, 1, 2
 PENDING, SAVINGS, TRADING, LOCKED = 1, 16, 17, 18
 ONE_WAY, AUTO_DEPOSIT, THIRD_PARTY, KEEP_ZERO, PARTIAL = 1, 2, 4, 8, 16
 
-SNAPSHOT = '''tokens { id precision flags nft issued burned maxIssued iconHash symbol }
-  holdings { tokenId own heldForOthers heldForMe state }
-  escrows { tokenId trustee beneficiary kind tag amount settings memo data }'''
+# The query a view starts from, as the plugin writes it: the first page of
+# each of an account's four lists, each row with its token, and the watched
+# tokens, all read at one block. Nobody signed in: the watched tokens.
+TOKEN = 'id precision flags nft issued burned maxIssued iconHash symbol'
+ESCROW = 'tokenId trustee beneficiary kind tag amount settings memo data'
+LISTS = ('holdings', 'heldForMe', 'waitingForMe', 'waitingFromMe')
+
+def snapshot_query(user, watch=()):
+    watched = 'tokens(ids: [%s]) { %s }' % (','.join(str(t) for t in watch), TOKEN)
+    if user is None:
+        return '{ %s }' % watched
+    def one(name, fields):
+        return ('%s(user: "%s", first: 100) { edges { node { %s token { %s } } } pageInfo { hasNextPage } }'
+                % (name, user, fields, TOKEN))
+    holdings = one('holdings', 'tokenId own heldForOthers heldForMe state claimable { trustee kind amount settings }')
+    return '{ %s %s %s }' % (holdings, ' '.join(one(name, ESCROW) for name in LISTS[1:]), watched)
+
+def rows(data, name):
+    '''the rows of one list of an answer, in the list's order'''
+    return [edge['node'] for edge in data[name]['edges']]
+
+def escrows_of(data, user):
+    '''every escrow an answer lists: those kept in the account's records,
+    those with rows of their own, and the transfers that wait either way'''
+    kept = [{'tokenId': h['tokenId'], 'trustee': e['trustee'], 'beneficiary': user, 'kind': e['kind'],
+             'tag': '', 'amount': e['amount'], 'settings': e['settings'], 'memo': ''}
+            for h in rows(data, 'holdings') for e in h['claimable']]
+    return kept + [e for name in LISTS[1:] for e in rows(data, name)]
 
 def own(account):
     '''an account's own balance, as an address'''
@@ -154,10 +179,7 @@ class Reader:
         Reader.next_sub += 1
         self.sub = Reader.next_sub
     def query_text(self):
-        watch = '[' + ','.join(str(t) for t in self.watch) + ']'
-        if self.name is None:
-            return '{ publicView(watch: %s) { %s } }' % (watch, SNAPSHOT)
-        return '{ wallet(user: "%s", watch: %s) { %s } }' % (self.name, watch, SNAPSHOT)
+        return snapshot_query(self.name, self.watch)
     async def start(self, connect):
         # As a supervisor does it: the socket is opened with no credential,
         # signed in by its first message, and then sent ONE message: the
@@ -287,9 +309,9 @@ class TestTokens2Live(unittest.TestCase):
 
         # A private query is the account's own.
         with self.assertRaises(Exception):
-            a.graphql(SERVICE, '{ wallet(user: "alice") { tokens { id } } }', token=tokens['bob'])
+            a.graphql(SERVICE, '{ holdings(user: "alice") { edges { node { tokenId own } } } }', token=tokens['bob'])
         with self.assertRaises(Exception):
-            a.graphql(SERVICE, '{ wallet(user: "alice") { tokens { id } } }')
+            a.graphql(SERVICE, '{ holdings(user: "alice") { edges { node { tokenId own } } } }')
 
         alice = Reader(a, 'alice', tokens['alice'])
         bob = Reader(a, 'bob', tokens['bob'])
@@ -306,7 +328,7 @@ class TestTokens2Live(unittest.TestCase):
             async with connect() as ws:
                 if token is not None:
                     await ws.send(request(token=token))
-                await ws.send(query(7, '{ wallet(user: "alice") { tokens { id } } }'))
+                await ws.send(query(7, '{ holdings(user: "alice") { edges { node { tokenId own } } } }'))
                 sub, _, _, body = parse_result(await asyncio.wait_for(ws.recv(), 15))
                 self.assertEqual(sub, 7)
                 self.assertIn('permission denied', body.decode())
@@ -323,12 +345,14 @@ class TestTokens2Live(unittest.TestCase):
             return refused(**move(*args, **kwargs))
         def waiting(sender, receiver, token, memo):
             '''the transfer with this memo that waits, as the receiver reads it'''
-            wallet = a.graphql(SERVICE, '{ wallet(user: "%s") { %s } }' % (receiver, SNAPSHOT),
-                               token=tokens[receiver])['wallet']
-            found = [e for e in wallet['escrows']
+            # One token's, which is a range of the list's key.
+            asked = ('{ waitingForMe(user: "%s", tokenId: %d) { edges { node { %s } } pageInfo { hasNextPage } } }'
+                     % (receiver, token, ESCROW))
+            listed = rows(a.graphql(SERVICE, asked, token=tokens[receiver]), 'waitingForMe')
+            found = [e for e in listed
                      if (e['trustee'], e['beneficiary'], e['kind'], e['tokenId'], e['memo'])
                      == (sender, receiver, PENDING, token, memo)]
-            self.assertEqual(len(found), 1, wallet['escrows'])
+            self.assertEqual(len(found), 1, listed)
             self.assertEqual(len(found[0]['tag']), 32)
             return escrow(sender, receiver, PENDING, found[0]['tag'])
 
@@ -459,7 +483,7 @@ class TestTokens2Live(unittest.TestCase):
         # service and keeps its own books.
         def escrows(reader):
             return sorted((e['tokenId'], e['trustee'], e['beneficiary'], e['kind'], e['amount'], e['memo'])
-                          for e in reader.last['wallet']['escrows'])
+                          for e in escrows_of(reader.last, reader.name))
         waits = [
             (1, 'bob', 'alice', PENDING, '20', 'change'),
             (1, 'alice', 'bob', PENDING, '1', 'waits again'),
@@ -473,7 +497,7 @@ class TestTokens2Live(unittest.TestCase):
         # Each account's own figures: what it can spend, and the totals
         # of what it holds for others and of what it could take back.
         def holding(reader, token):
-            (h,) = [h for h in reader.last['wallet']['holdings'] if h['tokenId'] == token]
+            (h,) = [h for h in rows(reader.last, 'holdings') if h['tokenId'] == token]
             return (h['own'], h['heldForOthers'], h['heldForMe'], h['state'])
         # alice: 5000 - 300 - 700 - 10 (to bob) - 30 + 10 (trading) - 15 - 1
         # (locked) - 1 (waits). What she could take back: savings, trading

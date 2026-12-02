@@ -116,10 +116,12 @@ The rules are written once, in `core/src/actions.rs`, against a trait (`core/src
 | Token | id (also by NFT, and by symbol) | Precision, flags, the ownership NFT, issued, burned, the most that may be issued, and the symbol the symbol service has put on it |
 | Icon | token | The icon's hash and type |
 | Record | (account, token) | What the account can spend; the totals it holds for others and others hold for it that it could withdraw; accept, ask or reject; the escrows it may withdraw from that have no tag (up to 16, kept in the record so that a deposit at an exchange or a savings pocket costs no extra row; one opened when the record is full has a row instead, so that nobody can fill an account's record to shut it out); its offers as a trustee (at most 16) |
-| Escrow | (beneficiary, trustee, type, token, tag) | Every other escrow: those the beneficiary cannot withdraw from (fuel), and those with a tag |
-| Pending | (beneficiary, trustee, token, tag), also by trustee | Transfers that wait, with their memo and data |
+| Escrow | (beneficiary, token, trustee, type, tag) | Every other escrow: those the beneficiary cannot withdraw from (fuel), and those with a tag |
+| Pending | (beneficiary, token, trustee, tag), also by (trustee, token, beneficiary, tag) | Transfers that wait, with their memo and data |
 
 A record with nothing in it is not stored.
+
+Every key starts with the account whose list the rows are, then the token. So each of an account's lists, of all its tokens or of one, is a range of one key, read a page at a time from either end, and no list is ever read whole or filtered to find some of its rows. A list can be asked for in the order of its key and in no other; anything else would be a read of all of it.
 
 For every token, at every moment: what was issued less what was burned equals the sum of every balance and every escrow, and each account's two totals equal the sums of the escrows they describe. The tests check this after every action.
 
@@ -155,8 +157,8 @@ Twelve, numbered as below. The first six are also stored as history; the rest on
 | 1 | Token flags set | Everybody |
 | 2 | Minted | The owner |
 | 3 | Burned | The account |
-| 4 | Recalled, with the address it was taken from | The owner and the accounts of that address |
-| 5 | Transferred: `from`, the address the funds are at now (which is the waiting escrow if it waits), the amount, that address's settings, memo, data | The accounts of both addresses |
+| 4 | Recalled, with the address it was taken from, and that address's settings and whether it has a row | The owner and the accounts of that address |
+| 5 | Transferred: `from`, the address the funds are at now (which is the waiting escrow if it waits), the amount, memo, data, and for each of the two addresses its settings and whether it has a row of its own | The accounts of both addresses |
 | 6 | Supply: issued and burned | Everybody |
 | 7, 8 | Icon set, icon removed | Everybody |
 | 9 | A trustee's offer set or withdrawn | Everybody |
@@ -169,7 +171,10 @@ Every movement of funds is one `Transferred`, whatever it was: a payment, a tran
 
 A view (`core/src/view.rs`) is one reader's picture of the ledger: for each token the reader has a record of, what it can spend, the totals it holds for others and others hold for it, and whether it accepts, asks or rejects; the escrows the reader is the beneficiary of and the waiting transfers it sent; and the public details of every token those mention, plus any token the reader asked to watch.
 
-- The query (`view::snapshot`, served as `wallet(user)` by the query service) returns the view. It does not say as of which block: whoever runs it knows. The node's event socket runs it at the head block and says which with the answer.
+- The query that starts a view (`view::snapshot`) reads the first hundred rows of each of the account's four lists. The query service serves each list as a root field that is a connection (`first` and `after`, or `last` and `before`; at most a hundred rows; a cursor is the row's key): `holdings` (the records, by token, each with the escrows kept in it), `heldForMe` (escrows with rows of their own: token, trustee, type, tag), `waitingForMe` (token, sender, tag) and `waitingFromMe` (token, receiver, tag); the last three take `tokenId` for one token's rows, and `holding(user, tokenId)` is one record by its key. Each row carries its token's details (`token`), a lookup by number. The plugin asks for the first page of all four and the watched tokens (`tokens(ids)`) in one query, so that they are read at one block. The answer does not say which block: whoever runs the query knows. The node's event socket runs it at the head block and says which with the answer.
+- No list has a count: a count is a read of every row. `pageInfo.hasNextPage` says there is more, and the wallet then says "and more" in place of a number.
+- A view knows how far each of its lists reaches (`View::reach`): to the end of the list, or through the key of the last row it read. An event about a row inside that stretch is applied; a row absent there was absent, so a new one starts from nothing. An event about a row past it changes nothing in the view. For that, `Transferred` and `Recalled` say of each escrow they name what its settings are and whether it has a row of its own (an escrow that may be withdrawn from and has no tag is in its beneficiary's record while the record has room, and in a row once it is full: only the service knows which). So the record's totals stay right when the view holds the record and not the escrow, and the view always knows which list a movement is in. `moves` counts every movement that names the reader, inside the view's reach or not.
+- Today a view is only ever started from the first page of each list and does not read further: an account with more than a hundred rows in a list sees the first hundred, kept current, and "and more". Reading on (a further stretch of a list, read later than the first, with its own block so that no event is applied to it twice) is not built.
 - Who is given it: the account itself, and nobody else. The query service takes the session of its own host for the user; a request made on another account's host that reuses this server, and one that came through another app's host (the node's `/proxy/tokens2/...`), are answered as for somebody who is not signed in. Another app reads a user's wallet through this service's plugin, which asks the user first.
 - `View::apply_block` applies events of one later block, in the order they were emitted. It only adds, subtracts, replaces and removes; it never decides anything the service decided.
 - A block's events come in one message or in several: the node sends them a transaction at a time while the block is being built, and the block's own event last. So the view keeps two block numbers, the block it was read at (`since`, which is in it whole) and the block it has come to (`block`, which it may be part of the way through), and `View::takes` says which events are still to be applied: those of a block after the first and not before the second. A further part of the block it has come to is applied like the first part; the node never sends a part twice. A block that is given up after part of it was sent arrives as a reset, and the page starts again from the query.
@@ -179,6 +184,8 @@ A view (`core/src/view.rs`) is one reader's picture of the ledger: for each toke
 The invariant, which the tests hold for every account and for a reader who is not signed in:
 
 > `query(block n+1) == apply(query(block n), events(n+1))`, with the events of a block given in parts
+
+where the query on the left is of the same stretch of each list as the view on the right holds (`view::snapshot_within`). It is held for views that hold everything and for views started with pages of one row and of two, which hold part.
 
 The query and the events are one request on one socket. The client sends a query (`sub`, `service`, `body`) on the WebSocket at `/subscribe` on `x-events`, as a binary message holding the packed `EventSocketRequest` (nothing on the socket is JSON; what the node sends is the packed `EventSocketMessage`); the node runs the query as the signed-in account, answers on the socket with the block it read at (`result`), and then sends that service's events from the next block on under the same number (`events`). There is nothing between the answer and the first event to lose or to skip: no head block is looked up, no block is waited for, and no event has to be compared with the answer. If the node cannot send from that block (`gap`), or the chain switched forks (`reset`), or the socket closes, the client asks again. A node sends events to a limited number of sockets; past that it still answers the query, sends no events, and closes the socket with code 1013 a moment later. The wallet then shows what was answered, says it is not live, and asks again 30 to 60 seconds later until the node has a place.
 
@@ -268,3 +275,5 @@ The node test writes its recording to `/tmp/tokens2-recording.json` (or `TOKENS2
 - The dependents of `tokens` ported (the resource service, credentials, invites, the boot recipe), and the rename to `tokens`.
 - A standing permission that follows the user between browsers (it is kept in the browser where it was given; see Payment requests).
 - A view kept in a plugin instance that stays alive, in place of the supervisor's relay of events to the page.
+- Reading past the first page of a list in a live view, and the wallet's pages paging through to it (see The live view). The plugin's `user-balances` for another app is likewise the first hundred.
+- `ownedTokens` as a connection for the account only: it still asks `nft` about the newest 500 tokens one by one, and answers anybody.

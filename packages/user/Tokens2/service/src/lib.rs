@@ -356,7 +356,7 @@ pub(crate) mod stored {
             Event::Burned { token, account, amount, memo } => {
                 log.activity(token, kind, n(account), n(account), n(0), n(0), 0, 0, String::new(), String::new(), amount, memo);
             }
-            Event::Recalled { token, from, amount, memo } => {
+            Event::Recalled { token, from, amount, memo, .. } => {
                 log.activity(
                     token,
                     kind,

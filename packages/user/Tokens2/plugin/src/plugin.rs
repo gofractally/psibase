@@ -195,6 +195,9 @@ fn wallet(view: &View) -> types::Wallet {
                 whole_only: line.whole_only,
             })
             .collect(),
+        more_balances: data.more_balances,
+        more_pending: data.more_pending,
+        more_held: data.more_held,
     }
 }
 

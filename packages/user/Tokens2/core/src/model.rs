@@ -3,8 +3,12 @@
 
 use crate::actions::{execute, Action};
 use crate::events::{Audience, Event};
-use crate::ledger::{claimable, Addr, Config, IconType, Ledger, LedgerRead, Record, Row, Token};
+use crate::ledger::{
+    claimable, held_key, take_rows, Addr, Config, HeldKey, IconType, Ledger, LedgerRead, Record, Row, Rows, Slice,
+    Token, WaitKey,
+};
 use crate::{Account, Amount, Hash, Nid, Result, Tid};
+use core::ops::RangeBounds;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The token service's own account in the model.
@@ -275,28 +279,52 @@ impl Ledger for MemLedger {
 }
 
 impl LedgerRead for MemLedger {
-    fn records_of(&self, account: Account) -> Vec<(Tid, Record)> {
-        self.state
+    fn records_of(&self, account: Account, slice: &Slice<Tid>) -> Rows<Tid, Record> {
+        let stretch = self
+            .state
             .records
             .range((account, 0)..=(account, Tid::MAX))
-            .map(|(key, record)| (key.1, record.clone()))
-            .collect()
+            .filter(|(key, _)| (slice.from, slice.to).contains(&key.1))
+            .map(|(key, record)| (key.1, record.clone()));
+        take_rows(stretch, slice.limit, slice.from_end)
     }
-    fn rows_for(&self, beneficiary: Account) -> Vec<(Tid, Addr, Row)> {
-        self.state
+    fn held_for(&self, beneficiary: Account, slice: &Slice<HeldKey>) -> Rows<HeldKey, Row> {
+        // The model keeps every row in one map, by token and address:
+        // sorted here into the order the chain's table has.
+        let mut rows: Vec<(HeldKey, Row)> = self
+            .state
             .rows
             .iter()
-            .filter(|(key, _)| key.1.beneficiary == beneficiary)
-            .map(|(key, row)| (key.0, key.1, row.clone()))
-            .collect()
+            .filter(|(key, _)| key.1.beneficiary == beneficiary && !key.1.is_pending())
+            .map(|(key, row)| (held_key(key.0, &key.1), row.clone()))
+            .filter(|(key, _)| (slice.from, slice.to).contains(key))
+            .collect();
+        rows.sort_by_key(|(key, _)| *key);
+        take_rows(rows.into_iter(), slice.limit, slice.from_end)
     }
-    fn pending_from(&self, trustee: Account) -> Vec<(Tid, Addr, Row)> {
-        self.state
+    fn waiting_for(&self, beneficiary: Account, slice: &Slice<WaitKey>) -> Rows<WaitKey, Row> {
+        let mut rows: Vec<(WaitKey, Row)> = self
+            .state
+            .rows
+            .iter()
+            .filter(|(key, _)| key.1.is_pending() && key.1.beneficiary == beneficiary)
+            .map(|(key, row)| ((key.0, key.1.trustee, key.1.tag), row.clone()))
+            .filter(|(key, _)| (slice.from, slice.to).contains(key))
+            .collect();
+        rows.sort_by_key(|(key, _)| *key);
+        take_rows(rows.into_iter(), slice.limit, slice.from_end)
+    }
+    fn waiting_from(&self, trustee: Account, slice: &Slice<WaitKey>) -> Rows<WaitKey, Row> {
+        let mut rows: Vec<(WaitKey, Row)> = self
+            .state
             .rows
             .iter()
             .filter(|(key, _)| key.1.is_pending() && key.1.trustee == trustee && key.1.beneficiary != trustee)
-            .map(|(key, row)| (key.0, key.1, row.clone()))
-            .collect()
+            .map(|(key, row)| ((key.0, key.1.beneficiary, key.1.tag), row.clone()))
+            .filter(|(key, _)| (slice.from, slice.to).contains(key))
+            .collect();
+        rows.sort_by_key(|(key, _)| *key);
+        take_rows(rows.into_iter(), slice.limit, slice.from_end)
     }
 }
 

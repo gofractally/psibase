@@ -497,6 +497,9 @@ describe("the wallet a plugin answers with", () => {
         balances,
         pending: [],
         heldForMe: [],
+        moreBalances: false,
+        morePending: false,
+        moreHeld: false,
     });
     const parse = (balances: unknown[]): Wallet =>
         zWallet.parse(answer(balances));
