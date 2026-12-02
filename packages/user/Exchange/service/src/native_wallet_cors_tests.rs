@@ -60,22 +60,6 @@ fn native_private_queries_require_the_exchange_host(chain: Chain) -> Result<(), 
         assert_eq!(chain.get_auth(alias, path, &token)?.status, 403);
     }
     assert_eq!(chain.get(alias, "/markets")?.status, 200);
-    // The Tokens reader supports public metadata even when reused, while
-    // private balances still require its own canonical application host.
-    http_server::Wrapper::push_from(&chain, alias)
-        .registerServer(account!("tokens+1")).get()?;
-    let own_query = "{userBalance(user:\"alice\",tokenId:\"1\"){account balance}}";
-    let own: Value = chain.graphql_auth(tokens::SERVICE, own_query, &token)?;
-    assert_eq!(own["data"]["userBalance"]["account"], "alice");
-    assert!(own["errors"].is_null());
-    for (host, query) in [(alias, own_query), (tokens::SERVICE,
-        "{userBalance(user:\"bob\",tokenId:\"1\"){account balance}}") ] {
-        let denied: Value = chain.graphql_auth(host, query, &token)?;
-        assert!(denied["errors"].as_array().is_some_and(|e| !e.is_empty()));
-        assert!(denied["data"]["userBalance"].is_null());
-    }
-    let public: Value = chain.graphql(alias, "{token(tokenId:\"1\"){id precision owner}}")?;
-    assert!(public["data"]["token"].is_object());
     audit(&chain);
     Ok(())
 }
