@@ -22,6 +22,7 @@
 // Those steps set the account's auto-fill setting and put it back; on a
 // network that does not bill they print one SKIP line and assert nothing.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createRequire, stripTypeScriptTypes } from "node:module";
 import os from "node:os";
@@ -296,6 +297,18 @@ context.on("request", (request) => {
         })
         .catch(() => (entry.status = 0));
 });
+// What the node REFUSED, and every answer about a client plugin's file, as the browser's network layer saw it
+// (a page's, a frame's or a worker's request): kept with what the tabs say, so that a step that fails shows the
+// answer it failed on. (A host that is told "not there" for an app's plugin says "<app> has no client plugin"
+// and keeps to that: which answer it was is only known here.)
+context.on("response", (response) => {
+    const url = response.url();
+    const plugin = /\/client-plugin\.wasm(\?|$)/.test(url);
+    if (response.status() < 400 && !plugin) return;
+    const line = `[response] ${response.status()} ${response.request().method()} ${url.slice(0, 200)}${plugin ? ` (block ${response.headers()["psibase-block"] ?? "not said"})` : ""}`;
+    log.push(line);
+    if (process.env.CONSOLE) fs.appendFileSync(process.env.CONSOLE, line + "\n");
+});
 /** One action in words: `service.method` where the name is known, and for a transfer where it goes. */
 const told = (a, user) => {
     const service = SERVICES[a.service] ?? `service#${a.service}`;
@@ -327,8 +340,33 @@ const step = async (label, fn) => {
 const expect = (cond, text) => {
     if (!cond) throw new Error(text);
 };
+/**
+ * A page that was sent to the sign-in page to LOG OUT does not stay where it was sent: that page, having logged
+ * out, goes on by itself to the app's own address, and the node sends a signed-out visit back to the sign-in
+ * page (without `intent`). Until that has ended, a `goto` of this script is "interrupted by another navigation".
+ * So a step that logs out waits here until the tab has arrived: at the sign-in page with no `intent` left (or,
+ * on a network that lets a signed-out visitor in, at the app), with its document loaded.
+ */
+const loggedOutSettled = async (p = page) => {
+    await p.waitForURL((u) => !u.searchParams.has("intent"), { waitUntil: "load", timeout: 60000 });
+};
+/**
+ * `goto`, for a tab that may still be moving by itself: a navigation of the page's own that ends ours is waited
+ * out and ours is made again (twice at most; anything else that fails, fails).
+ */
+const go = async (p, url) => {
+    for (let attempt = 0; ; ++attempt) {
+        try {
+            return await p.goto(url);
+        } catch (e) {
+            if (attempt === 2 || !/interrupted by another navigation/.test(String(e.message))) throw e;
+            console.log(`     (a navigation of the page's own ended the script's to ${url.slice(0, 120)}: waited out, made again)`);
+            await p.waitForLoadState("load", { timeout: 60000 }).catch(() => undefined);
+        }
+    }
+};
 const harness = async (app, p = page) => {
-    await p.goto(`https://${app}.${root}${HARNESS_PATH}`);
+    await go(p, `https://${app}.${root}${HARNESS_PATH}`);
     await p.waitForFunction(() => window.ready === true, null, { timeout: 30000 });
 };
 const legacyPluginRequests = () => requests.filter((u) => /\/plugin\.wasm|\/[a-z-]+\.wasm/.test(u) && !/client-plugin\.wasm|supervisor\.wasm/.test(u));
@@ -1002,7 +1040,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
         /** Enters the account at an app in this browser (the first tab has the passkey), coming back to `to`. */
         const enter = async (app, to) => {
             await page.bringToFront();
-            await page.goto(`${SIGN_IN_PAGE}?step=account&app=${app}&path=${encodeURIComponent(to)}`);
+            await go(page, `${SIGN_IN_PAGE}?step=account&app=${app}&path=${encodeURIComponent(to)}`);
             await page.click(`button:has-text("Continue as ${A}")`, { timeout: 60000 });
             await page.waitForURL((u) => u.host === `${app}.${root}` && u.pathname === to, { timeout: 60000 });
         };
@@ -1041,8 +1079,18 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
             const t = transferArgs(rest[0].data);
             return t.from.trustee === ME && t.from.beneficiary === ME && t.from.kind === 0 && t.to.trustee === SHOP_N && t.to.beneficiary === SHOP_N && t.to.kind === 0 ? t : undefined;
         };
-        /** Puts an app on the chain: the account, funded as a sign-up is, with clpsi's test plugin as its /client-plugin.wasm. */
+        /**
+         * Puts an app on the chain: the account, funded as a sign-up is, with clpsi's test plugin as its /client-plugin.wasm.
+         * ONCE for a chain and a plugin: a run on a chain where an earlier run of this script put the same app with the
+         * same plugin's bytes changes nothing there (no second welcome, no more fuel, no second upload). What says so
+         * is a file of this script's own in the system's temporary directory, named by the chain's id, the app and the
+         * plugin's hash, written when the upload has been applied: nothing can be asked of the node about an app's
+         * files without a token (it answers 401 to that, whether the file is there or not).
+         */
         const putOnChain = async (app) => {
+            const marker = path.join(os.tmpdir(), `client-host-e2e-${chain.slice(0, 16)}-${app}-${createHash("sha256").update(fs.readFileSync(shopPlugin)).digest("hex").slice(0, 16)}`);
+            // (REUPLOAD=1: everything is sent again all the same, as every run did before.)
+            if (!process.env.REUPLOAD && fs.existsSync(marker)) return `${app} is on this chain with this plugin already (an earlier run): nothing was sent`;
             try {
                 P(["create", "-i", app]);
             } catch {
@@ -1062,10 +1110,12 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
             const served = await context.request.get(`https://${app}.${root}/client-plugin.wasm`);
             // (A network that lets nobody in unidentified answers 401 to a request with no token: the file is there.)
             expect(served.status() === 200 || served.status() === 401, `/client-plugin.wasm of ${app} answers ${served.status()}`);
+            fs.writeFileSync(marker, new Date().toISOString());
+            return undefined;
         };
         try {
             await step(`STANDING: a shop is put on the chain: the app account ${SHOP}, funded as a sign-up is, with clpsi's test plugin as its /client-plugin.wasm`, async () => {
-                await putOnChain(SHOP);
+                return putOnChain(SHOP);
             });
 
             await step(`STANDING: ${A} is entered at the shop too, and the wallet's own page and the shop's page are open (one host: the wallet's plugin is loaded because its page is open)`, async () => {
@@ -1121,6 +1171,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 await page.bringToFront();
                 await page.goto(`${SIGN_IN_PAGE}?step=account&intent=guest&app=tokens2&path=${encodeURIComponent("/")}`);
                 walletLoggedOut = true;
+                await loggedOutSettled();
                 await walletTab.waitForFunction(() => window.plugin.state().user === "" && window.plugin.state().session !== 0, null, { timeout: 30000 });
                 expect((await vouches()).includes(RECORD), "logging one app out removed the host's record");
                 const { result, sent } = await charge("the wallet is logged out");
@@ -1360,6 +1411,7 @@ await step(`${B} is disconnected from the app in the other tab (the user stays $
 
 await step("logged out of the app in the other tab, by signInUrls.logOut: the page is nobody's, session() says nobody and keeps the connected account", async () => {
     await page.goto(await other.evaluate(() => window.lib.signInUrls.logOut()));
+    await loggedOutSettled();
     await other.waitForFunction(() => window.plugin.state().user === "" && window.plugin.state().session !== 0, null, { timeout: 30000 });
     const session = await sessionOf(other);
     expect(JSON.stringify(session) === JSON.stringify({ user: null, accounts: [A] }), `session() is ${JSON.stringify(session)}`);
