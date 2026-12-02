@@ -513,6 +513,7 @@ async fn read_loop<E>(
             if shared.is_closed() || shared.close.borrow().is_some() {
                 continue;
             }
+            log::trace!(target: "p2p-link", "[{}] read {} bytes, type {}", shared.info.endpoint, data.len(), data[0]);
             tokio::select! {
                 sent = sink.send(wrap(data)) => {
                     if sent.is_err() {
@@ -558,7 +559,10 @@ async fn write_item(
     item: Outgoing,
     limit: Option<Duration>,
 ) -> Result<(), LinkError> {
+    let size = item.data.len();
+    log::trace!(target: "p2p-link", "write of {size} bytes starts");
     let result = write_one(sink, WsMessage::Binary(item.data.into()), limit).await;
+    log::trace!(target: "p2p-link", "write of {size} bytes ended: {:?}", result.as_ref().err());
     if let Some(done) = item.done {
         let _ = done.send(result.clone());
     }

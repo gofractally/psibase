@@ -36,7 +36,7 @@ members = [
 ]
 
 # Members of the node workspace, whose root is psinode-vm/Cargo.toml.
-exclude = ["psinode-vm", "psinode-native", "psinode-replay"]
+exclude = ["psinode-vm", "psinode-native", "psinode-replay", "psinode"]
 
 default-members = [
     "burst-transfer",

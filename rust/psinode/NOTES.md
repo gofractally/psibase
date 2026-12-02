@@ -1,0 +1,707 @@
+# psinode (Rust): a node that syncs, follows and verifies (notes)
+
+Tasks T14, T16 and T17 of `doc/rust-node-port-plan.md`, the plan's first
+milestone (M1): a Rust node that connects out to C++ nodes, syncs their
+chain from genesis or from its stored head, follows it live, verifies every
+block, and tracks irreversibility as a C++ node that does not produce does.
+
+"Verified" below means compared with the C++ `psinode` 0.29.0 of
+`/Users/dlarimer/psibase-tokens2-build` (run in place, never written to),
+live or through recordings of its peer traffic. Where something rests only
+on reading the C++ sources it says so. Everything ran on arm64 macOS, rustc
+1.100.0, one machine, nodes on unix sockets.
+
+## What exists
+
+| Where | What | Ports |
+|---|---|---|
+| `../psinode-native/src/fork_db.rs` (extended) | `ForkDb`: blocks and header states by id, head, irreversible block, fork choice, `insert`, `erase`, `set_subtree`, `blacklist_subtree`, `async_switch_fork`, `trySetHead`, `execute_fork`, `execute_block`, `commit` with the commit callback, `gc`, `get_common_ancestor`, `is_ancestor`, `in_best_chain`, block data rows, `getProducers`, the three `verify` overloads, `on_state_checksum`, `on_state_signature`, `should_make_snapshot`, `verify_state_checksum`, reload of `[irreversible, head]` from the store | `ForkDb.hpp:824-1305`, `:1502-1731`, `:1749-1967`, `:2163-2374` |
+| `src/node.rs` | `Node`: the one object the C++ composes from mixins; the receive path of `routing_base` (dispatch, signature verification, "an error disconnects the peer") | `node.hpp`, `routing_base.hpp:102-219`, `peer_manager.hpp` as seen from above |
+| `src/shortest_path_routing.rs` | the whole class: neighbour, route, source and selected tables, feasibility, retraction, seqno requests and their cache, `RequestRoutes`, envelopes (to this node; forwarded, with `validate_message`), deferred delivery, the broadcast forms, `incrementSeqno` and its timer | `shortest_path_routing.hpp` |
+| `src/blocknet.rs` | connection states *start* and *ready*: the hello exchange, receiving blocks, sending blocks, `update_last_received`, `switch_fork`, `reset_producers`, `on_fork_switch`, `do_gc`, `peer_has_block`, state checksum messages | `blocknet.hpp:382-533`, `:1007-1191` |
+| `src/cft.rs` | what a node that does not vote runs: `set_producers`, `update_term`, `on_accept_block_header`, `on_accept_block`, the checks of the three message handlers | `cft.hpp:122-221`, `:259-305`, `:344-368`, `:486-586` |
+| `src/bft.rs` | what a node that does not vote runs: `set_producers`, the leader rule, irreversibility proofs, prepare / commit bookkeeping, views, `set_root`, `post_send_block`, the four message handlers | `bft.hpp` except signing, timers and leadership |
+| `src/run.rs` | the event loop: the peer link (`psinode-net`), SIGINT / SIGTERM, the status endpoint, the status line | the subset of `programs/psinode/main.cpp:1588-1700`, `:1948-1960` a node without services needs |
+| `src/options.rs` | the command line | `main.cpp:2440-2630` (names) |
+| `src/status.rs` | the status report and the state dump | (new) |
+| `src/logger.rs` | a logger with the C++ channels and phrases | (new) |
+| `src/main.rs` | the binary `psinode-rs` | |
+| `tests/replay_capture.rs` | recordings of C++ peer traffic fed to the node (needs a capture) | plan T14 / T16 acceptance |
+| `tests/routing.rs`, unit tests in `shortest_path_routing.rs` | `test_shortest_path_routing.cpp`, ported | plan T16 acceptance |
+| `../psinode-native/tests/fork_db.rs` | fork choice, commit, pruning | plan T14 acceptance |
+| `live/sync_live.py` | the M1 gate against live C++ nodes | plan T17 acceptance |
+| `../psinode-difftest/src/bin/ws_relay.rs` (extended) | mutate mode: `--corrupt KIND@N` | plan T17 acceptance 6 |
+
+## How to run
+
+From `rust/psinode-vm` (the node workspace). `external/psio` must exist (see
+`../psinode-difftest/NOTES.md`).
+
+```sh
+# Offline (about 15 s after the first build): fork choice, routing, options.
+perl -e 'alarm 1500; exec @ARGV' cargo test --offline -p psinode -p psinode-native
+perl -e 'alarm 1500; exec @ARGV' cargo clippy --offline --no-deps --all-targets -p psinode -- -D warnings
+perl -e 'alarm 1500; exec @ARGV' cargo clippy --offline --no-deps --all-targets -p psinode-native -- -D warnings
+
+# With a full capture of the C++ nodes' peer traffic (about 3 minutes; the
+# capture is made as ../psinode-difftest/NOTES.md says). The second variable
+# keeps compiled services between runs.
+PSINODE_DIFFTEST_CORPUS=/tmp/psinode-rs-fixtures-full \
+PSINODE_RS_TEST_ARTIFACTS=/tmp/psinode-rs-sync-build/artifacts \
+  perl -e 'alarm 1500; exec @ARGV' cargo test --offline -p psinode --test replay_capture -- --nocapture --test-threads 1
+
+# The binary and the relay.
+cargo build --offline -p psinode
+cargo build --offline -p psinode-difftest --bins
+
+# Live, against C++ nodes booted from an existing build. From the repository
+# root; each phase is one chain in a new /tmp/psinode-rs-sync-* directory.
+# state-dump.wasm is built as ../psinode-difftest/NOTES.md says (I used the
+# copy another worktree of this commit had built).
+SD=<...>/psinode-difftest/state-dump/target/wasm32-wasip1/release/state-dump.wasm
+B=/Users/dlarimer/psibase-tokens2-build
+perl -e 'alarm 1500; exec @ARGV' python3 rust/psinode/live/sync_live.py --build $B --state-dump $SD --phase single  --time-limit 1450
+perl -e 'alarm 1500; exec @ARGV' python3 rust/psinode/live/sync_live.py --build $B --state-dump $SD --phase bad     --time-limit 1450
+perl -e 'alarm 1500; exec @ARGV' python3 rust/psinode/live/sync_live.py --build $B --state-dump $SD --phase cluster --time-limit 1450
+# not required for M1: a C++ node whose only peer is the Rust node
+perl -e 'alarm 900; exec @ARGV' python3 rust/psinode/live/sync_live.py --build $B --state-dump $SD --phase through --time-limit 850 \
+     --through-blocks 120 --rs-extra '--log-level trace'
+```
+
+The live script kills every child by PID however it ends, lists any process
+whose command line still names its scratch directory (and fails if there is
+one), and on success deletes the node databases and keeps `out/` (logs,
+`report.json`). `--keep` keeps everything.
+
+## The binary
+
+```
+psinode-rs <database> [options]
+```
+
+Options the C++ `psinode` has keep its names (so that the configuration
+crate of branch `rust-node-cli` can take this parser's place); the others
+are marked. This is everything that is parsed (`src/options.rs`):
+
+| Option | In the C++ | Here |
+|---|---|---|
+| `<database>` | positional `database` | the database directory; created if missing, opened if it exists |
+| `-p`, `--producer <name>` | yes | accepted only if empty: the node does not produce |
+| `-l`, `--listen <path>` | yes (`endpoint`) | a unix socket path for the status endpoint; anything without a `/` is refused |
+| `--peer <url>` | no option of this name: peers are the URL table of the `x-peers` service (`POST /connect`, the `peers` key it stores); the plan's T17 names the option | a peer to stay connected to; may be repeated. A unix socket path, `host:port`, `http://host:port` (`psinode_net::PeerUrl`). `https` has no TLS connector plugged in and fails to connect |
+| `--database-sync none\|flush\|full` | yes | passed to the store |
+| `--database-max-size <bytes>`, `--database-min-free-space <bytes>` | yes (with size suffixes) | plain numbers of bytes |
+| `-h`, `--help`, `-V`, `--version` | yes | |
+| `--log-level <level>` | no (`[logger.*]` sections of the config file) | Rust only. `error`, `warning`, `info` (default), `debug`, `trace`; to stderr |
+| `--status-interval <seconds>` | no | Rust only. A status line on stdout when it changed, at most this often (default 1; 0: none) |
+| `--dump-state <file>`, `--dump-dbs <n,n,...>` | no | Rust only. Writes the databases (default `0,2`: `service`, `native`) at the stored head and exits |
+| `--artifacts <dir>` | no (the C++ uses `PSIBASE_NATIVE_AOT_CACHE`) | Rust only. Compiled services; default `<database>/native-aot-rs`; `none`: not kept |
+| `--reconnect-seconds <n>` | no (30 in `x-peers`) | Rust only. Base and step of the reconnect delay |
+| `--stop-at-block <n>` | no | Rust only, for tests |
+
+No configuration file is read, and nothing else of the C++ command line is
+accepted (keys, TLS, mounts, HTTP, usage metering, service threads, the
+database template): an unknown option is an error, exit status 2.
+
+**Status interface** (my choice of the three the brief offers: all three,
+because each costs a few lines and tests want different ones):
+
+* a line on stdout, `status head=<num> <id> irreversible=<num> <id> term=..
+  peers=<ready>/<all> received=.. executed=.. checksums=<verified>/<computed>
+  signatures=.. rejected=<id or ->`, printed when it changes, at most every
+  `--status-interval` seconds, and once more when the node stops;
+* `GET /native/admin/status` on the `--listen` socket: the same as JSON,
+  with counters and the last rejected block and its reason
+  (`src/status.rs`). `GET /native/admin/state-checksum`: the `KvMerkle`
+  roots of `service` and `native` at the head, computed on request. This is
+  not the node's HTTP server (plan T19): one request per connection, `GET`
+  only, nothing else is served;
+* `--dump-state <file>`: the state at the stored head in the file format of
+  `psinode-difftest`'s `state-dump` tool, so that a dump of a C++ node's
+  directory (made by the C++ `psitest`) and a dump by this binary are equal
+  byte for byte exactly when the states are equal row for row.
+
+**Stopping.** SIGINT and SIGTERM end the loop after the message being
+handled (so after the block being executed): the connections are closed
+with close code 1001 (the node waits at most 2 s for the peers to answer,
+`run::SHUTDOWN_LIMIT`), the store is closed, exit status 0. A consensus
+failure ends it with "Exiting because of consensus failure" and status 1,
+as the C++. The next start reads the stored head and goes on from there.
+
+**Logs** go to stderr: `<UTC time> [<level>] [<channel>] <text>`, with the
+C++ channels (`chain`, `block`, `consensus`, `p2p`) and phrases: "Accepted
+block", "New head block", "Committing block N", "Validated block: ...",
+"Calculating state checksum", "Verified state checksum", "Active producers:
+...", "Switching consensus: BFT", "view change: term=...", "Consensus
+failure: ...", "Sending message: ...", "Received message: ...". A block is
+named `block <num> <id>` in front of the phrase, where the C++ appends the
+id.
+
+## Results, by acceptance item
+
+Live runs of 2026-12-02 (`live/sync_live.py`, psinode 0.29.0), each phase
+one chain in a new scratch directory; the outputs are in
+`/tmp/psinode-rs-sync-build/keep/` on the machine that ran them. The work
+was interrupted once; `PROGRESS.md` says which run was before and which
+after. The final binary differs from the one of the first runs in three
+places, all found by the runs after the interruption: the link runs on
+worker threads ("Threads"), the node drains the event queue while it shuts
+down (item 4), and `get_block_id` caches ("In the C++", 10). The numbers
+below are of the runs with the final binary unless they say otherwise:
+single 35 of 37 checks (the two that failed are in the part that is not
+required, item 6), bad 34 of 34, cluster 17 of 17, through 7 of 7. With
+the first binary: single 29 of 29 (446 ids, 1,519 rows), bad 33 of 33,
+cluster 16 of 16 (99 ids, 56 commits, 1,000 rows). Earlier runs failed on
+mistakes in the script (a regular expression for lower-case ids, account
+names that do not pack, a check that compared the reconnect behaviour of
+the test set-up rather than of the nodes) and showed three real things:
+item 5, and the two fixes of items 4 and 6.
+
+**1. Catch-up: passed.** A C++ producer with a signing key and a signed
+state checkpoint every second ran the capture's `single` workload (442
+steps, 0 failed: accounts, signed transactions, a package install, tokens, a
+producer key rotation, the failing transactions and the 114 conformance
+cases, then a transfer a second). `rs1` started with an empty database at
+C++ head 237 and synced 239 blocks in 28 s (a debug build; 45 s and
+74 s in the two earlier runs, on a busier machine); its head had the id the C++ node
+logged. At the end (item 2) the state was compared.
+
+**2. Live follow: passed.** 129 samples over 130 s with a transfer
+a second: `rs1` was at most 0 blocks behind the C++ head at any sample
+(a C++ node that does not produce, `b`, attached the same way: see the
+run's output), its irreversible block within 2 of its head. At the end,
+with the producer stopped and every node on the producer's last block
+(657):
+
+| Compared | `rs1` | `rs2` (stopped and restarted twice) |
+|---|---|---|
+| block ids equal to the ids the C++ producer logged at the same heights | 656 of 656 | 656 of 656 |
+| rows of `service` and `native` equal to the C++ producer's (`state-dump` of its directory by the C++ `psitest` against `--dump-state`) | 1,665 (958 + 707) of 1,665 (958 + 707), files byte-identical | 1,665 (958 + 707) of 1,665 (958 + 707), byte-identical |
+| the same rows read from the Rust node's directory by the C++ `psitest` | byte-identical | byte-identical |
+| state checksums computed over the whole run / of those, the ones for which a signed checksum of the producer was verified and equal / mismatches | 591 / 367 / 0 | 994 / 388 / 0 |
+| blocks rejected, peers disconnected for an error | 0, 0 | 0, 0 |
+
+Every `StateChecksumMessage` is verified against the producer's key by the
+chain's verify service and compared with the node's own `KvMerkle` roots
+(a mismatch at the weak threshold is a consensus failure and would have
+stopped the node): none in any run. The counts differ between "computed"
+and "verified" because a restarted node recomputes old checkpoints ("In the
+C++", 6) and a node that is catching up receives no signature for blocks
+that were checkpointed before it connected.
+
+**3. Cluster: passed.** Four C++ producers `a b c d` (links `a-b`, `b-c`,
+`c-d`, `a-c`, `b-d`), a C++ node `f` that does not produce and the Rust node
+`rs`, both connected to `a` and `c`. 32 steps, 0 failed. The phases, with
+the heads of the first cluster run (the second went the same way, 20 blocks
+shorter because the producers changed faster):
+
+| Phase | `rs` head at its start | What happened |
+|---|---|---|
+| CFT with `a b c` | 35 | joint consensus `CFT:[a]` → `CFT:[a,b,c]` |
+| BFT with `a b c d` | 46 | joint consensus, "Switching consensus: BFT", prepares, commits, proofs in blocks |
+| BFT, leader `b` stopped | 61 | the others time out; "view change: term=2 leader=c"; blocks of term 2 |
+| `b` restarted | 67 | |
+| CFT with `a b c` again | 74 | joint consensus `BFT` → `CFT`, "Switching consensus: CFT" |
+| CFT, leader `c` stopped (one of the Rust node's two peers) | 83 | an election: term 3; the Rust node keeps trying to reconnect to `c` |
+| end | 95 | |
+
+| Compared | Result |
+|---|---|
+| block ids of `rs` equal to the ids `f` logged at the same heights | 79 of 79 (blocks 2 to 80); first run 99 of 99 |
+| last block | 80 on both; first run 100 |
+| "Committing block N" lines after the first producer change: `f` against `rs` | the same 53 numbers in the same order; first run 56 |
+| when `rs` reached each commit of `f` | worst +0.03 s, mean +0.001 s; first run worst +0.16 s |
+| last irreversible block | 78 on both; first run 95 |
+| head of `rs` behind the front producer, sampled twice a second | at most 1 block |
+| rows of `service` and `native` at the end, `rs` against `f` | 1,000 of 1,000 (868 + 132), files byte-identical |
+| messages | 521 received, 389 sent, 0 envelopes (the producers are directly connected); first run 567 received, 375 sent (56 blocks, 162 state checksums, 40 view changes, 27 prepares, 64 route updates, 6 seqno requests, route and view requests) |
+| consensus failures, rejected blocks, peers disconnected for an error | 0, 0, 0 |
+
+Envelope forwarding, which the live topology did not need, is covered by
+the recorded line `a-b-c-d` (offline, below: 284 envelopes verified and
+forwarded).
+
+**4. Kill and restart: SIGTERM passed (after a fix); SIGKILL does not
+recover.** *The fix:* a node told to stop while its event queue was full
+(mid-sync) or whose peers had just died took 6 s to exit, and in one case
+(the stalled connection of item 6, with trace logging on) more than 60 s:
+the link's tasks report their end through the event queue, and during
+shutdown nobody read it, so `PeerManager::shutdown` ran to its own limit.
+The loop now drains the queue while the connections close and gives up on
+peers after 2 s. The live script times every stop and fails above 5 s:
+5 stops in the single run, the longest 0.14 s; 0.02 s with both peers gone (`--phase through`).
+
+
+`rs2` got SIGTERM mid-sync (at block 82 of 237), exited with status 0, was
+started again, read its stored head ("Read head block" 82), executed
+no block at or below it again, and caught up; again mid-follow (at block
+349), same. It ends equal to the producer (table above). In the `bad`
+phase a node that had stopped on a consensus failure was restarted the same
+way. Offline: `restart_resumes_from_the_stored_head` reopens the store at
+three points of a sync.
+
+SIGKILL (tried once per single run, four runs): the next start fails, exit
+status 1, with
+
+> sal: the store at .../state was not shut down cleanly (or was never
+> completely created); recovery requires a read-write open
+
+That is the storage engine (`psitri`'s Rust port has no recovery; the
+storage adapter says so at `psinode-storage/src/psitri_storage.rs:1226-1231`).
+Nothing was done about it, as instructed. A node killed this way has to be
+synced again from an empty directory until the engine can recover.
+
+**5. Bad blocks: the Rust node does what the C++ node does, which for a
+changed transaction is to stop.** A relay between the C++ producer and the
+node under test changes one block; a Rust node and a C++ node are each put
+behind such a relay.
+
+| Change | Both nodes say | Both nodes do | Recovery |
+|---|---|---|---|
+| one bit of the block signature (same id) | warning on the peer: `service 'verify-k1' aborted with message: signature invalid` | disconnect the peer; the block is not kept | the genuine block on the next connection (the Rust node reconnects by itself; the C++ test node is told to) |
+| the header's time (another id) | the same text | the same | the same |
+| the header's producer (another id) | warning on the peer: `Invalid producer for block` | the same | the same |
+| the last action of a user's transaction (same id, same signature) | warning on the block: `service 'accounts' aborted with message: invalid argument encoding for newaccount: mode out of range`, then `Consensus failure: failed to switch forks, because there is no viable head block`, `Exiting because of consensus failure` | exit with status 1 | started again, both read the block before as their head, take the genuine block and reach the producer's head |
+| the block's first transaction (`transact`'s) | `service 'transact' aborted with message: invalid argument encoding for startblock: pssz: record fixed region truncated`, then the same consensus failure | exit with status 1 | the same |
+
+In every case the reason text of the two nodes is the same, the Rust node
+accepted no block that is not a block of the producer, and it ended on the
+producer's head. "Does not crash" holds for the first three; for the last
+two the Rust node exits deliberately, with the C++ node's messages and exit
+status. Why that happens, and why it is a defect of the protocol
+implementation rather than something to work around here, is "In the C++",
+2: the brief says to match the C++, and a Rust node that survived would
+have to decide by itself that a block with a valid id is not the block.
+
+**5b. Irreversibility proofs (not asked for; found while porting).** In the
+cluster run a second pair of followers sat behind relays that rewrote every
+`BlockConfirm` to hold one producer's commit repeated and withheld the bare
+prepares and commits. The C++ node advanced its irreversible block on all 8
+rewritten proofs, with no complaint in its log, in both cluster runs
+(blocks 50 to 57, and 36 to 43); so did the Rust node. "In the C++", 1.
+
+**6. The C++ peers are content: yes.** No C++ node logged anything above
+info about the Rust peer in any phase. What the C++ logs do hold above
+info, all of it: `shutdown: Socket is not connected` on the `http` channel
+(the harness closing HTTP connections); `Broken pipe` on connections that
+the *relays* closed (bad phase and the aux relays, the C++ node's relay as
+much as the Rust node's); and in the cluster 8 `Wrong message type`, which
+is "In the C++", 3, between C++ producers (the Rust node sent no envelope
+in that run, and only an envelope can cause it). No C++ node dropped the
+Rust peer.
+
+*A C++ node syncing through the Rust node* (not required): it works when
+the Rust node makes both connections (`--peer` to the producer and to the
+empty C++ node). `--phase through`: the C++ node got 216 blocks from the
+Rust node and nothing from anyone else, ended on the producer's last block
+with 1,221 rows of `service` and `native` byte-identical to the
+producer's, and logged nothing above info. In the single run the same thing was started 435 blocks behind: the C++ node behind `rs3` got 651 blocks, all with the producer's ids, but the script stopped the producer while `rs3` was still 5 blocks from the head, so that run's end-state comparison of the node behind it failed (its two failed checks; the script now waits). It does not work
+the other way round: the Rust node has no listener, so a C++ node cannot
+connect *to* it (plan T20). Getting here took two fixes, both found by
+this test: the starved writes ("Threads") and "In the C++", 10.
+
+**7. `programs/psinode/tests/cross_engine.py`: cannot drive `psinode-rs`
+yet; its checks were run by other means.** The script starts the validator
+through the Python harness and then needs from it, in order:
+
+1. the C++ command line and config file: `<binary> <dir> -l <dir>/socket
+   --host <name> --host psibase.localhost --p2p`, a `<dir>/config` with
+   `mount`, `http-timeout`, `usage-flush-interval` and a `[logger.stderr]`
+   section. `psinode-rs` refuses `--host` and `--p2p` and reads no config
+   (the configuration crate of branch `rust-node-cli` is where this lands);
+2. `GET /native/admin/status` on host `x-admin.<name>` without `startup` in
+   the answer: `psinode-rs` answers (any host);
+3. `POST /connect` on host `x-peers.<name>` with `{"url": <socket>}`: the
+   `x-peers` service, so local services and the HTTP server (plan T18 to
+   T20). `--peer` does the same thing from the command line;
+4. `get_block_header`: a GraphQL query to the chain's `explorer` service
+   over HTTP, to compare headers at equal heights: needs RPC service
+   execution over HTTP (T19);
+5. `POST /shutdown` on `x-admin`: the same;
+6. `psibase create-snapshot <dir> <file>` on the stopped validator's
+   directory, compared byte for byte with the producer's: **this works on a
+   Rust node's directory today** (the C++ tool reads the Rust store).
+   In the single run `psibase create-snapshot` of `rs1`'s and of `rs2`'s directory gave the file it gave for the C++ producer's and for C++ node `b`'s: 38,454,043 bytes, sha256 `c53d5927...`, all four identical. That is the script's final "IDENTICAL".
+
+So the script needs milestone M2 (or a 60-line shim that answers 3 to 5
+natively, which would be throwaway). `live/sync_live.py --phase single` is
+the same experiment with the calls replaced: connect by option, heads from
+the status endpoint, ids from both logs, and both of the script's final
+checks (item 6 above, and the row-for-row state dump).
+
+**8. `cargo test`, `cargo clippy`.** Offline, from `rust/psinode-vm`:
+`psinode` 17 tests (6 unit: routing arithmetic, deferred messages, options;
+4 multi-node routing tests ported from `test_shortest_path_routing.cpp`; 7
+capture replays that print SKIPPED without a capture), `psinode-native` 33
+(9 new, of fork choice). With the capture
+(`PSINODE_DIFFTEST_CORPUS=/tmp/psinode-rs-fixtures-full`), the 7 replays:
+
+| Test | What it shows |
+|---|---|
+| `follower_of_a_single_producer` | the frames C++ producer `a` sent C++ node `b`, fed to the Rust node: 207 "New head block" ids equal to `b`'s log, in order; the 204 "Committing block N" equal to `b`'s, in order; the frames sent back equal to `b`'s by type and count (1 hello, 5 route requests, 5 route updates, 192 state checksums; the init is the link's); 192 state checksums computed and 192 verified, as `b`; `native` (306 rows) and `prevAuthServices` equal to `b`'s dump |
+| `restart_resumes_from_the_stored_head` | the store reopened after 82, 206 and 329 of 412 frames: the head is the stored one each time, the hello names it, the final head is the C++ chain's (208) |
+| `follower_of_a_cluster_on_links_c_b_and_c_a` | both directions of the recorded links `b-c` and `c-a` of the four-producer line: CFT, BFT, CFT, the election (terms 0, 1, 2); head 61, the chain's; irreversible 59; 284 envelopes verified and forwarded, 339 signed messages verified, none dropped; nobody disconnected |
+| `follower_of_a_cluster_on_link_b_a` | the same on link `a-b` (head 50, the last block that link carried) |
+| `a_proof_of_one_producer_repeated_advances_irreversibility_as_in_the_cpp` | "In the C++", 1: 21 proofs rewritten, 22 prepares and commits withheld, irreversibility advances through the BFT phase |
+| `blocks_served_from_the_block_log_are_the_blocks_received` | a second peer with an empty chain is served while the node syncs, its writes completing late: 207 blocks served, 203 of them from the block log, every one byte-identical to the block as it was received |
+| `a_block_with_a_changed_transaction_ends_in_a_consensus_failure` | "In the C++", 2, on the three-producer chain: block 18 rejected ("blockId does not match"), the head stays on 17, then "invalid block made irreversible by a subsequent block" |
+
+`cargo clippy --no-deps --all-targets -- -D warnings` is clean for
+`psinode`, `psinode-native` and `psinode-difftest`.
+
+What the plan's acceptance for T14 and T16 asks and was not done as
+written: T14 (a) wants a capture of a *forked* cluster (workload W4 with a
+partition); no capture has a fork, so fork switching is tested on synthetic
+blocks only. T16 wants the frames the node emits compared with the C++
+node's per quiescent interval; they are compared by type and count over the
+whole recording, for the one recording of a C++ node that does not produce.
+`test_consensus.cpp`'s non-producing cases were not ported as such (they
+need the C++ test's mock chain); the capture replays cover the same paths
+with real signatures.
+
+## Fork choice and irreversibility, with their C++ sources
+
+All in `ForkDb` (`../psinode-native/src/fork_db.rs`); the consensus modules
+only decide the *term*, the *subtree root* and *when to commit*.
+
+1. **Order** (`ForkDb.hpp:530-533`, `BlockHeaderState::order`): `(term,
+   blockNum, blockId)`, lexicographic.
+2. **The head** (`async_switch_fork`, `:1051-1099`): the greatest block of
+   `byOrderIndex` with `term <= currentTerm` whose execution succeeds.
+   `byOrderIndex` holds the descendants of the current subtree root that are
+   not invalid (`insert`, `:857-872`; `set_subtree`, `:986-1025`). No viable
+   block: consensus failure.
+3. **Switching** (`trySetHead`, `:1100-1153`; `execute_fork`, `:1254-1277`):
+   the block-number index is rewritten down to the fork point, the blocks
+   from there up are executed in order (each on the revision of the one
+   before; a block executed before is not executed again), each becomes the
+   store's head as it succeeds. A switch that would cross the commit index
+   is a consensus failure ("multiple conflicting forks confirmed").
+4. **A block that fails** (`execute_block`, `:1191-1252`;
+   `blacklist_subtree`, `:1028-1049`): it and its descendants are invalid
+   and leave `byOrderIndex`; the head becomes the block before it on that
+   fork and the choice is made again. The reason is logged as a warning and
+   kept in `ForkDb::last_rejected`. Making an invalid block the subtree
+   root is a consensus failure.
+5. **Insertion** (`insert`, `:831-881`): ignored at or below the commit
+   index; ignored if known; dropped if the parent has no state; the block
+   signature is verified against the parent's next-producer claim and auth
+   state (an error here disconnects the peer); the header state is made
+   (producer schedule, auth state from `authCode`).
+6. **Commit** (`commit`, `:1526-1561`): `max(min(num, head), commitIndex)`.
+   For each block passed, the commit callback runs (below); fork choice is
+   confined to descendants of the committed block. Never back, never past
+   the head. Because `on_accept_block` runs while a fork is being executed,
+   when the head is still the old one, a block that commits itself is
+   committed when the *next* block is accepted: a follower's irreversible
+   block is one behind its head on a single-producer chain, in both nodes.
+7. **When to commit**:
+   * CFT (`cft.hpp:259-305`): the header's `commitNum`, when the block is
+     accepted. If the block named by `commitNum` is not in the best chain it
+     becomes the subtree root when the header is accepted.
+   * BFT (`bft.hpp:1468-1514`, `:1349-1373`, `:1420-1446`): the
+     `BlockConfirm` a block carries for the block named by its `commitNum`
+     (`validate_aux_consensus_data`: `verifyIrreversibleSignature`, then
+     `commit`), or the threshold-th `CommitMessage` this node has seen for a
+     block (`on_commit`). During joint consensus a threshold of each producer
+     set (`block_info::confirm`, `:267-300`). A committed block outside the
+     best chain becomes the subtree root or is marked to be committed when
+     it is applied. A single producer's block commits itself.
+   * The BFT leader rule (`:1516-1541`): the producer of a block is the
+     producer at index `term % n` in account order ("Wrong producer"); a
+     block that ends joint consensus carries a proof ("Missing
+     irreversibility proof").
+8. **Terms**: CFT adopts the term of any header it accepts (`update_term`,
+   `:344-368`). BFT moves to the term of a block that got a threshold of
+   prepares or commits, and to the term more than a third of the producers
+   are at or beyond (`set_view`, `check_view_change_threshold`,
+   `:1004-1018`, `:1168-1196`); the subtree root follows the leader's view
+   change if the term is ready, else the best prepared block (`set_root`,
+   `:804-859`).
+9. **Joint consensus** (`ForkDb.hpp:348-381`, `:441-472`): `newConsensus` in
+   a header starts it; it ends at the first block whose `commitNum` reaches
+   the block that started it; the signer of a block may be from the current
+   set or, once the change is pending, from the next. `get_producers` is the
+   pair the consensus modules run on.
+10. **Pruning** (`gc`, `:1583-1628`): blocks before the irreversible block,
+    blocks at its height that are not it, blocks whose parent is gone; then
+    the store's revisions before the irreversible one, except those that
+    have a snapshot row.
+11. **State checksums** (`blocknet.hpp:603-617`, `ForkDb.hpp:1755-1967`): a
+    block with a `ScheduledSnapshotRow` gets its `KvMerkle` roots computed
+    when the commit index passes it. Every `StateChecksumMessage` is
+    verified (the producer must be one of the block's, the signature is
+    checked by the verify service) and recorded in the block's
+    `SnapshotRow`; a weak threshold of producers on a checksum other than
+    this node's is a consensus failure ("state does not match producers").
+    This is the cross-check the plan calls the strongest differential test:
+    it ran for every checkpoint of every live run.
+12. **Restart** (`ForkDb::ForkDb`, `:2192-2288`): from the stored head back
+    through every stored revision. See "In the C++", 6: the irreversible
+    block after a restart is the oldest block of that run of revisions, not
+    the block that was irreversible when the node stopped.
+
+## The sync state machine, as implemented
+
+Per connection (`blocknet.rs`, `ConnectionState`):
+
+* **Start** `{hello, hello_sent, common}`. On connect the node queues a
+  hello for its head; each time a hello has been written the next one names
+  the block before, until one is at or below the commit index (`committed`),
+  which ends the stream. A hello from the peer: a zero id is "sync from
+  genesis"; a block this node has a state for gives its ancestor in the best
+  chain as the common block; a block of the block log gives itself; a
+  committed block that conflicts is "No common block found" (disconnect); a
+  committed block ahead of this node is remembered and the peer is waited
+  for; anything else is skipped. Own hellos the peer cannot have are
+  skipped. With a common block and the committed hello sent, the connection
+  is ready.
+* **Ready** `{last_sent, last_received}`. While `last_sent` is below the
+  head, the next block of the best chain is sent, one at a time (the next
+  when the write completed), followed by the prepares and commits held for
+  it and whatever was deferred until the peer had it. A block received sets
+  `last_received` (and `last_sent` if it is in the best chain), so nothing is
+  echoed. A first block received in *start* makes the connection ready.
+* A fork switch re-bases `hello`, `common`, `last_sent` on the new best
+  chain.
+* **Receiving a block**: `ForkDb::insert`; `on_accept_block_header` (BFT
+  then CFT; an error erases the block and disconnects);
+  `update_last_received`; `switch_fork`: `async_switch_fork` with
+  `on_accept_block` for each block executed, then, if the head changed,
+  `reset_producers` (the consensus modules get the new producer pair and
+  the routing layer purges and asks for routes), the peers are re-based,
+  `gc`.
+
+Not implemented: *SendFastForward*, *SendSnapshot*, *ReceiveFastForward*,
+*ReceiveSnapshot* (plan T26). A `BlockHeaderMessage`, `SnapshotPartMessage`
+or `SnapshotVerifyMessage` is logged and ignored. This node's block log is
+never truncated, so it never needs to send a snapshot; a peer whose log
+starts above this node's head would send one, and this node would not sync
+from it.
+
+## What a node that does not produce sends
+
+Observed equal, by message type and count, to what C++ node `b` (not a
+producer) sent in the recording of the same traffic
+(`follower_of_a_single_producer`):
+
+| Message | When |
+|---|---|
+| `InitMessage` | on connect (the link, `psinode-net`) |
+| the two `x-peers` service messages | on connect (the link) |
+| `HelloRequest` | the stream described above; one message when the head is committed |
+| `RequestRoutesMessage` | to every peer whenever the producer pair changes (`on_producer_change`) |
+| `RouteUpdateMessage` | to a new peer for every selected route; to every peer when a route is selected, changes or is lost (a retraction has an infinite metric). Never for itself |
+| `RouteSeqnoRequest` | to every peer when the last feasible route to a producer is lost; forwarded toward the producer otherwise |
+| `StateChecksumMessage` | every one received whose signature is new: to **every** peer, the sender included, after the block |
+| `RoutingEnvelope` | forwarded along the selected route if its content is a confirm, a vote request or response, a prepare, a commit (signature verified first; prepare and commit after the block), or a state checksum. Anything else in an envelope is not forwarded ("Wrong message type") |
+| `BlockMessage` | to a ready peer that is behind |
+| `PrepareMessage`, `CommitMessage` | those held for a block, to a peer when it gets or sends that block (`post_send_block`) |
+| `ViewChangeMessage` | each one received that is new or better: to every peer; all stored ones to a peer on connect (under BFT) and on `RequestViewMessage` |
+| `RequestViewMessage` | to every peer when BFT starts or the producer sets change |
+
+It never sends a confirm, a vote, a prepare, a commit or a view change of
+its own, a state checksum of its own, or a route to itself.
+
+## Threads
+
+**One thread decides and executes; two move bytes.** `psinode-rs` runs a
+tokio runtime with two worker threads (`run::LINK_THREADS`). The event loop
+runs on the main thread inside `block_on`, and the node (every block's
+execution, signature check and state checksum, every decision about a peer)
+runs inside that loop between two awaits. Everything spawned runs on the
+workers: the connections of `psinode-net` (reads, writes, reconnects), the
+completions of writes, the status listener. The two sides meet in queues:
+the link's event queue (8 messages for all peers together; full, it stops
+the reads), each peer's outbox (4,096 messages), `Node::actions`.
+
+Consequences:
+
+* while a block executes the node handles no message, the status endpoint
+  does not answer, and a signal waits; reads and writes in progress go on.
+  A block of the captured chains takes 2 to 40 ms; the genesis block and
+  package installs take seconds (they compile services);
+* a state checksum is computed on the main thread when the commit index
+  passes its block (the C++ does the same in `onCommit`);
+* there is no watchdog and no time limit on a block (as in
+  `psinode-native`).
+
+Why the link is not on the main thread too (it was, at first): a
+current-thread runtime looks at its sockets only when it has no task ready,
+or every 61 task polls. A node that is syncing always has a task ready, so
+a peer it was serving got one socket buffer of a block per pass (8 KB on a
+macOS unix socket). Traced: 81 s to write a 2.3 MB block, 45 s for 4.1 MB;
+in one live run a C++ node behind the Rust node got 6 blocks in 5 minutes.
+The blocks were right (`blocks_served_from_the_block_log_are_the_blocks_received`);
+the bytes just did not move.
+
+Where the single-thread assumption is made: `Rc` / `RefCell` in `ForkDb`,
+`Node` and everything of `psinode-native`; `Node` is not `Send`, so the
+compiler keeps it on the thread of `block_on`. Nothing the workers run
+touches the chain. Moving block execution to a thread of its own needs the
+storage layer's handles to be `Send` (another branch).
+
+## Deviations from the plan, and judgment calls
+
+1. **The consensus and routing modules are in a new crate `rust/psinode`,
+   not in `psinode-net`, and are not generic over a `Chain` trait.**
+   `psinode-net` is a member of `rust/`, whose lock file cannot hold the
+   node's wasmtime, so it cannot depend on `psinode-native`; a trait wide
+   enough for `ForkDb` (states, producer sets with auth revisions,
+   re-entrant commit from inside a fork switch) would have been a second
+   interface to keep in step for no user yet. The modules are `impl Node`
+   blocks named after the C++ headers, in the plan's `rust/psinode` crate
+   (5.1). When producers arrive (T24, T25) and the C++ mock-timer tests are
+   ported, the trait can be cut along `Node`'s use of `self.chain`.
+2. **The node is a synchronous state machine with an action queue**
+   (`Node::actions`), driven by `run.rs` or by a test. This is what makes
+   the capture replays and the multi-node routing tests possible without
+   sockets.
+3. **`ForkDb`'s callbacks**: `on_accept_block` is a closure that gets the
+   `ForkDb` back (`OnAcceptBlock`), because it commits from inside the fork
+   switch; the commit callback of `load_producers` is inside `ForkDb`
+   (`on_commit`), because for a node that does not sign it touches only the
+   chain; `gc` returns the ids it removed instead of calling back.
+4. **Blocks are named by id** between the modules (a `BlockHeaderState` is
+   cloned out of the fork database where the C++ holds a pointer).
+5. **`--peer`**, and no configuration file: see "The binary".
+6. **Three status interfaces** instead of one: see "The binary".
+7. **A bounded outbox** (4,096 messages per peer; the C++ queue has no
+   bound): a peer that falls that far behind is disconnected.
+8. **Snapshots**: plan T16 says headers and parts are logged and ignored;
+   they are.
+9. **The live gate is smaller than the plan's**: a chain of a few hundred
+   blocks and two minutes of following (the brief's figures), not 2,000
+   blocks and 30 minutes; SIGTERM, not ten SIGKILLs (the store has no
+   recovery yet, see results); the load is the capture's workload and a
+   transfer a second, not `psibase-load`.
+10. **Errors in a completion handler.** The C++ `send_handler` runs
+    `async_send_next` with no `try`; an exception there would leave the
+    chain thread. Here the peer is disconnected.
+11. **`get_connection` for a peer that is gone** is undefined behaviour in
+    the C++ (plan R10); here the handler does nothing.
+12. **`log` is a new dependency of `psinode-native`** (the fork database
+    logs); `tokio`'s `signal` feature is on in `psinode`. Both are in the
+    node workspace's lock file already; no package was added to it besides
+    the new crate.
+13. **`ws-relay` gained a mutate mode** (`--corrupt`), in
+    `psinode-difftest`: test tooling.
+14. **`psinode-net/src/connection.rs` gained three `log::trace!` lines**
+    (target `p2p-link`: each write's start and end with its size, each
+    native message read). No behaviour changed; they are what located the
+    starved writes ("Threads"). `--log-level trace` shows them; other
+    crates' trace output is not shown (the compiler logs every function).
+15. **`ForkDb::get_block_id` caches** ids below the commit index ("In the
+    C++", 10).
+
+## In the C++ (reproduced as it is, not fixed)
+
+Most serious first.
+
+1. **An irreversibility proof does not have to hold distinct producers.**
+   `verifyMsig` (`bft.hpp:153-174`) means to require ascending producer
+   order ("mostly to guarantee that the producers are unique") but compares
+   each producer with `prevAccount`, which is never advanced. A
+   `BlockConfirm` (or the `prepares` of a view change) that holds one valid
+   signature of one producer `threshold` times passes; and
+   `validate_aux_consensus_data` (`:1468-1514`) then calls
+   `chain().commit(data.blockNum)` without counting. `auxConsensusData` is
+   not covered by the block signature. So whoever relays a BFT block (not
+   only its producer) can make a receiving node treat the block named by
+   `commitNum` as irreversible on the signature of a single producer: a
+   safety failure of BFT for every node that takes its commits from blocks.
+   Reproduced here as it is (`bft.rs` `verify_msig`), so that the two nodes
+   accept the same blocks. Offline: the test
+   `a_proof_of_one_producer_repeated_advances_irreversibility_as_in_the_cpp`
+   shows the ported rule accepting such proofs on the captured chain. Live
+   against a C++ node: see "Results", 5b. The fix is one line
+   (`prevAccount = prod;`) and is a consensus rule change only in the sense
+   that blocks no honest producer makes become invalid.
+2. **A block with a valid header and signature and a changed transaction
+   poisons the receiver until it restarts.** `insert` stores the block under
+   its id (which covers the header only, with `trxMerkleRoot`); execution
+   then fails ("blockId does not match"), the state is marked invalid, and
+   the real block, which has the same id, is "already known" from then on;
+   every later block is a child of an invalid block. The node stays at the
+   block before for as long as it runs; a restart forgets the bad copy.
+   Verified live on both nodes ("Results", 5). The C++ has a TODO about the
+   signature variant of this (`ForkDb.hpp:1154`).
+3. **Envelopes that carry a `WasmProducerMessage` or a `ViewChangeMessage`
+   are not forwarded** (`shortest_path_routing.hpp:597-642`: no
+   `validate_message` overload, so "Wrong message type", a warning). View
+   changes are flooded and do not need it; `WasmProducerMessage` is how
+   `r-transact` forwards pending transactions between producers
+   (`blocknet.hpp:256-280`), and it only ever travels in an envelope, so it
+   reaches producers that are direct neighbours and no others. The capture
+   of the four-producer line has 32 such warnings on the two middle nodes.
+   The plan's 4.8 lists types 35 to 40 and 42 as forwarded; 40 is not.
+4. **`ForkDb::insert` leaves a block in `blocks` when making its header
+   state throws** (`:840-858`: only the signature check is in the `try`):
+   the block is then "already known" with no state. Reproduced.
+5. **`bft::set_producers` resets the second view vector when the pending
+   producer set equals the old one** (`bft.hpp:481-482`), known to the plan
+   (R10). Reproduced. Also: `ProducerSet::operator==` is defaulted and so
+   compares the `authState` pointer, which makes two sets with the same
+   producers "different" when their auth state objects differ.
+6. **After a restart the irreversible block is the oldest block of the
+   stored run of revisions**, not the block that was irreversible. The
+   constructor walks back from the head while a revision is stored;
+   `removeRevisions` keeps every revision that has a snapshot row; with
+   state checkpoints on, that is nearly every block since checkpoints began.
+   Seen live on both nodes: a C++ node restarted at head 153 logged "Read
+   last committed block" for block 13, the Rust node restarted at that head
+   reports `irreversible=13`. Both then recompute the state checksum of
+   every block in between when the next block commits (the C++ node: 141
+   "Calculating state checksum" lines in the second after it started), and
+   send their hello stream from the head down to that block. Nothing
+   incorrect follows from it, but the node forgets what it had made final,
+   and the store keeps a revision per checkpoint forever (nothing in native
+   code removes a snapshot row).
+7. **The default-constructed `ProducerSet` has no initializer for
+   `algorithm`.** It is only safe because every one is made by
+   `std::make_shared<ProducerSet>()` or as a member that is
+   value-initialized, which zeroes it to `cft`; the consensus code reads it
+   for the producer set of a chain that has not booted. Here the default is
+   `Cft`.
+8. **`shortest_path_routing::sendto(producer, id, msg)`** logs
+   `msg.destination` of a message that has none (`:260`); it is never
+   instantiated. `isSelected` compares unlike types (plan R10).
+9. **A peer that the node has disconnected can still get an exception
+   charged to another peer**: `peer_manager::async_send` throws "unknown
+   peer" inside whatever handler was running. Not reproduced: a frame for a
+   peer that is gone is dropped.
+
+10. **`ForkDb::get_block_id(num)` for a block below the commit index reads
+    and unpacks the whole block `num + 1`** to take its `previous`
+    (`ForkDb.hpp:925-949`), and `blocknet::on_fork_switch` asks for the
+    common ancestor of every ready peer's `last_received` on every new
+    head. For a peer that synced from genesis and never sent a block, that
+    is block 2, the genesis block (11 MB here): once per peer per block. In
+    the Rust debug build it cost 0.3 s a block. **Not reproduced**: the Rust
+    `ForkDb` remembers the ids it read below the commit index (they cannot
+    change). The answers are the same.
+
+## Not verified
+
+* **x86-64, Linux.**
+* **TLS and TCP peers of the binary.** The link's TCP path is tested in
+  `psinode-net`; the binary was only run over unix sockets, and has no TLS
+  connector.
+* **A fork on a live network.** No live run produced two blocks at one
+  height; fork switching is covered by the unit tests (synthetic blocks)
+  and by the code path every block takes.
+* **Joint consensus with two different BFT sets**, a consensus failure of
+  any kind, and a state checksum mismatch: none occurred, none was
+  provoked.
+* **A node that serves blocks to a C++ node.** The send path is ported and
+  exercised by the replays (the node sends blocks back over the mock link)
+  but no C++ node synced from the Rust node: it only connects out. See
+  "Results", 6.
+* **Snapshot transfer**: not implemented.
+* **Reconnect timing against the C++**, more than two peers, long runs
+  (the longest live run is about ten minutes).
+* **Exactly which frames the C++ sends in response to each frame**: the
+  comparison with C++ node `b` is by type and count over the whole
+  recording, not per interval.
+* That the reference build is the commit the plan names (as in
+  `../psinode-difftest/NOTES.md`).
