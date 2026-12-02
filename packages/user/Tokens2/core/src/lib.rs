@@ -21,6 +21,7 @@ pub mod events;
 pub mod ledger;
 #[cfg(any(test, feature = "model"))]
 pub mod model;
+pub mod owned;
 pub mod view;
 pub mod wire;
 
