@@ -45,6 +45,7 @@ of the first baseline are committed in `results/`.
 | `--prepared` | `seeded` | what a cold context holds of the supervisor's prepared-plugin cache (IndexedDB `psibase-plugin-cache` on the supervisor's origin): `seeded` = what sign-in left (as always before), `empty` = nothing, as on a device that never ran a plugin |
 | `--max-load N` | 3 | a profile's loads start only when the 1-minute load average is under N (waits up to 5 minutes; the value seen is written with the results) |
 | `--shots DIR` | — | a screenshot of each page's first cold load, to check the content marker by eye |
+| `--warm-gap MS` | 6000 | the pause between the end of a cold load and its warm load. Chromium keeps a CORS preflight for 5 s when the node names no `Access-Control-Max-Age`: a warm load taken sooner is spared preflights that a returning visitor pays (the legacy wallet: 32 requests at once, 48 after 6 s). `0` = at once, as before this option existed |
 
 ### Against a real deployment
 
@@ -89,6 +90,7 @@ Columns:
 | requests | requests that reached the network up to network idle, **including CORS preflights** and revalidations (a file the browser holds but asks the node about again is a round trip, and is counted; the protocol reports it as a 200, so they are not counted separately); taken from the DevTools protocol (Playwright's own request events omit preflights). Answers from the browser cache are not counted. |
 | KB | bytes received over the network for those requests (headers and compressed bodies). |
 | waves | sequential round trips before the content: request starts more than 60 ms apart begin a new wave (the rule `profile-waves.mjs` used). With a fixed delay per request, content cannot appear before `waves × delay`. |
+| proxy's waves (`proxyWaves`, JSON and the progress line only) | the same count taken where the delaying proxy sees requests ARRIVE, with `--delay-method proxy`. The page's own `waves` column comes from the page's DevTools session, which does not report what a SHARED WORKER asks: on a page served by the host of client plugins (`clientPlugin()`), `supervisor.wasm`, the client plugin, their preflights, a plugin's queries and the event socket are all asked by the worker, so `waves` undercounts such a page by about half and `proxyWaves` is the number of round trips to quote. Per load the JSON also holds `proxyRequestsBeforeContent`, `proxyWaveList` (each wave: ms after navigation, what was asked) and `proxyList` (every request to network idle). `node waves.mjs <results.json> [page id]` prints the lists. |
 
 The JSON also has, per load: preflights, cache hits, `.wasm` files,
 requests before the content, every wave with what was in it, and
