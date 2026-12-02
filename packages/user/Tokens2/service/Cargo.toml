@@ -9,7 +9,12 @@ publish.workspace = true
 [package.metadata.psibase]
 server = "r-tokens2"
 plugins = ["tokens2-plugin"]
-data = [{ src = "../ui/dist", dst = "/" }]
+# The site: the web UI, and the client plugin (`/client-plugin.wasm`, which
+# the build puts in ../client-plugin/dist).
+data = [
+    { src = "../ui/dist", dst = "/" },
+    { src = "../client-plugin/dist", dst = "/" },
+]
 postinstall = [
     { sender = "tokens2", service = "tokens2", method = "init", data = {} },
     { sender = "tokens2", service = "sites", method = "enablespa", data = { enable = true } },
