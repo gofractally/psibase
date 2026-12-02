@@ -201,7 +201,7 @@ pub fn read(market: u64, interval: u32, limit: u32, before: Option<u64>) -> Resu
     } else {
         None
     };
-    let ids = crate::trades::indexed_ids(market, event, limit, before, None)?;
+    let ids = crate::trades::indexed_ids(market, event, 0, limit, before, None)?;
     let rows: Vec<Value> = if ids.is_empty() {
         vec![]
     } else {
