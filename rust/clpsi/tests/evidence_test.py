@@ -105,6 +105,7 @@ def main():
 
         # V4: with it.
         done = prove(alice, 'ethbridge', arguments, 'verify-eth', claim, proof)
+        sent_by = int(time.time())
         check(done.returncode == 0 and len(json.loads(done.stdout)) == 64, 'V4 the plugin\'s transaction with the proof is applied: ' + (done.stderr.strip()[-200:] if done.returncode else done.stdout.strip()))
         check('carries evidence: a proof of %d bytes for verify-eth' % len(proof.encode()) in done.stderr, 'V4 clpsi says what the transaction carried')
         applied = [line for line in done.stderr.splitlines() if 'applied in block' in line]
@@ -112,6 +113,15 @@ def main():
         b.until('the bridge has the deposit', lambda: json.loads(b.get('/snapshot'))['config'] != before['config'], 30)
         after = json.loads(b.get('/snapshot'))
         check(after['config'] != before['config'], 'V4 the bridge has the deposit (block %d): %s' % (block, json.dumps(after['config'])[:160]))
+        # A SECOND transaction, not the first one pushed again. A transaction's
+        # id is its bytes': two identical calls whose expiration (the clock's
+        # second + 30) and reference block are the same are ONE transaction,
+        # and a node answers a push of one it has applied as applied, so the
+        # service would never be asked. The expiration is in whole seconds:
+        # the second call is made in a later second than the first ended in,
+        # which makes it another transaction whatever the node's head is.
+        while int(time.time()) <= sent_by:
+            time.sleep(0.05)
         again = prove(alice, 'ethbridge', arguments, 'verify-eth', claim, proof)
         check(again.returncode != 0 and 'already credited' in again.stderr, 'V4 the same deposit a second time is the service\'s to refuse: ' + again.stderr.strip()[-80:])
         print('\n%d checks passed' % w.checks)
