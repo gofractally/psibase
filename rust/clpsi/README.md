@@ -118,6 +118,14 @@ closes the window, and reads the screen back through a small terminal of its own
 waits for what the screen shows, never for time. It takes the same variables as
 `wallet_test.py` (its own port, 8778, and chain) and is not wired into ctest either.
 
+Known, found with it and NOT fixed: a key typed in the same instant as the window's size
+changes is held back until the next key. crossterm's reader (0.28, its default event
+source) returns at the SIGWINCH and does not read the tty it was told of by the same
+wake, and it is not told again until more is typed. Nothing is lost; it is seen only
+when signals and keys are sent together by a program (400 SIGWINCH and then a key: the
+key waited in 6 runs of 10). crossterm's other event source (`use-dev-tty`) asks the
+tty each time and would not have this; it brings a dependency (`filedescriptor`).
+
 ## Finding the way
 
 F1 (or Ctrl-G) is the way home: from any app to the landing page, and from
