@@ -4,7 +4,7 @@
 //! remains). No node and no broker: a host is played here.
 
 use profiles_client_plugin::__dispatcher as plugin;
-use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
+use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK, VIEWS};
 use psibase_client_plugin::host::api::args;
 use psibase_client_plugin::rt::{self, testing as broker};
 use psibase_client_plugin::store::Store;
@@ -19,6 +19,10 @@ struct Host {
     told: Vec<(String, String)>,
     /// What `vouch` is answered with, if not ok.
     refuses: Option<String>,
+    /// What `unvouch` is answered with, if not ok.
+    refuses_unvouch: Option<String>,
+    /// The events the plugin told its views, by name.
+    events: Vec<String>,
     /// Every other request to the host, by method.
     other: Vec<String>,
 }
@@ -46,6 +50,9 @@ impl Host {
                     reply = Some(envelope);
                     continue;
                 }
+                if envelope.to == VIEWS {
+                    self.events.push(envelope.method.clone());
+                }
                 if envelope.to != HOST || envelope.in_reply_to.is_some() || envelope.request == 0 {
                     continue;
                 }
@@ -65,8 +72,8 @@ impl Host {
                     "vouch" | "unvouch" => {
                         let (app,): (String,) = psio::from_pssz(&envelope.body).expect("the arguments are one String");
                         self.told.push((envelope.method.clone(), app));
-                        match (&self.refuses, envelope.method.as_str()) {
-                            (Some(why), "vouch") => (ERROR, psio::to_pssz(why)),
+                        match (&self.refuses, &self.refuses_unvouch, envelope.method.as_str()) {
+                            (Some(why), _, "vouch") | (_, Some(why), "unvouch") => (ERROR, psio::to_pssz(why)),
                             _ => (OK, Vec::new()),
                         }
                     }
@@ -108,6 +115,11 @@ impl Host {
 
     fn told(&mut self) -> Vec<(String, String)> {
         std::mem::take(&mut self.told)
+    }
+
+    /// How often the views were told `permission_changed` since last asked.
+    fn changes(&mut self) -> usize {
+        std::mem::take(&mut self.events).iter().filter(|e| *e == "permission_changed").count()
     }
 
     fn permissions(&self) -> usize {
@@ -207,19 +219,66 @@ fn a_request_the_user_refuses_is_not_vouched_for() {
     assert_eq!(host.told(), vec![]);
 }
 
+fn row(host: &Host, name: &str) -> Option<Vec<u8>> {
+    host.store.get("Permission", &psio::to_key(&name.to_string()))
+}
+
 #[test]
-fn a_host_that_refuses_the_vouch_fails_the_grant_in_its_own_words_and_the_request_is_still_done_with() {
+fn a_host_that_refuses_the_vouch_fails_the_grant_in_its_own_words_and_the_table_is_as_it_was() {
     let mut host = Host::start();
+    // No permission before: none after.
     host.refuses = Some("a permission is given in a page of profiles".to_string());
     let failed = host.view(11, "grant", app("shop")).unwrap_err();
     assert!(failed.contains("a permission is given in a page of profiles"), "{failed}");
     assert_eq!(host.told(), vec![said("vouch", "shop")]);
+    assert_eq!(host.permissions(), 0, "no new row is left");
+    assert_eq!(host.changes(), 2, "the views were told of the row, and of its going");
 
+    // A permission before: that one after, byte for byte (a later grant
+    // would have written another time into it).
+    host.refuses = None;
+    host.view(12, "grant", app("shop")).unwrap();
+    let before = row(&host, "shop").expect("the row");
+    host.told();
+    host.changes();
+    broker::advance(5_000);
+    host.refuses = Some("not now".to_string());
+    assert!(host.view(13, "grant", app("shop")).unwrap_err().contains("not now"));
+    assert_eq!(row(&host, "shop"), Some(before), "the row that was there, byte for byte");
+    assert_eq!(host.changes(), 2);
+
+    // A request another app made stays waiting when the host refuses.
     let asked = host.call_on("bank", "bank", 21, "profile", app("bob")).unwrap_err();
     let id = asked.split(' ').nth(2).unwrap().trim_end_matches(':').to_string();
     host.other.clear();
-    let failed = host.view(22, "answer_request", psio::to_pssz(&(id, true))).unwrap_err();
-    assert!(failed.contains("a permission is given in a page of profiles"), "{failed}");
-    assert!(host.other.iter().any(|m| m == "dismiss"), "{:?}", host.other);
+    let failed = host.view(22, "answer_request", psio::to_pssz(&(id.clone(), true))).unwrap_err();
+    assert!(failed.contains("not now"), "{failed}");
+    assert_eq!(row(&host, "bank"), None);
+    assert_eq!(host.store.len("Asked"), 1, "still waiting");
+    assert!(host.other.iter().all(|m| m != "dismiss"), "{:?}", host.other);
+    host.refuses = None;
+    host.view(23, "answer_request", psio::to_pssz(&(id, true))).unwrap();
+    assert!(row(&host, "bank").is_some());
     assert_eq!(host.store.len("Asked"), 0);
+}
+
+#[test]
+fn a_permission_taken_back_while_the_host_cannot_be_told_fails_with_a_kind_of_its_own_and_again_mends_it() {
+    let mut host = Host::start();
+    host.view(11, "grant", app("shop")).unwrap();
+    host.told();
+    host.changes();
+    host.refuses_unvouch = Some("host: the record could not be written".to_string());
+    let failed = host.view(12, "revoke", app("shop")).unwrap_err();
+    assert_eq!(
+        failed,
+        "unvouch-failed: shop's permission is taken back here, but the host could not be told to forget it (the record could not be written): take it back again"
+    );
+    assert_eq!(host.permissions(), 0, "the removal stands");
+    assert_eq!(host.changes(), 1, "and the views were told");
+    // Again, with no row there: the host's note is cleared, and that is success.
+    host.refuses_unvouch = None;
+    host.told();
+    host.view(13, "revoke", app("shop")).unwrap();
+    assert_eq!(host.told(), vec![said("unvouch", "shop")]);
 }

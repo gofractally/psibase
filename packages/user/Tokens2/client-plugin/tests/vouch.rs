@@ -4,7 +4,7 @@
 //! host is played here (its storage for the persistent tables, and a list
 //! of what it was told).
 
-use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, NEXT, OK};
+use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, NEXT, OK, VIEWS};
 use psibase_client_plugin::host::{self, api::args};
 use psibase_client_plugin::rt::{self, testing as broker};
 use psibase_client_plugin::store::Store;
@@ -33,6 +33,10 @@ struct Host {
     told: Vec<(String, String)>,
     /// What `vouch` is answered with, if not ok.
     refuses: Option<String>,
+    /// What `unvouch` is answered with, if not ok.
+    refuses_unvouch: Option<String>,
+    /// The events the plugin told its views, by name.
+    events: Vec<String>,
     /// Every other request to the host, by method.
     other: Vec<String>,
     /// The subscription's request, once made.
@@ -68,6 +72,9 @@ impl Host {
                     reply = Some(envelope);
                     continue;
                 }
+                if envelope.to == VIEWS {
+                    self.events.push(envelope.method.clone());
+                }
                 if envelope.to != HOST || envelope.in_reply_to.is_some() || envelope.request == 0 {
                     continue;
                 }
@@ -89,8 +96,8 @@ impl Host {
                         let (app,): (String,) = psio::from_pssz(&envelope.body).expect("the arguments are one String");
                         assert_eq!(envelope.body, psio::to_pssz(&args::vouch { app: app.clone() }), "packed as the interface packs it");
                         self.told.push((envelope.method.clone(), app));
-                        match (&self.refuses, envelope.method.as_str()) {
-                            (Some(why), "vouch") => (ERROR, psio::to_pssz(why)),
+                        match (&self.refuses, &self.refuses_unvouch, envelope.method.as_str()) {
+                            (Some(why), _, "vouch") | (_, Some(why), "unvouch") => (ERROR, psio::to_pssz(why)),
                             _ => (OK, Vec::new()),
                         }
                     }
@@ -149,6 +156,11 @@ impl Host {
 
     fn told(&mut self) -> Vec<(String, String)> {
         std::mem::take(&mut self.told)
+    }
+
+    /// How often the views were told `permission_changed` since last asked.
+    fn changes(&mut self) -> usize {
+        std::mem::take(&mut self.events).iter().filter(|e| *e == "permission_changed").count()
     }
 
     fn standing(&self) -> usize {
@@ -290,17 +302,109 @@ fn an_app_that_gives_its_last_permission_up_is_unvouched_on_its_own_chain() {
     assert_eq!(host.told(), vec![said("unvouch", "shop")]);
 }
 
+fn row(host: &Host, app: &str, token: u32) -> Option<Vec<u8>> {
+    host.store.get("Standing", &psio::to_key(&(app.to_string(), token)))
+}
+
 #[test]
-fn a_host_that_refuses_the_vouch_fails_the_grant_in_its_own_words() {
+fn a_host_that_refuses_the_vouch_fails_the_grant_in_its_own_words_and_the_table_is_as_it_was() {
     let mut host = Host::start();
+    // No permission before: none after.
     host.refuses = Some("a standing permission is given in a page of tokens2".to_string());
+    host.changes();
     let failed = host.allow(11, "shop", 1).unwrap_err();
     assert!(failed.contains("a standing permission is given in a page of tokens2"), "{failed}");
     assert_eq!(host.told(), vec![said("vouch", "shop")]);
-    // The row is the plugin's and stays: giving it again says it again.
-    assert_eq!(host.standing(), 1);
+    assert_eq!(host.standing(), 0, "no new row is left");
+    assert_eq!(host.changes(), 2, "the views were told of the row, and of its going");
+
+    // A permission before (given when the host took it): that one after,
+    // byte for byte, whatever the refused change would have made of it.
     host.refuses = None;
     host.allow(12, "shop", 1).unwrap();
+    let before = row(&host, "shop", 1).expect("the row");
+    host.told();
+    host.changes();
+    host.refuses = Some("not now".to_string());
+    let wider = psio::to_pssz(&("shop".to_string(), 1u32, "50".to_string(), "120".to_string(), 7u32));
+    let failed = host.call(VIEW, 13, "allow", wider).unwrap_err();
+    assert!(failed.contains("not now"), "{failed}");
     assert_eq!(host.told(), vec![said("vouch", "shop")]);
+    assert_eq!(row(&host, "shop", 1), Some(before), "the row that was there, byte for byte");
     assert_eq!(host.standing(), 1);
+    assert_eq!(host.changes(), 2);
+
+    // A request an app made stays waiting when the host refuses its grant.
+    let asked = host
+        .call("bank", 21, "request_permission", psio::to_pssz(&(1u32, "5".to_string(), "12".to_string(), 30u32)))
+        .unwrap_err();
+    let id = asked.split(' ').nth(2).unwrap().trim_end_matches(':').to_string();
+    assert!(host.call(VIEW, 22, "decide", psio::to_pssz(&(id.clone(), true))).is_err());
+    assert_eq!(row(&host, "bank", 1), None);
+    host.refuses = None;
+    host.call(VIEW, 23, "decide", psio::to_pssz(&(id, true))).unwrap();
+    assert!(row(&host, "bank", 1).is_some());
+}
+
+#[test]
+fn the_key_of_an_app_alone_sorts_before_its_rows_and_after_every_smaller_apps() {
+    let alone = |app: &str| psio::to_key(&app.to_string());
+    let of = |app: &str, token: u32| psio::to_key(&(app.to_string(), token));
+    // A key is its members' keys one after the other.
+    assert!(of("shop", 7).starts_with(&alone("shop")));
+    for token in [0, 1, 7, u32::MAX] {
+        assert!(alone("shop") < of("shop", token));
+        // Names that are prefixes of each other: "sho" < "shop" < "shop2".
+        assert!(of("sho", token) < alone("shop"), "every row of a smaller app is before");
+        assert!(of("shop", token) < alone("shop2"));
+        assert!(alone("shop") < of("shop2", token) && of("shop", u32::MAX) < of("shop2", token));
+    }
+}
+
+#[test]
+fn whether_a_permission_remains_is_one_keyed_read_among_apps_whose_names_begin_alike() {
+    let mut host = Host::start();
+    for (n, app) in ["sho", "shop", "shop2"].into_iter().enumerate() {
+        host.allow(11 + n as u64, app, 1).unwrap();
+    }
+    host.allow(15, "shop", 7).unwrap();
+    host.told();
+    host.other.clear();
+    host.revoke(16, "shop", 7).unwrap();
+    assert_eq!(host.told(), vec![], "shop still has one");
+    host.revoke(17, "shop", 1).unwrap();
+    assert_eq!(host.told(), vec![said("unvouch", "shop")], "the neighbours' rows are not shop's");
+    host.revoke(18, "shop2", 1).unwrap();
+    host.revoke(19, "sho", 1).unwrap();
+    assert_eq!(host.told(), vec![said("unvouch", "shop2"), said("unvouch", "sho")]);
+    assert_eq!(host.standing(), 0);
+}
+
+#[test]
+fn a_permission_taken_back_while_the_host_cannot_be_told_fails_with_a_kind_of_its_own_and_again_mends_it() {
+    let mut host = Host::start();
+    host.allow(11, "shop", 1).unwrap();
+    host.told();
+    host.changes();
+    host.refuses_unvouch = Some("host: the record could not be written".to_string());
+    let failed = host.revoke(12, "shop", 1).unwrap_err();
+    assert_eq!(
+        failed,
+        "unvouch-failed: shop's permission is taken back here, but the host could not be told to forget it (the record could not be written): take it back again"
+    );
+    assert_eq!(host.standing(), 0, "the removal stands");
+    assert_eq!(host.changes(), 1, "and the views were told");
+    assert_eq!(host.told(), vec![said("unvouch", "shop")]);
+    // The app that gives its own up while the host cannot be told: the same.
+    host.refuses_unvouch = None;
+    host.allow(13, "bank", 1).unwrap();
+    host.told();
+    host.refuses_unvouch = Some("no".to_string());
+    assert!(host.call("bank", 14, "give_up", psio::to_pssz(&(1u32,))).unwrap_err().starts_with("unvouch-failed: bank's permission"));
+    // Again, with no row there: the host's note is cleared, and that is success.
+    host.refuses_unvouch = None;
+    host.told();
+    host.revoke(15, "shop", 1).unwrap();
+    host.revoke(16, "bank", 1).unwrap();
+    assert_eq!(host.told(), vec![said("unvouch", "shop"), said("unvouch", "bank")]);
 }
