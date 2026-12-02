@@ -170,6 +170,10 @@ pub struct Order {
     pub proceeds: String,
     /// `open`, `filled` or `remainder`.
     pub status: String,
+    /// What this row keeps committed, in the smallest unit of the token
+    /// `reserved_token` (0 units: nothing).
+    pub reserved: u64,
+    pub reserved_token: u32,
 }
 
 /// The user's stop order.
@@ -189,6 +193,10 @@ pub struct Stop {
     /// token, empty for nothing.
     pub received: String,
     pub returned: String,
+    /// What this row keeps committed, in the smallest unit of the token
+    /// `reserved_token` (0 units: nothing).
+    pub reserved: u64,
+    pub reserved_token: u32,
 }
 
 /// The user's units of a loan.
@@ -207,6 +215,10 @@ pub struct Loan {
     pub collateral: String,
     pub surplus: String,
     pub active: bool,
+    /// What this row keeps committed, in the smallest unit of the token
+    /// `reserved_token` (0 units: nothing).
+    pub reserved: u64,
+    pub reserved_token: u32,
 }
 
 /// What the user lent to one of a market's two vaults, or supplied to
@@ -268,6 +280,18 @@ pub struct Settled {
     pub next: String,
     /// The transaction, if anything was claimed.
     pub receipt: Option<Receipt>,
+}
+
+/// What the user's open orders, armed stops and loans' collateral in one
+/// market keep committed, in one token.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Reserved {
+    pub token: Token,
+    pub units: u64,
+    pub text: String,
+    /// One of the three lists has more rows than were added up (100 of
+    /// each): the sum is of those read, and there is more.
+    pub more: bool,
 }
 
 /// One of the user's wallet balances, as the wallet's plugin tells it
@@ -429,6 +453,18 @@ interface! {
         /// again with `next` until it is empty. Nothing is claimed that
         /// was not asked for.
         fn settle_all(cursor: String) -> Settled;
+        /// What the user's orders, stops and loans in `market` keep
+        /// committed, for each of its two tokens: the first hundred rows of
+        /// each list added up (`more` where a list has more).
+        fn reserved(market: u64) -> Vec<Reserved>;
+        /// Whether the exchange takes deposits of this token: it has made
+        /// its offer for it in the token service.
+        fn offered(token: u32) -> bool;
+        /// Has the exchange make its offer for a token (anybody may ask;
+        /// asking twice changes nothing). A deposit made by this plugin
+        /// does it by itself; a deposit made in the wallet's own page needs
+        /// it made first.
+        fn offer(token: u32) -> Receipt;
     }
 }
 
