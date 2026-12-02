@@ -23,8 +23,10 @@ pub const SERVICE: &str = "ethbridge";
 pub mod sync {
     /// Nothing was read yet.
     pub const STARTING: &str = "starting";
-    /// Read at a block. The services emit no event, so this is as of that
-    /// block until it is read again (after a command, and on `refresh`).
+    /// Read at a block and followed: the bridge's events keep it current.
+    pub const LIVE: &str = "live";
+    /// Read at a block and not followed (nobody is signed in, or the node
+    /// is at its limit of subscribers): as of that block until `refresh`.
     pub const READ: &str = "read";
     /// The last read failed: what is shown is from before.
     pub const STALE: &str = "stale";
@@ -181,6 +183,18 @@ pub struct EthCall {
     pub command: String,
 }
 
+/// What the bridge holds for the signed-in account (`ethbridge.<account>.16`
+/// at the token service): what a withdrawal is taken from. It is the
+/// account's own: deposits credited by the bridge arrive here, and the
+/// account takes it into its balance with the wallet.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Held {
+    pub units: String,
+    pub text: String,
+    /// The block it was read at; 0: the node did not say.
+    pub block: u32,
+}
+
 /// What a command did.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Receipt {
@@ -211,6 +225,8 @@ interface! {
         fn withdrawals(mine: bool, page: Page) -> Connection<Withdrawal>;
         fn batches(page: Page) -> Connection<Batch>;
         fn batch(nonce: String) -> Option<Batch>;
+        /// What the bridge holds for the signed-in account.
+        fn held() -> Held;
 
         // ---- what happens on Ethereum: said, not done ----
         /// The deposit of `amount` (a decimal of ETH with at most eight
@@ -224,6 +240,12 @@ interface! {
         fn claim_call(recipient: String) -> EthCall;
 
         // ---- commands: one transaction each, for this app's own view ----
+        /// Asks for `amount` (a decimal of ETH) to be paid to `address` on
+        /// Ethereum. The amount and the bridge's fee are taken from what
+        /// the bridge holds for the user; what is missing there is put in
+        /// first, by the wallet's plugin, IN THE SAME TRANSACTION (which
+        /// then crosses apps: the client shows it to the user).
+        fn withdraw(address: String, amount: String) -> Receipt;
         /// Cancels a queued withdrawal of the user's.
         fn cancel(request: String) -> Receipt;
         /// Makes a batch of the queued withdrawals, when one is due.
@@ -246,6 +268,9 @@ pub mod events {
             /// Deposits, withdrawals or batches may have changed: a view
             /// reads the page it shows again.
             fn activity_changed();
+            /// Something the user would want to know, in words (the
+            /// client shows it on its frame when this app is not in front).
+            fn notice(text: String);
         }
     }
 }
