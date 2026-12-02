@@ -156,6 +156,33 @@ async fn read(account: &str) -> Result<Option<Profile>> {
     Ok(profile)
 }
 
+/// Whether the host could have a record for `app`: another app than this
+/// one, by a name an app can have. (The host refuses the rest.)
+fn vouchable(app: &str) -> bool {
+    app != host::service() && envelope::valid_app(app)
+}
+
+/// Right after a row of `Permission` was written for `app`: the host is
+/// told that the user gave it here, in this app's own view
+/// ([`host::vouch`]), and only when this is on a request that view started.
+/// A host that keeps no such record answers ok.
+async fn vouch(app: &str) -> Result<()> {
+    if host::origin() == host::service() && vouchable(app) {
+        host::vouch(app).await?;
+    }
+    Ok(())
+}
+
+/// Right after the row of `Permission` for `app` was removed (the table
+/// has one row for an app, so none remains): the host forgets its record
+/// ([`host::unvouch`]). Said also when no row was there: it changes nothing.
+async fn unvouch(app: &str) -> Result<()> {
+    if vouchable(app) {
+        host::unvouch(app).await?;
+    }
+    Ok(())
+}
+
 fn asking(row: Asked) -> Asking {
     Asking { id: row.id, app: row.app, origin: row.origin, what: row.what, account: row.account, asked_at: row.asked_at }
 }
@@ -281,8 +308,9 @@ impl ApiHandler for Profiles {
         // Taken back on purpose: the app is asked about again, also in
         // this session.
         STATE.with(|s| s.borrow_mut().refused.remove(&app));
-        emit().permission_changed(app);
-        Ok(())
+        emit().permission_changed(app.clone());
+        // One row for an app: none remains. The host forgets its record.
+        unvouch(&app).await
     }
 
     async fn grant(&self, app: String) -> Result<()> {
@@ -292,8 +320,8 @@ impl ApiHandler for Profiles {
             .put(&Permission { app: app.clone(), what: api::what::PROFILES.to_string(), since: pcp::now_ms() / 1000 })
             .await?;
         STATE.with(|s| s.borrow_mut().refused.remove(&app));
-        emit().permission_changed(app);
-        Ok(())
+        emit().permission_changed(app.clone());
+        vouch(&app).await
     }
 
     async fn requests(&self, page: Page) -> Result<Connection<Asking>> {
@@ -322,11 +350,15 @@ impl ApiHandler for Profiles {
             STATE.with(|s| s.borrow_mut().refused.insert(row.app.clone()));
         }
         Table::<Asked>::new().erase(&id).await?;
-        emit().permission_changed(row.app);
+        emit().permission_changed(row.app.clone());
         emit().requests_changed();
+        // The host is told of what was given before the request is done
+        // with; the request is done with either way.
+        let vouched = if allow { vouch(&row.app).await } else { Ok(()) };
         // Done: the client goes back to where the user was, and the call
         // that needed this is delivered once more.
-        host::dismiss(id).await
+        host::dismiss(id).await?;
+        vouched
     }
 }
 
