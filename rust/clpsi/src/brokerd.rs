@@ -260,12 +260,24 @@ pub fn peer_allowed(peer_uid: Option<u32>, my_uid: u32) -> bool {
     peer_uid == Some(my_uid)
 }
 
-/// Whether the channel is the user's alone: the directory is theirs and
-/// nobody else can enter it, and the socket is theirs and owner-only. A
-/// passphrase is sent over nothing else.
+/// Whether the channel is the user's alone: the directory is a directory
+/// (itself: not a link to one), theirs, and nobody else can enter it; and
+/// the socket in it is theirs and owner-only (itself, not a link). A
+/// passphrase is sent over nothing else. Neither is looked at through a
+/// link (`symlink_metadata`): a link where the directory should be is
+/// somebody's way to another place, and is not private whatever it leads to.
 pub fn channel_is_private(dir: &Path, socket: &Path, uid: u32) -> bool {
-    let owner_only = |path: &Path, others: u32| std::fs::metadata(path).map_or(false, |m| m.uid() == uid && m.permissions().mode() & others == 0);
-    owner_only(dir, 0o077) && owner_only(socket, 0o177)
+    let own = |path: &Path, others: u32, directory: bool| {
+        std::fs::symlink_metadata(path).map_or(false, |m| !m.file_type().is_symlink() && m.is_dir() == directory && m.uid() == uid && m.permissions().mode() & others == 0)
+    };
+    own(dir, 0o077, true) && own(socket, 0o177, false)
+}
+
+/// The directory a broker process is about to make its socket in, looked
+/// at itself (not through a link) BEFORE the socket is bound: a directory,
+/// this user's, nobody else's to enter. Otherwise the process does not serve.
+fn socket_dir_is_ours(dir: &Path, uid: u32) -> bool {
+    std::fs::symlink_metadata(dir).map_or(false, |m| m.is_dir() && !m.file_type().is_symlink() && m.uid() == uid && m.permissions().mode() & 0o077 == 0)
 }
 
 /// The first setting two lists differ in, by name.
@@ -369,8 +381,19 @@ pub async fn serve(driver: Driver, dir: PathBuf, settings: Vec<Setting>, network
         let _ = writeln!(lock, "{}", std::process::id());
     }
     let path = socket_path(&dir);
-    std::fs::create_dir_all(socket_dir(&path))?;
+    // The socket's directory: made, or found and then it must be a
+    // directory of this user's own (a link there, or somebody else's
+    // directory, is refused: nothing is made owner-only THROUGH a link).
+    if std::fs::symlink_metadata(socket_dir(&path)).is_err() {
+        std::fs::create_dir_all(socket_dir(&path))?;
+    }
+    if std::fs::symlink_metadata(socket_dir(&path)).map_or(true, |m| m.file_type().is_symlink() || !m.is_dir() || m.uid() != my_uid()) {
+        bail!("{} is not a directory of this user's own (a link, or somebody else's): no broker process listens there", socket_dir(&path).display());
+    }
     std::fs::set_permissions(socket_dir(&path), std::fs::Permissions::from_mode(0o700))?;
+    if !socket_dir_is_ours(socket_dir(&path), my_uid()) {
+        bail!("{} could not be made this user's alone", socket_dir(&path).display());
+    }
     let _ = std::fs::remove_file(&path);
     let listener = tokio::net::UnixListener::bind(&path).with_context(|| format!("binding {}", path.display()))?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
@@ -679,6 +702,11 @@ pub async fn attach(dir: &Path, hello: Hello, start: &dyn Fn() -> Result<std::pr
             }
         };
         let mut hello = hello.clone();
+        // Who listens there: this user, or nothing of this terminal's is said.
+        let peer = stream.peer_cred().ok().map(|peer| peer.uid());
+        if !peer_allowed(peer, my_uid()) {
+            bail!("what listens on {} is not a process of this user's: not attached to (`--private` runs without one)", path.display());
+        }
         if hello.passphrase.is_some() && !channel_is_private(socket_dir(&path), &path, my_uid()) {
             crate::dev_log("the channel to the broker process is not the user's alone: the passphrase is not sent, and the key counts as locked here");
             hello.passphrase = None;
@@ -959,6 +987,19 @@ mod tests {
         mode(&socket, 0o600);
         // Somebody else's: not this user's channel.
         assert!(!channel_is_private(&dir, &socket, me + 1));
+        // A link where the directory should be is not private, though what
+        // it leads to is the user's own, 0700, with the socket in it.
+        let link = home.join("link");
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        assert!(channel_is_private(&dir, &socket, me) && link.join(socket.file_name().unwrap()).exists());
+        assert!(!channel_is_private(&link, &link.join(socket.file_name().unwrap()), me), "a symlinked directory");
+        assert!(!socket_dir_is_ours(&link, me) && socket_dir_is_ours(&dir, me));
+        // Nor a link where the socket should be.
+        let alias = dir.join("alias.sock");
+        std::os::unix::fs::symlink(&socket, &alias).unwrap();
+        assert!(!channel_is_private(&dir, &alias, me), "a symlinked socket");
+        let _ = std::fs::remove_file(&alias);
+        let _ = std::fs::remove_file(&link);
         // No socket: nothing to send over.
         assert!(!channel_is_private(&dir, &dir.join("none.sock"), me));
         drop(_listener);

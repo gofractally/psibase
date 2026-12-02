@@ -302,6 +302,36 @@ the request the opener was serving.
   only keeps what ran.
 - Sign-in is by a key in the vault; the hand-off from a browser is not built.
 
+## Where this has been run
+
+**The terminal client has so far been run on macOS only** (arm64). Nothing in it is
+written for macOS alone: the peer's uid is asked through tokio's `UnixStream::peer_cred`
+(`SO_PEERCRED` on Linux, `getpeereid` on macOS: `tokio/src/net/unix/ucred.rs`), the
+file modes and `symlink_metadata` are std's, `getuid` / `setsid` / `dup2` are POSIX, and
+`pty_test.py` waits for a process with a pidfd where there is no kqueue. But none of it
+has been built or run on Linux yet, and clpsi is not in the CMake build. (Remove this
+paragraph when a Linux run is in.) On an x86 Linux server, from the repository's root,
+with `external/psio` present (the CMake configure fetches it) and the rust targets
+`wasm32-unknown-unknown` and `wasm32-wasip1` installed:
+
+```
+cargo build --release --manifest-path rust/Cargo.toml -p clpsi          # no features
+cargo test  --release --manifest-path rust/Cargo.toml -p clpsi -p psibase_client_plugin -p psibase_broker -p psibase_vault
+TARGET=$PWD/build-clpsi rust/clpsi/dev-build.sh /tmp/clpsi-dev          # clpsi, vault.wasm beside it, and the modules the tests load
+# Against a node. $NODE holds ./psinode, ./rust/release/psibase and ./share/psibase/packages
+# (a build directory of this repository has them); the development certificate of
+# tools/page-load/boot-chain.sh is in ~/.psibase-dev-ca. No display is needed: the pty
+# test makes its own pseudo-terminals. Each boots a chain of its own and ends it.
+export CLPSI=$PWD/build-clpsi/rust/release/clpsi CLPSI_NODE=$NODE \
+       CLPSI_DEV=/tmp/clpsi-dev/tokens2 CLPSI_ECHO=/tmp/clpsi-dev/echo CLPSI_APPS=/tmp/clpsi-dev
+CLPSI_PORT=8778 CLPSI_CHAIN=/tmp/clpsi-pty-chain  python3 rust/clpsi/tests/pty_test.py
+CLPSI_PORT=8777 CLPSI_CHAIN=/tmp/clpsi-test-chain python3 rust/clpsi/tests/wallet_test.py --tcp
+CLPSI_PORT=8777 CLPSI_CHAIN=/tmp/clpsi-test-chain CLPSI_PRIVATE=1 python3 rust/clpsi/tests/wallet_test.py --tcp
+```
+
+(`pty_test.py` uses `ps -o tty=`, `ps -o stat=` and `pgrep -P`, which procps has; Python 3.9
+or later for `os.pidfd_open`.)
+
 ## The broker process (stage 1 of "the terminal's host is a process of its own")
 
 A signed-in user's `clpsi open` (also `--headless`) is a TERMINAL of that user's broker
@@ -340,6 +370,19 @@ warm: the same plugin instances, the same subscription at the node.
 - What a plugin keeps only in memory lasts as long as the broker process, so longer than
   a terminal: a test that needs new plugin instances ends the process first
   (`clpsi broker stop`; `User.new_session()` in `wallet_test.py`, used twice, each saying why).
+- WHO CAN ATTACH (the trust boundary, plainly). Another USER of the machine cannot: the
+  socket's directory is 0700 and the socket 0600, the process takes a connection only
+  from its own uid, and a terminal attaches only to a process of its own uid. Another
+  PROCESS OF THE SAME USER can: it can attach as a terminal and use the session (see what
+  the user's apps show, and act where no question is asked), as a process of the same
+  user can use an ssh-agent. The uid check is no more than that. While a terminal is
+  attached, the broker process holds in memory the passphrase that terminal's process was
+  given (`$CLPSI_PASSPHRASE`, if any) for that connection, and the digest of the session's
+  token it was started with (and, as every clpsi of the session, the token itself, read
+  from the home). The passphrase is sent only where the socket's directory is a directory
+  (itself, never a link to one), the user's, 0700, and the socket the user's, 0600; the
+  process looks at its directory the same way before it makes its socket there, and does
+  not serve from a link or from somebody else's directory.
 - STAGE 1 hosts one terminal at a time: a second one while it is attached runs a broker of
   its own (below), as before.
 
