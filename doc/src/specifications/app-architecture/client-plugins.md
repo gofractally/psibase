@@ -1320,6 +1320,28 @@ Known shortcuts and gaps in the prototype:
   terminal waits for a process it started by listening for the line the process writes
   when its socket is bound (at most 30 s), and for a lock to be let go of by waiting for the
   lock (at most 2 s): nothing is tried again on a timer.
+  *The process is no terminal's:* it is started in a session of its own (`setsid`), with no
+  controlling terminal, its input nothing, its error stream (and its output, once it has
+  said that its socket is bound) its log, `<home>/broker/<digest>.log` (0600). A hang-up
+  of the terminal that started it is not its to hear. (Before this, the process was a
+  child in that terminal's session: closing that terminal's window ended the process
+  under whoever was attached, and left its socket behind.) *An app that does not open*
+  inside the process is said to the terminal that asked, in the words a private clpsi
+  says; the process and its plugins stay for the next terminal.
+  *The interactive terminal is tested in a real pseudo-terminal*
+  (`rust/clpsi/tests/pty_test.py`, against a node; not in ctest): the bytes of arrows,
+  Enter, Esc, F1, Ctrl-G, Ctrl-C and presses of the pointer; the window's size changed;
+  the window closed (a hang-up); a second terminal while one is attached; the process
+  killed under a terminal and started again on Enter; an app that does not open; and the
+  same with `--private`. It holds that a terminal leaves its tty as it found it (termios
+  equal, the alternate screen left, the cursor shown, the mouse let go of) and that after
+  the last terminal and the grace there is no process, no socket, and the lock is free.
+  *The vault process is NOT detached this way* (unchanged here): where a terminal's own
+  process starts it (`--private`, a guest, `clpsi login`, `clpsi key`, `clpsi call`), it
+  is a child in that terminal's session and a hang-up of that terminal ends it (seen in a
+  pty with `--private` and with `clpsi key list`: its keys are locked again; nothing is
+  lost). Started by the broker process, it is
+  in the broker process's session and a terminal's hang-up does not reach it.
   *What a plugin keeps in memory now outlives a terminal* (it lasts as long as the process:
   "declined, not again in this session" holds for the next terminal within the grace).
   NOT built (stages 2 to 4): a second terminal attached (today it runs a broker of its own,

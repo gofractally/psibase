@@ -102,12 +102,21 @@ cd rust && cargo test -p clpsi -p psibase_client_plugin -p psibase_broker -p psi
 cd packages/user && cargo test -p tokens2-client-plugin -p tokens2-cli-view --target "$(rustc -vV | sed -n 's/host: //p')"   # the plugin and the view against a scripted host
 cd packages/system/VirtualServer/client-plugin && cargo test --target "$(rustc -vV | sed -n 's/host: //p')"   # the fuel plugin's rule (a workspace of its own)
 rust/clpsi/tests/wallet_test.py [--tcp]                    # against a real node; see its header
+rust/clpsi/tests/pty_test.py                               # the interactive terminal in a real pseudo-terminal, against a real node; see its header
 ```
 
 `wallet_test.py` boots a chain from `$CLPSI_NODE` (psinode, the `psibase`
 tool, the packages), makes and funds two accounts, and checks the runtime
 (echo plugin), the wallet's reads live, its commands, and the terminal
 wallet through the headless mode. It is not wired into ctest.
+
+`pty_test.py` is the only test of what a person uses: `clpsi open` on a tty. It
+runs each clpsi in a pseudo-terminal of its own (Python's `os.openpty`, `termios`,
+`fcntl`: nothing to install), writes the bytes a keyboard and a mouse send (arrows,
+Enter, Esc, F1, Ctrl-G, Ctrl-C, presses of the pointer), changes the window's size,
+closes the window, and reads the screen back through a small terminal of its own. It
+waits for what the screen shows, never for time. It takes the same variables as
+`wallet_test.py` (its own port, 8778, and chain) and is not wired into ctest either.
 
 ## Finding the way
 
@@ -311,6 +320,15 @@ warm: the same plugin instances, the same subscription at the node.
   in) is always private. `clpsi call` and `clpsi session` are private too (until stage 3).
 - If the broker process ends under a terminal, the terminal says so on the whole screen and
   starts another on Enter; `--headless` ends with the sentence.
+- The broker process is no terminal's. The terminal that starts it is only the first to
+  need it: the process is started in a session of its own (`setsid`), with no controlling
+  terminal, its input nothing and its error stream its log, `<home>/broker/<digest>.log`
+  (0600; what the process itself says when it fails, never a passphrase or a token). A
+  hang-up of the terminal that started it (its window closed), or that terminal's Ctrl-C,
+  is not the process's to hear: another terminal attached to it goes on.
+- An app that does not open (`clpsi <app>` of an app with no client plugin, say) is said
+  to the terminal that asked, in the words a `--private` clpsi says, and that terminal
+  ends; the process and its plugins stay for the next.
 - What a plugin keeps only in memory lasts as long as the broker process, so longer than
   a terminal: a test that needs new plugin instances ends the process first
   (`clpsi broker stop`; `User.new_session()` in `wallet_test.py`, used twice, each saying why).

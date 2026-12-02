@@ -154,17 +154,28 @@ pub struct App {
 impl App {
     /// `first`: the app to open at once; none: the home screen.
     pub fn start(driver: Driver, first: Option<&str>, available: Vec<String>, network: &str, size: (u16, u16)) -> Result<App> {
+        let mut app = App::new(driver, first.is_some(), available, network, size);
+        app.first(first)?;
+        Ok(app)
+    }
+
+    /// The session, with nothing in front yet ([`App::first`] is next).
+    /// Nothing here can fail: whoever holds the driver's plugins beyond one
+    /// terminal (a broker process) has the driver back from
+    /// [`App::leave`] when the first app does not open.
+    /// `named`: an app was asked for by name (`clpsi <app>`).
+    pub fn new(driver: Driver, named: bool, available: Vec<String>, network: &str, size: (u16, u16)) -> App {
         let mut driver = driver;
         // The landing page is an app; the others are what it lists.
         let landing = psibase_client_plugin::card::LANDING;
         let home = available.iter().any(|app| app == landing).then(|| landing.to_string());
         let available: Vec<String> = available.into_iter().filter(|app| app != landing).collect();
         driver.listed = available.clone();
-        let direct = first.is_some() && home.is_none();
+        let direct = named && home.is_none();
         // A terminal is open: a view can be brought to the front.
         driver.can_present = true;
         driver.check_key();
-        let mut app = App {
+        App {
             driver,
             available,
             open: Vec::new(),
@@ -184,12 +195,17 @@ impl App {
             esc_idle: 0,
             key_replaced_shown: false,
             moved: None,
-        };
-        match first {
-            Some(service) => app.open(service)?,
-            None => app.go_home(),
         }
-        Ok(app)
+    }
+
+    /// What is in front to begin with: the app asked for, or the home
+    /// screen. An app that does not open is the only failure, in words.
+    pub fn first(&mut self, first: Option<&str>) -> Result<()> {
+        match first {
+            Some(service) => self.open(service)?,
+            None => self.go_home(),
+        }
+        Ok(())
     }
 
     /// Brings an app to the front, starting its client plugin and its view

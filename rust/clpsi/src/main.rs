@@ -578,7 +578,7 @@ fn settings(options: &NodeOptions, context: &Context_) -> Vec<brokerd::Setting> 
 /// Starts the user's broker process: this program again, with the same
 /// node options, detached from this terminal. The passphrase is not in
 /// its environment: each terminal gives its own.
-fn start_broker(options: &NodeOptions, context: &Context_) -> Result<std::process::Child> {
+fn start_broker(options: &NodeOptions, context: &Context_, dir: &std::path::Path) -> Result<std::process::Child> {
     let mut command = std::process::Command::new(std::env::current_exe()?);
     command.args(["-a", &context.args.api]);
     if let Some(proxy) = &context.args.proxy {
@@ -598,12 +598,12 @@ fn start_broker(options: &NodeOptions, context: &Context_) -> Result<std::proces
         .env("CLPSI_HOME", &context.home.0)
         .env_remove("CLPSI_PASSPHRASE")
         .env_remove("CLPSI_NO_BROWSER")
-        .stdin(std::process::Stdio::null())
         // (It says one line there when its socket is bound: `brokerd::attach` listens for it.)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .context("starting the broker process")
+        .stdout(std::process::Stdio::piped());
+    // Not this terminal's: a session of its own, no controlling terminal,
+    // its error stream to its log.
+    brokerd::detached(&mut command, dir)?;
+    command.spawn().context("starting the broker process")
 }
 
 async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
@@ -642,7 +642,7 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
                 settings: settings(options, &context),
                 passphrase: std::env::var("CLPSI_PASSPHRASE").ok(),
             };
-            let start = || start_broker(options, &context);
+            let start = || start_broker(options, &context, &dir);
             if let brokerd::Attach::Attached(remote) = brokerd::attach(&dir, hello, &start).await? {
                 seat = Some(tui::Seat::Remote(remote));
             }

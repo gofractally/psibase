@@ -212,6 +212,43 @@ async fn read_record(stream: &mut OwnedReadHalf) -> Result<Record> {
 extern "C" {
     #[link_name = "getuid"]
     fn libc_getuid() -> u32;
+    #[link_name = "setsid"]
+    fn libc_setsid() -> i32;
+    #[link_name = "dup2"]
+    fn libc_dup2(from: i32, to: i32) -> i32;
+}
+
+/// Makes a broker process that is about to be started a process of no
+/// terminal: a session of its own (`setsid`), so that it has no
+/// controlling terminal and is in nobody's process group. The terminal
+/// that starts it is only the first to need it: a hang-up of that
+/// terminal's tty, or its Ctrl-C, is not the broker process's to hear.
+/// Its input is nothing; its error stream (and its output, once it has
+/// said `ready`) is its log, [`log_path`].
+pub fn detached(command: &mut std::process::Command, dir: &Path) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::process::CommandExt;
+    let log = log_path(dir);
+    std::fs::create_dir_all(socket_dir(&log))?;
+    std::fs::set_permissions(socket_dir(&log), std::fs::Permissions::from_mode(0o700))?;
+    let log = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(&log).with_context(|| format!("opening {}", log.display()))?;
+    command.stdin(std::process::Stdio::null()).stderr(log);
+    // (Between fork and exec, in the child: `setsid` is one system call.)
+    unsafe {
+        command.pre_exec(|| match libc_setsid() {
+            -1 => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        });
+    }
+    Ok(())
+}
+
+/// The log of the broker process whose user's directory is `dir`: beside
+/// its socket. What the process itself says when it fails (a panic's
+/// words); never a passphrase or a token. (`$CLPSI_LOG` is the
+/// developer's log, of every clpsi, and is something else.)
+pub fn log_path(dir: &Path) -> PathBuf {
+    socket_path(dir).with_extension("log")
 }
 
 fn my_uid() -> u32 {
@@ -348,6 +385,13 @@ pub async fn serve(driver: Driver, dir: PathBuf, settings: Vec<Setting>, network
         let _ = writeln!(out, "ready");
         let _ = out.flush();
     }
+    // Whoever listened has heard and may be gone before this process is:
+    // what would be written there from now on goes where the error stream
+    // goes (the process's log, when a terminal started it), not into a
+    // pipe nobody reads.
+    unsafe {
+        libc_dup2(2, 1);
+    }
 
     let (inbox, mut records) = mpsc::unbounded_channel::<(u64, In)>();
     let mut waiting: Option<Driver> = Some(driver);
@@ -451,16 +495,21 @@ pub async fn serve(driver: Driver, dir: PathBuf, settings: Vec<Setting>, network
                     None => driver.apps.candidates().into_iter().filter(|app| driver.apps.has_view(app)).collect(),
                 };
                 connections += 1;
-                match App::start(driver, hello.app.as_deref(), available, &network, (hello.cols, hello.rows)) {
-                    Ok(app) => {
+                let mut app = App::new(driver, hello.app.is_some(), available, &network, (hello.cols, hello.rows));
+                match app.first(hello.app.as_deref()) {
+                    Ok(()) => {
                         let out = serve_connection(connections, read, write, inbox.clone());
                         seat = Some(Seat { app, connection: connections, out, shown: None, input: 0, answered: None });
                     }
                     Err(error) => {
-                        // The driver went with the session that did not
-                        // start: this process ends, and says why.
+                        // The app this terminal asked for does not open:
+                        // the terminal is told why, in words, and has gone.
+                        // The process and its plugins stay for the next one
+                        // (the grace counts from here).
+                        crate::dev_log(&format!("the broker process: a terminal's first app did not open: {error:#}"));
                         let _ = write.write_all(&refuse(ended::FAILED, format!("{error:#}"))).await;
-                        break 'serve;
+                        waiting = Some(app.leave());
+                        alone_since = Instant::now();
                     }
                 }
             }
@@ -613,6 +662,9 @@ pub async fn attach(dir: &Path, hello: Hello, start: &dyn Fn() -> Result<std::pr
                         let mut line = String::new();
                         said.map(|out| std::io::BufReader::new(out).read_line(&mut line));
                         let _ = told.send(line);
+                        // It is this process's child while both live: when
+                        // it ends first, it is not left for dead.
+                        let _ = child.wait();
                     });
                     if tokio::time::timeout(START_WAIT, ready).await.is_err() {
                         bail!("the broker process did not start within {} s (`--private` runs without one)", START_WAIT.as_secs());
