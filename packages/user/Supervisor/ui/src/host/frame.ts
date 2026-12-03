@@ -25,7 +25,13 @@
 //   loads a legacy plugin. The
 //   frame hears of a change by the `storage` event of either (the writers
 //   are the sign-in pages and the legacy frame, other documents than this
-//   one) and enters its page again as who it now is. The user's query
+//   one) and enters its page again as who it now is.
+//   ON SAFARI (checked on Safari itself, 26.3.1: gofractally/psibase#2376) localStorage is per
+//   TOP-LEVEL origin: both records are then only what was written under pages
+//   of this same app, and a `storage` event never crosses from another app's
+//   page or from the sign-in pages (top-level pages of this origin): what
+//   says that the user signed out elsewhere is the node refusing the token,
+//   or a read at use. The user's query
 //   token is kept by the legacy plugin `host:auth`, sealed in its store,
 //   and it is READ FROM THERE each time a host starts
 //   (`Supervisor.hostIdentity`): the host keeps no token at rest, in any

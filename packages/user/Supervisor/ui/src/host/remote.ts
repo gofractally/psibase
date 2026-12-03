@@ -7,6 +7,14 @@
 // over a BroadcastChannel to an elected tab) is not built; a browser
 // without SharedWorker gets a host in each tab's frame.
 //
+// ON SAFARI (checked on Safari itself, 26.3.1: gofractally/psibase#2376) a SharedWorker of one name
+// is ANOTHER worker under another app's page: there this is one host per
+// user AND app (tabs of one app share it). So nothing may depend on there
+// being one host for a user: not one event socket (there is one per app the
+// user has open), not one floor in memory, not the order of two apps'
+// transactions, not "the other app's plugin is loaded because its tab is
+// open". A run on the WebKit build Playwright ships is not evidence here.
+//
 // What only a document has stays with the frames, and the host asks for it:
 //   - who is signed in and their token: said by a frame when it connects
 //     (`hello`); the worker is named for that user and takes no other;

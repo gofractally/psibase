@@ -270,7 +270,44 @@ key is in a cookie). For the page's own app the legacy key store is asked instea
 works; for the app that keeps a standing permission nothing can establish its session, so
 STANDING is REFUSED on WebKit until signing and these records are at the vault's origin.
 
-*A limit where there is no SharedWorker:* each tab's frame then has a host of its own, so a
+*What Safari keeps apart, as checked on Safari itself* (26.3.1, macOS, HTTPS on a registered
+domain; gofractally/psibase#2376 has the table; iOS, a private window and the removal of
+script-written storage after seven idle days were not checked). A document of the
+supervisor's origin framed under one app's page wrote to every kind of storage; the same
+document framed under ANOTHER app's page, and opened as a page of its own, then saw: no
+`localStorage`, no IndexedDB, another `SharedWorker` of the same name, not the Web Lock, no
+`BroadcastChannel` message; cookies, set by script or by the node, it saw, and they were
+sent with its requests. A second tab of the same app saw everything. So on Safari the
+partition is per top-level ORIGIN (two subdomains of one domain are apart), the frame's
+storage is not even what the supervisor's own top-level pages have, and **cookies are the
+only thing in the browser that is one for all apps' pages.** What follows for what is
+described on this page, each a FAULT against the rule that the supervisor's origin is one
+store for every app's page, not a limit to accept:
+
+- the host's record of a standing permission (IndexedDB) written under the page of the app
+  that keeps it is not there under the asking app's page: a second reason STANDING is
+  refused there. A record that is not found is never a permission, and no other top-level
+  page's copy is trusted: this refusal is the interim, fail-closed behaviour;
+- a client plugin's persistent tables (IndexedDB) and the lock that makes a table's
+  read-modify-write exclusive hold within one app's pages only;
+- the floor record and every `storage` event (`localStorage`) stay within one app's pages:
+  a reload of the same app's page is covered, another app's page is not, and nothing in the
+  browser tells one app's frame that the user signed out under another's;
+- "one host per user" is one host per user AND app there (tabs of one app share it): one
+  event socket per app the user has open, a floor per host, each app's transactions
+  serialised only among themselves, and a plugin that another app addresses is NOT loaded
+  because its own app's tab happens to be open;
+- the sealed records of the legacy key store are in that same `localStorage`: a frame reads
+  only what a supervisor frame under the same app's page wrote.
+
+Where these records should live so that they are one on every engine is open
+(gofractally/psibase#2376; upstream moved the legacy store's records to the node for this
+reason, gofractally/psibase#2134, not on this line). A run on the WebKit build that
+Playwright ships is NOT evidence for Safari: that build shares `localStorage` and delivers
+`storage` events across top-level pages, which Safari does not.
+
+*A limit where there is no SharedWorker, and on Safari between two apps' pages (their
+workers are apart: above):* each tab's frame then has a host of its own, so a
 write in one tab is not a floor for a host ALREADY running in another tab: that tab may be
 answered, for about a block, as of the block before the other tab's write. A host started
 or joined after the write is covered (the signing frame's record of the receipt's block,
@@ -541,7 +578,9 @@ Every host follows the same rule: the browser host checks the same export.
     persistent tables, but not what is only in memory.
   - Shared workers are recent on Chrome for Android (2026), and whether one worker is shared
     across a network's app subdomains must be tested per browser (it is in Chromium: the
-    supervisor's frame is same-site with every app's page). Only Chromium has been tried.
+    supervisor's frame is same-site with every app's page; it is NOT in Safari, where a
+    worker of one name is another worker under another app's page: "What Safari keeps
+    apart", above).
   - *What only a document of the supervisor's origin has stays with the frame* in either
     plan, and the host asks the frame for it: who an app is entered as and their token, the
     key store that signs, and any table bound to a store a worker cannot read (below). A
@@ -1078,7 +1117,8 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
   no credential, removed by `clearHostState()`), a frame that greets a host within ten
   seconds of it states that block in its hello, and a host started or joined with one takes
   the higher of it and its own (floor-record.ts; an older or malformed record is never
-  stated: a stale block would hold every read until the bound).
+  stated: a stale block would hold every read until the bound). (On Safari that record is
+  seen only under pages of the same app: "What Safari keeps apart".)
   A host service this host does not have is refused
   as `no such method: <name>`, the one form a plugin recognises
   (`Error::is_unknown_method`), in the browser host and in the broker's own arm.

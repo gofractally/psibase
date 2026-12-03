@@ -28,6 +28,12 @@
 // every read would be held until the bound (host.ts, `ASK_AGAIN`). What is
 // read is checked (two whole numbers in range, a time not in the future);
 // anything else is absent. `clearHostState()` removes the records.
+//
+// ON SAFARI (checked on Safari itself, 26.3.1: gofractally/psibase#2376) localStorage at this origin is
+// per TOP-LEVEL origin: the record is seen by frames under pages of the SAME
+// app (the reload it was made for) and not under another app's page, whose
+// host may read one block below the write once. Nothing may depend on this
+// record being one for all apps; a miss is a stale read, never a grant.
 import { HOST_FLOOR_PREFIX } from "./storage-keys";
 
 /** For how long after a receipt a new host is told its block. */

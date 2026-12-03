@@ -30,6 +30,9 @@
 //     it from the legacy store each time it starts and holds it in memory.
 //     `HOST_IDENTITY_KEY` names a localStorage item an earlier form of the
 //     host wrote; it is removed here and when the host loads.
+// ON SAFARI (checked on Safari itself, 26.3.1: gofractally/psibase#2376) every item above is kept per
+// TOP-LEVEL origin: under one app's pages only. Cookies are the only thing
+// in that browser that is one for all apps' pages, and the host writes none.
 // The host writes no cookie, no sessionStorage and no cache entry. (A table
 // BOUND to another store, tables.ts, is that store's and is not touched.)
 

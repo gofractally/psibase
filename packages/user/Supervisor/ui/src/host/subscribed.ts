@@ -9,6 +9,8 @@
 // holds no credential, no user's name and nothing of anybody's data: the
 // key is [chain id, app] and the fact is about the app's code.
 // `clearHostState` (storage-keys.ts) removes it with everything else.
+// (On Safari IndexedDB here is per top-level origin (checked on Safari itself, 26.3.1: gofractally/psibase#2376):
+// the fact is then kept per app's pages, which is all it is asked for.)
 import { HOST_HABITS_DB, HOST_HABITS_STORE } from "./storage-keys";
 
 export type SubscribedStore = {

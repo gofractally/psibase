@@ -17,6 +17,14 @@
 // (storage-keys.ts) removes it with everything else the host keeps; the
 // plugin's own rows go at the same time, so a cleared browser and a new
 // device start with neither, and the user gives the permission again.
+//
+// ON SAFARI (checked on Safari itself, 26.3.1: gofractally/psibase#2376) IndexedDB at this origin is
+// per TOP-LEVEL origin: the record written under the granting app's page is
+// NOT there under the asking app's page, so `has` answers false and the
+// transaction is not standing. That is the fail-closed outcome and it must
+// stay so: a record that is not found is never a permission, and no other
+// top-level page's copy is to be trusted. The record needs a home that is
+// one for every app's page (cookies are all that is, in that browser).
 // Behind `VouchStore` so that it can move with the check.
 import { HOST_VOUCHES_DB, HOST_VOUCHES_STORE } from "./storage-keys";
 

@@ -21,6 +21,13 @@
 // hosts (two tabs under plan B, a tab and a worker) never interleave a
 // read-modify-write.
 
+//
+// ON SAFARI (checked on Safari itself, 26.3.1: gofractally/psibase#2376) both IndexedDB and Web
+// Locks at this origin are per TOP-LEVEL origin: an app's tables as kept here
+// are seen only under that app's own pages (its plugin loaded under another
+// app's page would find them empty), and the lock excludes only hosts under
+// the same app's pages. The default store is therefore not yet the one
+// store for every app's page that the design asks for.
 import { HOST_TABLES_DB } from "./storage-keys";
 
 export type Page = { first: number | null; after: string | null; last: number | null; before: string | null };
