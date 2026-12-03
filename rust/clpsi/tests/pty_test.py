@@ -753,6 +753,72 @@ def p6_private(bob, broker, transcripts):
     terminal.close()
 
 
+def p7_the_vault_is_no_terminals(bob, broker, transcripts):
+    print('P7: the vault process is no terminal\'s: started under a terminal, it outlives that terminal with its key unlocked')
+
+    def vault():
+        try:
+            pid = int(open(bob.home + '/vault.pid').read().strip())
+        except (OSError, ValueError):
+            return None
+        return pid if alive(pid) else None
+
+    def tty_of(pid):
+        return subprocess.run(['ps', '-o', 'tty=', '-p', str(pid)], capture_output=True, text=True).stdout.strip()
+
+    def signs_unasked():
+        """Whether a transaction is signed with nobody there to give a
+        passphrase (none in the environment, no terminal): only with the
+        key unlocked in the vault. A clpsi of its own (--private); the
+        chain refuses the action itself (echo has no service), which is
+        beside the point: what is looked at is whether the key was there."""
+        env = {k: v for k, v in bob.env.items() if k != 'CLPSI_PASSPHRASE'}
+        env['CLPSI_PRIVATE'] = '1'
+        result = subprocess.run([w.CLPSI, *bob.node, *bob.dev, 'call', 'echo', 'act', w.json.dumps({'method': 'ping', 'data': ''})],
+                                env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+        return 'the key is locked' not in result.stderr, result.stderr.strip()[-100:]
+
+    for name, args, command in (('a `--private` terminal', ('--private',), 'open'), ('`clpsi key list` in a terminal', ('list',), 'key')):
+        old = vault()
+        subprocess.run([w.CLPSI, *bob.node, 'broker', 'stop'], env=bob.env, capture_output=True, timeout=30)
+        bob.clpsi('vault', 'stop')
+        check((old is None or wait_exit(old, WAIT)) and vault() is None and not signs_unasked()[0],
+              '%s: before it, no vault process runs and the key is locked' % name)
+        # (That probe is a clpsi too, and started a vault of its own to ask: ended again, so that the terminal's is the one that starts it.)
+        old = vault()
+        bob.clpsi('vault', 'stop')
+        check(old is None or wait_exit(old, WAIT), '%s: no vault process runs' % name)
+        terminal = Terminal(bob, *args, command=command)
+        if command == 'open':
+            landing(terminal)
+            under = terminal.clpsi()
+        else:
+            check(terminal.ended() == 0, '%s: ended' % name)
+            under = None
+        pid = vault()
+        check(pid is not None, '%s: started a vault process (pid %s)' % (name, pid))
+        check(os.getsid(pid) == pid and os.getsid(pid) != terminal.sh.pid and tty_of(pid) in ('??', '?', ''),
+              '%s: the vault is in a session of its own, with no terminal (session %s, the terminal\'s %s, tty "%s")'
+              % (name, os.getsid(pid), terminal.sh.pid, tty_of(pid)))
+        # Its key is unlocked (by a clpsi that has the passphrase: signing in), in that same process.
+        bob.clpsi('login', bob.name)
+        ok, said = signs_unasked()
+        check(vault() == pid and ok, '%s: the key is unlocked in it: %s' % (name, said))
+        terminal.hang_up()
+        # The hang-up has been delivered when the terminal's own processes have ended from it.
+        check((under is None or wait_exit(under, WAIT)) and wait_exit(terminal.sh.pid, WAIT), '%s: the terminal is closed; what ran on it has ended' % name)
+        ok, said = signs_unasked()
+        check(vault() == pid and ok, '%s: the vault process is still there (pid %s) and its key still unlocked: %s' % (name, pid, said))
+        transcripts.append(terminal.screen.transcript)
+        terminal.close()
+    # The probe tells the two apart: with the vault ended the key IS locked.
+    pid = vault()
+    bob.clpsi('vault', 'stop')
+    check(wait_exit(pid, WAIT) and not signs_unasked()[0], 'and with the vault process ended the key is locked (the same probe says so)')
+    # The rest of the run's clean-up signs nothing; the key is unlocked again for whoever runs after.
+    bob.clpsi('login', bob.name)
+
+
 def main():
     home = os.path.realpath(w.CHAIN + '-homes')
     own = os.path.realpath(os.path.expanduser('~'))
@@ -775,6 +841,7 @@ def main():
         p4_an_app_that_does_not_open(bob, broker, transcripts)
         p5_the_process_dies(bob, broker, transcripts)
         p6_private(bob, broker, transcripts)
+        p7_the_vault_is_no_terminals(bob, broker, transcripts)
         secrets_kept(bob, transcripts)
         print('\n%d checks passed' % w.checks)
     finally:

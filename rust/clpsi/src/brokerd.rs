@@ -227,12 +227,21 @@ extern "C" {
 /// said `ready`) is its log, [`log_path`].
 pub fn detached(command: &mut std::process::Command, dir: &Path) -> Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
-    use std::os::unix::process::CommandExt;
     let log = log_path(dir);
     std::fs::create_dir_all(socket_dir(&log))?;
     std::fs::set_permissions(socket_dir(&log), std::fs::Permissions::from_mode(0o700))?;
     let log = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(&log).with_context(|| format!("opening {}", log.display()))?;
     command.stdin(std::process::Stdio::null()).stderr(log);
+    own_session(command);
+    Ok(())
+}
+
+/// A process that is about to be started gets a session of its own
+/// (`setsid`): no controlling terminal, nobody's process group. What a
+/// terminal starts this way does not hear that terminal's hang-up or its
+/// Ctrl-C. For the broker process and the vault process.
+pub fn own_session(command: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
     // (Between fork and exec, in the child: `setsid` is one system call.)
     unsafe {
         command.pre_exec(|| match libc_setsid() {
@@ -240,7 +249,6 @@ pub fn detached(command: &mut std::process::Command, dir: &Path) -> Result<()> {
             _ => Ok(()),
         });
     }
-    Ok(())
 }
 
 /// The log of the broker process whose user's directory is `dir`: beside

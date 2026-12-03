@@ -305,18 +305,24 @@ impl VaultClient {
         if let Ok(stream) = UnixStream::connect(&path) {
             return Ok(stream);
         }
-        // Not running: start it, as its own process, detached from this
-        // one's terminal, and wait for its socket.
+        // Not running: start it, as its own process, and wait for its
+        // socket. It is no terminal's, as the broker process is none's
+        // (`brokerd::own_session`): a session of its own, nothing of the
+        // terminal's as its input or output. The clpsi that starts it is
+        // only the first to need a key: closing that terminal, or its
+        // Ctrl-C, does not end the vault and lock the keys under every
+        // other clpsi of the home.
         let exe = std::env::current_exe()?;
-        std::process::Command::new(exe)
+        let mut command = std::process::Command::new(exe);
+        command
             .args(["vault", "serve"])
             .env("CLPSI_HOME", &self.home.0)
             .env_remove("CLPSI_PASSPHRASE")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .context("starting the vault process")?;
+            .stderr(std::process::Stdio::null());
+        crate::brokerd::own_session(&mut command);
+        command.spawn().context("starting the vault process")?;
         for _ in 0..100 {
             std::thread::sleep(Duration::from_millis(50));
             if let Ok(stream) = UnixStream::connect(&path) {
