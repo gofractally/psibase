@@ -1509,7 +1509,7 @@ Everything below was measured on the shared Mac (18 cores: 6 performance,
 average was between 13 and 55 for most of it** (once 79 to 106; each
 table says what it was; before each series the 1-minute average was waited
 for to fall under 20, for at most ten minutes, and the series then ran
-whatever it was). Three hours in the machine became quieter (7 to 12) and
+whatever it was). Two hours on the machine became quieter (7 to 12) and
 the scaling series, the budget run and one pair of transfer runs were
 repeated; both are reported. Two runs of the same thing on the loaded
 machine differ by up to a factor of 1.6 (the two C++ runs of the first
@@ -1567,7 +1567,7 @@ that are running queries**, from 0.4 ms alone to 1 to 2 ms with four and
 | 8 | 0.5 % | 2.1 % | 5.5 % | 72.3 % | 19.0 % | 0.5 % | 0.3 % | 26.2 % | 53.8 % | 16.8 % | 2.9 % |
 | 16 | 0.1 % | 0.3 % | 1.2 % | 59.2 % | 38.8 % | 0.4 % | 0.0 % | 0.8 % | 58.3 % | 40.6 % | 0.3 % |
 
-**The same series three hours later, with the machine quieter** (load average in the table):
+**The same series two hours later, with the machine quieter** (load average in the table):
 
 | node | threads | `GET`, 1 connection: req/s, p50 / p99 ms | `GET`, 64 connections: req/s, p50 / p99 ms, node cores | GraphQL, 1 connection | GraphQL, 64 connections | runs cut off and repeated at 64 connections (`GET`, GraphQL) | load average |
 |---|---|---|---|---|---|---|---|
@@ -1765,7 +1765,7 @@ harness's own readings), no `503`.
 **How long a service thread was away from its loop** (the length of every
 inline run, 127,422 of them, cut off or not):
 
-| a run took | share of the runs (load average 20 to 21; 127,422 runs) | the same three hours later (load average 9 to 10; 203,056 runs) |
+| a run took | share of the runs (load average 20 to 21; 127,422 runs) | the same two hours later (load average 9 to 10; 203,056 runs) |
 |---|---|---|
 | under 0.5 ms | 7.7 % | 15.3 % |
 | 0.5 to 1 ms | 68.6 % | 77.5 % |

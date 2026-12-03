@@ -120,10 +120,13 @@ Branch `rust-node-threads`, worktree `~/psibase-rust-threads`, from
   allocations by thread and site, requests under transfer load, the
   budget mix, idle sockets, transfers. The per-thread module cache's
   mutex removed on what the lock counter showed.
-* 04:15 to 06:40: the final binary through every live phase at 4, 1 and
+* 04:15 to 05:35: the final binary through every live phase at 4, 1 and
   16 service threads and `compare.py` (results: `NOTES.md`, "Phase 2:
-  measured", section 7); then, the machine quieter (load 7 to 12), the
-  scaling series, the budget run and one pair of transfer runs again.
+  measured", section 7); then to 05:50, the machine quieter (load 7 to
+  12), the scaling series, the budget run and one pair of transfer runs
+  again; the tests of every changed crate and the `http` phase once more
+  on the last commit's binary. (Committed at 10:10: the session stood
+  still in between.)
 * State at the end: everything committed on `rust-node-threads2` (not
   pushed); no process of the session left. Raw results (JSON and logs,
   with the node directories of each run, 26 GB in all; removing them was
