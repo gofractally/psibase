@@ -390,6 +390,15 @@ describe("what else was asked, where the page may give it", () => {
             "Approve, and allow @exchange this in future",
         );
     });
+
+    it("is said only while the request waits: once decided, the record's limits are what the user gave", () => {
+        const given = deposit({
+            state: "approved",
+            standing: { each: "1.0000", total: "3.0000", days: 7 },
+        });
+        expect(standingWords(given)).toEqual([]);
+        expect(standingOffer(given)).toEqual([]);
+    });
 });
 
 describe("time left", () => {
