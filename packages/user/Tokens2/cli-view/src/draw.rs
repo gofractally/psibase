@@ -4,9 +4,9 @@ use crate::{Mode, Tab, Wallet, TABS};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState};
+use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState, Wrap};
 use ratatui::Frame;
-use tokens2_client_api::{self as api, sync};
+use tokens2_client_api as api;
 
 const DIM: Style = Style::new().fg(Color::DarkGray);
 const HEAD: Style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
@@ -88,18 +88,42 @@ pub fn tab_at(w: &Wallet, x: u16) -> Option<Tab> {
     None
 }
 
-/// The first row of the shown list that is on screen (lists start at the
-/// top until the selection passes the bottom).
-pub fn first_row(_w: &Wallet) -> usize {
-    0
-}
+/// The row of the screen a list's first row is on: the tabs, the status
+/// line, the banner's line and the table's heading are above it.
+pub const FIRST_ROW: u16 = 4;
 
-fn state_words(state: &str) -> &'static str {
-    match state {
-        api::state::ACCEPT => "arrive",
-        api::state::REJECT => "refused",
-        _ => "wait for you",
+/// A sentence of the plugin's, with the accounts it lists marked: `@name`
+/// is styled where `name` is one of `names`, and nowhere else (a memo is
+/// never passed here). Where Profiles gave the account a display name, it
+/// follows in brackets.
+pub fn said(text: &str, names: &[String], w: &Wallet) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    let mut rest = text;
+    'text: while !rest.is_empty() {
+        // The next `@name` that is a whole name of the list.
+        let mut from = 0;
+        while let Some(at) = rest[from..].find('@').map(|i| i + from) {
+            let after = &rest[at + 1..];
+            let found = names.iter().filter(|n| after.starts_with(n.as_str())).max_by_key(|n| n.len()).filter(|n| {
+                !after[n.len()..].starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+            });
+            if let Some(found) = found {
+                if at > 0 {
+                    spans.push(Span::raw(rest[..at].to_string()));
+                }
+                spans.push(name(found));
+                if let Some(display) = w.names.get(found.as_str()).filter(|d| !d.is_empty()) {
+                    spans.push(Span::styled(format!(" ({display})"), DIM));
+                }
+                rest = &after[found.len()..];
+                continue 'text;
+            }
+            from = at + 1;
+        }
+        spans.push(Span::raw(rest.to_string()));
+        break;
     }
+    spans
 }
 
 fn table<'a>(header: &[&'a str], rows: Vec<Row<'a>>, widths: &[Constraint]) -> Table<'a> {
@@ -113,28 +137,27 @@ fn right(text: &str) -> Cell<'static> {
     Cell::from(Line::from(text.to_string()).right_aligned())
 }
 
-fn list<T>(
-    frame: &mut Frame,
-    area: Rect,
-    list: &crate::List<T>,
-    empty: &str,
-    table: Table,
-) {
-    if !list.loaded {
+/// A list of `len` rows, `selected` of them picked; `empty` where none.
+fn listed(frame: &mut Frame, area: Rect, loaded: bool, len: usize, selected: usize, empty: &str, table: Table) {
+    if !loaded {
         frame.render_widget(Paragraph::new("  …").style(DIM), area);
         return;
     }
-    if list.rows.is_empty() {
-        frame.render_widget(Paragraph::new(format!("\n  {empty}")).style(DIM), area);
+    if len == 0 {
+        frame.render_widget(Paragraph::new(format!("\n  {empty}")).style(DIM).wrap(Wrap { trim: false }), area);
         return;
     }
     // Each row can be pointed at: `row:N` (the view's own word, which its
     // key handler takes as a press on that row).
-    for row in 0..(list.rows.len() as u16).min(area.height.saturating_sub(1)) {
+    for row in 0..(len as u16).min(area.height.saturating_sub(1)) {
         psibase_client_plugin::term::hit(Rect::new(area.x, area.y + 1 + row, area.width, 1), format!("row:{row}"));
     }
-    let mut state = TableState::default().with_selected(Some(list.selected));
+    let mut state = TableState::default().with_selected(Some(selected));
     frame.render_stateful_widget(table, area, &mut state);
+}
+
+fn list<T>(frame: &mut Frame, area: Rect, list: &crate::List<T>, empty: &str, table: Table) {
+    listed(frame, area, list.loaded, list.rows.len(), list.selected, empty, table)
 }
 
 fn more<T>(list: &crate::List<T>) -> &'static str {
@@ -147,38 +170,56 @@ fn more<T>(list: &crate::List<T>) -> &'static str {
     }
 }
 
-fn balances(frame: &mut Frame, area: Rect, w: &Wallet) {
-    let rows = w
-        .balances
-        .rows
-        .iter()
-        .map(|b| {
-            Row::new(vec![
-                Cell::from(b.token.label()).style(Style::new().add_modifier(Modifier::BOLD)),
-                right(&b.amount),
-                right(&b.held_for_me),
-                right(&b.held_for_others),
-                Cell::from(state_words(&b.state)),
-            ])
-        })
-        .collect();
-    let widths = [
-        Constraint::Length(10),
-        Constraint::Length(20),
-        Constraint::Length(18),
-        Constraint::Length(20),
-        Constraint::Min(8),
-    ];
-    let header = ["TOKEN", "           SPENDABLE", "      HELD FOR YOU", " YOU HOLD FOR OTHERS", "DEPOSITS"];
-    list(frame, area, &w.balances, "You hold no tokens yet.", table(&header, rows, &widths));
+/// An account's row: every word of it is the plugin's. `group`: its
+/// heading, where it is the first of its group.
+fn account<'a>(w: &Wallet, row: &api::AccountRow, group: bool) -> Row<'a> {
+    let shown = &row.shown;
+    Row::new(vec![
+        Cell::from(Line::from(if group { said(&row.group, &shown.names, w) } else { Vec::new() })),
+        Cell::from(shown.what.clone()).style(Style::new().add_modifier(Modifier::BOLD)),
+        right(&shown.amount),
+        Cell::from(shown.detail.clone()),
+        Cell::from(Line::from(said(&shown.status, &shown.names, w))),
+    ])
 }
 
-/// An account as it is shown: with its display name, where Profiles gave one.
-fn person(w: &Wallet, account: &str) -> String {
-    match w.names.get(account).filter(|name| !name.is_empty()) {
-        Some(name) => format!("{account} ({name})"),
-        None => account.to_string(),
-    }
+const ACCOUNT_WIDTHS: [Constraint; 5] = [Constraint::Length(20), Constraint::Length(36), Constraint::Length(26), Constraint::Length(34), Constraint::Min(8)];
+
+fn balances(frame: &mut Frame, area: Rect, w: &Wallet) {
+    let mut group = "";
+    let rows = w
+        .accounts
+        .rows
+        .iter()
+        .map(|row| {
+            let first = std::mem::replace(&mut group, &row.group) != row.group;
+            account(w, row, first)
+        })
+        .collect();
+    let header = ["KEPT BY", "ACCOUNT", "                    AMOUNT", "", ""];
+    let empty = w.home.as_ref().map(|h| h.empty.clone()).unwrap_or_default();
+    list(frame, area, &w.accounts, &empty, table(&header, rows, &ACCOUNT_WIDTHS));
+}
+
+fn subs(frame: &mut Frame, area: Rect, w: &Wallet) {
+    let subs = w.subs();
+    let rows = subs
+        .iter()
+        .map(|row| Row::new(vec![Cell::from(row.shown.what.clone()), Cell::from(row.token_name.clone()), right(&row.shown.amount), Cell::from(row.shown.detail.clone())]))
+        .collect();
+    let widths = [Constraint::Length(34), Constraint::Length(10), Constraint::Length(26), Constraint::Min(16)];
+    let header = ["SUB-ACCOUNT", "TOKEN", "                    AMOUNT", ""];
+    // (What is in a sub-account is yours and is NOT in the figure of your
+    // balance: it is listed beside it, once.)
+    listed(
+        frame,
+        area,
+        w.accounts.loaded,
+        subs.len(),
+        w.sub_selected.min(subs.len().saturating_sub(1)),
+        "You have no sub-account. n sets an amount apart under a name: it is still yours, out of what you can spend by mistake.",
+        table(&header, rows, &widths),
+    );
 }
 
 fn waiting(frame: &mut Frame, area: Rect, w: &Wallet) {
@@ -187,24 +228,19 @@ fn waiting(frame: &mut Frame, area: Rect, w: &Wallet) {
         .rows
         .iter()
         .map(|t| {
-            let (way, who) = if t.incoming { ("for you, from", &t.creditor) } else { ("you sent to", &t.debitor) };
+            let shown = &t.shown;
+            let note = if shown.status.is_empty() { &shown.detail } else { &shown.status };
             Row::new(vec![
-                Cell::from(way),
-                Cell::from(person(w, who)),
-                right(&t.amount),
-                Cell::from(t.token.clone()),
-                Cell::from(t.memo.clone()),
+                Cell::from(Line::from(said(&shown.what, &shown.names, w))),
+                right(&shown.amount),
+                // As it was written: not a place where a name is marked.
+                Cell::from(t.transfer.memo.clone()),
+                Cell::from(Line::from(said(note, &shown.names, w))),
             ])
         })
         .collect();
-    let widths = [
-        Constraint::Length(14),
-        Constraint::Length(26),
-        Constraint::Length(18),
-        Constraint::Length(8),
-        Constraint::Min(4),
-    ];
-    let header = ["WAITS", "ACCOUNT", "            AMOUNT", "TOKEN", "MEMO"];
+    let widths = [Constraint::Length(34), Constraint::Length(24), Constraint::Length(30), Constraint::Min(8)];
+    let header = ["WAITS", "                  AMOUNT", "MEMO", ""];
     list(frame, area, &w.waiting, "Nothing waits: no transfer to accept, none of yours unaccepted.", table(&header, rows, &widths));
 }
 
@@ -214,34 +250,22 @@ fn activity(frame: &mut Frame, area: Rect, w: &Wallet) {
         .rows
         .iter()
         .map(|a| {
-            let (sign, colour) = match a.effect.as_str() {
-                "incoming" => ("+", Color::Green),
-                "outgoing" => ("-", Color::Red),
-                _ => (" ", Color::Gray),
-            };
-            let with = match a.effect.as_str() {
-                "incoming" => &a.from_holder,
-                _ => &a.to_holder,
+            let colour = match a.effect.as_str() {
+                "in" => Color::Green,
+                "out" => Color::Red,
+                _ => Color::Gray,
             };
             Row::new(vec![
-                Cell::from(a.time.chars().take(19).collect::<String>().replace('T', " ")),
-                Cell::from(a.kind.clone()),
-                Cell::from(Line::from(format!("{sign}{}", a.amount)).right_aligned()).style(Style::new().fg(colour)),
-                Cell::from(a.token.clone()),
-                Cell::from(person(w, with)),
+                Cell::from(format!("{} {}", a.day, a.clock)),
+                Cell::from(Line::from(said(&a.title, &a.names, w))),
+                Cell::from(Line::from(format!("{}{}", a.sign, a.amount)).right_aligned()).style(Style::new().fg(colour)),
+                // As it was written: not a place where a name is marked.
                 Cell::from(a.memo.clone()),
             ])
         })
         .collect();
-    let widths = [
-        Constraint::Length(19),
-        Constraint::Length(12),
-        Constraint::Length(15),
-        Constraint::Length(6),
-        Constraint::Length(21),
-        Constraint::Min(4),
-    ];
-    let header = ["WHEN", "WHAT", "         AMOUNT", "TOKEN", "WITH", "MEMO"];
+    let widths = [Constraint::Length(19), Constraint::Min(30), Constraint::Length(26), Constraint::Length(40)];
+    let header = ["WHEN", "WHAT", "                    AMOUNT", "MEMO"];
     list(frame, area, &w.activity, "Nothing has happened yet.", table(&header, rows, &widths));
 }
 
@@ -330,33 +354,6 @@ fn owned(frame: &mut Frame, area: Rect, w: &Wallet) {
         ),
     };
     frame.render_widget(Paragraph::new(free).style(DIM), symbols);
-}
-
-fn subs(frame: &mut Frame, area: Rect, w: &Wallet) {
-    let rows = w
-        .subs
-        .rows
-        .iter()
-        .map(|s| {
-            Row::new(vec![
-                Cell::from(if s.named { s.name.clone() } else { format!("{} (its tag is not a name)", s.name) }),
-                Cell::from(s.token.clone()),
-                right(&s.amount),
-                Cell::from(if s.keep_when_empty { "stays when empty" } else { "gone when empty" }),
-            ])
-        })
-        .collect();
-    let widths = [Constraint::Length(34), Constraint::Length(8), Constraint::Length(16), Constraint::Min(16)];
-    let header = ["SUB-ACCOUNT", "TOKEN", "          AMOUNT", ""];
-    // (What is in a sub-account is yours and is NOT in the spendable
-    // figure of Balances: it is counted there as held, once.)
-    list(
-        frame,
-        area,
-        &w.subs,
-        "You have no sub-account. n sets an amount apart under a name: it is still yours, out of what you can spend by mistake.",
-        table(&header, rows, &widths),
-    );
 }
 
 fn permissions(frame: &mut Frame, area: Rect, w: &Wallet) {
@@ -548,53 +545,96 @@ fn asking(frame: &mut Frame, area: Rect, approval: &crate::Approval, w: &Wallet)
     lines.push(Line::styled(format!("  {}", w.message), Style::new().fg(if w.failed { Color::LightRed } else { Color::Green })));
     // (A line too long for the screen goes on below, between words: a
     // name, which has no space in it, is never cut or split.)
-    frame.render_widget(Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }), rest);
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), rest);
 }
 
-fn form(frame: &mut Frame, area: Rect, form: &crate::Form, w: &Wallet) {
-    let label_width = form.labels.iter().map(|l| l.chars().count()).max().unwrap_or(6).max(6);
-    let inner = popup(frame, area, 72, form.labels.len() as u16 + 4, &form.title);
-    for (i, label) in form.labels.iter().enumerate() {
-        if i as u16 >= inner.height {
-            break;
+/// A form: the plugin's title, fields, problems, note and caution, laid
+/// out over the whole body (its sentences are as long as they are).
+fn form(frame: &mut Frame, area: Rect, ticket: &crate::Ticket, w: &Wallet) {
+    let f = &ticket.form;
+    frame.render_widget(Clear, area);
+    let block = Block::default().borders(Borders::ALL).title(format!(" {} ", f.title)).border_style(Style::new().fg(Color::Cyan));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let warn = Style::new().fg(Color::Yellow);
+    let bad = Style::new().fg(Color::LightRed);
+    let mut lines: Vec<Line> = Vec::new();
+    let mut cursor = None;
+    if !f.problem.is_empty() {
+        lines.push(Line::from(said(&f.problem, &f.names, w)).style(bad));
+    }
+    let label_width = f.fields.iter().map(|l| l.label.chars().count()).max().unwrap_or(6).max(6);
+    for (i, field) in f.fields.iter().enumerate() {
+        let focused = i == ticket.focus;
+        let typed = ticket.draft.get(&field.name);
+        let mut spans = vec![Span::styled(format!("{:>label_width$}  ", field.label), if focused { HEAD } else { DIM })];
+        if typed.is_empty() && !focused && !field.placeholder.is_empty() {
+            spans.push(Span::styled(field.placeholder.clone(), DIM));
+        } else {
+            spans.push(Span::raw(typed.to_string()));
         }
-        let focused = i == form.focus;
-        let line = Line::from(vec![
-            Span::styled(format!("{label:>label_width$}  "), if focused { HEAD } else { DIM }),
-            Span::raw(form.fields[i].clone()),
-        ]);
-        frame.render_widget(Paragraph::new(line), Rect::new(inner.x, inner.y + i as u16, inner.width, 1));
+        if !field.unit.is_empty() {
+            spans.push(Span::styled(format!(" {}", field.unit), DIM));
+        }
         if focused {
-            frame.set_cursor_position((
-                inner.x + label_width as u16 + 2 + form.fields[i].chars().count() as u16,
-                inner.y + i as u16,
-            ));
+            cursor = Some((inner.x + label_width as u16 + 2 + typed.chars().count() as u16, lines.len() as u16));
+        }
+        lines.push(Line::from(spans));
+        // What the plugin says is wrong with it, as of when it was asked
+        // (of what the field held then).
+        if !field.problem.is_empty() && field.value == typed {
+            lines.push(Line::styled(format!("{:>label_width$}  {}", "", field.problem), bad));
         }
     }
-    let below = form.labels.len() as u16 + 1;
-    if inner.height > below {
-        // The send form says whose account the recipient's is, once known.
-        let named = (form.command == "send")
-            .then(|| w.names.get(form.fields[0].trim()).filter(|name| !name.is_empty()))
-            .flatten()
-            .map(|name| format!("To {}: {name}", form.fields[0].trim()));
-        let note = Paragraph::new(named.unwrap_or_else(|| form.note.to_string())).style(DIM);
-        frame.render_widget(note, Rect::new(inner.x, inner.y + below, inner.width, 1));
+    // The send form says whose account the recipient's is, once known.
+    if f.kind == api::draft::SEND {
+        let to = ticket.draft.account.trim();
+        if let Some(display) = w.names.get(to).filter(|d| !d.is_empty()) {
+            lines.push(Line::styled(format!("To {to}: {display}"), DIM));
+        }
+    }
+    lines.push(Line::from(""));
+    if !f.note.is_empty() {
+        lines.push(Line::from(said(&f.note, &f.names, w)).style(DIM));
+    }
+    if !f.caution.is_empty() {
+        lines.push(Line::from(said(&f.caution, &f.names, w)).style(warn));
+    }
+    for offer in &f.offers {
+        lines.push(Line::styled(offer.label.clone(), DIM));
+    }
+    if f.problem.is_empty() {
+        lines.push(Line::from(""));
+        lines.push(Line::from(vec![Span::styled("Enter  ", DIM), Span::styled(f.action.clone(), HEAD)]));
+    }
+    if !w.message.is_empty() {
+        lines.push(Line::styled(w.message.clone(), if w.failed { bad } else { Style::new().fg(Color::Green) }));
+    }
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+    if let Some((x, y)) = cursor {
+        if y < inner.height {
+            frame.set_cursor_position((x, inner.y + y));
+        }
     }
 }
 
-fn confirm(frame: &mut Frame, area: Rect, title: &str, text: &[String]) {
-    let inner = popup(frame, area, 70, text.len() as u16 + 4, title);
-    let mut lines: Vec<Line> = text.iter().map(|t| Line::from(format!("  {t}"))).collect();
+/// What the plugin says first, to confirm.
+fn confirm(frame: &mut Frame, area: Rect, f: &api::Form, w: &Wallet) {
+    frame.render_widget(Clear, area);
+    let block = Block::default().borders(Borders::ALL).title(format!(" {} ", f.title)).border_style(Style::new().fg(Color::Cyan));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let mut lines: Vec<Line> = f.confirm.iter().map(|t| Line::from(said(&format!("  {t}"), &f.names, w))).collect();
     lines.push(Line::from(""));
-    lines.push(Line::styled("  Enter: buy    Esc: no", HEAD));
-    frame.render_widget(Paragraph::new(lines), inner);
+    lines.push(Line::from(vec![Span::styled("  Enter  ", DIM), Span::styled(f.action.clone(), HEAD), Span::styled("    Esc: no", DIM)]));
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
 
 fn token(frame: &mut Frame, area: Rect, w: &Wallet, token: &api::TokenInfo) {
-    let held: Vec<&api::Held> = w.held.rows.iter().filter(|h| h.token_id == token.id).collect();
-    let inner = popup(frame, area, 64, 13 + held.len().min(4) as u16 + if held.is_empty() { 0 } else { 1 }, &format!(" Token {} ", token.label()));
-    let balance = w.balances.rows.iter().find(|b| b.token.id == token.id);
+    let name = w.of_token.first().map_or_else(|| token.label(), |r| r.token_name.clone());
+    let inner = popup(frame, area, 110, 12 + 2 * w.of_token.len().min(6) as u16, &format!(" {name} "));
+    // (A token's facts are its record's members, under the view's own
+    // labels; what is the user's of it is the plugin's rows.)
     let mut lines = vec![
         Line::from(format!("  number        #{}", token.id)),
         Line::from(format!("  symbol        {}", if token.symbol.is_empty() { "(none)" } else { &token.symbol })),
@@ -604,30 +644,29 @@ fn token(frame: &mut Frame, area: Rect, w: &Wallet, token: &api::TokenInfo) {
         Line::from(format!("  at most       {}", token.max_issued)),
         Line::from(format!("  recallable    {}", if token.unrecallable { "no" } else { "yes, by its issuer" })),
         Line::from(format!("  icon          {}", if token.icon_hash.is_empty() { "(none)" } else { "yes" })),
+        Line::from(""),
     ];
-    if let Some(balance) = balance {
-        lines.push(Line::from(""));
-        lines.push(Line::from(format!("  you can spend {}", balance.amount)));
-        lines.push(Line::from(format!("  deposits      {}", state_words(&balance.state))));
-    }
-    if !held.is_empty() {
-        lines.push(Line::styled("  held for you:", DIM));
-        for h in held.iter().take(4) {
-            lines.push(Line::from(format!(
-                "    {} by {} (type {}){}",
-                h.amount,
-                h.custodian,
-                h.kind,
-                if h.withdrawable { "  w withdraws" } else { "" }
-            )));
+    let mut group = "";
+    for row in w.of_token.iter().take(6) {
+        let shown = &row.shown;
+        if std::mem::replace(&mut group, &row.group) != row.group {
+            lines.push(Line::from(said(&format!("  {}", row.group), &shown.names, w)).style(DIM));
         }
+        let mut spans = vec![Span::raw(format!("    {}  {}", shown.what, shown.amount))];
+        for part in [&shown.detail, &shown.status] {
+            if !part.is_empty() {
+                spans.push(Span::raw("  ·  "));
+                spans.extend(said(part, &shown.names, w));
+            }
+        }
+        lines.push(Line::from(spans));
     }
-    frame.render_widget(Paragraph::new(lines), inner);
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
 
 pub fn wallet(frame: &mut Frame, w: &Wallet) {
     let area = frame.area();
-    if area.height < 4 || area.width < 30 {
+    if area.height < 6 || area.width < 30 {
         frame.render_widget(Paragraph::new("too small"), area);
         return;
     }
@@ -636,10 +675,12 @@ pub fn wallet(frame: &mut Frame, w: &Wallet) {
     if let Mode::Asking(asking) = &w.mode {
         return self::asking(frame, area, asking, w);
     }
-    let [tabs, status, body, foot] = Layout::vertical([
+    let [tabs, status, banner, body, actions, foot] = Layout::vertical([
+        Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Min(1),
+        Constraint::Length(1),
         Constraint::Length(1),
     ])
     .areas(area);
@@ -663,31 +704,41 @@ pub fn wallet(frame: &mut Frame, w: &Wallet) {
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), tabs);
 
-    // Whether what is shown is current.
-    let line = match &w.summary {
-        None => Line::styled("  reading your wallet from the network…", DIM),
-        Some(s) => {
-            let who = if s.user.is_empty() { "not signed in: only what is public".to_string() } else { s.user.clone() };
-            let state = match s.status.as_str() {
-                sync::LIVE => Span::styled(format!("current as of block {}", s.block), Style::new().fg(Color::Green)),
-                sync::ANSWERED => Span::styled(
-                    format!("as of block {}, a snapshot, not live: {}", s.block, s.reason),
-                    Style::new().fg(Color::Yellow),
-                ),
-                sync::FAILED => Span::styled(
-                    format!("cannot be read now: {} (asked again shortly)", s.reason),
-                    Style::new().fg(Color::LightRed),
-                ),
-                sync::STALE => Span::styled(
-                    format!("as of block {}, NOT current: {}", s.block, s.reason),
-                    Style::new().fg(Color::LightRed),
-                ),
-                _ => Span::styled("starting", DIM),
+    // Who, how much of what, and whether what is shown is current: the
+    // plugin's sentences, one after the other.
+    match &w.home {
+        None => frame.render_widget(Paragraph::new(Line::styled("  …", DIM)), status),
+        Some(home) => {
+            let live = &home.liveness;
+            let colour = match live.state.as_str() {
+                api::live::LIVE => Color::Green,
+                api::live::SNAPSHOT | api::live::STARTING => Color::Yellow,
+                _ => Color::LightRed,
             };
-            Line::from(vec![Span::styled(format!("  {who}  ·  "), DIM), state])
+            let mut spans = vec![Span::raw("  ")];
+            if !home.user.is_empty() {
+                spans.push(name(&home.user));
+                spans.push(Span::styled("  ·  ", DIM));
+            }
+            for part in [&home.title, &home.waiting] {
+                if !part.is_empty() {
+                    spans.push(Span::styled(format!("{part}  ·  "), DIM));
+                }
+            }
+            spans.push(Span::styled(live.text.clone(), Style::new().fg(colour)));
+            frame.render_widget(Paragraph::new(Line::from(spans)), status);
+            // The newest transfer that waits; its memo as it was written.
+            if !home.banner.is_empty() {
+                let mut spans = vec![Span::raw("  ")];
+                spans.extend(said(&home.banner, &home.names, w));
+                if !home.banner_memo.is_empty() {
+                    spans.push(Span::raw(format!("  ·  “{}”", home.banner_memo)));
+                }
+                spans.push(Span::styled(format!("  ·  {}", home.banner_hint), DIM));
+                frame.render_widget(Paragraph::new(Line::from(spans)).style(Style::new().fg(Color::Yellow)), banner);
+            }
         }
-    };
-    frame.render_widget(Paragraph::new(line), status);
+    }
 
     match w.tab {
         Tab::Balances => balances(frame, body, w),
@@ -699,15 +750,30 @@ pub fn wallet(frame: &mut Frame, w: &Wallet) {
         Tab::Subs => subs(frame, body, w),
     }
 
+    // What can be done to the row the selection is on: the plugin's
+    // actions, each with the key this view gives it.
+    let row_actions = w.actions();
+    if !row_actions.is_empty() && matches!(w.mode, Mode::Normal) {
+        let keys = crate::action_keys(row_actions, crate::RESERVED);
+        let mut spans = vec![Span::raw("  ")];
+        for (action, key) in row_actions.iter().zip(keys) {
+            // (On Waiting the keys are the screen's own: a, d, c.)
+            if w.tab == Tab::Balances {
+                spans.push(Span::styled(format!("{key} "), HEAD));
+            }
+            spans.push(Span::styled(format!("{}   ", action.label), if action.primary { Style::new().add_modifier(Modifier::BOLD) } else { DIM }));
+        }
+        frame.render_widget(Paragraph::new(Line::from(spans)), actions);
+    }
+
     // The foot: the command line, or what the last command came to.
     let below = match w.tab {
-        Tab::Balances => more(&w.balances),
+        Tab::Balances | Tab::Subs => more(&w.accounts),
         Tab::Waiting => more(&w.waiting),
         Tab::Activity => more(&w.activity),
         Tab::Requests => more(&w.requests),
         Tab::Issuer => more(&w.owned),
         Tab::Permissions => more(&w.permissions),
-        Tab::Subs => more(&w.subs),
     };
     match &w.mode {
         Mode::Command(text) => {
@@ -722,7 +788,10 @@ pub fn wallet(frame: &mut Frame, w: &Wallet) {
             } else {
                 Style::new().fg(Color::Green)
             };
-            let mut spans = vec![Span::styled(format!(" {}", w.message), style)];
+            // (A name in what the plugin said is marked; the rest keeps
+            // the line's colour.)
+            let mut spans = vec![Span::raw(" ")];
+            spans.extend(said(&w.message, &w.message_names, w).into_iter().map(|span| if span.style == NAME { span } else { span.style(style) }));
             if !below.is_empty() {
                 spans.push(Span::styled(format!("   {below}"), DIM));
             }
@@ -731,9 +800,9 @@ pub fn wallet(frame: &mut Frame, w: &Wallet) {
     }
 
     match &w.mode {
-        Mode::Form(f) => form(frame, body, f, w),
+        Mode::Form(ticket) => form(frame, body, ticket, w),
         Mode::Token(t) => token(frame, body, w, t),
-        Mode::Confirm { title, text, .. } => confirm(frame, body, title, text),
+        Mode::Confirm(f) => confirm(frame, body, f, w),
         _ => {}
     }
 }
