@@ -819,6 +819,66 @@ class TestConsensusRecord(unittest.TestCase):
             self.assertNotIn('consensus-record-wait', reply.json())
 
     @testutil.psinode_test
+    def test_restart_before_producer_waits_again(self, cluster):
+        # A name that is no producer of the chain waits like any other,
+        # and when its wait is over nothing is stored for it: a record
+        # that a later start finds says "this producer has signed under
+        # it", and it has not. So a node that is restarted between the end
+        # of its wait and becoming a producer waits again (and in a BFT
+        # set asks its peers again); its record starts with the first
+        # thing it signs as a producer.
+        a = cluster.make_node('a')
+        a.boot(packages=['Minimal', 'Explorer'])
+        a.wait(new_block())
+        b = cluster.make_node('b', new_producer=False, start=False)
+        b.extra_args += ['--consensus-record-wait-min', '3', '--consensus-record-wait-max', '3']
+        b.start()
+        b.connect(a)
+        b.wait(new_block())
+        (_, wait, _) = waiting(self, b, 0)
+        self.assertEqual(wait, 3)
+        deadline = time.time() + 20
+        while time.time() < deadline and 'The wait of b is over' not in read_log(b):
+            time.sleep(0.5)
+        # The wait is over and nothing is on disk
+        self.assertIsNone(read_record(b))
+        self.assertIn('The wait of b is over. It is no producer of the chain as this node has it', read_log(b))
+        self.assertNotIn('starting a consensus record for b', read_log(b))
+
+        # Restarted before the chain makes it a producer: it waits again
+        b.shutdown()
+        offset = os.path.getsize(b.logpath)
+        b.start()
+        b.connect(a)
+        b.wait(new_block())
+        (_, wait, _) = waiting(self, b, offset)
+        self.assertEqual(wait, 3)
+        self.assertNotIn('Restored consensus record', read_log(b, offset))
+        deadline = time.time() + 20
+        while time.time() < deadline and 'The wait of b is over' not in read_log(b, offset):
+            time.sleep(0.5)
+        self.assertIn('The wait of b is over', read_log(b, offset))
+        self.assertIsNone(read_record(b))
+
+        # The chain makes it a producer: it starts its record and signs
+        # (irreversibility needs it)
+        a.set_producers([a, b], 'cft')
+        target = a.get_block_header()['blockNum'] + 3
+        a.wait(irreversible(target), timeout=120)
+        b.wait(irreversible(target), timeout=120)
+        record = read_record(b)
+        self.assertIsNotNone(record)
+        self.assertIsNotNone(record[1])
+        # and that record is found by the next start
+        b.shutdown()
+        offset = os.path.getsize(b.logpath)
+        b.start()
+        b.connect(a)
+        b.wait(new_block())
+        self.assertIn('Restored consensus record of b', read_log(b, offset))
+        self.assertNotIn('No consensus record', read_log(b, offset))
+
+    @testutil.psinode_test
     def test_wait_bounds_are_options(self, cluster):
         # consensus-record-wait-min and consensus-record-wait-max: in the
         # config file and on the command line; printed in the message; in
@@ -848,13 +908,15 @@ class TestConsensusRecord(unittest.TestCase):
         self.assertLessEqual(wait, 6)
         self.assertIn('(The wait is drawn between 4 and 6 s: consensus-record-wait-min, consensus-record-wait-max)', log)
         self.assertIsNone(read_record(b))
-        # In force: the wait ends by itself, and a record is started
+        # In force: the wait ends by itself. (b is no producer of the
+        # chain: its record starts when it is one,
+        # test_restart_before_producer_waits_again.)
         deadline = time.time() + 20
-        while time.time() < deadline and 'The wait is over' not in read_log(b):
+        while time.time() < deadline and 'The wait of b is over' not in read_log(b):
             time.sleep(0.5)
-        self.assertIn('The wait is over: starting a consensus record for b, which signs as b from now on', read_log(b))
-        self.assertIsNotNone(read_record(b))
-        self.assertIsNotNone(read_record(b)[1])
+        self.assertIn('The wait of b is over. It is no producer of the chain as this node has it: its consensus record starts '
+                      'when it is one. (If the node is restarted before that, it waits again.)', read_log(b))
+        self.assertIsNone(read_record(b))
         with b.get('/native/admin/status', service='x-admin') as reply:
             reply.raise_for_status()
             self.assertNotIn('consensus-record-wait', reply.json())
@@ -876,7 +938,6 @@ class TestConsensusRecord(unittest.TestCase):
         b.shutdown()
 
         # The command line, over the file: no wait at all can be asked for
-        os.remove(os.path.join(b.dir, 'consensus-record'))
         b.extra_args += ['--consensus-record-wait-min', '0', '--consensus-record-wait-max', '0']
         offset = os.path.getsize(b.logpath)
         b.start()
@@ -885,8 +946,8 @@ class TestConsensusRecord(unittest.TestCase):
         log = read_log(b, offset)
         self.assertIn('consensus-record-wait-max is 0 s, below the default minimum of 300 s', log)
         self.assertIn('No consensus record for b on this chain. This node has had the name for 0 s, longer than the wait of a producer '
-                      'without a record (0 s): it starts a record now', log)
-        self.assertIsNotNone(read_record(b)[1])
+                      'without a record (0 s): the wait is over, and its record starts as soon as it is a producer of the chain', log)
+        self.assertIsNone(read_record(b))
         b.shutdown()
 
         # A maximum below the minimum: the node does not start, and says why

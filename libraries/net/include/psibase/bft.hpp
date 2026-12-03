@@ -591,6 +591,8 @@ namespace psibase::net
             _new_term_timer.cancel();
             producer_views[0].clear();
             producer_views[1].clear();
+            // (no BFT set: nothing is held for its peers' answers)
+            Base::recall_hold_over();
             return Base::set_producers(std::move(prods));
          }
          bool start_bft =
@@ -606,6 +608,33 @@ namespace psibase::net
          }
          bool new_producers  = !active_producers[0] || *active_producers[0] != *prods.first;
          bool need_view_sync = false;
+         // Whether this call makes the node a producer of a set that it
+         // was not a producer of before the call. The sets are compared
+         // by what they say (the algorithm, the names and their keys),
+         // not as objects: two heads with the same producers have two
+         // objects. Only that starts the time for its peers' answers
+         // again: see recall_holds.
+         bool recall_new_set = false;
+         if (this->_recall_open)
+         {
+            auto was_member_of = [&](const ProducerSet& set)
+            {
+               for (std::size_t group : {0, 1})
+               {
+                  if (active_producers[group] && !producer_views[group].empty() &&
+                      active_producers[group]->isProducer(self) &&
+                      active_producers[group]->algorithm == set.algorithm &&
+                      active_producers[group]->activeProducers == set.activeProducers)
+                     return true;
+               }
+               return false;
+            };
+            for (const auto& set : {prods.first, prods.second})
+            {
+               if (set && set->isProducer(self) && !was_member_of(*set))
+                  recall_new_set = true;
+            }
+         }
          if (start_bft || new_producers)
          {
             producer_views[0].clear();
@@ -668,21 +697,39 @@ namespace psibase::net
             }
          }
          // (A producer without a record that has not asked under this
-         // name yet asks now: see recall_holds.)
-         if (this->_recall_open && !this->_recall_asked && is_producer())
-            need_view_sync = true;
+         // name yet, or that is a producer of a set it was not in
+         // before, asks now: see recall_holds.)
+         if (this->_recall_open && is_producer())
+         {
+            if (!this->_recall_asked || recall_new_set)
+               need_view_sync = true;
+         }
+         else
+         {
+            // (no producer: nothing is held, and the time of a hold
+            // that was running is counted)
+            Base::recall_hold_over();
+         }
          if (need_view_sync)
          {
-            // A producer without a record asks first, and the time its
-            // peers have to answer counts from here: its first signature
-            // waits for it ("What this producer signed before", WHEN), so
-            // sync_current_term below signs nothing yet. For every other
-            // node the order is what it was.
+            // A producer without a record asks first: its first
+            // signature waits for the answers ("What this producer
+            // signed before", WHEN), so sync_current_term below signs
+            // nothing yet. For every other node the order is what it
+            // was. The time for the answers counts from here only if the
+            // node has become a producer of a set it was not in
+            // (recall_new_set), or has not asked yet. This is also
+            // reached when nothing of that kind happened: a fork switch
+            // between heads with equal sets, and every call during joint
+            // consensus (the condition on the second set above). Then
+            // the question is put again and the time that runs is left
+            // as it is.
             bool asks_first = this->_recall_open;
             if (asks_first)
             {
                network().multicast(RequestViewMessage{});
-               Base::recall_asked();
+               if (is_producer() && (!this->_recall_asked || recall_new_set))
+                  Base::recall_asked();
             }
             sync_current_term();
             if (!asks_first)
@@ -1516,13 +1563,23 @@ namespace psibase::net
       // becomes a producer or the set changes, and the peers answer with
       // all they hold; recall_holds). That is a fixed time after an
       // event of this chain, ten seconds: peers that do not answer do
-      // not make it longer, and nothing a peer sends starts it again. A
-      // change of the producer set while it runs asks again and counts
-      // again (each is a block made irreversible, not a message). It is
-      // not an option: it is not a judgement about the operator's
-      // network like the wait, only the time for a round trip, and a
-      // producer that is slower than that is told by its peers' later
-      // messages no more than it would be in any case.
+      // not make it longer, and nothing a peer sends starts it again. It
+      // counts again only when the node becomes a producer of a set it
+      // was not a producer of (set_producers, recall_new_set: the
+      // producers or the keys differ), not each time the sets are set:
+      // that happens at a fork switch between heads with equal sets,
+      // and every time they are set during joint consensus. A change of the set
+      // is in a block, which the leader of a view signs: no bare
+      // message of a peer does it, but a leader can, and forks with
+      // different sets can alternate. So all of it is bounded together:
+      // the time held since this producer was found without a record,
+      // over all the times it was asked, is no more than
+      // Base::recall_hold_limit (_recall_answer_time +
+      // _recall_sync_time); after that it signs.
+      // The time is not an option: it is not a judgement about the
+      // operator's network like the wait, only the time for a round
+      // trip, and a producer that is slower than that is told by its
+      // peers' later messages no more than it would be in any case.
       // The answer can name a block that the node does not have yet: it
       // is still syncing (the state in which it became a producer can be
       // far behind the head). Then the first signature waits for that
@@ -1568,6 +1625,9 @@ namespace psibase::net
             this->_recall_asked = now;
             network().multicast(RequestViewMessage{});
          }
+         // (the bound on all of it together: Base::recall_hold_limit)
+         if (now >= this->recall_hold_end())
+            return false;
          auto answered = *this->_recall_asked + this->_recall_answer_time;
          if (now < answered)
             return true;
@@ -1610,6 +1670,8 @@ namespace psibase::net
          if (state->order() <= best_prepared)
             return;
          view_info named{msg.data->term(), msg};
+         if (_recall_probe)
+            _recall_probe();
          if (!validate_view_change(state, named))
             return;
          PSIBASE_LOG(logger, warning)
@@ -1631,9 +1693,49 @@ namespace psibase::net
             _recall_pending.clear();
             return;
          }
+         // The caller is accepting a block (on_accept_block_header), and
+         // what is tried here must never cost that block. The look at
+         // the view change verifies signatures (chain().verify, which
+         // runs a service), and validate_view_change catches a
+         // runtime_error only. Whatever else comes out is caught here:
+         // the entry is gone (extract), and nothing was taken from it.
          if (auto node = _recall_pending.extract(arrived))
-            recall_own_view_change(node.mapped());
+            recall_guarded([&] { recall_own_view_change(node.mapped()); });
       }
+      // An attempt to take something back fails for itself only: not for
+      // the block or the message that it was made for. One thing passes:
+      // a consensus_failure, which is the node's halt and no failure of
+      // the attempt (the prepares that are taken are counted like
+      // prepares that arrive, and what follows from a quorum is the
+      // same; it is not an exception type so that no handler stops it).
+      template <typename F>
+      void recall_guarded(F&& attempt)
+      {
+         try
+         {
+            attempt();
+         }
+         catch (consensus_failure&)
+         {
+            throw;
+         }
+         catch (std::exception& e)
+         {
+            PSIBASE_LOG(logger, warning)
+                << "A view change of " << self.str()
+                << " that a peer holds could not be looked at, and nothing is taken from it: "
+                << e.what();
+         }
+         catch (...)
+         {
+            PSIBASE_LOG(logger, warning)
+                << "A view change of " << self.str()
+                << " that a peer holds could not be looked at, and nothing is taken from it";
+         }
+      }
+      // (a test makes the validation fail in a way that nothing here
+      // expects)
+      std::function<void()> _recall_probe;
       // \pre the block is one this node has, and the signer is a key of
       // the producer at that block (validate_producer)
       void recall_own_confirm(const BlockHeaderState* state,
@@ -1922,28 +2024,25 @@ namespace psibase::net
          // The test is "the committed block is not an ancestor of the
          // best prepared block", and is_ancestor answers no when it
          // cannot walk back from the prepared block because this node
-         // does not have it. A producer that read best_prepared back
-         // from its record can be without the block (its database is
-         // older than its record: _restored_prepared). For it every
-         // commit of a lower block that is not in its best chain (its
-         // database also kept blocks of a fork the chain left) would be a
-         // "consensus failure", at each start, on a chain where nothing
-         // is wrong. What cannot be told is not a failure: the alarm is
-         // raised only when the node has the prepared block and the
-         // committed one is not behind it.
+         // does not have it (a producer that read best_prepared back
+         // from its record, with a database older than the record:
+         // _restored_prepared). That case raises the failure too. It
+         // can be a false alarm (the committed block may be behind the
+         // prepared one), but the other possibility is the real one: a
+         // quorum committed B while this producer holds a quorum of
+         // prepares, possibly its own commit, for a block that does not
+         // descend from B, which is the evidence that the fault
+         // threshold was exceeded, and a node that went on would follow
+         // B without a word.
+         // A check that tells the two apart would be deferred: remember
+         // the commit that cannot be verified, and raise the failure
+         // when it can be decided (the commit index reaches the
+         // prepared block's height with another id there, or the
+         // prepared block arrives and does not link to the committed
+         // one). That is a change of its own and is not made here.
          if (state->order() < best_prepared &&
              !chain().is_ancestor(state->xid(), orderToXid(best_prepared)))
          {
-            if (!chain().get(orderToXid(best_prepared).id()))
-            {
-               PSIBASE_LOG(logger, warning)
-                   << "Block " << loggers::to_string(state->blockId())
-                   << " is committed outside the best chain, and the best prepared block "
-                   << loggers::to_string(orderToXid(best_prepared).id())
-                   << " is known from the consensus record only: whether the two are on one "
-                      "chain cannot be checked here";
-               return;
-            }
             PSIBASE_LOG(logger, critical)
                 << "Consensus failure: committing a block that that is not in the best "
                    "chain. This means that either there is a severe bug in the software, or "
@@ -2196,7 +2295,9 @@ namespace psibase::net
       void recv(peer_id peer, const SignedMessage<ViewChangeMessage>& msg)
       {
          auto saved_term = current_term;
-         recall_own_view_change(msg);
+         // (if this fails, the message is still a view change like any
+         // other)
+         recall_guarded([&] { recall_own_view_change(msg); });
          if (set_producer_view(msg))
          {
             check_view_change_threshold();
