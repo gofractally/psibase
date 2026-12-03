@@ -607,36 +607,92 @@ pub(crate) async fn websocket_session(
     }
     // Whether the execution side is ready for the next message.
     let mut reading = true;
+    // C++ `WebSocket::outbox`: what is to be written, in order. The
+    // connection is read while a message is being written, as Beast reads
+    // and writes one stream independently: two nodes that each write a
+    // message larger than the connection's buffers to the other (two
+    // producers forwarding the boot block to each other) would otherwise
+    // both wait for the other to read, for good.
+    let mut outbox: std::collections::VecDeque<(Message, Option<websocket::Written>)> =
+        std::collections::VecDeque::new();
+    // A message has been given to the stream and is not flushed yet
+    // (`Some(None)`: something without a completion, a pong).
+    let mut writing: Option<Option<websocket::Written>> = None;
+    // The execution side closed the socket: the close frame goes out when
+    // the outbox has (C++ `StateType::draining`).
+    let mut draining = false;
+    enum Step {
+        Command(Option<WsCommand>),
+        Flushed(bool),
+        Incoming(Option<Result<Message, tokio_tungstenite::tungstenite::Error>>),
+    }
     loop {
-        tokio::select! {
-            command = link.commands.recv() => match command {
-                Some(WsCommand::Message { data, binary, written }) => {
-                    let message = if binary {
-                        Message::Binary(data.into())
-                    } else {
-                        match String::from_utf8(data) {
-                            Ok(text) => Message::Text(text.into()),
-                            // A text message that is not UTF-8 cannot be
-                            // sent as one.
-                            Err(_) => continue,
-                        }
-                    };
-                    let sent = ws.send(message).await.is_ok();
-                    // The peer manager's write handler.
-                    if let Some(written) = written {
-                        written.done(sent);
-                    }
-                    if !sent {
-                        break;
+        if writing.is_none() {
+            if let Some((message, written)) = outbox.pop_front() {
+                // (The stream takes one message at a time: the last was
+                // flushed, so it is ready.)
+                if ws.start_send_unpin(message).is_err() {
+                    drop(written);
+                    break;
+                }
+                writing = Some(written);
+            } else if draining {
+                close(&mut ws).await;
+                return;
+            }
+        }
+        let is_writing = writing.is_some();
+        let step = tokio::select! {
+            step = std::future::poll_fn(|cx| {
+                use std::task::Poll;
+                if !draining {
+                    if let Poll::Ready(command) = link.commands.poll_recv(cx) {
+                        return Poll::Ready(Step::Command(command));
                     }
                 }
-                Some(WsCommand::ReadNext) => reading = true,
-                Some(WsCommand::Close) | None => {
-                    close(&mut ws).await;
-                    return;
+                if is_writing {
+                    if let Poll::Ready(result) = ws.poll_flush_unpin(cx) {
+                        return Poll::Ready(Step::Flushed(result.is_ok()));
+                    }
                 }
-            },
-            message = ws.next(), if reading => match message {
+                if reading {
+                    if let Poll::Ready(message) = ws.poll_next_unpin(cx) {
+                        return Poll::Ready(Step::Incoming(message));
+                    }
+                }
+                Poll::Pending
+            }) => step,
+            _ = stopped(&mut stop, CLOSING) => {
+                close(&mut ws).await;
+                break;
+            }
+        };
+        match step {
+            Step::Command(Some(WsCommand::Message { data, binary, written })) => {
+                let message = if binary {
+                    Message::Binary(data.into())
+                } else {
+                    match String::from_utf8(data) {
+                        Ok(text) => Message::Text(text.into()),
+                        // A text message that is not UTF-8 cannot be
+                        // sent as one.
+                        Err(_) => continue,
+                    }
+                };
+                outbox.push_back((message, written));
+            }
+            Step::Command(Some(WsCommand::ReadNext)) => reading = true,
+            Step::Command(Some(WsCommand::Close) | None) => draining = true,
+            Step::Flushed(sent) => {
+                // The peer manager's write handler.
+                if let Some(Some(written)) = writing.take() {
+                    written.done(sent);
+                }
+                if !sent {
+                    break;
+                }
+            }
+            Step::Incoming(message) => match message {
                 Some(Ok(Message::Text(text))) => {
                     reading = false;
                     let data = text.as_bytes().to_vec();
@@ -651,8 +707,8 @@ pub(crate) async fn websocket_session(
                 Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {
                     // The pong is queued; it goes out now, not with the
                     // next message.
-                    if ws.flush().await.is_err() {
-                        break;
+                    if writing.is_none() {
+                        writing = Some(None);
                     }
                 }
                 Some(Ok(Message::Close(_))) => {
@@ -685,10 +741,6 @@ pub(crate) async fn websocket_session(
                 }
                 None => break,
             },
-            _ = stopped(&mut stop, CLOSING) => {
-                close(&mut ws).await;
-                break;
-            }
         }
     }
     post(Box::new(move |node| websocket::on_closed(node, key)));

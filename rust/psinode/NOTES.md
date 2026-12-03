@@ -1441,11 +1441,12 @@ only peer (the Rust node dials it):
 | `h2` | `rsp`: itself just loaded over p2p; `h2` was connected before that (the `h` of `test_snapshot.py`) | the same |
 
 In `snapshot-cluster` (7 headers with the BFT proof, 23 parts) the
-same two, with the same results (1,109 rows). Not done: a C++ node that
-connects *to* the Rust node (no listener, plan T20), and a Rust producer
-(T23); neither is needed for serving. What the listener task must provide
-is only the accepted connection: `Node::connect(peer)` is all the sender
-needs.
+same two, with the same results (1,109 rows). Not done on that branch: a
+C++ node that connects *to* the Rust node, and a Rust producer; neither is
+needed for serving. Both were run later: a C++ node that dials in is
+served a snapshot ("Peers through services (T20)"), and by a Rust producer
+that signed the checkpoint itself ("Production with peers through
+services").
 
 **State signatures as a follower.** Unchanged code (`on_state_checksum`,
 `on_state_signature` are from T14); what T26 adds is the evidence above
@@ -1533,8 +1534,9 @@ existing crate; nothing in one was "fixed".
 
 ### Not verified
 
-* **Serving to a C++ node that connects *to* the Rust node.** The Rust
-  node has no listener; in every test it dialled the C++ node it served.
+* **Serving to a C++ node that connects *to* the Rust node** (on this
+  branch; verified since T20, "Peers through services (T20)"). The Rust
+  node had no listener; in every test it dialled the C++ node it served.
   The protocol is symmetric after the WebSocket upgrade, and the sender
   never depends on who dialled, so nothing is expected to change; but it
   was not run.
@@ -1914,8 +1916,8 @@ empty C++ node). `--phase through`: the C++ node got 216 blocks from the
 Rust node and nothing from anyone else, ended on the producer's last block
 with 1,221 rows of `service` and `native` byte-identical to the
 producer's, and logged nothing above info. In the single run the same thing was started 435 blocks behind: the C++ node behind `rs3` got 651 blocks, all with the producer's ids, but the script stopped the producer while `rs3` was still 5 blocks from the head, so that run's end-state comparison of the node behind it failed (its two failed checks; the script now waits). It does not work
-the other way round: the Rust node has no listener, so a C++ node cannot
-connect *to* it (plan T20). Getting here took two fixes, both found by
+the other way round on that branch: the Rust node had no listener, so a
+C++ node could not connect *to* it (it can since T20). Getting here took two fixes, both found by
 this test: the starved writes ("Threads") and "In the C++", 10.
 
 **7. `programs/psinode/tests/cross_engine.py`: cannot drive `psinode-rs`
@@ -2618,21 +2620,26 @@ Nothing beyond what a follower persists. In particular:
 
 ### Judgment calls (2026-12-02, nobody to ask)
 
-1. **The Rust producers dial.** The listener is T20, on another branch.
-   In the live phases a Rust node is given `--peer <socket of each C++
-   node>`; in the mixed clusters a C++ node that does not produce (the
-   hub) connects everybody, and two Rust producers talk through it
-   (routing envelopes). The acceptance text asks for a C++ node "dialled
-   by" the Rust node for this reason.
-2. **`psinode-http` and `psinode-net` are not touched** (the T20 worker
-   has them). The `nextTransaction` callback is added by wrapping the
-   callbacks the HTTP crate installed (`producer::watch_next_transaction`);
-   the native endpoints are given to `HttpConfig` through one line in
-   `src/http.rs` and a thread-local set by `run.rs`
-   (`producer::set_http_hooks`), so that `Http::prepare` keeps its
-   signature; `push_boot` reaches the node through a loan
-   (`producer::NodeLoan`: a pointer that is valid while the loop runs one
-   HTTP job; the one `unsafe` block of the crate's production code).
+1. **The Rust producers dialled** on the production branch, which had no
+   listener: in the phases `produce`, `produce-dev`, `produce-cft` and
+   `produce-bft` a Rust node is given `--peer <socket of each C++ node>`,
+   and in the mixed clusters a C++ node that does not produce (the hub)
+   connects everybody; two Rust producers talk through it (routing
+   envelopes). Those phases are kept as they were. Since the merge with
+   T20 a Rust producer's `--peer`s are x-peers' and peers dial it; the
+   phases `produce-peers`, `produce-cft-mesh` and `produce-bft-mesh` run
+   that ("Production with peers through services", the last section).
+2. **How the HTTP side reaches the node.** `push_boot` reaches the node
+   through a loan (`producer::NodeLoan`: a pointer that is valid while
+   the loop runs one HTTP job; the one `unsafe` block of the crate's
+   production code), because the HTTP server's callbacks are made before
+   the node exists. What the native endpoints and the database's
+   `nextTransaction` callback need is one value, `producer::HttpHooks`,
+   which `run.rs` makes and `Http::prepare` puts into the `HttpConfig`.
+   (On the production branch, which was not to touch `psinode-http`, the
+   callback was added by wrapping the installed callbacks from outside
+   and the hooks travelled in a thread-local; the merge removed both:
+   "Production with peers through services".)
 3. **Nothing is persisted that the C++ does not persist** (votes,
    `best_confirm`), and a stored state signature is not sent again after
    a restart: the brief says to find what the C++ persists and do exactly
@@ -2716,11 +2723,13 @@ BFT sets, BFT -> CFT, each with Rust producers in the old and the new set.
 ### Results (2026-12-02, final binary; logs `/tmp/psinode-rs-prod-build/live-fin-*.log`)
 
 All with `live/sync_live.py` against the frozen C++ reference, every node
-on a unix socket, the Rust node a debug build. A Rust node has no listener
-(T20 is another branch): **it dials the C++ nodes** (`--peer`); two Rust
-producers reach each other through a C++ node that does not produce (the
-hub). The numbers are those of the last run of each phase, all with the
-same binary (the earlier runs, and what each found, are in `PROGRESS.md`).
+on a unix socket, the Rust node a debug build. On that branch a Rust node
+had no listener: **it dials the C++ nodes** (`--peer`); two Rust producers
+reach each other through a C++ node that does not produce (the hub). The
+numbers are those of the last run of each phase on the production branch,
+all with the same binary (the earlier runs, and what each found, are in
+`PROGRESS.md`). The same phases with the merged binary, and the phases
+without the hub: "Production with peers through services".
 
 **`--phase produce --follow-seconds 60 --seed 20261211`: 39 checks, 0
 failed.** By acceptance item:
@@ -2893,10 +2902,10 @@ capture replays (7) and the snapshot tests (8) pass with it; clippy
 
 ### Not verified
 
-* A listener: no C++ node ever connected *to* a Rust producer; two Rust
-  producers were never neighbours. So forwarding of pending transactions
-  between two Rust producers was not seen working (through a C++ hub it
-  cannot: item 5 above).
+* (Verified since the merge with T20, "Production with peers through
+  services": C++ nodes that connect *to* a Rust producer, Rust producers
+  as direct neighbours, and a pending transaction forwarded between two
+  Rust producers.)
 * Production under load: the plan's workloads W1 to W3 "under load",
   `test_txqueue.py`, `block_size_limit.py`, `test_usage.py`,
   `cross_engine.py` were not run. The pushes of the phases are serial; a
@@ -2943,8 +2952,9 @@ What is left of the three tasks:
 3. PKCS #11 and the secrets file in the node (`pkcs11-module`,
    `passphrase-file`, `keys/unlock`, `keys/lock`, `keys/devices`): the
    library is `psinode-prover`; the node signs with software keys.
-4. With T20: Rust producers as neighbours of each other and of C++ nodes
-   that connect to them; `sync_live.py`'s hub then becomes optional.
+4. (Done by the merge with T20: Rust producers are neighbours of each
+   other and of C++ nodes that connect to them; `sync_live.py` has the
+   mixed clusters with and without the hub.)
 5. A decision for the owner, not a task: whether a producer should persist
    its vote (CFT) and `best_confirm` (BFT), and send a stored state
    signature again after a restart. The C++ does neither ("Production",
@@ -2973,7 +2983,8 @@ signed `StateChecksumMessage` of its own.
 
 (Branch `rust-node-peers`, from `01d7d7f2e`. What was read before it was
 built is the plan's 4.2-4.4 and the C++ named below; this section is what
-exists and what was run.)
+exists and what was run on that branch, where the node did not produce.
+With production merged in: the next section.)
 
 **A peer connection of the Rust node is a WebSocket that `x-peers` owns, as
 in the C++ node.** The node itself has no connector and no listener for
@@ -3258,7 +3269,8 @@ for `psinode`, `psinode-http`, `psinode-native`.
   reach the 4,096-message bound.
 * Two Rust nodes far apart in height where the one behind dials (snapshot
   serving Rust to Rust through x-peers): only Rust to C++ was run.
-* Block production (T23) on this path: the node does not produce.
+* (Block production on this path is verified since the merge: the next
+  section.)
 
 ### Existing files changed for T20
 

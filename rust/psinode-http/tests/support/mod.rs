@@ -72,7 +72,12 @@ fn read_loop(connection: Rc<dyn psinode_native::socket::ConnectionBase>, log: P2
     let next = connection.clone();
     connection.async_read(Box::new(move |message| match message {
         Some(data) => {
-            let hex: String = data.iter().map(|b| format!("{b:02x}")).collect();
+            // (A large message is recorded by its size and its type.)
+            let hex: String = if data.len() > 64 {
+                format!("large {} {:02x}", data.len(), data[0])
+            } else {
+                data.iter().map(|b| format!("{b:02x}")).collect()
+            };
             log.lock().unwrap().push(format!("message {} {hex}", next.socket()));
             // A message of type 62 is answered with one of type 61.
             if data.first() == Some(&62) {

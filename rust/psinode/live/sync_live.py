@@ -983,6 +983,45 @@ class Live(cc.Capture):
             ids.setdefault(int(m.group(1)[:8], 16), []).append(m.group(1))
         return ids
 
+    def silent_connections(self, node):
+        """The peer connections of a Rust node (from its log, per start of
+        the process) that were open for 20 s or more and on which it
+        received fewer than one message in 10 s: a connection that is open
+        and carries nothing. (On a live chain every connection carries at
+        least the blocks and the route updates.) Returns (connections
+        looked at, [(start, peer id, seconds open, messages received)])."""
+        looked, silent = 0, []
+        segments, current = [], []
+        for line in self.node_log(node).splitlines():
+            if ']: Storage size ' in line and current:
+                segments.append(current)
+                current = []
+            current.append(line)
+        segments.append(current)
+        for index, lines in enumerate(segments):
+            opened, closed, received, last = {}, {}, {}, None
+            for line in lines:
+                m = re.match(r'\[(\S+)\] \[(?:info|debug)\] \[p2p\] \[peer (\d+)\][^:]*: (Connected|Disconnected|Received message)', line)
+                t = parse_time(line[1:].split(']')[0]) if line.startswith('[') else None
+                if t is not None:
+                    last = t
+                if not m:
+                    continue
+                peer = int(m.group(2))
+                if m.group(3) == 'Connected':
+                    opened[peer] = t
+                elif m.group(3) == 'Disconnected':
+                    closed[peer] = t
+                else:
+                    received[peer] = received.get(peer, 0) + 1
+            for peer, t0 in opened.items():
+                seconds = (closed.get(peer) or last or t0) - t0
+                if seconds >= 20:
+                    looked += 1
+                    if received.get(peer, 0) < seconds / 10:
+                        silent.append((index, peer, round(seconds), received.get(peer, 0)))
+        return looked, silent
+
     def rs_complaints(self, node):
         return [line for line in self.node_log(node).splitlines()
                 if re.search(r'\] \[(warning|error|critical)\]', line) and NOT_IMPLEMENTED not in line]
@@ -2173,6 +2212,9 @@ class Live(cc.Capture):
                 for line in other_lines[:8]:
                     self.note('%s: %s' % (n.hostname, line[:300]))
             else:
+                looked, silent = self.silent_connections(n)
+                self.check(not silent, '%s: none of its %d peer connections that were open for 20 s or more went silent%s'
+                           % (n.hostname, looked, '' if not silent else ': (start, peer, seconds open, messages received) %s' % silent[:6]))
                 lines = [line for line in self.rs_complaints(n) if 'Could not open p2p connection' not in line]
                 self.note('%s: %d lines above info (without failed dials)' % (n.hostname, len(lines)))
                 for line in lines[:6]:
@@ -2624,6 +2666,9 @@ class Live(cc.Capture):
                 self.note('%s: %s' % (name, line[:300]))
             self.report.setdefault('link_lines', {})[name] = link[:40]
         for name, n in rust_nodes:
+            looked, silent = self.silent_connections(n)
+            self.check(not silent, '%s: none of its %d peer connections that were open for 20 s or more went silent%s'
+                       % (name, looked, '' if not silent else ': (start, peer, seconds open, messages received) %s' % silent[:6]))
             lines = self.rs_complaints(n)
             self.note('%s: %d lines above info' % (name, len(lines)))
             for line in lines[:6]:

@@ -701,3 +701,36 @@ Scratch: `/tmp/psinode-rs-merge2-*` (build and run logs in
    the C++ tests do), Rust diallers have `--peer`. A C++ node with live
    `--peer`s may not shut down (T20 notes, "In the C++"), and the mesh
    phases stop and restart leaders.
+8. **Found by `produce-bft-mesh` (first run, binary 1): two Rust nodes
+   that write a large message to each other at the same moment stop
+   talking for good.** `psinode-http`'s `websocket_session` wrote a
+   message with `ws.send(..).await` inside its loop and did not read
+   meanwhile. In the mesh the Rust producers rb and rc both forwarded the
+   11 MB boot block to each other at 00:09:27: each waited for the other
+   to read; the connection stayed open and carried nothing for 4 minutes
+   (until rc was restarted). Nothing failed in that run (126 of 126; the
+   only trace: 8 "Wrong message type" on C++ node cc, which was relaying
+   the two nodes' forwarded transactions), and the same had happened in
+   `produce-cft-mesh` (66 of 66). Neither branch could see it: it needs
+   two Rust nodes that are neighbours and both have the block (T20 had no
+   producers; production had no Rust neighbours). Fixed: the session has
+   an outbox and reads while a message is being flushed (C++: Beast reads
+   and writes independently). Offline test
+   `two_nodes_that_write_a_large_message_to_each_other_at_once_both_get_it`
+   (`psinode-http/tests/p2p.rs`: fails in 20 s without the fix, passes in
+   5 s with it). The mixed-cluster and `produce-peers` phases now check
+   every peer connection of every Rust node for silence (open 20 s or
+   more, fewer than one message received per 10 s); on the logs of the
+   runs with binary 1 the check names exactly rb's and rc's connection in
+   both mesh runs.
+
+## Runs
+
+Binary 1 (the merge commit `8112277e4`; logs in
+`/tmp/psinode-rs-merge2-build/binary1/`): `through` 6 of 6, `single` 32
+of 32, `bad` 34 of 34, `cluster` 17 of 17, `produce-peers` 48 of 48,
+`produce-cft-mesh` 66 of 66, `produce-bft-mesh` 126 of 126 (with finding
+8 present in the two mesh runs). `kill` was stopped for the rebuild.
+
+Binary 2 (with the fix of finding 8): every phase is run again; results
+below as they come.

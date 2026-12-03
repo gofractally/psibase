@@ -131,6 +131,55 @@ fn a_connection_x_peers_opens_is_handed_to_both_peer_managers() {
     assert_eq!(log(&a).iter().filter(|l| l.starts_with("end ")).count(), 1);
 }
 
+/// Two nodes that each write a message far larger than the connection's
+/// buffers to the other at the same moment (two producers that both
+/// forward the boot block to each other): each must read while it
+/// writes. A connection that only reads between two writes stops for
+/// good here, both ends waiting for the other to read.
+#[test]
+fn two_nodes_that_write_a_large_message_to_each_other_at_once_both_get_it() {
+    let (Some(a), Some(b)) = (p2p_node("p2p-big-a"), p2p_node("p2p-big-b")) else {
+        return;
+    };
+    let url = b.sock.to_str().unwrap().to_string();
+    let body = format!(r#"{{"url":"{url}"}}"#);
+    let reply = a.exchange(&post("x-peers", "/connect", "application/json", body.as_bytes())).unwrap();
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    for node in [&a, &b] {
+        node.eventually("the peer manager has the connection and the peer's InitMessage", || {
+            let log = log(node);
+            log.iter().any(|l| l.starts_with("connect ")) && log.iter().any(|l| l.ends_with(" 0100000000"))
+        });
+    }
+    const SIZE: usize = 12 * 1024 * 1024;
+    for node in [&a, &b] {
+        node.on_node(|_| {
+            CONNECTIONS.with(|c| {
+                let c = c.borrow();
+                // Two large ones and a small one behind them.
+                c[0].async_write(vec![60; SIZE], None);
+                c[0].async_write(vec![59; SIZE], None);
+                c[0].async_write(vec![58, 7], None);
+            });
+        });
+    }
+    for node in [&a, &b] {
+        node.eventually("both large messages and the one behind them arrived, in order", || {
+            let got: Vec<String> = log(node)
+                .into_iter()
+                .filter(|l| l.contains(" large ") || l.ends_with(" 3a07"))
+                .map(|l| l.split_once(' ').unwrap().1.split_once(' ').unwrap().1.to_string())
+                .collect();
+            got == [format!("large {SIZE} 3c"), format!("large {SIZE} 3b"), "3a07".to_string()]
+        });
+    }
+    // The connection still works in both directions afterwards.
+    a.on_node(|_| CONNECTIONS.with(|c| c.borrow()[0].async_write(vec![62, 9], None)));
+    a.eventually("a's manager read b's answer", || log(&a).iter().any(|l| l.ends_with(" 3d09")));
+    a.on_node(|_| CONNECTIONS.with(|c| c.borrow_mut().clear()));
+    b.on_node(|_| CONNECTIONS.with(|c| c.borrow_mut().clear()));
+}
+
 #[test]
 fn a_dial_that_fails_is_reported_and_leaves_nothing() {
     let Some(a) = p2p_node("p2p-fail") else {
