@@ -7,7 +7,12 @@ import { TokenSelect } from "@/components/token-select";
 
 import { useFoundToken } from "@/hooks/use-tokens";
 import { useWallet } from "@/hooks/use-wallet";
-import { isZero, normalizeAmount } from "@/lib/decimal";
+import {
+    isZero,
+    normalizeAmount,
+    notAnAmount,
+    plainAmount,
+} from "@/lib/decimal";
 import { buildRequestLink } from "@/lib/request-link";
 import {
     TOKEN_NAME_PATTERN,
@@ -79,17 +84,10 @@ export const Request = () => {
     if (typed !== "") {
         const normalized =
             precision === undefined
-                ? /^\d{1,20}(\.\d{1,18})?$/.test(typed)
-                    ? typed
-                    : null
+                ? plainAmount(typed)
                 : normalizeAmount(typed, precision);
         if (normalized === null) {
-            amountError =
-                precision === undefined
-                    ? "Enter a number."
-                    : precision === 0
-                      ? "Enter a whole number."
-                      : `Enter a number with at most ${precision} decimal places.`;
+            amountError = notAnAmount(typed, precision);
         } else if (isZero(normalized)) {
             amountError = "Enter more than zero.";
         } else {
