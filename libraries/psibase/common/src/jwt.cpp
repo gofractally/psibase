@@ -37,20 +37,25 @@ namespace psibase
       std::string_view encoded_signature = token.substr(end_payload + 1, std::string::npos);
       std::string_view signing_input     = token.substr(0, end_payload);
 
+      // A token comes from outside (a cookie, a header): text that is not
+      // base64url is not a token, never an abort. A request that carried
+      // one was once answered 500 whatever it asked for
+      // (gofractally/psibase#2383).
       Checksum256 mac       = hmacSha256(key, signing_input);
-      auto        signature = fromBase64Url(encoded_signature);
-      if (signature.size() != mac.size() ||
-          std::memcmp(signature.data(), mac.data(), mac.size()) != 0)
+      auto        signature = tryFromBase64Url(encoded_signature);
+      if (!signature || signature->size() != mac.size() ||
+          std::memcmp(signature->data(), mac.data(), mac.size()) != 0)
          return std::nullopt;
 
       token_header header;
-      auto         headerText = fromBase64Url(encoded_header);
-      if (!psio::decode_json_checked(psio::ijson{}, std::span<const char>{headerText}, header)
+      auto         headerText = tryFromBase64Url(encoded_header);
+      if (!headerText ||
+          !psio::decode_json_checked(psio::ijson{}, std::span<const char>{*headerText}, header)
                .ok() ||
           header != token_header{})
          return std::nullopt;
 
-      return fromBase64Url(encoded_payload);
+      return tryFromBase64Url(encoded_payload);
    }
    std::string encodeJWT(const JWTKey& key, std::string_view token)
    {

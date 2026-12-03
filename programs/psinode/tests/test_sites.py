@@ -243,6 +243,51 @@ class TestSites(unittest.TestCase):
         a.wait(new_block())
         self.assertEqual(policy('/index.html'), ('foo home, new', site))
 
+    # A session cookie that is no token is no session, not an error
+    # (gofractally/psibase#2383): every request with one was once answered 500.
+    @testutil.psinode_test
+    def test_session_cookie_that_is_no_token(self, cluster):
+        a = cluster.complete(*testutil.generate_names(1))[0]
+        a.boot(packages=['Minimal', 'Explorer', 'Sites'])
+        apps = TestPackage('Apps', '1.0.0').depends('Sites')
+        apps.service('foo', data={'index.html': 'foo home'})
+        with tempfile.TemporaryDirectory() as dir:
+            make_package_repository(dir, [apps])
+            a.install(['Apps'], sources=[dir])
+        a.wait(new_block())
+
+        garbage = ['abc.def.ghi', 'x', 'a..b', '%%%.%%%.%%%', 'a.b.c.d', 'A' * 2000,
+                   'eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.e30.AAAA']
+        for value in garbage:
+            for cookie in ['__Host-SESSION=' + value, '__Secure-VISITOR=' + value,
+                           '__Host-SESSION=%s; __Secure-VISITOR=%s' % (value, value)]:
+                with a.get('/index.html', 'foo', headers={'Cookie': cookie}) as reply:
+                    self.assertEqual(reply.status_code, 200, cookie[:60])
+                    self.assertEqual(reply.text, 'foo home')
+            with a.get('/common/tapos/head', 'foo', headers={'Authorization': 'Bearer ' + value}) as reply:
+                self.assertNotEqual(reply.status_code, 500, value[:40])
+
+        # With the gate on, such a visitor is a signed-out visitor: sent to sign in, or refused, never 500
+        with a.put('/identity_gate', service='x-http', json={'required': True}) as reply:
+            reply.raise_for_status()
+        visit = dict(NAVIGATE)
+        visit['Sec-Fetch-Mode'] = 'navigate'
+        for value in garbage:
+            cookie = {'Cookie': '__Host-SESSION=' + value}
+            with a.get('/index.html', 'foo', headers=dict(visit, **cookie), allow_redirects=False) as reply:
+                self.assertEqual(reply.status_code, 302, value[:40])
+                self.assertIn('/sign-in.html', reply.headers['Location'])
+            with a.get('/index.html', 'foo', headers=cookie, allow_redirects=False) as reply:
+                self.assertEqual(reply.status_code, 401, value[:40])
+        # ... and the last step of sign-in does not set as a session what is not of a token's form
+        origin = 'https://supervisor.%s' % a.hostname
+        for value in ['abc', 'a b.c.d', 'a..b', 'a.b.c.d', '']:
+            with a.post('/common/accept-session', 'foo', data={'token': value, 'path': '/', 'maxAge': '60'}, headers={'Origin': origin}) as reply:
+                self.assertEqual(reply.status_code, 400, value)
+                self.assertNotIn('Set-Cookie', reply.headers)
+        with a.post('/common/accept-session', 'foo', data={'token': 'abc.def.ghi', 'path': '/', 'maxAge': '60'}, headers={'Origin': origin}) as reply:
+            self.assertEqual(reply.status_code, 200)
+
     @testutil.psinode_test
     def test_tokens_transfer_prompt(self, cluster):
         # An app's transfer is confirmed on a page of the tokens site, shown by the supervisor
