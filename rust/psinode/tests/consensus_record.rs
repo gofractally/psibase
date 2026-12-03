@@ -98,6 +98,8 @@ struct Script {
     dir: tempfile::TempDir,
     node: Option<Node>,
     genesis: SignedBlock,
+    /// `--skip-consensus-record-wait` for the next start
+    skip_wait: bool,
 }
 
 impl Script {
@@ -121,6 +123,7 @@ impl Script {
             dir,
             node: None,
             genesis,
+            skip_wait: false,
         };
         script.start(OpenMode::CreateNew, "b");
         script
@@ -134,6 +137,7 @@ impl Script {
         )
         .unwrap();
         let mut node = Node::new(chain).unwrap();
+        node.cft.record.skip_wait = self.skip_wait;
         node.set_producer_id(account(name)).unwrap();
         node.connect(PEER).unwrap();
         self.node = Some(node);
@@ -645,6 +649,7 @@ fn a_producer_without_a_record_on_an_existing_chain_signs_nothing_at_first() {
         dir,
         node: Some(node),
         genesis: bft_genesis(),
+        skip_wait: false,
     };
     let genesis = script.genesis.clone();
     let root = script.block(&genesis);
@@ -797,4 +802,130 @@ fn a_name_that_is_not_a_producer_gets_its_record_at_once() {
     // while a name that is one waits
     script.restart_as("c");
     assert!(script.node().cft.record.abstain_until.is_some());
+}
+
+/// A node that has the chain before it has its producer name `b`, which is
+/// a producer of the chain and has no record: what `prepare` does with the
+/// node's record state before the name is given (the test chain is not
+/// stored, so this is how a producer comes to look for its record on a
+/// chain that exists).
+fn producer_without_a_record(prepare: impl FnOnce(&mut Node)) -> (Script, Checksum256) {
+    common::record_log();
+    let dir = tempfile::tempdir().unwrap();
+    let (system_context, _shared) = open(dir.path(), OpenMode::CreateNew);
+    let chain = ForkDb::new_for_test(
+        system_context,
+        Box::new(|prev, _block| Ok(prev.revision.clone().expect("the block before was executed"))),
+    )
+    .unwrap();
+    let mut node = Node::new(chain).unwrap();
+    node.connect(PEER).unwrap();
+    let mut script = Script {
+        dir,
+        node: Some(node),
+        genesis: bft_genesis(),
+        skip_wait: false,
+    };
+    let genesis = script.genesis.clone();
+    let root = script.block(&genesis);
+    prepare(script.node());
+    script.node().set_producer_id(account("b")).unwrap();
+    (script, root)
+}
+
+fn warnings() -> Vec<String> {
+    common::logged()
+        .into_iter()
+        .filter(|(level, _, _)| *level == log::Level::Warn)
+        .map(|(_, _, text)| text)
+        .collect()
+}
+
+/// How long a producer without a record waits: a time drawn for each start,
+/// between five and ten minutes; the warning says how long, until when, and
+/// how to end it.
+#[test]
+fn the_wait_of_a_producer_without_a_record() {
+    // As the node draws it: in the range, and not the same at every start
+    let mut waits = Vec::new();
+    for _ in 0..6 {
+        let before = std::time::Instant::now();
+        let (mut script, _) = producer_without_a_record(|_| {});
+        let wait = script.node().cft.record.abstain_until.unwrap() - before;
+        assert!(wait >= std::time::Duration::from_secs(300), "{wait:?}");
+        assert!(wait <= std::time::Duration::from_secs(601), "{wait:?}");
+        waits.push(wait.as_secs());
+    }
+    assert!(waits.iter().any(|w| *w != waits[0]), "{waits:?}");
+
+    // With the draw and the bounds chosen
+    let before = std::time::Instant::now();
+    let (mut script, root) = producer_without_a_record(|node| {
+        node.cft.record.wait_min = std::time::Duration::from_millis(400);
+        node.cft.record.wait_max = std::time::Duration::from_millis(800);
+        node.cft.record.draw_wait = |min, max| {
+            assert_eq!((min.as_millis(), max.as_millis()), (400, 800));
+            min + (max - min) / 4
+        };
+    });
+    let until = script.node().cft.record.abstain_until.unwrap();
+    assert!(until >= before + std::time::Duration::from_millis(500));
+    assert!(until <= std::time::Instant::now() + std::time::Duration::from_millis(500));
+    let warned = warnings();
+    let text = warned
+        .iter()
+        .find(|text| text.starts_with("No consensus record for b on an existing chain: "))
+        .unwrap();
+    assert!(text.contains("It signs nothing for 0 s, until 20"), "{text}");
+    assert!(
+        text.ends_with("Z, and then starts a record. If this producer has signed nothing that is still undecided, restart the node with --skip-consensus-record-wait to end the wait now"),
+        "{text}"
+    );
+
+    // Nothing is signed before the wait is over
+    let (b1, _) = siblings(&root);
+    script.enter_view(2);
+    let id1 = script.block(&b1);
+    assert!(!script.prepared_by_me(&id1));
+    assert_eq!(common::logged().iter().filter(|(_, _, text)| text.starts_with("Signed ")).count(), 0);
+    assert_eq!(script.writes(), 1, "the file was given its chain, and nothing else");
+    // and then a record is started and the producer signs
+    std::thread::sleep(until.saturating_duration_since(std::time::Instant::now()) + std::time::Duration::from_millis(20));
+    let b2 = block(&id1, 4, 2, "c", 0);
+    let id2 = script.block(&b2);
+    assert!(script.prepared_by_me(&id2));
+    assert!(script.node().cft.record.abstain_until.is_none());
+    assert!(common::logged()
+        .iter()
+        .any(|(level, _, text)| *level == log::Level::Info && text == "The wait is over: starting a consensus record for b"));
+}
+
+/// The operator's word that the producer has signed nothing that is still
+/// undecided ends the wait; with a record there is nothing to skip.
+#[test]
+fn the_wait_of_a_producer_without_a_record_can_be_skipped() {
+    let (mut script, root) = producer_without_a_record(|node| node.cft.record.skip_wait = true);
+    assert!(script.node().cft.record.abstain_until.is_none());
+    assert!(script.node().cft.record.saved.is_some());
+    assert!(warnings().contains(
+        &"No consensus record for b on an existing chain. --skip-consensus-record-wait was given: it signs without waiting, on its operator's word that it has signed nothing that is still undecided"
+            .to_string()
+    ));
+    let (b1, b2) = siblings(&root);
+    script.enter_view(2);
+    let id1 = script.block(&b1);
+    assert!(script.prepared_by_me(&id1));
+
+    // With a record: the option does nothing, and the log says so
+    script.skip_wait = true;
+    script.restart();
+    assert!(script.node().cft.record.skip_wait);
+    assert!(warnings().contains(
+        &"--skip-consensus-record-wait was given, but b has a consensus record: there is no wait to skip, and the record holds"
+            .to_string()
+    ));
+    assert_eq!(script.node().bft.best_confirm.2, id1);
+    script.enter_view(2);
+    let id2 = script.block(&b2);
+    assert!(!script.prepared_by_me(&id2));
 }

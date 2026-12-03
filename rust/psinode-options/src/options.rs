@@ -456,6 +456,26 @@ fn command_only_options() -> Vec<OptionDescription> {
     ]
 }
 
+/// `--skip-consensus-record-wait` (C++ `psinode`, `add_cmdonly`): a
+/// producer that finds no consensus record on an existing chain signs at
+/// once instead of waiting 5 to 10 minutes. Command line only: it is the
+/// operator's word about one start, and left in a config file it would
+/// skip the wait after a record that is lost later. (The C++ shows it in
+/// `--help`; here it is not in the help text, which is compared with the
+/// help of the C++ build the fixtures were taken from.)
+fn consensus_record_options() -> Vec<OptionDescription> {
+    let mut o = option(
+        "skip-consensus-record-wait",
+        "",
+        switch(None),
+        "A producer that finds no consensus record on an existing chain signs at once instead of waiting 5 to 10 minutes. Only if it has signed nothing that is still undecided. Command line only",
+    );
+    // (by its whole name only, so that no abbreviation of another option
+    // changes its meaning against the C++ build of the fixtures)
+    o.exact_only = true;
+    vec![o]
+}
+
 /// The options of this node only, not of the chain: every engine computes
 /// the same results, so a config file should not pin one (C++
 /// `engine_opts`)
@@ -554,6 +574,7 @@ pub fn rust_only_help() -> String {
 pub fn command_line_options() -> OptionsDescription {
     let mut d = common_options();
     d.options.extend(command_only_options());
+    d.options.extend(consensus_record_options());
     d.add_all(&engine_options());
     d.options.extend(legacy_options());
     d.add_all(&rust_only_options());
@@ -661,6 +682,9 @@ pub struct Options {
     pub vm_engine: Option<String>,
     /// `--debug-services` was given
     pub debug_services: bool,
+    /// `--skip-consensus-record-wait` was given (on the command line: the
+    /// config file does not have it)
+    pub skip_consensus_record_wait: bool,
     /// `logger.<name>.<option>` of the config file, in order of name
     pub loggers: Vec<(String, String)>,
     /// What the node does not know and the services get
@@ -909,6 +933,7 @@ fn notify(vm: &VariablesMap, env: &Environment, out: &mut Options) -> Result<(),
             out.given.push(name.to_string());
         }
         match name {
+            "skip-consensus-record-wait" => out.skip_consensus_record_wait = true,
             "artifacts" => out.rust.artifacts = Some(text(name)),
             "dump-dbs" => out.rust.dump_dbs = parse_dbs(&text(name)).unwrap_or_default(),
             "dump-state" => out.rust.dump_state = Some(text(name)),
@@ -1050,6 +1075,7 @@ fn new_options(database: String) -> Options {
         usage_flush_interval: 0,
         vm_engine: None,
         debug_services: false,
+        skip_consensus_record_wait: false,
         loggers: Vec::new(),
         service: ServiceConfig::default(),
         command_line: Vec::new(),
@@ -1250,6 +1276,11 @@ mod tests {
             read(&["db", "--database-s", "flush"]).unwrap().database_sync,
             "flush"
         );
+        // The operator's word about one start: on the command line, not
+        // in the config file
+        assert!(!read(&["db"]).unwrap().skip_consensus_record_wait);
+        assert!(read(&["db", "--skip-consensus-record-wait"]).unwrap().skip_consensus_record_wait);
+        assert!(config_file_options().options.iter().all(|o| o.long_name != "skip-consensus-record-wait"));
         // Not in the help, not in the config file
         assert!(!help_text().contains("status-interval"));
         assert!(config_file_options().options.iter().all(|o| !o.exact_only));

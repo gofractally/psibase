@@ -60,6 +60,8 @@ fn main() -> ExitCode {
         }
         Outcome::Run(options) => options,
     };
+    // The operator's word about this start (consensus_record.rs)
+    psinode::consensus_record::set_skip_wait(options.skip_consensus_record_wait);
     let vm_engine = std::env::var("PSIBASE_VM_ENGINE").ok();
     let debug = std::env::var("PSIBASE_DEBUG_SERVICES").ok();
     let startup = match psinode::startup::prepare(&options, &env.current_dir, vm_engine.as_deref(), debug.as_deref()) {

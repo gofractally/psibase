@@ -1347,8 +1347,14 @@ impl Node {
         // tries again.
         if self.is_producer(self.self_) && !self.save_consensus_record() {
             if self.is_view_outdated() {
-                self.bft.sync_term_timer =
-                    Some(std::time::Instant::now() + std::time::Duration::from_secs(30));
+                // (A producer that is waiting because it has no record
+                // announces its view when the wait is over.)
+                self.bft.sync_term_timer = Some(
+                    self.cft
+                        .record
+                        .abstain_until
+                        .unwrap_or_else(|| std::time::Instant::now() + std::time::Duration::from_secs(30)),
+                );
             }
             return Ok(());
         }

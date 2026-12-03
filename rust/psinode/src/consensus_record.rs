@@ -691,9 +691,66 @@ pub struct RecordState {
     /// the chain exists; until then it signs nothing
     /// ([`Node::load_consensus_record`]).
     pub abstain_until: Option<std::time::Instant>,
-    /// C++ `_missing_record_wait`: longer than the election timeout (cft, 3
-    /// to 6 s) and the view timeout (bft, 10 s) as they start out.
-    pub missing_record_wait: std::time::Duration,
+    /// How long: a time drawn once for each start and producer, uniformly
+    /// between these two ([`MISSING_RECORD_WAIT_MIN`],
+    /// [`MISSING_RECORD_WAIT_MAX`]).
+    pub wait_min: std::time::Duration,
+    pub wait_max: std::time::Duration,
+    /// (a field so that a test can choose the draw)
+    pub draw_wait: fn(std::time::Duration, std::time::Duration) -> std::time::Duration,
+    /// `--skip-consensus-record-wait` ([`set_skip_wait`]): the operator
+    /// asserts that this producer has signed nothing that is still
+    /// undecided, and the wait is not made.
+    pub skip_wait: bool,
+}
+
+/// How long a producer that finds no record on an existing chain signs
+/// nothing: between these two, drawn for each start. Minutes, so that an
+/// operator has the time to look and decide (and to end the wait);
+/// random, so that producers that were restarted together do not all
+/// resume at one instant. (C++ `blocknet::missing_record_wait_min`, `_max`.)
+pub const MISSING_RECORD_WAIT_MIN: std::time::Duration = std::time::Duration::from_secs(300);
+pub const MISSING_RECORD_WAIT_MAX: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// The option that ends the wait. Command line only, so that it holds for
+/// the start it was given on and cannot be left in a config file to skip
+/// the wait after a record that is lost later.
+pub const SKIP_WAIT_OPTION: &str = "--skip-consensus-record-wait";
+
+static SKIP_WAIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// What `main` does with `--skip-consensus-record-wait`, before the node
+/// is made. (A process-wide switch: it is the operator's word about this
+/// start of this process.)
+pub fn set_skip_wait(skip: bool) {
+    SKIP_WAIT.store(skip, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn draw_wait(min: std::time::Duration, max: std::time::Duration) -> std::time::Duration {
+    let lo = min.as_millis() as u64;
+    let hi = (max.as_millis() as u64).max(lo);
+    std::time::Duration::from_millis(rand::random_range(lo..=hi))
+}
+
+/// `2026-12-02T19:40:32Z` of seconds since 1970.
+fn utc_text(seconds: u64) -> String {
+    let (days, rest) = (seconds / 86400, seconds % 86400);
+    // (days to a date: the proleptic Gregorian calendar, eras of 400 years)
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
 }
 
 impl Default for RecordState {
@@ -708,7 +765,10 @@ impl Default for RecordState {
             proof_next_prepares: None,
             restored_prepared: Checksum256::default(),
             abstain_until: None,
-            missing_record_wait: std::time::Duration::from_secs(30),
+            wait_min: MISSING_RECORD_WAIT_MIN,
+            wait_max: MISSING_RECORD_WAIT_MAX,
+            draw_wait,
+            skip_wait: SKIP_WAIT.load(std::sync::atomic::Ordering::Relaxed),
         }
     }
 }
@@ -934,12 +994,17 @@ impl Node {
     ///   were kept, or a node whose record was lost (a restored backup, a
     ///   deleted file, a record of another chain). They cannot be told
     ///   apart, and the second may have signed things it no longer knows.
-    ///   Nothing makes that safe; what is done is to sign nothing for
-    ///   `missing_record_wait`, so that a vote or a prepare it gave just
-    ///   before it stopped has been counted or has timed out before it
-    ///   signs again. Whether such a producer should rather stay silent
-    ///   until its operator says so is a decision for the operator of the
-    ///   network.
+    ///   It signs nothing for a while (`abstain_until`), so that what it
+    ///   signed just before it stopped has been counted or has timed out,
+    ///   and so that its operator can look. While it waits it follows the
+    ///   chain as any node does. Then it starts a record and signs. The
+    ///   operator can end the wait at once (`skip_wait`).
+    ///
+    /// What this does not make safe: more than a third of the producers of
+    /// a BFT set, or a majority of a CFT set, restarted together without
+    /// records. While they all wait the view (the term) does not advance,
+    /// so what they signed before is as undecided at the end of the wait
+    /// as it was at the start.
     fn apply_consensus_record(&mut self) {
         self.cft.record.applied = true;
         let found = self
@@ -950,19 +1015,39 @@ impl Node {
             .and_then(|store| store.find(self.self_))
             .cloned();
         match found {
-            Some(record) => self.restore_record_of_self(record),
+            Some(record) => {
+                self.restore_record_of_self(record);
+                if self.cft.record.skip_wait {
+                    log::warn!(
+                        target: "consensus",
+                        "{SKIP_WAIT_OPTION} was given, but {} has a consensus record: there is no wait to skip, and the record holds",
+                        self.self_
+                    );
+                }
+            }
             None if !self.is_producer_of_chain() => {
                 log::info!(target: "consensus", "New consensus record for {}: it is not a producer now", self.self_);
                 self.save_consensus_record();
             }
-            None => {
-                let wait = self.cft.record.missing_record_wait;
-                self.cft.record.abstain_until = Some(std::time::Instant::now() + wait);
+            None if self.cft.record.skip_wait => {
                 log::warn!(
                     target: "consensus",
-                    "No consensus record for {} on an existing chain: what it signed before, if anything, is not known. It signs nothing for {} s",
+                    "No consensus record for {} on an existing chain. {SKIP_WAIT_OPTION} was given: it signs without waiting, on its operator's word that it has signed nothing that is still undecided",
+                    self.self_
+                );
+                self.save_consensus_record();
+            }
+            None => {
+                let wait = (self.cft.record.draw_wait)(self.cft.record.wait_min, self.cft.record.wait_max);
+                self.cft.record.abstain_until = Some(std::time::Instant::now() + wait);
+                let end = std::time::SystemTime::now() + wait;
+                let end = end.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                log::warn!(
+                    target: "consensus",
+                    "No consensus record for {} on an existing chain: what it signed before, if anything, is not known. It signs nothing for {} s, until {}, and then starts a record. If this producer has signed nothing that is still undecided, restart the node with {SKIP_WAIT_OPTION} to end the wait now",
                     self.self_,
-                    wait.as_secs()
+                    wait.as_secs(),
+                    utc_text(end)
                 );
             }
         }
@@ -1018,7 +1103,7 @@ impl Node {
                 return false;
             }
             self.cft.record.abstain_until = None;
-            log::info!(target: "consensus", "Starting a consensus record for {}", self.self_);
+            log::info!(target: "consensus", "The wait is over: starting a consensus record for {}", self.self_);
         }
         let mut record = ConsensusRecord {
             producer: self.self_,
@@ -1064,6 +1149,23 @@ mod tests {
 
     fn hex(bytes: &[u8]) -> String {
         psio::hex::to_hex(bytes).to_uppercase()
+    }
+
+    #[test]
+    fn the_time_a_wait_ends_is_written_as_utc() {
+        assert_eq!(utc_text(0), "1970-01-01T00:00:00Z");
+        assert_eq!(utc_text(951_782_399), "2000-02-28T23:59:59Z");
+        assert_eq!(utc_text(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(utc_text(1_796_240_432), "2026-12-02T19:40:32Z");
+    }
+
+    #[test]
+    fn the_wait_is_drawn_between_its_bounds() {
+        let draws: Vec<_> = (0..50).map(|_| draw_wait(MISSING_RECORD_WAIT_MIN, MISSING_RECORD_WAIT_MAX)).collect();
+        assert!(draws.iter().all(|d| (MISSING_RECORD_WAIT_MIN..=MISSING_RECORD_WAIT_MAX).contains(d)));
+        assert!(draws.iter().any(|d| *d != draws[0]));
+        assert_eq!(MISSING_RECORD_WAIT_MIN.as_secs(), 300);
+        assert_eq!(MISSING_RECORD_WAIT_MAX.as_secs(), 600);
     }
 
     /// The bytes of the file: the same records and the same bytes as the
