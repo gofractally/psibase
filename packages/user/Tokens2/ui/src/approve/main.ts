@@ -22,9 +22,11 @@ import {
     meaningText,
     minutesLeft,
     requestId,
+    requestUser,
     screenFor,
     sender,
     siteOf,
+    switchFirst,
 } from "./ask";
 
 type Page = {
@@ -62,6 +64,8 @@ const CAUTION_ON_FIRST_APPROVAL = false;
 
 const plugin = clientPlugin<Methods, Events>();
 const id = requestId(window.location.search);
+// The account the asking app ran as: a hint for the switch, nothing more.
+const hinted = requestUser(window.location.search);
 const host = window.location.host;
 
 const $ = <T extends HTMLElement>(name: string) =>
@@ -198,21 +202,31 @@ const draw = (screen: Screen) => {
             // Nothing of the request is shown, and nothing is decided, under
             // another account. A switch is the user's own press.
             const { askedOf, openAs } = screen;
+            const openNow = openAs
+                ? `The wallet is open as ${openAs}.`
+                : "The wallet is not open as anybody.";
+            // An account this device does not know as the wallet's is not
+            // named from a link: the user picks in the ordinary chooser.
+            if (!askedOf)
+                return other(
+                    "This request was made as another account",
+                    `${openNow} Open the wallet as the account you were using in the app that sent you.`,
+                    {
+                        label: "Choose the account",
+                        run: () => window.location.assign(signInUrls.connect()),
+                    },
+                    undefined,
+                    "The wallet stays open as that account afterwards, in every tab.",
+                );
             return other(
                 `This request was made as ${askedOf}`,
-                openAs
-                    ? `The wallet is open as ${openAs}.`
-                    : "The wallet is not open as anybody.",
+                openNow,
                 {
                     label: openAs
                         ? `Switch the wallet to ${askedOf}`
                         : `Open the wallet as ${askedOf}`,
                     run: () =>
-                        window.location.assign(
-                            openAs
-                                ? signInUrls.switchTo(askedOf)
-                                : signInUrls.connect(),
-                        ),
+                        window.location.assign(signInUrls.switchTo(askedOf)),
                 },
                 undefined,
                 `The wallet stays open as ${askedOf} afterwards, in every tab.`,
@@ -272,6 +286,18 @@ const read = async () => {
     if (!id) return draw({ kind: "unknown" });
     if (state.status === "starting") return;
     const mine = ++reading;
+    // The wallet has to be open as the account the request was made as
+    // before anything of it is read.
+    if (hinted && hinted !== state.user) {
+        const session = await plugin.session();
+        if (mine !== reading) return;
+        const connected = session.unavailable ? [] : session.accounts;
+        const first = switchFirst(hinted, state.user || null, connected);
+        if (first) {
+            asked = null;
+            return draw(first);
+        }
+    }
     try {
         asked = await plugin.call("decision", { id });
     } catch (e) {
