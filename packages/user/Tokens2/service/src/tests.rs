@@ -8,7 +8,7 @@
 use crate::tables::tables::*;
 use crate::{Address, Wrapper};
 use psibase::services::nft;
-use psibase::services::tokens::{Precision, Quantity};
+use psibase::services::token_types::{Precision, Quantity};
 use psibase::*;
 use std::collections::BTreeSet;
 use tokens2_core::actions::Action;

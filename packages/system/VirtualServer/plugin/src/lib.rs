@@ -18,7 +18,7 @@ use psibase::services::tokens2::KIND_FUEL;
 use psibase::AccountNumber;
 use psibase_plugin::*;
 
-use psibase::services::tokens::{Precision, Quantity};
+use psibase::services::token_types::{Precision, Quantity};
 use virtual_server::tables::tables::{self as ServiceTables};
 use virtual_server::Wrapper as VirtualServer;
 use virtual_server::DEFAULT_AUTO_FILL_THRESHOLD_PERCENT;

@@ -10,7 +10,7 @@ pub use symbol_client_api as api;
 
 use api::{ApiHandler, FreeSymbol, Quote};
 use psibase::services::symbol::Wrapper as Service;
-use psibase::services::tokens::Quantity;
+use psibase::services::token_types::Quantity;
 use psibase::{AccountNumber, ServiceWrapper};
 use psibase_client_plugin::page::page_of;
 use psibase_client_plugin::{envelope, host, Connection, Error, Page, Remote, Result};

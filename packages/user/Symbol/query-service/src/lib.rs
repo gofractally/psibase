@@ -3,7 +3,7 @@
 mod service {
     use async_graphql::*;
     use psibase::services::nft::Wrapper as Nft;
-    use psibase::{services::tokens::TID, *};
+    use psibase::{services::token_types::TID, *};
     use serde::Deserialize;
     use serde_aux::prelude::*;
     use symbol::tables::{Assigned, Mapping, Symbol, SymbolLength, SymbolTable};

@@ -153,7 +153,7 @@ mod service {
         accounts::Wrapper as Accounts,
         cpu_limit::Wrapper as CpuLimit,
         nft::Wrapper as Nft,
-        tokens::Quantity,
+        token_types::Quantity,
         tokens2::Wrapper as Tokens2,
         transact::Wrapper as Transact,
     };

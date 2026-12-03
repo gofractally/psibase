@@ -197,7 +197,7 @@ pub struct BufferConfig {
 #[allow(non_snake_case, unused_variables)]
 mod service {
     use super::{BufferConfig, NetworkVariables, ServerSpecs};
-    use crate::services::tokens::Quantity;
+    use crate::services::token_types::Quantity;
     use crate::*;
 
     #[action]

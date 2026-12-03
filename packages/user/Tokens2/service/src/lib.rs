@@ -71,7 +71,7 @@ pub mod service {
     use crate::tables::tables::*;
     use crate::Address;
     use psibase::services::events;
-    use psibase::services::tokens::{Precision, Quantity};
+    use psibase::services::token_types::{Precision, Quantity};
     use psibase::*;
     use tokens2_core::actions::{execute, Action};
     use tokens2_core::ledger::{Addr, IconType, Ledger};

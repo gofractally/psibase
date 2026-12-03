@@ -9,7 +9,7 @@ use crate::standing::{Permission, Refusal};
 use crate::state::{self, Asked, Balance, HeldRow, Owned, Reader, RequestRow, StandingRow, SubName, Token, Waiting};
 use psibase_client_plugin::{envelope, Remote};
 use std::future::Future;
-use psibase::services::tokens::Quantity;
+use psibase::services::token_types::Quantity;
 use psibase::{AccountNumber, Memo, ServiceWrapper};
 use psibase_client_plugin::page::page_of;
 use psibase_client_plugin::{host, Connection, Error, Page, Result, Table};
@@ -1234,7 +1234,7 @@ impl ApiHandler for Tokens2 {
         signed_in()?;
         logic::check_precision(precision)?;
         let units = logic::parse_amount(&max_issued, precision)?;
-        let places = psibase::services::tokens::Precision::new(precision)
+        let places = psibase::services::token_types::Precision::new(precision)
             .map_err(|_| Error::from(crate::errors::ErrorType::BadPrecision))?;
         let action = Service::pack().create(places, Quantity::new(units));
         let receipt = command(format!("create a token: {precision} decimals, at most {}", max_issued.trim()), action).await;

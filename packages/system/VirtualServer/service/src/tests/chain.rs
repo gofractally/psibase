@@ -6,7 +6,7 @@ use psibase::{
         auth_sig::SubjectPublicKeyInfo,
         credentials,
         invite::{self, InvPayload},
-        tokens::{Decimal, Quantity},
+        token_types::{Decimal, Quantity},
         tokens2::Address,
         virtual_server::{fees_address, fuel_address},
     },

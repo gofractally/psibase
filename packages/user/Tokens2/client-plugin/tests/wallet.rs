@@ -585,7 +585,7 @@ fn added_transfer(out: Vec<Envelope>, handle: u64) -> Vec<u8> {
 fn transfer(from: tokens2::Address, to: tokens2::Address, units: u64, memo: &str) -> Vec<u8> {
     use psibase::ServiceWrapper;
     let memo = psibase::Memo::try_from(memo.to_string()).unwrap();
-    let action = tokens2::Wrapper::pack().transfer(1, from, to, psibase::services::tokens::Quantity::new(units), memo, vec![], false);
+    let action = tokens2::Wrapper::pack().transfer(1, from, to, psibase::services::token_types::Quantity::new(units), memo, vec![], false);
     action.rawData.to_vec()
 }
 

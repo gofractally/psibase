@@ -87,7 +87,7 @@ pub mod InviteHooks {
 #[allow(non_snake_case, unused_variables)]
 mod service {
     use crate::services::auth_sig::SubjectPublicKeyInfo;
-    use crate::services::tokens::Quantity;
+    use crate::services::token_types::Quantity;
     use crate::{AccountNumber, TimePointSec};
 
     #[action]

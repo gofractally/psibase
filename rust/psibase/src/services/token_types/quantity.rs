@@ -2,7 +2,7 @@ use async_graphql::{InputObject, SimpleObject};
 
 use std::ops::{Add, Sub};
 
-use crate::services::tokens::{Precision, TokensError};
+use crate::services::token_types::{Precision, TokensError};
 
 fn parse_u64_part(s: &str) -> Result<u64, TokensError> {
     if s.is_empty() {
@@ -114,7 +114,7 @@ impl Sub for Quantity {
 #[cfg(test)]
 mod tests {
     use super::Quantity;
-    use crate::services::tokens::{Precision, TokensError};
+    use crate::services::token_types::{Precision, TokensError};
 
     fn read(amount: &str, precision: u8) -> Result<u64, TokensError> {
         Quantity::from_str(amount, Precision::new(precision).unwrap()).map(|q| q.value)
@@ -190,6 +190,6 @@ mod tests {
         }
         let one = format!("5.{}1", "0".repeat(255));
         assert!(matches!(read(&one, 0), Err(TokensError::PrecisionOverflow)));
-        assert!(one.parse::<crate::services::tokens::Decimal>().is_err());
+        assert!(one.parse::<crate::services::token_types::Decimal>().is_err());
     }
 }

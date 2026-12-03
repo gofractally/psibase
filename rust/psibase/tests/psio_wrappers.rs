@@ -3,7 +3,7 @@
 //! is not a value. The vectors are the ones the C++ tests pin for the same types
 //! (`libraries/psibase/common/tests/wrappers.cpp`).
 
-use psibase::services::tokens::{Decimal, Precision, Quantity};
+use psibase::services::token_types::{Decimal, Precision, Quantity};
 use psibase::Memo;
 
 fn hex(bytes: &[u8]) -> String {

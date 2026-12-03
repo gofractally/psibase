@@ -2,7 +2,7 @@ use crate::resource_type::ResourceType;
 use crate::tables::tables::*;
 use async_graphql::ComplexObject;
 use crate::fuel;
-use psibase::services::tokens::Quantity;
+use psibase::services::token_types::Quantity;
 use psibase::*;
 
 pub const DEFAULT_AUTO_FILL_THRESHOLD_PERCENT: u8 = 20;
