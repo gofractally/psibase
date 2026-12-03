@@ -3,6 +3,7 @@
 #include <psibase/AccountNumber.hpp>
 #include <psibase/block.hpp>
 #include <psibase/crypto.hpp>
+#include <psio/to_hex.hpp>
 
 #include <cerrno>
 #include <cstdint>
@@ -13,6 +14,8 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include <fcntl.h>
@@ -79,16 +82,26 @@ namespace psibase::net
       friend bool operator==(const ConsensusRecord&, const ConsensusRecord&) = default;
    };
 
-   // The file holds one record for each producer name this node has run
-   // as. A node that is given another name finds that name's record or
-   // none; the old name's record stays for when the name comes back.
+   // The file is that of one chain, and holds one record for each
+   // producer name this node has run as on it. A node that is given
+   // another name finds that name's record or none; the old name's record
+   // stays for when the name comes back.
+   //
+   // The chain is named by its id, the id of its first block
+   // (StatusRow::chainId). A node directory that is used for another
+   // chain must not take over the record: the terms and blocks in it mean
+   // nothing there, and a BFT producer would sit in the old chain's view.
+   // A file can be written before the node has a chain (a producer that
+   // starts on an empty database); it then carries the zero id, and is
+   // given the chain's id as soon as there is one.
    //
    // Layout, all integers little-endian:
    //
    //   "psibcons"                 8 bytes
-   //   version = 1                u32
+   //   version = 2                u32
    //   size of the payload        u32
    //   payload:
+   //     chain id                 32 bytes (zero: no chain yet)
    //     number of records        u32
    //     for each record:
    //       producer               u64
@@ -109,7 +122,24 @@ namespace psibase::net
    {
      public:
       static constexpr char          magic[8] = {'p', 's', 'i', 'b', 'c', 'o', 'n', 's'};
-      static constexpr std::uint32_t version  = 1;
+      static constexpr std::uint32_t version  = 2;
+
+      // What the operator is told when the file cannot be read back. The
+      // same text in the Rust node (consensus_record.rs).
+      static std::string unreadable(const std::filesystem::path& file, const std::string& why)
+      {
+         return "The consensus record " + file.string() + " cannot be read (" + why +
+                "). It holds what this node's producers have voted for and signed, and "
+                "without it this node cannot know what it must not sign again, so it does not "
+                "start. If you have an intact copy of the file that is at least as new as the "
+                "last time this node ran as a producer, put it back. Otherwise move the file "
+                "away and start the node: it then signs nothing for its first 30 seconds on "
+                "this chain and keeps a new record. That is safe only if nothing this producer "
+                "signed in the current term (CFT) or view (BFT) is still undecided; if you "
+                "cannot tell, keep the node stopped until the chain has moved to a later term "
+                "or view (an election or a view change has happened without it) and then "
+                "move the file away.";
+      }
 
       // Reads the file if there is one. A file that cannot be read back
       // exactly (wrong magic, version, size or checksum) is an error, not
@@ -120,12 +150,49 @@ namespace psibase::net
          if (in)
          {
             std::vector<char> data{std::istreambuf_iterator<char>(in), {}};
-            _records = decode(data);
+            try
+            {
+               std::tie(_chain, _records) = decode(data);
+            }
+            catch (std::exception& e)
+            {
+               throw std::runtime_error(unreadable(_file, e.what()));
+            }
          }
          else if (std::filesystem::exists(_file))
          {
-            throw std::runtime_error("cannot read " + _file.string());
+            throw std::runtime_error(unreadable(_file, "the file cannot be opened"));
          }
+      }
+
+      // The chain the records are of; zero if they were written before the
+      // node had a chain.
+      const Checksum256& chainId() const { return _chain; }
+
+      // Gives the file the id of the chain (see above). Throws if that
+      // could not be made durable.
+      void setChain(const Checksum256& chain)
+      {
+         write(encode(chain, _records));
+         _chain = chain;
+         ++_writes;
+      }
+
+      // The file is of another chain: it is renamed, not removed (the
+      // operator may have pointed the node at the wrong database), and
+      // this store starts empty for `chain`. Returns the new name.
+      std::filesystem::path setAside(const Checksum256& chain)
+      {
+         auto aside = _file;
+         aside += ".chain-" + psio::to_hex(std::span<const char>{
+                                  reinterpret_cast<const char*>(_chain.data()), 8});
+         if (::rename(_file.c_str(), aside.c_str()) != 0)
+            throw std::runtime_error("cannot rename " + _file.string() + ": " +
+                                     std::strerror(errno));
+         syncDirectory();
+         _records.clear();
+         _chain = chain;
+         return aside;
       }
 
       const std::filesystem::path& path() const { return _file; }
@@ -157,7 +224,7 @@ namespace psibase::net
          }
          if (!found)
             next.push_back(record);
-         write(encode(next));
+         write(encode(_chain, next));
          _records = std::move(next);
          ++_writes;
       }
@@ -165,9 +232,11 @@ namespace psibase::net
       // The number of times the file has been written by this object
       std::uint64_t writes() const { return _writes; }
 
-      static std::vector<char> encode(const std::vector<ConsensusRecord>& records)
+      static std::vector<char> encode(const Checksum256&                  chain,
+                                      const std::vector<ConsensusRecord>& records)
       {
-         std::vector<char> payload;
+         std::vector<char> payload(reinterpret_cast<const char*>(chain.data()),
+                                   reinterpret_cast<const char*>(chain.data()) + chain.size());
          put32(payload, static_cast<std::uint32_t>(records.size()));
          for (const auto& record : records)
          {
@@ -191,14 +260,16 @@ namespace psibase::net
          return result;
       }
 
-      static std::vector<ConsensusRecord> decode(std::span<const char> data)
+      static std::pair<Checksum256, std::vector<ConsensusRecord>> decode(
+          std::span<const char> data)
       {
          Reader header{data};
          if (data.size() < sizeof(magic) || std::memcmp(data.data(), magic, sizeof(magic)) != 0)
             throw std::runtime_error("consensus record: not a consensus record file");
          header.pos = sizeof(magic);
-         if (header.get32() != version)
-            throw std::runtime_error("consensus record: unknown version");
+         if (auto v = header.get32(); v != version)
+            throw std::runtime_error("consensus record: version " + std::to_string(v) +
+                                     ", this node reads version " + std::to_string(version));
          auto size = header.get32();
          if (data.size() - header.pos != std::size_t{size} + 32)
             throw std::runtime_error("consensus record: wrong size");
@@ -206,7 +277,11 @@ namespace psibase::net
          auto hash    = sha256(payload.data(), payload.size());
          if (std::memcmp(hash.data(), data.data() + header.pos + size, 32) != 0)
             throw std::runtime_error("consensus record: checksum does not match");
-         Reader                       in{payload};
+         Reader      in{payload};
+         Checksum256 chain;
+         in.need(chain.size());
+         std::memcpy(chain.data(), payload.data(), chain.size());
+         in.pos = chain.size();
          std::vector<ConsensusRecord> result;
          auto                         count = in.get32();
          for (std::uint32_t i = 0; i < count; ++i)
@@ -227,7 +302,7 @@ namespace psibase::net
          }
          if (in.pos != payload.size())
             throw std::runtime_error("consensus record: invalid");
-         return result;
+         return {chain, std::move(result)};
       }
 
      private:
@@ -372,7 +447,12 @@ namespace psibase::net
          if (::rename(tmp.c_str(), _file.c_str()) != 0)
             throw std::runtime_error("cannot replace " + _file.string() + ": " +
                                      std::strerror(errno));
-         // The rename is only durable when the directory is
+         syncDirectory();
+      }
+
+      // A rename is only durable when the directory is
+      void syncDirectory()
+      {
          auto dir = _file.parent_path();
          if (dir.empty())
             dir = ".";
@@ -393,6 +473,7 @@ namespace psibase::net
       }
 
       std::filesystem::path        _file;
+      Checksum256                  _chain = {};
       std::vector<ConsensusRecord> _records;
       std::uint64_t                _writes = 0;
    };

@@ -142,6 +142,9 @@ namespace psibase::net
       void set_producers(
           std::pair<std::shared_ptr<ProducerSet>, std::shared_ptr<ProducerSet>> prods)
       {
+         // (The chain may have got its first block just now: the record
+         // can be matched to it.)
+         Base::match_consensus_record();
          bool start_cft = false;
          if (prods.first->algorithm != ConsensusAlgorithm::cft)
          {

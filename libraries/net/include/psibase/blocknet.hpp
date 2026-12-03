@@ -299,6 +299,10 @@ namespace psibase::net
       // Longer than the election timeout (cft, 3 to 6 s) and the view
       // timeout (bft, 10 s) as they start out.
       std::chrono::milliseconds _missing_record_wait = std::chrono::seconds(30);
+      // Whether the record file has been matched to this node's chain and
+      // the record of `self` read back. It cannot be while the node has no
+      // chain (resolve_record_chain).
+      bool _record_applied = false;
 
       producer_state _state = producer_state::unknown;
       // Counts the total number of times block production has been stopped.
@@ -651,47 +655,83 @@ namespace psibase::net
       void fill_consensus_record(ConsensusRecord&) {}
       void restore_consensus_record(const ConsensusRecord&) {}
 
-      // Reads back the record of `self` and applies it.
-      //
-      // A producer name without a record:
-      // - The chain is empty (the node starts with the chain, or will get
-      //   it from its peers): this producer has signed nothing. That is
-      //   recorded at once, so that every later start finds a record.
-      // - The chain exists: this is a node that ran before records were
-      //   kept, a node that was given its producer name after it had
-      //   synced, or a node whose record was lost (a restored backup, a
-      //   deleted file). They cannot be told apart, and the last one may
-      //   have signed things it no longer knows. Nothing makes that safe;
-      //   what is done is to sign nothing for _missing_record_wait, so that
-      //   a vote or a prepare it gave just before it stopped has been
-      //   counted or has timed out before it signs again. Whether such a
-      //   producer should rather stay silent until its operator says so is
-      //   a decision for the operator of the network (see the notes).
-      void load_consensus_record()
+      // The record file is that of one chain (ConsensusRecord.hpp). This
+      // matches it to the chain this node has, which it can do once the
+      // node has a block of it: its own boot block, a block from a peer,
+      // or the state of a snapshot.
+      // - A file written before there was a chain is this chain's.
+      // - A file of another chain is not used. It is renamed, not removed,
+      //   and said so: the node directory was used for another chain
+      //   before, or the node was pointed at the wrong database.
+      // Returns false if the file could not be brought in line (nothing is
+      // signed then).
+      // \pre the node has a chain (chain().chainId() is not zero)
+      bool resolve_record_chain()
       {
-         _saved_record.reset();
-         _abstain_until.reset();
-         if (!_consensus_record || self == null_producer)
-            return;
+         auto  id    = chain().chainId();
+         auto& store = *_consensus_record;
+         try
+         {
+            if (store.chainId() == Checksum256{})
+            {
+               store.setChain(id);
+            }
+            else if (store.chainId() != id)
+            {
+               auto other = store.chainId();
+               auto aside = store.setAside(id);
+               PSIBASE_LOG(logger, warning)
+                   << "The consensus record is of another chain ("
+                   << loggers::to_string(other) << "; this chain is " << loggers::to_string(id)
+                   << "). It is not used, and was renamed to " << aside.string();
+            }
+            return true;
+         }
+         catch (std::exception& e)
+         {
+            PSIBASE_LOG(logger, error)
+                << "Cannot match the consensus record to the chain, nothing is signed: "
+                << e.what();
+            return false;
+         }
+      }
+
+      void restore_record_of_self(const ConsensusRecord& record)
+      {
+         _saved_record = record;
+         if (record.term > current_term)
+         {
+            current_term = record.term;
+            chain().setTerm(current_term);
+         }
+         consensus().restore_consensus_record(record);
+         PSIBASE_LOG(logger, info)
+             << "Restored consensus record of " << self.str() << ": term=" << record.term
+             << " voted for=" << record.votedFor.str()
+             << " confirmed=" << loggers::to_string(record.bestConfirm.id)
+             << " prepared=" << loggers::to_string(record.bestPrepared.id);
+      }
+
+      // The record of `self` on this chain, now that the file is known to
+      // be this chain's.
+      //
+      // A producer name without a record on a chain that exists is a node
+      // that ran before records were kept, a node that was given its
+      // producer name after it had synced, or a node whose record was lost
+      // (a restored backup, a deleted file, a record of another chain).
+      // They cannot be told apart, and the third may have signed things it
+      // no longer knows. Nothing makes that safe; what is done is to sign
+      // nothing for _missing_record_wait, so that a vote or a prepare it
+      // gave just before it stopped has been counted or has timed out
+      // before it signs again. Whether such a producer should rather stay
+      // silent until its operator says so is a decision for the operator
+      // of the network (see the notes).
+      void apply_consensus_record()
+      {
+         _record_applied = true;
          if (auto* record = _consensus_record->find(self))
          {
-            _saved_record = *record;
-            if (record->term > current_term)
-            {
-               current_term = record->term;
-               chain().setTerm(current_term);
-            }
-            consensus().restore_consensus_record(*record);
-            PSIBASE_LOG(logger, info)
-                << "Restored consensus record of " << self.str() << ": term=" << record->term
-                << " voted for=" << record->votedFor.str()
-                << " confirmed=" << loggers::to_string(record->bestConfirm.id)
-                << " prepared=" << loggers::to_string(record->bestPrepared.id);
-         }
-         else if (chain().get_head_state()->blockId() == Checksum256{})
-         {
-            PSIBASE_LOG(logger, info) << "New consensus record for " << self.str();
-            save_consensus_record();
+            restore_record_of_self(*record);
          }
          else
          {
@@ -704,6 +744,73 @@ namespace psibase::net
          }
       }
 
+      // Reads back the record of `self` and applies it.
+      //
+      // Without a chain (an empty database) the file cannot be matched to
+      // one yet:
+      // - No file, or a file from before any chain: this producer has
+      //   signed nothing on the chain to come. A record that says so is
+      //   written at once, so that every later start finds one.
+      // - A file of some chain: whether it is the chain this node is about
+      //   to get (its database was removed to sync again: the record must
+      //   hold) or another is not known. Nothing is signed until it is
+      //   (save_consensus_record).
+      void load_consensus_record()
+      {
+         _saved_record.reset();
+         _abstain_until.reset();
+         _record_applied = false;
+         if (!_consensus_record || self == null_producer)
+            return;
+         if (chain().chainId() != Checksum256{})
+         {
+            if (resolve_record_chain())
+               apply_consensus_record();
+         }
+         else if (_consensus_record->chainId() == Checksum256{})
+         {
+            if (auto* record = _consensus_record->find(self))
+            {
+               restore_record_of_self(*record);
+            }
+            else
+            {
+               PSIBASE_LOG(logger, info) << "New consensus record for " << self.str();
+               save_consensus_record();
+            }
+         }
+         else
+         {
+            PSIBASE_LOG(logger, info)
+                << "The consensus record is of chain "
+                << loggers::to_string(_consensus_record->chainId())
+                << " and this node has no chain yet: it is used if that is the chain it gets";
+         }
+      }
+
+      // The record once the node has its chain, if it had none when the
+      // record was looked for (load_consensus_record). Called when the
+      // producers are set, which is the first thing that happens when the
+      // chain gets its first block, and again before anything is signed
+      // (save_consensus_record).
+      // Returns false if the record cannot be used yet.
+      bool match_consensus_record()
+      {
+         if (_record_applied || !_consensus_record || self == null_producer)
+            return true;
+         if (chain().chainId() != Checksum256{})
+         {
+            if (!resolve_record_chain())
+               return false;
+            apply_consensus_record();
+            return true;
+         }
+         // No chain yet. A record from before any chain can be added to; a
+         // record of some chain cannot be used until it is known whether
+         // this node gets that chain.
+         return _consensus_record->chainId() == Checksum256{};
+      }
+
       // Makes what this producer is about to sign durable. Every place
       // that signs a consensus message calls this first and sends nothing
       // if it returns false. It writes (and syncs) only when something has
@@ -713,6 +820,8 @@ namespace psibase::net
       {
          if (!_consensus_record || self == null_producer)
             return true;
+         if (!match_consensus_record())
+            return false;
          if (_abstain_until)
          {
             if (Timer::clock_type::now() < *_abstain_until)
