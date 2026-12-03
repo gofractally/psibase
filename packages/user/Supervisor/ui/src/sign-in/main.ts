@@ -11,7 +11,7 @@
 // handle for what a passkey unlocked and asks the vault for public keys
 // and signatures (passkey.ts), and is handed one private key, the
 // account's active key, for the supervisor's key store.
-import { leaveBy, submitting } from "./last-step";
+import { type HandOver, keepForVaultReturn, leaveBy, submitting } from "./last-step";
 import {
     type GuestSession,
     clearGuestSession,
@@ -743,13 +743,24 @@ const submitSession = async (session: GuestSession, visitorOnly = false, account
             return;
         }
         const record = await fetchRecord(siblingOrigin("auth-sig"), account, session.token).catch(() => undefined);
-        window.sessionStorage.setItem(
-            HAND_OVER_KEY,
-            JSON.stringify({ token: session.token, exp: session.exp, visitorOnly, app: destination.app, path: destination.path, at: Date.now() } satisfies HandOver),
-        );
         const back = new URL(window.location.href);
         for (const name of ["vg", "vg_error"]) back.searchParams.delete(name);
         back.hash = "";
+        // (With where the last step goes: the return from the vault's page makes it at once, last-step.ts.)
+        const last = lastStep(await resolveAppOrigin(destination.app), query);
+        rememberApp(destination.app);
+        keepForVaultReturn({
+            token: session.token,
+            exp: session.exp,
+            visitorOnly,
+            app: destination.app,
+            path: destination.path,
+            at: Date.now(),
+            action: last.action,
+            entering: fromEnteringPage(),
+            again: last.again,
+            back: back.href,
+        });
         const handle = heldHandle() ?? lastHandle();
         // (In place of this page: Back from the app is not to land in the middle of the round.)
         window.location.replace(
@@ -791,16 +802,8 @@ const isQuiet = (): boolean => {
 /** Set while a sign-up through the provider is under way that someone signed in began from the chooser (account.ts). */
 const SIGNUP_BESIDE_KEY = "psibase.sign-up.beside.v1";
 
-/** What is kept, for this tab, while the visitor is on the vault's own page on the way into the app. */
+/** What is kept, for this tab, while the visitor is on the vault's own page on the way into the app (last-step.ts `HandOver`). */
 const HAND_OVER_KEY = "psibase.sign-in.hand-over.v1";
-interface HandOver {
-    token: string;
-    exp: number;
-    visitorOnly: boolean;
-    app: string;
-    path: string;
-    at: number;
-}
 
 /**
  * The vault's own page gave the app's pages nothing (the visitor said no, or

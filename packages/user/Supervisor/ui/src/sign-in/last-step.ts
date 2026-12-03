@@ -42,9 +42,67 @@ const submit = (kept: Kept) => {
     form.submit();
 };
 
+// BACK FROM THE VAULT'S OWN PAGE (`vg=1`), in a browser where the round goes
+// by it: that return is itself a fresh load of this page, and all that is
+// left to do is the last step. It is made from here, before the load event,
+// with what main.ts kept before the visitor left for the vault's page
+// (`keepForVaultReturn`): one load less than coming back, working, and
+// loading once more to post. Only when the address is the very one the
+// vault's page was asked to come back to, the vault's page reports no
+// refusal, and the record is the one kept a moment ago; anything else is
+// left to main.ts (`resumeHandOver`), as before. The sealed grant, when the
+// vault's page returned one, is in this address's fragment and goes on in
+// the fragment of the app's entering page, and nowhere else.
+const RETURN_KEY = "psibase.sign-in.hand-over.v1";
+
+/** What main.ts keeps, for this tab, while the visitor is on the vault's own page on the way into the app. */
+export interface HandOver {
+    token: string;
+    exp: number;
+    visitorOnly: boolean;
+    app: string;
+    path: string;
+    at: number;
+    /** Where the last step posts to (enter.ts `lastStep`), and whether that is an app's entering page. */
+    action?: string;
+    entering?: boolean;
+    again?: boolean;
+    /** The address the vault's page was asked to come back to. */
+    back?: string;
+}
+
+export const keepForVaultReturn = (kept: HandOver) => window.sessionStorage.setItem(RETURN_KEY, JSON.stringify(kept));
+
+const fromVaultPage = (): boolean => {
+    const here = new URL(window.location.href);
+    if (here.searchParams.get("vg") !== "1" || here.searchParams.has("vg_error")) return false;
+    const raw = window.sessionStorage.getItem(RETURN_KEY);
+    const kept = raw ? (JSON.parse(raw) as HandOver) : undefined;
+    if (!kept || typeof kept.action !== "string" || typeof kept.back !== "string" || typeof kept.token !== "string") return false;
+    if (!(Date.now() - kept.at < 10 * 60 * 1000)) return false;
+    const sealed = new URLSearchParams(here.hash.slice(1)).get("vg");
+    here.searchParams.delete("vg");
+    here.hash = "";
+    if (here.href !== kept.back) return false;
+    window.sessionStorage.removeItem(RETURN_KEY);
+    submit({
+        action: kept.action + (kept.entering && sealed ? `#grant=${sealed}` : ""),
+        fields: {
+            token: kept.token,
+            path: kept.path,
+            maxAge: String(Math.max(0, kept.exp - Math.floor(Date.now() / 1000))),
+            ...(kept.visitorOnly ? { visitorOnly: "1" } : {}),
+            ...(kept.again ? { again: "1" } : {}),
+        },
+        at: Date.now(),
+    });
+    return true;
+};
+
 /** True when this page load is the last step and has left for the app: nothing else of the page is to run. */
 export const submitting: boolean = (() => {
     try {
+        if (fromVaultPage()) return true;
         if (!new URLSearchParams(window.location.search).has(MARK)) return false;
         const raw = window.sessionStorage.getItem(KEY);
         window.sessionStorage.removeItem(KEY);
