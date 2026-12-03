@@ -27,7 +27,7 @@ directory that mirrors it with symbolic links, and the Rust tester is copied
 there next to a link to the build's `share` (a tester finds the packages a
 test chain boots from under its own executable's directory).
 
-    compare.py --build ~/psibase-cpp-reference \
+    compare.py --build "$PSINODE_CPP_BUILD" \
         --rs rust/psinode-vm/target/release/psitest-rs \
         --out /tmp/psitest-rs-cmp [--time-limit 1200] [module.wasm ...]
 

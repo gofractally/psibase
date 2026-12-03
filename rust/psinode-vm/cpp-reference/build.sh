@@ -11,32 +11,51 @@
 #     symbols it refers to and never calls are generated as stubs that abort;
 #   - vm_reference.cpp, over psizam's wasmtime_backend.hpp and psibase's
 #     WasmtimeHost.hpp;
-#   - the shim, libpsizam_wasmtime_shim.a. By default the one a psibase build
-#     tree already holds (the library its psinode and psitest link; nothing
-#     is written there). SHIM_LIB names another; SHIM_BUILD=1 builds it from
+#   - the shim, libpsizam_wasmtime_shim.a. By default the one the build
+#     directory PSINODE_CPP_BUILD holds (the library its psinode and psitest
+#     link; nothing is written there). SHIM_LIB names another; SHIM_BUILD=1 builds it from
 #     $PSIZAM_DIR/wasmtime/shim into cpp-reference/build/shim-target with
 #     `cargo build --release --locked` (several minutes).
 #
+#   PSINODE_CPP_BUILD  the CMake build directory of this checkout; required
+#                      unless SIMDJSON_INC, BREW_INC, OPENSSL_INC and SHIM_LIB
+#                      (or SHIM_BUILD=1) are given
+#   PSIBASE_DEPS   a directory with psio/, ucc/, psitri/ and psizam/ checkouts
+#                  (default: this tree's external/, where the CMake configure
+#                  puts them)
 #   PSIZAM_DIR     psizam at the commit cmake/PsibaseDependencies.cmake pins
-#   PSIBASE_DEPS   a directory with psio/, ucc/ and psitri/ checkouts
+#                  (default: $PSIBASE_DEPS/psizam)
 #   SIMDJSON_INC   simdjson's include directory
 #   BREW_INC       where boost's headers are
 #   OPENSSL_INC    where openssl's headers are
 #   CXX            the compiler (clang++)
+#   OUT            where the tool is written (default: cpp-reference/build)
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../../.." && pwd)"
-out="$here/build"
+out="${OUT:-$here/build}"
 mkdir -p "$out"
 
 : "${CXX:=clang++}"
-: "${PSIZAM_DIR:=/Users/dlarimer/psizam-jit2-nan}"
-: "${PSIBASE_DEPS:=/Users/dlarimer/psibase-tokens2/external}"
-: "${SIMDJSON_INC:=/Users/dlarimer/psibase-cpp-reference/_deps/simdjson-src/include}"
-: "${BREW_INC:=/opt/homebrew/include}"
-: "${OPENSSL_INC:=/opt/homebrew/opt/openssl@3/include}"
-: "${SHIM_LIB:=/Users/dlarimer/psibase-cpp-reference/native/external/psizam-wasmtime/cargo/release/libpsizam_wasmtime_shim.a}"
+: "${PSIBASE_DEPS:=$root/external}"
+: "${PSIZAM_DIR:=$PSIBASE_DEPS/psizam}"
+# What is taken from the C++ build directory, unless each is given.
+cache_value() {
+   sed -n "s|^$1:[A-Z]*=||p" "$PSINODE_CPP_BUILD/CMakeCache.txt" | head -n 1
+}
+if [ -z "${SIMDJSON_INC:-}" ] || [ -z "${BREW_INC:-}" ] || [ -z "${OPENSSL_INC:-}" ] ||
+   { [ -z "${SHIM_LIB:-}" ] && [ "${SHIM_BUILD:-0}" != 1 ]; }; then
+   if [ -z "${PSINODE_CPP_BUILD:-}" ] || [ ! -f "$PSINODE_CPP_BUILD/CMakeCache.txt" ]; then
+      echo "PSINODE_CPP_BUILD must name the CMake build directory of this checkout" >&2
+      echo "(or give SIMDJSON_INC, BREW_INC, OPENSSL_INC and SHIM_LIB or SHIM_BUILD=1)" >&2
+      exit 1
+   fi
+fi
+: "${SIMDJSON_INC:=$PSINODE_CPP_BUILD/_deps/simdjson-src/include}"
+: "${BREW_INC:=$(cache_value Boost_INCLUDE_DIR)}"
+: "${OPENSSL_INC:=$(cache_value OPENSSL_INCLUDE_DIR)}"
+: "${SHIM_LIB:=${PSINODE_CPP_BUILD:-}/native/external/psizam-wasmtime/cargo/release/libpsizam_wasmtime_shim.a}"
 
 pinned="$(sed -n '/FetchContent_Declare(psizam/,/)/p' "$root/cmake/PsibaseDependencies.cmake" |
    sed -n 's/.*GIT_TAG \([0-9a-f]*\).*/\1/p')"
@@ -91,9 +110,13 @@ includes+=(
    -I"$PSIBASE_DEPS/psitri/libraries/sal/include"
    -I"$PSIBASE_DEPS/psitri/libraries/sal_art_ref/include"
    -I"$PSIBASE_DEPS/psitri/libraries/art/include"
-   -isystem "$BREW_INC"
-   -isystem "$OPENSSL_INC"
 )
+# Empty when the build found the headers on the compiler's own search path.
+for dir in "$BREW_INC" "$OPENSSL_INC"; do
+   if [ -n "$dir" ]; then
+      includes+=(-isystem "$dir")
+   fi
+done
 # The defines of the psibase target in a PSIBASE_VM_BACKEND=WASMTIME build.
 defines=(
    -DBOOST_ATOMIC_NO_LIB -DBOOST_CHRONO_NO_LIB -DBOOST_CONTAINER_NO_LIB -DBOOST_DATE_TIME_NO_LIB
