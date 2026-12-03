@@ -154,6 +154,9 @@ await context.addInitScript(
         window.changes = 0;
         plugin.onSessionChanged?.(() => (window.changes += 1));
         window.page1 = { page: { first: 20, after: null, last: null, before: null } };
+        // Every state this page is told, in order, with the reason: a step reads what was said between two moments.
+        window.states = [];
+        plugin.onState((s) => window.states.push(`${s.status}${s.reason ? ": " + s.reason : ""}`));
         window.live = () => new Promise((resolve) => {
             const stop = plugin.onState((s) => { if (s.status !== "starting") { resolve(s); setTimeout(() => stop(), 0); } });
         });
@@ -1246,12 +1249,48 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 return `the one record added: [${own}]; the payment: ${said(result)}`;
             });
 
-            await step(`VOUCH, THE REAL CASE: a page of ANOTHER app (${OTHER}) has the shop's plugin say vouch("${OTHER}"): a standing permission of the shop is given in a page of the shop, so it is refused and nothing is recorded`, async () => {
+            await step(`A SIGN-IN RENEWED IS NOT A LOSS: the wallet and the shop have each been logged out and entered again (the node retired each one's token: whichever of them the host holds, nobody told it). A page of a THIRD app (${OTHER}) then opens: its plugin's file is refused once, the frames state a token the node takes, and the page is live; NO page is told \`stale\` or that anything was lost`, async () => {
+                // The wallet was logged out and entered again above. Now the shop: so the token the host
+                // holds (the one a frame stated; it has one for all its user's apps) is retired for certain.
+                await page.bringToFront();
+                await page.goto(`${SIGN_IN_PAGE}?step=account&intent=guest&app=${SHOP}&path=${encodeURIComponent("/")}`);
+                await loggedOutSettled();
+                await shopTab.waitForFunction(() => window.plugin.state().user === "" && window.plugin.state().session !== 0, null, { timeout: 30000 });
+                await enter(SHOP, HARNESS_PATH);
+                for (const tab of [walletTab, shopTab])
+                    await tab.waitForFunction((u) => window.plugin.state().user === u && window.plugin.state().status === "live", A, { timeout: 30000 });
                 await putOnChain(OTHER);
                 await enter(OTHER, HARNESS_PATH);
+                // What the node answers from here on (its own log, where this script is told the chain's directory).
+                const nodeLog = process.env.CHAIN_DIR ? path.join(process.env.CHAIN_DIR, "node.log") : undefined;
+                const logged = nodeLog ? fs.readFileSync(nodeLog, "utf8").length : 0;
+                const told = await Promise.all([walletTab, shopTab].map((tab) => tab.evaluate(() => window.states.length)));
                 otherTab = await context.newPage();
                 watch(otherTab);
                 await harness(OTHER, otherTab);
+                await otherTab.waitForFunction((u) => window.plugin.state().user === u && window.plugin.state().status === "live", A, { timeout: 30000 });
+                // (Time for anything that would still be said: the socket's pause after a failure is a second.)
+                await otherTab.waitForTimeout(2500);
+                const states = {
+                    wallet: (await walletTab.evaluate(() => window.states)).slice(told[0]),
+                    shop: (await shopTab.evaluate(() => window.states)).slice(told[1]),
+                    [OTHER]: await otherTab.evaluate(() => window.states),
+                };
+                const answers = nodeLog
+                    ? [...fs.readFileSync(nodeLog, "utf8").slice(logged).matchAll(new RegExp(`GET ${OTHER}\\.[^ ]*/client-plugin\\.wasm (\\d+) `, "g"))].map((m) => m[1])
+                    : undefined;
+                const said = `${Object.entries(states).map(([who, list]) => `${who}: [${list.join(" | ")}]`).join("; ")}; the node answered the host's requests for ${OTHER}'s plugin: ${answers ? answers.join(", ") : "not read (no CHAIN_DIR)"}`;
+                for (const [who, list] of Object.entries(states))
+                    expect(!list.some((s) => /stale|lost|not live|not-signed-in|signed-out/.test(s)), `the page of ${who} was told a loss. ${said}`);
+                for (const tab of [walletTab, shopTab, otherTab]) expect((await tab.evaluate(() => window.plugin.state().status)) === "live", `a page is not live at the end. ${said}`);
+                // THE SEQUENCE HAPPENED: the host's first request was refused for the retired token, the second was served.
+                if (answers) expect(answers.includes("401") && answers.at(-1) === "200", `the host's token was not refused, so this run shows nothing. ${said}`);
+                return said;
+            });
+
+            await step(`VOUCH, THE REAL CASE: a page of ANOTHER app (${OTHER}) has the shop's plugin say vouch("${OTHER}"): a standing permission of the shop is given in a page of the shop, so it is refused and nothing is recorded`, async () => {
+                // (The page of the other app was opened by the step before this one.)
+                expect(!!otherTab, `the page of ${OTHER} was not opened`);
                 const other = await otherTab.evaluate(() => window.live());
                 const shop = await shopTab.evaluate(() => window.live());
                 expect(other.status === "live" && other.user === A && other.service === OTHER, `the page of ${OTHER} is ${JSON.stringify(other)}`);
