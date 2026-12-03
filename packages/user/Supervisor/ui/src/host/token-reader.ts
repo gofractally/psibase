@@ -35,14 +35,30 @@
 //      kept, logged or put on any object here. This module has no state.
 //   5. THE SAME ANSWER AND THE SAME CHECKS as `hostIdentity`; see
 //      `readIdentity` below, where they are set side by side.
+//
+// WHERE THE RECORDS ARE is behind an interface (./hostdb-rows.ts,
+// `RecordSource`). On this line it is the supervisor origin's localStorage
+// (`localRows`: exactly the reads this file always made), and everything
+// above holds as written. The team's PR #2134 moves the records to the node
+// (gofractally/psibase#2376); the same readers then read through the node's
+// source, which differs in three stated ways: a record's name has no chain
+// id (`plainName`), a row is raw bytes (not base64 text), and a record that
+// is NOT FOUND is no longer evidence of anything unless the node positively
+// says it holds nothing (`readRows`; session-reader.ts states the rule).
+// That path is exercised by tests against a fake node (hostdb-fake.ts) and
+// is NOT used on this line: `browserEnv` names no source, so it is
+// localStorage. With the node as the source rule 1's "no request to the
+// node" becomes "one kind of request, the read": the reader still mints no
+// device, writes no row and sets no cookie itself.
+import { type RecordSource, type Row, localRows } from "./hostdb-rows";
 
 // ---------------------------------------------------------------------
 // THE FORMAT (mirrors of the legacy writer; change both or neither)
 
 /** HKDF-SHA256 info of the HMAC key. Mirrors `HMAC_INFO`, packages/user/Host/plugin/db/src/crypto.rs. */
-const HMAC_INFO = "host:db hmac-sha256";
+export const HMAC_INFO = "host:db hmac-sha256";
 /** HKDF-SHA256 info of the AES-256-GCM key. Mirrors `AES_INFO`, packages/user/Host/plugin/db/src/crypto.rs. */
-const AES_INFO = "host:db aes-256-gcm";
+export const AES_INFO = "host:db aes-256-gcm";
 // The HKDF has NO salt (`Hkdf::<Sha256>::new(None, client_key)`, crypto.rs),
 // which RFC 5869 defines as a salt of zeros: WebCrypto's empty salt.
 
@@ -65,9 +81,18 @@ const KEY_STORE = "device-storage";
  * database is "non-trx"; the service account is the plugin's service,
  * `host` for both plugins read here.
  */
-export const recordName = (chain: string, bucket: string, key: string) => `${chain}:${MODE_NON_TRANSACTIONAL}:${PLUGIN_SERVICE}:${bucket}:${key}`;
-const MODE_NON_TRANSACTIONAL = "non-trx";
-const PLUGIN_SERVICE = "host";
+export const recordName = (chain: string, bucket: string, key: string) => `${chain}:${bareName(bucket, key)}`;
+export const MODE_NON_TRANSACTIONAL = "non-trx";
+export const PLUGIN_SERVICE = "host";
+/**
+ * The same WITHOUT the chain id: a record's plaintext name once the records are on the node. The
+ * team's PR #2134 drops the chain id there (`Bucket::new` builds "{mode}:{service}:{identifier}" on
+ * their main): a node is of one chain. Not on this line yet.
+ */
+export const bareName = (bucket: string, key: string) => `${MODE_NON_TRANSACTIONAL}:${PLUGIN_SERVICE}:${bucket}:${key}`;
+/** A record's plaintext name as `source` has it: with the chain id in this browser's storage, without it on the node. */
+export const plainName = (source: Pick<RecordSource, "kind">, chain: string, bucket: string, key: string) =>
+    source.kind === "local" ? recordName(chain, bucket, key) : bareName(bucket, key);
 /** Who each app is entered as: key = the app, value = the account's name as UTF-8. Mirrors `logged_in_user_table`, packages/user/Host/plugin/accounts/src/db/apps_table.rs. */
 export const LOGGED_IN_USER_BUCKET = "logged_in_user";
 /**
@@ -78,7 +103,7 @@ export const LOGGED_IN_USER_BUCKET = "logged_in_user";
  */
 export const CONNECTED_ACCOUNTS_BUCKET = "connected_accounts";
 /** A user's query tokens: key = the app, value = `psio::to_pssz(&String)`, which for a String alone is its UTF-8 bytes with nothing before them. Mirrors `bucket_id`, packages/user/Host/plugin/auth/src/lib.rs. */
-const queryTokensBucket = (user: string) => `query_tokens-${user}`;
+export const queryTokensBucket = (user: string) => `query_tokens-${user}`;
 // Both are `StorageDuration::Persistent`: the supervisor origin's
 // localStorage (`getStorage`, ../plugin/plugin-host.ts). There, an item's
 // NAME is the lowercase hex of HMAC-SHA256(hmac key, plaintext name)
@@ -87,8 +112,10 @@ const queryTokensBucket = (user: string) => `query_tokens-${user}`;
 // packages/user/Aes/plugin/src/aead.rs), AES-256-GCM with the item's
 // name (the hex text) as the associated data (`EncryptedStore::get`,
 // packages/user/Host/plugin/db/src/encrypted.rs).
-const NONCE_BYTES = 12;
-const TAG_BYTES = 16;
+// (On the node, after #2134, the name and the sealing are the same and the
+// value is the sealed bytes themselves, not base64 text: ./hostdb-rows.ts.)
+export const NONCE_BYTES = 12;
+export const TAG_BYTES = 16;
 
 /** A token's form: three base64url parts. Its middle part is JSON whose `sub` is the account (RTransact's login token). */
 const TOKEN_FORM = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
@@ -101,6 +128,20 @@ export const ACCOUNT_FORM = /^(?=.{1,10}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export type ReaderEnv = {
     /** The supervisor origin's persistent storage: read by name, nothing else. */
     local: { getItem(name: string): string | null };
+    /**
+     * Where the sealed records are, if not `local` (./hostdb-rows.ts). Absent on this line, always:
+     * the records are `local`'s items. Named by tests of the node's source, and by the change that
+     * brings the team's PR #2134 here.
+     */
+    rows?: RecordSource;
+    /**
+     * Only with the node as the source: the legacy path's own LIGHT START for a device that has no
+     * client key or that the node does not know (401): make the key, mint the device, by the legacy
+     * path's own modules under their own locks, and nothing else of it (no plugin loader). Run at
+     * most once in a read, which is then tried once more. Absent: such a device gets no answer.
+     * This file makes no key and mints nothing itself.
+     */
+    start?: () => Promise<void>;
     idb: Pick<IDBFactory, "open">;
     locks: { request(name: string, options: { mode: "shared" }, run: () => Promise<unknown>): Promise<unknown> } | undefined;
     subtle: SubtleCrypto;
@@ -130,15 +171,6 @@ const fromBase64Url = (text: unknown, length?: number): Uint8Array | undefined =
     try {
         const bytes = bytesOf(atob(text.replace(/-/g, "+").replace(/_/g, "/")));
         return length === undefined || bytes.length === length ? bytes : undefined;
-    } catch {
-        return undefined;
-    }
-};
-/** Standard base64, or undefined. */
-const fromBase64 = (text: string): Uint8Array | undefined => {
-    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(text) || text.length % 4 !== 0) return undefined;
-    try {
-        return bytesOf(atob(text));
     } catch {
         return undefined;
     }
@@ -192,8 +224,8 @@ const storedClientKey = (idb: Pick<IDBFactory, "open">): Promise<unknown> =>
 export type Store = {
     /** The stored name of a record's plaintext name. */
     nameOf(plain: string): Promise<string>;
-    /** A record's plaintext, from its stored text; undefined if it is not a record that opens under `name`. */
-    open(name: string, value: string): Promise<Uint8Array | undefined>;
+    /** A record's plaintext, from its sealed bytes; undefined if they are not a record that opens under `name`. */
+    open(name: string, sealed: Uint8Array): Promise<Uint8Array | undefined>;
     utf8(bytes: Uint8Array): string | undefined;
 };
 /**
@@ -243,10 +275,9 @@ export const openStore = async (env: ReaderEnv): Promise<Opened> => {
     }
 
     const nameOf = async (plain: string) => hex(await env.subtle.sign("HMAC", hmacKey, text.encode(plain)));
-    /** A record's plaintext, from its stored text; undefined if it is not a record that opens under `name`. */
-    const open = async (name: string, value: string): Promise<Uint8Array | undefined> => {
-        const sealed = fromBase64(value);
-        if (!sealed || sealed.length < NONCE_BYTES + TAG_BYTES) return undefined;
+    /** A record's plaintext, from its sealed bytes; undefined if they are not a record that opens under `name`. */
+    const open = async (name: string, sealed: Uint8Array): Promise<Uint8Array | undefined> => {
+        if (sealed.length < NONCE_BYTES + TAG_BYTES) return undefined;
         try {
             return new Uint8Array(
                 await env.subtle.decrypt(
@@ -268,6 +299,64 @@ export const openStore = async (env: ReaderEnv): Promise<Opened> => {
     };
 
     return { ok: true, store: { nameOf, open, utf8 } };
+};
+
+/** The source of the sealed records for `env`: the one it names, else this browser's localStorage. */
+export const sourceOf = (env: ReaderEnv): RecordSource => env.rows ?? localRows(env.local);
+
+/** The store opened and the rows of some records read in ONE read of the source; or why not. */
+export type RowsOpened =
+    | { ok: true; store: Store; source: RecordSource; names: string[]; rows: Row[]; device: "known" | "new" | "local" | "unknown" }
+    /** `neverWritten`: only with this browser's storage as the source (see `Opened`). */
+    | { ok: false; why: string; neverWritten?: true };
+
+/**
+ * Opens the store and reads the records `plain` names (given the source, so
+ * that a name is the source's form of it): the stored names first, then ALL
+ * the rows in one read of the source (one synchronous step in localStorage,
+ * one request to the node).
+ *
+ * With the node as the source and a light start given (`env.start`): a
+ * device with no client key, or one the node answers 401 to, is started
+ * once and read once more. A device with no client key is otherwise NO
+ * ANSWER there (`neverWritten` is not said): no name can be derived, so the
+ * node cannot be asked, and "the legacy path sealed nothing in this
+ * browser" says nothing about what a node holds.
+ */
+export const readRows = async (env: ReaderEnv, plain: (source: RecordSource) => string[]): Promise<RowsOpened> => {
+    const source = sourceOf(env);
+    const attempt = async (): Promise<RowsOpened & { startable?: boolean }> => {
+        const opened = await openStore(env);
+        if (!opened.ok) return source.kind === "local" ? opened : { ok: false, why: opened.why, startable: opened.neverWritten === true };
+        const names: string[] = [];
+        for (const name of plain(source)) names.push(await opened.store.nameOf(name));
+        const read = await source.read(names);
+        if (!read.ok) return { ok: false, why: read.why, startable: source.kind === "node" && read.status === 401 };
+        if (read.rows.length !== names.length) return no("the source did not answer for each record");
+        return { ok: true, store: opened.store, source, names, rows: read.rows, device: read.device };
+    };
+    let got = await attempt();
+    if (!got.ok && got.startable && env.start) {
+        await env.start();
+        got = await attempt();
+    }
+    if (got.ok) return got;
+    return got.neverWritten ? { ok: false, why: got.why, neverWritten: true } : no(got.why);
+};
+
+/** The token in a `query_tokens` record's plaintext, if it is a token whose subject is `user`; or why not. */
+export const tokenOf = (bytes: Uint8Array, user: string, utf8: Store["utf8"]): { token: string } | { why: string } => {
+    const token = utf8(bytes);
+    if (token === undefined || !TOKEN_FORM.test(token)) return { why: "the record of the token is not a token" };
+    let subject: unknown;
+    try {
+        const body = fromBase64Url(token.split(".")[1]);
+        subject = JSON.parse((body && utf8(body)) ?? "")?.sub;
+    } catch {
+        return { why: "the token cannot be read" };
+    }
+    if (subject !== user) return { why: "the token is another account's" };
+    return { token };
 };
 
 /**
@@ -298,41 +387,37 @@ export const openStore = async (env: ReaderEnv): Promise<Opened> => {
  */
 export const readIdentity = async (app: string, expectedUser: string, chain: string, env: ReaderEnv): Promise<Read> => {
     try {
-        if (!app || !expectedUser || !chain) return no("nothing to read for");
-        const opened = await openStore(env);
-        if (!opened.ok) return no(opened.why);
-        const { nameOf, open, utf8 } = opened.store;
+        // (The chain id is part of a name only in this browser's storage.)
+        if (!app || !expectedUser || (!chain && sourceOf(env).kind === "local")) return no("nothing to read for");
+        // The two names first, then BOTH records in one read: in localStorage
+        // one synchronous step (the legacy writer changes them in one turn of
+        // its own, so what is read is one state of the store, not half of
+        // two); on the node one request.
+        const read = await readRows(env, (source) => [
+            plainName(source, chain, LOGGED_IN_USER_BUCKET, app),
+            plainName(source, chain, queryTokensBucket(expectedUser), app),
+        ]);
+        if (!read.ok) return no(read.why);
+        const { open, utf8 } = read.store;
+        const [userName, tokenName] = read.names;
+        const [userRow, tokenRow] = read.rows;
+        // A token is wanted, not "is there one": a record not found and a record the source did not
+        // answer for are both no answer here, whatever the source.
+        if (userRow.state !== "held") return no(userRow.state === "absent" ? "no record of who the app is entered as" : `who the app is entered as was not answered: ${userRow.why}`);
+        if (tokenRow.state !== "held") return no(tokenRow.state === "absent" ? "no record of a token" : `the token was not answered: ${tokenRow.why}`);
 
-        // The two names first, then BOTH items in one synchronous step: the
-        // legacy writer changes them in one turn of its own, so what is read
-        // is one state of the store, not half of two.
-        const userName = await nameOf(recordName(chain, LOGGED_IN_USER_BUCKET, app));
-        const tokenName = await nameOf(recordName(chain, queryTokensBucket(expectedUser), app));
-        const userValue = env.local.getItem(userName);
-        const tokenValue = env.local.getItem(tokenName);
-        if (userValue === null) return no("no record of who the app is entered as");
-        if (tokenValue === null) return no("no record of a token");
-
-        const userBytes = await open(userName, userValue);
+        const userBytes = await open(userName, userRow.sealed);
         if (!userBytes) return no("the record of who the app is entered as does not open");
         const user = utf8(userBytes);
         if (user === undefined || !ACCOUNT_FORM.test(user)) return no("the record of who the app is entered as is not an account's name");
         if (user !== expectedUser) return no("the app is entered as another account");
 
-        const tokenBytes = await open(tokenName, tokenValue);
+        const tokenBytes = await open(tokenName, tokenRow.sealed);
         if (!tokenBytes) return no("the record of the token does not open");
-        const token = utf8(tokenBytes);
-        if (token === undefined || !TOKEN_FORM.test(token)) return no("the record of the token is not a token");
-        let subject: unknown;
-        try {
-            const body = fromBase64Url(token.split(".")[1]);
-            subject = JSON.parse((body && utf8(body)) ?? "")?.sub;
-        } catch {
-            return no("the token cannot be read");
-        }
-        if (subject !== user) return no("the token is another account's");
+        const token = tokenOf(tokenBytes, user, utf8);
+        if ("why" in token) return no(token.why);
 
-        return { ok: true, identity: { user, token } };
+        return { ok: true, identity: { user, token: token.token } };
     } catch (e) {
         return no(`unexpected: ${(e as Error)?.message ?? e}`);
     }
