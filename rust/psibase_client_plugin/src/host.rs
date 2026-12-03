@@ -290,6 +290,19 @@ pub fn subscribe(query: impl Into<String>) -> Stream<Update> {
 /// one where presenting means leaving the page), `present` fails or the
 /// call simply ends with `needs-user`: the request is on record, the user
 /// decides it whenever they are in the app, and the caller asks again.
+/// In a browser that is ALWAYS so for a request another app's page
+/// started: the user is looking at that page, so the view is never
+/// presented and the caller has the refusal with the id at once (open
+/// pages of this app are told that a request waits, as a hint). The plugin
+/// does nothing different for it: the difference is only in what `present`
+/// answers.
+///
+/// THE ORDER: **await `present` before refusing the caller.** Only then is
+/// it known, when the refusal is sent, whether a view is being shown (the
+/// caller is held for the decision) or not (the refusal is the caller's
+/// answer at once). A plugin that refuses first is held on the chance that
+/// the view will be shown; if it then is not, the broker gives its caller
+/// that same refusal, once, and delivers nothing again.
 ///
 /// A plugin presents only its own app's view; the broker refuses a view,
 /// and there is no way to name another app.
