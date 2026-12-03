@@ -77,6 +77,20 @@ struct Outbox {
     /// Position rows by (owner, kind, market, side, key): the last state
     /// written wins.
     positions: BTreeMap<(u64, u8, u64, bool, u64), Position>,
+    /// What the action did for an account, in the order it did it: the
+    /// record (`activity`).
+    done: Vec<Done>,
+}
+
+struct Done {
+    owner: AccountNumber,
+    kind: u8,
+    market: u64,
+    side: bool,
+    price: u64,
+    amount: u64,
+    other: u64,
+    key: u64,
 }
 
 thread_local! {
@@ -202,6 +216,29 @@ pub fn stop(p: &StopPosition, pool: &StopPool, gone: bool) {
     position(p.owner, position::STOP, pool.market, pool.sell_base, p.generation, p.shares, 0, p.generation, gone);
 }
 
+/// One thing `owner` did, for its record. Nothing is recorded of a step
+/// that moved nothing (a market order that executed nothing, proceeds
+/// collected where there were none).
+#[allow(clippy::too_many_arguments)]
+pub fn did(owner: AccountNumber, kind: u8, market: u64, side: bool, price: u64, amount: u64, other: u64, key: u64) {
+    use exchange_core::events::activity::*;
+    if amount == 0 && other == 0 && matches!(kind, TRADE | ORDER_PROCEEDS) {
+        return;
+    }
+    OUTBOX.with(|o| {
+        o.borrow_mut().done.push(Done {
+            owner,
+            kind,
+            market,
+            side,
+            price,
+            amount,
+            other,
+            key,
+        })
+    });
+}
+
 fn level_of(p: &Pool) -> Level {
     let index = p.index.get();
     Level {
@@ -261,7 +298,7 @@ pub fn flush(moved: crate::ledger::Moved) {
     for (user, moves) in funds {
         emit.fundsMoved(Audience::of(&[AccountNumber::new(user)]), moves);
     }
-    if out.executions.is_empty() && out.levels.is_empty() && out.market.is_none() {
+    if out.done.is_empty() && out.executions.is_empty() && out.levels.is_empty() && out.market.is_none() {
         return;
     }
     let time = out.now.unwrap_or_else(block_time);
@@ -338,5 +375,9 @@ pub fn flush(moved: crate::ledger::Moved) {
             m.maturity,
             time,
         );
+    }
+    // The record last: what the account did, after what it changed.
+    for d in &out.done {
+        emit.activity(Audience::of(&[d.owner]), d.owner, d.market, d.kind, d.side, d.price, d.amount, d.other, d.key, time);
     }
 }

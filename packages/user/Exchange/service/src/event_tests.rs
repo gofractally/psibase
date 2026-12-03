@@ -6,10 +6,10 @@ use exchange_core::events::{position, Event};
 use exchange_core::owner::Orders;
 
 /// One emitted event: who it is sent to, and what it says.
-struct Sent {
+pub(super) struct Sent {
     /// `None`: everybody.
-    readers: Option<Vec<AccountNumber>>,
-    event: Event,
+    pub(super) readers: Option<Vec<AccountNumber>>,
+    pub(super) event: Event,
     /// The packed arguments, as a subscriber gets them.
     bytes: Vec<u8>,
 }
@@ -18,7 +18,7 @@ struct Sent {
 /// call, in the order emitted. The stored-only ones (candles, auction
 /// work), which have no audience and reach nobody, are left out, and it is
 /// checked that they name no reader.
-fn sent(chain: &Chain) -> Vec<Sent> {
+pub(super) fn sent(chain: &Chain) -> Vec<Sent> {
     chain.finish_block();
     let mut out = vec![];
     for e in chain.take_events() {
@@ -78,6 +78,7 @@ fn names(events: &[Sent]) -> Vec<&'static str> {
             Event::StopBatch(_) => "stopBatch",
             Event::PositionChanged(_) => "positionChanged",
             Event::FundsMoved(_) => "fundsMoved",
+            Event::Activity(_) => "activity",
         })
         .collect()
 }
@@ -129,7 +130,7 @@ fn an_actions_events_go_once_to_whom_they_concern_and_an_owner_follows_its_order
     let made = sent(&chain);
     assert_eq!(
         names(&made),
-        ["marketCreated", "positionChanged", "fundsMoved", "marketChanged"]
+        ["marketCreated", "positionChanged", "fundsMoved", "marketChanged", "activity"]
     );
     names_nobody(&made);
     assert_eq!(made[1].readers, Some(vec![account!("lp")]));
@@ -159,7 +160,7 @@ fn an_actions_events_go_once_to_whom_they_concern_and_an_owner_follows_its_order
         .limit(f.market, true, 90, 900_007)
         .get()?;
     let posted = sent(&chain);
-    assert_eq!(names(&posted), ["positionChanged", "fundsMoved", "levelsChanged"]);
+    assert_eq!(names(&posted), ["positionChanged", "fundsMoved", "levelsChanged", "activity"]);
     assert_eq!(posted[0].readers, Some(vec![alice]));
     assert_eq!(posted[1].readers, Some(vec![alice]));
     assert_eq!(posted[2].readers, None);
@@ -184,7 +185,7 @@ fn an_actions_events_go_once_to_whom_they_concern_and_an_owner_follows_its_order
         .trade(f.market, true, 60_000, 0, 64)
         .get()?;
     let filled = sent(&chain);
-    assert_eq!(names(&filled), ["fundsMoved", "traded", "levelsChanged", "marketChanged"]);
+    assert_eq!(names(&filled), ["fundsMoved", "traded", "levelsChanged", "marketChanged", "activity"]);
     assert_eq!(filled[0].readers, Some(vec![trader]));
     let Event::FundsMoved(funds) = &filled[0].event else { unreachable!() };
     let mut moves = funds.moves.clone();
@@ -218,7 +219,7 @@ fn an_actions_events_go_once_to_whom_they_concern_and_an_owner_follows_its_order
         .get()?;
     assert_eq!(paid, told.proceeds);
     let settled = sent(&chain);
-    assert_eq!(names(&settled), ["positionChanged", "fundsMoved"]);
+    assert_eq!(names(&settled), ["positionChanged", "fundsMoved", "activity"]);
     follow(&settled, &mut hers, &mut his);
     assert_eq!(hers.worth(f.market, true, 90).unwrap().proceeds, 0);
     let told = his.worth(f.market, true, 90).unwrap();
@@ -227,7 +228,7 @@ fn an_actions_events_go_once_to_whom_they_concern_and_an_owner_follows_its_order
         .get()?;
     assert_eq!((refund, paid), (told.remaining, told.proceeds));
     let cancelled = sent(&chain);
-    assert_eq!(names(&cancelled), ["positionChanged", "fundsMoved", "levelsChanged"]);
+    assert_eq!(names(&cancelled), ["positionChanged", "fundsMoved", "levelsChanged", "activity"]);
     let Event::PositionChanged(row) = &cancelled[0].event else { unreachable!() };
     assert!(row.gone);
     follow(&cancelled, &mut hers, &mut his);
@@ -266,7 +267,7 @@ fn a_market_order_tells_each_level_once_in_records_of_at_most_thirty_six(
     let events = sent(&chain);
     assert_eq!(
         names(&events),
-        ["fundsMoved", "traded", "levelsChanged", "levelsChanged", "levelsChanged", "marketChanged"]
+        ["fundsMoved", "traded", "levelsChanged", "levelsChanged", "levelsChanged", "marketChanged", "activity"]
     );
     let mut seen = std::collections::BTreeSet::new();
     for s in &events {
@@ -295,7 +296,7 @@ fn loans_stops_lending_and_liquidity_tell_their_owner_and_claims_match_the_share
         .lend(f.market, false, 100_000_000)
         .get()?;
     let lent = sent(&chain);
-    assert_eq!(names(&lent), ["positionChanged", "fundsMoved", "marketChanged"]);
+    assert_eq!(names(&lent), ["positionChanged", "fundsMoved", "marketChanged", "activity"]);
     let Event::PositionChanged(p) = &lent[0].event else { unreachable!() };
     assert_eq!((p.kind, p.side, p.a), (position::LENDER, false, 100_000_000));
     assert_eq!(lent[0].readers, Some(vec![lender]));
@@ -304,7 +305,7 @@ fn loans_stops_lending_and_liquidity_tell_their_owner_and_claims_match_the_share
         .borrow(f.market, true, 80, 107)
         .get()?;
     let borrowed = sent(&chain);
-    assert_eq!(names(&borrowed), ["positionChanged", "fundsMoved", "marketChanged"]);
+    assert_eq!(names(&borrowed), ["positionChanged", "fundsMoved", "marketChanged", "activity"]);
     let Event::PositionChanged(loan) = &borrowed[0].event else { unreachable!() };
     assert_eq!((loan.kind, loan.side, loan.key, loan.a), (position::LOAN, true, 80, 107));
 
@@ -313,7 +314,7 @@ fn loans_stops_lending_and_liquidity_tell_their_owner_and_claims_match_the_share
         .get()?;
     let armed = sent(&chain);
     // Arming a stop tells its owner and nobody else: nothing public.
-    assert_eq!(names(&armed), ["positionChanged", "fundsMoved"]);
+    assert_eq!(names(&armed), ["positionChanged", "fundsMoved", "activity"]);
     assert!(armed.iter().all(|s| s.readers == Some(vec![alice])));
     let Event::PositionChanged(p) = &armed[0].event else { unreachable!() };
     assert_eq!((p.kind, p.key, p.a, p.side), (position::STOP, stop, 10_003, true));
@@ -368,7 +369,7 @@ fn loans_stops_lending_and_liquidity_tell_their_owner_and_claims_match_the_share
     );
     assert!(claimed.iter().all(|s| match &s.event {
         Event::PositionChanged(p) => p.gone,
-        Event::FundsMoved(_) => true,
+        Event::FundsMoved(_) | Event::Activity(_) => true,
         _ => false,
     }));
     audit(&chain);
