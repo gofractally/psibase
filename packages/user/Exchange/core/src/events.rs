@@ -67,6 +67,58 @@ pub mod position {
     pub const STOP: u8 = 4;
 }
 
+/// The kinds of thing `activity` records: one row of an account's history.
+/// Amounts are in the smallest unit of the token named; a price is in
+/// ticks. "Base" and "quote" are the market's two tokens.
+pub mod activity {
+    /// An execution as a taker (a market order, or what a limit order
+    /// crossed on its way in): `side` true where base was sold, `amount`
+    /// what was given (base for a sale, quote for a purchase), `other`
+    /// what was got, `price` the order's limit (0: none).
+    pub const TRADE: u8 = 1;
+    /// A limit order came to rest: `side` bid, `price`, `amount` what it
+    /// offers (quote for a bid, base for an ask), `item` its level's number.
+    pub const ORDER_PLACED: u8 = 2;
+    /// A resting order was taken back: `side` bid, `price`, `amount` what
+    /// was unfilled and returned, `other` the proceeds of its fills paid
+    /// with it (base for a bid, quote for an ask).
+    pub const ORDER_CANCELLED: u8 = 3;
+    /// The proceeds of a resting order's fills were collected: `side` bid,
+    /// `price`, `other` what was paid (base for a bid, quote for an ask).
+    /// This is a maker's record of its fills, all at `price`.
+    pub const ORDER_PROCEEDS: u8 = 4;
+    /// A stop was armed: `side` true where it sells base, `price` its
+    /// trigger, `amount` its input, `item` its number.
+    pub const STOP_PLACED: u8 = 5;
+    /// An armed stop was taken back: `amount` what was returned.
+    pub const STOP_CANCELLED: u8 = 6;
+    /// A triggered stop was claimed: `amount` what it spent, `other` what
+    /// that bought (the rest of its input came back with it).
+    pub const STOP_CLAIMED: u8 = 7;
+    /// Lent to a vault: `side` true for the base token's, `amount` what
+    /// was lent, `item` the shares got.
+    pub const LENT: u8 = 8;
+    /// Taken back from a vault: `other` what was paid, `item` the shares given.
+    pub const UNLENT: u8 = 9;
+    /// A loan: `side` long, `price` where it is liquidated, `amount` the
+    /// collateral pledged, `other` what was advanced, `item` the units.
+    pub const BORROWED: u8 = 10;
+    /// A loan repaid: `amount` the debt paid, `other` the collateral
+    /// returned, `item` the units.
+    pub const REPAID: u8 = 11;
+    /// A liquidated loan's surplus claimed: `other` what was paid, `item`
+    /// the units that were liquidated.
+    pub const LOAN_CLAIMED: u8 = 12;
+    /// Liquidity added to the relay: `amount` base and `other` quote paid
+    /// in, `item` the shares got.
+    pub const LIQUIDITY_ADDED: u8 = 13;
+    /// Liquidity removed: `amount` base and `other` quote paid out, `item`
+    /// the shares given.
+    pub const LIQUIDITY_REMOVED: u8 = 14;
+    /// A market was made: `amount` base and `other` quote put in its relay.
+    pub const MARKET_CREATED: u8 = 15;
+}
+
 /// Who an event was sent to: its first argument, as it is on the wire
 /// (an account is its number).
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -188,6 +240,21 @@ pub struct FundsMoved {
     pub moves: Vec<FundsMove>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Activity {
+    pub who: Audience,
+    /// The account's number.
+    pub owner: u64,
+    pub market: u64,
+    pub kind: u8,
+    pub side: bool,
+    pub price: u64,
+    pub amount: u64,
+    pub other: u64,
+    pub item: u64,
+    pub time: u64,
+}
+
 /// One of the exchange's streamed events, unpacked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -200,6 +267,7 @@ pub enum Event {
     StopBatch(StopBatch),
     PositionChanged(PositionChanged),
     FundsMoved(FundsMoved),
+    Activity(Activity),
 }
 
 impl Event {
@@ -222,6 +290,7 @@ impl Event {
             "stopbatch" => Event::StopBatch(of(args)?),
             "positionchanged" => Event::PositionChanged(of(args)?),
             "fundsmoved" => Event::FundsMoved(of(args)?),
+            "activity" => Event::Activity(of(args)?),
             _ => return None,
         })
     }
@@ -237,6 +306,7 @@ impl Event {
             Event::StopBatch(e) => &e.who,
             Event::PositionChanged(e) => &e.who,
             Event::FundsMoved(e) => &e.who,
+            Event::Activity(e) => &e.who,
         }
     }
 }
@@ -245,7 +315,7 @@ impl Event {
 /// subscriber finds at the head of an event's data. Held equal to the
 /// service's declarations by a test of the service
 /// (`custody::tests::the_shared_crate_knows_the_events_numbers`).
-pub const NUMBERS: [(&str, u64); 9] = [
+pub const NUMBERS: [(&str, u64); 10] = [
     ("marketChanged", 13840187117122490027),
     ("marketCreated", 6962006286334824107),
     ("levelsChanged", 13891459443190101868),
@@ -255,6 +325,7 @@ pub const NUMBERS: [(&str, u64); 9] = [
     ("stopBatch", 193727569863521),
     ("positionChanged", 11535864955786057376),
     ("fundsMoved", 229634399402967),
+    ("activity", 756957638426),
 ];
 
 impl Event {

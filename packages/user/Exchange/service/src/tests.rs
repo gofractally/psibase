@@ -1279,6 +1279,8 @@ mod cost_benchmark_tests;
 mod event_tests;
 #[path = "graphql_tests.rs"]
 mod graphql_tests;
+#[path = "history_tests.rs"]
+mod history_tests;
 #[path = "stop_security_tests.rs"]
 mod stop_security_tests;
 

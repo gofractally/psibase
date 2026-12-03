@@ -599,6 +599,55 @@ impl Query {
     }
 }
 
+/// One row of an account's history at the exchange: a stored `activity`
+/// event (see `exchange_core::events::activity` for what `kind` says the
+/// figures are). Amounts and prices are digits.
+#[derive(SimpleObject, psio::GraphqlObject)]
+pub struct Activity {
+    /// The stored event's number: the row's cursor.
+    pub event_id: String,
+    pub market: u64,
+    pub kind: u8,
+    pub side: bool,
+    pub price: String,
+    pub amount: String,
+    pub other: String,
+    pub item: String,
+    /// The block's time, seconds since 1970, and the block (0 where the
+    /// node no longer says).
+    pub time: String,
+    pub block_num: u32,
+}
+
+/// The query that reads `limit + 1` of an account's `activity` rows, the
+/// newest first: the rows the events reader finds by the `owner` column's
+/// index (`any_account = ?`), or by the index over (owner, market) where a
+/// market is named, and nothing else: no row of another account is come
+/// to. Each row then gets its block from the node's own record of blocks.
+pub fn history_sql(market: Option<u64>, limit: usize, after: Option<u64>) -> String {
+    let mut filter = String::from("any_account = ?");
+    if let Some(market) = market {
+        filter.push_str(&format!(" AND market = {market}"));
+    }
+    if let Some(after) = after {
+        filter.push_str(&format!(" AND ROWID < {after}"));
+    }
+    format!(
+        "WITH recent AS (SELECT ROWID AS event_id,market,kind,side,price,amount,other,item,time \
+         FROM \"history.exchange.activity\" WHERE {filter} ORDER BY ROWID DESC LIMIT {}) \
+         SELECT r.*,b.blockNum FROM recent r \
+         LEFT JOIN \"history.transact.blockStart\" b ON b.ROWID=(\
+         SELECT ROWID FROM \"history.transact.blockStart\" \
+         WHERE ROWID<=r.event_id ORDER BY ROWID DESC LIMIT 1) \
+         ORDER BY r.event_id DESC",
+        limit + 1
+    )
+}
+
+fn truth(v: &Value) -> bool {
+    *v == true || v.as_u64() == Some(1) || v.as_str() == Some("1") || v.as_str() == Some("true")
+}
+
 /// The market a number in a query names: markets are numbered from 1.
 fn market_id(id: u64) -> async_graphql::Result<u64> {
     if id == 0 {
@@ -822,6 +871,56 @@ impl Query {
             .into_iter()
             .map(|token| Funds { token, held: exchange::Wrapper::call().heldFor(user, token).to_string() })
             .collect())
+    }
+
+    /// What `user` did at the exchange, the newest first: executions as a
+    /// taker, orders placed and taken back, the proceeds of resting
+    /// orders' fills (a maker's record of them), stops, lending, loans,
+    /// liquidity and markets made: the stored `activity` events of that
+    /// account, optionally of one market. `first` rows (at most 100)
+    /// after `after` are older ones; read from its newest end only.
+    /// Deposits and withdrawals are the account's own transfers in the
+    /// token ledger and are in ITS history, not here. From the node's
+    /// history, which a node may prune. The user only.
+    async fn history(
+        &self,
+        user: AccountNumber,
+        market: Option<u64>,
+        first: Option<i32>,
+        after: Option<String>,
+    ) -> async_graphql::Result<Connection<String, Activity>> {
+        self.own(user)?;
+        let market = market.map(market_id).transpose()?;
+        let (limit, _) = page_size(first, None)?;
+        let after = cursor(&after, number)?;
+        let mut connection = Connection::new(after.is_some(), false);
+        if limit == 0 {
+            return Ok(connection);
+        }
+        let reply = psibase::services::r_events::Wrapper::call()
+            .sqlQuery(history_sql(market, limit, after), vec![user.to_string().into()]);
+        let rows: Vec<Value> = serde_json::from_slice(&reply).map_err(|_| "the history's answer is not JSON")?;
+        connection.has_next_page = rows.len() > limit;
+        for row in rows.iter().take(limit) {
+            let event_id = digits(&row["event_id"]);
+            let small = |field: &str| digits(&row[field]).parse::<u64>().unwrap_or(0);
+            connection.edges.push(Edge::new(
+                event_id.clone(),
+                Activity {
+                    event_id,
+                    market: small("market"),
+                    kind: small("kind") as u8,
+                    side: truth(&row["side"]),
+                    price: digits(&row["price"]),
+                    amount: digits(&row["amount"]),
+                    other: digits(&row["other"]),
+                    item: digits(&row["item"]),
+                    time: digits(&row["time"]),
+                    block_num: small("blockNum") as u32,
+                },
+            ));
+        }
+        Ok(connection)
     }
 
     /// What actions of the exchange would pay `user` now: every order
