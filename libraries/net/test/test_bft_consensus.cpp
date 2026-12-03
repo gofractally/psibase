@@ -663,3 +663,186 @@ TEST_CASE("double commit 2", "[bft]")
    }
    CHECK(node.head().blockId == block1b.id());
 }
+
+// ---------------------------------------------------------------------
+// A threshold of confirmations is a threshold of distinct producers.
+// ---------------------------------------------------------------------
+
+namespace
+{
+   std::vector<ProducerConfirm> confirmsOf(std::initializer_list<std::string_view> names)
+   {
+      std::vector<ProducerConfirm> result;
+      for (auto name : names)
+         result.push_back(ProducerConfirm{AccountNumber{name}});
+      return result;
+   }
+}  // namespace
+
+// A relayed block can carry any auxConsensusData: it is not covered by the
+// block's signature. One producer's commit, repeated, is not a proof.
+TEST_CASE("irreversibility proof with a repeated producer", "[bft][proof]")
+{
+   TEST_START(logger);
+   SingleNode<node_type> node({"a", "b", "c", "d"});
+
+   auto root   = node.headState();
+   auto block1 = makeBlock(root, "b", 5);
+   // Bring the node to view 5, so that block1 is its head before the block
+   // that carries the proof arrives
+   node.send(makeViewChange("b", 5));
+   node.send(makeViewChange("c", 5));
+   node.send(block1);
+   REQUIRE(node.head().blockId == block1.id());
+   auto before = node.nodes[0].chain().commit_index();
+   REQUIRE(before < block1.info().header.blockNum);
+
+   auto forged = makeBlock(
+       block1, "b", 5,
+       BlockConfirm{block1.info().header.blockNum, confirmsOf({"b", "b", "b"}), std::nullopt});
+   try
+   {
+      node.send(forged);
+   }
+   catch (std::exception&)
+   {
+   }
+   CHECK(node.nodes[0].chain().commit_index() == before);
+   CHECK(node.nodes[0].chain().get_state(forged.id()) == nullptr);
+}
+
+TEST_CASE("irreversibility proof with distinct producers", "[bft][proof]")
+{
+   TEST_START(logger);
+   SingleNode<node_type> node({"a", "b", "c", "d"});
+
+   auto root   = node.headState();
+   auto block1 = makeBlock(root, "b", 5);
+   // Bring the node to view 5, so that block1 is its head before the block
+   // that carries the proof arrives
+   node.send(makeViewChange("b", 5));
+   node.send(makeViewChange("c", 5));
+   node.send(block1);
+   REQUIRE(node.head().blockId == block1.id());
+   REQUIRE(node.nodes[0].chain().commit_index() < block1.info().header.blockNum);
+
+   auto block2 = makeBlock(
+       block1, "b", 5,
+       BlockConfirm{block1.info().header.blockNum, confirmsOf({"b", "c", "d"}), std::nullopt});
+   node.send(block2);
+   CHECK(node.nodes[0].chain().commit_index() == block1.info().header.blockNum);
+}
+
+// verifyMsig is what checks the commits of a block's proof, the commits
+// that light validation follows, and the prepares of a view change.
+TEST_CASE("verifyMsig counts distinct producers", "[bft][proof]")
+{
+   TEST_START(logger);
+   SingleNode<node_type> node({"a", "b", "c", "d"});
+
+   auto root   = node.headState();
+   auto block1 = makeBlock(root, "b", 5);
+   // Bring the node to view 5, so that block1 is its head before the block
+   // that carries the proof arrives
+   node.send(makeViewChange("b", 5));
+   node.send(makeViewChange("c", 5));
+   node.send(block1);
+   REQUIRE(node.head().blockId == block1.id());
+   auto& n     = node.nodes[0];
+   auto* state = n.chain().get_state(block1.id());
+   REQUIRE(state != nullptr);
+   REQUIRE(state->producers->threshold() == 3);
+
+   auto verify = [&]<typename M>(std::type_identity<M>, std::initializer_list<std::string_view> names)
+   {
+      n.template verifyMsig<M>(state->getProdsAuthRevision(), state->blockId(), confirmsOf(names),
+                               *state->producers);
+   };
+   for (bool prepare : {false, true})
+   {
+      auto run = [&](std::initializer_list<std::string_view> names)
+      {
+         if (prepare)
+            verify(std::type_identity<PrepareMessage>{}, names);
+         else
+            verify(std::type_identity<CommitMessage>{}, names);
+      };
+      // One producer, as many times as the threshold asks for
+      CHECK_THROWS(run({"b", "b", "b"}));
+      CHECK_THROWS(run({"b", "b", "b", "b"}));
+      // Two producers are still not three
+      CHECK_THROWS(run({"b", "b", "c"}));
+      CHECK_THROWS(run({"b", "c", "c", "c"}));
+      // Too few, not a producer, the null account
+      CHECK_THROWS(run({"b", "c"}));
+      CHECK_THROWS(run({"b", "c", "x"}));
+      CHECK_THROWS(run({"", "b", "c"}));
+      // Out of order: no honest node sends this
+      CHECK_THROWS(run({"c", "b", "d"}));
+      CHECK_THROWS(run({"b", "c", "b", "d"}));
+      // A threshold of distinct producers, in order
+      CHECK_NOTHROW(run({"b", "c", "d"}));
+      CHECK_NOTHROW(run({"a", "b", "c", "d"}));
+      // A producer listed twice with a threshold of others: never in a
+      // proof of irreversibility; in the prepares of a view change it is
+      // counted once (an older node can send a view change like this
+      // during a BFT -> CFT joint consensus)
+      if (prepare)
+         CHECK_NOTHROW(run({"b", "b", "c", "d"}));
+      else
+         CHECK_THROWS(run({"b", "b", "c", "d"}));
+   }
+}
+
+// A prepare that arrives twice is one prepare, also when the second
+// producer set is CFT and its prepares are not counted.
+TEST_CASE("a repeated prepare is stored once", "[bft][proof]")
+{
+   auto p0 = std::make_shared<ProducerSet>(bft("a", "b", "c", "d"));
+   for (auto p1 : {std::make_shared<ProducerSet>(cft("a", "b", "c")),
+                   std::make_shared<ProducerSet>(bft("a", "b", "c")), std::shared_ptr<ProducerSet>()})
+   {
+      node_type::block_info info{p0, p1};
+      PrepareMessage        prepare{Checksum256{}, AccountNumber{"b"}};
+      SignedMessage<PrepareMessage> msg{prepare};
+      auto idx0 = p0->getIndex(prepare.producer, prepare.signer);
+      auto idx1 = p1 ? p1->getIndex(prepare.producer, prepare.signer) : std::optional<std::size_t>();
+      info.confirm(idx0, idx1, node_type::confirm_type::prepare, msg);
+      info.confirm(idx0, idx1, node_type::confirm_type::prepare, msg);
+      info.confirm(idx0, idx1, node_type::confirm_type::prepare, msg);
+      CHECK(info.prepares.size() == 1);
+   }
+}
+
+// The signatures of a snapshot: the weak threshold is of distinct producers.
+TEST_CASE("snapshot signatures count distinct producers", "[bft][proof]")
+{
+   TEST_START(logger);
+   SingleNode<node_type> node({"a", "b", "c", "d"});
+
+   auto root   = node.headState();
+   auto block1 = makeBlock(root, "b", 5);
+   node.send(makeViewChange("b", 5));
+   node.send(makeViewChange("c", 5));
+   node.send(block1);
+   auto& chain = node.nodes[0].chain();
+   auto* state = chain.get_state(block1.id());
+   REQUIRE(state != nullptr);
+   REQUIRE(state->producers->weak_threshold() == 2);
+   snapshot::StateChecksum checksum{};
+   auto sigs = [](std::initializer_list<std::string_view> names)
+   {
+      std::vector<snapshot::StateSignature> result;
+      for (auto name : names)
+         result.push_back({AccountNumber{name}});
+      return result;
+   };
+   CHECK_THROWS(chain.verifySnapshotSignatures(*state->producers, checksum, sigs({"b", "b"})));
+   CHECK_THROWS(chain.verifySnapshotSignatures(*state->producers, checksum, sigs({"b", "b", "b"})));
+   CHECK_THROWS(chain.verifySnapshotSignatures(*state->producers, checksum, sigs({"b"})));
+   CHECK_THROWS(chain.verifySnapshotSignatures(*state->producers, checksum, sigs({"b", "x"})));
+   CHECK_NOTHROW(chain.verifySnapshotSignatures(*state->producers, checksum, sigs({"b", "c"})));
+   // The order a node stores and sends them in is the order they arrived
+   CHECK_NOTHROW(chain.verifySnapshotSignatures(*state->producers, checksum, sigs({"c", "b"})));
+   CHECK_NOTHROW(chain.verifySnapshotSignatures(*state->producers, checksum, sigs({"c", "b", "c"})));
+}

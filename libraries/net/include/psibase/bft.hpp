@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 
 namespace psibase::net
@@ -149,21 +150,48 @@ namespace psibase::net
          commit
       };
 
+      // Checks that `confirms` holds valid signatures of M{id, producer, claim}
+      // from at least a threshold of *distinct* producers of `prods`.
+      //
+      // The list must be ordered by producer, which is what every honest
+      // sender produces (save_commit_data and make_view_change sort) and
+      // what puts a repeated producer next to its first entry.
+      //
+      // Commits: a producer may appear once, as in LightValidator. No
+      // honest node has ever listed one twice (the commits of a block are
+      // stored once per producer).
+      //
+      // Prepares: a repeated producer is verified like any other entry and
+      // counted once, not refused. A node that predates the fix to
+      // block_info::confirm can list one producer's prepare twice in a
+      // view change during a BFT -> CFT joint consensus, and refusing it
+      // would cost that node its view changes in a mixed network.
+      //
+      // What must never happen is that one producer's signature, repeated,
+      // reaches the threshold.
       template <typename M>
       void verifyMsig(const auto&        revision,
                       const Checksum256& id,
                       const auto&        confirms,
                       const ProducerSet& prods)
       {
-         AccountNumber prevAccount{};
+         constexpr bool repeatsAllowed = std::is_same_v<M, PrepareMessage>;
+         AccountNumber  prevAccount{};
+         std::size_t    distinct = 0;
+         // A list this short cannot hold a threshold of producers; don't
+         // verify any signature for it.
          if (confirms.size() < prods.threshold())
             check(false, "Not enough confirmations: " + std::to_string(confirms.size()) + "/" +
                              std::to_string(prods.threshold()) + " (" + prods.to_string() + ")");
          for (const ProducerConfirm& confirm : psio::value_of(confirms))
          {
             const auto& [prod, sig] = confirm;
-            // mostly to guarantee that the producers are unique
-            check(prevAccount < prod, "Confirmations must be ordered by producer");
+            if (!repeatsAllowed || distinct == 0 || prod != prevAccount)
+            {
+               check(prevAccount < prod, "Confirmations must be ordered by producer");
+               prevAccount = prod;
+               ++distinct;
+            }
             auto claim = prods.getClaim(prod);
             if (!claim)
                check(false, "Not a valid producer: " + prod.str() + " (" + prods.to_string() + ")");
@@ -171,6 +199,10 @@ namespace psibase::net
             auto msg = network().serialize_unsigned_message(originalMsg);
             chain().verify(revision, {msg.data(), msg.size()}, *claim, sig);
          }
+         if (distinct < prods.threshold())
+            check(false, "Not enough confirmations: " + std::to_string(distinct) +
+                             " distinct producers/" + std::to_string(prods.threshold()) + " (" +
+                             prods.to_string() + ")");
       }
 
       void verifyIrreversibleSignature(const BlockConfirm& commits, const BlockHeaderState* state)
@@ -281,6 +313,14 @@ namespace psibase::net
                    type == confirm_type::commit)
                {
                   result &= confirmations[1].confirm(idx1, type, producers[1]->threshold());
+               }
+               else if (idx1)
+               {
+                  // The prepares of a CFT group are not counted, but the
+                  // message is now known. Without this the test above finds
+                  // it new every time it arrives, it is stored again, and
+                  // make_view_change lists the producer once per copy.
+                  confirmations[1].confirms[static_cast<unsigned>(type)][*idx1] = true;
                }
             }
             return result == confirm_result::confirmed;
