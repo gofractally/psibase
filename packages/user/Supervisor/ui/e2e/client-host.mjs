@@ -1620,7 +1620,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                         return `${said(result).slice(0, 140)} (answered in ${((Date.now() - began) / 1000).toFixed(1)} s; tabs open when it asked: ${tabs.join(", ")})`;
                     });
 
-                    await step("APPROVE: the wallet's page, reached by the asker's navigation with the id and the user, shows the RECORD: who asks, what moves and where to, what is left, that nothing was approved for it before", async () => {
+                    await step("APPROVE: the wallet's page, reached by the asker's navigation with the id and the user, shows the RECORD: who asks, what moves and where to, what is left, that nothing was approved for it before; Approve is held for a moment when the page regains focus", async () => {
                         tab = await open(id, A);
                         const text = await shown(tab);
                         const asker = (await tab.getByTestId("approve-asker").innerText()).trim();
@@ -1633,6 +1633,14 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                         expect(label === `Approve 0.2500 PSI for @${SHOP}`, `the button says ${label}`);
                         expect(/can be decided for 1[45] more minutes\./.test(text), `the time left: ${text}`);
                         expect(!(await tab.getByTestId("approve-also").isVisible()) && !(await tab.getByTestId("approve-caution").isVisible()), "a second button or the caution is shown");
+                        // Approve is not live at the moment the page regains focus (a second press meant for the asking app's page
+                        // must not land on it); it comes alive by itself. Decline is not held.
+                        const held = await tab.evaluate(() => {
+                            window.dispatchEvent(new Event("focus"));
+                            return [document.querySelector('[data-testid="approve-yes"]').disabled, document.querySelector('[data-testid="approve-no"]').disabled];
+                        });
+                        expect(held[0] === true && held[1] === false, `at the moment the page regained focus Approve was ${held[0] ? "held" : "LIVE"} and Decline ${held[1] ? "HELD" : "live"}`);
+                        await tab.waitForFunction(() => !document.querySelector('[data-testid="approve-yes"]').disabled, null, { timeout: 5000 });
                         return text.slice(0, 260);
                     });
 

@@ -318,6 +318,48 @@ export function standingOffer(ask: Asking): Words {
 export const standingLabel = (ask: Asking): string =>
     `Approve, and allow @${asker(ask)} this in future`;
 
+/**
+ * How long Approve is not live after the request comes on screen, and
+ * again each time the page comes back into view or regains focus.
+ */
+export const SETTLE_MS = 1000;
+
+/**
+ * Milliseconds until that time is over at `now`; 0 when it is. All three
+ * are readings of one clock. A request that is not on screen (`shownAt`
+ * null) has the whole time ahead of it.
+ */
+export function settleLeft(
+    now: number,
+    shownAt: number | null,
+    focusedAt: number,
+): number {
+    if (shownAt === null) return SETTLE_MS;
+    return Math.max(0, SETTLE_MS - (now - Math.max(shownAt, focusedAt)));
+}
+
+/**
+ * Whether Approve may act at `now`.
+ *
+ * A person reaches this page by a navigation the ASKING app starts, at a
+ * moment of its choosing. It can get two quick presses out of somebody on
+ * its own page (a button that needs two taps, a game): the first leads
+ * here and the second lands where Approve is. So Approve is not live until
+ * the request has been on screen for a moment, and the moment starts again
+ * whenever the page comes back into view or regains focus, since putting
+ * another window in front and taking it away is the same trick. Never
+ * while the page is not visible.
+ *
+ * Decline is not held: a decline nobody meant costs one more question.
+ */
+export const mayApprove = (
+    now: number,
+    shownAt: number | null,
+    focusedAt: number,
+    visible: boolean,
+): boolean =>
+    visible && shownAt !== null && settleLeft(now, shownAt, focusedAt) === 0;
+
 /** Whole minutes left to decide; 0 when it is over. */
 export function minutesLeft(ask: Requested, nowSeconds: number): number {
     return Math.max(0, Math.ceil((ask.expires - nowSeconds) / 60));

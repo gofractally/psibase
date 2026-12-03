@@ -23,12 +23,14 @@ import {
     historyWords,
     isNoRequest,
     labelOf,
+    mayApprove,
     meaningWords,
     minutesLeft,
     requestId,
     requestUser,
     screenFor,
     sender,
+    settleLeft,
     siteOf,
     standingLabel,
     standingOffer,
@@ -138,9 +140,29 @@ const screenOf = (ask: Asking | null): Screen =>
 
 // ------------------------------------------------------------- drawing
 
+// WHEN APPROVE IS LIVE (the rule and its reason: ask.ts, mayApprove). Not
+// for a moment after the request comes on screen, nor after the page comes
+// back into view or regains focus; never while it is not visible. One
+// clock for all of it: the page's own, which does not jump.
+const clock = () => performance.now();
+/** When the request now on screen came on screen; null while none is. */
+let shownAt: number | null = null;
+/** When the page last came into view or regained focus. */
+let focusedAt = clock();
+let settling: number | undefined;
+const approvable = () =>
+    mayApprove(
+        clock(),
+        shownAt,
+        focusedAt,
+        document.visibilityState === "visible",
+    );
+
 const only = (section: "wait" | "decide" | "other") => {
     for (const name of ["wait", "decide", "other"])
         $(name).hidden = name !== section;
+    // A request that leaves the screen and comes back starts its moment again.
+    if (section !== "decide") shownAt = null;
 };
 
 /** A screen with a title, a few words and at most two ways on. */
@@ -174,6 +196,7 @@ const walletLink = { label: "Open the wallet", href: "/" };
 
 const drawDecide = (ask: Asking) => {
     only("decide");
+    if (shownAt === null) shownAt = clock();
     const me = state.user;
     put($("asker"), [acct(asker(ask))]);
     const via = sender(ask);
@@ -203,7 +226,14 @@ const drawDecide = (ask: Asking) => {
     );
     const approve = $<HTMLButtonElement>("approve");
     approve.textContent = approveLabel(ask);
-    approve.disabled = pressing || (!!left && !left.enough);
+    approve.disabled = pressing || (!!left && !left.enough) || !approvable();
+    // Drawn again when the moment is over, so that the button comes alive.
+    window.clearTimeout(settling);
+    const wait = settleLeft(clock(), shownAt, focusedAt);
+    if (wait > 0)
+        settling = window.setTimeout(() => {
+            if (asked && !$("decide").hidden) drawDecide(asked);
+        }, wait + 20);
     const also = $<HTMLButtonElement>("approve-also");
     also.hidden = !offered;
     also.textContent = offered ? standingLabel(ask) : "";
@@ -407,6 +437,8 @@ const read = async () => {
 
 const decide = (allow: boolean, standing = false) => {
     if (!id || pressing) return;
+    // The rule itself, whatever the button looked like when it was pressed.
+    if (allow && !approvable()) return;
     const deciding = asked;
     // The limits given are those the record proposes: read from it at the press.
     const limits =
@@ -448,6 +480,16 @@ $("decline").addEventListener("click", () => decide(false));
 
 const quietly = () =>
     void read().catch((e) => console.error("approve:", why(e)));
+
+// The page came back into view or regained focus (also a page restored
+// from the browser's back-forward cache): Approve's moment starts again.
+const refocused = () => {
+    focusedAt = clock();
+    if (asked && !$("decide").hidden) drawDecide(asked);
+};
+document.addEventListener("visibilitychange", refocused);
+window.addEventListener("focus", refocused);
+window.addEventListener("pageshow", refocused);
 
 // Subscribe first, then read.
 plugin.on("decisions_changed", quietly);

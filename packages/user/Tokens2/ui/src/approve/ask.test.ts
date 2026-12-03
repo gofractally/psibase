@@ -11,6 +11,7 @@ import {
     historyWords,
     isNoRequest,
     labelOf,
+    mayApprove,
     meaningWords,
     minutesLeft,
     placeWords,
@@ -19,6 +20,7 @@ import {
     requestUser,
     screenFor,
     sender,
+    settleLeft,
     standingLabel,
     standingOffer,
     standingWords,
@@ -398,6 +400,37 @@ describe("what else was asked, where the page may give it", () => {
         });
         expect(standingWords(given)).toEqual([]);
         expect(standingOffer(given)).toEqual([]);
+    });
+});
+
+describe("when Approve is live", () => {
+    // Readings of one clock, in milliseconds.
+    const SHOWN = 5_000;
+    const LOADED = 4_200; // the page had focus from its load
+
+    it("is not for the first second the request is on screen, and is after it", () => {
+        expect(mayApprove(SHOWN, SHOWN, LOADED, true)).toBe(false);
+        expect(mayApprove(SHOWN + 400, SHOWN, LOADED, true)).toBe(false);
+        expect(mayApprove(SHOWN + 999, SHOWN, LOADED, true)).toBe(false);
+        expect(mayApprove(SHOWN + 1_000, SHOWN, LOADED, true)).toBe(true);
+        expect(mayApprove(SHOWN + 60_000, SHOWN, LOADED, true)).toBe(true);
+        expect(settleLeft(SHOWN + 400, SHOWN, LOADED)).toBe(600);
+        expect(settleLeft(SHOWN + 5_000, SHOWN, LOADED)).toBe(0);
+    });
+
+    it("starts its second again when the page comes back into view or regains focus", () => {
+        const back = SHOWN + 30_000;
+        expect(mayApprove(back - 1, SHOWN, LOADED, true)).toBe(true);
+        expect(mayApprove(back, SHOWN, back, true)).toBe(false);
+        expect(mayApprove(back + 999, SHOWN, back, true)).toBe(false);
+        expect(mayApprove(back + 1_000, SHOWN, back, true)).toBe(true);
+        expect(settleLeft(back + 250, SHOWN, back)).toBe(750);
+    });
+
+    it("is never while the page is not visible, nor with no request on screen", () => {
+        expect(mayApprove(SHOWN + 60_000, SHOWN, LOADED, false)).toBe(false);
+        expect(mayApprove(SHOWN + 60_000, null, LOADED, true)).toBe(false);
+        expect(settleLeft(SHOWN + 60_000, null, LOADED)).toBe(1_000);
     });
 });
 
