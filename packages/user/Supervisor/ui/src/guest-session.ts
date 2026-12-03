@@ -87,13 +87,10 @@ let signInRequested = false;
  * Embedded in an app, the supervisor cannot navigate; it asks the app's
  * page to send the visitor through sign-in.
  */
-export const requestSignIn = (enter?: string) => {
+export const requestSignIn = () => {
     if (signInRequested || window.parent === window) return;
     signInRequested = true;
-    // `enter`: a request of the vault's frame under this app's pages, where
-    // it has to be given the account's keys by the vault's own page
-    // (gofractally/psibase#2334). The vault's, passed on as it came.
-    window.parent.postMessage({ type: "PSIBASE_SIGN_IN_REQUIRED", ...(enter ? { enter } : {}) }, "*");
+    window.parent.postMessage({ type: "PSIBASE_SIGN_IN_REQUIRED" }, "*");
 };
 
 /** True for the node's "no session" answer to a supervisor request. */

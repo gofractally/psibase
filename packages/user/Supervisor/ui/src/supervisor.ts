@@ -62,7 +62,7 @@ import {
 import { noteKeyMissing, noteVaultLocked } from "./vault-locked";
 import { aboutTo, progressFor, progressOver, waitingOn } from "./progress";
 import { namedApps, refused, warmApps, whyNot } from "./warm";
-import { type VaultAnswer, vaultPage, vaultRequest, vaultTell } from "./vault-client";
+import { type VaultAnswer, vaultPage, vaultRequest } from "./vault-client";
 
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 const fromHex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (b) => parseInt(b, 16));
@@ -127,15 +127,6 @@ class PromptSignal extends Error {
 // off here, the vault is asked, and the call is made again with the answer
 // in hand (`lockedEntry`). Like PromptSignal it extends Error and defines
 // no "payload", so the transpiled glue passes it through.
-/**
- * What a "no key" answer of the vault's frame carries where the frame keeps
- * its storage apart under this app's pages: its REQUEST for the vault's own
- * page to place the account's keys there (Vault ui/src/enter/request.ts).
- * It goes with the visitor to the sign-in page, unread.
- */
-const enterRequestOf = (answer: VaultAnswer): string | undefined =>
-    answer.detail?.partition === true && typeof answer.detail.request === "string" ? answer.detail.request : undefined;
-
 class VaultSignal extends Error {
     constructor(
         readonly key: string,
@@ -518,32 +509,13 @@ export class Supervisor implements AppInterface {
                     this.supervisorCall(getCallArgs("host", "accounts", "api", "get-current-user", [])) ?? "",
                 );
                 noteKeyMissing(account);
-                requestSignIn(enterRequestOf(answer));
+                requestSignIn();
             }
             throw new Error(
                 `No key for this account is kept in this browser (${String(answer.detail?.publicKey ?? "").slice(0, 16)}…). Sign in again.`,
             );
         }
         throw new Error(answer.message ?? "The vault did not sign.");
-    }
-
-    /** The account the vault's frame was last told this page's app is entered as. */
-    private toldEntered?: string;
-    /**
-     * Says to the vault's frame who this page's app is entered as, when a
-     * call that is about to ask the vault knows it (`ks/entered`): under an
-     * app's pages in a browser that keeps the vault's storage apart, the
-     * frame then drops what it kept there for any OTHER account, which was
-     * signed out of this app. Once for each account; not waited for. (An
-     * app that is signed out of and not entered again leaves its copy until
-     * it is next entered: it is used by nobody meanwhile, and the account's
-     * epoch stops it standing when the account is signed out of the browser.)
-     */
-    private tellEntered(account: string | undefined): void {
-        if (!account || account === this.toldEntered) return;
-        if (!this.parentOrigination || this.parentOrigination.origin === window.origin) return;
-        this.toldEntered = account;
-        vaultTell({ op: "ks/entered", account });
     }
 
     /** The vault's answers to what the call in progress has asked so far. */
@@ -571,19 +543,6 @@ export class Supervisor implements AppInterface {
         const key = `${service}\n${account}\n${request}`;
         const answer = this.vaultAnswers.get(key);
         if (!answer) throw new VaultSignal(key, service, account, JSON.parse(request));
-        // In a browser that keeps the vault's storage apart under each app,
-        // the vault's frame here has the account's keys only once the
-        // vault's own page placed them (gofractally/psibase#2334, "keys in
-        // each app's partition"). Where it has none (`partition`), the
-        // visitor is taken the way that places them, as when a signature
-        // finds no key (`sign`); the caller is answered "locked", as it is
-        // for a vault that has to be unlocked first.
-        if (!answer.ok && answer.code === "locked" && answer.detail?.partition === true) {
-            if (this.parentOrigination && this.parentOrigination.origin !== window.origin) {
-                noteKeyMissing(account);
-                requestSignIn(enterRequestOf(answer));
-            }
-        }
         // The vault's page for this account goes with the answers that lead
         // to it, so that an app need not know where the vault is.
         if (answer.ok && ["status", "export-ticket", "import-ticket", "destroy-ticket"].includes(JSON.parse(request).op)) {
@@ -1371,7 +1330,6 @@ export class Supervisor implements AppInterface {
                         //     and hashes it itself). Until then the
                         //     comparison at the push must stand.
                         await Promise.all(this.keyStoreWork.values());
-                        this.tellEntered(user);
                         const answer = await vaultRequest(e.service, e.account, e.request);
                         if (!answer.ok) {
                             if (answer.code === "locked") {
@@ -1398,7 +1356,7 @@ export class Supervisor implements AppInterface {
                                 // in to it with its passkey, and comes
                                 // back to where they were.
                                 noteKeyMissing(user);
-                                requestSignIn(enterRequestOf(answer));
+                                requestSignIn();
                                 // (As above: never "<app> <request>: ".)
                                 throw new Error(
                                     `needs-user: no key for ${user} is kept in this browser. Use your passkey to sign in to ${user} again, then try again.`,
@@ -1722,8 +1680,7 @@ export class Supervisor implements AppInterface {
                     // before anything is asked of it.
                     await Promise.all(this.keyStoreWork.values());
                     waitingOn({ step: "vault" });
-                    this.tellEntered(e.service === "host" ? undefined : e.account);
-                        const answer = await vaultRequest(e.service, e.account, e.request);
+                    const answer = await vaultRequest(e.service, e.account, e.request);
                     waitingOn({ step: "asking", service: args.service });
                     const took = performance.now() - asking;
                     asked += 1;

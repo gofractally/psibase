@@ -26,8 +26,7 @@ import {
     type View,
 } from "./context";
 import { clearHostState } from "../host/storage-keys";
-import { enterParams, enteringAgain, fromEnteringPage } from "./enter";
-import { dropHeld, heldHandle, holdRoot, takeHeldRoot } from "./held-root";
+import { dropHeld, holdRoot, takeHeldRoot } from "./held-root";
 import { takeKeyMissing, takeVaultLocked } from "../vault-locked";
 import {
     type GuestSigner,
@@ -69,9 +68,7 @@ import {
     accountOfUserId,
     canDiscardPasskey,
     forgetVaultKey,
-    lastHandle,
     vaultKeepsKey,
-    vaultSharesStorage,
     canLookUpSilently,
     fetchChainId,
     discardPasskey,
@@ -134,7 +131,7 @@ const accountStep = step === "account" || step === "manage";
 const go: PageContext["go"] = (next, extra = {}) => {
     const params = new URLSearchParams({
         step: next,
-        ...(destination.explicit ? { app: destination.app, path: destination.path, ...enterParams() } : {}),
+        ...(destination.explicit ? { app: destination.app, path: destination.path } : {}),
         ...extra,
     });
     window.location.assign(`${window.location.pathname}?${params}`);
@@ -381,7 +378,7 @@ const LOG_IN_KEY = "psibase.sign-in.log-in.v1";
 
 const firstScreenUrl = () =>
     `${window.location.pathname}?${new URLSearchParams(
-        destination.explicit ? { app: destination.app, path: destination.path, ...enterParams() } : {},
+        destination.explicit ? { app: destination.app, path: destination.path } : {},
     )}`;
 
 /** The buttons under "New here?": one per provider. None for someone who has an account here. */
@@ -594,128 +591,13 @@ const resolveAppOrigin = async (app: string): Promise<string> => {
  * network-wide identity that usage is counted under is set, and the app's
  * own session is left as it is.
  */
-const submitSession = async (session: GuestSession, visitorOnly = false, account?: string) => {
-    // THROUGH THE VAULT'S OWN PAGE FIRST, in a browser where the vault's
-    // frame in this page does not see the vault's own storage (it keeps a
-    // framed origin's storage apart per site: gofractally/psibase#2376).
-    // There the account's vault and signing key are put in the vault's own
-    // storage if they are not there, and the app's pages are given their
-    // keys: a grant, sealed to the vault's frame in the app's entering page
-    // (`enter`, passed on as it came). The visitor comes back here with
-    // `vg=1` and the sealed grant in the address fragment, and the session
-    // is handed over then (`resumeHandOver`). Where storage is shared,
-    // nothing of this happens.
-    if (account && !(await vaultSharesStorage())) {
-        // WITHOUT A REQUEST of the vault's frame under the app (this page
-        // was not opened from the app's entering page, or the request was
-        // lost on the way: a provider's page sends the visitor back to an
-        // address of its own making), the app's pages cannot be given their
-        // keys. The request is not kept anywhere to be found again; the
-        // visitor is sent to the app's entering page, which makes a new one
-        // and sends them back here with it, signed in by then, and this is
-        // reached again. Once: if that was done a moment ago and there is
-        // still no request, the frame there cannot make one, and the app is
-        // entered without (it works as far as it can without keys).
-        const TRIED_KEY = `psibase.sign-in.entering.${destination.app}`;
-        if (!fromEnteringPage() && destination.explicit) {
-            if (!(Date.now() - Number(window.sessionStorage.getItem(TRIED_KEY) ?? 0) < 60_000)) {
-                window.sessionStorage.setItem(TRIED_KEY, String(Date.now()));
-                window.sessionStorage.removeItem(BOUNCE_KEY);
-                window.location.replace(`${await resolveAppOrigin(destination.app)}/common/enter?${new URLSearchParams({ path: destination.path })}`);
-                return new Promise<void>(() => undefined);
-            }
-        } else {
-            window.sessionStorage.removeItem(TRIED_KEY);
-        }
-        const record = await fetchRecord(siblingOrigin("auth-sig"), account, session.token).catch(() => undefined);
-        window.sessionStorage.setItem(
-            HAND_OVER_KEY,
-            JSON.stringify({ token: session.token, exp: session.exp, visitorOnly, app: destination.app, path: destination.path, at: Date.now() } satisfies HandOver),
-        );
-        const back = new URL(window.location.href);
-        for (const name of ["vg", "vg_error"]) back.searchParams.delete(name);
-        back.hash = "";
-        const handle = heldHandle() ?? lastHandle();
-        window.location.assign(
-            `${siblingOrigin("vault")}/grant.html?${new URLSearchParams({
-                account,
-                app: destination.app,
-                ...(query.get("enter") ? { enter: query.get("enter")! } : {}),
-                ...(handle ? { pk: handle } : {}),
-                // An account signed in from a key file has no passkey and no vault: the vault's page is told.
-                ...(loadDevice().accounts.find((a) => a.name === account)?.source === "imported" ? { keyfile: "1" } : {}),
-                ...(record ? { owner: String(record.owner.seq), active: String(record.active.seq) } : {}),
-                return: back.href,
-            })}`,
-        );
-        return new Promise<void>(() => undefined);
-    }
-    await postSession(session, visitorOnly);
-};
-
-/** What is kept, for this tab, while the visitor is on the vault's own page on the way into the app. */
-const HAND_OVER_KEY = "psibase.sign-in.hand-over.v1";
-interface HandOver {
-    token: string;
-    exp: number;
-    visitorOnly: boolean;
-    app: string;
-    path: string;
-    at: number;
-}
-
-/**
- * At page load: back from the vault's own page (`vg=1`). The marks and the
- * fragment are taken out of the address; if this tab was on its way into
- * this app a moment ago, the session is handed over now, with the sealed
- * grant the vault returned, if it returned one. True if that was done.
- */
-const resumeHandOver = async (): Promise<boolean> => {
-    if (query.get("vg") !== "1") return false;
-    const here = new URL(window.location.href);
-    const sealed = new URLSearchParams(here.hash.slice(1)).get("vg");
-    const error = here.searchParams.get("vg_error");
-    for (const name of ["vg", "vg_error"]) here.searchParams.delete(name);
-    here.hash = "";
-    window.history.replaceState(window.history.state, "", here.href);
-    let kept: HandOver | undefined;
-    try {
-        kept = JSON.parse(window.sessionStorage.getItem(HAND_OVER_KEY) ?? "null") as HandOver;
-    } catch {
-        kept = undefined;
-    }
-    window.sessionStorage.removeItem(HAND_OVER_KEY);
-    if (error) {
-        // The visitor did not let the app use the account (or the vault's
-        // page could not): nobody is signed in to the app. The accounts are
-        // shown, to choose again or not.
-        window.sessionStorage.removeItem(BOUNCE_KEY);
-        go("account");
-        return true;
-    }
-    if (!kept || kept.app !== destination.app || kept.path !== destination.path || !(Date.now() - kept.at < 10 * 60 * 1000)) return false;
-    await postSession({ token: kept.token, exp: kept.exp }, kept.visitorOnly, sealed ?? undefined);
-    return true;
-};
-
-/**
- * The last step. Opened from an app's entering page (`enter`), the session
- * goes back THERE: a top-level form post to `<app>/common/enter`, the same
- * fields as ever in its body (and `again=1` on the second round), and the
- * sealed grant, when the vault returned one, in the address's FRAGMENT,
- * which no server is sent. The entering page gives the token to the node
- * only after the vault's frame there has the key, or says none was needed.
- * Not opened that way: `/common/accept-session`, as before.
- */
-const postSession = async (session: Pick<GuestSession, "token" | "exp">, visitorOnly = false, sealedGrant?: string) => {
+const submitSession = async (session: GuestSession, visitorOnly = false) => {
     rememberApp(destination.app);
     const appOrigin = await resolveAppOrigin(destination.app);
     const maxAge = Math.max(0, session.exp - Math.floor(Date.now() / 1000));
     const form = document.createElement("form");
     form.method = "POST";
-    form.action = fromEnteringPage()
-        ? `${appOrigin}/common/enter${sealedGrant ? `#grant=${sealedGrant}` : ""}`
-        : `${appOrigin}/common/accept-session`;
+    form.action = `${appOrigin}/common/accept-session`;
     form.hidden = true;
     const field = (name: string, value: string) => {
         const input = document.createElement("input");
@@ -728,7 +610,6 @@ const postSession = async (session: Pick<GuestSession, "token" | "exp">, visitor
     field("path", destination.path);
     field("maxAge", String(maxAge));
     if (visitorOnly) field("visitorOnly", "1");
-    if (fromEnteringPage() && enteringAgain()) field("again", "1");
     document.body.append(form);
     form.submit();
 };
@@ -783,10 +664,6 @@ const nameForPlugins = async (session: GuestSession) => {
 
 // If an app sends the visitor straight back here after we returned them, the
 // session is not being accepted. Stop instead of bouncing forever.
-/** For this tab: the account to log in to again with its passkey once the app's entering page has sent the visitor back here. */
-const RELOGIN_NEXT_KEY = "psibase.sign-in.relogin-next.v1";
-/** How soon after an app's pages were given an account's keys a missing key there means the key itself is not the network's. */
-const PLACED_WINDOW_MS = 120_000;
 const BOUNCE_KEY = `psibase.sign-in.returned.${destination.app}`;
 const BOUNCE_WINDOW_MS = 8000;
 
@@ -844,7 +721,7 @@ const enterApp = async (
     // and each keeps its own until it is switched there
     // (gofractally/psibase#2328).
     rememberChoice(destination.app, account);
-    await submitSession(session, true, account);
+    await submitSession(session, true);
 };
 
 /**
@@ -1553,35 +1430,6 @@ const start = async () => {
     $("network").textContent = rootName;
     // The network's name is the way home from any step of this page.
     $<HTMLAnchorElement>("network").href = `${window.location.protocol}//${root}/`;
-    // Sent round once more by the app's entering page (the vault's frame
-    // there had no key and nothing that opened): that is not the app
-    // refusing a sign-in, which the marks below would take it for.
-    if (enteringAgain()) {
-        window.sessionStorage.removeItem(BOUNCE_KEY);
-        window.sessionStorage.removeItem(RETRY_KEY);
-    }
-    // Back from the vault's own page on the way into the app: the session
-    // is handed over, and nothing else of this page runs.
-    if (await resumeHandOver()) return;
-    // Sent here by the app's entering page after this page sent the visitor
-    // there to have the account logged in to again (see where a missing key
-    // is taken up, below): that is done now, with the request in the address.
-    if (fromEnteringPage()) {
-        const again = window.sessionStorage.getItem(RELOGIN_NEXT_KEY);
-        window.sessionStorage.removeItem(RELOGIN_NEXT_KEY);
-        if (again && ANY_NAME_RULE.test(again) && !query.has("relogin")) {
-            window.location.replace(
-                `${window.location.pathname}?${new URLSearchParams({
-                    app: destination.app,
-                    path: destination.path,
-                    ...enterParams(),
-                    relogin: again,
-                    again: "replaced",
-                })}`,
-            );
-            return;
-        }
-    }
     // "step=vault": the account's passkey for its vault. That is the
     // vault's own page now; links that still come here are sent on.
     if (step === "vault") {
@@ -1631,44 +1479,7 @@ const start = async () => {
         const missing = takeKeyMissing();
         if (missing && ANY_NAME_RULE.test(missing)) {
             const mark = `psibase.sign-in.key-again.${missing}`;
-            // IN A BROWSER THAT KEEPS THE VAULT'S STORAGE APART UNDER EACH
-            // APP, "no key" under an app's pages first of all means that
-            // those pages were not given the account's keys yet (or the
-            // copy there was dropped). That takes no passkey: the visitor
-            // goes to the app's entering page, which starts the way in
-            // again with a request of the vault's frame there, and the
-            // vault's own page places the keys. Only if that was done
-            // within the last two minutes and did not help (the key the
-            // vault has is not the one the network takes) is the account
-            // logged in to again with its passkey, the same way round, so
-            // that the request is with it (`RELOGIN_NEXT_KEY`, taken up
-            // where this page starts).
-            const app = query.get("app") ?? "";
-            const path = query.get("path") ?? "/";
-            const pathOk = path.startsWith("/") && !path.startsWith("//") && !path.includes("\\");
-            // (With a request already in the address — the vault's frame
-            // under the app's page made one and the page passed it on — the
-            // entering page is not needed to get one: this page goes on as
-            // for anyone who is signed in, and the request goes with the
-            // visitor to the vault's own page.)
-            let placing = false;
-            if (ACCOUNT_NAME.test(app) && app !== "supervisor" && !(await vaultSharesStorage())) {
-                const placed = `psibase.sign-in.placed.${app}.${missing}`;
-                if (Date.now() - Number(window.sessionStorage.getItem(placed) ?? 0) < PLACED_WINDOW_MS) {
-                    window.sessionStorage.removeItem(placed);
-                    if (!fromEnteringPage()) window.sessionStorage.setItem(RELOGIN_NEXT_KEY, missing);
-                } else {
-                    window.sessionStorage.setItem(placed, String(Date.now()));
-                    placing = true;
-                }
-                if (!fromEnteringPage()) {
-                    window.location.replace(`${siblingOrigin(app)}/common/enter?${new URLSearchParams({ path: pathOk ? path : "/" })}`);
-                    return;
-                }
-            }
-            if (placing) {
-                // Nothing to log in to again: the keys are placed on the way back in.
-            } else if (window.sessionStorage.getItem(mark)) {
+            if (window.sessionStorage.getItem(mark)) {
                 window.sessionStorage.removeItem(mark);
             } else {
                 // Why: if the vault keeps a key for the account and it is
@@ -1681,7 +1492,6 @@ const start = async () => {
                     `${window.location.pathname}?${new URLSearchParams({
                         app: query.get("app") ?? "",
                         path: query.get("path") ?? "/",
-                        ...enterParams(),
                         relogin: missing,
                         again: replaced ? "replaced" : "1",
                     })}`,

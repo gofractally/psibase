@@ -237,7 +237,7 @@ export class Supervisor {
             messageEvent.data &&
             messageEvent.data.type === "PSIBASE_SIGN_IN_REQUIRED"
         ) {
-            this.onSignInRequired(messageEvent.data.enter);
+            this.onSignInRequired();
             return;
         }
 
@@ -276,20 +276,13 @@ export class Supervisor {
 
     private signInRequested = false;
 
-    /**
-     * `enter`: a request of the key vault's frame under this page, when the
-     * supervisor passes one on (a key is wanted here and the vault has to
-     * place it: gofractally/psibase#2334). It is the vault's: carried to the
-     * sign-in page as it came, never read here.
-     */
-    private onSignInRequired(enter?: unknown) {
+    private onSignInRequired() {
         if (this.signInRequested || window.top !== window) return;
         this.signInRequested = true;
         const next = new URLSearchParams({
             app: window.location.hostname.split(".")[0],
             path: window.location.pathname + window.location.search,
             refresh: "1",
-            ...(typeof enter === "string" && /^[A-Za-z0-9._~-]{1,512}$/.test(enter) ? { enter } : {}),
         });
         window.location.assign(`${this.supervisorSrc}/sign-in.html?${next}`);
     }
