@@ -105,6 +105,9 @@ impl Host {
                         self.subscription = Some(envelope.request);
                         continue;
                     }
+                    // The wait for a silence (the liveness): a clock that
+                    // does not run here.
+                    "sleep" => continue,
                     other => {
                         self.other.push(other.to_string());
                         (OK, Vec::new())
