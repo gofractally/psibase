@@ -261,7 +261,7 @@ CHANGES SINCE THE DEMO WAS MADE
     (trading balance per token, what is reserved, "this account in your wallet", Deposit / Withdraw) and YOUR EXCHANGE
     HISTORY: your trades (as taker; as maker when you collect a resting order's proceeds), orders placed and cancelled,
     stops, lending, loans, liquidity. A new row appears as it happens. "Load older" for more.
-    HISTORY STARTS AT THIS UPGRADE (block 15,2xx, 22:11): what you did before it was not recorded per account and
+    HISTORY STARTS AT THIS UPGRADE (about block 15,230, 22:11 local time): what you did before it was not recorded per account and
     cannot be shown. Deposits and withdrawals are not in it: they are your own transfers in the wallet, of which the
     exchange is not told; they are in the wallet's history.
   - The terminal: Exchange, 5 Funds, h = the same history (o older, u newer, h back).
