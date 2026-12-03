@@ -662,7 +662,7 @@ fn an_app_reads_one_balance_of_the_users_only_after_the_user_let_it_see_them() {
     assert_eq!(reply.method, ERROR);
     let said = psio::from_pssz::<String>(&reply.body).unwrap();
     // The request is shown to the user; the app gets that, and no figure.
-    assert!(said.starts_with("needs-user: tokens2 shop-") && said.contains("whether it may see your balances"), "{said}");
+    assert!(said.starts_with("needs-user: tokens2 ") && said.contains("whether it may see your balances"), "{said}");
     // The wallet's own view is no app: it has the balances already.
     broker::request(plugin, VIEW, 42, "balance_of_user", psio::to_pssz(&(1u32,)));
     assert_eq!(sent().iter().find(|e| e.in_reply_to == Some(42)).unwrap().method, ERROR);
@@ -738,13 +738,23 @@ fn asks(store: &mut Store, from: &str, method: &str, body: Vec<u8>) -> (Result<V
 fn shop_asks(store: &mut Store) -> String {
     let (reply, out) = asks(store, "shop", "request_permission", psio::to_pssz(&(1u32, "2".to_string(), "5".to_string(), 30u32)));
     let said = reply.unwrap_err();
-    assert!(said.starts_with("needs-user: tokens2 shop-"), "{said}");
+    assert!(said.starts_with("needs-user: tokens2 "), "{said}");
+    assert!(!said.contains("shop-"), "an id says nothing of who asked: {said}");
     assert!(events_of(&out).contains(&"decisions_changed"), "a request that appears is said");
     said.split(':').nth(1).unwrap().trim().strip_prefix("tokens2 ").unwrap().to_string()
 }
 
+/// The request as the list of what was asked has it (for the account the
+/// wallet is entered as), whatever its state.
 fn the_request(store: &mut Store, id: &str) -> Option<api::Asking> {
-    psio::from_pssz(&asks(store, VIEW, "decision", psio::to_pssz(&(id.to_string(),))).0.unwrap()).unwrap()
+    let list: Connection<api::Asking> = psio::from_pssz(&asks(store, VIEW, "decisions", psio::to_pssz(&(Page::first(100),))).0.unwrap()).unwrap();
+    list.edges.into_iter().map(|e| e.node).find(|asking| asking.id == id)
+}
+
+const NO_REQUEST: &str = "no-request: there is no such request to decide here";
+
+fn by_id(store: &mut Store, id: &str) -> Result<api::Requested, String> {
+    asks(store, VIEW, "request", psio::to_pssz(&(id.to_string(),))).0.map(|body| psio::from_pssz(&body).unwrap())
 }
 
 fn permissions(store: &mut Store) -> Vec<api::StandingPermission> {
@@ -760,7 +770,7 @@ fn wallet_of_alice() -> Store {
 }
 
 #[test]
-fn a_request_says_everything_a_view_shows_and_an_unknown_id_is_a_value() {
+fn a_request_says_everything_a_view_shows_and_an_unknown_id_is_the_one_refusal() {
     let mut store = wallet_of_alice();
     let id = shop_asks(&mut store);
     let asking = the_request(&mut store, &id).expect("the request");
@@ -774,10 +784,15 @@ fn a_request_says_everything_a_view_shows_and_an_unknown_id_is_a_value() {
     assert_eq!(list.edges[0].node, asking);
     // Asked again before it is decided: the same request, not another.
     assert_eq!(shop_asks_again(&mut store), id);
-    // Nothing under an id: a value, not a failure.
-    assert_eq!(the_request(&mut store, "shop-nothing"), None);
+    // By its id, as an approval screen reads it: the same request.
+    let r = by_id(&mut store, &id).unwrap();
+    assert_eq!((r.asker.as_str(), r.sender.as_str(), r.user.as_str(), r.what.as_str(), r.state.as_str()), ("shop", "shop", "alice", "permission", "pending"));
+    assert_eq!(r.standing, Some(api::Limits { each: "2".into(), total: "5".into(), days: 30 }));
+    // Nothing under an id: the one refusal.
+    assert_eq!(by_id(&mut store, "shop-nothing").unwrap_err(), NO_REQUEST);
     // Another app's plugin does not read the requests.
-    assert!(asks(&mut store, "bank", "decision", psio::to_pssz(&(id.clone(),))).0.is_err());
+    assert!(asks(&mut store, "bank", "request", psio::to_pssz(&(id.clone(),))).0.is_err());
+    assert!(asks(&mut store, "bank", "decisions", psio::to_pssz(&(Page::first(10),))).0.is_err());
 }
 
 fn shop_asks_again(store: &mut Store) -> String {
@@ -786,25 +801,20 @@ fn shop_asks_again(store: &mut Store) -> String {
 }
 
 #[test]
-fn a_request_asked_of_another_account_is_named_so_and_nothing_of_it_is_given() {
+fn a_request_asked_of_another_account_is_refused_as_an_id_nothing_is_under() {
     let mut store = wallet_of_alice();
     let id = shop_asks(&mut store);
     // The wallet is entered as bob, on a host that keeps one storage.
     broker::reset();
     broker::login(plugin, "bob", "tokens2", "c0ffee");
     host_serves(&mut store);
-    let asking = the_request(&mut store, &id).expect("an answer");
-    assert_eq!(asking.status, api::decision::ASKED_OF_ANOTHER);
-    assert_eq!(asking.asked_of.as_deref(), Some("alice"));
-    assert_eq!(
-        asking,
-        api::Asking { id: id.clone(), status: asking.status.clone(), asked_of: asking.asked_of.clone(), ..api::Asking::default() },
-        "none of the request"
-    );
+    // Nothing says whose it is, or that it is there at all: the refusal
+    // is the one for an id nothing was ever asked under.
+    assert_eq!(by_id(&mut store, &id).unwrap_err(), NO_REQUEST);
     let list: Connection<api::Asking> = psio::from_pssz(&asks(&mut store, VIEW, "decisions", psio::to_pssz(&(Page::first(10),))).0.unwrap()).unwrap();
     assert!(list.edges.is_empty());
     let refused = asks(&mut store, VIEW, "decide", psio::to_pssz(&(id.clone(), true))).0.unwrap_err();
-    assert!(refused.starts_with("another-account: "), "{refused}");
+    assert_eq!(refused, NO_REQUEST);
     assert!(!store.keys().any(|(table, _)| table == "StandingRow"), "and nothing was given");
 }
 
@@ -873,7 +883,7 @@ fn the_asker_withdraws_its_own_waiting_request_and_nobody_else_does() {
     assert_eq!(the_request(&mut store, &id).unwrap().status, api::decision::OVERTAKEN);
     // It can no longer be allowed.
     let late = asks(&mut store, VIEW, "decide", psio::to_pssz(&(id.clone(), true))).0.unwrap_err();
-    assert!(late.starts_with("decided: ") && late.contains("withdrew"), "{late}");
+    assert_eq!(late, NO_REQUEST, "withdrawn: nothing to decide under that id");
     assert!(permissions(&mut store).is_empty());
     let twice = asks(&mut store, "shop", "cancel_request", psio::to_pssz(&(id.clone(),))).0.unwrap_err();
     assert!(twice.starts_with("decided: "), "{twice}");
@@ -888,7 +898,7 @@ fn a_request_not_decided_in_time_is_expired_and_cannot_be_decided() {
     broker::advance(api::DECIDE_WITHIN * 1000 - 5_000);
     assert_eq!(the_request(&mut store, &id).unwrap().status, api::decision::WAITING, "until its time");
     broker::advance(10_000);
-    broker::request(plugin, VIEW, 700, "decision", psio::to_pssz(&(id.clone(),)));
+    broker::request(plugin, VIEW, 700, "decisions", psio::to_pssz(&(Page::first(10),)));
     let out = host_serves(&mut store);
     assert!(events_of(&out).contains(&"decisions_changed"), "said when it is found expired");
     assert_eq!(the_request(&mut store, &id).unwrap().status, api::decision::EXPIRED);
@@ -897,7 +907,7 @@ fn a_request_not_decided_in_time_is_expired_and_cannot_be_decided() {
         ("decide_standing", psio::to_pssz(&(id.clone(), "1".to_string(), "1".to_string(), 30u32))),
     ] {
         let late = asks(&mut store, VIEW, method, body).0.unwrap_err();
-        assert!(late.starts_with("expired: "), "{method}: {late}");
+        assert_eq!(late, NO_REQUEST, "{method}");
     }
     let late = asks(&mut store, "shop", "cancel_request", psio::to_pssz(&(id.clone(),))).0.unwrap_err();
     assert!(late.starts_with("expired: "), "{late}");
