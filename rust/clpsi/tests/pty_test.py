@@ -885,6 +885,8 @@ def p8_the_link_at_once(bob, broker, transcripts):
         again.until(lambda s: 'Create an account' in s.text() and 'Ctrl-C leaves' in s.row(s.rows - 1), 'signed out: the landing page with nobody signed in')
         check(not os.path.exists(kept) and 'bob' not in other.clpsi('key', 'list').split(),
               'signing out removes the kept passphrase; the key only it could open is no longer in that vault')
+        check([f for f in os.listdir(other.home + '/keys') if f.startswith('bob.')] == [],
+              'and that key\'s file is deleted, not left put aside: nothing can open it once the passphrase is gone')
         leaves(again, 'after signing out')
         transcripts.append(again.screen.transcript)
         again.close()

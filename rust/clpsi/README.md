@@ -252,22 +252,58 @@ protects the key at rest, not a session that is open.
   twice on the terminal; or one line of the input where that is no terminal; never an
   argument) and removes what clpsi kept: from then on it is asked for.
 - Signing out (`o`, `clpsi logout`, a view's sign-out) removes what is kept for the session's
-  key. Nobody knows that passphrase, so the key's file can never be opened again: it is put
-  aside too (renamed, as a replaced key's is) and is no longer an account of the vault; the
-  next sign-in is through the browser again. (A key under a typed passphrase stays in the
-  vault at sign-out, as before. Where the Keychain does not let go of the item, which it may
-  not for another build's, clpsi says so and the key stays.) The vault process still holds a key it had unlocked until it
-  ends (`clpsi vault stop`, or idle), as it did before this. Switching to ANOTHER account of
-  the vault (`u`) removes nothing: the account left is still in the vault, and what is kept
-  for its key is what opens it when the user switches back.
+  key (`keep::sign_out`). Nobody ever knew that passphrase, so once it is gone the key's file
+  can never be opened again: the key is taken out of the vault (its file renamed, as a
+  replaced key's is) and, when every store has CONFIRMED that it keeps nothing for the key
+  any more, that one file is DELETED. Nothing of the key or its passphrase is then left on
+  the machine, and clpsi says nothing; the next sign-in is through the browser again.
+  WHAT MAY REMAIN, and is then said on the terminal in words (not only in the developer's
+  log):
+  - the store did not let go of the passphrase (the Keychain may refuse for an item another
+    build of clpsi made): "the passphrase clpsi kept for the key `<name>` could not be removed
+    from the Keychain (…): remove 'clpsi vault' there by hand (Keychain Access, the login
+    keychain: the item named 'clpsi vault' whose account is '<home>#<name>')", and, because
+    that passphrase still opens it, the key's file is KEPT, put aside, and its path is said:
+    `<home>/keys/<name>.aside-<digits>`. Remove the item, then delete that file. (For the
+    file store: the path of the file to delete.)
+  - the store gave nothing out when it was read but let something be removed (the Keychain,
+    the user having refused the read): whether that opened the key was not checked, so the
+    key is put aside and NOT deleted, and its path is said.
+  - the file could not be deleted: its path is said.
+
+  A key under a passphrase somebody typed (nothing is kept for it, or what is kept does not
+  open it) stays in the vault at sign-out, as before. Files put aside for other reasons (a
+  key replaced by a new hand-off, a hand-off of the wrong key: `<home>/keys/<name>.aside-*`)
+  are not this sign-out's and are never deleted by clpsi: they are files under passphrases
+  that may be the user's own, and are the user's to delete. The vault process still holds a
+  key it had unlocked until it ends (`clpsi vault stop`, or idle), as it did before this.
+  Switching to ANOTHER account of the vault (`u`) removes nothing: the account left is still
+  in the vault, and what is kept for its key is what opens it when the user switches back.
+- SIGNING OUT OF THIS TERMINAL DOES NOT RETIRE THE KEY ON CHAIN (unchanged: `clpsi logout`
+  never sent a transaction, and does not now). The key that came from the browser is the
+  account's active (signing) key itself, handed over by the sign-in page: the browser still
+  holds it, and so does any other terminal it was handed to. Signing out removes this terminal's copy and nothing else. To make every
+  copy useless (a terminal that is lost, a machine given away), replace the account's active
+  key where the account is managed, in the browser (with its owner key); a terminal that is still signed in then
+  shows "<account>'s key was replaced: sign in again".
 - A key that the node does not take for the account (a hand-off of the wrong key) is put
   aside, and what was kept for it is removed. A new hand-off for an account replaces the key
   and what was kept for it.
 - The broker process and the vault process never read or write what is kept. The terminal's
-  process reads it and LENDS it in its hello (the kept passphrases of the vault's keys, and
-  one new passphrase for a key that may arrive from the browser during the connection),
-  exactly as `$CLPSI_PASSPHRASE` goes there: only over a channel that is the user's alone,
-  held in the broker process's memory for that connection, gone with it. When the broker
+  process reads it and LENDS ONE: in its hello, what it keeps for the key the session signs
+  with, and for no other key of the vault (a broker process acts for one account), with one
+  new passphrase for a key that may arrive from the browser during the connection; exactly
+  as `$CLPSI_PASSPHRASE` goes there: only over a channel that is the user's alone, held in
+  the broker process's memory for that connection, gone with it (`Driver::detach`). Another
+  key's passphrase leaves the terminal's process only when the user chooses that account on
+  the sign-in screen and its key is locked: the broker process then asks its terminal for
+  that key by name (a `want` record), the terminal answers with what it keeps for that one
+  key (`lend`; nothing where the channel is not the user's alone, where a passphrase was
+  given beforehand, or for a name that is no key of this home's vault), and the answer is
+  tried on the key and dropped. (`u`, and a view's `switch_to`, never needed it: they end
+  the session, and the terminal's own process opens the next account's key.) No type that
+  holds a passphrase is `Debug` (`keep::never_debug` makes a `derive(Debug)` on one a
+  compile error), and none is written to the developer's log. When the broker
   process has put a key under the lent new passphrase, it says so as the session ends, and
   the terminal's process keeps it then. (Between those two moments, a fraction of a second,
   the key is under a passphrase that only the two processes' memory holds: a terminal

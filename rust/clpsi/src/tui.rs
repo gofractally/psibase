@@ -313,6 +313,20 @@ impl App {
         }
     }
 
+    /// For a broker process: the key whose kept passphrase the attached
+    /// terminal is to be asked for now (the user chose that account on the
+    /// sign-in screen, and its key is locked). Once for each asking.
+    pub fn wants_key(&mut self) -> Option<String> {
+        self.signin.as_mut().and_then(|signin| signin.wanted())
+    }
+
+    /// The terminal's answer to that: what it keeps for the key `name`.
+    pub fn lent(&mut self, name: &str, passphrases: &[String]) {
+        if let Some(signin) = self.signin.as_mut() {
+            signin.lent(name, passphrases, self.driver.vault());
+        }
+    }
+
     /// The terminal has gone and the driver goes on without it (a broker
     /// process): a presentation it was shown is over, undecided, and what
     /// was the terminal's in the driver is cleared.

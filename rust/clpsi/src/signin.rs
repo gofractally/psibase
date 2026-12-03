@@ -37,7 +37,8 @@ use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 
 /// One hand-off from the browser: the one-time key, and the listener
-/// while it listens.
+/// while it listens. (It holds the passphrase the key will be under:
+/// never `Debug`, as [`SignIn`], which holds it, never is.)
 struct Handoff {
     offer: Offer,
     listener: Option<Listener>,
@@ -51,6 +52,10 @@ struct Handoff {
     /// It will rest in a file: the screen says so.
     in_file: bool,
 }
+
+/// How long a broker process waits for its terminal's answer to `want`
+/// before the user is asked for the passphrase.
+const ASK_WAIT: Duration = Duration::from_secs(3);
 
 fn seconds(name: &str, default: u64) -> Duration {
     Duration::from_secs(std::env::var(name).ok().and_then(|s| s.parse().ok()).unwrap_or(default))
@@ -134,6 +139,11 @@ pub struct Attempt {
 enum Stage {
     Menu,
     Passphrase { account: String, typed: String },
+    /// A broker process: the key of the account that was chosen is
+    /// locked, and the terminal is asked for what it keeps for it (`told`:
+    /// it has been asked). Its answer ([`SignIn::lent`]) opens the key, or
+    /// the passphrase is asked for.
+    Asking { account: String, since: Instant, told: bool },
     /// Account, file, passphrase; and which is typed into.
     KeyFile { fields: [String; 3], focus: usize },
     /// The link and the code are shown; the listener waits for the page.
@@ -143,6 +153,8 @@ enum Stage {
     Working(Attempt),
 }
 
+/// The sign-in screen. NEVER `Debug`: it holds passphrases (the given
+/// one, the kept ones, a hand-off's): `crate::keep::never_debug`.
 pub struct SignIn {
     accounts: Vec<String>,
     user: String,
@@ -322,11 +334,20 @@ impl SignIn {
     pub fn poll(&mut self, vault: &VaultClient) -> bool {
         let delivery = match &self.stage {
             Stage::Waiting(handoff) | Stage::Paste { handoff, .. } => handoff.listener.as_ref().and_then(|l| l.deliveries.try_recv().ok()),
+            Stage::Asking { .. } => None,
             _ => return false,
         };
         if let Some(delivery) = delivery {
             self.take(&delivery.sealed.clone(), Some(delivery.verdict), vault);
             return true;
+        }
+        if let Stage::Asking { account, since, told: true } = &self.stage {
+            // The terminal did not answer (an older clpsi): the user is asked.
+            if since.elapsed() >= ASK_WAIT {
+                self.stage = Stage::Passphrase { account: account.clone(), typed: String::new() };
+                return true;
+            }
+            return false;
         }
         if let Stage::Waiting(handoff) = &self.stage {
             if Instant::now() >= handoff.deadline {
@@ -411,6 +432,34 @@ impl SignIn {
         }
     }
 
+    /// For a broker process: the key whose kept passphrase its terminal
+    /// is to be asked for now, once ([`Stage::Asking`]).
+    pub fn wanted(&mut self) -> Option<String> {
+        match &mut self.stage {
+            Stage::Asking { account, since, told } if !*told => {
+                *told = true;
+                *since = Instant::now();
+                Some(account.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// The terminal's answer: what it keeps for the key `name`. Tried on
+    /// the key at once and held nowhere; where it opens the key the
+    /// sign-in goes on, else the passphrase is asked for.
+    pub fn lent(&mut self, name: &str, passphrases: &[String], vault: &VaultClient) {
+        let Stage::Asking { account, .. } = &self.stage else { return };
+        if account != name {
+            return;
+        }
+        let account = account.clone();
+        match crate::keep::unlock_with(vault, &account, passphrases) {
+            true => self.try_with(Attempt { account: account.clone(), key: account, imported: false }),
+            false => self.stage = Stage::Passphrase { account, typed: String::new() },
+        }
+    }
+
     /// The hand-off is over without a sign-in: the one-time key and the
     /// listener go.
     fn end_handoff(&mut self) {
@@ -476,6 +525,11 @@ impl SignIn {
         };
         match &mut self.stage {
             Stage::Working(_) => {}
+            Stage::Asking { .. } => {
+                if code == "Esc" {
+                    self.stage = Stage::Menu;
+                }
+            }
             Stage::Waiting(handoff) => match code {
                 "Esc" => {
                     self.message = "The sign-in was cancelled.".to_string();
@@ -533,6 +587,11 @@ impl SignIn {
                             // it does not open the key, is one asked for.
                             if vault.is_unlocked(&account) || crate::keep::unlock_with(vault, &account, &self.kept.of(&account)) {
                                 self.try_with(Attempt { account: account.clone(), key: account, imported: false });
+                            } else if self.kept.asks(&account) {
+                                // A broker process was lent the passphrase
+                                // of its session's key only: for this key
+                                // it asks its terminal, now.
+                                self.stage = Stage::Asking { account, since: Instant::now(), told: false };
                             } else {
                                 self.stage = Stage::Passphrase { account, typed: String::new() };
                             }
@@ -585,6 +644,7 @@ impl SignIn {
             Stage::Waiting(_) => "waiting for your browser…   Esc cancels",
             Stage::Paste { .. } => "Enter: sign in with the pasted response   Esc cancels",
             Stage::Working(_) => "asking the network…",
+            Stage::Asking { .. } => "opening the key…   Esc back",
         }
     }
 
@@ -606,7 +666,7 @@ impl SignIn {
         line(2, who, 9, 0);
         let mut y = 4;
         match &self.stage {
-            Stage::Menu | Stage::Working(_) => {
+            Stage::Menu | Stage::Working(_) | Stage::Asking { .. } => {
                 for (i, entry) in self.entries().into_iter().enumerate() {
                     let mark = if i == self.selected { "▸" } else { " " };
                     // A row can be pointed at: it is chosen, as Enter on it.

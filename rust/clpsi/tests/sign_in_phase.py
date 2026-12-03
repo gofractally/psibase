@@ -275,10 +275,16 @@ def c10_browser_sign_in(t, alice):
         screen = dora.headless('until:PSI s text:alice Tab text:0.01 Tab Tab Enter until:Sent_0.01', typed=True)
         check('Sent 0.01 PSI to alice' in screen and 'Passphrase' not in screen,
               'and a terminal opened on it (the key locked again) sends without the question for a passphrase')
-        # Signing out removes it; the key nobody could open any more is no longer the vault's.
-        dora.clpsi('logout')
+        # Signing out removes it; the key nobody could open any more is DELETED (no file of it is left, put aside or not).
+        before = set(os.listdir(dora.home + '/keys'))
+        out = subprocess.run([t.CLPSI, 'logout'], env=dora.env, capture_output=True, text=True, timeout=60)
+        after = set(os.listdir(dora.home + '/keys'))
         check(kept() is None and name not in dora.clpsi('key', 'list').split(),
-              'signing out removes the kept passphrase, and the key it alone could open is put aside')
+              'signing out removes the kept passphrase, and the key it alone could open is no longer the vault\'s')
+        check(name + '.key' in before and after <= before - {name + '.key'},
+              'that key\'s file is deleted once its passphrase is confirmed gone: nothing of it is left put aside (%s)' % sorted(after - before))
+        check(out.returncode == 0 and 'could not be removed' not in out.stderr and 'put aside' not in out.stderr,
+              'nothing remains, so signing out says nothing of a passphrase or a file left behind: ' + out.stderr.strip()[-100:])
         result, got = run('wait:30000', lambda link, code: post(link, code, key=new_wif))
         second = kept()
         check('signed in as ' + name in result.stderr and second and second != first, 'signing in again: the link at once again, and a NEW passphrase is kept')
@@ -299,6 +305,43 @@ def c10_browser_sign_in(t, alice):
                   'through the broker process: it put the key under the passphrase the terminal lent it, and the TERMINAL kept it (the broker process writes nothing)')
         sent = locked_send()
         check(sent.returncode == 0, 'and it opens the new key for the next clpsi, unasked ' + sent.stderr.strip()[-120:])
+        # ANOTHER account of this terminal's vault whose key clpsi keeps a passphrase for (as a hand-off of
+        # alice's key to this home would have left it: her key under a made passphrase, that passphrase in a
+        # file of this home). The terminal lends its broker process the passphrase of the SESSION's key only;
+        # choosing the other account on the sign-in screen, its key locked, the broker process asks its
+        # terminal for that one key's, and nobody is asked for a passphrase.
+        made = 'a-made-passphrase-of-43-characters-for-alice'[:43]
+        alice_file, alice_kept = dora.home + '/alice.pem', kept_dir + '/alice'
+        try:
+            open(alice_file, 'w').write(alice.clpsi('key', 'export', 'alice'))
+            taken = subprocess.run([t.CLPSI, 'key', 'import', alice_file, '--name', 'alice'], env=dict(dora.env, CLPSI_PASSPHRASE=made), capture_output=True, text=True, timeout=60)
+            os.remove(alice_file)
+            fd = os.open(alice_kept, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            os.write(fd, made.encode())
+            os.close(fd)
+            log_at = os.path.getsize(dora.home + '/dev.log') if os.path.exists(dora.home + '/dev.log') else 0
+
+            def switched(to):
+                subprocess.run([t.CLPSI, 'vault', 'stop'], env=dora.env, capture_output=True)
+                result = subprocess.run([t.CLPSI, *dora.node, *dora.dev, 'open', '--dev', 'www=' + t.APPS + '/www', '--headless', '--size', '120x30', '--keys',
+                                         'until:signs_in_as_another s until:its_key_is_in_this_terminal Down Enter wait:30000'],
+                                        env=dora.env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+                return ('signed in as ' + to in result.stderr and to + ' on' in dora.clpsi('whoami') and 'The passphrase of the key' not in result.stdout
+                        and made not in result.stdout + result.stderr and (kept() or '-') not in result.stdout + result.stderr), result.stderr.strip()[-120:]
+            ok, said = switched('alice')
+            check(taken.returncode == 0 and ok, 'the other account chosen on the sign-in screen, its key locked: signed in as alice, no passphrase asked for or shown ' + said)
+            ok, said = switched(name)
+            check(ok, 'and back to dora the same way, from alice\'s session ' + said)
+            if not os.environ.get('CLPSI_PRIVATE'):
+                log = open(dora.home + '/dev.log', errors='replace').read()[log_at:]
+                check('the broker process asked for what is kept for the key `alice`: lent' in log and 'asked for what is kept for the key `%s`: lent' % name in log,
+                      'through the broker process: it was lent the session\'s key\'s passphrase only, and asked its terminal for the other key\'s by name')
+                check(made not in log and (kept() or '-') not in log, 'and neither passphrase is in the developer\'s log')
+        finally:
+            subprocess.run([t.CLPSI, 'vault', 'stop'], env=dora.env, capture_output=True)
+            for left in [alice_file, alice_kept, dora.home + '/keys/alice.key']:
+                if os.path.exists(left):
+                    os.remove(left)
         # A passphrase of the user's own, asked for explicitly: clpsi keeps none after it.
         own = 'words of my own'
         changed = subprocess.run([t.CLPSI, 'key', 'passphrase', name], input=own + '\n', env=dora.env, capture_output=True, text=True, timeout=60)

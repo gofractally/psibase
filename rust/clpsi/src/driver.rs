@@ -504,6 +504,8 @@ pub struct Unattended {
     pub approve: bool,
 }
 
+/// NEVER `Debug`: it holds a terminal's passphrases (`passphrase`,
+/// `kept`) while that terminal is attached (`crate::keep::never_debug`).
 pub struct Driver {
     pub broker: Broker,
     pub apps: Apps,
@@ -670,9 +672,7 @@ impl Driver {
         self.followed = None;
         self.can_present = false;
         self.unattended = None;
-        // The terminal's passphrase was its connection's: gone with it.
-        self.passphrase = None;
-        self.kept = crate::keep::Kept::Nothing;
+        gone_with_the_terminal(&mut self.passphrase, &mut self.kept);
         self.at_least = 0;
         self.settle();
     }
@@ -1790,9 +1790,31 @@ impl Driver {
     }
 }
 
+/// What a terminal gave its broker process for its connection goes with
+/// the connection ([`Driver::detach`]): the passphrase given beforehand,
+/// and everything it lent of what clpsi keeps (the kept passphrase of
+/// the session's key, and the new one for a key to come). Dropped here;
+/// the next terminal lends its own.
+fn gone_with_the_terminal(passphrase: &mut Option<String>, kept: &mut crate::keep::Kept) {
+    *passphrase = None;
+    *kept = crate::keep::Kept::Nothing;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_terminal_lent_is_dropped_when_it_detaches() {
+        use crate::keep::{Kept, Lent};
+        let mut passphrase = Some("given-beforehand".to_string());
+        let mut kept = Kept::Lent(Lent { stored: vec![("alice".to_string(), "kept-for-alice".to_string())], fresh: Some("for-a-key-to-come".to_string()), in_file: false });
+        assert!(!kept.of("alice").is_empty() && kept.fresh().unwrap().is_some());
+        // (`Driver::detach` calls exactly this for its `passphrase` and `kept`.)
+        gone_with_the_terminal(&mut passphrase, &mut kept);
+        assert!(passphrase.is_none() && matches!(kept, Kept::Nothing));
+        assert!(kept.of("alice").is_empty() && kept.fresh().unwrap().is_none() && !kept.asks("bob"), "nothing is known, lent or asked for after it");
+    }
 
     fn package(owner: &str, accounts: &[&str]) -> (String, Vec<String>) {
         (owner.to_string(), accounts.iter().map(|a| a.to_string()).collect())

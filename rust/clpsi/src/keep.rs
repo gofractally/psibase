@@ -8,7 +8,7 @@
 //!
 //! 1. the operating system's credential store, where there is one this
 //!    program can use without a new dependency: on macOS the user's
-//!    Keychain (a generic password; service [`SERVICE`], account
+//!    Keychain (a generic password; service `clpsi vault`, account
 //!    `<the home's path>#<the key's name>`, so that two homes do not
 //!    collide). The vault's keys are a home's, not a network's (one key
 //!    per name in `keys/`), so the network is not part of the name;
@@ -25,9 +25,16 @@
 //! A passphrase the user typed or gave in `$CLPSI_PASSPHRASE` is never
 //! put here: only one that clpsi made. Only the process that sits at the
 //! terminal reads and writes the store ([`Kept::Own`]); a broker process
-//! is lent what its terminal has, in the terminal's hello, for as long as
-//! that connection lasts ([`Kept::Lent`]), and the vault process sees a
-//! passphrase only in a request, as it sees a typed one.
+//! is lent, for as long as that connection lasts ([`Kept::Lent`]), the
+//! passphrase of the ONE key its session signs with (in the terminal's
+//! hello) and that of another key only when the user chooses that account
+//! there and the process asks its terminal for it ([`lend`]); and the
+//! vault process sees a passphrase only in a request, as it sees a typed one.
+//!
+//! IN MEMORY: no type that holds a passphrase ([`Lent`], [`Kept`],
+//! [`Keep`], and those named at the end of this file) is `Debug`, and
+//! none is ever formatted into the developer's log: [`never_debug`] makes
+//! a `derive(Debug)` on one of them a compile error.
 
 use anyhow::{anyhow, bail, Context, Result};
 use std::io::{Read, Write};
@@ -36,6 +43,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 /// The service the Keychain's items are under.
+#[cfg(target_os = "macos")]
 pub const SERVICE: &str = "clpsi vault";
 
 /// The one line the sign-in screen says where the passphrase rests in a file.
@@ -66,6 +74,30 @@ pub trait Store: Send + Sync {
     fn get(&self, name: &str) -> Result<Option<String>>;
     /// True: there was one.
     fn remove(&self, name: &str) -> Result<bool>;
+    /// Where this store is, in the user's words ("the Keychain").
+    fn place(&self) -> String;
+    /// What the user does to remove the item for `name` without clpsi:
+    /// one sentence, said when [`Store::remove`] refused.
+    fn by_hand(&self, name: &str) -> String;
+}
+
+/// Makes it a compile error for a type to be `Debug`: for every type
+/// that holds a passphrase, so that none can be formatted into a log, a
+/// panic's words or an error. (Two blanket impls of one trait: for a type
+/// that is `Debug` both apply, and the compiler cannot choose.)
+macro_rules! never_debug {
+    ($($holder:ty),+ $(,)?) => {$(
+        const _: fn() = || {
+            trait NeverDebug<Which> {
+                fn checked() {}
+            }
+            impl<T: ?Sized> NeverDebug<()> for T {}
+            #[allow(dead_code)]
+            struct ItIsDebug;
+            impl<T: ?Sized + std::fmt::Debug> NeverDebug<ItIsDebug> for T {}
+            let _ = <$holder as NeverDebug<_>>::checked;
+        };
+    )+};
 }
 
 /// The file: `<dir>/<name>`, where `dir` is `<home>/passphrases`.
@@ -165,6 +197,14 @@ impl Store for FileStore {
             Err(error) => Err(error.into()),
         }
     }
+
+    fn place(&self) -> String {
+        format!("the directory {}", self.dir.display())
+    }
+
+    fn by_hand(&self, name: &str) -> String {
+        format!("delete the file {} by hand", self.dir.join(name).display())
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -227,6 +267,15 @@ pub mod keychain {
                 Err(error) => Err(refused("remove the passphrase", error)),
             }
         }
+
+        fn place(&self) -> String {
+            "the Keychain".to_string()
+        }
+
+        fn by_hand(&self, name: &str) -> String {
+            let account = self.account(name).unwrap_or_else(|_| name.to_string());
+            format!("remove '{}' there by hand (Keychain Access, the login keychain: the item named '{}' whose account is '{account}')", self.service, self.service)
+        }
     }
 
     #[link(name = "Security", kind = "framework")]
@@ -268,7 +317,7 @@ pub enum Place {
 }
 
 /// This user's kept passphrases on a home: the system's store where it
-/// can be used, and the file.
+/// can be used, and the file. (It gives passphrases out: NEVER `Debug`.)
 pub struct Keep {
     system: Option<Box<dyn Store>>,
     file: FileStore,
@@ -339,23 +388,135 @@ impl Keep {
 
     /// Removes what is kept for the key `name`, everywhere. True: there
     /// was something. An error: a store did not let go of what it holds
-    /// (the rest was removed all the same).
-    pub fn forget(&self, name: &str) -> Result<bool> {
+    /// (the rest was removed all the same): which, why, and what the user
+    /// does about it by hand.
+    pub fn forget(&self, name: &str) -> std::result::Result<bool, StillKept> {
         let mut any = false;
         let mut refused = None;
-        let mut took = |removed: Result<bool>| match removed {
+        let mut took = |store: &dyn Store| match store.remove(name) {
             Ok(was) => any |= was,
-            Err(error) => refused = Some(error),
+            Err(error) => refused = Some(StillKept { place: store.place(), by_hand: store.by_hand(name), why: format!("{error:#}") }),
         };
-        took(self.file.remove(name));
+        took(&self.file);
         if let Some(system) = &self.system {
-            took(system.remove(name));
+            took(system.as_ref());
         }
         match refused {
-            Some(error) => Err(error),
+            Some(still) => Err(still),
             None => Ok(any),
         }
     }
+
+    /// Whether NOTHING is kept for the key `name` any more, as far as
+    /// every store says itself: a store that cannot be read is not taken
+    /// for an empty one.
+    pub fn gone(&self, name: &str) -> bool {
+        matches!(self.file.get(name), Ok(None)) && self.system.as_ref().map_or(true, |system| matches!(system.get(name), Ok(None)))
+    }
+}
+
+/// A store did not let go of the passphrase it keeps for a key. Nothing
+/// of the passphrase is in it: the place, the store's refusal, and what
+/// the user does by hand.
+#[derive(Debug)]
+pub struct StillKept {
+    pub place: String,
+    pub by_hand: String,
+    pub why: String,
+}
+
+impl std::fmt::Display for StillKept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "it could not be removed from {} ({}): {}", self.place, self.why, self.by_hand)
+    }
+}
+
+impl std::error::Error for StillKept {}
+
+/// The vault's files of a key, as signing out needs them (the vault
+/// process's client; a test's own).
+pub trait Keys {
+    /// Whether `secret` opens the key `name`. Nothing is unlocked by asking.
+    fn opens(&self, name: &str, secret: &str) -> bool;
+    /// Takes the key out of the vault's list: its file is renamed. Where it is now.
+    fn put_aside(&self, name: &str) -> Result<PathBuf>;
+    /// Deletes the file a key was put aside as.
+    fn discard(&self, name: &str, aside: &std::path::Path) -> Result<()>;
+}
+
+/// The account whose key is `name` is signed out of this home. What clpsi
+/// kept for the key is removed, and:
+///
+/// - the key it opened is put aside (it is no account of this vault any
+///   more), and once the passphrase is CONFIRMED gone from every store
+///   ([`Keep::gone`]) the file it was put aside as is DELETED: nobody
+///   ever knew that passphrase, so nothing can open that file again;
+/// - where a store did not let go of the passphrase, the key's file is
+///   kept, put aside, and the user is told both: what to remove by hand
+///   and where the file is;
+/// - a key that what was kept does NOT open (it is under a passphrase
+///   somebody typed), or for which nothing is kept, stays in the vault,
+///   as it did before clpsi made passphrases.
+///
+/// What is returned is said to the USER (not only written in the
+/// developer's log): each a sentence of what remains on this machine.
+/// Nothing: nothing of the key or its passphrase remains.
+pub fn sign_out(keep: &Keep, keys: &dyn Keys, name: &str) -> Vec<String> {
+    let kept = keep.kept(name);
+    let (read, opened) = (!kept.is_empty(), kept.iter().any(|secret| keys.opens(name, secret)));
+    drop(kept);
+    let mut said = Vec::new();
+    let put_aside = |said: &mut Vec<String>| match keys.put_aside(name) {
+        Ok(aside) => Some(aside),
+        Err(error) => {
+            said.push(format!("the key `{name}` could not be put aside ({error:#}): it is still in this terminal's vault (`clpsi key list`)"));
+            None
+        }
+    };
+    // Out of the vault's list first: from here on no clpsi signs in with it.
+    let aside = match opened {
+        true => put_aside(&mut said),
+        false => None,
+    };
+    match keep.forget(name) {
+        // A store held something it did not give out (the Keychain, for
+        // an item of another build's), and let it be removed: whether it
+        // opened the key cannot be told any more. The key is put aside,
+        // as it was before this; its file is NOT deleted.
+        Ok(true) if !read => {
+            if let Some(aside) = put_aside(&mut said) {
+                said.push(format!(
+                    "what clpsi kept for the key `{name}` was removed without having been read (its store did not give it out), so whether it opened the key was not checked: the key's file is kept, put aside as {}. If you never put this key under a passphrase of your own, nothing opens that file and it can be deleted",
+                    aside.display()
+                ));
+            }
+        }
+        Ok(_) if !opened => {}
+        Ok(_) => {
+            let Some(aside) = aside else { return said };
+            if !keep.gone(name) {
+                said.push(format!(
+                    "the passphrase clpsi kept for the key `{name}` could not be confirmed removed: the key's file is kept, put aside as {}; delete it once the passphrase is gone",
+                    aside.display()
+                ));
+            } else if let Err(error) = keys.discard(name, &aside) {
+                said.push(format!("the passphrase of the key `{name}` is removed, so nothing opens its file any more, but the file could not be deleted ({error:#}): delete {} by hand", aside.display()));
+            }
+        }
+        Err(still) => {
+            let mut line = format!("the passphrase clpsi kept for the key `{name}` could not be removed from {} ({}): {}.", still.place, still.why, still.by_hand);
+            match &aside {
+                Some(aside) => line.push_str(&format!(
+                    " Until then it still opens the key's file, which is kept, put aside as {}: delete that file too once the passphrase is gone.",
+                    aside.display()
+                )),
+                None if opened => {}
+                None => line.push_str(" The key in the vault is not one it opens, and stays."),
+            }
+            said.push(line);
+        }
+    }
+    said
 }
 
 #[cfg(target_os = "macos")]
@@ -379,10 +540,14 @@ fn system_store(_home: &crate::config::Home) -> Option<Box<dyn Store>> {
 
 /// What a terminal lends the broker process it is attached to, in its
 /// hello: held in that process's memory while the connection lasts,
-/// never written there.
+/// never written there. NEVER `Debug` (it holds passphrases; see
+/// [`never_debug`] below), and never formatted into a log.
 #[derive(Clone, Default)]
 pub struct Lent {
-    /// The kept passphrases of the vault's keys: (the key's name, the passphrase).
+    /// The kept passphrase of ONE key, the one the session signs with:
+    /// (the key's name, the passphrase). No other key's is here: the
+    /// broker process asks its terminal for another's when the user
+    /// chooses that account ([`Kept::asks`]).
     pub stored: Vec<(String, String)>,
     /// A new passphrase, for a key that arrives from the browser during
     /// this connection. The terminal keeps it when it is told that a key
@@ -392,7 +557,19 @@ pub struct Lent {
     pub in_file: bool,
 }
 
-/// What a process that runs a session knows of kept passphrases.
+/// What a terminal lends for a session whose key is `key`: what is kept
+/// for THAT key and no other, and a new passphrase for a key to come.
+/// (`key` none: a session with no key; only the new one.)
+pub fn lend(keep: &Keep, key: Option<&str>) -> Lent {
+    Lent {
+        stored: key.into_iter().flat_map(|key| keep.kept(key).into_iter().map(move |secret| (key.to_string(), secret))).collect(),
+        fresh: fresh().ok(),
+        in_file: keep.in_file(),
+    }
+}
+
+/// What a process that runs a session knows of kept passphrases. NEVER
+/// `Debug` (see [`Lent`]).
 #[derive(Clone, Default)]
 pub enum Kept {
     /// Nothing: a script's process, or a broker process with no terminal.
@@ -419,6 +596,14 @@ impl Kept {
             Kept::Own(keep) => keep.kept(name),
             Kept::Lent(lent) => lent.stored.iter().filter(|(key, _)| key == name).map(|(_, secret)| secret.clone()).collect(),
         }
+    }
+
+    /// Whether the terminal is to be asked for what it keeps for the key
+    /// `name`: this is a broker process, it was lent something (so the
+    /// channel to its terminal is the user's alone), and nothing for
+    /// this key (it is not the one the session signs with).
+    pub fn asks(&self, name: &str) -> bool {
+        matches!(self, Kept::Lent(lent) if !lent.stored.iter().any(|(key, _)| key == name))
     }
 
     /// A passphrase for a key that is about to arrive, and whether it
@@ -461,6 +646,20 @@ pub fn unlock_with(vault: &crate::vaultd::VaultClient, name: &str, kept: &[Strin
     kept.iter().any(|secret| vault.unlock(name, secret).is_ok())
 }
 
+// Every type of this crate that holds a passphrase clpsi made (or one
+// that was given): none may be `Debug`. A `derive(Debug)` on any of them
+// does not compile.
+never_debug!(
+    Lent,
+    Kept,
+    Keep,
+    crate::brokerd::Hello,
+    crate::brokerd::Loan,
+    crate::signin::SignIn,
+    crate::driver::Driver,
+    crate::vaultd::Ask,
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -472,6 +671,9 @@ mod tests {
     struct Fake {
         items: Arc<Mutex<HashMap<String, String>>>,
         refuses: bool,
+        /// It does not let go of what it holds (as the Keychain does not
+        /// of another build's item).
+        holds_on: bool,
     }
 
     impl Store for Fake {
@@ -486,7 +688,16 @@ mod tests {
             Ok(self.items.lock().unwrap().get(name).cloned())
         }
         fn remove(&self, name: &str) -> Result<bool> {
+            if self.holds_on {
+                bail!("its code: -25244");
+            }
             Ok(self.items.lock().unwrap().remove(name).is_some())
+        }
+        fn place(&self) -> String {
+            "the Keychain".to_string()
+        }
+        fn by_hand(&self, name: &str) -> String {
+            format!("remove 'clpsi vault' there by hand (the item whose account is '/home#{name}')")
         }
     }
 
@@ -524,7 +735,7 @@ mod tests {
     fn the_systems_store_keeps_loads_and_removes_and_nothing_is_written_beside_it() {
         let scratch = Scratch::new("system");
         let items = Arc::new(Mutex::new(HashMap::new()));
-        let keep = Keep::with(Some(Box::new(Fake { items: items.clone(), refuses: false })), scratch.0.join("passphrases"));
+        let keep = Keep::with(Some(Box::new(Fake { items: items.clone(), refuses: false, holds_on: false })), scratch.0.join("passphrases"));
         assert!(!keep.in_file());
         assert!(keep.kept("alice").is_empty());
         assert_eq!(keep.keep("alice", "one").unwrap(), Place::System);
@@ -620,7 +831,7 @@ mod tests {
         let scratch = Scratch::new("refuses");
         let items = Arc::new(Mutex::new(HashMap::from([("alice".to_string(), "older".to_string())])));
         let dir = scratch.0.join("passphrases");
-        let keep = Keep::with(Some(Box::new(Fake { items: items.clone(), refuses: true })), dir.clone());
+        let keep = Keep::with(Some(Box::new(Fake { items: items.clone(), refuses: true, holds_on: false })), dir.clone());
         assert_eq!(keep.keep("alice", "newer").unwrap(), Place::File);
         assert_eq!(mode(&dir.join("alice")), 0o600);
         // Both hold one now: the file's, the newer, is the one; the system's is not even read.
@@ -649,6 +860,164 @@ mod tests {
         assert!(matches!(own.keep("alice", &fresh).unwrap(), Wrote::Here(Place::File)));
         assert_eq!(own.of("alice"), vec![fresh]);
         assert!(own.forget("alice") && own.of("alice").is_empty());
+    }
+
+    /// A vault's key files in a directory of the test's own: renamed and
+    /// deleted by the vault process's own code ([`crate::vaultd::set_aside`],
+    /// [`crate::vaultd::discard_aside`]); `opens_with` is the passphrase
+    /// the keys are "under".
+    struct Files {
+        home: crate::config::Home,
+        opens_with: String,
+    }
+
+    impl Files {
+        fn new(scratch: &Scratch, names: &[&str], opens_with: &str) -> Files {
+            std::fs::create_dir_all(scratch.0.join("keys")).unwrap();
+            for name in names {
+                std::fs::write(scratch.0.join(format!("keys/{name}.key")), "sealed").unwrap();
+            }
+            Files { home: crate::config::Home(scratch.0.clone()), opens_with: opens_with.to_string() }
+        }
+
+        /// The files in `keys/`, sorted.
+        fn list(&self) -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(self.home.path("keys")).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().to_string()).collect();
+            names.sort();
+            names
+        }
+    }
+
+    impl Keys for Files {
+        fn opens(&self, name: &str, secret: &str) -> bool {
+            self.home.path(format!("keys/{name}.key")).exists() && secret == self.opens_with
+        }
+        fn put_aside(&self, name: &str) -> Result<PathBuf> {
+            Ok(self.home.path("keys").join(crate::vaultd::set_aside(&self.home, name)?))
+        }
+        fn discard(&self, name: &str, aside: &std::path::Path) -> Result<()> {
+            crate::vaultd::discard_aside(&self.home, name, &aside.file_name().unwrap_or_default().to_string_lossy())
+        }
+    }
+
+    #[test]
+    fn signing_out_deletes_the_key_once_its_passphrase_is_confirmed_gone_and_no_other_file() {
+        let scratch = Scratch::new("signout");
+        let items = Arc::new(Mutex::new(HashMap::new()));
+        let keep = Keep::with(Some(Box::new(Fake { items: items.clone(), refuses: false, holds_on: false })), scratch.0.join("passphrases"));
+        let files = Files::new(&scratch, &["alice", "bob"], "made-for-alice");
+        keep.keep("alice", "made-for-alice").unwrap();
+        keep.keep("bob", "made-for-bob").unwrap();
+        // An older key of alice's, put aside before (a replaced key): not this sign-out's to delete.
+        std::fs::write(scratch.0.join("keys/alice.aside-1"), "an older one").unwrap();
+        let said = sign_out(&keep, &files, "alice");
+        assert!(said.is_empty(), "nothing remains, so nothing is said: {said:?}");
+        assert!(keep.kept("alice").is_empty() && keep.gone("alice"));
+        // Alice's key is DELETED (not put aside); bob's key, what is kept for him, and the older file: untouched.
+        assert_eq!(files.list(), vec!["alice.aside-1".to_string(), "bob.key".to_string()]);
+        assert_eq!(keep.kept("bob"), vec!["made-for-bob".to_string()]);
+        // The same with the file as the store.
+        let keep = Keep::with(None, scratch.0.join("passphrases"));
+        keep.keep("bob", "made-for-alice").unwrap();
+        assert!(sign_out(&keep, &files, "bob").is_empty());
+        assert_eq!(files.list(), vec!["alice.aside-1".to_string()]);
+        assert!(!scratch.0.join("passphrases/bob").exists());
+    }
+
+    #[test]
+    fn where_the_store_does_not_let_go_signing_out_says_so_to_the_user_and_keeps_the_key_put_aside() {
+        let scratch = Scratch::new("holds-on");
+        let items = Arc::new(Mutex::new(HashMap::from([("alice".to_string(), "made-for-alice".to_string())])));
+        let keep = Keep::with(Some(Box::new(Fake { items: items.clone(), refuses: false, holds_on: true })), scratch.0.join("passphrases"));
+        let files = Files::new(&scratch, &["alice"], "made-for-alice");
+        let said = sign_out(&keep, &files, "alice");
+        // Said to the user, in words: what was not removed, from where, what to do by hand, and where the key's file is.
+        assert_eq!(said.len(), 1, "{said:?}");
+        let aside = files.list();
+        assert!(aside.len() == 1 && aside[0].starts_with("alice.aside-"), "the key is no longer the vault's, and its file is KEPT: {aside:?}");
+        for part in [
+            "the passphrase clpsi kept for the key `alice` could not be removed from the Keychain",
+            "remove 'clpsi vault' there by hand",
+            "its code: -25244",
+            "it still opens the key's file, which is kept, put aside as",
+            aside[0].as_str(),
+        ] {
+            assert!(said[0].contains(part), "{part}: {}", said[0]);
+        }
+        assert!(!said[0].contains("made-for-alice"), "nothing of the passphrase is in what is said");
+        assert_eq!(items.lock().unwrap().len(), 1, "it is still kept");
+        // The refusal as `Keep::forget` gives it (what `clpsi key passphrase` says): the same words.
+        let still = keep.forget("alice").unwrap_err();
+        assert!(still.to_string().contains("could not be removed from the Keychain") && still.to_string().contains("by hand"), "{still}");
+    }
+
+    #[test]
+    fn signing_out_leaves_a_key_that_is_under_a_passphrase_somebody_typed() {
+        let scratch = Scratch::new("typed");
+        let keep = Keep::with(None, scratch.0.join("passphrases"));
+        let files = Files::new(&scratch, &["alice", "bob"], "typed-by-the-user");
+        // Nothing is kept for alice: her key stays, nothing is said.
+        assert!(sign_out(&keep, &files, "alice").is_empty());
+        // Something stale is kept for bob (a key of that name from before): it goes; the key it does not open stays.
+        keep.keep("bob", "of-a-key-from-before").unwrap();
+        assert!(sign_out(&keep, &files, "bob").is_empty());
+        assert!(keep.gone("bob"));
+        assert_eq!(files.list(), vec!["alice.key".to_string(), "bob.key".to_string()]);
+    }
+
+    /// A store that holds an item it does not give out, and lets it be removed.
+    struct Mute(Mutex<bool>);
+
+    impl Store for Mute {
+        fn put(&self, _: &str, _: &str) -> Result<()> {
+            bail!("refused")
+        }
+        fn get(&self, _: &str) -> Result<Option<String>> {
+            match *self.0.lock().unwrap() {
+                true => bail!("its code: -25293"),
+                false => Ok(None),
+            }
+        }
+        fn remove(&self, _: &str) -> Result<bool> {
+            Ok(std::mem::take(&mut *self.0.lock().unwrap()))
+        }
+        fn place(&self) -> String {
+            "the Keychain".to_string()
+        }
+        fn by_hand(&self, _: &str) -> String {
+            String::new()
+        }
+    }
+
+    #[test]
+    fn what_was_removed_unread_deletes_no_key_the_key_is_put_aside_and_the_user_is_told() {
+        let scratch = Scratch::new("mute");
+        let keep = Keep::with(Some(Box::new(Mute(Mutex::new(true)))), scratch.0.join("passphrases"));
+        let files = Files::new(&scratch, &["alice"], "unknown");
+        assert!(!keep.gone("alice"), "a store that cannot be read is not taken for an empty one");
+        let said = sign_out(&keep, &files, "alice");
+        let aside = files.list();
+        assert!(aside.len() == 1 && aside[0].starts_with("alice.aside-"), "{aside:?}");
+        assert!(said.len() == 1 && said[0].contains("removed without having been read") && said[0].contains(&aside[0]), "{said:?}");
+    }
+
+    #[test]
+    fn a_terminal_lends_what_it_keeps_for_the_sessions_key_and_for_no_other() {
+        let scratch = Scratch::new("lend");
+        let keep = Keep::with(None, scratch.0.join("passphrases"));
+        for (name, secret) in [("alice", "kept-for-alice"), ("bob", "kept-for-bob"), ("carol", "kept-for-carol")] {
+            keep.keep(name, secret).unwrap();
+        }
+        let lent = lend(&keep, Some("bob"));
+        assert_eq!(lent.stored, vec![("bob".to_string(), "kept-for-bob".to_string())]);
+        assert!(lent.in_file && lent.fresh.as_ref().is_some_and(|fresh| fresh.len() == 43));
+        let kept = Kept::Lent(lent);
+        assert!(kept.of("alice").is_empty() && kept.of("carol").is_empty());
+        // The broker process asks its terminal for another key's; not for the one it was lent, and not where it was lent nothing.
+        assert!(kept.asks("alice") && !kept.asks("bob"));
+        assert!(!Kept::Nothing.asks("alice") && !Kept::Own(Arc::new(Keep::with(None, scratch.0.join("passphrases")))).asks("alice"));
+        // A session with no key: only the new passphrase.
+        assert!(lend(&keep, None).stored.is_empty());
     }
 
     /// BY HAND ONLY (`--ignored`), against the real Keychain, under a

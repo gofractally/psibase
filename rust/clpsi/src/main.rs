@@ -295,20 +295,29 @@ fn new_passphrase() -> Result<String> {
     Ok(passphrase)
 }
 
-/// The signed-in account is signed out of this home: the passphrase
-/// clpsi kept for its key is removed. Nobody knows that passphrase, so
-/// the key can never be opened again: it is put aside too (its file
-/// renamed, as a replaced key's is), and is no longer an account of this
-/// terminal's vault. A key under a passphrase the user typed stays, as before.
+/// The signed-in account is signed out of this home ([`keep::sign_out`]):
+/// the passphrase clpsi kept for its key is removed, and the key it
+/// opened, which nobody can open any more, is deleted from the vault. A
+/// key under a passphrase the user typed stays, as before. What REMAINS
+/// on this machine (a store that did not let go of the passphrase; the
+/// key's file, then kept and put aside) is said to the user, on the
+/// terminal: not only in the developer's log.
 fn forget_key_of(home: &Home, key: Option<&str>) {
     let Some(key) = key else { return };
-    match keep::Keep::locate(home).forget(key) {
-        Ok(true) => {
-            let _ = VaultClient::new(home).put_aside(key);
-        }
-        Ok(false) => {}
-        // Still kept: the key can still be opened with it, so it stays the vault's.
-        Err(error) => eprintln!("clpsi: the passphrase kept for the key `{key}` was not removed: {error:#}"),
+    for line in keep::sign_out(&keep::Keep::locate(home), &VaultClient::new(home), key) {
+        eprintln!("clpsi: {line}");
+    }
+}
+
+impl keep::Keys for VaultClient {
+    fn opens(&self, name: &str, secret: &str) -> bool {
+        VaultClient::opens(self, name, secret)
+    }
+    fn put_aside(&self, name: &str) -> Result<std::path::PathBuf> {
+        VaultClient::put_aside(self, name)
+    }
+    fn discard(&self, name: &str, aside: &std::path::Path) -> Result<()> {
+        VaultClient::discard(self, name, aside)
     }
 }
 
@@ -729,20 +738,16 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
         let private = args.private || std::env::var_os("CLPSI_PRIVATE").is_some();
         if !private && context.session.user.is_some() {
             let dir = context.home.user_dir(&chain_of(&context).await?, context.session.user.as_deref().unwrap_or_default());
-            // What this terminal keeps of passphrases clpsi made is lent to
-            // the broker process for this connection, as a passphrase
-            // given beforehand is; and with one given, nothing of it.
+            // What this terminal keeps for THE SESSION'S KEY (and for no
+            // other key of the vault) is lent to the broker process for
+            // this connection, as a passphrase given beforehand is, with
+            // a new one for a key that may come from the browser; and
+            // with one given, nothing of it. The kept passphrase of
+            // another key leaves this process only when the user chooses
+            // that account on the sign-in screen and the broker process
+            // asks for it by name (`remote.lends`, below).
             let given = std::env::var("CLPSI_PASSPHRASE").ok();
-            let (mut stored, mut fresh_in_file) = (None, None);
-            if given.is_none() {
-                let keep = keep::Keep::locate(&context.home);
-                let names = VaultClient::new(&context.home).names().unwrap_or_default();
-                let kept: Vec<brokerd::Setting> =
-                    names.iter().flat_map(|name| keep.kept(name).into_iter().map(move |value| brokerd::Setting { name: name.clone(), value })).collect();
-                stored = Some(kept);
-                lent = keep::fresh().ok();
-                fresh_in_file = Some(keep.in_file());
-            }
+            let keep = given.is_none().then(|| keep::Keep::locate(&context.home));
             let hello = brokerd::Hello {
                 version: brokerd::VERSION,
                 cols: size.0,
@@ -753,12 +758,23 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
                 at_least: context.at_least,
                 settings: settings(options, &context),
                 passphrase: given,
-                stored,
-                fresh: lent.clone(),
-                fresh_in_file,
+                ..brokerd::Hello::default()
             };
+            let hello = match &keep {
+                Some(keep) => hello.lending(context.session.key.as_deref(), keep::lend(keep, context.session.key.as_deref())),
+                None => hello,
+            };
+            lent = hello.fresh.clone();
             let start = || start_broker(options, &context, &dir);
-            if let brokerd::Attach::Attached(remote) = brokerd::attach(&dir, hello, &start).await? {
+            if let brokerd::Attach::Attached(mut remote) = brokerd::attach(&dir, hello, &start).await? {
+                if let Some(keep) = keep {
+                    // Only a key of this home's vault is answered for.
+                    let vault = VaultClient::new(&context.home);
+                    remote.lends(Box::new(move |name| match vault.names().unwrap_or_default().iter().any(|key| key == name) {
+                        true => keep.kept(name),
+                        false => Vec::new(),
+                    }));
+                }
                 seat = Some(tui::Seat::Remote(remote));
             }
         }
