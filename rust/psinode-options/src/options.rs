@@ -1068,6 +1068,21 @@ fn notify(vm: &VariablesMap, env: &Environment, out: &mut Options) -> Result<(),
         }
     }
     // The wait of a producer without a consensus record (C++ `main`)
+    // (An unsigned option reads "-5" as a number near 2^32, a wait of 136
+    // years, without a word: a negative value is refused, and so is one
+    // above ten years.)
+    for (name, value) in [
+        ("consensus-record-wait-min", out.consensus_record_wait_min),
+        ("consensus-record-wait-max", out.consensus_record_wait_max),
+    ] {
+        let given = vm.value(name).map_or("", str::trim);
+        if given.starts_with('-') || value > 315_360_000 {
+            let shown = if given.starts_with('-') { given.to_string() } else { value.to_string() };
+            return Err(format!(
+                "{name} is {shown}: it is a number of seconds, 0 or more (and at most 315360000). The node does not start"
+            ));
+        }
+    }
     if out.consensus_record_wait_max < out.consensus_record_wait_min {
         return Err(format!(
             "consensus-record-wait-max ({} s) is less than consensus-record-wait-min ({} s): the wait of a producer without a consensus record is drawn between the two. The node does not start",
@@ -1330,6 +1345,22 @@ mod tests {
         );
         assert!(read(&["db-wait-file", "--consensus-record-wait-max", "10"]).is_err());
         assert!(read(&["db-wait", "--consensus-record-wait-min", "x"]).is_err());
+
+        // A negative value, in the config file (an unsigned option would
+        // read it as a wait of 136 years), and one above ten years
+        for name in ["consensus-record-wait-min", "consensus-record-wait-max"] {
+            std::fs::write(dir.join("db-wait-file/config"), format!("{name} = -5\n")).unwrap();
+            assert_eq!(
+                read(&["db-wait-file"]).err().unwrap(),
+                format!("{name} is -5: it is a number of seconds, 0 or more (and at most 315360000). The node does not start")
+            );
+        }
+        std::fs::write(dir.join("db-wait-file/config"), "").unwrap();
+        assert_eq!(
+            read(&["db-wait", "--consensus-record-wait-max=315360001"]).err().unwrap(),
+            "consensus-record-wait-max is 315360001: it is a number of seconds, 0 or more (and at most 315360000). The node does not start"
+        );
+        assert!(read(&["db-wait", "--consensus-record-wait-max=315360000"]).is_ok());
 
         // Not in the help text, which is the reference build's
         assert!(!help_text().contains("consensus-record-wait"));
