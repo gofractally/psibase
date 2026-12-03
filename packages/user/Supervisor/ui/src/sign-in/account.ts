@@ -13,6 +13,8 @@
 //     in with its key file.
 //
 // A new account's active key then goes into the supervisor's key store.
+import { enterParams } from "./enter";
+import { tellVaultChosen } from "./passkey";
 import { clearGuestSession, rootHost } from "../guest-session";
 import { publicKeyPem, sha256Hex } from "./key-format";
 import {
@@ -179,7 +181,7 @@ export const runAccountStep = async (ctx: PageContext) => {
             button.type = "button";
             button.className = i === 0 ? "si-btn si-primary" : "si-btn si-provider";
             button.textContent = `Continue as ${account.name}`;
-            button.addEventListener("click", () => void enter(account.name));
+            button.addEventListener("click", () => void enter(account.name, true));
             list.append(button);
         });
         const fresh = document.createElement("button");
@@ -326,7 +328,8 @@ export const runAccountStep = async (ctx: PageContext) => {
         });
     };
 
-    const enter = async (name: string) => {
+    /** `pressed`: the visitor pressed the account's button. Not when an address asked for the account (`switchTo`). */
+    const enter = async (name: string, pressed = false) => {
         notice();
         const entry = loadDevice().accounts.find((a) => a.name === name);
         if (entry?.held === false) {
@@ -337,7 +340,7 @@ export const runAccountStep = async (ctx: PageContext) => {
             const record = await fetchRecord(net.siblingOrigin("auth-sig"), name, net.token).catch(() => undefined);
             if (record?.state === "normal") {
                 window.location.replace(
-                    `${window.location.pathname}?${new URLSearchParams({ app: ctx.app, path: ctx.path, relogin: name, why: "replaced" })}`,
+                    `${window.location.pathname}?${new URLSearchParams({ app: ctx.app, path: ctx.path, ...enterParams(), relogin: name, why: "replaced" })}`,
                 );
                 return;
             }
@@ -346,6 +349,17 @@ export const runAccountStep = async (ctx: PageContext) => {
         try {
             ctx.working("Signing you in", `as ${name}`);
             setCurrent(name);
+            // THE VISITOR PRESSED THIS ACCOUNT FOR THIS APP, just now
+            // (`pressed`). The vault is told, so that its own page,
+            // in a browser where it gives the app's pages their keys on
+            // the way in, does not ask the same question again
+            // (gofractally/psibase#2334, section 2a). This is the ONLY
+            // place that says so: an entry this page makes by itself (a
+            // browser already signed in, an address that names the
+            // account, a return from the passkey's page or a provider's, a
+            // retry) says nothing, and the vault's page then stops and
+            // asks.
+            if (pressed) await tellVaultChosen(ctx.app, name);
             await ctx.enterApp(name);
         } catch (e) {
             console.error(e);
@@ -357,7 +371,7 @@ export const runAccountStep = async (ctx: PageContext) => {
                 // The first screen's log-in does that and comes back here
                 // goes on into the app; if the passkey does not help, it says so.
                 window.location.replace(
-                    `${window.location.pathname}?${new URLSearchParams({ app: ctx.app, path: ctx.path, relogin: name })}`,
+                    `${window.location.pathname}?${new URLSearchParams({ app: ctx.app, path: ctx.path, ...enterParams(), relogin: name })}`,
                 );
                 return;
             }
@@ -401,7 +415,7 @@ export const runAccountStep = async (ctx: PageContext) => {
         if (say) window.sessionStorage.setItem(SAY_ONCE_KEY, say);
         clearGuestSession();
         window.location.replace(
-            `${window.location.pathname}?${new URLSearchParams({ app: ctx.app, path: ctx.path })}`,
+            `${window.location.pathname}?${new URLSearchParams({ app: ctx.app, path: ctx.path, ...enterParams() })}`,
         );
     };
 
@@ -524,7 +538,7 @@ export const runAccountStep = async (ctx: PageContext) => {
     // -------------------------------------------------------- provider
 
     const resumeQuery = (extra: Record<string, string>) =>
-        new URLSearchParams({ app: ctx.app, path: ctx.path, ...extra }).toString();
+        new URLSearchParams({ app: ctx.app, path: ctx.path, ...enterParams(), ...extra }).toString();
 
     const startProvider = async (provider: string, purpose: { account?: string }) => {
         notice();

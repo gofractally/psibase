@@ -4,6 +4,7 @@
 // Every action here asks for the passkey, derives the account's owner key,
 // signs one transaction with it and wipes it (gofractally/psibase#2275,
 // sections 4 and 5).
+import { enterParams } from "./enter";
 import { type KeySpec, publicKeyPem } from "./key-format";
 import { ANY_NAME_RULE, type PageContext, el, linkButton, setLinks } from "./context";
 import {
@@ -319,7 +320,7 @@ export const runManageStep = async (ctx: PageContext) => {
                     }),
                     linkButton(`Log in to ${name} with its passkey`, () =>
                         window.location.assign(
-                            `${window.location.pathname}?${new URLSearchParams({ app: ctx.app, path: ctx.path, relogin: name, why: "replaced" })}`,
+                            `${window.location.pathname}?${new URLSearchParams({ app: ctx.app, path: ctx.path, ...enterParams(), relogin: name, why: "replaced" })}`,
                         ),
                     ),
                 );

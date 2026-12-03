@@ -26,12 +26,15 @@ const ORIGIN = "http://tokens2.psibase.localhost:8080";
 // signature.)
 const vault = vi.hoisted(() => ({
     request: vi.fn(),
+    tell: vi.fn(),
     noteLocked: vi.fn(),
     noteMissing: vi.fn(),
     signIn: vi.fn(),
 }));
 vi.mock("./vault-client", () => ({
     vaultRequest: vault.request,
+    // (What the supervisor says to the vault's frame without asking: who the app is entered as.)
+    vaultTell: vault.tell,
     vaultPage: (account: string) => `https://vault.psibase.localhost/#${account}`,
 }));
 vi.mock("./vault-locked", () => ({ noteVaultLocked: vault.noteLocked, noteKeyMissing: vault.noteMissing }));

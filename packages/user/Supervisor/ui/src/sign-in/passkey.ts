@@ -115,6 +115,28 @@ export const forgetVaultKey = (account: string): Promise<void> =>
         (e) => console.warn("The vault did not forget the key:", e),
     );
 
+/**
+ * Whether the vault's frame in this page sees the vault's own storage. Where
+ * it does not (or does not answer), the visitor goes through the vault's
+ * own page on the way into an app (main.ts `handOver`).
+ */
+export const vaultSharesStorage = (): Promise<boolean> =>
+    ask<{ shared?: boolean }>({ op: "pk/place" }).then(
+        (answer) => answer.shared === true,
+        () => true,
+    );
+
+/**
+ * The visitor PRESSED `account` for `app` on this page, just now. Only ever
+ * called from such a press: the vault's own page takes it as the visitor's
+ * choice and does not ask again (gofractally/psibase#2334, section 2a).
+ */
+export const tellVaultChosen = (app: string, account: string): Promise<void> =>
+    ask<unknown>({ op: "pk/chosen", app, account }).then(
+        () => undefined,
+        (e) => console.warn("The vault was not told of the choice:", e),
+    );
+
 export class Unsupported extends Error {}
 export class Cancelled extends Error {}
 /** What was kept for the passkey is gone (ten minutes, or released): it is asked for again. */
@@ -194,7 +216,32 @@ const unlockedFrom = (d: Described): Unlocked => {
 /** What the vault still keeps under `handle`, or nothing. */
 export const unlockedByHandle = async (handle: string): Promise<Unlocked | undefined> => {
     try {
-        return unlockedFrom(await ask<Described>({ op: "pk/describe", handle }));
+        const unlocked = unlockedFrom(await ask<Described>({ op: "pk/describe", handle }));
+        noteHandle(handle);
+        return unlocked;
+    } catch {
+        return undefined;
+    }
+};
+
+// The handle of what a passkey last unlocked for this tab, for ten minutes
+// (as long as the vault keeps it): the vault's own page on the way into an
+// app is given it (main.ts `submitSession`), so that in a browser where
+// that page does not share this page's frame's storage it finds what the
+// passkey unlocked a moment ago in its own, and does not ask for the
+// passkey a second time. A handle means nothing outside the vault.
+const LAST_HANDLE_KEY = "psibase.sign-in.last-handle.v1";
+const noteHandle = (handle: string) => {
+    try {
+        window.sessionStorage.setItem(LAST_HANDLE_KEY, JSON.stringify({ handle, at: Date.now() }));
+    } catch {
+        // No storage: the vault's page asks for the passkey itself.
+    }
+};
+export const lastHandle = (): string | undefined => {
+    try {
+        const kept = JSON.parse(window.sessionStorage.getItem(LAST_HANDLE_KEY) ?? "null") as { handle?: unknown; at?: unknown } | null;
+        return kept && typeof kept.handle === "string" && typeof kept.at === "number" && Date.now() - kept.at < 10 * 60 * 1000 ? kept.handle : undefined;
     } catch {
         return undefined;
     }
@@ -239,7 +286,13 @@ interface Hop {
  * was doing is kept for this tab, under a value the return must carry: a
  * link from elsewhere cannot make this page carry anything on.
  */
-const toVaultPage = (params: Record<string, string>, resume: Resume): Promise<never> => {
+const toVaultPage = async (params: Record<string, string>, resume: Resume): Promise<never> => {
+    // Where the vault's frame in this page does not share the storage of
+    // the vault's own page (a browser that keeps a framed origin's storage
+    // apart), what the passkey unlocks there is carried back sealed to the
+    // frame: it gives a one-time request to pass on, unread (`to`).
+    const carry = await ask<{ request?: string }>({ op: "pk/hop-begin" }).catch(() => ({}) as { request?: string });
+    if (typeof carry.request === "string") params = { ...params, to: carry.request };
     const state = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
     window.sessionStorage.setItem(HOP_KEY, JSON.stringify({ state, resume } satisfies Hop));
     const back = new URL(window.location.href);
@@ -270,6 +323,11 @@ export const takeReturn = async (): Promise<Returned | undefined> => {
     const error = here.searchParams.get("pk_error");
     const message = here.searchParams.get("pk_message") ?? "";
     for (const name of ["pk", "pk_error", "pk_message", "pk_state"]) here.searchParams.delete(name);
+    // What the vault's page sealed for the vault's frame in this page, if
+    // it had to (`toVaultPage`): the fragment is the vault's, passed on
+    // unread and taken out of the address with the rest.
+    const sealed = new URLSearchParams(here.hash.slice(1)).get("pkg");
+    here.hash = "";
     window.history.replaceState(window.history.state, "", here.href);
     let hop: Hop | undefined;
     try {
@@ -284,6 +342,7 @@ export const takeReturn = async (): Promise<Returned | undefined> => {
         return undefined;
     }
     if (handle) {
+        if (sealed) await ask<unknown>({ op: "pk/hop-finish", handle, sealed }).catch((e) => console.warn("What the passkey unlocked did not arrive:", e));
         const unlocked = await unlockedByHandle(handle);
         return unlocked
             ? { resume: hop.resume, unlocked }
