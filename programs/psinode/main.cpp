@@ -1955,6 +1955,13 @@ void run(const std::string&              db_path,
        { boost::asio::post(chainContext, [&node] { node.retry_deferred_transactions(); }); });
    auto clearCompilesFinished = psibase::finally{[&wasmCache] { wasmCache.onCompilesFinished({}); }};
    node.chain().setProofWatchdogLimit(std::chrono::milliseconds(proof_timeout_ms));
+   // What this node's producers have voted for and signed. It is not chain
+   // state (it is not in the state checksum or in a snapshot, and a fork
+   // switch does not touch it), and the database has no synchronous commit
+   // unless it is configured to, so it is a file of its own beside the
+   // database, synced before anything it records is sent. The Rust node
+   // reads and writes the same file.
+   node.open_consensus_record(std::filesystem::path(db_path) / "consensus-record");
    node.set_producer_id(producer);
    node.load_producers();
 

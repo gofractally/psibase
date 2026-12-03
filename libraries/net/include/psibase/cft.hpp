@@ -97,8 +97,28 @@ namespace psibase::net
       {
       }
 
+      // The vote of this producer in current_term. With current_term it is
+      // what RAFT keeps on stable storage: it is recorded
+      // (save_consensus_record) before anything that depends on it is
+      // sent, and read back when the node starts.
       producer_id              voted_for = null_producer;
       std::vector<producer_id> votes_for_me[2];
+
+      void fill_consensus_record(ConsensusRecord& record)
+      {
+         Base::fill_consensus_record(record);
+         record.votedFor = voted_for;
+      }
+      void restore_consensus_record(const ConsensusRecord& record)
+      {
+         Base::restore_consensus_record(record);
+         // The vote belongs to the term it was cast in. In a later term
+         // (the chain has moved on) this producer has not voted.
+         if (record.term == current_term && record.votedFor != null_producer)
+         {
+            voted_for = record.votedFor;
+         }
+      }
 
       basic_random_timer<Timer>                _election_timer;
       auto_timeout<typename Timer::clock_type> _timeout{std::chrono::seconds{3}};
@@ -235,8 +255,9 @@ namespace psibase::net
 
       void on_fork_switch(const BlockHeader* new_head)
       {
+         // (The confirmation names current_term: recorded first.)
          if (is_cft() && _state == producer_state::follower && new_head->term == current_term &&
-             new_head->blockNum > chain().commit_index())
+             new_head->blockNum > chain().commit_index() && Base::save_consensus_record())
          {
             for_each_key(
                 [&](const auto& k)
@@ -466,6 +487,12 @@ namespace psibase::net
          }
          _state = producer_state::candidate;
          randomize_timer();
+         // The new term and this producer's vote for itself are recorded
+         // before anybody is asked for a vote, and before it can become
+         // leader on its own vote. If that fails it stays a candidate that
+         // has asked nobody; the timer starts the next election.
+         if (!Base::save_consensus_record())
+            return;
          for_each_key(
              [&](const auto& k)
              {
@@ -539,6 +566,12 @@ namespace psibase::net
                   voted_for    = request.candidate_id;
                }
             }
+            // The vote (and the term, also when the vote is refused) is on
+            // disk before the answer leaves. A producer that is killed
+            // after it has answered finds the vote when it starts again
+            // and gives no other candidate its vote in this term.
+            if (!Base::save_consensus_record())
+               return;
             for_each_key(
                 [&](const auto& k)
                 {
