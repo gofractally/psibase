@@ -409,6 +409,24 @@ TEST_CASE("cft: the record belongs to the producer name", "[cft][record]")
    CHECK(store.records().size() == 2);
 }
 
+// A name that is not a producer of the chain has nothing to wait out: a
+// node that synced or loaded a snapshot and is made a producer afterwards
+// takes part at once.
+TEST_CASE("a name that is not a producer gets its record at once", "[cft][record]")
+{
+   TEST_START(logger);
+   RestartNode<CftConsensus> node({"a", "b", "c"});
+   node.restart(true, true, "x");
+   CHECK(node.a().producer_name() == AccountNumber{"x"});
+   CHECK(!node.a()._abstain_until);
+   CHECK(!!node.a()._saved_record);
+   ConsensusRecordStore store{node.record};
+   CHECK(store.find(AccountNumber{"x"}) != nullptr);
+   // while a name that is one waits
+   node.restart(true, true, "b");
+   CHECK(!!node.a()._abstain_until);
+}
+
 // A producer that cannot record its vote does not vote.
 TEST_CASE("cft: no vote without a record of it", "[cft][record]")
 {
