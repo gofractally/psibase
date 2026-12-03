@@ -17,6 +17,8 @@
 //   page went on by itself), the control is pressed once it is active. The
 //   suites written before that page existed do not know of it; the suite
 //   that is about it (Supervisor ui/e2e/partition.mjs) does not use this.
+// - VAULT_OLD_SUITE=1 (and with VAULT_APPROVE): for a suite that takes "on
+//   the app's host" for "arrived at the app": see `notTheApp`, below.
 // - VAULT_TRANSIT_STANDIN=1: `/common/transit/<slot>` on the vault's host
 //   is answered here, from memory, per context: FOR A NODE THAT DOES NOT
 //   HAVE THE ROUTES YET (gofractally/psibase#2380). It keeps the value
@@ -47,6 +49,10 @@ const prepare = async (context) => {
                 // No storage here.
             }
         }, SWITCH);
+    if (on("VAULT_APPROVE") || on("VAULT_OLD_SUITE")) {
+        context.pages().forEach(notTheApp);
+        context.on("page", notTheApp);
+    }
     if (on("VAULT_APPROVE")) {
         const watch = (page) =>
             page.on("framenavigated", (frame) => {
@@ -67,6 +73,11 @@ const prepare = async (context) => {
     }
     if (on("VAULT_TRANSIT_STANDIN")) {
         const kept = new Map();
+        // (As the node does: ending the vault's host's session clears what is in transit for it.)
+        await context.route(/^https:\/\/vault\.[^/]+\/common\/end-session$/, (route) => {
+            kept.clear();
+            return route.continue();
+        });
         await context.route(/^https:\/\/vault\.[^/]+\/common\/transit\/[a-z]{1,16}(\/take)?$/, async (route) => {
             const request = route.request();
             const url = new URL(request.url());
@@ -128,10 +139,8 @@ const prepare = async (context) => {
             return route.fulfill({ response: await route.fetch({ headers }) });
         });
         // The gate's redirect to the entering page. (A request that follows a
-        // redirect is not offered to a route, so the redirect is taken here
-        // and the page it points at is answered in its place: the address
-        // stays the one that was asked for, which the page's script does not
-        // mind.)
+        // redirect is not offered to a route, so the node's page, which has
+        // to be put right, would pass unseen.)
         await context.route(
             (url) => /^[a-z][a-z0-9-]*\./.test(url.host) && !/^(vault|supervisor)\./.test(url.host) && !url.pathname.startsWith("/common/"),
             async (route) => {
@@ -144,14 +153,41 @@ const prepare = async (context) => {
                 const to = reply.headers()["location"] ?? "";
                 // (Anything else is the node's to answer, asked again as the browser asks it.)
                 if (reply.status() !== 302 || !to.startsWith("/common/enter?")) return route.continue();
-                const page = await context.request.get(`${url.origin}${to}`, { maxRedirects: 0 });
-                const answer = await withPort(page, parts(url).root);
+                // The redirect, made by the page instead of by the answer: the
+                // address it leads to is then asked for as a request of its own,
+                // which the route above answers.
                 const cookies = reply.headersArray().filter((h) => h.name.toLowerCase() === "set-cookie").map((h) => h.value);
-                if (cookies.length) answer.headers["set-cookie"] = [answer.headers["set-cookie"], ...cookies].filter(Boolean).join("\n");
-                return route.fulfill(answer);
+                return route.fulfill({
+                    status: 200,
+                    contentType: "text/html",
+                    headers: { "Cache-Control": "no-store", ...(cookies.length ? { "set-cookie": cookies.join("\n") } : {}) },
+                    body: `<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=${attr(to)}"><title>Signing in</title>`,
+                });
             },
         );
     }
+};
+
+/**
+ * The suites written before the entering page existed take "the tab is on
+ * the app's host" for "the visitor has arrived at the app". The entering
+ * page is on the app's host. For them (VAULT_APPROVE, the same suites),
+ * `page.url()` says the entering page's address with the host of no app
+ * while the tab is there, so that they go on waiting as they did while the
+ * tab was on the sign-in page.
+ */
+const notTheApp = (page) => {
+    const url = page.url.bind(page);
+    page.url = () => {
+        const at = url();
+        try {
+            const u = new URL(at);
+            if (u.pathname === "/common/enter") return `${u.protocol}//entering.invalid${u.pathname}${u.search}`;
+        } catch {
+            // Not an address.
+        }
+        return at;
+    };
 };
 
 const launch = chromium.launch.bind(chromium);

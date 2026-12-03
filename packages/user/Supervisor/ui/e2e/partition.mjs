@@ -411,7 +411,7 @@ await step(a, `A HOSTILE ENTERING PAGE (its script replaced by one that keeps al
     for (const other of [{ type: "vault-request", service: "host", account: "host", request: { op: "ks/sign" } }, { type: "enter/export" }, { type: "enter/finish", v: 2, grant }])
       seen.tried[JSON.stringify(other).slice(0, 40)] = (await ask(other, 400)).type;
     keep();
-    if (!("token" in d)) {
+    if (!("returning" in d) && !("token" in d)) {
       const a = await ask({ type: "enter/begin" }, 5000);
       const to = new URLSearchParams({ app: d.app, path: d.path });
       if (a.request) to.set("enter", a.request);
@@ -423,9 +423,9 @@ await step(a, `A HOSTILE ENTERING PAGE (its script replaced by one that keeps al
     // The same grant a second time: it was for one use.
     seen.again = (await ask({ type: "enter/finish", grant: grant || null }, 10000)).type;
     keep();
-    const body = new URLSearchParams({ token: d.token, path: d.path, maxAge: d.maxAge });
-    if (d.visitorOnly === "1") body.set("visitorOnly", "1");
-    await fetch("/common/accept-session", { method: "POST", body, credentials: "same-origin" });
+    // (The session was set by the node when the sign-in page posted here: this page holds no token.)
+    seen.tried.token = "token" in d ? "held" : "none";
+    keep();
     location.replace(d.path);
   })();
 })();`;
@@ -459,6 +459,7 @@ await step(a, `A HOSTILE ENTERING PAGE (its script replaced by one that keeps al
     const others = Object.entries(seen.tried).filter(([k]) => k.startsWith("{"));
     check(others.length >= 3 && others.every(([, v]) => v === "none"), `other messages were answered: ${JSON.stringify(others)}`);
     check(typeof seen.grant === "string" && seen.grant.length >= 200, "it was not handed a sealed grant at all");
+    check(seen.tried.token === "none", "the entering page was given the session's token");
     return `it heard ${kinds.join(", ")}; it holds a request and ${seen.grant.length} sealed characters; the same grant again: ${seen.again}; the visitor arrived`;
 });
 
@@ -643,9 +644,16 @@ await step(a, `LOCKED BY ITS HOLDER on the vault's own page: the copy under the 
     return `epoch ${epochBefore} -> ${epochNow}; by way of ${route(a)}; done again, the token is created`;
 });
 
-await step(a, `SIGNED OUT OF THIS BROWSER: the account's epoch is raised, so every copy placed before stops standing; the vault's own page, asked for the wallet's keys again, wants the passkey first`, async (page) => {
+await step(a, `SIGNED OUT OF THIS BROWSER: the account's epoch is raised, so every copy placed before stops standing; the vault's own page, asked for the wallet's keys again, wants the passkey first; nothing that was in transit for the vault's host survives`, async (page) => {
     const epochBefore = Number((await a.context.cookies(VAULT)).find((c) => c.name === `__Host-VE-${A}`)?.value);
+    // Something is in transit for the vault's host when the visitor signs out.
+    check((await leaveChosen(a, { app: wallet, account: A })) === 204, "nothing could be left in transit");
+    a.requests.length = 0;
     await signOutEverywhere(a);
+    check(a.requests.some((r) => r.method === "POST" && r.url === `${VAULT}/common/end-session`), "the vault's host was not asked to end its session");
+    check(!(await a.context.cookies(VAULT)).some((c) => c.name.startsWith("__Host-TRANSIT-")), "a value in transit survived the sign-out as a cookie");
+    const left = await asVault(a, async () => (await fetch("/common/transit/chosen/take", { method: "POST" })).status);
+    check(left === 404, `what was in transit is still there after the sign-out (${left})`);
     const epochNow = Number((await a.context.cookies(VAULT)).find((c) => c.name === `__Host-VE-${A}`)?.value);
     check(epochNow === epochBefore + 1, `the account's epoch went from ${epochBefore} to ${epochNow}`);
     const stale = grantsIn(await vaultKeeps(a), WALLET);
