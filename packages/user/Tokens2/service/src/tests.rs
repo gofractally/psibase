@@ -1275,7 +1275,9 @@ fn an_accounts_tokens_follow_the_nft_as_it_moves(chain: psibase::Chain) -> Resul
     }
     let nfts = |sender: AccountNumber| nft::Wrapper::push_from(&chain, sender);
     // This service asked, at its install, to be told of all four.
-    assert_eq!(nft::Wrapper::push(&chain).getNotify(Wrapper::SERVICE).get()?, notify::ALL);
+    // (An issuer's mask is told to the issuer; anybody else is refused.)
+    assert_eq!(nfts(Wrapper::SERVICE).getNotify(Wrapper::SERVICE).get()?, notify::ALL);
+    assert!(nft::Wrapper::push(&chain).getNotify(Wrapper::SERVICE).trace.error_text().is_some_and(|e| e.contains("not authorized")));
 
     // What an account's list says, as its own query answers.
     let listed = |user: AccountNumber| -> Vec<(u64, bool)> {

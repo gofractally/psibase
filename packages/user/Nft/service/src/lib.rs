@@ -548,11 +548,23 @@ pub mod service {
         }
     }
 
+    /// What `account` has said about NFTs offered to it (whether it takes
+    /// them at once). For the account itself; nobody else is told: whoever
+    /// offers it an NFT learns from the offer whether it was taken.
     #[action]
     fn getNftHolder(account: AccountNumber) -> NftHolder {
+        if get_sender() != account {
+            psibase::abort_message("not authorized: an account's NFT settings are told to the account");
+        }
         NftHolder::get_or_new(account)
     }
 
+    // NOT YET CLOSED (gofractally/psibase#2113): this answers anybody with
+    // who has offered an NFT to whom. Its rule is to be the NFT's owner, the
+    // account it is offered to and the NFT's issuer. It waits for the one
+    // reader on head that is none of those: the symbol service's query
+    // service, which asks it for every symbol it lists and does not know
+    // who is asking it.
     #[action]
     fn getCredRecord(nftId: NID) -> Option<CreditRecord> {
         CreditRecord::get(nftId)
@@ -628,9 +640,13 @@ pub mod service {
         IssuerNotify::set(get_sender(), mask);
     }
 
-    /// The mask `issuer` set with `setNotify`; 0 for none.
+    /// The mask `issuer` set with `setNotify`; 0 for none. For the issuer
+    /// itself: nobody else has a use for it.
     #[action]
     pub fn getNotify(issuer: AccountNumber) -> u8 {
+        if get_sender() != issuer {
+            psibase::abort_message("not authorized: what an issuer is told of is told to the issuer");
+        }
         IssuerNotify::mask(issuer)
     }
 
