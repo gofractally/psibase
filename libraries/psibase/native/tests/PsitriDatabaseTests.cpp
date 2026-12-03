@@ -4,6 +4,13 @@
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
+#include <catch2/reporters/catch_reporter_event_listener.hpp>
+#include <catch2/reporters/catch_reporter_registrars.hpp>
+#include <csignal>
+#include <cerrno>
+#include <charconv>
+#include <string>
+#include <vector>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -33,6 +40,52 @@ namespace
    {
       return {s.data(), s.size()};
    }
+
+   // Every case makes a database of its own under PSIBASE_STORAGE_TEST_ROOT,
+   // named `<case>-<pid>-<n>`, and each is some hundred megabytes. They were
+   // never removed: a build directory grew by about 2 GB at every run of
+   // this binary (one had 261 GB of them). This run's are removed when the
+   // run ends, and at its start those of processes that no longer exist (a
+   // run that crashed, and everything from before this cleanup existed).
+   // Another run's that is still alive are left alone.
+   void sweepTestDatabases(bool ownToo)
+   {
+      std::error_code       ec;
+      std::filesystem::path root{PSIBASE_STORAGE_TEST_ROOT};
+      if (!std::filesystem::is_directory(root, ec))
+         return;
+      std::vector<std::filesystem::path> gone;
+      for (const auto& entry : std::filesystem::directory_iterator(root, ec))
+      {
+         // <case>-<pid>-<n>
+         auto name = entry.path().filename().string();
+         auto last = name.rfind('-');
+         if (last == std::string::npos || last == 0)
+            continue;
+         auto before = name.rfind('-', last - 1);
+         if (before == std::string::npos)
+            continue;
+         long pid   = 0;
+         auto first = name.data() + before + 1;
+         auto end   = name.data() + last;
+         if (std::from_chars(first, end, pid).ptr != end || pid <= 0)
+            continue;
+         bool own  = pid == static_cast<long>(::getpid());
+         bool dead = !own && ::kill(static_cast<pid_t>(pid), 0) == -1 && errno == ESRCH;
+         if ((own && ownToo) || dead)
+            gone.push_back(entry.path());
+      }
+      for (const auto& path : gone)
+         std::filesystem::remove_all(path, ec);
+   }
+
+   struct TestDatabaseCleanup : Catch::EventListenerBase
+   {
+      using Catch::EventListenerBase::EventListenerBase;
+      void testRunStarting(const Catch::TestRunInfo&) override { sweepTestDatabases(false); }
+      void testRunEnded(const Catch::TestRunStats&) override { sweepTestDatabases(true); }
+   };
+   CATCH_REGISTER_LISTENER(TestDatabaseCleanup)
    std::string value(Database& db, DbId id, std::string_view key = "contract")
    {
       auto v = db.kvGetRaw(id, span(key));
