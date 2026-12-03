@@ -35,6 +35,7 @@
                 --muted: #5b6474;
                 --line: #e2e5eb;
                 --accent: #1f6f43;
+                --account: #1d4ed8;
                 --accent-ink: #ffffff;
                 --warn-bg: #fff4e5;
                 --warn-ink: #8a4b00;
@@ -49,6 +50,7 @@
                     --muted: #9aa3b2;
                     --line: #272b33;
                     --accent: #58c48a;
+                    --account: #8ab4ff;
                     --accent-ink: #0f1115;
                     --warn-bg: #3a2a10;
                     --warn-ink: #ffcf8a;
@@ -102,11 +104,21 @@
             }
             /* Who is asking: the largest thing on the page. */
             #asker {
-                font-size: 2.1rem;
+                /* Sized so that the longest name (the mark and 18 letters) stays on one line on a phone. */
+                font-size: min(2.1rem, 7vw);
                 line-height: 1.15;
                 font-weight: 700;
                 margin: 0.1rem 0 0;
-                overflow-wrap: anywhere;
+            }
+            /* An account name, wherever the program writes one: the mark,
+               one colour and weight, whole on one line. */
+            .account-name {
+                color: var(--account);
+                font-weight: 650;
+                white-space: nowrap;
+            }
+            #asker .account-name {
+                font-weight: 700;
             }
             #through {
                 color: var(--muted);
