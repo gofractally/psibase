@@ -690,6 +690,15 @@ pub struct Draft {
     /// remembered choice: always accept this token). Off by default: no
     /// form offers one unasked, and nothing is remembered.
     pub from_now_on: bool,
+    /// The members ANOTHER APP'S LINK asked for and the user does not
+    /// edit (field names, as [`Draft::set`] takes them): a link that asks
+    /// for a payment (`link` of an invoice, a permission request, a
+    /// deposit or a withdrawal) answers its draft with these. `form` marks
+    /// each such field [`Field::fixed`] and says the request's own words
+    /// ([`Form::asks`], [`Form::decline`]): a view shows what is asked and
+    /// offers to do it or not, and lets none of it be typed over. `None`:
+    /// an ordinary form.
+    pub fixed: Option<Vec<String>>,
 }
 
 impl Draft {
@@ -715,6 +724,10 @@ impl Draft {
             "second" => &self.second,
             _ => "",
         }
+    }
+    /// Whether a link fixed this member ([`Draft::fixed`]).
+    pub fn is_fixed(&self, name: &str) -> bool {
+        self.fixed.as_ref().is_some_and(|fixed| fixed.iter().any(|f| f == name))
     }
     pub fn set(&mut self, name: &str, value: impl Into<String>) {
         let value = value.into();
@@ -837,6 +850,9 @@ pub struct Field {
     /// May be left empty.
     pub optional: bool,
     pub choices: Vec<Choice>,
+    /// `Some(true)`: what a link asked for ([`Draft::fixed`]). A view
+    /// shows the label and the value and does not let it be edited.
+    pub fixed: Option<bool>,
 }
 
 /// A command as a view lays it out: every view asks the same things in
@@ -873,8 +889,15 @@ pub struct Form {
     /// `from_now_on`.
     pub offers: Vec<RowAction>,
     /// The accounts written `@name` in `title`, `note`, `caution`,
-    /// `problem` and `confirm`.
+    /// `problem`, `confirm` and `asks`.
     pub names: Vec<String>,
+    /// For a draft a link fixed ([`Draft::fixed`]): what is asked, in a
+    /// sentence a view says first ("@storeapp asks you to pay. Nothing is
+    /// sent until you press Pay."), and the word of the button that does
+    /// NOT do it ("Decline", "Cancel"). `action` is then the word of the
+    /// one that does ("Pay 12.5000 PSI"). `None`: an ordinary form.
+    pub asks: Option<String>,
+    pub decline: Option<String>,
 }
 
 /// One thing that can be done to a row: what its button says and the
@@ -896,8 +919,12 @@ pub struct Shown {
     pub what: String,
     /// A second line; may be empty.
     pub detail: String,
-    /// The row's figure with its token: "1,204.5000 PSI".
+    /// The row's figure with its token: "1,204.5000 PSI" (`figure` and the
+    /// token's name as one text, for a list of several tokens).
     pub amount: String,
+    /// The figure alone: "1,204.5000". On a screen of ONE token a view
+    /// shows this and need not repeat the token's name.
+    pub figure: String,
     /// A note on how it stands; may be empty.
     pub status: String,
     pub actions: Vec<RowAction>,
@@ -967,8 +994,13 @@ pub struct ActivityRow {
     pub names: Vec<String>,
     /// As it was written; never searched for names.
     pub memo: String,
-    /// "5.0000 PSI", grouped, the token's places.
+    /// "5.0000 PSI", grouped, the token's places (the figure and
+    /// `token_name` as one text, without the sign).
     pub amount: String,
+    /// The figure with its sign and without the token: "−5.0000",
+    /// "+5.0000", "5.0000". A list of ONE token's movements shows this
+    /// alone; a list of several tokens' shows `token_name` beside it.
+    pub figure: String,
     /// What it did to the user's own balance: "+", "−" (a minus sign) or
     /// empty; and the same as a word: `in`, `out`, `none`.
     pub sign: String,
@@ -1054,6 +1086,11 @@ pub struct Linked {
     /// The form it opens, filled in with what the address gave and was of
     /// the right form (the rest is dropped and the user fills it in).
     /// For `invoice` a `send` draft; for `permission` an `allow` draft.
+    /// A link that ASKS FOR A PAYMENT (`invoice`, `permission`, `deposit`,
+    /// `withdraw`) says which members are not the user's to edit
+    /// ([`Draft::fixed`]). A page that is not a form (`home`, `receive`,
+    /// `request`, `history`, `settings`, `issuer`) has no draft (its kind
+    /// is empty); `token` has the token's number in `draft.token`.
     pub draft: Draft,
     /// Why it is not what it claims to be ("It does not say which
     /// token."); empty: it is. With a problem nothing of it is shown.
@@ -1061,12 +1098,23 @@ pub struct Linked {
     /// For `permission`: the account the app says it asked about; empty.
     pub user: String,
     /// Where to go afterwards, if the address named a place the wallet
-    /// follows (a page of the paid account's own site); and one that was
-    /// named and is NOT followed, to say so (cut to 200 characters).
+    /// follows (a page of the paid account's own site); empty: nowhere.
+    /// `back_refused`: it named one that is NOT followed. THE ADDRESS IT
+    /// NAMED IS NOT IN THIS RECORD: whoever wrote the link chose that
+    /// text, and no view shows it.
     pub back: String,
-    pub refused_back: String,
-    /// What a view says of a return that is not followed; empty: none.
+    pub back_refused: bool,
+    /// What a view says of where the user is afterwards, for a link that
+    /// asks for a payment: "Afterwards you go back to @storeapp." /
+    /// "Afterwards you stay in your wallet." / that a return was asked
+    /// for and is not followed. It names only the account the link is of.
     pub back_note: String,
+    /// For `permission` asked about ANOTHER account than the one signed
+    /// in (`user`): the sentence that says so; empty otherwise. Nothing is
+    /// allowed from here then: the view offers to switch accounts.
+    pub user_note: String,
+    /// The accounts written `@name` in `back_note` and `user_note`.
+    pub names: Vec<String>,
 }
 
 pub mod link {
@@ -1079,6 +1127,19 @@ pub mod link {
     pub const WITHDRAW: &str = "withdraw";
     /// `/permission-request?app=&token=&each=&total=&days=&user=&return=`.
     pub const PERMISSION: &str = "permission";
+    /// The wallet's other pages, which open no form: `/` (the first
+    /// screen: what the user holds), `/receive` (the account name to give
+    /// to whoever pays), `/request` (making a `/send` link: `link_to`),
+    /// `/history` (the activity of every token), `/token/<id>` (one token:
+    /// `draft.token`), `/settings` (the permissions given to apps),
+    /// `/issuer` (the tokens the user owns).
+    pub const HOME: &str = "home";
+    pub const RECEIVE: &str = "receive";
+    pub const REQUEST: &str = "request";
+    pub const HISTORY: &str = "history";
+    pub const TOKEN: &str = "token";
+    pub const SETTINGS: &str = "settings";
+    pub const ISSUER: &str = "issuer";
     /// The most days a permission request may name.
     pub const MAX_DAYS: u32 = 366;
     /// From here up a keeper gives the types of its accounts their meaning.

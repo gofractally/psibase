@@ -27,7 +27,10 @@ pub struct Context {
     /// What is in the account a `move` takes from, where that is not the
     /// balance and the plugin holds it.
     pub from_amount: Option<String>,
-    /// THE BASIS of `balance` and `from_amount`: the block they are as
+    /// What can still be minted of the token (the most that may exist
+    /// less what does), where the tables follow the token (`mint`).
+    pub mintable: Option<String>,
+    /// THE BASIS of `balance`, `from_amount` and `mintable`: the block they are as
     /// of, when the plugin's state is live and at or past its floor
     /// (`state::basis`). `None`: they are only what the plugin has heard
     /// and may be behind. NOTHING IS REFUSED ON THEM THEN, and no sentence
@@ -120,17 +123,39 @@ pub const KINDS: [&str; 30] = [
 ];
 
 /// The token a draft names, as text to look up: its number where a row
-/// gave it, else what was typed. A `send` that names none means the
-/// network's own token (1), as it always has here.
+/// gave it, else what was typed. A draft that names none names NONE: no
+/// form has a token of its own to fall back on.
 pub fn token_asked(draft: &Draft) -> String {
     if draft.token != 0 {
         return draft.token.to_string();
     }
-    let typed = draft.token_text.trim();
-    if typed.is_empty() && draft.kind == kind::SEND {
-        return "1".to_string();
+    draft.token_text.trim().to_string()
+}
+
+/// The token a form is of: the one the draft names; or, for a `send` that
+/// names none, the ONE token the user has some of, if it is exactly one
+/// (as the page chooses, ui/src/pages/send.tsx). With none or several
+/// held, nothing is chosen: the user says which.
+pub fn token_chosen(draft: &Draft, spendable: &[(api::TokenInfo, String)]) -> String {
+    let asked = token_asked(draft);
+    match spendable {
+        [(only, _)] if asked.is_empty() && draft.kind == kind::SEND => only.id.to_string(),
+        _ => asked,
     }
-    typed.to_string()
+}
+
+/// How a person writes a token in a field: its symbol, or its number.
+fn written(token: &api::TokenInfo) -> String {
+    if token.symbol.is_empty() {
+        token.id.to_string()
+    } else {
+        token.symbol.clone()
+    }
+}
+
+/// The forms that spend from the user's balance.
+fn spends(kind_: &str) -> bool {
+    matches!(kind_, kind::SEND | kind::BURN | kind::DEPOSIT | kind::DEPOSIT_FOR | kind::NEW_ACCOUNT | kind::PUT_IN)
 }
 
 /// A keeper's type as typed: 16 to 255.
@@ -198,9 +223,11 @@ impl<'a> Build<'a> {
     }
 
     fn push(&mut self, name: &str, label: &str, optional: bool, problem: Option<String>) -> &mut Field {
-        let value = match name {
+        let value = match (name, &self.ctx.token) {
             // A token a row gave is shown by its number.
-            "token" if self.draft.token != 0 && self.draft.token_text.is_empty() => self.draft.token.to_string(),
+            ("token", _) if self.draft.token != 0 && self.draft.token_text.is_empty() => self.draft.token.to_string(),
+            // The one token the user holds, chosen for a send that named none.
+            ("token", Some(token)) if self.draft.token_text.trim().is_empty() && self.draft.kind == kind::SEND => written(token),
             _ => self.draft.get(name).to_string(),
         };
         if value.trim().is_empty() && !optional {
@@ -212,6 +239,7 @@ impl<'a> Build<'a> {
             value,
             problem: problem.unwrap_or_default(),
             optional,
+            fixed: self.draft.is_fixed(name).then_some(true),
             ..Field::default()
         });
         self.fields.last_mut().unwrap()
@@ -229,23 +257,29 @@ impl<'a> Build<'a> {
         } else {
             None
         };
-        // (A `send` that names none is of token 1: not missing.)
-        let optional = self.draft.kind == kind::SEND;
-        let choices = self
-            .ctx
-            .spendable
-            .iter()
-            .map(|(token, amount)| api::Choice {
-                value: if token.symbol.is_empty() { token.id.to_string() } else { token.symbol.clone() },
-                label: format!("{} · {}", show::name_of(token), show::grouped(amount)),
+        let spends = spends(&self.draft.kind);
+        // A token the user has NONE of cannot be spent: said once, here
+        // (and not again as "You have 0.0000" under the amount), with the
+        // block it is as of; without a basis it is not said at all. In a
+        // send the user chooses another; what a link fixed they cannot.
+        let problem = problem.or_else(|| {
+            let (name, block) = (self.token_name(), self.ctx.basis?);
+            (spends && self.has_none()).then(|| {
+                let choose = if self.draft.kind == kind::SEND && !self.draft.is_fixed("token") { " Choose a token you hold." } else { "" };
+                format!("You have no {name} as of block {block}.{choose}")
             })
-            .collect();
-        let spends = matches!(self.draft.kind.as_str(), kind::SEND | kind::BURN | kind::DEPOSIT | kind::DEPOSIT_FOR | kind::NEW_ACCOUNT | kind::PUT_IN);
-        let field = self.push("token", "Token", optional, problem);
+        });
+        let choices = self.ctx.spendable.iter().map(|(token, amount)| api::Choice { value: written(token), label: format!("{} · {}", show::name_of(token), show::grouped(amount)) }).collect();
+        let field = self.push("token", "Token", false, problem);
         field.placeholder = "Symbol or number".to_string();
         if spends {
             field.choices = choices;
         }
+    }
+
+    /// The form's token is one the user has none of (as far as is held).
+    fn has_none(&self) -> bool {
+        self.ctx.token.is_some() && self.ctx.balance.as_deref().is_some_and(show::is_zero)
     }
 
     /// An amount of the draft's token. `most`: what there is to take it
@@ -257,6 +291,11 @@ impl<'a> Build<'a> {
         let problem = match (typed.is_empty(), precision) {
             (true, _) | (_, None) => None,
             (false, Some(places)) => match show::to_units(&typed, places) {
+                // What a link asked for is not the user's to type again:
+                // said of the request (the page's words), not as a hint.
+                None if self.draft.is_fixed(name) => {
+                    Some(format!("{} has {places} decimal places, and {} asked has more.", self.token_name(), if name == "amount" { "the amount" } else { "an amount" }))
+                }
                 None => Some(show::not_an_amount(&typed, Some(places))),
                 Some(0) => Some(show::MORE_THAN_ZERO.to_string()),
                 Some(units) => {
@@ -277,9 +316,18 @@ impl<'a> Build<'a> {
     }
 
     /// An amount spent from the user's balance: over it is refused only
-    /// on a balance with its basis, which the sentence says.
+    /// on a balance with its basis, which the sentence says. Of a token
+    /// the user has none of, the token's field says so, once.
     fn spend(&mut self) -> Option<String> {
-        let most = self.ctx.balance.clone().zip(self.ctx.basis).map(|(have, block)| (have.clone(), format!("You have {} as of block {block}.", show::grouped(&have))));
+        let (asked, name) = (self.draft.is_fixed("amount"), self.token_name());
+        let most = self.ctx.balance.clone().zip(self.ctx.basis).filter(|(have, _)| !show::is_zero(have)).map(|(have, block)| {
+            let over = if asked {
+                format!("You have {} {name} as of block {block}, which is less than it asks.", show::grouped(&have))
+            } else {
+                format!("You have {} as of block {block}.", show::grouped(&have))
+            };
+            (have, over)
+        });
         let most = most.as_ref().map(|(have, over)| (have.as_str(), over.clone()));
         self.amount_of("amount", "Amount", most)
     }
@@ -343,16 +391,35 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
     }
     let mut b = Build { draft, ctx, fields: Vec::new(), missing: false, names: Names::default() };
     let token_name = b.token_name();
+    // What a link asked for: its members are fixed, and the form says
+    // the request's own words (`asks`, `decline`).
+    let asked = draft.fixed.is_some();
     let mut needs_token = true;
     match draft.kind.as_str() {
         kind::SEND => {
-            b.account("account", "To", Some(OWN_ACCOUNT));
+            b.account("account", "To", Some(if asked { "It asks you to pay yourself." } else { OWN_ACCOUNT }));
             if let Some(amount) = b.spend() {
                 form.draft.amount = amount;
             }
             b.token();
             b.memo();
             form.note = "They may need to accept it. Until they do, you can take it back.".to_string();
+            if asked {
+                // An invoice: the page's words (ui/src/pages/invoice.tsx).
+                let to = b.names.at(draft.account.trim());
+                // (The amount as the token writes it; one it cannot write, as asked.)
+                let pay = match &ctx.token {
+                    Some(token) if !draft.amount.trim().is_empty() => {
+                        let amount = show::normalize(&draft.amount, token.precision).unwrap_or_else(|| draft.amount.trim().to_string());
+                        format!("Pay {}", show::amount_text(&amount, &token_name))
+                    }
+                    _ => "Pay".to_string(),
+                };
+                form.title = "Payment request".to_string();
+                form.asks = Some(format!("{to} asks you to pay. Nothing is sent until you press Pay."));
+                (form.action, form.doing, form.done, form.failed) = (pay, "Paying".to_string(), "Paid".to_string(), "Could not pay".to_string());
+                form.decline = Some("Decline".to_string());
+            }
         }
         kind::BURN => {
             if let Some(amount) = b.spend() {
@@ -363,7 +430,10 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
             form.note = "Burned tokens are gone for good.".to_string();
         }
         kind::MINT => {
-            if let Some(amount) = b.amount_of("amount", "Amount", None) {
+            // Over what can still be minted: refused with its basis only.
+            let most = ctx.mintable.clone().zip(ctx.basis).map(|(most, block)| (most.clone(), format!("The most is {} as of block {block}.", show::grouped(&most))));
+            let most = most.as_ref().map(|(most, over)| (most.as_str(), over.clone()));
+            if let Some(amount) = b.amount_of("amount", "Amount", most) {
                 form.draft.amount = amount;
             }
             b.token();
@@ -395,7 +465,8 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
             let amount = if deposit {
                 b.spend()
             } else {
-                let most = terms.zip(read_at).map(|(t, block)| (t.held.clone(), format!("{k} holds {} for you as of block {block}.", show::grouped(&t.held))));
+                // (Where it holds none, the form says so, once.)
+                let most = terms.zip(read_at).filter(|(t, _)| !show::is_zero(&t.held)).map(|(t, block)| (t.held.clone(), format!("{k} holds {} for you as of block {block}.", show::grouped(&t.held))));
                 let most = most.as_ref().map(|(held, over)| (held.as_str(), over.clone()));
                 b.amount_of("amount", "Amount", most)
             };
@@ -425,11 +496,10 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
                 match &ctx.custody {
                     Some(Err(why)) => form.problem = format!("What {k} holds for you could not be read: {why}"),
                     Some(Ok(terms)) if deposit => {
+                        // (A token the user has none of: the token's field says so.)
                         if let (false, Some(block)) = (terms.takes_deposits, read_at) {
                             form.problem = format!("{k} has not opened this holding to deposits of {token_name} as of block {block}.");
-                        } else if let (true, Some(block)) = (ctx.balance.as_deref().is_some_and(show::is_zero), ctx.basis) {
-                            form.problem = format!("You have no {token_name} as of block {block}.");
-                        } else {
+                        } else if !(b.has_none() && ctx.basis.is_some()) {
                             form.caution = format!("Read the name before you deposit: {k}. Anyone can make an account with a name close to one you know.");
                         }
                     }
@@ -437,7 +507,7 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
                         if let (true, Some(block)) = (show::is_zero(&terms.held), read_at) {
                             form.problem = format!("{k} holds no {token_name} for you there as of block {block}.");
                         } else if let (false, Some(block)) = (terms.withdrawable, read_at) {
-                            form.problem = format!("Only {k} can move what it holds for you there as of block {block}. You cannot take it back yourself.");
+                            form.problem = format!("As of block {block}, only {k} can move what it holds for you there. You cannot take it back yourself.");
                         } else if terms.whole_only && !show::is_zero(&terms.held) {
                             // All of it or nothing: the amount is not the user's to choose.
                             form.draft.amount = terms.held.clone();
@@ -450,6 +520,15 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
                     }
                     None => {}
                 }
+            }
+            if asked && !keeper.is_empty() {
+                // A keeper's link: the page's words (ui/src/pages/custody.tsx).
+                form.asks = Some(if deposit {
+                    format!("Move some of your balance into what {k} holds for you. Check who will hold it and how much: nothing moves until you press Deposit.")
+                } else {
+                    format!("Take back into your balance what {k} holds for you. Nothing moves until you press Withdraw.")
+                });
+                form.decline = Some("Cancel".to_string());
             }
         }
         kind::ACCEPT | kind::DECLINE | kind::CANCEL => {
@@ -651,7 +730,7 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
             b.plain("option", "Settings", problem);
         }
         kind::ALLOW => {
-            b.account("account", "App", Some(OWN_ACCOUNT));
+            b.account("account", "App", Some(if asked { "It asks for payments to your own account." } else { OWN_ACCOUNT }));
             b.token();
             if let Some(each) = b.amount_of("each", "Each", None) {
                 form.draft.each = each;
@@ -662,6 +741,20 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
             let problem = (!draft.days.trim().is_empty() && days_typed(&draft.days).is_none()).then(|| NOT_DAYS.to_string());
             b.plain("days", "Days", problem);
             form.note = "Each: the most one payment may be. Total: the most in any Days days. Kept on this device; you take it back in Permissions.".to_string();
+            if asked {
+                // A permission request: the page's words
+                // (ui/src/pages/permission-request.tsx).
+                let app = b.names.at(draft.account.trim());
+                form.title = "Payments without asking".to_string();
+                form.asks = Some(format!("{app} asks to take payments from your balance without asking you each time. Nothing is allowed until you press Allow."));
+                form.decline = Some("Decline".to_string());
+                let units = |text: &str| ctx.token.as_ref().and_then(|t| show::to_units(text, t.precision));
+                if let (Some(each), Some(total)) = (units(&draft.each), units(&draft.total)) {
+                    if total < each {
+                        form.problem = "It asks for less in all than for one payment.".to_string();
+                    }
+                }
+            }
         }
         kind::REVOKE | kind::REVOKE_PAYMENT => {
             b.account("account", "App", None);
@@ -674,7 +767,7 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
         match &ctx.token {
             Some(token) => {
                 form.draft.token = token.id;
-                if form.draft.token_text.is_empty() {
+                if form.draft.token_text.trim().is_empty() {
                     form.draft.token_text = token.id.to_string();
                 }
             }

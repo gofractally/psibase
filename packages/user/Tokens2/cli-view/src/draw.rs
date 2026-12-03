@@ -257,7 +257,8 @@ fn activity(frame: &mut Frame, area: Rect, w: &Wallet) {
             Row::new(vec![
                 Cell::from(format!("{} {}", a.day, a.clock)),
                 Cell::from(Line::from(said(&a.title, &a.names, w))),
-                Cell::from(Line::from(format!("{}{}", a.sign, a.amount)).right_aligned()).style(Style::new().fg(colour)),
+                // Of every token: the figure with its sign, and the token's name.
+                Cell::from(Line::from(format!("{} {}", a.figure, a.token_name)).right_aligned()).style(Style::new().fg(colour)),
                 // As it was written: not a place where a name is marked.
                 Cell::from(a.memo.clone()),
             ])
@@ -559,15 +560,25 @@ fn form(frame: &mut Frame, area: Rect, ticket: &crate::Ticket, w: &Wallet) {
     let bad = Style::new().fg(Color::LightRed);
     let mut lines: Vec<Line> = Vec::new();
     let mut cursor = None;
+    // What another app's link asks, said first.
+    if let Some(asks) = f.asks.as_ref().filter(|asks| !asks.is_empty()) {
+        lines.push(Line::from(said(asks, &f.names, w)));
+        lines.push(Line::from(""));
+    }
     if !f.problem.is_empty() {
         lines.push(Line::from(said(&f.problem, &f.names, w)).style(bad));
     }
     let label_width = f.fields.iter().map(|l| l.label.chars().count()).max().unwrap_or(6).max(6);
     for (i, field) in f.fields.iter().enumerate() {
-        let focused = i == ticket.focus;
-        let typed = ticket.draft.get(&field.name);
+        // What a link asked for is shown as it is asked, and is not a
+        // place the cursor goes.
+        let asked = crate::fixed(field);
+        let focused = i == ticket.focus && !asked;
+        let typed = if asked { field.value.as_str() } else { ticket.draft.get(&field.name) };
         let mut spans = vec![Span::styled(format!("{:>label_width$}  ", field.label), if focused { HEAD } else { DIM })];
-        if typed.is_empty() && !focused && !field.placeholder.is_empty() {
+        if asked {
+            spans.push(Span::styled(typed.to_string(), Style::new().add_modifier(Modifier::BOLD)));
+        } else if typed.is_empty() && !focused && !field.placeholder.is_empty() {
             spans.push(Span::styled(field.placeholder.clone(), DIM));
         } else {
             spans.push(Span::raw(typed.to_string()));
@@ -604,10 +615,17 @@ fn form(frame: &mut Frame, area: Rect, ticket: &crate::Ticket, w: &Wallet) {
     }
     if f.problem.is_empty() {
         lines.push(Line::from(""));
-        lines.push(Line::from(vec![Span::styled("Enter  ", DIM), Span::styled(f.action.clone(), HEAD)]));
+        let mut keys = vec![Span::styled("Enter  ", DIM), Span::styled(f.action.clone(), HEAD)];
+        // A request is done or not done: the plugin's word for "not".
+        if let Some(decline) = f.decline.as_ref().filter(|d| !d.is_empty()) {
+            keys.push(Span::styled("    Esc  ", DIM));
+            keys.push(Span::styled(decline.clone(), HEAD));
+        }
+        lines.push(Line::from(keys));
     }
     if !w.message.is_empty() {
-        lines.push(Line::styled(w.message.clone(), if w.failed { bad } else { Style::new().fg(Color::Green) }));
+        let style = if w.failed { bad } else { Style::new().fg(Color::Green) };
+        lines.push(Line::from(said(&w.message, &w.message_names, w).into_iter().map(|span| if span.style == NAME { span } else { span.style(style) }).collect::<Vec<_>>()));
     }
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
     if let Some((x, y)) = cursor {
@@ -726,6 +744,9 @@ pub fn wallet(frame: &mut Frame, w: &Wallet) {
                     spans.push(Span::styled(format!("{part}  ·  "), DIM));
                 }
             }
+            // The whole line, by this view's choice: every view shows the
+            // LABEL (`live.label`, which the line begins with); a terminal
+            // has the room for when and as of which block too.
             spans.push(Span::styled(live.text.clone(), Style::new().fg(colour)));
             frame.render_widget(Paragraph::new(Line::from(spans)), status);
             // The newest transfer that waits; its memo as it was written.

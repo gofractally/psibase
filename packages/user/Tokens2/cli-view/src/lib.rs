@@ -102,14 +102,28 @@ impl Ticket {
     /// fields show (so that what is seen is what is edited).
     fn new(form: api::Form, mut draft: api::Draft) -> Ticket {
         for field in &form.fields {
-            if draft.get(&field.name).is_empty() && !field.value.is_empty() {
+            if draft.get(&field.name).is_empty() && !field.value.is_empty() && !fixed(field) {
                 draft.set(&field.name, field.value.clone());
             }
         }
-        // Start at the first field that is still to be filled.
-        let focus = form.fields.iter().position(|f| draft.get(&f.name).is_empty()).unwrap_or(0);
+        // Start at the first field that is still to be filled; never in
+        // one a link fixed.
+        let free = |f: &api::Field| !fixed(f);
+        let focus = form.fields.iter().position(|f| free(f) && draft.get(&f.name).is_empty()).or_else(|| form.fields.iter().position(free)).unwrap_or(0);
         Ticket { form, draft, focus }
     }
+
+    /// The next field from `focus` that can be typed into, going `by` (1
+    /// or -1) around; `None`: every field is fixed.
+    fn free_from(&self, by: isize) -> Option<usize> {
+        let len = self.form.fields.len() as isize;
+        (1..=len).map(|step| (self.focus as isize + by * step).rem_euclid(len) as usize).find(|at| !fixed(&self.form.fields[*at]))
+    }
+}
+
+/// What a link asked for and the user does not edit (the plugin says so).
+pub fn fixed(field: &api::Field) -> bool {
+    field.fixed == Some(true)
 }
 
 /// The limits of "and in future" on the approval screen: each, total, days.
@@ -805,10 +819,35 @@ async fn line(text: String) {
             let (route, query) = address.split_once('?').unwrap_or((address, ""));
             return match plugin().link(route.to_string(), query.to_string(), String::new()).await {
                 Ok(linked) if !linked.problem.is_empty() => failed(linked.problem),
+                // Asked about another account than this wallet's: nothing
+                // is allowed from here, and why is the plugin's to say.
+                Ok(linked) if !linked.user_note.is_empty() => {
+                    failed(linked.user_note);
+                    with(|w| w.message_names = linked.names);
+                    redraw();
+                }
+                // A page that is not a form: the screen this view has for
+                // it. (Which screens it has is the view's own.)
+                Ok(linked) if linked.draft.kind.is_empty() => match linked.what.as_str() {
+                    api::link::HOME => show(Tab::Balances).await,
+                    api::link::HISTORY => show(Tab::Activity).await,
+                    api::link::SETTINGS => show(Tab::Permissions).await,
+                    api::link::ISSUER => show(Tab::Issuer).await,
+                    api::link::TOKEN => {
+                        let job: std::pin::Pin<Box<dyn std::future::Future<Output = ()>>> = Box::pin(run(Act::Details(linked.draft.token)));
+                        job.await
+                    }
+                    other => failed(format!("the terminal wallet has no screen for {other}")),
+                },
                 Ok(linked) => {
                     open_form(linked.draft).await;
+                    // Where the user is afterwards, in the plugin's words
+                    // (it names the app, never an address a link wrote).
                     if !linked.back_note.is_empty() {
-                        with(|w| w.message = linked.back_note);
+                        with(|w| {
+                            w.message = linked.back_note;
+                            w.message_names = linked.names;
+                        });
                         redraw();
                     }
                 }
@@ -1204,6 +1243,11 @@ impl Wallet {
                     };
                 }
                 let last = ticket.form.fields.len() - 1;
+                // What a link asked for is not typed over: the keys go to
+                // the fields that are the user's, and where there is none
+                // Enter does it and Esc does not.
+                let (next, before) = (ticket.free_from(1), ticket.free_from(-1));
+                let locked = fixed(&ticket.form.fields[ticket.focus.min(last)]);
                 let field = ticket.form.fields[ticket.focus.min(last)].name.clone();
                 // Leaving the recipient's field of the send form: whose
                 // account that is, if Profiles says.
@@ -1213,19 +1257,19 @@ impl Wallet {
                         self.mode = Mode::Normal;
                         Act::Nothing
                     }
-                    "Tab" | "Down" => {
-                        ticket.focus = (ticket.focus + 1) % (last + 1);
+                    "Tab" | "Down" | "BackTab" | "Up" => {
+                        let Some(to) = (if matches!(code, "Tab" | "Down") { next } else { before }) else { return Act::Nothing };
+                        ticket.focus = to;
                         Act::Check(recipient)
                     }
-                    "BackTab" | "Up" => {
-                        ticket.focus = (ticket.focus + last) % (last + 1);
-                        Act::Check(recipient)
-                    }
-                    "Enter" if ticket.focus < last => {
-                        ticket.focus += 1;
-                        Act::Check(recipient)
-                    }
-                    "Enter" => Act::Submit,
+                    "Enter" => match next.filter(|to| !locked && *to > ticket.focus) {
+                        Some(to) => {
+                            ticket.focus = to;
+                            Act::Check(recipient)
+                        }
+                        None => Act::Submit,
+                    },
+                    _ if locked => Act::Nothing,
                     _ => {
                         let mut text = ticket.draft.get(&field).to_string();
                         if Self::typed(&mut text, key) {

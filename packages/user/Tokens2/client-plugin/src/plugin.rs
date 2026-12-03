@@ -211,7 +211,7 @@ async fn command(did: Said, what: String, action: psibase::Action) -> Result<Rec
 
 /// What a command will have done, in words, with the accounts it names.
 fn done(text: String, names: &[&str]) -> Said {
-    Said { text, names: names.iter().filter(|n| !n.is_empty()).map(|n| n.to_string()).collect() }
+    Said { text, names: names.iter().filter(|n| !n.is_empty()).map(|n| n.to_string()).collect(), send: false }
 }
 
 /// What became of a submitted command: recorded in its request, and the
@@ -233,7 +233,7 @@ async fn finished(request: api::Request, outcome: Result<host::Applied>, did: Op
     let outcome = match (outcome, &did) {
         (Err(error), Some(said)) if error.kind() == psibase_client_plugin::kind::UNKNOWN_OUTCOME => {
             psibase_client_plugin::log(&format!("request {}: no word of its outcome: {}", request.id, error.text()));
-            Err(Error::of(psibase_client_plugin::kind::UNKNOWN_OUTCOME, show::not_known_text(&said.text)))
+            Err(Error::of(psibase_client_plugin::kind::UNKNOWN_OUTCOME, show::not_known_text(&said.text, said.send)))
         }
         (outcome, _) => outcome,
     };
@@ -1121,16 +1121,19 @@ async fn context(draft: &api::Draft) -> Result<ticket::Context> {
     }
     let _ = state::ready().await;
     let shown = state::shown().unwrap_or_default();
-    let asked = ticket::token_asked(draft);
-    if show::is_token_name(&asked) {
-        ctx.token = Tokens2.find_token(asked).await?;
-    }
     for balance in &shown.balances {
         if !show::is_zero(&balance.amount) {
             if let Some(details) = shown.tokens.iter().find(|t| t.id == balance.token_id) {
                 ctx.spendable.push((state::token_info(details), balance.amount.clone()));
             }
         }
+    }
+    // The token the draft names; a send that names none is of the one
+    // token the user holds, if it is exactly one (and the tables hold
+    // every balance: otherwise "one" is only one that was heard of).
+    let asked = if shown.more_balances { ticket::token_asked(draft) } else { ticket::token_chosen(draft, &ctx.spendable) };
+    if show::is_token_name(&asked) {
+        ctx.token = Tokens2.find_token(asked).await?;
     }
     // What the tables say refuses nothing unless it has its basis.
     ctx.basis = state::basis();
@@ -1145,6 +1148,14 @@ async fn context(draft: &api::Draft) -> Result<ticket::Context> {
     let keeper = draft.account.trim();
     let own_account = |tag: &str| shown.held_for_me.iter().find(|h| h.token_id == token.id && h.custodian == user && h.tag == tag).map(|h| h.amount.clone());
     match draft.kind.as_str() {
+        // What can still be minted, where the tables follow the token (so
+        // that the figure is as of their block, which is the basis).
+        kind::MINT => {
+            ctx.mintable = shown.tokens.iter().find(|t| t.id == token.id).map(state::token_info).and_then(|t| {
+                let (most, issued) = (show::to_units(&t.max_issued, t.precision)?, show::to_units(&t.issued, t.precision)?);
+                Some(show::from_units(most.saturating_sub(issued), t.precision))
+            });
+        }
         kind::DEPOSIT | kind::WITHDRAW if draft.tag.is_empty() && show::is_account(keeper) && keeper != user => {
             if let Some(kind) = ticket::keeper_type(&draft.type_text) {
                 ctx.custody = Some(Tokens2.custody(token.id, keeper.to_string(), kind).await.map_err(|e| e.text().to_string()));
@@ -1664,7 +1675,7 @@ impl ApiHandler for Tokens2 {
     }
 
     async fn link(&self, route: String, query: String, root: String) -> Result<api::Linked> {
-        Ok(show::link(&route, &query, &root))
+        Ok(show::asked_as(show::link(&route, &query, &root), &host::user()))
     }
 
     async fn link_to(&self, draft: api::Draft) -> Result<String> {
@@ -1753,7 +1764,7 @@ impl ApiHandler for Tokens2 {
             vec![],
             require_ack,
         );
-        let did = done(format!("Sent {} to @{to}", amt(units, &info)), &[&to.to_string()]);
+        let did = done(format!("Sent {} to @{to}", amt(units, &info)), &[&to.to_string()]).of_a_send();
         command(did, format!("send {} {} to {to}", amount.trim(), info.label()), action).await
     }
 
@@ -2216,7 +2227,7 @@ impl ApiHandler for Tokens2 {
         );
         let what = format!("buy the symbol {} for {}, for at most {} {}", quote.symbol, info.label(), max_price.trim(), sold_for.label());
         let symbol_name = quote.symbol.clone();
-        let did = done(format!("{} is on the token #{token}", symbol_name.to_uppercase()), &[]);
+        let did = done(format!("{} is on {}", symbol_name.to_uppercase(), show::token_name(token, "")), &[]);
         let receipt = command_across(did, what, |tx| async move {
             add(&tx, pay).await?;
             symbol().buy_for(tx.handle(), token, symbol_name, max.to_string()).await?;
@@ -2230,7 +2241,7 @@ impl ApiHandler for Tokens2 {
         own_view_only()?;
         signed_in()?;
         let info = known_token(token).await?;
-        let did = done(format!("The token has its symbol, #{token} is now {}", symbol_name.trim().to_uppercase()), &[]);
+        let did = done(format!("The token has its symbol, {} is now {}", show::token_name(token, ""), symbol_name.trim().to_uppercase()), &[]);
         let receipt = command_across(did, format!("put the symbol {} on {}", symbol_name.trim(), info.label()), |tx| async move {
             symbol().assign(tx.handle(), token, symbol_name).await?;
             Ok(tx)
@@ -2243,7 +2254,7 @@ impl ApiHandler for Tokens2 {
         own_view_only()?;
         signed_in()?;
         let info = known_token(token).await?;
-        let did = done(format!("The symbol is off the token #{token}; you hold it again"), &[]);
+        let did = done(format!("The symbol is off {}; you hold it again", show::token_name(token, "")), &[]);
         let receipt = command_across(did, format!("take the symbol off {}", info.label()), |tx| async move {
             symbol().unassign(tx.handle(), token).await?;
             Ok(tx)
