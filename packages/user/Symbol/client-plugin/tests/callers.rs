@@ -1,6 +1,8 @@
 //! Who is answered what the user holds and was OFFERED (`free_symbols`):
 //! this app's own view, and the wallet's plugin on a request the wallet's
 //! own view started. Nobody else, and for nobody else is the node asked.
+//! `assign` says the same one name at a time (it fails for a name the
+//! user does not hold): the wallet's plugin only, by the same rule.
 //! No node and no broker: the host is played here.
 
 use psibase_client_plugin::envelope::{Envelope, HOST, OK};
@@ -17,6 +19,8 @@ struct Asked {
     answer: Result<Vec<u8>, String>,
     /// The queries it sent to the node meanwhile.
     queries: Vec<String>,
+    /// Whatever else it sent meanwhile: to the host, to other plugins.
+    others: Vec<String>,
 }
 
 fn start(user: &str) {
@@ -37,17 +41,19 @@ fn ask(origin: &str, from: &str, request: u64, method: &str, body: Vec<u8>) -> A
         ..Envelope::default()
     };
     rt::deliver(envelope, plugin);
-    let mut queries = Vec::new();
+    let (mut queries, mut others) = (Vec::new(), Vec::new());
     for _ in 0..50 {
         for envelope in broker::sent() {
             if envelope.in_reply_to == Some(request) {
                 let answer = if envelope.method == OK { Ok(envelope.body) } else { Err(psio::from_pssz::<String>(&envelope.body).unwrap()) };
-                return Asked { answer, queries };
+                return Asked { answer, queries, others };
             }
             if envelope.to == HOST && envelope.method == "query" {
                 let (query,): (psibase_client_plugin::host::Query,) = psio::from_pssz(&envelope.body).unwrap();
                 queries.push(String::from_utf8(query.body).unwrap());
                 broker::reply(plugin, envelope.request, OK, psio::to_pssz(&ANSWER.as_bytes().to_vec()));
+            } else {
+                others.push(format!("{} to {}", envelope.method, envelope.to));
             }
         }
     }
@@ -140,4 +146,97 @@ fn what_is_public_stays_for_anybody() {
     let asked = ask("shop", "shop", 1, "assigned", psio::to_pssz(&(7u32,)));
     assert_eq!(asked.queries.len(), 1, "{:?}", asked.answer);
     assert!(asked.queries[0].contains("assigned(tokenId: 7)"));
+}
+
+/// Everything the plugin sent while it was asked, its answer apart: the
+/// queries to the node and what it asked of other plugins and the host.
+fn sent_on(asked: &Asked) -> Vec<String> {
+    asked.queries.iter().chain(&asked.others).cloned().collect()
+}
+
+fn assign(origin: &str, from: &str, request: u64, name: &str) -> Asked {
+    ask(origin, from, request, "assign", psio::to_pssz(&(5u64, 3u32, name.to_string())))
+}
+
+#[test]
+fn assign_is_refused_to_another_apps_plugin_before_anything_is_read_or_sent() {
+    start("alice");
+    // A name alice holds, one she was offered, one she never had, and one
+    // that is no symbol at all: the same words, and nothing asked of
+    // anybody, whoever started the chain of requests.
+    let mut request = 0;
+    for (origin, from) in [("shop", "shop"), ("symbol", "shop"), ("tokens2", "shop"), ("nft", "nft"), ("shop", "tokens2"), ("symbol", "tokens2")] {
+        let mut words = Vec::new();
+        for name in ["cat", "gift", "zebra", "x1"] {
+            request += 1;
+            let asked = assign(origin, from, request, name);
+            assert!(sent_on(&asked).is_empty(), "{origin} {from} {name}: the plugin sent {:?}", sent_on(&asked));
+            words.push(asked.answer.expect_err("refused"));
+        }
+        assert!(words[0].contains(from) && words[0].contains("may not put a symbol of yours on a token"), "{origin} {from}: {}", words[0]);
+        assert!(words.iter().all(|w| w == &words[0]), "{origin} {from}: the refusal depends on the name: {words:?}");
+        assert!(!words[0].contains("cat") && !words[0].contains("do not hold"), "{}", words[0]);
+    }
+}
+
+#[test]
+fn assign_is_refused_to_views_the_host_and_the_landing_page() {
+    start("alice");
+    for (n, (origin, from)) in [("symbol", "symbol/view"), ("tokens2", "tokens2/view"), ("", HOST), ("www", "www"), ("www", "www/view")].into_iter().enumerate() {
+        let asked = assign(origin, from, 1 + n as u64, "cat");
+        assert!(sent_on(&asked).is_empty(), "{origin} {from}: the plugin sent {:?}", sent_on(&asked));
+        assert!(asked.answer.expect_err("refused").contains("may not put a symbol of yours on a token"), "{origin} {from}");
+    }
+}
+
+#[test]
+fn assign_is_refused_signed_out_in_the_same_words() {
+    start("");
+    let asked = assign("shop", "shop", 1, "cat");
+    assert!(sent_on(&asked).is_empty(), "{:?}", sent_on(&asked));
+    let words = asked.answer.expect_err("refused");
+    assert!(words.contains("may not put a symbol of yours on a token") && !words.contains("not-signed-in"), "{words}");
+}
+
+#[test]
+fn the_wallets_plugin_assigns_on_a_request_of_the_wallets_own_view() {
+    start("alice");
+    // A name she does not hold: the wallet is told so (after the node was asked).
+    let asked = assign("tokens2", "tokens2", 1, "zebra");
+    assert_eq!(asked.queries.len(), 1);
+    assert!(asked.queries[0].contains(r#"freeSymbols(user: "alice")"#), "{}", asked.queries[0]);
+    assert!(asked.answer.expect_err("not hers").contains("you do not hold the symbol zebra"));
+
+    // One she holds: the plugin goes on to the nft app's plugin, which is
+    // to offer the symbol's NFT (7) to the symbol service in the wallet's
+    // transaction (5).
+    start("alice");
+    let envelope = Envelope {
+        instance: rt::instance(),
+        request: 1,
+        from: "tokens2".to_string(),
+        origin: Some("tokens2".to_string()),
+        method: "assign".to_string(),
+        body: psio::to_pssz(&(5u64, 3u32, "cat".to_string())),
+        ..Envelope::default()
+    };
+    rt::deliver(envelope, plugin);
+    let mut offered = None;
+    for _ in 0..50 {
+        for envelope in broker::sent() {
+            assert!(envelope.in_reply_to != Some(1), "answered before the nft plugin was: {}", envelope.method);
+            if envelope.to == HOST && envelope.method == "query" {
+                broker::reply(plugin, envelope.request, OK, psio::to_pssz(&ANSWER.as_bytes().to_vec()));
+            } else if envelope.to == "nft" {
+                offered = Some(envelope);
+            }
+        }
+        if offered.is_some() {
+            break;
+        }
+    }
+    let offered = offered.expect("the nft app's plugin was asked");
+    assert_eq!(offered.method, "offer");
+    let (tx, nft, to, _memo): (u64, u32, String, String) = psio::from_pssz(&offered.body).unwrap();
+    assert_eq!((tx, nft, to.as_str()), (5, 7, "symbol"));
 }

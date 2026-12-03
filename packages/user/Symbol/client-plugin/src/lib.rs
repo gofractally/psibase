@@ -94,25 +94,46 @@ fn from_a_plugin() -> Result<String> {
 /// holds and was offered: its `symbols` list is this plugin's answer.
 const WALLET: &str = "tokens2";
 
+/// The wallet's plugin, serving a request the wallet's own view started.
+/// The broker writes both words: the sender (`tokens2` is that app's
+/// plugin, `tokens2/view` one of its views, and a view reaches only its
+/// own app's plugin) and the origin (the app whose view started the chain
+/// of requests).
+fn the_wallet_for_its_own_view(sender: &str, origin: &str) -> bool {
+    sender == WALLET && origin == WALLET
+}
+
+/// A refusal names who asked and whose view started the request.
+fn refused(sender: String, origin: String, what: &str) -> Error {
+    let who = if sender.is_empty() { "nobody".to_string() } else { sender };
+    Error::new(format!("{who} (on a request {} started) {what}", if origin.is_empty() { "no view" } else { &origin }))
+}
+
 /// What the user holds, and above all what the user was OFFERED, is the
 /// user's alone: it is answered to this app's own view, and to the
 /// wallet's plugin while that serves a request the wallet's own view
-/// started. The broker writes both words: the sender (`tokens2` is that
-/// app's plugin, `tokens2/view` one of its views, and a view reaches only
-/// its own app's plugin) and the origin (the app whose view started the
-/// chain of requests). Anybody else is refused, the host included.
+/// started. Anybody else is refused, the host included.
 fn may_read_the_users_symbols() -> Result<()> {
     let (sender, origin, service) = (host::sender(), host::origin(), host::service());
     let own_view = envelope::is_view(&sender) && origin == service;
-    let wallet = sender == WALLET && origin == WALLET;
-    if own_view || wallet {
+    if own_view || the_wallet_for_its_own_view(&sender, &origin) {
         return Ok(());
     }
-    let who = if sender.is_empty() { "nobody".to_string() } else { sender };
-    Err(Error::new(format!(
-        "{who} (on a request {} started) may not read the symbols you hold or were offered: they are shown in the symbol app and in the wallet only",
-        if origin.is_empty() { "no view" } else { &origin }
-    )))
+    Err(refused(sender, origin, "may not read the symbols you hold or were offered: they are shown in the symbol app and in the wallet only"))
+}
+
+/// `assign` looks a name up among the symbols the user holds or was
+/// offered, so whether it goes on or fails says which of them it is: the
+/// same knowledge as the list, one name at a time. It is the wallet's
+/// plugin's to call, on a request the wallet's own view started, and
+/// nobody else's. This is asked BEFORE anything is read or sent, and the
+/// refusal is the same whatever the name.
+fn may_assign_the_users_symbols() -> Result<()> {
+    let (sender, origin) = (host::sender(), host::origin());
+    if the_wallet_for_its_own_view(&sender, &origin) {
+        return Ok(());
+    }
+    Err(refused(sender, origin, "may not put a symbol of yours on a token: which symbols you hold or were offered is yours alone, and a symbol is put on a token in the wallet only"))
 }
 
 /// The signed-in user's free symbols, a page of them. No caller is
@@ -220,7 +241,7 @@ impl ApiHandler for Symbol {
     }
 
     async fn assign(&self, tx: u64, token: u32, name_text: String) -> Result<()> {
-        from_a_plugin()?;
+        may_assign_the_users_symbols()?;
         let user = signed_in()?;
         let (lower, symbol) = name(&name_text)?;
         let held = free_symbols_of(&user)

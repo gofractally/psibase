@@ -670,6 +670,15 @@ def c4_issuer(alice, bob):
     peeked = alice.call('shop', 'peek', {'to': 'symbol', 'method': 'free_symbols'})
     check(peeked[0] is False and 'shop' in peeked[1] and 'may not read the symbols you hold or were offered' in peeked[1],
           'another app\'s plugin (shop) asking symbol\'s for them is refused in words: %s' % peeked[1])
+    # Nor may it try a name: `assign` fails for a symbol she does not hold,
+    # so its answer would say which names are hers. The refusal comes first
+    # and is the same for a name she was offered and one she never had.
+    hers = alice.call('shop', 'peek_assign', {'to': 'symbol', 'token': token, 'name': 'gift'})
+    not_hers = alice.call('shop', 'peek_assign', {'to': 'symbol', 'token': token, 'name': 'zebra'})
+    check(hers[0] is False and 'shop' in hers[1] and 'may not put a symbol of yours on a token' in hers[1],
+          'another app\'s plugin (shop) asking symbol\'s to assign a symbol she was offered is refused in words: %s' % hers[1])
+    check(not_hers == hers and 'gift' not in hers[1] and 'do not hold' not in hers[1],
+          'and in the same words for a name she never had: no answer says which symbols are hers')
     peeked = alice.call('shop', 'peek', {'to': 'nft', 'method': 'offers'})
     check(peeked[0] is False and 'may not read the NFTs offered to you or by you' in peeked[1],
           'and nft\'s plugin refuses it the NFTs on offer to her: %s' % peeked[1])

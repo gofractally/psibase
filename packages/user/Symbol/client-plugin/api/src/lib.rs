@@ -13,6 +13,9 @@
 //!   a transaction another plugin opened and handed over by its handle
 //!   (`host::open_transaction`). They submit nothing: the opener does, and
 //!   the user is asked by the client, because the transaction crosses apps.
+//!   `buy_for` and `unassign` are any plugin's to call (they read nothing
+//!   of the user's). `assign` is the wallet's plugin's only: whether it
+//!   goes on says whether the user holds or was offered the name.
 //! - `buy`: for this app's own view: the whole purchase as one transaction
 //!   that this plugin opens, with the payment added by the wallet's plugin.
 
@@ -77,7 +80,12 @@ interface! {
         /// paid in to the symbol service: the caller adds that deposit to
         /// the same transaction first.
         fn buy_for(tx: u64, token: u32, name: String, max_price: String);
-        /// Puts a symbol the user holds on a token the user owns.
+        /// Puts a symbol the user holds (or was offered: it is accepted
+        /// in the same transaction) on a token the user owns. NOT for
+        /// anybody: for the wallet's plugin (`tokens2`) on a request the
+        /// wallet's own view started. Any other caller is refused before
+        /// anything is read, in the same words whatever the name, so the
+        /// refusal does not say whether the user holds it.
         fn assign(tx: u64, token: u32, name: String);
         /// Takes the symbol off a token and takes its NFT back.
         fn unassign(tx: u64, token: u32);
