@@ -2,7 +2,7 @@ import type { AccountRow, RowAction } from "@/lib/plugin";
 
 import { Link } from "react-router-dom";
 
-import { Said, figureOf } from "@/components/said";
+import { Said } from "@/components/said";
 
 import { custodyLink } from "@/lib/request-link";
 
@@ -44,7 +44,6 @@ export const HeldRow = ({
     onWithdraw?: (action: RowAction) => void;
 }) => {
     const { shown } = row;
-    const [figure, token] = figureOf(shown.amount, row.token_name);
     const now = shown.actions.filter((action) => !action.form);
     const forms = shown.actions.flatMap((action) => {
         const form = action.form ? formOf(action) : null;
@@ -57,8 +56,8 @@ export const HeldRow = ({
             className="rounded-2xl border border-dashed px-3.5 py-2.5 text-[13px]"
         >
             <div className="font-semibold">
-                <span className="tabular-nums">{figure}</span>
-                {showToken && token && ` ${token}`} ·{" "}
+                <span className="tabular-nums">{shown.figure}</span>
+                {showToken && ` ${row.token_name}`} ·{" "}
                 {row.keeper ? (
                     <Said text={row.group} names={shown.names} sites={sites} />
                 ) : (

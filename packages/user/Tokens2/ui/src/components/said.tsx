@@ -68,14 +68,3 @@ export const Said = ({
         </>
     );
 };
-
-/**
- * An amount as the plugin wrote it ("1,204.5000 PSI"), in its two parts:
- * the figure and the token's name, which the page sets in two elements.
- * `token` is the name the same record gives; an amount that does not end
- * in it is one part.
- */
-export const figureOf = (amount: string, token: string): [string, string] =>
-    token && amount.endsWith(` ${token}`)
-        ? [amount.slice(0, -token.length - 1), token]
-        : [amount, ""];

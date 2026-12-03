@@ -10,7 +10,6 @@ import {
     AwaitingAcceptance,
     WaitingForYou,
 } from "@/components/pending-transfers";
-import { figureOf } from "@/components/said";
 import { Back, Panel } from "@/components/screen";
 import { TokenFacts } from "@/components/token-facts";
 import { TokenFigures } from "@/components/token-figures";
@@ -258,9 +257,8 @@ export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
     );
     const balance = balanceOf(wallet, tokenId);
     const name = listed?.shown.what ?? tokenName(tokenId);
-    const figure = listed
-        ? figureOf(listed.shown.amount, listed.token_name)[0]
-        : formatAmount(balance ?? zeroOf(token));
+    const figure =
+        listed?.shown.figure ?? formatAmount(balance ?? zeroOf(token));
 
     return (
         <div className="flex flex-1 flex-col">

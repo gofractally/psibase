@@ -8,14 +8,11 @@ import { cn } from "@shared/lib/utils";
 import { Button } from "@shared/shadcn/ui/button";
 
 /**
- * A waiting row's amount ("5.0000 Token #3") in its two parts, the figure
- * and the token's name: the row gives no name of its own, and a figure
- * has no space in it.
+ * The token's name as a waiting row says it: what follows the figure in
+ * its amount ("5.0000 Token #3"). The row has no member for the name.
  */
-const parts = (amount: string): [string, string] => {
-    const at = amount.indexOf(" ");
-    return at > 0 ? [amount.slice(0, at), amount.slice(at + 1)] : [amount, ""];
-};
+const tokenOf = ({ amount, figure }: WaitingRow["shown"]) =>
+    amount.startsWith(`${figure} `) ? amount.slice(figure.length + 1) : "";
 
 export const keyOf = ({ transfer: t }: WaitingRow) =>
     `${t.token_id}/${t.creditor}/${t.debitor}/${t.tag}`;
@@ -38,7 +35,7 @@ export const Waiting = ({
     onAction: (action: RowAction) => void;
 }) => {
     const { transfer, shown } = row;
-    const [figure, token] = parts(shown.amount);
+    const token = tokenOf(shown);
     return (
         <div
             className="bg-muted rounded-2xl px-3.5 py-3"
@@ -49,7 +46,7 @@ export const Waiting = ({
                 <b>
                     <Said text={shown.what} names={shown.names} />
                 </b>{" "}
-                <b className="tabular-nums">{figure}</b>
+                <b className="tabular-nums">{shown.figure}</b>
                 {showToken && token && (
                     <>
                         {" "}

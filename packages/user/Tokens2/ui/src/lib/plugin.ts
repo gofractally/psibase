@@ -60,7 +60,9 @@ export type RowAction = {
 export type Shown = {
     what: string;
     detail: string;
+    /** The row's figure with its token ("1,204.5000 PSI"), and alone. */
     amount: string;
+    figure: string;
     status: string;
     actions: RowAction[];
     /** The accounts written `@name` in `what`, `detail` and `status`. */
@@ -120,7 +122,9 @@ export type ActivityRow = {
     title: string;
     names: string[];
     memo: string;
+    /** "5.0000 PSI"; and the figure with its sign, alone: "−5.0000". */
     amount: string;
+    figure: string;
     sign: string;
     /** `in`, `out` or `none`. */
     effect: string;

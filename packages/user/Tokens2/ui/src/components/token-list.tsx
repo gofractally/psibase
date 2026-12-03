@@ -2,7 +2,7 @@ import type { AccountRow, Home, WaitingRow } from "@/lib/plugin";
 
 import { Link } from "react-router-dom";
 
-import { Said, figureOf } from "@/components/said";
+import { Said } from "@/components/said";
 import { TokenIcon } from "@/components/token-icon";
 
 import { cn } from "@shared/lib/utils";
@@ -73,10 +73,9 @@ export const Banner = ({ home }: { home: Home }) =>
 
 /** What the row of one of a token's other accounts says: how much, and where it is. */
 const Other = ({ row }: { row: AccountRow }) => {
-    const [figure] = figureOf(row.shown.amount, row.token_name);
     return (
         <div className="text-muted-foreground text-xs">
-            <span className="tabular-nums">{figure}</span>{" "}
+            <span className="tabular-nums">{row.shown.figure}</span>{" "}
             {row.keeper ? (
                 <Said text={row.group} names={row.shown.names} />
             ) : (
@@ -126,7 +125,6 @@ export const TokenList = ({
         <ul>
             {rows.map(({ balance, others }) => {
                 const { token, shown } = balance;
-                const [figure] = figureOf(shown.amount, balance.token_name);
                 return (
                     <li key={token.id}>
                         <Link
@@ -170,7 +168,7 @@ export const TokenList = ({
                                     className="font-semibold tabular-nums"
                                     data-testid="token-amount"
                                 >
-                                    {figure}
+                                    {shown.figure}
                                 </div>
                                 {shown.status && (
                                     <div className="text-muted-foreground text-xs tabular-nums">
