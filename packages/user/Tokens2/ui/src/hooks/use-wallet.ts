@@ -3,13 +3,18 @@ import type { Wallet } from "@/lib/schemas";
 
 import { createContext, useContext, useSyncExternalStore } from "react";
 
-import { WalletStore, type WalletView } from "@/lib/store";
+import { type StoreState, WalletStore, type WalletView } from "@/lib/store";
 import { noteTokens } from "@/lib/wallet";
 import { walletPlugin } from "@/lib/wallet-plugin";
 
 let made: WalletStore | undefined;
 
-/** The page's one store: it subscribes to the plugin and reads when first asked for. */
+/**
+ * The page's one store: it subscribes to the plugin and reads when first
+ * asked for. Asking for it is what connects the page to the wallet's
+ * client plugin (the host is attached to and starts the plugin): it is
+ * asked for only on behalf of somebody who is signed in.
+ */
 export const walletStore = (): WalletStore => {
     if (!made) {
         made = new WalletStore(walletPlugin(), noteTokens);
@@ -18,10 +23,26 @@ export const walletStore = (): WalletStore => {
     return made;
 };
 
-/** What the store holds now, drawn again whenever it changes. */
-export const useWalletStore = () => {
-    const store = walletStore();
-    return useSyncExternalStore(store.subscribe, store.getState);
+const NOTHING: StoreState = { home: null, liveness: null, view: null };
+const nothing = () => NOTHING;
+const never = () => () => {};
+
+/**
+ * What the store holds now, drawn again whenever it changes.
+ *
+ * `signedIn`: whether the legacy side says somebody is signed in. For
+ * NOBODY the store is not made: a visitor's page attaches to no host and
+ * no client plugin is started or fetched for it; it loads what it loaded
+ * before the wallet had a client plugin. (Once made, the store stays: an
+ * account that signs out in this tab leaves it as it is.)
+ */
+export const useWalletStore = (signedIn: boolean): StoreState => {
+    const store = signedIn || made ? walletStore() : undefined;
+    return useSyncExternalStore(
+        store ? store.subscribe : never,
+        store ? store.getState : nothing,
+        store ? store.getState : nothing,
+    );
 };
 
 export type WalletContextValue = {

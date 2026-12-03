@@ -1,5 +1,7 @@
 import { Wallet } from "lucide-react";
 
+import { Said } from "@/components/said";
+
 import { useConnectAccount } from "@shared/hooks/use-connect-account";
 import { Button } from "@shared/shadcn/ui/button";
 import {
@@ -11,8 +13,47 @@ import {
 } from "@shared/shadcn/ui/card";
 
 /**
+ * What the wallet says to a visitor it knows nobody of. The page's own
+ * copy of the client plugin's sentence (`show::NOT_SIGNED_IN`): a
+ * visitor's page does not start the plugin to be told it. The shared
+ * cases hold this to the plugin's text (src/view-cases.test.tsx).
+ */
+export const NOT_SIGNED_IN = "Sign in to see what you hold.";
+
+/**
+ * In place of every page while the wallet cannot be shown as the account
+ * the page is signed in as: the plugin's host runs as another account or
+ * as nobody, and asking again who is signed in did not settle it. It says
+ * so and offers the way out. PROPOSED WORDS (the page's owner rewords).
+ */
+export const notConfirmed = (user: string) =>
+    `This page could not confirm it is open as @${user}. Sign in again to continue.`;
+
+export const NotConfirmed = ({ user }: { user: string }) => {
+    const { mutate: login, isPending } = useConnectAccount();
+    return (
+        <Card className="mx-auto mt-8 w-[350px]" data-testid="not-confirmed">
+            <CardHeader>
+                <div className="mx-auto">
+                    <Wallet className="h-12 w-12" />
+                </div>
+                <CardTitle>Wallet</CardTitle>
+                <CardDescription>
+                    <Said text={notConfirmed(user)} names={[user]} />
+                </CardDescription>
+            </CardHeader>
+            <CardFooter className="flex justify-end">
+                <Button disabled={isPending} onClick={() => login()}>
+                    Sign in again
+                </Button>
+            </CardFooter>
+        </Card>
+    );
+};
+
+/**
  * Shown in place of every page while nobody is signed in. `said`: what
- * the wallet's plugin says to a visitor it knows nobody of.
+ * the wallet says to a visitor it knows nobody of.
  */
 export const SignInCard = ({ said }: { said?: string }) => {
     const { mutate: login, isPending } = useConnectAccount();

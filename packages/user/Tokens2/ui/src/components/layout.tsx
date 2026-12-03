@@ -1,12 +1,16 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { Coins, List, Plus, Settings, Wallet } from "lucide-react";
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useMatch } from "react-router-dom";
 
 import { siblingUrl } from "@psibase/common-lib";
 
 import { LiveIndicator } from "@/components/live-indicator";
-import { SignInCard } from "@/components/sign-in-card";
+import {
+    NOT_SIGNED_IN,
+    NotConfirmed,
+    SignInCard,
+} from "@/components/sign-in-card";
 import { TokenIcon } from "@/components/token-icon";
 import {
     Banner,
@@ -222,6 +226,45 @@ const Sidebar = ({ user, view, home }: WalletContextValue) => {
 };
 
 /**
+ * Whether the account the legacy side says is signed in (`user`) and the
+ * account the wallet's plugin answers for (`shown`: `undefined` while it
+ * has not said; empty: nobody) are known to DIFFER. Nobody signed in
+ * differs from nothing: the plugin is not asked for a visitor.
+ */
+export const differ = (
+    user: string | null | undefined,
+    shown: string | undefined,
+) => !!user && shown !== undefined && shown !== user;
+
+/**
+ * What the page's main part is, from who is signed in on each side.
+ * `answered`: the legacy side was asked again about this very difference
+ * and has answered. `ready`: the wallet of `user` has arrived.
+ * - `unknown`: who is signed in is not known yet; nothing is drawn.
+ * - `visitor`: nobody; the sign-in card.
+ * - `unconfirmed`: the two differ and asking again did not settle it:
+ *   said in words, with the way out. Never a silent wait.
+ * - `waiting`: the wallet is on its way (or the one re-ask is).
+ * - `wallet`: the pages.
+ */
+export const standing = (is: {
+    pending: boolean;
+    user: string | null | undefined;
+    shown: string | undefined;
+    answered: boolean;
+    ready: boolean;
+}) =>
+    is.pending
+        ? "unknown"
+        : !is.user
+          ? "visitor"
+          : differ(is.user, is.shown) && is.answered
+            ? "unconfirmed"
+            : is.ready && !differ(is.user, is.shown)
+              ? "wallet"
+              : "waiting";
+
+/**
  * The shell of every page.
  *
  * On a phone: one column, with the account and whether the wallet is live
@@ -236,24 +279,42 @@ const Sidebar = ({ user, view, home }: WalletContextValue) => {
  *
  * WHO is signed in is asked of the legacy supervisor, as the account menu
  * does; the wallet shown is the plugin's, of the account its host runs
- * as. Only a wallet of that same account is shown. While the two differ
- * (an account was switched in another tab) the page waits: the host
- * starts the plugin for the new account and the store reads again, and
- * who is signed in is asked once more.
+ * as. Only a wallet of that same account is shown. When the two differ
+ * (an account was switched in another tab) the host starts the plugin
+ * for the new account and the store reads again, and who is signed in is
+ * asked once more; if they still differ after that answer, the page says
+ * so in words and offers to sign in again, until they agree.
+ *
+ * For NOBODY the store is not started at all: a visitor's page loads no
+ * client plugin and attaches to no host.
  */
 export const Layout = () => {
     const { data: user, isPending } = useCurrentUser();
-    const { home, liveness, view } = useWalletStore();
+    // The store, and with it the wallet's client plugin, only for
+    // somebody: a visitor's page attaches to no host.
+    const { home, liveness, view } = useWalletStore(!!user);
     const desktop = useIsDesktop();
     const queryClient = useQueryClient();
 
+    // The two views of who is signed in differ: the legacy side is asked
+    // again, ONCE for each such pair. `asked`: the pair that answer was
+    // for. If they still differ then, the page says so (`NotConfirmed`).
     const shown = home?.user;
+    const differs = !isPending && differ(user, shown);
+    const pair = `${user ?? ""}\n${shown ?? ""}`;
+    const [asked, setAsked] = useState<string | null>(null);
     useEffect(() => {
-        if (isPending || shown === undefined || shown === (user ?? "")) return;
-        void queryClient.invalidateQueries({
-            queryKey: SharedQueryKey.currentUser(),
-        });
-    }, [isPending, shown, user, queryClient]);
+        if (!differs) return;
+        let current = true;
+        void queryClient
+            .invalidateQueries({ queryKey: SharedQueryKey.currentUser() })
+            .finally(() => {
+                if (current) setAsked(pair);
+            });
+        return () => {
+            current = false;
+        };
+    }, [differs, pair, queryClient]);
 
     const value = useMemo(
         () =>
@@ -262,6 +323,13 @@ export const Layout = () => {
                 : null,
         [user, home, view],
     );
+    const place = standing({
+        pending: isPending,
+        user,
+        shown,
+        answered: asked === pair,
+        ready: value !== null,
+    });
     // The mark on the Wallet place: something waits for the user.
     const waiting = value?.home.banner ? value.home.waiting : "";
 
@@ -299,8 +367,10 @@ export const Layout = () => {
                             desktop && value ? "flex-row" : "flex-col",
                         )}
                     >
-                        {isPending ? null : !user ? (
-                            <SignInCard said={home?.user ? "" : home?.empty} />
+                        {place === "unknown" ? null : place === "visitor" ? (
+                            <SignInCard said={NOT_SIGNED_IN} />
+                        ) : place === "unconfirmed" ? (
+                            <NotConfirmed user={user!} />
                         ) : !value ? (
                             <div className="w-full space-y-4 p-5">
                                 <Skeleton className="h-24 w-full" />
