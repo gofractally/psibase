@@ -50,6 +50,9 @@ thread_local! {
     /// seconds in a node). None unless the test is about it: the tests of
     /// the wait count its seconds.
     static ANSWER: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+    /// and how much longer it waits for a block that its own view change
+    /// named (`RecordState::recall_sync_time`; five minutes in a node).
+    static SYNC: Cell<Duration> = const { Cell::new(Duration::ZERO) };
     /// What the node of this test wrote to standard error about its wait
     /// (`RecordState::notice`): kept here instead.
     static NOTICES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -157,6 +160,7 @@ fn configure(node: &mut Node, skip_wait: bool) {
     node.cft.record.skip_wait = skip_wait;
     node.cft.record.now = test_now;
     node.cft.record.recall_answer_time = ANSWER.with(Cell::get);
+    node.cft.record.recall_sync_time = SYNC.with(Cell::get);
     node.cft.record.notice = |text| NOTICES.with(|n| n.borrow_mut().push(text.to_string()));
     if WAIT.with(Cell::get).is_some() {
         node.cft.record.draw_wait = |_, _| WAIT.with(Cell::get).unwrap();
@@ -1139,6 +1143,7 @@ fn the_wait_of_a_producer_without_a_record() {
         let mut node = Node::new_as(new_chain(dir.path(), OpenMode::CreateNew), account("b"), |node| {
             node.cft.record.now = test_now;
             node.cft.record.recall_answer_time = Duration::ZERO;
+            node.cft.record.recall_sync_time = Duration::ZERO;
         })
         .unwrap();
         node.connect(PEER).unwrap();
@@ -1163,6 +1168,7 @@ fn the_wait_of_a_producer_without_a_record() {
     let mut node = Node::new_as(new_chain(dir.path(), OpenMode::CreateNew), account("b"), |node| {
         node.cft.record.now = test_now;
         node.cft.record.recall_answer_time = Duration::ZERO;
+        node.cft.record.recall_sync_time = Duration::ZERO;
         node.cft.record.wait_min = secs(5);
         node.cft.record.wait_max = secs(10);
         node.cft.record.draw_wait = |min, max| {
@@ -1929,6 +1935,87 @@ fn bft_the_first_signature_of_a_producer_without_a_record_waits_for_its_peers_an
     assert_eq!((mine.term, mine.best_prepared, mine.best_prepared_term), (3, id1, 2));
     assert!(script.signed() > signed);
     assert_eq!(script.node().cft.record.saved.as_ref().unwrap().best_prepared.2, id1);
+}
+
+/// S2. The answer names a block that the node does not have yet: it is
+/// still syncing. Its first signature waits for the block, so that what it
+/// signs names it; and for a block that never comes, a bounded time.
+#[test]
+fn bft_the_first_signature_waits_for_the_block_the_producers_view_change_named() {
+    let mut script = Script::new(bft_genesis());
+    let root = id_of(&script.genesis.clone());
+    let (b1, b2) = siblings(&root);
+    script.enter_view(2);
+    let id1 = script.block(&b1);
+    script.prepare("a", &id1);
+    script.prepare("c", &id1);
+    assert!(script.committed_by_me(&id1));
+    script.enter_view(3);
+    let announced = my_signed_view_change(&script);
+    assert_eq!(script.my_view_change().best_prepared, id1);
+
+    std::fs::remove_file(script.record_file()).unwrap();
+    WAIT.with(|w| w.set(Some(secs(2))));
+    ANSWER.with(|a| a.set(secs(1)));
+    SYNC.with(|s| s.set(secs(5)));
+    // The database is lost too. Its peer has the chain without b1, and the
+    // producer's view change
+    script.restart();
+    assert!(script.waiting());
+    script.recv(Message::ViewChange(announced));
+    assert!(script.node().bft.recall_pending.contains_key(&id1));
+    // The wait and the answers' time are over; the block is not here
+    pass(secs(3));
+    script.deadline();
+    assert!(script.node().record_held());
+    assert!(script.node().cft.record.saved.is_none());
+    assert!(!script.node().may_sign_now());
+    assert!(script.node().next_deadline().is_some());
+    // It arrives
+    script.block(&b1);
+    assert_eq!(script.node().bft.best_prepared.2, id1);
+    assert!(!script.node().record_held());
+    script.deadline();
+    assert_eq!(script.node().cft.record.saved.as_ref().unwrap().best_prepared.2, id1);
+
+    // A block that never comes (the view change is of another chain): the
+    // time is bounded
+    std::fs::remove_file(script.record_file()).unwrap();
+    script.restart();
+    assert!(script.waiting());
+    let foreign = id_of(&block(&root, 3, 1_000_002, "c", 77));
+    send_view_change(&mut script, &view_change_of("b", 1_000_000, Some((foreign, 1_000_002)), &["a", "c", "d"]));
+    assert_eq!(script.node().bft.recall_pending.len(), 1);
+    pass(secs(3));
+    script.deadline();
+    assert!(script.node().record_held());
+    pass(secs(2));
+    script.deadline();
+    assert!(script.node().record_held());
+    assert!(script.node().cft.record.saved.is_none());
+    pass(secs(2));
+    script.deadline();
+    assert!(!script.node().record_held());
+    assert!(script.node().cft.record.saved.is_some());
+    assert!(script.node().current_term < 1000);
+
+    // And when the chain has reached the height without it, nothing waits
+    std::fs::remove_file(script.record_file()).unwrap();
+    SYNC.with(|s| s.set(secs(600)));
+    script.restart();
+    assert!(script.waiting());
+    send_view_change(&mut script, &view_change_of("b", 1_000_000, Some((id_of(&b2), 2)), &["a", "c", "d"]));
+    assert_eq!(script.node().bft.recall_pending.len(), 1);
+    pass(secs(3));
+    script.deadline();
+    assert!(script.node().record_held());
+    // (the others are in view 2, and its head follows their block)
+    script.enter_view(2);
+    script.block(&b1);
+    assert_eq!(script.node().chain.get_head().blockNum, 3);
+    script.deadline();
+    assert!(!script.node().record_held());
+    assert!(script.node().cft.record.saved.is_some());
 }
 
 /// S2, the bound. Nobody answers: the producer signs when the time is over,

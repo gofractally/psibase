@@ -940,7 +940,19 @@ pub struct RecordState {
     /// undone makes it longer.
     pub recall_asked: Option<std::time::Instant>,
     pub recall_answer_time: std::time::Duration,
+    /// C++ `_recall_sync_time`: if a view change of its own that came back
+    /// in that time names a block this node does not have yet, and the
+    /// node's head is still below that block's height, the node is still
+    /// syncing toward what it had seen prepared: the first signature waits
+    /// for the block, at most this much longer. Also a bound: a block that
+    /// never comes (the view change was of another chain) costs this time
+    /// once, and no more.
+    pub recall_sync_time: std::time::Duration,
 }
+
+/// How much longer the first signature waits for a block that the
+/// producer's own view change named (C++ `record_recall_sync_time`).
+pub const RECALL_SYNC_TIME: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// How long the first signature of a BFT producer without a record waits
 /// for what its peers hold of it (C++ `record_recall_answer_time`).
@@ -1175,6 +1187,7 @@ impl Default for RecordState {
             recall_open: false,
             recall_asked: None,
             recall_answer_time: RECALL_ANSWER_TIME,
+            recall_sync_time: RECALL_SYNC_TIME,
         }
     }
 }
@@ -1314,8 +1327,28 @@ impl Node {
             self.cft.record.recall_asked = Some(now);
             self.multicast(&psinode_net::Message::RequestView(psinode_net::RequestViewMessage {}));
         }
+        self.recall_hold_until(now).is_some()
+    }
+
+    /// Until when the answers hold the first signature, as far as that is
+    /// known now; `None` if they do not. (While the node waits for a block
+    /// that its own view change named, it looks again a few times a
+    /// second.)
+    fn recall_hold_until(&self, now: std::time::Instant) -> Option<std::time::Instant> {
         let record = &self.cft.record;
-        record.recall_asked.is_some_and(|asked| now < asked + record.recall_answer_time)
+        let answered = record.recall_asked? + record.recall_answer_time;
+        if now < answered {
+            return Some(answered);
+        }
+        // (still syncing toward a block its own view change named)
+        let end = answered + record.recall_sync_time;
+        if now < end {
+            let head = self.chain.get_head().blockNum;
+            if self.bft.recall_pending.keys().any(|id| psibase::get_block_num(id) > head) {
+                return Some(end.min(now + std::time::Duration::from_millis(250)));
+            }
+        }
+        None
     }
 
     /// Whether this node's name is a producer of a set that keeps views
@@ -1621,7 +1654,11 @@ impl Node {
         // their time is over; if they were not asked yet, at once, which
         // asks them)
         let answers = if record.recall_open && self.recall_member() {
-            Some(record.recall_asked.map_or(now, |asked| asked + record.recall_answer_time))
+            Some(if record.recall_asked.is_some() {
+                self.recall_hold_until(now).unwrap_or(now)
+            } else {
+                now
+            })
         } else {
             None
         };

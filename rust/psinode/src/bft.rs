@@ -1032,10 +1032,21 @@ impl Node {
     // network like the wait, only the time for a round trip, and a
     // producer that is slower than that is told by its peers' later
     // messages no more than it would be in any case.
-    // What it does not cover: a peer that connects later, or a block
-    // that arrives later, after the first signature. Then the producer
-    // has signed, its record is the truth from there on, and what the
-    // peer holds from before is not taken.
+    // The answer can name a block that the node does not have yet: it
+    // is still syncing (the state in which it became a producer can be
+    // far behind the head). Then the first signature waits for that
+    // block too, while the node's head is below the block's height,
+    // and for no more than `RecordState::recall_sync_time` (five minutes)
+    // after the answers' time: a view change from another chain names
+    // a block that never comes, and may cost that time once, not
+    // more. When the head has reached the height without the block,
+    // the block is not on the chain this node follows, and nothing
+    // waits for it.
+    // What all of this does not cover: a peer that connects later, a
+    // sync that takes longer than that, or a view change that arrives
+    // after the first signature. Then the producer has signed, its
+    // record is the truth from there on, and what a peer holds from
+    // before is not taken.
     pub fn is_own_key(&self, claim: &Claim) -> bool {
         (0..2).any(|group| {
             !self.bft.producer_views[group].is_empty()
