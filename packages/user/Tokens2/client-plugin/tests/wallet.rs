@@ -1260,3 +1260,43 @@ fn activity_is_sentences_and_the_fuel_switch_is_the_services() {
     let (_, rows) = read(963, Some(api::Address::own("alice")), false);
     assert_eq!(rows.edges.len(), 2);
 }
+
+#[test]
+fn what_is_listed_and_what_can_be_sent_is_the_plugins_to_say() {
+    // (The page's rule, ui/src/lib/wallet.ts: listed are the tokens the
+    // user has some of or chose to accept; a record that only refuses a
+    // token, or exists for nothing, is not one of theirs; only what they
+    // have some of is offered to send.)
+    let subscription = start();
+    let holding = |id: u32, own: &str, state: u8, symbol: &str| {
+        format!(
+            r#"{{"node":{{"tokenId":{id},"own":"{own}","heldForOthers":"0","heldForMe":"0","state":{state},"claimable":[],
+            "token":{{"id":{id},"precision":4,"flags":0,"nft":{id},"issued":"10000000","burned":"0","maxIssued":"1000000000","iconHash":null,"symbol":{symbol}}}}}}}"#
+        )
+    };
+    let (ask, accept, reject) = (tokens2_core::State::Ask as u8, tokens2_core::State::Accept as u8, tokens2_core::State::Reject as u8);
+    let snapshot = format!(
+        r#"{{"data":{{"holdings":{{"edges":[{},{},{},{}],"pageInfo":{{"hasNextPage":false}}}},
+        "heldForMe":{{"edges":[],"pageInfo":{{"hasNextPage":false}}}},"waitingForMe":{{"edges":[],"pageInfo":{{"hasNextPage":false}}}},
+        "waitingFromMe":{{"edges":[],"pageInfo":{{"hasNextPage":false}}}},"tokens":[]}}}}"#,
+        holding(1, "50000", ask, "\"cfe\""),
+        holding(2, "0", accept, "\"\""),
+        holding(3, "0", ask, "\"tea\""),
+        holding(4, "0", reject, "\"nop\""),
+    );
+    broker::reply(plugin, subscription, NEXT, psio::to_pssz(&host::Update { block: 40, answer: Some(snapshot.into_bytes()), events: vec![] }));
+    sent();
+    let rows: Connection<api::AccountRow> = call("accounts", psio::to_pssz(&(0u32, Page::first(10)))).unwrap();
+    let listed: Vec<(u32, &str, bool)> = rows.edges.iter().map(|e| (e.node.token.id, e.node.token_name.as_str(), e.node.spendable)).collect();
+    assert_eq!(listed, [(1, "CFE", true), (2, "Token #2", false)]);
+    assert_eq!(rows.edges[1].node.shown.detail, "Goes straight into your balance");
+    assert!(rows.edges[1].node.shown.actions.is_empty(), "nothing to send of what there is none of");
+    let home: api::Home = call("home", psio::to_pssz(&())).unwrap();
+    assert_eq!(home.title, "2 tokens");
+    let form = form_of(&api::Draft::of(api::draft::SEND));
+    let token = form.fields.iter().find(|f| f.name == "token").unwrap();
+    assert_eq!(token.choices.iter().map(|c| (c.value.as_str(), c.label.as_str())).collect::<Vec<_>>(), [("cfe", "CFE · 5.0000")]);
+    // One token asked for by its number is shown whatever it holds.
+    let rows: Connection<api::AccountRow> = call("accounts", psio::to_pssz(&(4u32, Page::first(10)))).unwrap();
+    assert_eq!((rows.edges.len(), rows.edges[0].node.shown.detail.as_str()), (1, "Refused: a transfer to you fails"));
+}

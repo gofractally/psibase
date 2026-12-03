@@ -373,9 +373,9 @@ def vault_process(alice):
     send = 'until:PSI s text:bob Tab text:0.01 Tab Tab Enter '
     # Locked: asked once; the process keeps the key unlocked for the next clpsi.
     screen = alice.headless(send + 'until:Passphrase_of_your_key text:%s Enter until:Sent_0.01' % PASSPHRASE.replace(' ', '_'), locked=True)
-    check('Sent 0.01 PSI to bob' in screen, 'unlocked with the passphrase, typed into clpsi\'s own question')
+    check('Sent 0.0100 PSI to @bob' in screen, 'unlocked with the passphrase, typed into clpsi\'s own question')
     screen = alice.headless(send + 'until:Sent_0.01', typed=True)
-    check('Sent 0.01 PSI to bob' in screen and 'Passphrase' not in screen,
+    check('Sent 0.0100 PSI to @bob' in screen and 'Passphrase' not in screen,
           'another clpsi after it signs without the passphrase: the vault process still holds the key unlocked')
     # The vault process dies: its keys are locked.
     os.kill(int(alice.clpsi('vault', 'status').split('pid ')[1].split(')')[0]), 9)
@@ -389,7 +389,7 @@ def vault_process(alice):
     check(refused.returncode != 0 and 'the key is locked' in refused.stderr,
           'the vault process killed: a clear failure where nobody can be asked (%s)' % refused.stderr.strip()[-50:])
     screen = alice.headless(send + 'until:Passphrase_of_your_key text:%s Enter until:Sent_0.01' % PASSPHRASE.replace(' ', '_'), typed=True)
-    check('Sent 0.01 PSI to bob' in screen, 'and where somebody is there, the passphrase is asked for again by the new vault process')
+    check('Sent 0.0100 PSI to @bob' in screen, 'and where somebody is there, the passphrase is asked for again by the new vault process')
     check(int(alice.clpsi('vault', 'status').split('pid ')[1].split(')')[0]) != pid, 'which is another process')
 
 
@@ -561,7 +561,7 @@ def m4_terminal(alice, bob):
     check(colours[-1].startswith('####'), 'the status bar is in the reserved colour')
     check(any('#' in line for line in colours[5:-1]), 'and so is the question')
     check('Sent 2.2500 PSI to @bob: applied in block' in parts[3], 'the transaction is sent once the vault is open')
-    check('Sent 0.25 PSI to bob' in parts[4] and 'Passphrase' not in parts[4],
+    check('Sent 0.2500 PSI to @bob' in parts[4] and 'Passphrase' not in parts[4],
           'a second transaction in the same run asks nothing: the vault is unlocked once')
     check('122.5000' in alice.headless('until:122.5000'), 'and the balance shows both')
 
@@ -573,7 +573,7 @@ def m4_terminal(alice, bob):
 
     # The command line.
     screen = alice.headless('until:PSI : text:send_bob_0.75_psi_thanks Enter until:Sent')
-    check('Sent 0.75 PSI to bob' in screen, ':send bob 0.75 psi thanks')
+    check('Sent 0.7500 PSI to @bob' in screen, ':send bob 0.75 psi thanks')
     b = bob.session()
     until(b, '109.7500', 'bob received all three: 109.7500')
     b.close()
@@ -1042,7 +1042,7 @@ def c5_terminal(alice, bob, token):
             'Enter until:Kept_by_@symbol dump w Enter until:It_is_in_your_balance')
     screen = alice.headless(keys)
     check('Deposited 1.0000 PSI with @symbol: applied in block' in screen, 'token details: d deposits (a form)')
-    check('Kept by @symbol' in screen and 'account type 16' in screen and 'keeps it until you take it back' in screen, 'what is held for alice is listed there')
+    check('Kept by @symbol' in screen and 'account type 16' in screen and 'It is yours, and @symbol' in screen, 'what is held for alice is listed there')
     check('It is in your balance, 1.0000 PSI from @symbol' in screen, 'w withdraws it, the form filled from the list')
 
     # The Issuer screen; a second token; a symbol with its price first,
@@ -1084,7 +1084,7 @@ def c5_terminal(alice, bob, token):
     check('shop may no longer take PSI' in screen, 'x takes it back')
     keys = '6 until:No_app_may a text:shop Tab text:psi Tab text:1 Tab text:3 Tab text:7 Enter until:shop_may_take'
     screen = alice.headless('until:PSI ' + keys)
-    check('shop may take up to 1 PSI a payment, 3 in any 7 days' in screen, 'a allows an app (a form)')
+    check('@shop may take up to 1.0000 PSI a payment, 3.0000 in any 7 days' in screen, 'a allows an app (a form)')
 
 
 
@@ -1997,9 +1997,11 @@ def c11_fuel(alice, bob):
           'whatever app the transaction is of: here Profiles\', which knows nothing of fuel')
     # In the terminal wallet the failure is shown as what it is.
     parched = made('arid' + tail, False)
-    screen = parched.headless('until:hold_no_tokens : text:send_alice_1_psi Enter until:Out_of_fuel dump', size='130x30')
+    # (Not a send: the wallet's form refuses one of a token there is none of, before anything is signed.)
+    screen = parched.headless('until:hold_no_tokens : text:send_alice_1_psi Enter until:You_have_0.0000 dump : text:accept_psi Enter until:Out_of_fuel dump', size='130x30')
+    check('Amount: You have 0.0000.' in screen.split('----\n')[0], 'a send of what there is none of is refused by the form, in the plugin\'s words')
     check('Out of fuel: %s is out of fuel' % parched.name in screen, 'the terminal wallet says "Out of fuel", and whose')
-    show('F1. out of fuel, in the wallet', screen.split('----\n')[0])
+    show('F1. out of fuel, in the wallet', screen.split('----\n')[1])
     for user in (wet, dry, parched):
         subprocess.run([CLPSI, 'vault', 'stop'], env=user.env, capture_output=True)
 

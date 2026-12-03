@@ -1161,6 +1161,18 @@ fn account_key(me: &str, token: u32, address: &api::Address) -> Vec<u8> {
     key
 }
 
+/// The tokens listed as the user's: those they have some of or chose to
+/// accept, and any other of which something waits for them or is held
+/// for them, so that nothing of theirs is anywhere but on the list. (A
+/// record that exists only to refuse a token is not one of them.)
+fn listed(shown: &logic::WalletData, me: &str) -> std::collections::BTreeSet<u32> {
+    let mut ids: std::collections::BTreeSet<u32> =
+        shown.balances.iter().filter(|b| !show::is_zero(&b.amount) || b.state == tokens2_core::State::Accept).map(|b| b.token_id).collect();
+    ids.extend(shown.pending.iter().filter(|p| p.debitor == me).map(|p| p.token_id));
+    ids.extend(shown.held_for_me.iter().filter(|h| !show::is_zero(&h.amount) || h.custodian == me).map(|h| h.token_id));
+    ids
+}
+
 impl Tokens2 {
     /// The user's accounts as rows, keyed in the order they are listed.
     async fn account_rows(&self, only: u32) -> Result<BTreeMap<Vec<u8>, api::AccountRow>> {
@@ -1172,17 +1184,7 @@ impl Tokens2 {
         state::ready().await?;
         let shown = state::shown().unwrap_or_default();
         let mut tokens: BTreeMap<u32, api::TokenInfo> = shown.tokens.iter().map(|t| (t.id, state::token_info(t))).collect();
-        // The tokens listed: those the user has some of or chose to
-        // accept, and any other of which something waits for them or is
-        // held for them, so that nothing of theirs is anywhere but here.
-        let mut ids: std::collections::BTreeSet<u32> = shown
-            .balances
-            .iter()
-            .filter(|b| !show::is_zero(&b.amount) || b.state == tokens2_core::State::Accept)
-            .map(|b| b.token_id)
-            .collect();
-        ids.extend(shown.pending.iter().filter(|p| p.debitor == me).map(|p| p.token_id));
-        ids.extend(shown.held_for_me.iter().filter(|h| !show::is_zero(&h.amount) || h.custodian == me).map(|h| h.token_id));
+        let mut ids = listed(&shown, &me);
         if only != 0 {
             ids = [only].into_iter().collect();
         }
@@ -1463,8 +1465,7 @@ impl ApiHandler for Tokens2 {
         let Some(shown) = state::shown() else {
             return Ok(api::Home { user, liveness: state::liveness(), ..Default::default() });
         };
-        let rows = self.account_rows(0).await?;
-        let tokens: std::collections::BTreeSet<u32> = rows.values().map(|r| r.token.id).collect();
+        let tokens = listed(&shown, &user);
         let incoming: Vec<&logic::PendingLine> = shown.pending.iter().filter(|p| p.debitor == user).collect();
         // The newest transfer that needs a decision.
         let name = incoming.last().map(|newest| {
