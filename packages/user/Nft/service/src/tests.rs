@@ -207,3 +207,46 @@ fn an_nft_is_looked_up_by_anybody_and_listed_only_for_its_owner_or_issuer(
     assert_eq!(Wrapper::push_from(&chain, carol).getNft(given).get()?.map(|nft| nft.owner), Some(bob));
     Ok(())
 }
+
+// Who has offered an NFT to whom is told to the NFT's owner, the account it
+// is offered to and the NFT's issuer. Anybody else is refused, and in the
+// same words whether or not an offer stands.
+#[psibase::test_case(packages("Nft"))]
+fn an_offer_is_told_to_its_two_accounts_and_the_issuer(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (alice, bob, carol, dave) = (account!("alice"), account!("bob"), account!("carol"), account!("dave"));
+    for account in [alice, bob, carol, dave] {
+        chain.new_account(account)?;
+    }
+    // Alice mints one and gives it to bob: alice is its issuer, bob its
+    // owner. Bob offers it to carol, and the offer waits.
+    let id = Wrapper::push_from(&chain, alice).mint(None).get()?;
+    Wrapper::push_from(&chain, alice).transfer(id, bob, "".into()).get()?;
+    assert_eq!(Wrapper::push(&chain).getNft(id).get()?.map(|nft| (nft.issuer, nft.owner)), Some((alice, bob)));
+    Wrapper::push_from(&chain, bob).credit(id, carol, "".into()).get()?;
+
+    let asked = |asker: AccountNumber| Wrapper::push_from(&chain, asker).getCredRecord(id);
+    let refusal = |asker: AccountNumber| asked(asker).trace.error_text().unwrap_or_default();
+    for asker in [alice, bob, carol] {
+        let offer = asked(asker).get()?.unwrap_or_else(|| panic!("{asker} was told of no offer"));
+        assert_eq!((offer.nftId, offer.creditor, offer.debitor), (id, bob, carol), "{asker}");
+    }
+    let with_an_offer = refusal(dave);
+    assert!(with_an_offer.contains("not authorized"), "dave was answered: {with_an_offer:?}");
+    // Nor somebody who signs nothing (the account a query is pushed as).
+    assert!(Wrapper::push(&chain).getCredRecord(id).trace.error_text().is_some_and(|e| e.contains("not authorized")));
+
+    // Bob takes the offer back. The owner and the issuer are told there is
+    // none; carol is nobody to this NFT now, and is refused as dave is, in
+    // the words dave was refused in while the offer stood.
+    Wrapper::push_from(&chain, bob).uncredit(id, "".into()).get()?;
+    assert_eq!(asked(alice).get()?.map(|offer| offer.debitor), None);
+    assert_eq!(asked(bob).get()?.map(|offer| offer.debitor), None);
+    assert_eq!(refusal(dave), with_an_offer);
+    assert_eq!(refusal(carol), with_an_offer);
+
+    // An NFT that does not exist is on offer to nobody, and anybody is told
+    // so: that it does not exist is public.
+    assert!(!Wrapper::push(&chain).exists(id + 1000).get()?);
+    assert_eq!(Wrapper::push_from(&chain, dave).getCredRecord(id + 1000).get()?.map(|offer| offer.debitor), None);
+    Ok(())
+}

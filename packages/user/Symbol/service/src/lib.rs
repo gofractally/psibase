@@ -6,6 +6,9 @@ pub mod events;
 /// `tokens2` service: the first of the types a trustee names itself.
 pub const PAYMENT: u8 = 16;
 
+/// This service's query service, the one account `offeredTo` answers.
+pub const QUERY_SERVICE: psibase::AccountNumber = psibase::account!("symbol+1");
+
 #[psibase::service_tables]
 pub mod tables {
     use async_graphql::{ComplexObject, SimpleObject};
@@ -718,6 +721,22 @@ pub mod service {
     #[action]
     fn getTokenOf(symbol: AccountNumber) -> Option<u32> {
         Assigned::of_symbol(symbol).map(|row| row.tokenId)
+    }
+
+    /// The account a symbol's NFT is on offer to, if it is on offer. For
+    /// this service's own query service and nobody else: it shows a user
+    /// the symbols offered to them, and shows them to that user alone.
+    ///
+    /// The `nft` service tells an offer to its two accounts and to the
+    /// NFT's issuer. The query service is none of them; this service is the
+    /// issuer of every symbol's NFT, so the question goes through here.
+    #[action]
+    fn offeredTo(symbol: AccountNumber) -> Option<AccountNumber> {
+        if get_sender() != crate::QUERY_SERVICE {
+            abort_message("not authorized: a symbol's offer is told through the symbol service's queries, to the account it is made to");
+        }
+        let nft = Symbol::get(symbol)?.ownerNft;
+        Nft::call().getCredRecord(nft).map(|offer| offer.debitor)
     }
 
     #[pre_action(exclude(init, getByToken))]

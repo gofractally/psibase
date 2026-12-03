@@ -175,6 +175,13 @@ pub mod Service {
         unimplemented!()
     }
 
+    /// The account a symbol's NFT is on offer to, if it is on offer.
+    /// Answered to the service's own query service and to nobody else.
+    #[action]
+    fn offeredTo(symbol: AccountNumber) -> Option<AccountNumber> {
+        unimplemented!()
+    }
+
     #[event(history)]
     fn symEvent(symbol: SID, actor: AccountNumber, action: u8) {
         unimplemented!()

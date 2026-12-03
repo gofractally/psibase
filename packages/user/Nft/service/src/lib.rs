@@ -559,15 +559,25 @@ pub mod service {
         NftHolder::get_or_new(account)
     }
 
-    // NOT YET CLOSED (gofractally/psibase#2113): this answers anybody with
-    // who has offered an NFT to whom. Its rule is to be the NFT's owner, the
-    // account it is offered to and the NFT's issuer. It waits for the one
-    // reader on head that is none of those: the symbol service's query
-    // service, which asks it for every symbol it lists and does not know
-    // who is asking it.
+    /// Who has offered an NFT to whom, while the offer stands. For the
+    /// NFT's owner (who made the offer), the account it is offered to and
+    /// the NFT's issuer. Anybody else is refused, and in the same words
+    /// whether or not an offer stands: a refusal says nothing about it.
+    ///
+    /// An NFT that does not exist is on offer to nobody, and anybody is
+    /// told so: that it does not exist is public (`exists`).
     #[action]
     fn getCredRecord(nftId: NID) -> Option<CreditRecord> {
-        CreditRecord::get(nftId)
+        let nft = Nft::get(nftId)?;
+        let asker = get_sender();
+        let offer = CreditRecord::get(nftId);
+        let its_own = nft.owner == asker
+            || nft.issuer == asker
+            || offer.as_ref().is_some_and(|offer| offer.debitor == asker);
+        if !its_own {
+            psibase::abort_message("not authorized: an offer of an NFT is told to its two accounts and to the NFT's issuer");
+        }
+        offer
     }
 
     #[action]

@@ -36,6 +36,10 @@ define_trust! {
     }
 }
 
+/// The token wallet: the one app whose page is handed the symbols a user
+/// has been offered (its page lists what the user can put on a token).
+const WALLET_APP: &str = "tokens2";
+
 struct SymbolPlugin;
 
 mod error_codes {
@@ -88,12 +92,24 @@ impl Api for SymbolPlugin {
         add_action_to_transaction(<symbol::action_structs::mapSymbol as psio::interface::Method>::NAME, &map_args)
     }
 
-    // What an account holds is public (who owns an NFT is), so this asks
-    // nobody's permission.
+    // The symbols an account OWNS are public (who owns an NFT is), so this
+    // asks nobody's permission for them. Those it has been OFFERED are told
+    // to the account alone: the query service gives them to the account's
+    // own session, which a query from here carries whenever `user` is the
+    // one signed in, whichever app's page called. So they are handed on to
+    // the wallet's own page and to no other caller, who gets what anybody
+    // gets. (`assign` below reads them for itself, for a caller the user
+    // trusts with it, and hands nobody the list.)
     fn free_symbols(user: String) -> Result<Vec<String>, Error> {
+        use bindings::host::client::api::{get_active_app, get_sender};
         let user: psibase::AccountNumber =
             user.parse().map_err(|_| ErrorType::InvalidAccount(user.clone()))?;
-        Ok(fetch_free_symbols(user)?.into_iter().map(|held| held.symbol).collect())
+        let the_wallets_page = get_sender() == WALLET_APP && get_active_app() == WALLET_APP;
+        Ok(fetch_free_symbols(user)?
+            .into_iter()
+            .filter(|held| the_wallets_page || !held.offered)
+            .map(|held| held.symbol)
+            .collect())
     }
 
     fn assign(token_id: u32, symbol: String) -> Result<(), Error> {

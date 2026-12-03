@@ -63,7 +63,11 @@ mod service {
         }
     }
 
-    struct Query;
+    struct Query {
+        /// The account whose session the request carries, on this
+        /// service's own host; nobody otherwise.
+        user: Option<AccountNumber>,
+    }
 
     #[Object]
     impl Query {
@@ -83,8 +87,14 @@ mod service {
         }
 
         /// The symbols `user` could put on a token of the `tokens2`
-        /// service: those whose NFT it owns, or has been offered, that
-        /// are on no token. At most 100. Public: who owns an NFT is.
+        /// service, that are on no token. At most 100.
+        ///
+        /// Those whose NFT `user` owns are told to anybody: who owns an
+        /// NFT is public. Those whose NFT has been OFFERED to `user` and
+        /// is not accepted yet are told to `user` alone, in a request that
+        /// carries their own session: anybody else gets the list without
+        /// them. (Who has been offered what is the two accounts' and the
+        /// issuer's to know, as the `nft` service has it.)
         ///
         /// Whoever holds a symbol's NFT owns the symbol, and that is the
         /// `nft` service's to say, so it is asked about each symbol in
@@ -93,6 +103,7 @@ mod service {
         /// this one call.)
         async fn free_symbols(&self, user: AccountNumber) -> Vec<HeldSymbol> {
             let nfts = Nft::call();
+            let offers = (self.user == Some(user)).then(symbol::Wrapper::call);
             SymbolTable::read()
                 .get_index_pk()
                 .iter()
@@ -106,7 +117,7 @@ mod service {
                     let owner = nfts.getNft(s.ownerNft)?.owner;
                     let offered = if owner == user {
                         false
-                    } else if nfts.getCredRecord(s.ownerNft).map(|c| c.debitor) == Some(user) {
+                    } else if offers.as_ref().is_some_and(|ask| ask.offeredTo(s.symbolId) == Some(user)) {
                         true
                     } else {
                         return None;
@@ -188,11 +199,71 @@ mod service {
     }
 
     #[action]
-    #[allow(non_snake_case)]
-    fn serveSys(request: HttpRequest) -> Option<HttpReply> {
+    #[allow(non_snake_case, unused_variables)]
+    fn serveSys(
+        request: HttpRequest,
+        socket: Option<i32>,
+        user: Option<AccountNumber>,
+    ) -> Option<HttpReply> {
+        assert_eq!(
+            get_sender(),
+            psibase::services::http_server::SERVICE,
+            "permission denied: only 'http-server' may call serveSys",
+        );
+
+        // Who is asking, for the one answer that depends on it (the symbols
+        // offered to a user). A registered server may be reused by another
+        // account: a session for that account's host is nobody here. Nor is
+        // the session of a request that came through another app's host
+        // (the node's `/proxy/symbol/...`, gofractally/psibase#2328): it
+        // arrives as a request to this service's own host with the session
+        // of the app's host, so `user` is that app's visitor and it is the
+        // app's page that asks. Such a request is told what anybody is.
+        let root = psibase::services::http_server::Wrapper::call().rootHost(request.host.clone());
+        let root = root.to_string_lossy();
+        let own_host = format!("{}.{root}", symbol::SERVICE);
+        let user = (!crate::came_through_another_app(&request)
+            && request.host.eq_ignore_ascii_case(&own_host))
+        .then_some(user)
+        .flatten();
+
         // Services graphql queries
-        None.or_else(|| serve_graphql(&request, Query))
+        None.or_else(|| serve_graphql(&request, Query { user }))
             // Serves a GraphiQL UI interface at the /graphiql endpoint
             .or_else(|| serve_graphiql(&request))
+    }
+}
+
+/// The header the node puts on a request it hands on from another app's
+/// host (`https://<app>/proxy/<this service>/<path>`), naming that app.
+/// The node strips it from every request that did not come that way.
+pub const VIA_HEADER: &str = "X-Psibase-Via";
+
+/// Whether the request was made by another app's page, through the node.
+pub fn came_through_another_app(request: &psibase::HttpRequest) -> bool {
+    request.headers.iter().any(|header| header.matches(VIA_HEADER))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use psibase::{HttpHeader, HttpRequest};
+
+    fn request(headers: Vec<HttpHeader>) -> HttpRequest {
+        HttpRequest {
+            host: "symbol.psibase.localhost".into(),
+            method: "POST".into(),
+            target: "/graphql".into(),
+            contentType: "application/graphql".into(),
+            headers,
+            body: Vec::new().into(),
+        }
+    }
+
+    #[test]
+    fn a_request_through_another_apps_host_is_known_by_its_header() {
+        assert!(!came_through_another_app(&request(vec![])));
+        assert!(came_through_another_app(&request(vec![HttpHeader::new("X-Psibase-Via", "storeapp")])));
+        assert!(came_through_another_app(&request(vec![HttpHeader::new("x-psibase-via", "storeapp")])));
     }
 }
