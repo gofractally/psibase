@@ -187,7 +187,16 @@ do. A client plugin adds it with `host.submit_with(actions, evidence)`
 3. **Bounds, in the contract, checked by the broker and again by the host before it signs:**
    at most 8 pieces in a transaction; a proof at most 1 MiB; the proofs of one transaction at
    most 1 MiB together; a claim 1 to 64 bytes (`host::MAX_EVIDENCE`, `MAX_PROOF`,
-   `MAX_PROOFS_TOTAL`, `MAX_CLAIM`). The bounds are the client's because a node does not
+   `MAX_PROOFS_TOTAL`, `MAX_CLAIM`). **A host's signer may take less, and a plugin author
+   should size a proof for the smallest:** in the BROWSER, until signing is the vault's,
+   the key store signs through the legacy `transact` plugin, whose `add-evidence` takes a
+   proof of at most **262,144 bytes** (256 KiB) and the claims AND proofs of one
+   transaction together at most **1,048,576 bytes** (`open_tx_table.rs`, `add_evidence`;
+   `host/consent.ts`, `SIGNER_MAX_PROOF`, `SIGNER_MAX_EVIDENCE_BYTES`). So four proofs of
+   256 KiB, which the contract allows, are four bytes of claims too many in a browser. The
+   browser host refuses what is over either in its own words ("more than this browser's key
+   store signs with") before the transaction is started; the terminal signs up to the
+   contract's bounds. The bounds are the client's because a node does not
    bill a proof to the sender today (gofractally/psibase#2367): a proof is checked in a
    context of its own under the node's proof watchdog (`ForkDb.hpp`, `proofBC.verifyProof`;
    `BlockContext::verifyProof`), while `transact` bills the packed transaction's bytes,
@@ -198,6 +207,13 @@ do. A client plugin adds it with `host.submit_with(actions, evidence)`
    they have no part in which keys sign: claims = the signer's key claim, then the
    evidence's claims; proofs = the signature, then the evidence's proofs; in the plugin's
    order. What is signed is the transaction with those claims.
+5. **The signer's key claim always comes first.** An auth service finds the signer's claim
+   among the transaction's claims, so evidence never stands where it would be: a
+   transaction WITH evidence always has the signer's key claim at claim 0. An account
+   whose auth service asks for no key (`auth-any`) therefore sends no evidence through the
+   browser host (its transactions without evidence are signed as before); if an app must
+   take evidence from such an account, that is a case to design, not one that works by
+   accident.
 
 ### Fuel
 
@@ -383,11 +399,29 @@ that is pushed is unpacked and compared with the checked list before it leaves; 
 differs is not sent, and exactly one push must have been seen to pass that comparison: a
 legacy plugin that sent nothing, or sent by a path the comparison does not see, has not sent
 the checked transaction and the request fails. *The claims and the proofs are inside the
-comparison* (`sameSigned`): what leaves has the key store's own claim and proof (one, of a
-key verifier; none for an account whose auth service asks for no key) and then EXACTLY the
-checked evidence, claim for claim and proof for proof, in order; a transaction checked with
-no evidence leaves with none. Outside it are the tapos, which key the first claim names and
-the signature itself.
+comparison* (`whyNotSigned`): what leaves has the key store's own claim and proof and then
+EXACTLY the checked evidence, claim for claim and proof for proof, in order; a transaction
+checked with no evidence leaves with none. The key store's own is ONE claim of a key
+verifier, and it must be THE KEY THE KEY STORE SIGNED WITH, its proof THE SIGNATURE IT
+MADE: every signature of the legacy path is made by the frame's own `sign`, which keeps
+both for the comparison, and exactly one must have been made. Or it is NONE, for an
+account whose auth service asks for no key, and then the transaction has no evidence
+either. The bytes must be one signed transaction in its one form, with no subjective data.
+Outside the comparison are the tapos, which key the user's account has on the chain (the
+claim is compared with the key that signed, not with a key read from the chain), and the
+hash the signature is over (the chain's verify service checks it against the transaction
+it receives).
+
+**An account that signs another way cannot use the host.** The browser host signs for an
+account whose auth plugin answers one key claim (`auth-sig`, `auth-recover`) or none
+(`auth-any`). An account whose auth plugin answers a claim of a verify service that is not
+a key verifier, or more than one claim, is refused for EVERY client plugin's transaction,
+and only where the transaction leaves, after its signature was made and dropped; the
+refusal says so ("this account signs with ...; the host signs for an account that signs
+with ONE key ... or with none ..., so this account cannot use an app's client plugin
+here"). No auth service in the tree does that today (`auth-delg`'s plugin answers neither
+and `auth-dyn` has none of its own); one that is added must be met by the host's
+comparison first.
 
 ### The landing page is an app; signing in is the host's
 
@@ -1043,17 +1077,27 @@ On `bytemaster/head` as of 2 December 2026:
   exports `host_lists_verifiers` and `set_verifiers` and hands the host call `verifiers`
   (`{"app"}`) and a submit's `evidence` to the host as JSON; the host reads the list from
   the chain with nothing of the plugin's (`host/verifiers.ts`, the terminal's rule and
-  requests: `auth-delg` `owner`, `packages` `installed`, the owners now), answers the
+  requests: `accounts` `getAccount`, `auth-delg` `owner`, `packages` `installed`, the auth
+  services and the owners now), answers the
   broker, and THE CHECK reads it again at each of its three places (the host, the frame of
   the page that asked, the key store's side) and treats a transaction with evidence as a
   case of its own (own actions only, never under a standing permission, never asked about,
   the bounds again). The key store's side adds each checked piece through the legacy
   `transact` plugin's `add-evidence` and compares what is pushed with what was checked,
-  claims and proofs included. *Limits there:* the legacy plugin takes a proof of at most
-  256 KiB (the contract allows 1 MiB: a larger one is refused in those words until signing
-  is the vault's), and the list is kept by the broker until the host ends (the terminal
-  forgets it when the app's module changes; the check's own reads are of the moment).
-  `e2e/client-host.mjs` reads the pushed claims and proofs from the bytes.
+  claims and proofs included; the key claim in front must be the key the key store signed
+  with and its proof the signature it made, and a transaction with evidence always has it.
+  *Limits there:* the legacy plugin takes a proof of at most 262,144 bytes and claims and
+  proofs of at most 1,048,576 bytes together (the contract allows more: what is over is
+  refused in the host's words until signing is the vault's); an account that signs with no
+  key sends no evidence, and one that signs with anything but one key cannot use the host;
+  and the list is kept by the broker until the host ends (the terminal forgets it when the
+  app's module changes; the check's own reads are of the moment). A plugin can send a host
+  call named `verifiers` itself: all it obtains is a new read of its own app's list (the
+  app is the broker's stamp, never an argument; one read at a time for an app).
+  `e2e/client-host.mjs` reads the pushed claims and proofs from the bytes, and with the
+  test service `VerifyMirror` (`packages/psibase_tests`, a service carrying the verify
+  flag) deployed on the test app's account it shows a transaction with evidence APPLIED
+  through the browser host and a wrong proof refused by the chain.
 - `rust/psibase_client_plugin` (runtime), `rust/clpsi` (terminal host), the tokens2 client
   plugin and terminal view (`packages/user/Tokens2/client-plugin`, `cli-view`): live balances,
   paged lists, history, sending and settling transfers, tested against a node by

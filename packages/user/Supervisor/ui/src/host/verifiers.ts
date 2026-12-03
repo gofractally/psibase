@@ -5,22 +5,32 @@
 //
 // The rule and the reads mirror rust/clpsi/src/driver.rs
 // (`package_accounts`, `allowed_verifiers`, `verifiers_of`): one rule on
-// every host. A change there is a change here, and the reverse.
+// every host. A change there is a change here, and the reverse. (OWNED NOW
+// below is the terminal's `owners_in_control`, with the same query of
+// `accounts`.)
 //
 // THE RULE. A plugin of app `a` may name
 //   - `a`'s own account; and
 //   - an account that ONE installed package lists together with `a`, where
 //     that package's recorded owner is the account that owns `a` (the
-//     `packages` service's installed packages; the owner by `auth-delg`),
-//     AND whose owner NOW, as `auth-delg` says, is still `a`'s owner.
+//     `packages` service's installed packages), AND which is OWNED NOW by
+//     the account that owns `a` now.
+// OWNED NOW: an account is owned by `o` when its AUTH SERVICE, as
+// `accounts` says now, IS `auth-delg`, and `auth-delg`'s row for it names
+// `o`. The row alone proves nothing: `auth-delg.setOwner` writes a row for
+// any sender, and an account that moved to another auth service (auth-sig,
+// a key of its own) keeps its old row; only while the account's auth
+// service is `auth-delg` does the row say who controls it. This holds for
+// `a` itself (an app whose auth service is not `auth-delg` has no owner
+// here: it may name itself and nothing else) and for every account of its
+// package.
 // Why both halves: `packages.postinstall` records what its sender says
 // under the sender's own name, so only the owner of an app speaks for it;
 // but a package's row is of the day it was installed, and an account can
-// change owner later. An account with no owner on `auth-delg` is not
-// allowed (except `a` itself). At most `MAX_PACKAGE_ACCOUNTS` accounts of
-// a package are read (in the order of their names); the rest are not
-// allowed. The chain's KEY VERIFIERS are never among them, whatever a
-// package lists.
+// change owner later. An account with no owner is not allowed (except `a`
+// itself). At most `MAX_PACKAGE_ACCOUNTS` accounts of a package are read
+// (in the order of their names); the rest are not allowed. The chain's KEY
+// VERIFIERS are never among them, whatever a package lists.
 import { KEY_VERIFIERS } from "./consent";
 
 /** The most accounts of an app's package(s) whose owners are read. */
@@ -52,7 +62,8 @@ export const packageAccounts = (app: string, owner: string | undefined, packages
 /**
  * The verify services `app`'s plugin may name in evidence: see THE RULE.
  * `owners` are the owners NOW of the package's accounts, for those that
- * have one.
+ * have one: ONLY accounts whose auth service is `auth-delg` now (see OWNED
+ * NOW; `readVerifiers` leaves every other account out of the map).
  */
 export const allowedVerifiers = (app: string, owner: string | undefined, packages: Installed[], owners: Map<string, string>): string[] => {
     const allowed = new Set<string>([app]);
@@ -70,13 +81,17 @@ const plain = (name: unknown): name is string => typeof name === "string" && /^[
  * NO evidence is allowed (never "the app alone": a list that could not be
  * read is not a list).
  *
- * Three kinds of request, as the terminal's driver makes them: the app's
- * owner (`auth-delg` `owner(account)`); the installed packages page by
- * page until the app is found in a package of its owner's (within
- * `MAX_PACKAGE_PAGES`); then, in ONE request, the owner now of each
- * account of that package. An app with no owner asks nothing more: it may
- * name itself.
+ * The requests, in order: the app's auth service (`accounts`
+ * `getAccount(accountName) { authService }`) and, when that is
+ * `auth-delg`, its owner (`auth-delg` `owner(account) { owner }`); the
+ * installed packages page by page until the app is found in a package of
+ * its owner's (within `MAX_PACKAGE_PAGES`); then, in ONE request each, the
+ * auth service now and the owner now of every account of that package. An
+ * app with no owner asks nothing more: it may name itself. (At most 2 + 20
+ * + 2 requests.)
  */
+/** The one auth service under which `auth-delg`'s row says who controls an account. */
+export const OWNER_AUTH = "auth-delg";
 export const readVerifiers = async (app: string, ask: (service: string, query: string) => Promise<string | undefined>): Promise<string[] | undefined> => {
     try {
         if (!plain(app)) return undefined;
@@ -87,7 +102,9 @@ export const readVerifiers = async (app: string, ask: (service: string, query: s
                 throw new Error(`${service} did not answer`);
             return answer.data;
         };
-        const said = (await data("auth-delg", `query { owner(account: "${app}") { owner } }`)).owner?.owner;
+        // OWNED NOW: the account's auth service first; the row counts only under `auth-delg`.
+        const delegated = (await data("accounts", `query { getAccount(accountName: "${app}") { authService } }`)).getAccount?.authService === OWNER_AUTH;
+        const said = delegated ? (await data(OWNER_AUTH, `query { owner(account: "${app}") { owner } }`)).owner?.owner : undefined;
         const owner = typeof said === "string" && said !== "" ? said : undefined;
         if (owner === undefined) return allowedVerifiers(app, undefined, [], new Map());
 
@@ -110,14 +127,15 @@ export const readVerifiers = async (app: string, ask: (service: string, query: s
             if (!after) break;
         }
 
-        // Who owns each of those accounts NOW: one request, a field for each.
+        // Who owns each of those accounts NOW: its auth service, then the row; one request each, a field for each account.
         const asked = packageAccounts(app, owner, packages).accounts.filter(plain);
         const owners = new Map<string, string>();
         if (asked.length > 0) {
-            const answer = await data("auth-delg", `query { ${asked.map((account, n) => `a${n}: owner(account: "${account}") { owner }`).join(" ")} }`);
+            const auth = await data("accounts", `query { ${asked.map((account, n) => `a${n}: getAccount(accountName: "${account}") { authService }`).join(" ")} }`);
+            const answer = await data(OWNER_AUTH, `query { ${asked.map((account, n) => `a${n}: owner(account: "${account}") { owner }`).join(" ")} }`);
             asked.forEach((account, n) => {
                 const now = answer[`a${n}`]?.owner;
-                if (typeof now === "string") owners.set(account, now);
+                if (auth[`a${n}`]?.authService === OWNER_AUTH && typeof now === "string") owners.set(account, now);
             });
         }
         return allowedVerifiers(app, owner, packages, owners);
