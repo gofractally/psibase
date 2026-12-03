@@ -62,6 +62,8 @@ fn main() -> ExitCode {
     };
     // The operator's word about this start (consensus_record.rs)
     psinode::consensus_record::set_skip_wait(options.skip_consensus_record_wait);
+    // and the bounds of the wait it would end (config file or command line)
+    psinode::consensus_record::set_wait_bounds(options.consensus_record_wait_min, options.consensus_record_wait_max);
     let vm_engine = std::env::var("PSIBASE_VM_ENGINE").ok();
     let debug = std::env::var("PSIBASE_DEBUG_SERVICES").ok();
     let startup = match psinode::startup::prepare(&options, &env.current_dir, vm_engine.as_deref(), debug.as_deref()) {
@@ -81,6 +83,9 @@ fn main() -> ExitCode {
     if let Err(e) = psinode::logging::configure(&startup.config.host.loggers, &startup.root) {
         eprintln!("{}", e.0);
         return ExitCode::FAILURE;
+    }
+    if let Some(warning) = psinode::consensus_record::short_wait_warning(options.consensus_record_wait_max) {
+        log::warn!(target: "psinode", "{warning}");
     }
     let packages = Some(env.package_path()).filter(|p| p.is_dir());
     let result = Settings::new(&options, &startup, packages).and_then(|settings| match &options.rust.dump_state {

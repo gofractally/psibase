@@ -108,7 +108,8 @@ pub fn unreadable(file: &Path, why: &str) -> String {
          again, so it does not start. If you have an intact copy of the file that is at least \
          as new as the last time this node ran as a producer, put it back. Otherwise move the \
          file away and start the node: its producer then signs nothing for a time between 5 \
-         and 10 minutes, drawn at random, counted from the start, and then keeps a new record. \
+         and 10 minutes (unless consensus-record-wait-min and consensus-record-wait-max say \
+         otherwise), drawn at random, counted from the start, and then keeps a new record. \
          The wait is there so that whatever this producer signed before has been decided or \
          has timed out. Only if you know that nothing it signed in the current term (CFT) or \
          view (BFT) is still undecided, you can end the wait by starting the node with \
@@ -884,6 +885,27 @@ pub struct RecordState {
     /// the next attempt is still that of the node that made the chain, see
     /// `push_boot`.
     pub booting_chain: bool,
+    /// **The wait is visible** (C++ `blocknet.hpp`, the same words). A
+    /// producer that waits looks hung: it is up, it syncs, and it signs
+    /// nothing for minutes. So the operator is told, three ways:
+    /// * When the wait starts: the warning in the log (how long, until
+    ///   when, why, and the option that ends it), and the same text once
+    ///   on standard error, written directly and not through the logger
+    ///   (`notice`). A logger configuration that has no console sink, or
+    ///   one that passes errors only, must not hide the one message whose
+    ///   absence looks like a hang.
+    /// * About once a minute while it waits: a short line in the log with
+    ///   the seconds left ([`Node::record_on_deadline`], which the loop's
+    ///   timer runs: nothing of this is on the path of a signature).
+    /// * When it ends: one line ([`Node::save_consensus_record`]).
+    ///
+    /// The node's status says so too ([`Node::record_waiting`]; the
+    /// "consensus-record-wait" condition of `/native/admin/status`). All
+    /// of it stops when the node no longer waits: the wait ended, the node
+    /// was given another name, or it is shutting down.
+    pub notice: fn(&str),
+    /// C++ `_record_reminded`: when the wait was last mentioned.
+    pub reminded: std::time::Instant,
     /// C++ `_record_failed`: whether the last attempt to write the record
     /// failed. Nothing is signed then (`save_consensus_record` tries again
     /// each time).
@@ -894,6 +916,15 @@ pub struct RecordState {
     /// bury the log.
     pub error_at: Option<std::time::Instant>,
     pub errors_held: usize,
+}
+
+/// How often a producer that waits says so again.
+pub const RECORD_REMINDER_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// C++ `_record_notice`: one line on standard error, not through the logger.
+fn notice_on_stderr(text: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr().lock(), "psinode: {text}");
 }
 
 /// How often a store that keeps failing is reported.
@@ -962,6 +993,38 @@ pub fn set_skip_wait(skip: bool) {
     SKIP_WAIT.store(skip, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The bounds of the wait as the node is configured
+/// (`consensus-record-wait-min`, `consensus-record-wait-max`: config file
+/// or command line, read when the node starts). The defaults are
+/// [`MISSING_RECORD_WAIT_MIN`] and [`MISSING_RECORD_WAIT_MAX`].
+static WAIT_MIN_SECONDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(MISSING_RECORD_WAIT_MIN.as_secs());
+static WAIT_MAX_SECONDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(MISSING_RECORD_WAIT_MAX.as_secs());
+
+pub const WAIT_MIN_OPTION: &str = "consensus-record-wait-min";
+pub const WAIT_MAX_OPTION: &str = "consensus-record-wait-max";
+
+/// What `main` does with `consensus-record-wait-min` and
+/// `consensus-record-wait-max`, before the node is made. (That the maximum
+/// is not below the minimum is checked where the options are read.)
+pub fn set_wait_bounds(min_seconds: u64, max_seconds: u64) {
+    WAIT_MIN_SECONDS.store(min_seconds, std::sync::atomic::Ordering::Relaxed);
+    WAIT_MAX_SECONDS.store(max_seconds, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// What the node says at its start when the configured maximum is below
+/// the default minimum (C++ `psinode`, the same words): a wait that short,
+/// or none (0), lets a producer that lost its record sign before what it
+/// signed earlier is decided, at every start, which is what the override
+/// is kept out of the config file to prevent.
+pub fn short_wait_warning(max_seconds: u64) -> Option<String> {
+    let (min, max) = (MISSING_RECORD_WAIT_MIN.as_secs(), MISSING_RECORD_WAIT_MAX.as_secs());
+    (max_seconds < min).then(|| {
+        format!(
+            "{WAIT_MAX_OPTION} is {max_seconds} s, below the default minimum of {min} s: a producer of this node that has lost its consensus record may then sign before what it signed earlier is decided. The default wait ({min} to {max} s) is there to prevent that"
+        )
+    })
+}
+
 fn draw_wait(min: std::time::Duration, max: std::time::Duration) -> std::time::Duration {
     let lo = min.as_millis() as u64;
     let hi = (max.as_millis() as u64).max(lo);
@@ -1006,11 +1069,13 @@ impl Default for RecordState {
             wait: None,
             abstain_until: None,
             wait_over_pending: false,
-            wait_min: MISSING_RECORD_WAIT_MIN,
-            wait_max: MISSING_RECORD_WAIT_MAX,
+            wait_min: std::time::Duration::from_secs(WAIT_MIN_SECONDS.load(std::sync::atomic::Ordering::Relaxed)),
+            wait_max: std::time::Duration::from_secs(WAIT_MAX_SECONDS.load(std::sync::atomic::Ordering::Relaxed)),
             draw_wait,
             skip_wait: SKIP_WAIT.load(std::sync::atomic::Ordering::Relaxed),
             booting_chain: false,
+            notice: notice_on_stderr,
+            reminded: std::time::Instant::now(),
             failed: false,
             error_at: None,
             errors_held: 0,
@@ -1115,6 +1180,12 @@ impl Node {
         record.wait = None;
         // (another name did not boot the chain)
         record.booting_chain = false;
+    }
+
+    /// C++ `record_waiting`: whether this producer waits to start its
+    /// record (the "consensus-record-wait" condition of the node's status).
+    pub fn record_waiting(&self) -> bool {
+        self.cft.record.abstain_until.is_some() && self.state != crate::blocknet::ProducerState::Shutdown
     }
 
     /// C++ `may_sign_now`: whether this producer may sign now, without
@@ -1364,14 +1435,19 @@ impl Node {
                     let left = until - now;
                     let end = std::time::SystemTime::now() + left;
                     let end = end.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-                    log::warn!(
-                        target: "consensus",
-                        "No consensus record for {} on this chain: what it signed before, if anything, is not known. It signs nothing for another {} s, until about {} ({} s after it took the name), and then starts a record. If this producer has signed nothing that is still undecided and the node was started with this name, restart it with {SKIP_WAIT_OPTION} to end the wait",
+                    let text = format!(
+                        "No consensus record for {} on this chain: what it signed before, if anything, is not known. It signs nothing for another {} s, until about {} ({} s after it took the name), and then starts a record. If this producer has signed nothing that is still undecided and the node was started with this name, restart it with {SKIP_WAIT_OPTION} to end the wait. (The wait is drawn between {} and {} s: {WAIT_MIN_OPTION}, {WAIT_MAX_OPTION})",
                         self.self_,
                         left.as_secs(),
                         utc_text(end),
-                        wait.as_secs()
+                        wait.as_secs(),
+                        record.wait_min.as_secs(),
+                        record.wait_max.as_secs()
                     );
+                    log::warn!(target: "consensus", "{text}");
+                    // (see `RecordState::notice`)
+                    (record.notice)(&text);
+                    record.reminded = now;
                 }
             }
         }
@@ -1382,14 +1458,18 @@ impl Node {
     /// that wanted to sign has already found it over.
     pub(crate) fn record_next_deadline(&self) -> Option<std::time::Instant> {
         let record = &self.cft.record;
-        if !record.wait_over_pending {
+        if !record.wait_over_pending || self.state == crate::blocknet::ProducerState::Shutdown {
             return None;
         }
         let now = (record.now)();
         Some(match record.abstain_until {
             // (in the time of `Instant::now`, which the loop sleeps by; the
             // clock of the record is that one unless a test chose another)
-            Some(until) => std::time::Instant::now() + until.saturating_duration_since(now),
+            // The end of the wait, or the next reminder if that is sooner
+            Some(until) => {
+                let next = until.min(record.reminded + RECORD_REMINDER_INTERVAL);
+                std::time::Instant::now() + next.saturating_duration_since(now)
+            }
             None => std::time::Instant::now(),
         })
     }
@@ -1399,7 +1479,21 @@ impl Node {
         if !record.wait_over_pending {
             return Ok(());
         }
-        if record.abstain_until.is_some_and(|until| (record.now)() < until) {
+        if self.state == crate::blocknet::ProducerState::Shutdown {
+            return Ok(());
+        }
+        let now = (record.now)();
+        if let Some(until) = record.abstain_until.filter(|until| now < *until) {
+            // About once a minute: it still waits, and for how long
+            if now.saturating_duration_since(record.reminded) >= RECORD_REMINDER_INTERVAL {
+                record.reminded = now;
+                log::warn!(
+                    target: "consensus",
+                    "Still waiting to start the consensus record of {}: it signs nothing for another {} s. Restarting the node with {SKIP_WAIT_OPTION} ends the wait (only if this producer has signed nothing that is still undecided)",
+                    self.self_,
+                    (until - now).as_secs()
+                );
+            }
             return Ok(());
         }
         record.wait_over_pending = false;
@@ -1505,7 +1599,11 @@ impl Node {
                 return false;
             }
             self.cft.record.abstain_until = None;
-            log::info!(target: "consensus", "The wait is over: starting a consensus record for {}", self.self_);
+            log::warn!(
+                target: "consensus",
+                "The wait is over: starting a consensus record for {0}, which signs as {0} from now on",
+                self.self_
+            );
         }
         let mut record = ConsensusRecord {
             producer: self.self_,
@@ -1567,6 +1665,34 @@ mod tests {
         assert_eq!(utc_text(951_782_399), "2000-02-28T23:59:59Z");
         assert_eq!(utc_text(951_782_400), "2000-02-29T00:00:00Z");
         assert_eq!(utc_text(1_796_240_432), "2026-12-02T19:40:32Z");
+    }
+
+    /// `consensus-record-wait-min`, `consensus-record-wait-max`: what
+    /// `main` sets is what a node waits by; and what the node says when
+    /// the maximum is below the default minimum.
+    #[test]
+    fn the_bounds_of_the_wait_are_the_configured_ones() {
+        let state = RecordState::default();
+        assert_eq!((state.wait_min.as_secs(), state.wait_max.as_secs()), (300, 600));
+        set_wait_bounds(7, 9);
+        let state = RecordState::default();
+        assert_eq!((state.wait_min.as_secs(), state.wait_max.as_secs()), (7, 9));
+        for _ in 0..50 {
+            let wait = (state.draw_wait)(state.wait_min, state.wait_max);
+            assert!(wait >= state.wait_min && wait <= state.wait_max, "{wait:?}");
+        }
+        set_wait_bounds(0, 0);
+        let state = RecordState::default();
+        assert_eq!((state.draw_wait)(state.wait_min, state.wait_max), std::time::Duration::ZERO);
+        set_wait_bounds(MISSING_RECORD_WAIT_MIN.as_secs(), MISSING_RECORD_WAIT_MAX.as_secs());
+
+        assert_eq!(short_wait_warning(600), None);
+        assert_eq!(short_wait_warning(300), None);
+        assert_eq!(
+            short_wait_warning(299).as_deref(),
+            Some("consensus-record-wait-max is 299 s, below the default minimum of 300 s: a producer of this node that has lost its consensus record may then sign before what it signed earlier is decided. The default wait (300 to 600 s) is there to prevent that")
+        );
+        assert!(short_wait_warning(0).is_some());
     }
 
     #[test]
@@ -1960,7 +2086,8 @@ mod tests {
                      this node cannot know what it must not sign again, so it does not start. If you \
                      have an intact copy of the file that is at least as new as the last time this node \
                      ran as a producer, put it back. Otherwise move the file away and start the node: its \
-                     producer then signs nothing for a time between 5 and 10 minutes, drawn at random, \
+                     producer then signs nothing for a time between 5 and 10 minutes (unless \
+                     consensus-record-wait-min and consensus-record-wait-max say otherwise), drawn at random, \
                      counted from the start, and then keeps a new record. The wait is there so that \
                      whatever this producer signed before has been decided or has timed out. Only if you \
                      know that nothing it signed in the current term (CFT) or view (BFT) is still \

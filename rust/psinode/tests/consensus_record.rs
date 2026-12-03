@@ -45,6 +45,13 @@ thread_local! {
     static AHEAD: Cell<Duration> = const { Cell::new(Duration::ZERO) };
     /// The wait that the node of this test draws, if the test chooses it.
     static WAIT: Cell<Option<Duration>> = const { Cell::new(None) };
+    /// What the node of this test wrote to standard error about its wait
+    /// (`RecordState::notice`): kept here instead.
+    static NOTICES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn notices() -> Vec<String> {
+    NOTICES.with(|n| n.borrow().clone())
 }
 
 /// The steady clock of the node: one that a test can move.
@@ -144,6 +151,7 @@ struct Script {
 fn configure(node: &mut Node, skip_wait: bool) {
     node.cft.record.skip_wait = skip_wait;
     node.cft.record.now = test_now;
+    node.cft.record.notice = |text| NOTICES.with(|n| n.borrow_mut().push(text.to_string()));
     if WAIT.with(Cell::get).is_some() {
         node.cft.record.draw_wait = |_, _| WAIT.with(Cell::get).unwrap();
     }
@@ -834,7 +842,8 @@ fn a_producer_whose_record_is_lost_signs_nothing_at_first() {
     assert!(!script.waiting());
     assert!(common::logged()
         .iter()
-        .any(|(level, _, text)| *level == log::Level::Info && text == "The wait is over: starting a consensus record for b"));
+        .any(|(level, _, text)| *level == log::Level::Warn
+            && text == "The wait is over: starting a consensus record for b, which signs as b from now on"));
     assert_eq!(script.my_view_change().term, 2);
     assert!(peek(&script.record_file()).find(account("b")).is_some());
     let b3 = block(&id2, 4, 2, "c", 0);
@@ -1171,7 +1180,7 @@ fn the_wait_of_a_producer_without_a_record() {
         .unwrap();
     assert!(text.contains("It signs nothing for another 6 s, until about 20"), "{text}");
     assert!(
-        text.ends_with("Z (6 s after it took the name), and then starts a record. If this producer has signed nothing that is still undecided and the node was started with this name, restart it with --skip-consensus-record-wait to end the wait"),
+        text.ends_with("Z (6 s after it took the name), and then starts a record. If this producer has signed nothing that is still undecided and the node was started with this name, restart it with --skip-consensus-record-wait to end the wait. (The wait is drawn between 5 and 10 s: consensus-record-wait-min, consensus-record-wait-max)"),
         "{text}"
     );
 
@@ -1197,7 +1206,8 @@ fn the_wait_of_a_producer_without_a_record() {
     assert!(!script.waiting());
     assert!(common::logged()
         .iter()
-        .any(|(level, _, text)| *level == log::Level::Info && text == "The wait is over: starting a consensus record for b"));
+        .any(|(level, _, text)| *level == log::Level::Warn
+            && text == "The wait is over: starting a consensus record for b, which signs as b from now on"));
     // The timer then does what follows the wait: the view is announced
     assert!(script.node().cft.record.wait_over_pending);
     script.deadline();
@@ -1629,6 +1639,115 @@ fn the_state_checksum_is_not_signed_while_the_producer_may_not_sign() {
     let mut script = Script::new_unwritable(bft_genesis());
     assert!(!script.node().may_sign_now());
     assert_eq!(script.node().chain.me(), AccountNumber::default());
+}
+
+// ---- The wait is visible ----
+
+fn reminders() -> Vec<String> {
+    common::logged()
+        .into_iter()
+        .filter(|(level, _, text)| *level == log::Level::Warn && text.starts_with("Still waiting to start the consensus record of "))
+        .map(|(_, _, text)| text)
+        .collect()
+}
+
+/// A producer that waits looks hung. Its operator is told when the wait
+/// starts (also on standard error, whatever the loggers are), about once a
+/// minute while it lasts, and when it ends; and no longer when the node
+/// does not wait any more.
+#[test]
+fn the_wait_of_a_producer_without_a_record_is_told_to_its_operator() {
+    let mut script = Script::new_waiting(bft_genesis(), secs(200));
+    assert!(script.waiting());
+    assert!(script.node().record_waiting());
+    // Once, on standard error: the delay, the reason, and the option
+    let told = notices();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+        told[0].starts_with("No consensus record for b on this chain: what it signed before, if anything, is not known. It signs nothing for another 200 s, until about "),
+        "{}",
+        told[0]
+    );
+    assert!(
+        told[0].ends_with("restart it with --skip-consensus-record-wait to end the wait. (The wait is drawn between 300 and 600 s: consensus-record-wait-min, consensus-record-wait-max)"),
+        "{}",
+        told[0]
+    );
+    // (the log has the same line)
+    assert!(common::logged().iter().any(|(level, _, text)| *level == log::Level::Warn && *text == told[0]));
+
+    // About once a minute, with the time that is left
+    pass(secs(59));
+    script.deadline();
+    assert!(reminders().is_empty());
+    pass(secs(2));
+    script.deadline();
+    assert_eq!(
+        reminders(),
+        ["Still waiting to start the consensus record of b: it signs nothing for another 139 s. Restarting the node with --skip-consensus-record-wait ends the wait (only if this producer has signed nothing that is still undecided)"]
+    );
+    // (a timer that runs more often says it no more often)
+    script.deadline();
+    pass(secs(30));
+    script.deadline();
+    assert_eq!(reminders().len(), 1);
+    pass(secs(30));
+    script.deadline();
+    pass(secs(60));
+    script.deadline();
+    assert_eq!(reminders().len(), 3);
+    assert!(reminders()[2].contains("for another 19 s"), "{}", reminders()[2]);
+    assert_eq!(notices().len(), 1);
+    assert!(script.node().record_waiting());
+
+    // The wait ends: said once, and nothing after that
+    pass(secs(20));
+    script.deadline();
+    assert!(!script.waiting());
+    assert!(!script.node().record_waiting());
+    let over = |logged: &[(log::Level, String, String)]| {
+        logged
+            .iter()
+            .filter(|(level, _, text)| {
+                *level == log::Level::Warn && text == "The wait is over: starting a consensus record for b, which signs as b from now on"
+            })
+            .count()
+    };
+    assert_eq!(over(&common::logged()), 1);
+    pass(secs(180));
+    script.deadline();
+    assert_eq!(reminders().len(), 3);
+    assert_eq!(notices().len(), 1);
+
+    // A node that is given a name with a record while it waits is told no
+    // more; nor one that is shutting down
+    script.node().set_producer_id(account("c")).unwrap();
+    assert!(script.waiting());
+    assert_eq!(notices().len(), 2);
+    assert!(notices()[1].starts_with("No consensus record for c on this chain"));
+    pass(secs(61));
+    script.deadline();
+    assert_eq!(reminders().len(), 4);
+    script.node().set_producer_id(account("b")).unwrap();
+    assert!(!script.waiting());
+    assert!(!script.node().record_waiting());
+    pass(secs(180));
+    script.deadline();
+    assert_eq!(reminders().len(), 4);
+    script.node().set_producer_id(account("d")).unwrap();
+    assert!(script.waiting());
+    pass(secs(61));
+    script.deadline();
+    assert_eq!(reminders().len(), 5);
+    script.node().async_shutdown();
+    assert!(!script.node().record_waiting());
+    // (within the wait of d, 200 s)
+    pass(secs(100));
+    script.deadline();
+    assert!(script.waiting());
+    assert_eq!(reminders().len(), 5);
+    assert_eq!(notices().len(), 3);
+    assert_eq!(over(&common::logged()), 1);
 }
 
 /// Every message that asks for a signature tries the store again. The

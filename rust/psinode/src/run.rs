@@ -439,6 +439,15 @@ async fn event_loop(
         // it comes from (a posted run of r-transact, a block a peer sent);
         // what it queues leaves with the actions below, to peers of either
         // link.
+        // "consensus-record-wait" in /native/admin/status
+        // (consensus_record.rs, "The wait is visible")
+        if let Some(http) = &http {
+            let waiting = node.record_waiting();
+            let mut status = http.node.config.status.borrow_mut();
+            if status.record_wait != waiting {
+                status.record_wait = waiting;
+            }
+        }
         let step = match step {
             Ok(exit) => match node.flush_production() {
                 Ok(()) if node.take_production_failure() => Err(ForkError::ConsensusFailure),
