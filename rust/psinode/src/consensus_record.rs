@@ -1350,6 +1350,41 @@ mod tests {
         }
     }
 
+    /// What an update costs without a sync (the default). Not run with the
+    /// others: `cargo test -p psinode --lib cost_of_an_update -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn cost_of_an_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = ConsensusRecordStore::open(&dir.path().join(FILE_NAME)).unwrap();
+        for prepares in [3usize, 15, 67] {
+            let mut record = ConsensusRecord {
+                producer: account("alice"),
+                term: 1,
+                prepares: vec![
+                    ProducerConfirm {
+                        producer: account("bob"),
+                        signature: vec![b'x'; 64]
+                    };
+                    prepares
+                ],
+                ..Default::default()
+            };
+            store.store(&record).unwrap();
+            let count = 100_000u32;
+            let start = std::time::Instant::now();
+            for i in 0..count {
+                record.best_confirm.1 = i;
+                store.store(&record).unwrap();
+            }
+            println!(
+                "{prepares} prepares ({} bytes): {:.2} microseconds for each update",
+                encode(&[0; 32], std::slice::from_ref(&record)).len(),
+                start.elapsed().as_secs_f64() * 1e6 / f64::from(count)
+            );
+        }
+    }
+
     #[test]
     fn store() {
         let dir = tempfile::tempdir().unwrap();
