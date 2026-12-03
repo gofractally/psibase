@@ -401,7 +401,7 @@ impl App {
             }
             if self.left.contains(&(presentation.app.clone(), presentation.request.clone())) {
                 // The user walked away from this one: it waits in its app.
-                self.driver.broker.end_presentation(&presentation.app, &presentation.request);
+                self.driver.broker.presentation_undecided(&presentation.app, &presentation.request);
                 self.driver.settle();
                 continue;
             }
@@ -418,7 +418,7 @@ impl App {
                 Err(error) => {
                     crate::dev_log(&format!("{} could not be presented: {error:#}", presentation.app));
                     self.front = back;
-                    self.driver.broker.end_presentation(&presentation.app, &presentation.request);
+                    self.driver.broker.presentation_undecided(&presentation.app, &presentation.request);
                     self.driver.settle();
                 }
             }
@@ -447,14 +447,15 @@ impl App {
     }
 
     /// The user left a presented view without deciding (or another one
-    /// takes its place): back to where they were. The call that needed
-    /// the decision is delivered to the plugin once more, which says
-    /// again that the user has to decide; the request stays on its record.
+    /// takes its place): back to where they were. The caller that needed
+    /// the decision is answered with the plugin's refusal as it was (the
+    /// user has to decide); nothing is delivered to the plugin again, and
+    /// the request stays on its record.
     fn leave_presentation(&mut self) {
         if let Some((presentation, back)) = self.presenting.take() {
             self.front = back;
             self.left.insert((presentation.app.clone(), presentation.request.clone()));
-            self.driver.broker.end_presentation(&presentation.app, &presentation.request);
+            self.driver.broker.presentation_undecided(&presentation.app, &presentation.request);
             self.driver.settle();
         }
     }

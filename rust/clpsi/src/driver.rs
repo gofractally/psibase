@@ -658,7 +658,7 @@ impl Driver {
             self.answer(Answer::Dismiss);
         }
         for presentation in std::mem::take(&mut self.presentations) {
-            self.broker.end_presentation(&presentation.app, &presentation.request);
+            self.broker.presentation_undecided(&presentation.app, &presentation.request);
         }
         self.dismissed.clear();
         self.frames.clear();
@@ -1322,8 +1322,11 @@ impl Driver {
                 if !self.can_present {
                     // Nobody is there to be shown it. The request is on
                     // the plugin's record; the user decides it in that app
-                    // whenever they open it.
-                    self.broker.end_presentation(&presentation.app, &presentation.request);
+                    // whenever they open it. (Never shown: a caller that
+                    // was parked for it already is answered with the
+                    // plugin's refusal as it was; nothing is delivered to
+                    // the plugin a second time.)
+                    self.broker.presentation_undecided(&presentation.app, &presentation.request);
                     return Err(anyhow!(
                         "{}",
                         psibase_client_plugin::Error::needs_user(&presentation.app, &presentation.request, "no view can be shown now")
