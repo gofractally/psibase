@@ -4661,7 +4661,7 @@
             "unit": "PSI",
             "value": "5000",
             "placeholder": "1,250.5000",
-            "problem": "You have 1,204.5000.",
+            "problem": "You have 1,204.5000 as of block 120.",
             "optional": false,
             "choices": []
           },
@@ -4747,7 +4747,7 @@
         "bob",
         "Amount",
         "5000",
-        "You have 1,204.5000.",
+        "You have 1,204.5000 as of block 120.",
         "Token",
         "psi",
         "Memo (optional)",
@@ -4903,6 +4903,292 @@
         "Memo (optional)",
         "They may need to accept it. Until they do, you can take it back.",
         "Send"
+      ]
+    },
+    {
+      "name": "a send of more than was last heard of, while the wallet is not live: not refused",
+      "asked": {
+        "kind": "send",
+        "token": 0,
+        "token_text": "psi",
+        "account": "bob",
+        "beneficiary": "",
+        "amount": "5000",
+        "memo": "",
+        "name": "",
+        "other": "",
+        "type_text": "",
+        "tag": "",
+        "each": "",
+        "total": "",
+        "days": "",
+        "option": "",
+        "second": "",
+        "from": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "to": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "require_ack": false,
+        "from_now_on": false
+      },
+      "form": {
+        "kind": "send",
+        "title": "Send",
+        "fields": [
+          {
+            "name": "account",
+            "label": "To",
+            "unit": "",
+            "value": "bob",
+            "placeholder": "Account name",
+            "problem": "",
+            "optional": false,
+            "choices": []
+          },
+          {
+            "name": "amount",
+            "label": "Amount",
+            "unit": "PSI",
+            "value": "5000",
+            "placeholder": "1,250.5000",
+            "problem": "",
+            "optional": false,
+            "choices": []
+          },
+          {
+            "name": "token",
+            "label": "Token",
+            "unit": "",
+            "value": "psi",
+            "placeholder": "Symbol or number",
+            "problem": "",
+            "optional": true,
+            "choices": [
+              {
+                "value": "psi",
+                "label": "PSI · 1,204.5000"
+              },
+              {
+                "value": "3",
+                "label": "Token #3 · 7"
+              }
+            ]
+          },
+          {
+            "name": "memo",
+            "label": "Memo (optional)",
+            "unit": "",
+            "value": "",
+            "placeholder": "",
+            "problem": "",
+            "optional": true,
+            "choices": []
+          }
+        ],
+        "note": "They may need to accept it. Until they do, you can take it back.",
+        "caution": "",
+        "problem": "",
+        "confirm": [],
+        "action": "Send",
+        "doing": "Sending",
+        "done": "Sent",
+        "failed": "Could not send",
+        "ready": true,
+        "draft": {
+          "kind": "send",
+          "token": 1,
+          "token_text": "psi",
+          "account": "bob",
+          "beneficiary": "",
+          "amount": "5000.0000",
+          "memo": "",
+          "name": "",
+          "other": "",
+          "type_text": "",
+          "tag": "",
+          "each": "",
+          "total": "",
+          "days": "",
+          "option": "",
+          "second": "",
+          "from": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "to": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "require_ack": false,
+          "from_now_on": false
+        },
+        "offers": [],
+        "names": []
+      },
+      "says": [
+        "Send",
+        "To",
+        "bob",
+        "Amount",
+        "5000",
+        "Token",
+        "psi",
+        "Memo (optional)",
+        "They may need to accept it. Until they do, you can take it back.",
+        "Send"
+      ]
+    },
+    {
+      "name": "a burn of more than was last heard of, while the wallet is not live: not refused",
+      "asked": {
+        "kind": "burn",
+        "token": 0,
+        "token_text": "psi",
+        "account": "",
+        "beneficiary": "",
+        "amount": "5000",
+        "memo": "",
+        "name": "",
+        "other": "",
+        "type_text": "",
+        "tag": "",
+        "each": "",
+        "total": "",
+        "days": "",
+        "option": "",
+        "second": "",
+        "from": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "to": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "require_ack": false,
+        "from_now_on": false
+      },
+      "form": {
+        "kind": "burn",
+        "title": "Burn",
+        "fields": [
+          {
+            "name": "amount",
+            "label": "Amount",
+            "unit": "PSI",
+            "value": "5000",
+            "placeholder": "1,250.5000",
+            "problem": "",
+            "optional": false,
+            "choices": []
+          },
+          {
+            "name": "token",
+            "label": "Token",
+            "unit": "",
+            "value": "psi",
+            "placeholder": "Symbol or number",
+            "problem": "",
+            "optional": false,
+            "choices": [
+              {
+                "value": "psi",
+                "label": "PSI · 1,204.5000"
+              },
+              {
+                "value": "3",
+                "label": "Token #3 · 7"
+              }
+            ]
+          },
+          {
+            "name": "memo",
+            "label": "Memo (optional)",
+            "unit": "",
+            "value": "",
+            "placeholder": "",
+            "problem": "",
+            "optional": true,
+            "choices": []
+          }
+        ],
+        "note": "Burned tokens are gone for good.",
+        "caution": "",
+        "problem": "",
+        "confirm": [],
+        "action": "Burn for good",
+        "doing": "Burning",
+        "done": "Burned",
+        "failed": "Could not burn",
+        "ready": true,
+        "draft": {
+          "kind": "burn",
+          "token": 1,
+          "token_text": "psi",
+          "account": "",
+          "beneficiary": "",
+          "amount": "5000.0000",
+          "memo": "",
+          "name": "",
+          "other": "",
+          "type_text": "",
+          "tag": "",
+          "each": "",
+          "total": "",
+          "days": "",
+          "option": "",
+          "second": "",
+          "from": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "to": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "require_ack": false,
+          "from_now_on": false
+        },
+        "offers": [],
+        "names": []
+      },
+      "says": [
+        "Burn",
+        "Amount",
+        "5000",
+        "Token",
+        "psi",
+        "Memo (optional)",
+        "Burned tokens are gone for good.",
+        "Burn for good"
       ]
     },
     {
@@ -8586,7 +8872,7 @@
         ],
         "note": "With: the account that will keep it for you. Type: the number of its kind of account.",
         "caution": "",
-        "problem": "@exchange has not opened this holding to deposits of PSI.",
+        "problem": "@exchange has not opened this holding to deposits of PSI as of block 120.",
         "confirm": [],
         "action": "Deposit",
         "doing": "Depositing",
@@ -8634,7 +8920,7 @@
       },
       "says": [
         "Deposit",
-        "@exchange has not opened this holding to deposits of PSI."
+        "@exchange has not opened this holding to deposits of PSI as of block 120."
       ]
     },
     {
@@ -8683,7 +8969,7 @@
             "unit": "PSI",
             "value": "10",
             "placeholder": "1,250.5000",
-            "problem": "You have 0.0000.",
+            "problem": "You have 0.0000 as of block 120.",
             "optional": false,
             "choices": []
           },
@@ -8739,7 +9025,7 @@
         ],
         "note": "It stays yours while @exchange holds it, and @exchange can move it as its own rules say. What it still holds you can take back here, in part or in full.",
         "caution": "",
-        "problem": "You have no PSI.",
+        "problem": "You have no PSI as of block 120.",
         "confirm": [],
         "action": "Deposit",
         "doing": "Depositing",
@@ -8787,7 +9073,7 @@
       },
       "says": [
         "Deposit",
-        "You have no PSI."
+        "You have no PSI as of block 120."
       ]
     },
     {
@@ -8836,7 +9122,7 @@
             "unit": "PSI",
             "value": "5000",
             "placeholder": "1,250.5000",
-            "problem": "You have 1,204.5000.",
+            "problem": "You have 1,204.5000 as of block 120.",
             "optional": false,
             "choices": []
           },
@@ -8942,7 +9228,7 @@
         "Deposit",
         "Amount",
         "5000",
-        "You have 1,204.5000.",
+        "You have 1,204.5000 as of block 120.",
         "Token",
         "psi",
         "With",
@@ -8951,6 +9237,334 @@
         "16",
         "Memo (optional)",
         "It stays yours while @exchange holds it, and @exchange can move it as its own rules say. What it still holds you can take back here, in part or in full.",
+        "Read the name before you deposit: @exchange. Anyone can make an account with a name close to one you know.",
+        "Deposit"
+      ]
+    },
+    {
+      "name": "a deposit of a token none was last heard of, while the wallet is not live: not refused",
+      "asked": {
+        "kind": "deposit",
+        "token": 0,
+        "token_text": "psi",
+        "account": "exchange",
+        "beneficiary": "",
+        "amount": "10",
+        "memo": "",
+        "name": "",
+        "other": "",
+        "type_text": "16",
+        "tag": "",
+        "each": "",
+        "total": "",
+        "days": "",
+        "option": "",
+        "second": "",
+        "from": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "to": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "require_ack": false,
+        "from_now_on": false
+      },
+      "form": {
+        "kind": "deposit",
+        "title": "Deposit",
+        "fields": [
+          {
+            "name": "amount",
+            "label": "Amount",
+            "unit": "PSI",
+            "value": "10",
+            "placeholder": "1,250.5000",
+            "problem": "",
+            "optional": false,
+            "choices": []
+          },
+          {
+            "name": "token",
+            "label": "Token",
+            "unit": "",
+            "value": "psi",
+            "placeholder": "Symbol or number",
+            "problem": "",
+            "optional": false,
+            "choices": [
+              {
+                "value": "psi",
+                "label": "PSI · 1,204.5000"
+              },
+              {
+                "value": "3",
+                "label": "Token #3 · 7"
+              }
+            ]
+          },
+          {
+            "name": "account",
+            "label": "With",
+            "unit": "",
+            "value": "exchange",
+            "placeholder": "Account name",
+            "problem": "",
+            "optional": false,
+            "choices": []
+          },
+          {
+            "name": "type",
+            "label": "Type",
+            "unit": "",
+            "value": "16",
+            "placeholder": "16",
+            "problem": "",
+            "optional": false,
+            "choices": []
+          },
+          {
+            "name": "memo",
+            "label": "Memo (optional)",
+            "unit": "",
+            "value": "",
+            "placeholder": "",
+            "problem": "",
+            "optional": true,
+            "choices": []
+          }
+        ],
+        "note": "It stays yours while @exchange holds it, and @exchange can move it as its own rules say. What it still holds you can take back here, in part or in full.",
+        "caution": "Read the name before you deposit: @exchange. Anyone can make an account with a name close to one you know.",
+        "problem": "",
+        "confirm": [],
+        "action": "Deposit",
+        "doing": "Depositing",
+        "done": "Deposited",
+        "failed": "Could not deposit",
+        "ready": true,
+        "draft": {
+          "kind": "deposit",
+          "token": 1,
+          "token_text": "psi",
+          "account": "exchange",
+          "beneficiary": "",
+          "amount": "10.0000",
+          "memo": "",
+          "name": "",
+          "other": "",
+          "type_text": "16",
+          "tag": "",
+          "each": "",
+          "total": "",
+          "days": "",
+          "option": "",
+          "second": "",
+          "from": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "to": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "require_ack": false,
+          "from_now_on": false
+        },
+        "offers": [],
+        "names": [
+          "exchange"
+        ]
+      },
+      "says": [
+        "Deposit",
+        "Amount",
+        "10",
+        "Token",
+        "psi",
+        "With",
+        "exchange",
+        "Type",
+        "16",
+        "Memo (optional)",
+        "It stays yours while @exchange holds it, and @exchange can move it as its own rules say. What it still holds you can take back here, in part or in full.",
+        "Read the name before you deposit: @exchange. Anyone can make an account with a name close to one you know.",
+        "Deposit"
+      ]
+    },
+    {
+      "name": "a deposit the keeper did not take when last read, with no block to say when: not refused",
+      "asked": {
+        "kind": "deposit",
+        "token": 0,
+        "token_text": "psi",
+        "account": "exchange",
+        "beneficiary": "",
+        "amount": "10",
+        "memo": "",
+        "name": "",
+        "other": "",
+        "type_text": "16",
+        "tag": "",
+        "each": "",
+        "total": "",
+        "days": "",
+        "option": "",
+        "second": "",
+        "from": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "to": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "require_ack": false,
+        "from_now_on": false
+      },
+      "form": {
+        "kind": "deposit",
+        "title": "Deposit",
+        "fields": [
+          {
+            "name": "amount",
+            "label": "Amount",
+            "unit": "PSI",
+            "value": "10",
+            "placeholder": "1,250.5000",
+            "problem": "",
+            "optional": false,
+            "choices": []
+          },
+          {
+            "name": "token",
+            "label": "Token",
+            "unit": "",
+            "value": "psi",
+            "placeholder": "Symbol or number",
+            "problem": "",
+            "optional": false,
+            "choices": [
+              {
+                "value": "psi",
+                "label": "PSI · 1,204.5000"
+              },
+              {
+                "value": "3",
+                "label": "Token #3 · 7"
+              }
+            ]
+          },
+          {
+            "name": "account",
+            "label": "With",
+            "unit": "",
+            "value": "exchange",
+            "placeholder": "Account name",
+            "problem": "",
+            "optional": false,
+            "choices": []
+          },
+          {
+            "name": "type",
+            "label": "Type",
+            "unit": "",
+            "value": "16",
+            "placeholder": "16",
+            "problem": "",
+            "optional": false,
+            "choices": []
+          },
+          {
+            "name": "memo",
+            "label": "Memo (optional)",
+            "unit": "",
+            "value": "",
+            "placeholder": "",
+            "problem": "",
+            "optional": true,
+            "choices": []
+          }
+        ],
+        "note": "With: the account that will keep it for you. Type: the number of its kind of account.",
+        "caution": "Read the name before you deposit: @exchange. Anyone can make an account with a name close to one you know.",
+        "problem": "",
+        "confirm": [],
+        "action": "Deposit",
+        "doing": "Depositing",
+        "done": "Deposited",
+        "failed": "Could not deposit",
+        "ready": true,
+        "draft": {
+          "kind": "deposit",
+          "token": 1,
+          "token_text": "psi",
+          "account": "exchange",
+          "beneficiary": "",
+          "amount": "10.0000",
+          "memo": "",
+          "name": "",
+          "other": "",
+          "type_text": "16",
+          "tag": "",
+          "each": "",
+          "total": "",
+          "days": "",
+          "option": "",
+          "second": "",
+          "from": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "to": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "require_ack": false,
+          "from_now_on": false
+        },
+        "offers": [],
+        "names": [
+          "exchange"
+        ]
+      },
+      "says": [
+        "Deposit",
+        "Amount",
+        "10",
+        "Token",
+        "psi",
+        "With",
+        "exchange",
+        "Type",
+        "16",
+        "Memo (optional)",
+        "With: the account that will keep it for you. Type: the number of its kind of account.",
         "Read the name before you deposit: @exchange. Anyone can make an account with a name close to one you know.",
         "Deposit"
       ]
@@ -9811,7 +10425,7 @@
             "unit": "PSI",
             "value": "20",
             "placeholder": "1,250.5000",
-            "problem": "@exchange holds 12.5000 for you.",
+            "problem": "@exchange holds 12.5000 for you as of block 120.",
             "optional": false,
             "choices": []
           },
@@ -9908,7 +10522,7 @@
         "Withdraw",
         "Amount",
         "20",
-        "@exchange holds 12.5000 for you.",
+        "@exchange holds 12.5000 for you as of block 120.",
         "Token",
         "psi",
         "From",
@@ -10120,7 +10734,7 @@
             "unit": "PSI",
             "value": "1",
             "placeholder": "1,250.5000",
-            "problem": "@exchange holds 0.0000 for you.",
+            "problem": "@exchange holds 0.0000 for you as of block 120.",
             "optional": false,
             "choices": []
           },
@@ -10167,7 +10781,7 @@
         ],
         "note": "From: the account that keeps it for you. It comes back into your balance.",
         "caution": "",
-        "problem": "@exchange holds no PSI for you there.",
+        "problem": "@exchange holds no PSI for you there as of block 120.",
         "confirm": [],
         "action": "Withdraw",
         "doing": "Withdrawing",
@@ -10215,7 +10829,7 @@
       },
       "says": [
         "Withdraw",
-        "@exchange holds no PSI for you there."
+        "@exchange holds no PSI for you there as of block 120."
       ]
     },
     {
@@ -10311,7 +10925,7 @@
         ],
         "note": "From: the account that keeps it for you. It comes back into your balance.",
         "caution": "",
-        "problem": "Only @exchange can move what it holds for you there. You cannot take it back yourself.",
+        "problem": "Only @exchange can move what it holds for you there as of block 120. You cannot take it back yourself.",
         "confirm": [],
         "action": "Withdraw",
         "doing": "Withdrawing",
@@ -10359,7 +10973,469 @@
       },
       "says": [
         "Withdraw",
-        "Only @exchange can move what it holds for you there. You cannot take it back yourself."
+        "Only @exchange can move what it holds for you there as of block 120. You cannot take it back yourself."
+      ]
+    },
+    {
+      "name": "a withdrawal of more than was read, with no block to say when: not refused",
+      "asked": {
+        "kind": "withdraw",
+        "token": 0,
+        "token_text": "psi",
+        "account": "exchange",
+        "beneficiary": "",
+        "amount": "20",
+        "memo": "",
+        "name": "",
+        "other": "",
+        "type_text": "16",
+        "tag": "",
+        "each": "",
+        "total": "",
+        "days": "",
+        "option": "",
+        "second": "",
+        "from": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "to": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "require_ack": false,
+        "from_now_on": false
+      },
+      "form": {
+        "kind": "withdraw",
+        "title": "Withdraw",
+        "fields": [
+          {
+            "name": "amount",
+            "label": "Amount",
+            "unit": "PSI",
+            "value": "20",
+            "placeholder": "1,250.5000",
+            "problem": "",
+            "optional": false,
+            "choices": []
+          },
+          {
+            "name": "token",
+            "label": "Token",
+            "unit": "",
+            "value": "psi",
+            "placeholder": "Symbol or number",
+            "problem": "",
+            "optional": false,
+            "choices": []
+          },
+          {
+            "name": "account",
+            "label": "From",
+            "unit": "",
+            "value": "exchange",
+            "placeholder": "Account name",
+            "problem": "",
+            "optional": false,
+            "choices": []
+          },
+          {
+            "name": "type",
+            "label": "Type",
+            "unit": "",
+            "value": "16",
+            "placeholder": "16",
+            "problem": "",
+            "optional": false,
+            "choices": []
+          },
+          {
+            "name": "tag",
+            "label": "Tag",
+            "unit": "",
+            "value": "",
+            "placeholder": "",
+            "problem": "",
+            "optional": true,
+            "choices": []
+          }
+        ],
+        "note": "From: the account that keeps it for you. It comes back into your balance.",
+        "caution": "",
+        "problem": "",
+        "confirm": [],
+        "action": "Withdraw",
+        "doing": "Withdrawing",
+        "done": "It is in your balance",
+        "failed": "Could not withdraw",
+        "ready": true,
+        "draft": {
+          "kind": "withdraw",
+          "token": 1,
+          "token_text": "psi",
+          "account": "exchange",
+          "beneficiary": "",
+          "amount": "20.0000",
+          "memo": "",
+          "name": "",
+          "other": "",
+          "type_text": "16",
+          "tag": "",
+          "each": "",
+          "total": "",
+          "days": "",
+          "option": "",
+          "second": "",
+          "from": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "to": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "require_ack": false,
+          "from_now_on": false
+        },
+        "offers": [],
+        "names": [
+          "exchange"
+        ]
+      },
+      "says": [
+        "Withdraw",
+        "Amount",
+        "20",
+        "Token",
+        "psi",
+        "From",
+        "exchange",
+        "Type",
+        "16",
+        "Tag",
+        "From: the account that keeps it for you. It comes back into your balance.",
+        "Withdraw"
+      ]
+    },
+    {
+      "name": "a withdrawal where nothing was read, with no block to say when: not refused",
+      "asked": {
+        "kind": "withdraw",
+        "token": 0,
+        "token_text": "psi",
+        "account": "exchange",
+        "beneficiary": "",
+        "amount": "1",
+        "memo": "",
+        "name": "",
+        "other": "",
+        "type_text": "16",
+        "tag": "",
+        "each": "",
+        "total": "",
+        "days": "",
+        "option": "",
+        "second": "",
+        "from": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "to": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "require_ack": false,
+        "from_now_on": false
+      },
+      "form": {
+        "kind": "withdraw",
+        "title": "Withdraw",
+        "fields": [
+          {
+            "name": "amount",
+            "label": "Amount",
+            "unit": "PSI",
+            "value": "1",
+            "placeholder": "1,250.5000",
+            "problem": "",
+            "optional": false,
+            "choices": []
+          },
+          {
+            "name": "token",
+            "label": "Token",
+            "unit": "",
+            "value": "psi",
+            "placeholder": "Symbol or number",
+            "problem": "",
+            "optional": false,
+            "choices": []
+          },
+          {
+            "name": "account",
+            "label": "From",
+            "unit": "",
+            "value": "exchange",
+            "placeholder": "Account name",
+            "problem": "",
+            "optional": false,
+            "choices": []
+          },
+          {
+            "name": "type",
+            "label": "Type",
+            "unit": "",
+            "value": "16",
+            "placeholder": "16",
+            "problem": "",
+            "optional": false,
+            "choices": []
+          },
+          {
+            "name": "tag",
+            "label": "Tag",
+            "unit": "",
+            "value": "",
+            "placeholder": "",
+            "problem": "",
+            "optional": true,
+            "choices": []
+          }
+        ],
+        "note": "From: the account that keeps it for you. It comes back into your balance.",
+        "caution": "",
+        "problem": "",
+        "confirm": [],
+        "action": "Withdraw",
+        "doing": "Withdrawing",
+        "done": "It is in your balance",
+        "failed": "Could not withdraw",
+        "ready": true,
+        "draft": {
+          "kind": "withdraw",
+          "token": 1,
+          "token_text": "psi",
+          "account": "exchange",
+          "beneficiary": "",
+          "amount": "1.0000",
+          "memo": "",
+          "name": "",
+          "other": "",
+          "type_text": "16",
+          "tag": "",
+          "each": "",
+          "total": "",
+          "days": "",
+          "option": "",
+          "second": "",
+          "from": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "to": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "require_ack": false,
+          "from_now_on": false
+        },
+        "offers": [],
+        "names": [
+          "exchange"
+        ]
+      },
+      "says": [
+        "Withdraw",
+        "Amount",
+        "1",
+        "Token",
+        "psi",
+        "From",
+        "exchange",
+        "Type",
+        "16",
+        "Tag",
+        "From: the account that keeps it for you. It comes back into your balance.",
+        "Withdraw"
+      ]
+    },
+    {
+      "name": "a withdrawal read at a block the wallet is already past: not refused",
+      "asked": {
+        "kind": "withdraw",
+        "token": 0,
+        "token_text": "psi",
+        "account": "exchange",
+        "beneficiary": "",
+        "amount": "20",
+        "memo": "",
+        "name": "",
+        "other": "",
+        "type_text": "16",
+        "tag": "",
+        "each": "",
+        "total": "",
+        "days": "",
+        "option": "",
+        "second": "",
+        "from": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "to": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "require_ack": false,
+        "from_now_on": false
+      },
+      "form": {
+        "kind": "withdraw",
+        "title": "Withdraw",
+        "fields": [
+          {
+            "name": "amount",
+            "label": "Amount",
+            "unit": "PSI",
+            "value": "20",
+            "placeholder": "1,250.5000",
+            "problem": "",
+            "optional": false,
+            "choices": []
+          },
+          {
+            "name": "token",
+            "label": "Token",
+            "unit": "",
+            "value": "psi",
+            "placeholder": "Symbol or number",
+            "problem": "",
+            "optional": false,
+            "choices": []
+          },
+          {
+            "name": "account",
+            "label": "From",
+            "unit": "",
+            "value": "exchange",
+            "placeholder": "Account name",
+            "problem": "",
+            "optional": false,
+            "choices": []
+          },
+          {
+            "name": "type",
+            "label": "Type",
+            "unit": "",
+            "value": "16",
+            "placeholder": "16",
+            "problem": "",
+            "optional": false,
+            "choices": []
+          },
+          {
+            "name": "tag",
+            "label": "Tag",
+            "unit": "",
+            "value": "",
+            "placeholder": "",
+            "problem": "",
+            "optional": true,
+            "choices": []
+          }
+        ],
+        "note": "From: the account that keeps it for you. It comes back into your balance.",
+        "caution": "",
+        "problem": "",
+        "confirm": [],
+        "action": "Withdraw",
+        "doing": "Withdrawing",
+        "done": "It is in your balance",
+        "failed": "Could not withdraw",
+        "ready": true,
+        "draft": {
+          "kind": "withdraw",
+          "token": 1,
+          "token_text": "psi",
+          "account": "exchange",
+          "beneficiary": "",
+          "amount": "20.0000",
+          "memo": "",
+          "name": "",
+          "other": "",
+          "type_text": "16",
+          "tag": "",
+          "each": "",
+          "total": "",
+          "days": "",
+          "option": "",
+          "second": "",
+          "from": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "to": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "require_ack": false,
+          "from_now_on": false
+        },
+        "offers": [],
+        "names": [
+          "exchange"
+        ]
+      },
+      "says": [
+        "Withdraw",
+        "Amount",
+        "20",
+        "Token",
+        "psi",
+        "From",
+        "exchange",
+        "Type",
+        "16",
+        "Tag",
+        "From: the account that keeps it for you. It comes back into your balance.",
+        "Withdraw"
       ]
     },
     {
@@ -11146,7 +12222,7 @@
             "unit": "PSI",
             "value": "300",
             "placeholder": "1,250.5000",
-            "problem": "There is 250.0000 there.",
+            "problem": "There is 250.0000 there as of block 120.",
             "optional": false,
             "choices": []
           }
@@ -11207,9 +12283,288 @@
         "psi",
         "Amount",
         "300",
-        "There is 250.0000 there.",
+        "There is 250.0000 there as of block 120.",
         "Both are yours, of the same token. An empty name is your balance.",
         "Move"
+      ]
+    },
+    {
+      "name": "between two sub-accounts, more than was last heard of, while the wallet is not live: not refused",
+      "asked": {
+        "kind": "move",
+        "token": 0,
+        "token_text": "psi",
+        "account": "",
+        "beneficiary": "",
+        "amount": "300",
+        "memo": "",
+        "name": "savings",
+        "other": "spare",
+        "type_text": "",
+        "tag": "",
+        "each": "",
+        "total": "",
+        "days": "",
+        "option": "",
+        "second": "",
+        "from": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "to": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "require_ack": false,
+        "from_now_on": false
+      },
+      "form": {
+        "kind": "move",
+        "title": "Move between your accounts",
+        "fields": [
+          {
+            "name": "name",
+            "label": "From",
+            "unit": "",
+            "value": "savings",
+            "placeholder": "",
+            "problem": "",
+            "optional": true,
+            "choices": []
+          },
+          {
+            "name": "other",
+            "label": "To",
+            "unit": "",
+            "value": "spare",
+            "placeholder": "",
+            "problem": "",
+            "optional": true,
+            "choices": []
+          },
+          {
+            "name": "token",
+            "label": "Token",
+            "unit": "",
+            "value": "psi",
+            "placeholder": "Symbol or number",
+            "problem": "",
+            "optional": false,
+            "choices": []
+          },
+          {
+            "name": "amount",
+            "label": "Amount",
+            "unit": "PSI",
+            "value": "300",
+            "placeholder": "1,250.5000",
+            "problem": "",
+            "optional": false,
+            "choices": []
+          }
+        ],
+        "note": "Both are yours, of the same token. An empty name is your balance.",
+        "caution": "",
+        "problem": "",
+        "confirm": [],
+        "action": "Move",
+        "doing": "Moving",
+        "done": "Moved",
+        "failed": "Could not move",
+        "ready": true,
+        "draft": {
+          "kind": "move",
+          "token": 1,
+          "token_text": "psi",
+          "account": "",
+          "beneficiary": "",
+          "amount": "300.0000",
+          "memo": "",
+          "name": "savings",
+          "other": "spare",
+          "type_text": "",
+          "tag": "",
+          "each": "",
+          "total": "",
+          "days": "",
+          "option": "",
+          "second": "",
+          "from": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "to": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "require_ack": false,
+          "from_now_on": false
+        },
+        "offers": [],
+        "names": []
+      },
+      "says": [
+        "Move between your accounts",
+        "From",
+        "savings",
+        "To",
+        "spare",
+        "Token",
+        "psi",
+        "Amount",
+        "300",
+        "Both are yours, of the same token. An empty name is your balance.",
+        "Move"
+      ]
+    },
+    {
+      "name": "into a sub-account, more than was last heard of, while the wallet is not live: not refused",
+      "asked": {
+        "kind": "put-in",
+        "token": 0,
+        "token_text": "psi",
+        "account": "",
+        "beneficiary": "",
+        "amount": "5000",
+        "memo": "",
+        "name": "savings",
+        "other": "",
+        "type_text": "",
+        "tag": "",
+        "each": "",
+        "total": "",
+        "days": "",
+        "option": "",
+        "second": "",
+        "from": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "to": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "require_ack": false,
+        "from_now_on": false
+      },
+      "form": {
+        "kind": "put-in",
+        "title": "Into the sub-account",
+        "fields": [
+          {
+            "name": "name",
+            "label": "Name",
+            "unit": "",
+            "value": "savings",
+            "placeholder": "",
+            "problem": "",
+            "optional": false,
+            "choices": []
+          },
+          {
+            "name": "token",
+            "label": "Token",
+            "unit": "",
+            "value": "psi",
+            "placeholder": "Symbol or number",
+            "problem": "",
+            "optional": false,
+            "choices": [
+              {
+                "value": "psi",
+                "label": "PSI · 1,204.5000"
+              },
+              {
+                "value": "3",
+                "label": "Token #3 · 7"
+              }
+            ]
+          },
+          {
+            "name": "amount",
+            "label": "Amount",
+            "unit": "PSI",
+            "value": "5000",
+            "placeholder": "1,250.5000",
+            "problem": "",
+            "optional": false,
+            "choices": []
+          }
+        ],
+        "note": "From your balance.",
+        "caution": "",
+        "problem": "",
+        "confirm": [],
+        "action": "Put in",
+        "doing": "Moving",
+        "done": "Moved",
+        "failed": "Could not move",
+        "ready": true,
+        "draft": {
+          "kind": "put-in",
+          "token": 1,
+          "token_text": "psi",
+          "account": "",
+          "beneficiary": "",
+          "amount": "5000.0000",
+          "memo": "",
+          "name": "savings",
+          "other": "",
+          "type_text": "",
+          "tag": "",
+          "each": "",
+          "total": "",
+          "days": "",
+          "option": "",
+          "second": "",
+          "from": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "to": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "require_ack": false,
+          "from_now_on": false
+        },
+        "offers": [],
+        "names": []
+      },
+      "says": [
+        "Into the sub-account",
+        "Name",
+        "savings",
+        "Token",
+        "psi",
+        "Amount",
+        "5000",
+        "From your balance.",
+        "Put in"
       ]
     },
     {
@@ -19487,11 +20842,37 @@
         "request": 1,
         "transaction": "abababababababababababababababababababababababababababababababab",
         "block": null,
-        "text": "Token created with 4 decimals, at most 1,000,000.0000: applied (the host did not say in which block)",
+        "text": "Token created with 4 decimals, at most 1,000,000.0000: applied",
         "names": []
       },
       "says": [
-        "Token created with 4 decimals, at most 1,000,000.0000: applied (the host did not say in which block)"
+        "Token created with 4 decimals, at most 1,000,000.0000: applied"
+      ]
+    },
+    {
+      "what": "not-known",
+      "of": {
+        "done": "Sent 5.0000 PSI to @bob"
+      },
+      "record": {
+        "kind": "unknown-outcome",
+        "error": "Sent 5.0000 PSI to @bob; it is not known whether it was applied. Look at the token's activity before sending it again."
+      },
+      "says": [
+        "Sent 5.0000 PSI to @bob; it is not known whether it was applied. Look at the token's activity before sending it again."
+      ]
+    },
+    {
+      "what": "not-known",
+      "of": {
+        "done": "Accepted 1.0000 PSI from @carol"
+      },
+      "record": {
+        "kind": "unknown-outcome",
+        "error": "Accepted 1.0000 PSI from @carol; it is not known whether it was applied. Look at the token's activity before sending it again."
+      },
+      "says": [
+        "Accepted 1.0000 PSI from @carol; it is not known whether it was applied. Look at the token's activity before sending it again."
       ]
     }
   ],

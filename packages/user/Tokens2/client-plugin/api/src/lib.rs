@@ -423,12 +423,22 @@ pub struct Receipt {
     /// the plugin's tables when that block's events have come.
     pub block: Option<u32>,
     /// (Added later: trailing optionals.) What a view says of it, the same
-    /// in every view: "Sent 5.0000 PSI to @bob: applied in block 12". An
+    /// in every view: "Sent 5.0000 PSI to @bob: applied in block 12" (or
+    /// ": applied" where the host named no block). A receipt is of an
+    /// APPLIED transaction, always: what is not known to be applied is a
+    /// failure (`unknown-outcome`, see [`NOT_KNOWN`]), never a receipt. An
     /// account in it is written `@name`, and `names` lists exactly those:
     /// a view marks `@<name>` for the names listed and nothing else.
     pub text: Option<String>,
     pub names: Option<Vec<String>>,
 }
+
+/// In the sentence of a command whose outcome the host could not learn
+/// (a failure of the kind `unknown-outcome` from one of the wallet's
+/// commands): "Sent 5.0000 PSI to @bob; it is not known whether it was
+/// applied. Look at the token's activity before sending it again." A view
+/// shows a failure that has it as it is, with nothing of its own added.
+pub const NOT_KNOWN: &str = "it is not known whether it was applied";
 
 /// A payment an app took under a standing permission.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]

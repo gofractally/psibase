@@ -63,12 +63,19 @@ fn alice() -> Context {
         balance: Some("1204.5000".into()),
         state: api::state::ASK.into(),
         spendable: vec![(psi(), "1204.5000".into()), (token(3, "", 0), "7".into())],
+        // Live, and at or past its floor: what it holds has its basis.
+        basis: Some(120),
         ..Context::default()
     }
 }
 
 fn terms(takes: bool, withdrawable: bool, whole: bool, held: &str) -> Option<Result<api::CustodyTerms, String>> {
-    Some(Ok(api::CustodyTerms { takes_deposits: takes, withdrawable, whole_only: whole, opened: true, held: held.into(), block: 40 }))
+    Some(Ok(api::CustodyTerms { takes_deposits: takes, withdrawable, whole_only: whole, opened: true, held: held.into(), block: 120 }))
+}
+
+/// The same, read on a host that stamps no read: of no block that is known.
+fn terms_unstamped(takes: bool, withdrawable: bool, whole: bool, held: &str) -> Option<Result<api::CustodyTerms, String>> {
+    terms(takes, withdrawable, whole, held).map(|t| t.map(|t| api::CustodyTerms { block: 0, ..t }))
 }
 
 fn account(address: Address, t: &api::TokenInfo, amount: &str) -> AccountFacts<'static> {
@@ -329,6 +336,12 @@ fn forms() -> Vec<Value> {
     add("a send to the user's own account", send("alice", "5", "psi", ""), &a);
     add("a send of more than there is", send("bob", "5000", "psi", ""), &a);
     add("a send of zero", send("bob", "0.0000", "psi", ""), &a);
+    // What the plugin holds is only what it has HEARD: while it is not
+    // live, or is behind its own last command, nothing is refused on it
+    // and nothing is said of it. The chain's refusal is the truth.
+    let behind = Context { basis: None, ..a.clone() };
+    add("a send of more than was last heard of, while the wallet is not live: not refused", send("bob", "5000", "psi", ""), &behind);
+    add("a burn of more than was last heard of, while the wallet is not live: not refused", Draft { amount: "5000".into(), token_text: "psi".into(), ..Draft::of(kind::BURN) }, &behind);
     add("a send with a memo that is too long", send("bob", "5", "psi", &"é".repeat(41)), &a);
     add("a send of a token that does not exist", send("bob", "5", "nope", ""), &Context { token: None, balance: None, ..a.clone() });
     add("a send of what is not a token", send("bob", "5", "cf3", ""), &Context { token: None, balance: None, ..a.clone() });
@@ -351,6 +364,8 @@ fn forms() -> Vec<Value> {
     add("a deposit the keeper does not take", keeper(kind::DEPOSIT, "10"), &Context { custody: terms(false, true, false, "0.0000"), ..a.clone() });
     add("a deposit of a token the user has none of", keeper(kind::DEPOSIT, "10"), &Context { custody: terms(true, true, false, "0.0000"), balance: Some("0.0000".into()), ..a.clone() });
     add("a deposit of more than there is", keeper(kind::DEPOSIT, "5000"), &Context { custody: terms(true, true, false, "0.0000"), ..a.clone() });
+    add("a deposit of a token none was last heard of, while the wallet is not live: not refused", keeper(kind::DEPOSIT, "10"), &Context { custody: terms(true, true, false, "0.0000"), balance: Some("0.0000".into()), ..behind.clone() });
+    add("a deposit the keeper did not take when last read, with no block to say when: not refused", keeper(kind::DEPOSIT, "10"), &Context { custody: terms_unstamped(false, true, false, "0.0000"), ..a.clone() });
     add("a deposit with oneself", Draft { account: "alice".into(), ..keeper(kind::DEPOSIT, "10") }, &a);
     add("a deposit into a type that is the network's own", Draft { type_text: "2".into(), ..keeper(kind::DEPOSIT, "10") }, &a);
     add("a deposit where the keeper's terms could not be read", keeper(kind::DEPOSIT, "10"), &Context { custody: Some(Err("the node did not answer".into())), ..a.clone() });
@@ -360,6 +375,9 @@ fn forms() -> Vec<Value> {
     add("a withdrawal that leaves only all at once", keeper(kind::WITHDRAW, "1"), &Context { custody: terms(true, true, true, "3.0000"), ..a.clone() });
     add("a withdrawal where nothing is held", keeper(kind::WITHDRAW, "1"), &Context { custody: terms(true, true, false, "0.0000"), ..a.clone() });
     add("a withdrawal only the keeper can make", keeper(kind::WITHDRAW, "1"), &Context { custody: terms(true, false, false, "9.0000"), ..a.clone() });
+    add("a withdrawal of more than was read, with no block to say when: not refused", keeper(kind::WITHDRAW, "20"), &Context { custody: terms_unstamped(true, true, false, "12.5000"), ..a.clone() });
+    add("a withdrawal where nothing was read, with no block to say when: not refused", keeper(kind::WITHDRAW, "1"), &Context { custody: terms_unstamped(true, true, false, "0.0000"), ..a.clone() });
+    add("a withdrawal read at a block the wallet is already past: not refused", keeper(kind::WITHDRAW, "20"), &Context { custody: terms(true, true, false, "12.5000"), basis: Some(121), ..a.clone() });
     // Sub-accounts, and moving between the user's own accounts.
     let named = |kind_: &str, name: &str, amount: &str| Draft { name: name.into(), token_text: "psi".into(), amount: amount.into(), ..Draft::of(kind_) };
     add("a new sub-account", Draft { option: "y".into(), ..named(kind::NEW_ACCOUNT, "savings", "250") }, &a);
@@ -368,6 +386,8 @@ fn forms() -> Vec<Value> {
     add("out of a sub-account", named(kind::TAKE_OUT, "savings", "10"), &Context { from_amount: Some("250.0000".into()), ..a.clone() });
     add("between two sub-accounts, as typed", Draft { other: "spare".into(), ..named(kind::MOVE, "savings", "10") }, &Context { from_amount: Some("250.0000".into()), ..a.clone() });
     add("between two sub-accounts, more than is there", Draft { other: "spare".into(), ..named(kind::MOVE, "savings", "300") }, &Context { from_amount: Some("250.0000".into()), ..a.clone() });
+    add("between two sub-accounts, more than was last heard of, while the wallet is not live: not refused", Draft { other: "spare".into(), ..named(kind::MOVE, "savings", "300") }, &Context { from_amount: Some("250.0000".into()), ..behind.clone() });
+    add("into a sub-account, more than was last heard of, while the wallet is not live: not refused", named(kind::PUT_IN, "savings", "5000"), &behind);
     let between = |from: Address, to: Address| Draft { token: 1, from, to, amount: "10".into(), ..Draft::of(kind::MOVE) };
     add("a move from the balance into a sub-account (from rows)", between(Address::own("alice"), sub("savings", 16)), &a);
     add("a move out of a sub-account to the balance (from rows)", between(sub("savings", 16), Address::own("alice")), &Context { from_amount: Some("250.0000".into()), ..a.clone() });
@@ -536,6 +556,12 @@ fn said() -> Vec<Value> {
         let text = show::receipt_text(done, block);
         let receipt = api::Receipt { request: 1, transaction: "ab".repeat(32), block, text: Some(text.clone()), names: Some(vec![]) };
         say("receipt", json!({ "done": done, "block": block }), record(&receipt), vec![text]);
+    }
+    // A command the host gave up hearing of: a FAILURE of the kind
+    // `unknown-outcome` whose sentence is the plugin's (never a receipt).
+    for done in ["Sent 5.0000 PSI to @bob", "Accepted 1.0000 PSI from @carol"] {
+        let text = show::not_known_text(done);
+        say("not-known", json!({ "done": done }), json!({ "kind": psibase_client_plugin::kind::UNKNOWN_OUTCOME, "error": text }), vec![text.clone()]);
     }
     said
 }
