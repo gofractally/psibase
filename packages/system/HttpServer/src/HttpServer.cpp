@@ -1,9 +1,12 @@
 #include <psibase/HttpHeaders.hpp>
 #include <psibase/Rpc.hpp>
 #include <psibase/api.hpp>
+#include <psibase/base64.hpp>
+#include <psibase/crypto.hpp>
 #include <psibase/dispatch.hpp>
 #include <psibase/psibase.hpp>
 #include <psibase/webServices.hpp>
+#include <psio/json.hpp>
 #include <psio/pssz.hpp>
 #include <psio/pssz_view.hpp>
 #include <services/local/XHttp.hpp>
@@ -428,6 +431,328 @@ namespace SystemService
          return isPublicApp(app);
       }
 
+
+      // ---------------------------------------------------------------
+      // The settings store (gofractally/psibase#2376).
+      //
+      // What an account's apps keep on the node: rows of ciphertext under
+      // names the browser made, which the node can neither open nor
+      // understand. Answered here and not by a service behind a host,
+      // because only here are the host's session and the host's app known,
+      // and neither is taken from the request.
+      //
+      // Asked by the supervisor's frame alone (its origin), never by an
+      // app's own page: an app's script must not be able to delete or put
+      // back the supervisor's rows. And only with an ACCOUNT's session.
+      constexpr auto        storeHostScope   = AccountNumber{"supervisor"};
+      constexpr std::size_t storeMaxNames    = 16;
+      constexpr std::size_t storeMaxValue    = 100 * 1024 + 28;
+      constexpr std::uint32_t storeAppRows   = 64;
+      constexpr std::uint64_t storeAppBytes  = 1024 * 1024;
+      constexpr std::uint32_t storeHostRows  = 256;
+      constexpr std::uint64_t storeHostBytes = 1024 * 1024;
+
+      struct StoreRead
+      {
+         std::string              scope;
+         std::vector<std::string> names;
+         PSIO_REFLECT(StoreRead, scope, names)
+      };
+      struct StoreOp
+      {
+         std::string                name;
+         std::optional<std::string> value;     // absent: the row is removed
+         std::optional<std::string> expected;  // the SHA-256 (hex) of the value read before
+         std::optional<bool>        absent;    // true: there must be no such row
+         PSIO_REFLECT(StoreOp, name, value, expected, absent)
+      };
+      struct StoreWrite
+      {
+         std::string          scope;
+         std::vector<StoreOp> ops;
+         PSIO_REFLECT(StoreWrite, scope, ops)
+      };
+      struct StoreClear
+      {
+         std::string scope;
+         PSIO_REFLECT(StoreClear, scope)
+      };
+
+      std::optional<Checksum256> storeName(std::string_view hex)
+      {
+         if (hex.size() != 64)
+            return std::nullopt;
+         Checksum256 out;
+         for (std::size_t i = 0; i < 32; ++i)
+         {
+            auto digit = [](char c) -> int
+            {
+               if (c >= '0' && c <= '9')
+                  return c - '0';
+               if (c >= 'a' && c <= 'f')
+                  return c - 'a' + 10;
+               return -1;
+            };
+            int hi = digit(hex[2 * i]), lo = digit(hex[2 * i + 1]);
+            if (hi < 0 || lo < 0)
+               return std::nullopt;
+            out[i] = static_cast<unsigned char>(hi * 16 + lo);
+         }
+         return out;
+      }
+
+      std::string storeHex(const Checksum256& value)
+      {
+         static constexpr char digits[] = "0123456789abcdef";
+         std::string           out;
+         for (unsigned char byte : value)
+         {
+            out += digits[byte >> 4];
+            out += digits[byte & 15];
+         }
+         return out;
+      }
+
+      // The supervisor's origin for this request's network, as a browser
+      // writes it: secure, and with the port the request came on.
+      bool fromSupervisor(const HttpRequest& req)
+      {
+         auto origin = req.getHeader("origin");
+         if (!origin)
+            return false;
+         std::string root = to<XHttp>().rootHost(req.host);
+         std::string host =
+             supervisorService.str() + "." + root + std::string{hostHeaderPortSuffix(req)};
+         std::string_view o{*origin};
+         if (o.starts_with("https://"))
+            return o.substr(8) == host;
+         if (o.starts_with("http://") && o.substr(7) == host)
+            return root == "localhost" || root.ends_with(".localhost");
+         return false;
+      }
+
+      HttpReply storeReply(const HttpRequest& req,
+                           HttpStatus         status,
+                           std::string_view   body = {},
+                           std::string_view   type = "application/json")
+      {
+         std::vector<HttpHeader> headers{{"Cache-Control", "no-store"}, {"Vary", "Origin"}};
+         // Only the supervisor's page is told anything it can read.
+         if (fromSupervisor(req))
+         {
+            headers.push_back(
+                {"Access-Control-Allow-Origin", std::string{*req.getHeader("origin")}});
+            headers.push_back({"Access-Control-Allow-Credentials", "true"});
+            headers.push_back({"Access-Control-Allow-Methods", "POST, OPTIONS"});
+            headers.push_back({"Access-Control-Allow-Headers", "content-type"});
+         }
+         return HttpReply{.status      = status,
+                          .contentType = std::string{type},
+                          .body        = std::vector(body.begin(), body.end()),
+                          .headers     = std::move(headers)};
+      }
+
+      HttpReply storeError(const HttpRequest& req, HttpStatus status, std::string_view why)
+      {
+         return storeReply(req, status, "{\"error\":\"" + std::string{why} + "\"}");
+      }
+
+      // `app`: the app of the host that was asked. `user`: its session's
+      // account, if it has one.
+      HttpReply serveStore(const HttpRequest&           req,
+                           AccountNumber                app,
+                           std::optional<AccountNumber> user)
+      {
+         if (req.method == "OPTIONS")
+            return storeReply(req, HttpStatus::noContent, {}, "text/plain");
+         if (!fromSupervisor(req))
+            return storeError(req, HttpStatus::forbidden,
+                              "only the supervisor's page reads and writes what an account keeps");
+         if (req.method != "POST")
+            return storeError(req, HttpStatus::methodNotAllowed, "POST");
+         if (!user)
+            return storeError(req, HttpStatus::unauthorized,
+                              "this host has no account's session");
+         if (req.contentType != "application/json")
+            return storeError(req, HttpStatus::unsupportedMediaType, "application/json");
+
+         auto path = req.path();
+         auto body = std::span<const char>{req.body.data(), req.body.size()};
+         auto scopeOf = [&](std::string_view scope) -> std::optional<AccountNumber>
+         {
+            if (scope == "app")
+               return app;
+            if (scope == "host")
+               return storeHostScope;
+            return std::nullopt;
+         };
+
+         if (path == "/common/store/read")
+         {
+            StoreRead ask;
+            if (!psio::decode_json_checked(psio::ijson{}, body, ask).ok())
+               return storeError(req, HttpStatus::badRequest, "not a read");
+            auto scope = scopeOf(ask.scope);
+            if (!scope || ask.names.empty() || ask.names.size() > storeMaxNames)
+               return storeError(req, HttpStatus::badRequest, "a scope and 1 to 16 names");
+            std::vector<Checksum256> names;
+            for (const auto& text : ask.names)
+            {
+               auto name = storeName(text);
+               if (!name)
+                  return storeError(req, HttpStatus::badRequest, "a name is 64 hex digits");
+               names.push_back(*name);
+            }
+            std::string out = "{\"rows\":[";
+            auto        rows = HttpServer::Subjective{}.open<StoredTable>();
+            PSIBASE_SUBJECTIVE_TX
+            {
+               out = "{\"rows\":[";
+               for (std::size_t i = 0; i < names.size(); ++i)
+               {
+                  if (i)
+                     out += ',';
+                  out += "{\"name\":\"" + storeHex(names[i]) + "\",\"value\":";
+                  if (auto row = rows.get(std::tuple(*user, *scope, names[i])))
+                     out += "\"" + toBase64(row->value) + "\"}";
+                  else
+                     out += "null}";
+               }
+            }
+            out += "]}";
+            return storeReply(req, HttpStatus::ok, out);
+         }
+
+         if (path == "/common/store/write")
+         {
+            StoreWrite ask;
+            if (!psio::decode_json_checked(psio::ijson{}, body, ask).ok())
+               return storeError(req, HttpStatus::badRequest, "not a write");
+            auto scope = scopeOf(ask.scope);
+            if (!scope || ask.ops.empty() || ask.ops.size() > storeMaxNames)
+               return storeError(req, HttpStatus::badRequest, "a scope and 1 to 16 changes");
+            struct Change
+            {
+               Checksum256                      name;
+               std::optional<std::vector<char>> value;
+               std::optional<Checksum256>       expected;
+               bool                             absent = false;
+            };
+            std::vector<Change> changes;
+            for (const auto& op : ask.ops)
+            {
+               Change change;
+               auto   name = storeName(op.name);
+               if (!name)
+                  return storeError(req, HttpStatus::badRequest, "a name is 64 hex digits");
+               change.name = *name;
+               for (const auto& earlier : changes)
+                  if (earlier.name == change.name)
+                     return storeError(req, HttpStatus::badRequest, "a name twice");
+               if (op.value)
+               {
+                  if (!validateBase64(*op.value))
+                     return storeError(req, HttpStatus::badRequest, "a value is base64");
+                  change.value = fromBase64(*op.value);
+                  if (change.value->empty() || change.value->size() > storeMaxValue)
+                     return storeReply(req, HttpStatus::contentTooLarge,
+                                       "{\"error\":\"a value is 1 byte to 102428\"}");
+               }
+               change.absent = op.absent.value_or(false);
+               if (op.expected)
+               {
+                  change.expected = storeName(*op.expected);
+                  if (!change.expected || change.absent)
+                     return storeError(req, HttpStatus::badRequest,
+                                       "expected is 64 hex digits, or absent is true");
+               }
+               changes.push_back(std::move(change));
+            }
+            const auto maxRows  = *scope == storeHostScope ? storeHostRows : storeAppRows;
+            const auto maxBytes = *scope == storeHostScope ? storeHostBytes : storeAppBytes;
+            enum class Outcome { written, changed, over };
+            Outcome outcome = Outcome::written;
+            auto    rows    = HttpServer::Subjective{}.open<StoredTable>();
+            auto    uses    = HttpServer::Subjective{}.open<StoredUseTable>();
+            PSIBASE_SUBJECTIVE_TX
+            {
+               outcome  = Outcome::written;
+               auto use = uses.get(std::tuple(*user, *scope))
+                              .value_or(StoredUseRow{.account = *user, .app = *scope});
+               std::vector<std::optional<StoredRow>> before;
+               // Everything is looked at before anything is written: a
+               // change that does not find what it expects, or a batch that
+               // would pass the bound, writes nothing.
+               for (const auto& change : changes)
+               {
+                  auto row = rows.get(std::tuple(*user, *scope, change.name));
+                  if (change.absent && row)
+                     outcome = Outcome::changed;
+                  if (change.expected &&
+                      (!row || sha256(row->value.data(), row->value.size()) != *change.expected))
+                     outcome = Outcome::changed;
+                  if (row)
+                  {
+                     use.rows  -= 1;
+                     use.bytes -= row->value.size();
+                  }
+                  if (change.value)
+                  {
+                     use.rows  += 1;
+                     use.bytes += change.value->size();
+                  }
+                  before.push_back(std::move(row));
+               }
+               if (outcome == Outcome::written && (use.rows > maxRows || use.bytes > maxBytes))
+                  outcome = Outcome::over;
+               if (outcome == Outcome::written)
+               {
+                  for (std::size_t i = 0; i < changes.size(); ++i)
+                  {
+                     if (changes[i].value)
+                        rows.put(StoredRow{*user, *scope, changes[i].name, *changes[i].value});
+                     else if (before[i])
+                        rows.remove(*before[i]);
+                  }
+                  if (use.rows == 0)
+                     uses.erase(std::tuple(*user, *scope));
+                  else
+                     uses.put(use);
+               }
+            }
+            if (outcome == Outcome::changed)
+               return storeError(req, HttpStatus::conflict,
+                                 "a row is not what was expected: nothing was written");
+            if (outcome == Outcome::over)
+               return storeReply(req, HttpStatus::contentTooLarge,
+                                 "{\"error\":\"more than this account may keep here: nothing was "
+                                 "written\"}");
+            return storeReply(req, HttpStatus::noContent, {}, "text/plain");
+         }
+
+         if (path == "/common/store/clear")
+         {
+            StoreClear ask;
+            if (!psio::decode_json_checked(psio::ijson{}, body, ask).ok() || ask.scope != "app")
+               return storeError(req, HttpStatus::badRequest,
+                                 "only what the account keeps under this app is cleared");
+            auto rows = HttpServer::Subjective{}.open<StoredTable>();
+            auto uses = HttpServer::Subjective{}.open<StoredUseTable>();
+            PSIBASE_SUBJECTIVE_TX
+            {
+               std::vector<StoredRow> found;
+               auto                   index = rows.getIndex<0>().subindex(std::tuple(*user, app));
+               for (auto row : index)
+                  found.push_back(std::move(row));
+               for (const auto& row : found)
+                  rows.remove(row);
+               uses.erase(std::tuple(*user, app));
+            }
+            return storeReply(req, HttpStatus::noContent, {}, "text/plain");
+         }
+         return storeError(req, HttpStatus::notFound, "read, write or clear");
+      }
+
       // True for a top-level page load, where a redirect is the right answer.
       bool isNavigation(const HttpRequest& req)
       {
@@ -750,6 +1075,14 @@ namespace SystemService
                         .contentType = "application/json",
                         .body        = std::vector(body.begin(), body.end()),
                         .headers     = user ? std::move(hdrs) : withAnonCookie(std::move(hdrs))});
+         return;
+      }
+
+      // `/common/store/...`: what the session's account keeps on this node
+      // under this host's app (gofractally/psibase#2376).
+      if (service_opt && req.path().starts_with("/common/store/"))
+      {
+         sendReplyImpl(HttpServer::service, sock, serveStore(req, *service_opt, user));
          return;
       }
 

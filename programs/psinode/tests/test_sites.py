@@ -4,6 +4,8 @@ from predicates import *
 from test_psibase import TestPackage, make_package_repository
 import testutil
 import json
+import base64
+import hashlib
 import tempfile
 import unittest
 
@@ -287,6 +289,123 @@ class TestSites(unittest.TestCase):
                 self.assertNotIn('Set-Cookie', reply.headers)
         with a.post('/common/accept-session', 'foo', data={'token': 'abc.def.ghi', 'path': '/', 'maxAge': '60'}, headers={'Origin': origin}) as reply:
             self.assertEqual(reply.status_code, 200)
+
+    # What an account's apps keep on the node (gofractally/psibase#2376): rows of ciphertext under
+    # names the browser made, read and written by the supervisor's page alone, with the session of
+    # the app's host, and never by the app's own page
+    @testutil.psinode_test
+    def test_settings_store(self, cluster):
+        a = cluster.complete(*testutil.generate_names(1))[0]
+        a.boot(packages=['Minimal', 'Explorer', 'Sites', 'AuthSig'])
+        apps = TestPackage('Apps', '1.0.0').depends('Sites')
+        apps.service('foo', data={'index.html': 'foo home'})
+        apps.service('bar', data={'index.html': 'bar home'})
+        with tempfile.TemporaryDirectory() as dir:
+            make_package_repository(dir, [apps])
+            a.install(['Apps'], sources=[dir])
+        a.wait(new_block())
+        transact = Transact(a)
+        alice = {'Cookie': '__Host-SESSION=' + transact.login('alice')}
+        bob = {'Cookie': '__Host-SESSION=' + transact.login('bob')}
+        sup = {'Origin': 'https://supervisor.%s' % a.hostname}
+        name = lambda n: hashlib.sha256(('name %d' % n).encode()).hexdigest()
+        b64 = lambda data: base64.b64encode(data).decode()
+        digest = lambda data: hashlib.sha256(data).hexdigest()
+
+        def ask(what, body, app='foo', who=alice, origin=sup):
+            return a.post('/common/store/' + what, app, json=body, headers=dict(who, **origin))
+        def read(names, scope='app', **kw):
+            with ask('read', {'scope': scope, 'names': names}, **kw) as reply:
+                self.assertEqual(reply.status_code, 200, reply.text)
+                self.assertEqual(reply.headers['Cache-Control'], 'no-store')
+                return [None if row['value'] is None else base64.b64decode(row['value']) for row in reply.json()['rows']]
+        def write(ops, scope='app', **kw):
+            with ask('write', {'scope': scope, 'ops': ops}, **kw) as reply:
+                return reply.status_code
+
+        # Nothing there; then written, read back, and only by its own account under its own app
+        self.assertEqual(read([name(1), name(2)]), [None, None])
+        self.assertEqual(write([{'name': name(1), 'value': b64(b'sealed one'), 'absent': True}]), 204)
+        self.assertEqual(read([name(2), name(1)]), [None, b'sealed one'])
+        self.assertEqual(read([name(1)], who=bob), [None])
+        self.assertEqual(read([name(1)], app='bar'), [None])
+        self.assertEqual(read([name(1)], scope='host'), [None])
+
+        # Who may ask: the supervisor's page with an account's session, nobody else
+        for origin in [{}, {'Origin': 'https://foo.%s' % a.hostname}, {'Origin': 'https://bar.%s' % a.hostname},
+                       {'Origin': 'http://supervisor.%s' % a.hostname}, {'Origin': 'https://evil.example'}]:
+            for what, body in [('read', {'scope': 'app', 'names': [name(1)]}),
+                               ('write', {'scope': 'app', 'ops': [{'name': name(1)}]}),
+                               ('clear', {'scope': 'app'})]:
+                with ask(what, body, origin=origin) as reply:
+                    self.assertEqual(reply.status_code, 403, (origin, what))
+                    self.assertNotIn('Access-Control-Allow-Origin', reply.headers)
+                    self.assertNotIn(b64(b'sealed one'), reply.text)
+        with ask('read', {'scope': 'app', 'names': [name(1)]}, who={}) as reply:
+            self.assertEqual(reply.status_code, 401)
+        self.assertEqual(read([name(1)]), [b'sealed one'])
+        # ... and it is told so in a way its page can read, with credentials
+        with ask('read', {'scope': 'app', 'names': [name(1)]}) as reply:
+            self.assertEqual(reply.headers['Access-Control-Allow-Origin'], sup['Origin'])
+            self.assertEqual(reply.headers['Access-Control-Allow-Credentials'], 'true')
+        with a.request('OPTIONS', '/common/store/write', 'foo', headers=dict(sup, **{'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'content-type'})) as reply:
+            self.assertEqual(reply.status_code // 100, 2, reply.text)
+            self.assertEqual(reply.headers['Access-Control-Allow-Origin'], sup['Origin'])
+            self.assertEqual(reply.headers['Access-Control-Allow-Credentials'], 'true')
+
+        # A change that does not find what it expects writes nothing of its batch
+        self.assertEqual(write([{'name': name(2), 'value': b64(b'two')},
+                                {'name': name(1), 'value': b64(b'one again'), 'expected': digest(b'not it')}]), 409)
+        self.assertEqual(write([{'name': name(2), 'value': b64(b'two')},
+                                {'name': name(1), 'value': b64(b'one again'), 'absent': True}]), 409)
+        self.assertEqual(read([name(1), name(2)]), [b'sealed one', None])
+        self.assertEqual(write([{'name': name(2), 'value': b64(b'two'), 'absent': True},
+                                {'name': name(1), 'value': b64(b'one again'), 'expected': digest(b'sealed one')}]), 204)
+        self.assertEqual(read([name(1), name(2)]), [b'one again', b'two'])
+        # Removed: with what was expected, or without a word
+        self.assertEqual(write([{'name': name(2), 'expected': digest(b'other')}]), 409)
+        self.assertEqual(write([{'name': name(2), 'expected': digest(b'two')}]), 204)
+        self.assertEqual(write([{'name': name(2)}]), 204)
+        self.assertEqual(read([name(1), name(2)]), [b'one again', None])
+
+        # The supervisor's own records are the account's from every app's host; an app's are that app's
+        self.assertEqual(write([{'name': name(9), 'value': b64(b'who is entered')}], scope='host'), 204)
+        self.assertEqual(read([name(9)], scope='host', app='bar'), [b'who is entered'])
+        self.assertEqual(read([name(9)], scope='host', who=bob), [None])
+        self.assertEqual(read([name(9)]), [None])
+
+        # Not a request: refused whole
+        for body in [{'scope': 'app'}, {'scope': 'other', 'names': [name(1)]}, {'scope': 'app', 'names': []},
+                     {'scope': 'app', 'names': [name(n) for n in range(17)]}, {'scope': 'app', 'names': ['ab']},
+                     {'scope': 'app', 'names': [name(1).upper()]}]:
+            with ask('read', body) as reply:
+                self.assertEqual(reply.status_code, 400, body)
+        for ops in [[{'name': 'zz'}], [{'name': name(1), 'value': 'not base64!'}],
+                    [{'name': name(1), 'value': b64(b'a'), 'expected': 'short'}],
+                    [{'name': name(1), 'value': b64(b'a'), 'expected': digest(b'x'), 'absent': True}],
+                    [{'name': name(1), 'value': b64(b'a')}, {'name': name(1), 'value': b64(b'b')}]]:
+            self.assertEqual(write(ops), 400, ops)
+        with a.post('/common/store/read', 'foo', data='{}', headers=dict(alice, **sup, **{'Content-Type': 'text/plain'})) as reply:
+            self.assertEqual(reply.status_code, 415)
+
+        # Bounds: a value, and what an account keeps under one app; over either, nothing is written
+        self.assertEqual(write([{'name': name(3), 'value': b64(b'x' * (100 * 1024 + 29))}]), 413)
+        big = b'y' * (100 * 1024)
+        for n in range(10, 20):
+            self.assertEqual(write([{'name': name(n), 'value': b64(big)}]), 204, n)
+        self.assertEqual(write([{'name': name(20), 'value': b64(big)}]), 413)
+        self.assertEqual(read([name(20), name(19)]), [None, big])
+        # Replacing a row with one of its size is not growth
+        self.assertEqual(write([{'name': name(19), 'value': b64(b'z' * (100 * 1024))}]), 204)
+
+        # Signing out of an app clears what the account kept under it, and nothing else
+        with ask('clear', {'scope': 'host'}) as reply:
+            self.assertEqual(reply.status_code, 400)
+        with ask('clear', {'scope': 'app'}) as reply:
+            self.assertEqual(reply.status_code, 204)
+        self.assertEqual(read([name(1), name(19)]), [None, None])
+        self.assertEqual(read([name(9)], scope='host'), [b'who is entered'])
+        self.assertEqual(write([{'name': name(20), 'value': b64(big)}]), 204)
 
     @testutil.psinode_test
     def test_tokens_transfer_prompt(self, cluster):

@@ -54,6 +54,40 @@ namespace SystemService
    using FrontPageTable = psibase::Table<FrontPageRow, psibase::SingletonKey{}>;
    PSIO_REFLECT_TYPENAME(FrontPageTable)
 
+   // The settings store (gofractally/psibase#2376): what an account's apps
+   // keep on the node, as ciphertext the node cannot open. A row is the
+   // account's, under an app (or under `storeHostScope` for the
+   // supervisor's own records, the same from every app's host), named by
+   // 32 bytes the browser made. Node-local: it is on the node that was
+   // asked and nowhere else.
+   struct StoredRow
+   {
+      psibase::AccountNumber account;
+      psibase::AccountNumber app;
+      psibase::Checksum256   name;
+      std::vector<char>      value;
+
+      using Key = psibase::CompositeKey<&StoredRow::account, &StoredRow::app, &StoredRow::name>;
+      PSIO_REFLECT(StoredRow, account, app, name, value)
+   };
+   using StoredTable = psibase::Table<StoredRow, StoredRow::Key{}>;
+   PSIO_REFLECT_TYPENAME(StoredTable)
+
+   // What an account keeps under one app: counted, so that a write over the
+   // bound is refused without reading every row.
+   struct StoredUseRow
+   {
+      psibase::AccountNumber account;
+      psibase::AccountNumber app;
+      std::uint32_t          rows  = 0;
+      std::uint64_t          bytes = 0;
+
+      using Key = psibase::CompositeKey<&StoredUseRow::account, &StoredUseRow::app>;
+      PSIO_REFLECT(StoredUseRow, account, app, rows, bytes)
+   };
+   using StoredUseTable = psibase::Table<StoredUseRow, StoredUseRow::Key{}>;
+   PSIO_REFLECT_TYPENAME(StoredUseTable)
+
    /// The `http-server` service routes HTTP requests to the appropriate service
    ///
    /// See [C++ Web Services](../development/services/cpp-service/reference/web-services.md) or
@@ -79,6 +113,7 @@ namespace SystemService
       using Tables                           = psibase::ServiceTables<RegServTable, RedirectTable, PublicTable, FrontPageTable>;
 
       using Session = psibase::SessionTables<PendingRequestTable>;
+      using Subjective = psibase::SubjectiveTables<StoredTable, StoredUseTable>;
 
       void sendProds(const psibase::Action& action);
 
@@ -210,5 +245,8 @@ namespace SystemService
                 method(isPublic, app),
                 method(setFrontPage, app))
 
-   PSIBASE_REFLECT_TABLES(HttpServer, HttpServer::Tables, HttpServer::Session)
+   PSIBASE_REFLECT_TABLES(HttpServer,
+                          HttpServer::Tables,
+                          HttpServer::Session,
+                          HttpServer::Subjective)
 }  // namespace SystemService
