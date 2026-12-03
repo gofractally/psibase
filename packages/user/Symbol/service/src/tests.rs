@@ -318,6 +318,94 @@ fn a_symbol_is_bought_in_the_networks_token_and_put_on_a_token(chain: psibase::C
     Ok(())
 }
 
+// A symbol is bought with no token to put it on: `create`. The price comes
+// out of what the buyer has paid in to the symbol service, in the token it
+// sells for; nothing is pulled from a balance, and what is not spent stays
+// the buyer's. (These were the C++ test's scenarios, which paid through the
+// old `tokens` service.)
+#[psibase::test_case(packages("Symbol"))]
+fn a_symbol_is_bought_with_no_token_to_put_it_on(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    use ::tokens2::Address;
+    let (alice, bob) = (account!("alice"), account!("bob"));
+    chain.new_account(alice)?;
+    chain.new_account(bob)?;
+    let (abc, def) = (account!("abc"), account!("def"));
+    let a = Wrapper::push_from(&chain, alice);
+    let b = Wrapper::push_from(&chain, bob);
+    let own = Wrapper::push_from(&chain, Wrapper::SERVICE);
+
+    // Nothing is for sale before the service has named a token and a
+    // length has a price in it.
+    assert!(refusal(own.sellLength(3, 2500.into(), 24, 2500.into())).contains("name the token symbols are sold in first"));
+    let tokens = ::tokens2::Wrapper::push_from(&chain, alice);
+    let net = tokens.create(psibase::services::token_types::Precision::new(2).unwrap(), 1_000_000_000.into()).get()?;
+    tokens.mint(net, 100_000.into(), "".into()).get()?;
+    own.setSaleToken(net).get()?;
+    assert!(refusal(a.create(abc)).contains("not for sale"));
+    own.sellLength(3, 2500.into(), 24, 2500.into()).get()?;
+
+    // What cannot be a symbol, whoever pays.
+    for bad in [account!("ab1"), account!("ab"), account!("abcdefgh")] {
+        let refused = refusal(a.create(bad));
+        assert!(
+            refused.contains("lowercase alphabetic") || refused.contains("not for sale"),
+            "{bad} was not refused as a symbol: {refused:?}",
+        );
+    }
+
+    // Not without paying in: nothing is pulled from alice's balance.
+    let paid_in = |who: AccountNumber| Address { trustee: Wrapper::SERVICE, beneficiary: who, kind: crate::PAYMENT, tag: String::new() };
+    let held = |who: AccountNumber| ::tokens2::Wrapper::push_from(&chain, who).getEscrow(net, paid_in(who)).get().unwrap().value;
+    assert!(refusal(a.create(abc)).contains("insufficient"));
+    assert_eq!(tokens.getBalance(net, alice).get()?.value, 100_000);
+
+    // Alice pays in 60.00 and buys: 25.00 is taken, 35.00 is still hers.
+    tokens.transfer(net, Address::own(alice), paid_in(alice), 6000.into(), "".into(), vec![], false).get()?;
+    a.create(abc).get()?;
+    assert_eq!(held(alice), 3500);
+    assert_eq!(::tokens2::Wrapper::push_from(&chain, Wrapper::SERVICE).getBalance(net, Wrapper::SERVICE).get()?.value, 2500);
+    // The symbol exists and its NFT is offered to her; she takes it.
+    let nft_id = Wrapper::push(&chain).getSymbol(abc).get()?.ownerNft;
+    assert_ne!(nft_id, 0);
+    assert_eq!(recorded(&chain), vec![(alice, true, abc)]);
+    nft::Wrapper::push_from(&chain, alice).debit(nft_id, "".into()).get()?;
+    assert_eq!(owner_of(&chain, nft_id), alice);
+    assert_eq!(recorded(&chain), vec![(alice, false, abc)]);
+
+    // It is taken: not bought again, by her or by anybody.
+    assert!(refusal(a.create(abc)).contains("Symbol already exists"));
+    assert!(refusal(b.create(abc)).contains("Symbol already exists"));
+    // Bob has paid nothing in; with 25.00 paid in he buys another, at the
+    // same price (fewer were sold than the day's target).
+    assert!(refusal(b.create(def)).contains("insufficient"));
+    // (Bob accepts the token, state 1, so that what alice sends him lands
+    // and does not wait for him.)
+    ::tokens2::Wrapper::push_from(&chain, bob).setState(net, 1).get()?;
+    tokens.transfer(net, Address::own(alice), Address::own(bob), 2500.into(), "".into(), vec![], false).get()?;
+    ::tokens2::Wrapper::push_from(&chain, bob).transfer(net, Address::own(bob), paid_in(bob), 2500.into(), "".into(), vec![], false).get()?;
+    b.create(def).get()?;
+    assert_eq!(held(bob), 0);
+    assert_eq!(held(alice), 3500);
+
+    // What she did not spend is hers to take back.
+    tokens.transfer(net, paid_in(alice), Address::own(alice), 3500.into(), "".into(), vec![], false).get()?;
+    assert_eq!(held(alice), 0);
+
+    // The symbol is the NFT's holder's: given to bob, the symbol's record
+    // is what it was and bob holds it; burned, the record stays and nobody
+    // holds it.
+    let before = Wrapper::push(&chain).getSymbol(abc).get()?;
+    nft::Wrapper::push_from(&chain, alice).transfer(nft_id, bob, "".into()).get()?;
+    assert_eq!(owner_of(&chain, nft_id), bob);
+    let after = Wrapper::push(&chain).getSymbol(abc).get()?;
+    assert_eq!((after.symbolId, after.ownerNft), (before.symbolId, before.ownerNft));
+    nft::Wrapper::push_from(&chain, bob).burn(nft_id).get()?;
+    let burned = Wrapper::push(&chain).getSymbol(abc).get()?;
+    assert_eq!((burned.symbolId, burned.ownerNft), (before.symbolId, before.ownerNft));
+    assert_eq!(recorded(&chain), in_truth(&chain, &[abc, def]));
+    Ok(())
+}
+
 /// The symbol service's record of who holds which symbol, whole: (account,
 /// offered, symbol) in the table's order.
 fn recorded(chain: &Chain) -> Vec<(AccountNumber, bool, AccountNumber)> {
