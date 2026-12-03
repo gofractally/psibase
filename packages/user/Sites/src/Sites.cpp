@@ -468,7 +468,11 @@ namespace SystemService
              .contentType     = std::move(contentType),
              .contentHash     = contentHash,
              .contentEncoding = std::move(contentEncoding),
-             .csp             = std::nullopt,
+             // A path's policy belongs to the path, not to one stored
+             // version of its file: storing the file again keeps it, removing
+             // the file removes it, and only setCsp and deleteCsp change it
+             // (gofractally/psibase#2369).
+             .csp = prev ? std::move(prev->csp) : std::nullopt,
          };
          table.put(row);
 
