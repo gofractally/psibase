@@ -83,6 +83,31 @@ const askService = async (query, cookies = []) => {
 const problems = [];
 const noteProblem = (who, text) => problems.push(`[${who}] ${text}`);
 
+/**
+ * Nothing more is being fetched: no request began or ended on the page for
+ * `ms` (at most `most` in all). Used where Playwright's "networkidle" was:
+ * that state is never reached on a page that started the supervisor's host,
+ * because the request for a shared worker's script is reported as begun and
+ * never as ended.
+ */
+const quiet = (page, ms = 700, most = 15000) =>
+    new Promise((resolve) => {
+        let timer;
+        const done = () => {
+            for (const name of ["request", "requestfinished", "requestfailed"]) page.off(name, bump);
+            clearTimeout(timer);
+            clearTimeout(cap);
+            resolve();
+        };
+        const bump = () => {
+            clearTimeout(timer);
+            timer = setTimeout(done, ms);
+        };
+        const cap = setTimeout(done, most);
+        for (const name of ["request", "requestfinished", "requestfailed"]) page.on(name, bump);
+        bump();
+    });
+
 const watchPage = (p, page) => {
     page.on("console", (m) => {
         const text = m.text();
@@ -308,7 +333,7 @@ const throughPrompts = async (p) => {
         }
         await page.waitForTimeout(400);
     }
-    await page.waitForLoadState("networkidle").catch(() => {});
+    await quiet(page);
     return [...new Set(seen)];
 };
 
@@ -447,7 +472,7 @@ if (PSI) {
         await row.locator('[data-testid="token-name"]', { hasText: "PSI" }).waitFor({ timeout: 60000 });
         await row.getByText("100.0000", { exact: true }).waitFor({ timeout: T });
         if (await banner(page).count()) throw new Error("something waits to be accepted");
-        const held = (await row.innerText()).replace(/\s+/g, " ").match(/([\d,]+\.\d{4}) held by vserver/);
+        const held = (await row.innerText()).replace(/\s+/g, " ").match(/([\d,]+\.\d{4}) Kept by @vserver/);
         if (!held || !/[1-9]/.test(held[1])) throw new Error(`no fuel is shown as held for it: ${(await row.innerText()).replace(/\s+/g, " ")}`);
         // This script sends hundreds of transactions from each of the two:
         // they are given fuel from the treasury, so that what follows tests
@@ -478,51 +503,30 @@ countLoads(a);
 countLoads(b);
 
 const pageOpened = (p) => p.opened.filter((o) => o.main && o.url.includes("x-events."));
-await step("4a", "the supervisor's frame, not the page, opens the socket to x-events, signs it in and sends one query, to tokens2 only; the wallet is not read over HTTP", a, async (page) => {
+// HOW THE WALLET IS READ NOW: by tokens2's client plugin, in the supervisor's
+// host (a worker of the supervisor's origin), which keeps the wallet's rows
+// and tells the page what changed. The page asks the plugin; it opens no
+// socket, makes no query of its own and is sent nothing over the legacy
+// relay. What the host puts on the wire (the token first, one query, every
+// frame binary) is held by the host's own script,
+// packages/user/Supervisor/ui/e2e/client-host.mjs: a worker's socket is not
+// something this script can see. What is held HERE is the page's side.
+await step("4a", "the wallet is live with the page opening no socket, reading nothing of the wallet over HTTP and being sent nothing over the legacy relay; a socket any document opens to x-events is the supervisor's", a, async (page) => {
     await page.locator('[role="status"]', { hasText: /^Live$/ }).waitFor({ timeout: T });
     if (pageOpened(a).length) throw new Error("the page itself opened " + pageOpened(a)[0].url);
     const by = a.opened.filter((o) => o.url.includes("x-events."));
-    if (!by.length) throw new Error("no socket to x-events was opened");
     const wrong = by.find((o) => o.host !== `supervisor.${root}` || o.url !== `wss://x-events.${root}/subscribe`);
     if (wrong) throw new Error(`a socket to ${wrong.url} was opened by ${wrong.host}`);
+    const any = a.opened.find((o) => o.main);
+    if (any) throw new Error(`the page opened a socket: ${any.url}`);
     const csp = problems.filter((l) => /Content Security Policy|CSP/i.test(l));
     if (csp.length) throw new Error("CSP violation: " + csp[0]);
-    const sock = eventsSocket(a);
-    if (!sock) throw new Error("the browser reports no socket to x-events");
-    // Nothing on the socket is text, in either direction.
-    const text = sock.frames.find((f) => !isBinary(f));
-    if (text) throw new Error(`a text frame was ${text.dir === "out" ? "sent" : "received"}: ` + describeFrames(sock));
-    const out = sock.frames.filter((f) => f.dir === "out");
-    if (out.length !== 2 || !readToken(out[0]))
-        throw new Error("the first message is not the token alone: " + describeFrames(sock));
-    const q = readQuery(out[1]);
-    if (!q || q.service !== TOKENS2 || q.target !== "/graphql")
-        throw new Error("the second message is not one query to tokens2: " + describeFrames(sock));
-    // The wallet: the first page of each of A's four lists, in one query.
-    for (const list of ["holdings", "heldForMe", "waitingForMe", "waitingFromMe"])
-        if (!q.body.includes(`${list}(user: "${A}", first: 100)`)) throw new Error(`the query does not ask for A's ${list}: ` + q.body.slice(0, 160));
-    if (q.body.includes(readToken(out[0]))) throw new Error("the query carries the token");
-    // The node's answer (a packed QueryResult: [u32 14], the size of its
-    // fixed part, then sub, block, status and where the body is, 14 bytes
-    // from the sub), then the page is told it, with the same block.
-    const answer = sock.frames.filter((f) => f.dir === "in").map((f) => Buffer.from(f.data)).find((d) => d[0] === 3);
-    if (!answer) throw new Error("the socket was sent no result: " + describeFrames(sock));
-    if (answer.readUInt32LE(1) !== 14 || answer.readUInt32LE(5) !== q.sub || answer.readUInt16LE(13) !== 200 || answer.readUInt32LE(15) !== 14)
-        throw new Error("the result is not a 200 for the query's number: " + describeFrames(sock));
-    const told = a.relayed.filter((r) => r.main);
-    const first = told[0];
-    if (first?.kind !== "result" || first.status !== 200 || first.block !== answer.readUInt32LE(9))
-        throw new Error("the page was not told the result first: " + JSON.stringify(told.slice(0, 3)));
-    if (a.walletOverHttp.length) throw new Error("the wallet was also read over HTTP: " + a.walletOverHttp[0]);
-    const stranger = a.relayed.find((r) => !r.main || r.origin !== `https://supervisor.${root}`);
-    if (stranger) throw new Error("a relayed message reached " + JSON.stringify(stranger));
-    const hs = a.handshakes.find((h) => h.url?.includes("x-events."));
-    const sent = hs?.sent ?? {};
-    const has = (name) => Object.keys(sent).some((k) => k.toLowerCase() === name);
-    console.log(`     socket ${sock.url} status ${hs?.status}, opened by ${by.map((o) => o.host).join(", ")}`);
-    console.log(`     upgrade request: Cookie ${has("cookie") ? "present" : "(none)"}; Authorization ${has("authorization") ? "present" : "(none)"}`);
-    console.log(`     frames: ${describeFrames(sock)}`);
-    return `${by.length} socket(s), all from supervisor.${root}; the page opened none`;
+    if (a.walletOverHttp.length) throw new Error("the wallet was read over HTTP: " + a.walletOverHttp[0]);
+    // The legacy relay (OWN_EVENTS_MESSAGE) carries the wallet no more.
+    if (a.relayed.length) throw new Error(`the page was sent ${a.relayed.length} message(s) over the legacy relay, first: ${JSON.stringify(a.relayed[0])}`);
+    // What the page shows came from the plugin: the row of the network's token, in its words.
+    const shown = PSI ? (await tokenRow(page, PSI).innerText()).replace(/\s+/g, " ") : "";
+    return `the page opened no socket and read nothing over HTTP; documents of supervisor.${root} opened ${by.length} socket(s) to x-events (the host's own, in its worker, is not seen from here)${shown ? `; the row: ${shown.slice(0, 80)}` : ""}`;
 });
 
 /**
@@ -642,9 +646,9 @@ await step("3b.1", "A sends 25.5 to B with a memo; A is taken to the token, wher
     await toast(page, "Sent");
     bal.a -= 255000;
     const sent = card(page, "Awaiting acceptance");
-    await sent.getByText(`You sent ${B}`).waitFor({ timeout: T });
+    await sent.getByText(`You sent @${B}`).waitFor({ timeout: T });
     await sent.getByText("25.5000").waitFor({ timeout: T });
-    await sent.getByText(`Waiting for ${B} to accept`).waitFor({ timeout: T });
+    await sent.getByText(`Waiting for @${B} to accept`).waitFor({ timeout: T });
     // What the sender said it is for is shown with it.
     await sent.locator('[data-testid="pending-memo"]', { hasText: "lunch on friday" }).waitFor({ timeout: T });
     await balanceIs(page, amount(bal.a));
@@ -652,14 +656,15 @@ await step("3b.1", "A sends 25.5 to B with a memo; A is taken to the token, wher
 });
 
 await liveStep("3b.2", "B, with the wallet open and no reload, is told on the home screen: a banner with who, how much and the memo, and the token on the list with what waits", b, async (page, { reloaded } = {}) => {
-    await banner(page).getByText(`${A} sent you 25.5000 Token #${token}`).waitFor({ timeout: T });
+    await banner(page).getByText(`@${A} sent you 25.5000 Token #${token}`).waitFor({ timeout: T });
     await banner(page).getByText("lunch on friday").waitFor({ timeout: T });
-    await banner(page).getByText("Tap to accept or decline").waitFor({ timeout: T });
+    await banner(page).getByText("Open it to accept or decline").waitFor({ timeout: T });
     // B holds none of it yet: the token is on the list all the same.
-    await tokenRow(page, token).getByText("+25.5000 waiting").waitFor({ timeout: T });
+    await tokenRow(page, token).getByText("25.5000 waiting for you").waitFor({ timeout: T });
     await see(page, "1 transfer waiting for you");
     if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
-    console.log(`     B's socket: ${describeFrames(eventsSocket(b)).slice(-300)}`);
+    const heard = eventsSocket(b);
+    console.log(`     B's socket: ${heard ? describeFrames(heard).slice(-300) : "none that a document opened (the host's is in its worker)"}`);
     return await snap(b, "home-banner");
 });
 
@@ -685,7 +690,7 @@ const cornerOffers = (page) => page.locator("[data-sonner-toast]").filter({ hasT
 await step("3b.3", "B taps the banner, which opens the token; B accepts there; the balance shows 25.5000, no reload; B is asked whether to always accept this token, or just this once", b, async (page) => {
     await banner(page).click();
     const waiting = card(page, "Waiting for you");
-    await waiting.getByText(`${A} sent you 25.5000`).waitFor({ timeout: T });
+    await waiting.getByText(`@${A} sent you 25.5000`).waitFor({ timeout: T });
     // Accepting a token for the first time is agreeing to its terms, and says so.
     await waiting.getByText("accepting it is agreeing to its terms").waitFor({ timeout: T });
     await snap(b, "token-waiting");
@@ -820,14 +825,14 @@ await step("3c.4a", "A sends 1 and asks B to accept it first", a, async (page) =
     await main(page).getByRole("button", { name: "Send", exact: true }).click();
     await toast(page, "Sent");
     bal.a -= 10000;
-    await card(page, "Awaiting acceptance").getByText(`You sent ${B}`).waitFor({ timeout: T });
+    await card(page, "Awaiting acceptance").getByText(`You sent @${B}`).waitFor({ timeout: T });
     await balanceIs(page, amount(bal.a));
     a.loads = 0;
 });
 await nav(b.page, "Wallet");
 await liveStep("3c.4", "it waits for B though B accepts this token automatically; accepting it is not agreeing again; B accepts", b, async (page, { reloaded } = {}) => {
-    await banner(page).getByText(`${A} sent you 1.0000 Token #${token}`).waitFor({ timeout: T });
-    await tokenRow(page, token).getByText("+1.0000 waiting").waitFor({ timeout: T });
+    await banner(page).getByText(`@${A} sent you 1.0000 Token #${token}`).waitFor({ timeout: T });
+    await tokenRow(page, token).getByText("1.0000 waiting for you").waitFor({ timeout: T });
     if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
     await banner(page).click();
     const waiting = card(page, "Waiting for you");
@@ -863,19 +868,19 @@ await step("3c.3a", "A creates and mints a second token and sends B 3 of it", a,
     await mint(page, other, "100");
     await sendOther(page, "another token");
     await toast(page, "Sent");
-    await card(page, "Awaiting acceptance").getByText(`You sent ${B}`).waitFor({ timeout: T });
+    await card(page, "Awaiting acceptance").getByText(`You sent @${B}`).waitFor({ timeout: T });
     a.loads = 0;
     return `Token #${other}`;
 });
 await liveStep("3c.3", "the transfer of the DIFFERENT token waits for B, live: it is on B's list with nothing in its balance; B refuses that token, which leaves what waits alone, and declines it; then it is off the list", b, async (page, { reloaded } = {}) => {
     const row = tokenRow(page, other);
-    await row.getByText("+3 waiting").waitFor({ timeout: T });
+    await row.getByText("3 waiting for you").waitFor({ timeout: T });
     if ((await row.locator('[data-testid="token-amount"]').innerText()).trim() !== "0") throw new Error("the other token went straight into B's balance");
     await see(page, tokensText(2));
     if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
     const file = await snap(b, "other-token-waits");
     await row.click();
-    await card(page, "Waiting for you").getByText(`${A} sent you 3`).waitFor({ timeout: T });
+    await card(page, "Waiting for you").getByText(`@${A} sent you 3`).waitFor({ timeout: T });
     await openDetails(page);
     await page.locator('#token-auto-accept[aria-checked="false"]').waitFor({ timeout: T });
     await page.locator('#token-reject[aria-checked="false"]').waitFor({ timeout: T });
@@ -1079,14 +1084,14 @@ if (!cli) {
         if (!reloaded) move(own(custodian), escrow(custodian, B, SAVINGS), 50000, "savings");
         else await nav(page, "Wallet");
         const row = tokenRow(page, token);
-        await row.getByText(`5.0000 held by ${custodian}`).waitFor({ timeout: T });
+        await row.getByText(`5.0000 Kept by @${custodian}`).waitFor({ timeout: T });
         await row.getByText(amount(bal.b), { exact: true }).waitFor({ timeout: T });
         if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
         const file = await snap(b, "home-held");
         await row.click();
-        await held(page).getByText(`5.0000 more is held for you by ${custodian}.`).waitFor({ timeout: T });
+        await held(page).getByText(`5.0000 · Kept by @${custodian}`).waitFor({ timeout: T });
         await held(page).getByRole("button", { name: "Withdraw" }).waitFor({ timeout: T });
-        await card(page, "History").getByText(`${custodian} now holds 5.0000 for you`).waitFor({ timeout: T });
+        await card(page, "History").getByText(`@${custodian} now holds 5.0000 for you`).waitFor({ timeout: T });
         await snap(b, "token-held");
         return file;
     });
@@ -1097,7 +1102,7 @@ if (!cli) {
         await balanceIs(page, amount(bal.b));
         await none(page, "Held for you");
         if (b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
-        const entry = card(page, "History").locator("li", { hasText: `From what ${custodian} held for you` }).first();
+        const entry = card(page, "History").locator("li", { hasText: `From what @${custodian} held for you` }).first();
         await entry.waitFor({ timeout: T });
         const text = (await entry.innerText()).replace(/\s+/g, " ");
         if (!text.includes("+")) throw new Error("the withdrawal is not shown as coming in: " + text);
@@ -1135,8 +1140,8 @@ if (!cli) {
             asCustodian("setOffer", { token_id: token, kind: LOCKED, settings: ONE_WAY | AUTO_DEPOSIT | THIRD_PARTY | PARTIAL });
             move(own(custodian), escrow(custodian, B, LOCKED), 20000, "locked");
         }
-        await held(page).getByText(`2.0000 more is held for you by ${custodian}.`).waitFor({ timeout: T });
-        await held(page).getByText(`only ${custodian} can move it`).waitFor({ timeout: T });
+        await held(page).getByText(`2.0000 · Kept by @${custodian}`).waitFor({ timeout: T });
+        await held(page).getByText(`only @${custodian} can move it`).waitFor({ timeout: T });
         if (await card(page, "Held for you").getByRole("button").count()) throw new Error("there is a button for what B may not take");
         // An escrow with a row of its own keeps the data of the transfer
         // that opened it: the service gives B the bytes as they were sent.
@@ -1156,7 +1161,7 @@ if (!cli) {
         await none(page, "Held for you");
         if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
         // The record says where it went, not who moved it.
-        await card(page, "History").getByText(`0.5000 that ${custodian} held for you went to ${custodian}'s own balance`).waitFor({ timeout: T });
+        await card(page, "History").getByText(`0.5000 that @${custodian} held for you went to @${custodian}'s own balance`).waitFor({ timeout: T });
         await nav(page, "Wallet");
     });
 
@@ -1196,9 +1201,9 @@ if (!cli) {
         return `Token #${sym} is ${NAME}`;
     });
     await liveStep("3s.2", "what waits for B is named by the symbol, on the banner and on the list, with its letter on the mark; B accepts and it is listed by its symbol", b, async (page, { reloaded } = {}) => {
-        await banner(page).getByText(`${issuer} sent you 4.00 ${NAME}`).waitFor({ timeout: T });
+        await banner(page).getByText(`@${issuer} sent you 4.00 ${NAME}`).waitFor({ timeout: T });
         const row = tokenRow(page, sym);
-        await row.getByText("+4.00 waiting").waitFor({ timeout: T });
+        await row.getByText("4.00 waiting for you").waitFor({ timeout: T });
         if ((await row.locator('[data-testid="token-name"]').innerText()).trim() !== NAME) throw new Error("the token is not called by its symbol on the list");
         if ((await row.locator("span[aria-hidden]").first().innerText()).trim() !== NAME[0]) throw new Error("the mark does not carry the symbol's letter");
         if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
@@ -1271,8 +1276,8 @@ if (!cli) {
         await toast(page, "Sent");
         // The issuer has said nothing about its own token: it waits.
         const waiting = card(page, "Awaiting acceptance");
-        await waiting.getByText(`You sent ${issuer}`).waitFor({ timeout: T });
-        await waiting.getByRole("button", { name: "Cancel" }).click();
+        await waiting.getByText(`You sent @${issuer}`).waitFor({ timeout: T });
+        await waiting.getByRole("button", { name: "Take back" }).click();
         await toast(page, "Cancelled");
         await none(page, "Awaiting acceptance");
         await page.locator('[role="status"]', { hasText: /^Live$/ }).waitFor({ timeout: T });
@@ -1439,7 +1444,8 @@ if (!cli) {
             if (has - left - price > 200000) throw new Error(`A had ${amount(has)} and has ${amount(left)}: far more than the price, ${amount(price)}, left`);
             // (Fuel, on a network that bills, is held by its resource service.)
             const row = (await tokenRow(page, saleToken).innerText()).replace(/\s+/g, " ");
-            if (/held/.test(row) && !(saleToken === PSI && /held by vserver/.test(row))) throw new Error(`something of A's is still held by the symbol service: ${row}`);
+            const keepers = [...row.matchAll(/Kept by @([a-z0-9-]+)/g)].map((m) => m[1]);
+            if (keepers.some((k) => !(saleToken === PSI && k === "vserver"))) throw new Error(`something of A's is still held by the symbol service: ${row}`);
             a.loads = 0;
             return `${asked.length ? "A was asked: " + asked.join(", ") : "A was not asked for permission"}; ${file}`;
         });
@@ -1670,7 +1676,7 @@ if (cli) {
         await main(page).getByRole("link", { name: "See it in your wallet" }).click();
         await balanceIs(page, amount(bal.b), 60000);
         const row = card(page, "Held for you").locator('[data-testid="held"]');
-        await row.getByText(`2.5000 more is held for you by ${custodian}.`).waitFor({ timeout: T });
+        await row.getByText(`2.5000 · Kept by @${custodian}`).waitFor({ timeout: T });
         await row.locator('[data-testid="held-deposit"]').waitFor({ timeout: T });
         await row.locator('[data-testid="held-withdraw-part"]').waitFor({ timeout: T });
         b.loads = 0;
@@ -1754,7 +1760,7 @@ await step("3g.1", "a visitor who is not signed in is given no private data", nu
     const context = await browser.newContext({ viewport: VIEW, colorScheme: "dark" });
     const page = await context.newPage();
     await page.goto(`${APP}/history`);
-    await page.waitForLoadState("networkidle");
+    await quiet(page);
     await page.waitForTimeout(1500);
     const text = await page.locator("body").innerText();
     for (const secret of [B, A, "lunch on friday", amount(bal.b)])
@@ -1776,7 +1782,7 @@ await step("3g.2", "B signs out from the account menu; nothing of B's is left on
     await page.getByRole("button", { name: "Account menu" }).click();
     await snap(b, "account-menu");
     await page.getByRole("menuitem", { name: /log ?out|sign ?out/i }).first().click();
-    await page.waitForLoadState("networkidle").catch(() => {});
+    await quiet(page);
     await page.waitForTimeout(2500);
     const text = await page.locator("body").innerText();
     for (const secret of ["lunch on friday", "Your tokens", "Waiting for you"])
@@ -1789,30 +1795,31 @@ await step("3g.2", "B signs out from the account menu; nothing of B's is left on
 });
 
 const signedOutAt = Date.now();
-await step("3g.3", "after B signed out, B's page is sent no more events while A's still is", a, async (page) => {
-    const before = a.relayed.filter((r) => r.kind === "events" && r.bodies).length;
+await step("3g.3", "after B signed out, A's page still follows by itself what happens, and B's tab opens no socket, is sent nothing on one and shows nothing of a wallet", a, async (page) => {
     // B accepts this token automatically, so this changes B's balance: an event of B's.
     await send(a, B, "1", "after sign-out");
     bal.a -= 10000;
     await see(page, amount(bal.a));
     if (a.loads) throw new Error(`A's page was loaded again ${a.loads} time(s)`);
     await b.page.waitForTimeout(3000);
-    const got = a.relayed.filter((r) => r.kind === "events" && r.bodies).length - before;
-    if (!got) throw new Error("A's page was sent no events for the transfer either: the check shows nothing");
-    const late = b.relayed.filter((r) => r.t > signedOutAt && r.kind !== "closed");
-    if (late.length) throw new Error(`B's page was sent ${late.length} message(s) after signing out, first: ${JSON.stringify(late[0])}`);
-    // Nor was anything sent to a socket of B's, whoever in B's tab held it.
+    // Nothing was sent to a socket of B's, whoever in B's tab held it; none was opened since; nothing came over the legacy relay.
     const mine = b.sockets.filter((s) => s.url.includes("x-events."));
     const wire = mine.flatMap((s) => s.frames).filter((f) => f.dir === "in" && f.t > signedOutAt);
     if (wire.length) throw new Error(`a socket in B's tab was sent ${wire.length} message(s) after B signed out`);
-    const opened = b.opened.filter((o) => o.t > signedOutAt && o.url.includes("x-events."));
-    if (opened.length) throw new Error(`${opened.length} socket(s) to x-events were opened in B's tab after B signed out`);
-    return `A's page was sent ${got} block(s) with events; B's page none, and B's ${mine.length} socket(s) received nothing and none was opened since`;
+    const opened = b.opened.filter((o) => o.t > signedOutAt);
+    if (opened.length) throw new Error(`${opened.length} socket(s) were opened in B's tab after B signed out, first to ${opened[0].url}`);
+    const late = b.relayed.filter((r) => r.t > signedOutAt && r.kind !== "closed");
+    if (late.length) throw new Error(`B's page was sent ${late.length} message(s) over the legacy relay after signing out, first: ${JSON.stringify(late[0])}`);
+    // And B's page, wherever it is now, shows nothing of what just happened to B's balance.
+    const text = (await b.page.locator("body").innerText()).replace(/\s+/g, " ");
+    for (const secret of ["after sign-out", "Your tokens", "waiting for you"]) if (text.includes(secret)) throw new Error(`B's page shows "${secret}" after signing out`);
+    return `A's balance followed without a reload; B's ${mine.length} socket(s) received nothing, none was opened since, and B's page shows no wallet`;
 });
 
-await step("4e", "over the whole run no page opened a WebSocket to x-events itself; the supervisor's frame opened each one", null, async () => {
+await step("4e", "over the whole run no page opened a WebSocket itself; every socket a document opened to x-events was the supervisor's; nothing reached a page over the legacy relay from anywhere else", null, async () => {
     for (const p of [a, b]) {
-        if (pageOpened(p).length) throw new Error(`${p.label}'s page opened ${pageOpened(p)[0].url}`);
+        const own = p.opened.find((o) => o.main);
+        if (own) throw new Error(`${p.label}'s page opened ${own.url}`);
         const wrong = p.opened.find((o) => o.url.includes("x-events.") && o.host !== `supervisor.${root}`);
         if (wrong) throw new Error(`${p.label}: ${wrong.host} opened ${wrong.url}`);
         const seen = p.sockets.filter((s) => s.url.includes("x-events.")).length;
@@ -1821,7 +1828,7 @@ await step("4e", "over the whole run no page opened a WebSocket to x-events itse
         const stranger = p.relayed.find((r) => !r.main || r.origin !== `https://supervisor.${root}`);
         if (stranger) throw new Error(`${p.label}: a relayed message reached ${JSON.stringify(stranger)}`);
     }
-    return `A: ${a.opened.length} socket(s), B: ${b.opened.length}, all constructed in supervisor.${root}`;
+    return `A: ${a.opened.length} socket(s) constructed in a document, B: ${b.opened.length}; none by a page`;
 });
 
 // ---------------------------------------------------------------------
@@ -1850,7 +1857,7 @@ await step("4.1", "loading the wallet again asks for no plugin file, and asks si
     try {
         await page.reload();
         await page.locator('[role="status"]', { hasText: /^Live$/ }).waitFor({ timeout: T });
-        await page.waitForLoadState("networkidle");
+        await quiet(page);
     } finally {
         page.off("request", seen);
     }
