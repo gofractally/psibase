@@ -64,12 +64,18 @@ export const HeldRow = ({
                 ) : (
                     shown.what
                 )}
+                {shown.detail && (
+                    <span className="text-muted-foreground font-normal">
+                        {" "}
+                        · {shown.detail}
+                    </span>
+                )}
             </div>
-            <div className="text-muted-foreground">
-                {shown.detail}
-                {shown.detail && shown.status && ". "}
-                <Said text={shown.status} names={shown.names} />
-            </div>
+            {shown.status && (
+                <div className="text-muted-foreground">
+                    <Said text={shown.status} names={shown.names} />
+                </div>
+            )}
             {onWithdraw &&
                 now.map((action) => (
                     <Button
