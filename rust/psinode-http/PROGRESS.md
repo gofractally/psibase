@@ -9,7 +9,9 @@ Branch `rust-node-threads`, worktree `~/psibase-rust-threads`, from
 |---|---|---|
 | 0 | baseline on both nodes; what services assume about sockets; how per-block and audience events exist today | **done** (commit "T32 phase 0") |
 | 1 | the shared database and revision types cross threads; the head published without a lock | **done** (commit "T32 phase 1") |
-| 2 | read-only queries on service threads | **not started in code**; designed (see below) |
+| 2 | read-only queries on service threads, long queries on query workers, budgets, per-connection memory, options | **done** (branch `rust-node-threads2`, worktree `~/psibase-rust-threads2`, from `b8153054f`; not pushed). `NOTES.md`, "Phase 2 as built" |
+| 3 | pushed transactions through a ring, with the version they were read at | not started |
+| 4 | WebSockets and UI events on service threads | not started; designed (`NOTES.md`, "Phase 4") |
 
 ## Phase 0: where things are
 
@@ -41,44 +43,53 @@ Branch `rust-node-threads`, worktree `~/psibase-rust-threads`, from
   "The node-local databases on a thread that is not the writer".
 * Status target `/native/admin/rs/threads` (`rust/psinode/src/http.rs`).
 
-## Phase 2: what the next session starts from
+## Phase 2: where things are
 
-Not started in code. The requirements, including the owner's additions of
-2026-12-03 (two kinds of thread, an enforced query budget with a hint,
-restarts, options instead of constants), are collected in `NOTES.md`,
-"Threads (T32): where it stands and what phase 2 builds". Design decisions
-already recorded (do not redo): `../psinode-native/NOTES.md`, "The
-node-local databases on a thread that is not the writer";
-`NOTES.md`, "What would be visible if sockets were owned by different
-threads".
+* Code: `src/threads.rs`, `src/server.rs`, `src/ring.rs`, `src/node.rs`
+  (`new_thread`, `thread_reply`), `src/websocket.rs` (`Commands`);
+  `../psinode-native/src/{budget,db,socket,vm_engine}.rs`;
+  `../psinode-vm/src/{runtime,cache}.rs`;
+  `../psinode-options/src/{options,config}.rs` (`thread_options`);
+  `../psinode/src/{http,settings,run}.rs`.
+* Tests: `tests/threads.rs` (where a request runs, the budget, restarts
+  leave nothing, a full queue), `tests/ring.rs`, `tests/alloc.rs`
+  (allocations per inline request with the list of sites, what an idle
+  connection and an idle WebSocket hold);
+  `../psinode-native/tests/threads.rs`;
+  `../psinode-options/src/options.rs`
+  (`thread_options_are_read_from_the_command_line_and_the_config_file`).
+  The test node of `tests/support` runs with two service threads and two
+  workers; `PSINODE_HTTP_TEST_THREADS=n` and `PSINODE_HTTP_TEST_LOCAL=0`
+  (everything on the node thread) change that, `PSINODE_HTTP_REUSEPORT=1`
+  gives every thread its own TCP listener.
+* Harness: `live/sock_bench.py` (`--rs-extra`, `--tcp`, `--do
+  get,getload,budget,stats,idle`; every result carries the node's thread
+  counters and, with `live/count_locks.c` loaded, mutex acquisitions and
+  allocations per request by thread); `../psinode/live/tps_bench.py` and
+  `sync_live.py` pass `PSINODE_RS_EXTRA` to every `psinode-rs`;
+  `psibase-sockload --header`.
+* Results and judgment calls: `NOTES.md`, "Phase 2 as built" and "Phase 2:
+  measured"; differences from the C++ for the owner:
+  `doc/rust-node-review-notes.md`, "Threads, phase 2".
 
-Order of work:
+### What phase 3 or 4 starts from
 
-1. `psinode-native/src/db.rs`: on a handle that is not the writer,
-   node-local and `temporary` writes go to `storage::Delta`s with marks per
-   section level; reads merge them (`get_through`); the outermost commit
-   with node-local row changes fails with a distinct error ("needs the node
-   thread"); a commit with only socket changes of the thread's own sockets
-   applies them locally. Today such a handle refuses the write
-   (`tests/threads.rs` pins that; change the test with the code).
-2. `psinode-native/src/socket.rs`: a `Sockets` that is a thread's own
-   (numbers from a block of its own; rows in the thread's `Delta` of
-   `nativeSession`; an unknown number is "needs the node thread", not
-   `EBADF`).
-3. `psinode-http`: the service thread (a `current_thread` runtime, its
-   connections, an attached `SharedDatabase`, a `SystemContext` and
-   `WasmCache` of its own, no watchdog manager), `handle_request` run in
-   place with the reply held back until the context has ended; on "needs
-   the node thread" the request goes to the node's queue as today. Requests
-   that are known to need the node (`/native/`, an `Upgrade`, `POST
-   /push_transaction`) go there without a local attempt.
-4. The acceptor handing descriptors round-robin (macOS, unix sockets);
-   `SO_REUSEPORT` on Linux; `service-threads`.
-5. Query workers, the inline budget, the hint header, epoch interruption
-   per thread; the new options (see the cautions in `NOTES.md`).
-6. The acceptance list (allocation and lock counting, the differentials at
-   1, 4, 16 threads, scaling against the C++, the time limit, shutdown, the
-   longest time away from the loop).
+* A request that needs the node thread is still run there whole. Phase 3
+  sends the section's changes with the version they were read at through
+  a ring per service thread (`../psinode-native/NOTES.md`, decision 3,
+  second case); the node loop then scans rings instead of taking jobs
+  (the judgment call about `Executor::post` in `NOTES.md`).
+* WebSockets are read and written by service threads and executed by the
+  node thread. Phase 4 moves `recv`/`close` to the owning thread and adds
+  the event ring; the thread's table (`server::Conns`), its one timer and
+  its buffer pool are what a subscribed socket's 1 kB lives in.
+* The engine: about 46 mutex acquisitions and six `mmap`/`mprotect` calls
+  per request come from wasmtime's instance pool (7.7 instantiations per
+  `GET`), shared by every thread; they are what limits scaling
+  (`NOTES.md`, "Phase 2: measured"). An instance cache per thread, or
+  `linear_memory_keep_resident` sized to the services, is the next lever
+  and is the engine's task (the C++ node has the same engine and the same
+  cost).
 
 ## Log
 
@@ -96,3 +107,13 @@ Order of work:
 * 02:10 to 02:40 phase 1 acceptance: tests, clippy, live phases `single`,
   `http`, `produce`, replay timing (three runs each), `compare.py`.
 * Phase 2 not started: the session ends at the phase 1 boundary.
+* 2026-12-03 02:18 (second session, branch `rust-node-threads2`): phase 2.
+  02:18 to 02:50 the database layer for threads that are not the writer,
+  the budget clock, the ring, service threads and workers, options; the
+  HTTP crate's tests pass with two service threads.
+* 02:50 to 03:30 first live runs; modules shared between threads (the
+  first request of each thread was away 24 to 125 ms loading them);
+  per-thread run-time histogram; the default budget raised to 4 ms on the
+  measured distribution; idle WebSocket memory (133 kB to 2.7 kB).
+* 03:30 onwards: measurements (the machine at load 25 to 55 throughout:
+  other sessions compile and run nodes), live phases, notes.

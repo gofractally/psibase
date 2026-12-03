@@ -1187,7 +1187,12 @@ impl Svc {
         if hint.is_none_or(|hint| hint <= inline_budget) {
             let shared_request = Rc::new(request);
             let started = std::time::Instant::now();
-            let ran = exec.run(shared_request.clone(), peer.clone(), Some(hint.unwrap_or(inline_budget)));
+            let ran = exec.run(
+                shared_request.clone(),
+                peer.clone(),
+                Some(hint.unwrap_or(inline_budget)),
+                hint.is_some(),
+            );
             let ns = started.elapsed().as_nanos() as u64;
             let stats = self.stats();
             stats.ran(ns);

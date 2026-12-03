@@ -457,9 +457,10 @@ impl Node {
                     return;
                 };
                 // The ring holds as many replies as the thread may have
-                // requests here, so it has room; were it full all the same,
-                // the connection is closed rather than the node thread held.
-                let _ = port.to.push((self.token, outcome));
+                // requests here (it counts them and takes a reply out
+                // before it counts one less), so it has room.
+                let pushed = port.to.push((self.token, outcome));
+                debug_assert!(pushed.is_ok(), "the reply ring of a service thread was full");
                 port.thread.waker.wake();
             }
         }

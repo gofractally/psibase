@@ -107,6 +107,29 @@ def rss_kb(pid):
     return int(out[0]) if out else None
 
 
+def footprint_kb(pid):
+    """The process's physical footprint (`footprint`: dirty and compressed
+    memory; resident size misses what the system compressed, which on a
+    busy machine is much of an idle node), and its dirty malloc memory."""
+    try:
+        out = subprocess.run(['footprint', str(pid)], capture_output=True, text=True, timeout=60).stdout
+    except Exception:
+        return None, None
+    unit = {'B': 1 / 1024.0, 'KB': 1, 'MB': 1024, 'GB': 1024 * 1024}
+    total, malloc = None, 0.0
+    for line in out.splitlines():
+        part = line.split()
+        if 'Footprint:' in part:
+            i = part.index('Footprint:')
+            total = float(part[i + 1]) * unit.get(part[i + 2], 1)
+        elif len(part) >= 8 and part[-1].startswith('MALLOC') or (len(part) >= 8 and 'MALLOC' in part[-2:]):
+            try:
+                malloc += float(part[0]) * unit.get(part[1], 1)
+            except ValueError:
+                pass
+    return total, malloc
+
+
 def threads_of(pid):
     out = subprocess.run(['ps', '-M', '-p', str(pid)], capture_output=True, text=True).stdout.splitlines()
     return max(0, len(out) - 1)
@@ -177,12 +200,14 @@ class SockBench(tps_bench.Bench):
     def idle(self, node, sockets):
         a = self.args
         before = rss_kb(node.pid)
+        fp_before = footprint_kb(node.pid)
         seen = {}
 
         def connected(doc):
             time.sleep(min(3.0, a.hold / 2))
             seen['connected'] = doc
             seen['rss_held'] = rss_kb(node.pid)
+            seen['fp_held'] = footprint_kb(node.pid)
             seen['threads'] = threads_of(node.pid)
 
         def run():
@@ -194,6 +219,16 @@ class SockBench(tps_bench.Bench):
         held = seen.get('rss_held')
         result.update({'rss_before_kb': before, 'rss_held_kb': held, 'rss_after_kb': after, 'node_threads': seen.get('threads'),
                        'kb_per_socket': round((held - before) / max(1, result['connected']), 2) if held and before else None})
+        fp_held, fp_after = seen.get('fp_held') or (None, None), footprint_kb(node.pid)
+        if fp_before[0] and fp_held[0]:
+            n = max(1, result['connected'])
+            result.update({'footprint_before_kb': fp_before[0], 'footprint_held_kb': fp_held[0], 'footprint_after_kb': fp_after[0],
+                           'malloc_before_kb': fp_before[1], 'malloc_held_kb': fp_held[1], 'malloc_after_kb': fp_after[1],
+                           'footprint_kb_per_socket': round((fp_held[0] - fp_before[0]) / n, 2),
+                           'malloc_kb_per_socket': round((fp_held[1] - fp_before[1]) / n, 2)})
+            self.note('%s idle %6d: footprint %.0f -> %.0f -> %.0f kB (%.2f kB/socket); malloc regions, dirty: %.0f -> %.0f -> %.0f kB (%.2f kB/socket)'
+                      % (node.name, sockets, fp_before[0], fp_held[0], fp_after[0], result['footprint_kb_per_socket'],
+                         fp_before[1], fp_held[1], fp_after[1], result['malloc_kb_per_socket']))
         self.note('%s idle %6d: connected %d failed %d closed %d in %.1f s; rss %s -> %s -> %s kB (%s kB/socket); blocks %s; load %s'
                   % (node.name, sockets, result['connected'], result['failed'], result['closed_by_node'], result['connect_s'],
                      before, held, after, result['kb_per_socket'], result['block_interval'], result['load_before']))
@@ -574,15 +609,40 @@ class SockBench(tps_bench.Bench):
             except Exception as e:
                 self.note('load: %s' % e)
         if 'budget' in todo:
-            # Short queries with a few long ones: the GET (short) at
-            # --connections-list's first value while GraphQL queries run
-            # beside it on 4 connections, with and without a hint.
+            # Short queries with a few long ones beside them: GETs on
+            # --connections-list's first value of connections for the whole
+            # time, and GraphQL queries on 4 connections without a hint,
+            # with a generous one and with one they cannot meet. Run it
+            # with an inline budget between the two kinds
+            # (--rs-extra '--query-inline-budget 700').
             result['budget'] = {}
             conns = [int(x) for x in a.connections_list.split(',')][0]
+            before = self.threads(node)
+            total = 3 * (a.get_seconds + 5) + 4
+            where = ['--connect', '127.0.0.1:%d' % node.port] if a.tcp else ['--unix', node.socketpath]
+            argv = [a.sockload] + where + ['--threads', '2', '--mode', 'get', '--connections', str(conns),
+                                           '--seconds', str(total), '--warmup', '2', '--service', 'transact',
+                                           '--path', '/common/tapos/head']
+            short = subprocess.Popen(tps_bench.limited(argv, int(total) + 120), stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL, text=True)
+            self.children.append(short)
+            time.sleep(3)
             for label, header in (('graphql-no-hint', None), ('graphql-hint-50ms', 'Psibase-Query-Budget: 50'),
-                                  ('graphql-hint-0.05ms', 'Psibase-Query-Budget: 0.05')):
-                result['budget'][label] = self.gets(node, 'graphql', conns, header)
-            result['budget']['get'] = self.gets(node, 'get', conns)
+                                  ('graphql-hint-0.3ms', 'Psibase-Query-Budget: 0.3')):
+                result['budget'][label] = self.gets(node, 'graphql', 4, header)
+            out, _ = short.communicate(timeout=total + 200)
+            for line in out.splitlines():
+                try:
+                    doc = json.loads(line)
+                except ValueError:
+                    continue
+                if doc.get('event') == 'result':
+                    result['budget']['get'] = doc
+                    self.note('%s short GETs beside them, c=%d: %.0f/s p50 %.2f ms p99 %.2f ms max %.2f ms; statuses %s'
+                              % (node.name, conns, doc['per_s'], doc['latency']['p50_us'] / 1000,
+                                 doc['latency']['p99_us'] / 1000, doc['latency'].get('max_us', 0) / 1000, doc['statuses']))
+            result['budget']['threads'] = self.thread_delta(before, self.threads(node))
+            self.note('%s whole budget run: %s' % (node.name, json.dumps(result['budget']['threads'])))
         if 'active' in todo:
             result['active'] = self.active(node)
         if 'idle' in todo:

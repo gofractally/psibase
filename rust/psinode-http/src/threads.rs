@@ -416,8 +416,11 @@ impl LocalExec {
         &self.budget
     }
 
-    /// Runs `req` here. `limit`: when it is cut off.
-    pub fn run(&self, req: Rc<Request>, peer: Peer, limit: Option<Duration>) -> Ran {
+    /// Runs `req` here. `limit`: when it is cut off. `timeout_is_final`:
+    /// a run that is cut off is answered with the timeout (its log
+    /// records are written); otherwise it runs again elsewhere and logs
+    /// there.
+    pub fn run(&self, req: Rc<Request>, peer: Peer, limit: Option<Duration>, timeout_is_final: bool) -> Ran {
         let db = &self.node.system.shared_database;
         db.clear_needs_node();
         self.active.set(2);
@@ -453,7 +456,7 @@ impl LocalExec {
             (false, false, _) => Ran::NeedsNode,
         };
         let mut logs = self.logs.borrow_mut();
-        if matches!(ran, Ran::Reply(_)) {
+        if matches!(ran, Ran::Reply(_)) || (timeout_is_final && matches!(ran, Ran::TimedOut(_))) {
             for (level, message) in logs.iter() {
                 (self.logger)(*level, message);
             }
@@ -615,7 +618,7 @@ pub fn worker(args: WorkerArgs) {
                 Some(exec) => {
                     let req = Rc::new(req);
                     let started = Instant::now();
-                    let ran = exec.run(req.clone(), peer.clone(), limit);
+                    let ran = exec.run(req.clone(), peer.clone(), limit, true);
                     let ns = started.elapsed().as_nanos() as u64;
                     stats.ran(ns);
                     exec.mirror(stats);
