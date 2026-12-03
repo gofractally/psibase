@@ -348,7 +348,16 @@ const expect = (cond, text) => {
  * on a network that lets a signed-out visitor in, at the app), with its document loaded.
  */
 const loggedOutSettled = async (p = page) => {
-    await p.waitForURL((u) => !u.searchParams.has("intent"), { waitUntil: "load", timeout: 60000 });
+    // (On its way the tab passes the app's `/common/accept-session`, which has no `intent` either and is not where it stays.)
+    await p.waitForURL((u) => !u.searchParams.has("intent") && u.pathname !== "/common/accept-session", { waitUntil: "load", timeout: 60000 });
+    // Arrived: the address is the same at three looks a quarter of a second apart, and its document is loaded.
+    // (A `goto` made before that lands on a page the tab then leaves by itself: a click there is a click on another page.)
+    for (let same = 0, last = p.url(), looks = 0; same < 2 && looks < 80; ++looks) {
+        await p.waitForTimeout(250);
+        same = p.url() === last ? same + 1 : 0;
+        last = p.url();
+    }
+    await p.waitForLoadState("load", { timeout: 60000 }).catch(() => undefined);
 };
 /**
  * `goto`, for a tab that may still be moving by itself: a navigation of the page's own that ends ours is waited
