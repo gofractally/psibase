@@ -229,6 +229,31 @@ TEST_CASE("consensus record format", "[record]")
    CHECK_THROWS(ConsensusRecordStore::decode(payload));
 }
 
+// What an update costs without a sync (the default). Not run with the
+// others: test_consensus "[.record-cost]"
+TEST_CASE("consensus record: the cost of an update", "[.record-cost]")
+{
+   TempDir dir{"psibase-consensus-record"};
+   std::filesystem::create_directories(dir.path);
+   ConsensusRecordStore store{dir.path / "consensus-record"};
+   for (std::size_t prepares : {3u, 15u, 67u})
+   {
+      ConsensusRecord record{.producer = AccountNumber{"alice"}, .term = 1};
+      record.prepares.assign(prepares, {AccountNumber{"bob"}, std::vector<char>(64, 'x')});
+      store.store(record);
+      const int count = 100000;
+      auto      start = std::chrono::steady_clock::now();
+      for (int i = 0; i < count; ++i)
+      {
+         record.bestConfirm.blockNum = i;
+         store.store(record);
+      }
+      std::chrono::duration<double, std::micro> took = std::chrono::steady_clock::now() - start;
+      WARN(prepares << " prepares (" << ConsensusRecordStore::encode({}, {record}).size()
+                    << " bytes): " << took.count() / count << " microseconds for each update");
+   }
+}
+
 // An update is whole or absent: a process that is killed after any number
 // of bytes of it leaves the state from before the update, and the complete
 // update leaves the new one.
