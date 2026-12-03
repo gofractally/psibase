@@ -124,8 +124,11 @@ int main(int argc, const char** argv)
       {
       }
       // Check consistency
+      // Safety, whatever was delivered and whatever fired.
       network.assert_consistent_commit();
-      network.deliver_all();
+      // Liveness: with everything delivered and time passing, one head.
+      network.settle();
       network.assert_matching_head();
+      network.assert_consistent_commit();
    }
 }

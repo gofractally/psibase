@@ -96,19 +96,42 @@ void expire_one_timer(bufrng& rng)
 {
    if (!timer_queue.empty())
    {
-      auto              idx  = rng() % timer_queue.size();
-      mock_timer::impl* head = psibase::test::timer_queue.front().get();
-      {
-         mock_current_time = std::max(mock_current_time, head->deadline);
-         for (const auto& f : head->callbacks)
-         {
-            f(std::error_code{});
-         }
-         head->callbacks.clear();
-      }
+      // The timer that fires is the timer that leaves the queue. (It was the first
+      // in the queue that fired and the chosen one that left: the chosen one never
+      // fired at all, and a leader whose block timer went that way never produced.)
+      auto idx  = rng() % timer_queue.size();
+      auto impl = timer_queue[idx];
       std::swap(timer_queue[idx], timer_queue.back());
       timer_queue.pop_back();
+      mock_current_time = std::max(mock_current_time, impl->deadline);
+      auto callbacks    = std::move(impl->callbacks);
+      impl->callbacks.clear();
+      for (const auto& f : callbacks)
+      {
+         f(std::error_code{});
+      }
    }
+}
+
+// Time passing as it does on a real machine: the timer that is due first fires.
+bool expire_next_timer()
+{
+   if (timer_queue.empty())
+      return false;
+   auto pos  = std::min_element(timer_queue.begin(), timer_queue.end(),
+                                [](const auto& lhs, const auto& rhs)
+                                { return lhs->deadline < rhs->deadline; });
+   auto impl = *pos;
+   std::swap(*pos, timer_queue.back());
+   timer_queue.pop_back();
+   mock_current_time = std::max(mock_current_time, impl->deadline);
+   auto callbacks    = std::move(impl->callbacks);
+   impl->callbacks.clear();
+   for (const auto& f : callbacks)
+   {
+      f(std::error_code{});
+   }
+   return true;
 }
 
 void reset_mock_time(mock_clock::time_point new_now)
