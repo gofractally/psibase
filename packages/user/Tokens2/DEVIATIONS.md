@@ -68,6 +68,7 @@ The first tokens2 was built before the design above. These went with it:
 - A recall names the address it takes from, and the event says so.
 - Both parties of an escrow are told of every movement in or out of it.
 - The live view: one query, then events.
+- The web wallet reads through the client plugin (the first slice of its port; README, The web page): the page's lists, sentences and liveness are the plugin's, the same as the terminal wallet's, and every account's name is written `@name`. The page's writes are still the legacy plugin's. The legacy plugin's `live` interface and the supervisor's relay are no longer used by the page and are not removed.
 - `sites.getSize`.
 
 ## Internal differences with no effect on callers
