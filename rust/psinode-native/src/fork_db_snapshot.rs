@@ -509,6 +509,58 @@ impl ForkDb {
         loader.add(&self.system_context, &self.writer, db, low, high, rows)
     }
 
+    /// The node's directory (`--database`, C++ `db_path`): where the node
+    /// keeps the files that are its own and not chain state (the config,
+    /// the secrets, the producer's consensus record). The store itself is
+    /// its `state` subdirectory (`SharedDatabaseImpl::open`); a temporary
+    /// database is a directory of its own.
+    pub fn database_directory(&self) -> std::path::PathBuf {
+        let store = self.system_context.shared_database.directory();
+        match (store.file_name(), store.parent()) {
+            (Some(name), Some(parent)) if name == "state" => parent.to_path_buf(),
+            _ => store,
+        }
+    }
+
+    /// C++ `ForkDb::verifySnapshotSignatures`: the signatures that come
+    /// with a snapshot, each one valid and by a producer of `producers`,
+    /// and together from at least the weak threshold of them.
+    ///
+    /// The threshold is a number of distinct producers, so they are
+    /// counted, not the signatures: one producer's signature repeated must
+    /// not verify a snapshot. No order is required. The list is the
+    /// `SnapshotRow` of the sender, which holds the signatures in the order
+    /// they arrived (`on_state_checksum`, `on_state_signature`), or in the
+    /// order of a snapshot file, where a producer can also appear twice
+    /// (`psibase create-snapshot -s`). `load-snapshot` counts the same way.
+    pub fn verify_snapshot_signatures(
+        &self,
+        producers: &ProducerSet,
+        hash: &StateChecksum,
+        signatures: &[StateSignature],
+    ) -> Result<()> {
+        let preimage = psibase::snapshot::StateSignatureInfo::new(hash);
+        let mut signers: Vec<AccountNumber> = Vec::with_capacity(signatures.len());
+        for sig in signatures {
+            if producers.get_index_with_claim(sig.account, &sig.claim).is_none() {
+                return Err(Error::msg(format!("Not a producer {}", sig.account)));
+            }
+            let auth_revision = producers
+                .auth_state()
+                .ok_or_else(|| Error::msg("Auth services not loaded"))?
+                .revision
+                .clone();
+            self.verify_revision(auth_revision, preimage.as_ref(), &sig.claim, &sig.rawData)?;
+            signers.push(sig.account);
+        }
+        signers.sort();
+        signers.dedup();
+        check(
+            signers.len() >= producers.weak_threshold(),
+            "Not enough signatures on snapshot",
+        )
+    }
+
     /// C++ `apply_snapshot`.
     ///
     /// \post fork switch needed to execute any post-snapshot blocks
@@ -521,37 +573,13 @@ impl ForkDb {
         signatures: &[StateSignature],
     ) -> ForkResult<Option<Checksum256>> {
         check(loader.complete(), "Incomplete snapshot")?;
-        let preimage = psibase::snapshot::StateSignatureInfo::new(hash);
         let validator = loader
             .validator
             .as_ref()
             .ok_or_else(|| Error::msg("the snapshot has no validator"))?;
         // verify signatures
-        // (C++: `prev` is never advanced, so "Producers must be in order"
-        // only refuses the null account. See NOTES.md, "In the C++".)
-        let prev = AccountNumber::default();
         log::info!(target: "chain", "Verifying snapshot with producers: {}", validator.producers);
-        for sig in signatures {
-            if validator
-                .producers
-                .get_index_with_claim(sig.account, &sig.claim)
-                .is_none()
-            {
-                return Err(Error::msg(format!("Not a producer {}", sig.account)).into());
-            }
-            check(prev < sig.account, "Producers must be in order")?;
-            let auth_revision = validator
-                .producers
-                .auth_state()
-                .ok_or_else(|| Error::msg("Auth services not loaded"))?
-                .revision
-                .clone();
-            self.verify_revision(auth_revision, preimage.as_ref(), &sig.claim, &sig.rawData)?;
-        }
-        check(
-            signatures.len() >= validator.producers.weak_threshold(),
-            "Not enough signatures on snapshot",
-        )?;
+        self.verify_snapshot_signatures(&validator.producers, hash, signatures)?;
         // verify hash
         let revision = loader.revision.clone();
         let actual_hash = build_state_checksum(&self.system_context, &revision)?;

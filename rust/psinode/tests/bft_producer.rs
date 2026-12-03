@@ -12,10 +12,10 @@
 //! conflicts with it in the same term, whatever the other producers send;
 //! in a later term it follows the leader's view change onto the other fork.
 //!
-//! What the same node does after a restart is tested live
-//! (`live/sync_live.py --phase produce-bft`, which kills a producer mid-round):
-//! nothing of this is persisted, in the C++ or here (NOTES.md,
-//! "Production").
+//! What the same node does after a restart is in `consensus_record.rs`
+//! (the producer keeps a record of what it signed) and is tested live
+//! (`live/sync_live.py --phase produce-bft`, which kills a producer right
+//! after a prepare and after a commit).
 
 mod common;
 
@@ -291,4 +291,151 @@ fn a_later_term_takes_the_producer_to_the_other_fork() {
         .filter_map(|(_, _, text)| text.strip_prefix("Signed prepare: ").map(str::to_string))
         .collect();
     assert_eq!(signed.len(), 2, "{signed:?}");
+}
+
+// ---- A threshold of confirmations is a threshold of distinct producers ----
+
+fn confirms(who: &[&str]) -> Vec<ProducerConfirm> {
+    who.iter()
+        .map(|name| ProducerConfirm {
+            producer: account(name),
+            signature: Vec::new(),
+        })
+        .collect()
+}
+
+/// A block on `previous` whose `auxConsensusData` says that `who` committed
+/// block `committed`.
+fn block_with_proof(previous: &Checksum256, num: u32, committed: u32, who: &[&str]) -> SignedBlock {
+    let mut b = block(previous, num, 2, "c", 0);
+    b.auxConsensusData = Some(psio::to_pssz(&psinode_net::BlockConfirm {
+        blockNum: committed,
+        commits: confirms(who),
+        nextCommits: None,
+    }));
+    b
+}
+
+/// What the node makes of a block with the given proof for block 3: whether
+/// it took the block, and its irreversible block afterwards.
+fn offer_proof(who: &[&str]) -> (bool, u32) {
+    let (mut script, root) = script();
+    let (b1, _) = siblings(&root);
+    let id1 = script.block(&b1);
+    assert_eq!(script.node.chain.commit_index(), 1);
+    let b2 = block_with_proof(&id1, 4, 3, who);
+    let id2 = id_of(&b2);
+    // (Not `Script::recv`: a refused block disconnects the peer.)
+    script
+        .node
+        .recv(
+            PEER,
+            Message::Block(BlockMessage {
+                block: psio::pssz::Nested::unchecked(psio::to_pssz(&b2)),
+            }),
+        )
+        .unwrap();
+    let taken = script.node.chain.get_state(&id2).is_some();
+    assert_eq!(taken, script.node.stats.peers_disconnected_for_error == 0);
+    (taken, script.node.chain.commit_index())
+}
+
+/// A relayed block can carry any `auxConsensusData`: it is not covered by
+/// the block's signature. One producer's commit, repeated, is not a proof.
+#[test]
+fn a_proof_of_one_commit_repeated_is_refused() {
+    assert_eq!(offer_proof(&["a", "a", "a"]), (false, 1));
+    assert_eq!(offer_proof(&["a", "a", "a", "a"]), (false, 1));
+    // two producers are not three
+    assert_eq!(offer_proof(&["a", "a", "c"]), (false, 1));
+    // a producer twice next to a threshold of others: never in a proof
+    assert_eq!(offer_proof(&["a", "a", "c", "d"]), (false, 1));
+    // out of order: no honest node sends this
+    assert_eq!(offer_proof(&["c", "a", "d"]), (false, 1));
+    assert_eq!(offer_proof(&["a", "c", "a", "d"]), (false, 1));
+}
+
+#[test]
+fn a_proof_of_distinct_producers_is_accepted() {
+    assert_eq!(offer_proof(&["a", "c", "d"]), (true, 3));
+    assert_eq!(offer_proof(&["a", "b", "c", "d"]), (true, 3));
+}
+
+/// The node after every other producer's view change to term 3 named the
+/// second sibling as prepared by `who`: whether it then prepares the new
+/// leader's block on that fork (it does when the leader's view change is
+/// valid).
+fn follows_view_change_with_prepares(who: &[&str]) -> bool {
+    let (mut script, root) = script();
+    let (b1, b2) = siblings(&root);
+    script.block(&b1);
+    let id2 = script.block(&b2);
+    for producer in ["a", "c", "d"] {
+        let msg = ViewChangeMessage {
+            term: 3,
+            producer: account(producer),
+            signer: Claim::default(),
+            best_prepared: id2,
+            best_prepared_term: 2,
+            prepares: confirms(who),
+            nextPrepares: None,
+        };
+        script.recv(Message::ViewChange(SignedMessage::new(&msg, Vec::new())));
+    }
+    assert_eq!(script.node.current_term, 3);
+    let b3 = block(&id2, 4, 3, "d", 0);
+    let id3 = script.block(&b3);
+    script.prepared_by_me(&id3)
+}
+
+/// The prepares of a view change: one producer's prepare repeated does not
+/// make a block prepared.
+#[test]
+fn a_view_change_of_one_prepare_repeated_is_not_valid() {
+    assert!(follows_view_change_with_prepares(&["a", "c", "d"]));
+    assert!(!follows_view_change_with_prepares(&["a", "a", "a"]));
+    assert!(!follows_view_change_with_prepares(&["a", "a", "c"]));
+    assert!(!follows_view_change_with_prepares(&["c", "a", "d"]));
+    // A producer listed twice is counted once: an older node can send this
+    // during a BFT -> CFT joint consensus.
+    assert!(follows_view_change_with_prepares(&["a", "a", "c", "d"]));
+}
+
+/// The signatures of a snapshot: the weak threshold is of distinct
+/// producers, in any order.
+#[test]
+fn snapshot_signatures_count_distinct_producers() {
+    let (mut script, root) = script();
+    let (b1, _) = siblings(&root);
+    let id1 = script.block(&b1);
+    let state = script.node.chain.get_state(&id1).cloned().unwrap();
+    assert_eq!(state.producers.weak_threshold(), 2);
+    let checksum = psibase::StateChecksum {
+        serviceRoot: Checksum256::default(),
+        nativeRoot: Checksum256::default(),
+    };
+    let sigs = |who: &[&str]| -> Vec<psibase::StateSignature> {
+        who.iter()
+            .map(|name| psibase::StateSignature {
+                account: account(name),
+                claim: Claim::default(),
+                rawData: Vec::new(),
+            })
+            .collect()
+    };
+    let verify = |who: &[&str]| {
+        script
+            .node
+            .chain
+            .verify_snapshot_signatures(&state.producers, &checksum, &sigs(who))
+            .is_ok()
+    };
+    assert!(!verify(&["a", "a"]));
+    assert!(!verify(&["a", "a", "a"]));
+    assert!(!verify(&["a"]));
+    assert!(!verify(&["a", "x"]));
+    assert!(verify(&["a", "c"]));
+    // The order a node stores and sends them in is the order they arrived
+    assert!(verify(&["c", "a"]));
+    assert!(verify(&["c", "a", "c"]));
 }

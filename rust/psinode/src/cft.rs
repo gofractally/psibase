@@ -20,9 +20,13 @@
 //! `on_accept_block` (`commit` of the header's `commitNum`) is in
 //! `bft::on_accept_block`, which the fork database calls.
 //!
-//! What a CFT producer keeps on disk: nothing of its own. `voted_for` and
-//! the term are in memory; after a restart the term is the head block's
-//! (`load_producers`). The C++ is the same (`cft.hpp:100`, `blocknet.hpp:618`).
+//! What a CFT producer keeps on disk: the term and `voted_for`, the two
+//! facts RAFT keeps on stable storage (`consensus_record.rs`). They are
+//! recorded before anything that depends on them is sent
+//! (`save_consensus_record` in `request_vote`, in the answer to a vote
+//! request and before a `ConfirmMessage`) and read back when the node
+//! starts: a producer that is killed after it has voted does not vote for
+//! another candidate in the same term.
 
 use crate::node::{other, Node};
 use psibase::{AccountNumber, BlockNum, Checksum256, TermNum};
@@ -150,6 +154,10 @@ pub struct CftState {
     pub timeout: AutoTimeout,
     /// C++ `match_index[2]`.
     pub match_index: [Vec<BlockNum>; 2],
+    /// What this producer has promised and must not forget when the
+    /// process is restarted (C++ `blocknet::_consensus_record`,
+    /// `_saved_record`; `consensus_record.rs`).
+    pub record: crate::consensus_record::RecordState,
 }
 
 impl Default for CftState {
@@ -160,6 +168,7 @@ impl Default for CftState {
             election_timer: RandomTimer::default(),
             timeout: AutoTimeout::new(Duration::from_secs(3)),
             match_index: [Vec::new(), Vec::new()],
+            record: Default::default(),
         }
     }
 }
@@ -300,6 +309,8 @@ impl Node {
             && self.state == ProducerState::Follower
             && new_head.term == self.current_term
             && new_head.blockNum > self.chain.commit_index()
+            // (The confirmation names current_term: recorded first.)
+            && self.save_consensus_record()
         {
             for k in self.for_each_key() {
                 let msg = ConfirmMessage {
@@ -515,8 +526,8 @@ impl Node {
         Ok(())
     }
 
-    /// C++ `request_vote`.
-    pub(crate) fn request_vote(&mut self) -> ForkResult<()> {
+    /// C++ `request_vote`. (Public for the tests, which have no timer.)
+    pub fn request_vote(&mut self) -> ForkResult<()> {
         self.current_term += 1;
         self.chain.set_term(self.current_term);
         self.cft.voted_for = self.self_;
@@ -536,6 +547,13 @@ impl Node {
         }
         self.state = ProducerState::Candidate;
         self.randomize_timer()?;
+        // The new term and this producer's vote for itself are recorded
+        // before anybody is asked for a vote, and before it can become
+        // leader on its own vote. If that fails it stays a candidate that
+        // has asked nobody; the timer starts the next election.
+        if !self.save_consensus_record() {
+            return Ok(());
+        }
         for k in self.for_each_key() {
             let head = self.chain.get_head();
             let msg = RequestVoteRequest {
@@ -546,7 +564,13 @@ impl Node {
                 signer: k,
             };
             match self.sign_message(&msg) {
-                Ok(signed) => self.multicast_producers(&Message::RequestVoteRequest(signed)),
+                Ok(signed) => {
+                    // (Rust only: the record the live test reads. Asking
+                    // for votes is this producer's vote for itself.)
+                    log::debug!(target: "consensus", "Signed vote: term={} candidate={} granted=true", self.current_term, self.self_);
+                    self.multicast_producers(&Message::RequestVoteRequest(signed));
+                    crate::consensus_record::crash_point("vote");
+                }
                 Err(e) => log::warn!(target: "consensus", "Failed to request vote: {e}"),
             }
         }
@@ -609,6 +633,13 @@ impl Node {
                     self.cft.voted_for = request.candidate_id;
                 }
             }
+            // The vote (and the term, also when the vote is refused) is on
+            // disk before the answer leaves. A producer that is killed
+            // after it has answered finds the vote when it starts again
+            // and gives no other candidate its vote in this term.
+            if !self.save_consensus_record() {
+                return Ok(());
+            }
             for k in self.for_each_key() {
                 let msg = RequestVoteResponse {
                     term: self.current_term,
@@ -619,7 +650,12 @@ impl Node {
                 };
                 match self.sign_message(&msg) {
                     Ok(signed) => {
+                        // (Rust only: the record the live test reads.)
+                        log::debug!(target: "consensus", "Signed vote: term={} candidate={} granted={vote_granted}", self.current_term, request.candidate_id);
                         self.sendto(request.candidate_id, &Message::RequestVoteResponse(signed));
+                        if vote_granted {
+                            crate::consensus_record::crash_point("vote");
+                        }
                     }
                     Err(e) => log::warn!(target: "consensus", "Failed to vote: {e}"),
                 }

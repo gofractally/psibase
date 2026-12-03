@@ -4,13 +4,35 @@ Kept while the port is worked on unattended (from 2026-12-02). The plan is
 `rust-node-port-plan.md`. Each crate has its own `NOTES.md` with the detail;
 this file is the short list of what needs a person.
 
-## Found in the C++ node (reproduced in Rust as it is, nothing changed)
+## Found in the C++ node (reproduced in Rust as it is, unless marked fixed)
 
-Listed most serious first. None was changed in the C++: each is either a
-consensus rule as the network runs it, or needs your decision.
+Listed most serious first. Four were fixed on 2026-12-02 at your request
+(0, 1 and 6b below, and psitri's compactor copy order: psitri
+`docs/rust_port_review_notes.md`); the others are unchanged in the C++:
+each is either a consensus rule as the network runs it, or needs your
+decision. Where the fixes are: psizam `main` 6ad3a93 (1), pinned by
+`bytemaster/head`; psitri `main` 19a25d80 (compactor), **not yet pinned by
+psibase** (my first pin broke head's configure and was reverted; it is the
+candidate branch `candidate/psitri-pin`, held until one crash-suite failure
+has a name); the two consensus fixes are the candidate branch
+`candidate/consensus-proof-and-votes`. Pushes to `bytemaster/head` now go
+through the session that gates it, as candidates it builds on x86 first.
 
 0. **BFT: a proof of irreversibility does not have to hold distinct
-   producers, and it is not covered by the block signature.** `verifyMsig`
+   producers, and it is not covered by the block signature.** **Fixed
+   2026-12-02 at your request, in both nodes**: Rust in `rust-node`
+   (`bft.rs` `verify_msig`, `fork_db_snapshot.rs`
+   `verify_snapshot_signatures`); C++ as the candidate branch
+   `candidate/consensus-proof-and-votes` (`e645f2606`), which the session
+   that gates `bytemaster/head` builds and lands. Commits must be strictly
+   ascending by producer; prepares in a view change are counted by distinct
+   producer (a repeat is tolerated: an unfixed sender in a BFT-to-CFT joint
+   consensus can list one twice; that sender is fixed too); snapshot
+   signatures are counted by distinct producer in any order, because
+   senders have always sent arrival order and `psibase create-snapshot`
+   can repeat one. **Your call:** whether prepares and snapshot signatures
+   should be strict too, once no unfixed node is left. Not covered by the
+   block signature: unchanged. What it was: `verifyMsig`
    (`bft.hpp:153-174`) compares every producer of a `BlockConfirm` with
    `prevAccount`, which is never advanced, so the "ascending order" check
    that is meant to make them unique checks nothing; and
@@ -95,7 +117,24 @@ consensus rule as the network runs it, or needs your decision.
    not the block that was irreversible: seen on both nodes. Details and four
    smaller items: `rust/psinode/NOTES.md`, "In the C++".
 6b. **A producer keeps nothing on disk about what it voted for or
-   signed** (found while porting production, 2026-12-02). CFT: the term
+   signed** (found while porting production, 2026-12-02). **Fixed
+   2026-12-02 at your request, in both nodes** (Rust: `consensus_record.rs`
+   and hooks in `cft.rs` / `bft.rs`; C++: `ConsensusRecord.hpp`, candidate
+   commit `37a24d5f3`). A file `consensus-record` in the node directory,
+   the same bytes in both languages, written (temp file, full sync,
+   rename, directory sync) before any signed consensus message leaves and
+   read at start: CFT term and vote; BFT view, `best_confirm`,
+   `best_prepared` with its prepares. Cost here: 8.5 ms median, 22 ms p99
+   per write; a BFT producer writes twice a block. **Decisions that are
+   yours:** (a) a producer on an existing chain that finds no record signs
+   nothing for 30 s and then starts one, so producers upgraded all at once
+   pause the chain for 30 s; the alternative is to refuse until an
+   operator says so; (b) the record is keyed by producer name and not by
+   chain: a node directory reused for another chain keeps the old one;
+   (c) a corrupt record stops the node from starting; (d) state-checkpoint
+   signatures and the database's own durability (sync level none) are not
+   covered. Tested with SIGKILL after a vote, a prepare and a commit, not
+   with power loss. What it was: CFT: the term
    and `voted_for` are in memory (`cft.hpp:100`); after a restart the term
    is the head block's and the vote is empty, so a producer that restarts
    within a term can vote twice in it. BFT: `best_confirm`, which
