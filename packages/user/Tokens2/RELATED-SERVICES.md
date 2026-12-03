@@ -24,7 +24,7 @@ An NFT is a number with an issuer (who minted it) and an owner. It carries nothi
 | Take back | `uncredit(nftId, memo)` | The owner who offered it. |
 | Offer, accepted at once if the receiver allows | `transfer(nftId, debitor, memo)` | Accepted at once when the receiver accepts automatically. |
 | Accept automatically | `setAutoDebit(on?)` | Per account. The default depends on the account: on for an account with no code, off for a service. `None` goes back to the default. |
-| Reads for services | `getNft`, `exists`, `getNftHolder`, `getCredRecord` | |
+| Reads for services | `getNft`, `exists`, `getNftHolder`, `getCredRecord` | `getNft` and `exists` answer anybody (who owns an NFT is how services authorize). `getNftHolder` answers the account itself. `getCredRecord` answers the NFT's owner, the account it is offered to and the NFT's issuer. Anybody else is refused. |
 
 **Tables:** config (next number); NFT by number, also by (owner, issuer, number) and (issuer, owner, number); holder settings by account; offers by NFT, also by creditor and by debitor; a per-account list of offers either way; burned numbers.
 
