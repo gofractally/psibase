@@ -1362,7 +1362,8 @@ struct PsinodeConfig
           "producer", "pkcs11-modules",        "listen",       "tls-key",
           "tls-cert", "tls-trustfile",         "http-timeout", "service-threads",
           "key",      "database-cache-policy", "mount",        "passphrase-file",
-          "database-sync", "database-max-size",  "database-min-free-space"};
+          "database-sync", "database-max-size",  "database-min-free-space",
+          "consensus-record-wait-min", "consensus-record-wait-max"};
       return std::ranges::find(opts, name) != std::end(opts) || name.starts_with("logger.") ||
              name.starts_with("service.");
    }
@@ -1481,6 +1482,10 @@ void to_config(const PsinodeConfig& config, ConfigFile& file)
    file.keep("", "database-min-free-space");
    file.keep("", "mount");
    file.keep("", "passphrase-file");
+   // (read when the node starts, not part of the host configuration that
+   // x-admin shows and edits: a line in the file stays as it is)
+   file.keep("", "consensus-record-wait-min");
+   file.keep("", "consensus-record-wait-max");
    //
    to_config(config.loggers, file);
 }
@@ -1605,6 +1610,8 @@ void run(const std::string&              db_path,
          bool                            ui_events,
          bool                            transaction_traces,
          bool                            skip_consensus_record_wait,
+         std::chrono::seconds            consensus_record_wait_min,
+         std::chrono::seconds            consensus_record_wait_max,
          RestartInfo&                    runResult)
 {
    ExecutionContext::registerHostFunctions();
@@ -1968,7 +1975,9 @@ void run(const std::string&              db_path,
        db_conf.sync == psibase::storage::durability::full    ? psibase::net::ConsensusRecordSync::full
        : db_conf.sync == psibase::storage::durability::flush ? psibase::net::ConsensusRecordSync::flush
                                                              : psibase::net::ConsensusRecordSync::none);
-   node._skip_record_wait = skip_consensus_record_wait;
+   node._skip_record_wait        = skip_consensus_record_wait;
+   node._missing_record_wait_min = consensus_record_wait_min;
+   node._missing_record_wait_max = consensus_record_wait_max;
    node.set_producer_id(producer);
    node.load_producers();
 
@@ -2111,6 +2120,17 @@ void run(const std::string&              db_path,
       http_config->listen           = listen;
       http_config->status           = http::http_status{
           .slow = system->sharedDatabase.isSlow(), .startup = 1, .needgenesis = 1};
+      // A producer that waits to start its consensus record signs
+      // nothing and looks hung: /native/admin/status says so, with the
+      // condition "consensus-record-wait" (blocknet.hpp, "The wait is
+      // visible"). The node may be waiting already.
+      node._on_record_waiting = [&http_config](bool waiting)
+      {
+         atomic_set_field(http_config->status,
+                          [waiting](auto& status) { status.recordwait = waiting; });
+      };
+      node._record_waiting_told = false;
+      node.tell_record_waiting(node.record_waiting());
 
       http_config->push_boot_async =
           [&chainContext, &node](std::vector<char>               packed_signed_transactions,
@@ -2545,6 +2565,35 @@ int main(int argc, char* argv[])
        "The maximum time for HTTP clients to send or receive a message");
    opt("service-threads", po::value(&service_threads)->default_value(1, "")->value_name("num"),
        "The number of threads that run async actions posted by services");
+   // The wait of a producer without a consensus record (libraries/net:
+   // blocknet.hpp, "the wait"). Its bounds are options like the others (config file or
+   // command line), read when the node starts. They are not in the host
+   // configuration that x-admin shows and edits (PsinodeConfig): that
+   // document's schema is not changed for them, and a line in the config
+   // file is kept when x-admin rewrites the file.
+   // (Signed: an unsigned option reads "-5" as a number near 2^32, a wait
+   // of 136 years, without a word. A negative value is refused below.)
+   std::int64_t consensus_record_wait_min =
+       psibase::net::default_missing_record_wait_min.count();
+   std::int64_t consensus_record_wait_max =
+       psibase::net::default_missing_record_wait_max.count();
+   opt("consensus-record-wait-min",
+       po::value(&consensus_record_wait_min)
+           ->default_value(consensus_record_wait_min,
+                           std::to_string(consensus_record_wait_min))
+           ->value_name("seconds"),
+       "A producer that finds no consensus record on its chain (and did not boot the chain "
+       "itself) signs nothing for a time drawn at random between this and "
+       "consensus-record-wait-max, from its start, so that what it signed before is decided "
+       "or has timed out");
+   opt("consensus-record-wait-max",
+       po::value(&consensus_record_wait_max)
+           ->default_value(consensus_record_wait_max,
+                           std::to_string(consensus_record_wait_max))
+           ->value_name("seconds"),
+       "The longest wait of a producer without a consensus record; not below "
+       "consensus-record-wait-min. A maximum below the default minimum (0: no wait) lets a "
+       "producer that lost its record sign before what it signed earlier is decided");
    // UI events (gofractally/psibase#2311). Read when the node starts.
    opt("max-websockets",
        po::value<std::uint32_t>()->default_value(4096)->value_name("num")->notifier(
@@ -2616,8 +2665,9 @@ int main(int argc, char* argv[])
       opts.add_options()("help,h", "Show this message")("version,V", "Print version information")(
           "skip-consensus-record-wait", po::bool_switch(&skip_consensus_record_wait),
           "The producer this node is started as signs at once if it has no consensus record on "
-          "its chain, instead of waiting 5 to 10 minutes. Only if it has signed nothing that is "
-          "still undecided. Command line only");
+          "its chain, instead of waiting 5 to 10 minutes (consensus-record-wait-min, "
+          "consensus-record-wait-max). Only if it has signed nothing that is still undecided. "
+          "Command line only");
    };
    add_cmdonly(desc);
    po::options_description engine_opts("Execution engine");
@@ -2768,13 +2818,51 @@ int main(int argc, char* argv[])
       while (true)
       {
          restart.args.reset();
+         // The wait of a producer without a consensus record
+         for (const auto& [name, value] :
+              {std::pair{"consensus-record-wait-min", consensus_record_wait_min},
+               std::pair{"consensus-record-wait-max", consensus_record_wait_max}})
+         {
+            // (ten years: more is a mistake, and it keeps the arithmetic
+            // on the time far from its limits)
+            if (value < 0 || value > 315'360'000)
+            {
+               throw std::runtime_error(
+                   std::string(name) + " is " + std::to_string(value) +
+                   ": it is a number of seconds, 0 or more (and at most 315360000). The node "
+                   "does not start");
+            }
+         }
+         if (consensus_record_wait_max < consensus_record_wait_min)
+         {
+            throw std::runtime_error(
+                "consensus-record-wait-max (" + std::to_string(consensus_record_wait_max) +
+                " s) is less than consensus-record-wait-min (" +
+                std::to_string(consensus_record_wait_min) +
+                " s): the wait of a producer without a consensus record is drawn between the "
+                "two. The node does not start");
+         }
+         if (consensus_record_wait_max < psibase::net::default_missing_record_wait_min.count())
+         {
+            PSIBASE_LOG(psibase::loggers::generic::get(), warning)
+                << "consensus-record-wait-max is " << consensus_record_wait_max
+                << " s, below the default minimum of "
+                << psibase::net::default_missing_record_wait_min.count()
+                << " s: a producer of this node that has lost its consensus record may then "
+                   "sign before what it signed earlier is decided. The default wait (" 
+                << psibase::net::default_missing_record_wait_min.count() << " to "
+                << psibase::net::default_missing_record_wait_max.count()
+                << " s) is there to prevent that";
+         }
          DbConfig dbConfig{db_cache_policy, db_sync};
          dbConfig.max_bytes      = db_max_size.value;
          dbConfig.min_free_bytes = db_min_free.value;
          run(db_path, db_template, dbConfig, AccountNumber{producer}, keys,
              passphrase, pkcs11_modules, listen, mountpoints, http_timeout, service_threads,
              proof_timeout_ms, root_ca, tls_cert, tls_key, extra_options, usage_settings,
-             ui_events, transaction_traces, skip_consensus_record_wait, restart);
+             ui_events, transaction_traces, skip_consensus_record_wait,
+             std::chrono::seconds{consensus_record_wait_min},
+             std::chrono::seconds{consensus_record_wait_max}, restart);
          // (a soft restart, which runs this again in the same process, is
          // another start too)
          skip_consensus_record_wait = false;
