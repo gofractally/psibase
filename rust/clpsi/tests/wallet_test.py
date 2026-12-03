@@ -2202,6 +2202,11 @@ def c19_broker_process(bob):
     # The next terminal, within the grace, finds it warm: no second process.
     again = bob.headless('until:PSI dump', size='110x24')
     check('PSI' in again and log().count('the broker process of bob runs') == started + 1, 'the next terminal attaches to the same process: none was started')
+    # A terminal's views are run by the process, outside the broker (which has room for one view per app): the
+    # second terminal of this process (the first showed the home screen) got the wallet's view as its own.
+    ran = [line for line in log().splitlines() if 'tokens2: its view for terminal' in line]
+    check(ran and ran[-1].endswith('tokens2: its view for terminal 2 is run by the broker process, outside the broker'),
+          'the wallet\'s view of that terminal was started by the process for terminal 2, not in the broker: %s' % (ran[-1:] or 'no such line'))
     # A terminal that comes with other settings while nobody is attached: that process ends, and one with the newcomer's settings starts.
     env = bob.env
     bob.env = dict(env, CLPSI_MODULE_CHECK_MS='59000')
