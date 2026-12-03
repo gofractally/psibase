@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <boost/container/flat_map.hpp>
 #include <boost/log/attributes/constant.hpp>
 #include <iostream>
@@ -1364,6 +1365,34 @@ namespace psibase
       {
          loader.add(systemContext, writer, db, std::move(low), std::move(high), rows);
       }
+      // Checks the signatures that come with a snapshot: each one valid and
+      // by a producer of `producers`, and together from at least the weak
+      // threshold of them.
+      //
+      // The threshold is a number of distinct producers, so they are
+      // counted, not the signatures: one producer's signature repeated must
+      // not verify a snapshot. No order is required. The list is the
+      // SnapshotRow of the sender, which holds the signatures in the order
+      // they arrived (on_state_checksum, on_state_signature), or in the
+      // order of a snapshot file, where a producer can also appear twice
+      // (psibase create-snapshot -s). load-snapshot counts the same way.
+      void verifySnapshotSignatures(const ProducerSet&                           producers,
+                                    const snapshot::StateChecksum&               hash,
+                                    const std::vector<snapshot::StateSignature>& signatures)
+      {
+         snapshot::StateSignatureInfo preimage{hash};
+         std::vector<AccountNumber>   signers;
+         for (const auto& sig : signatures)
+         {
+            check(!!producers.getIndex(sig.account, sig.claim),
+                  "Not a producer " + sig.account.str());
+            verify(producers.authState->revision, preimage, sig.claim, sig.rawData);
+            signers.push_back(sig.account);
+         }
+         std::sort(signers.begin(), signers.end());
+         signers.erase(std::unique(signers.begin(), signers.end()), signers.end());
+         check(signers.size() >= producers.weak_threshold(), "Not enough signatures on snapshot");
+      }
       // \post fork switch needed to execute any post-snapshot blocks
       // returns the state for the snapshot or nullptr if the snapshot was not ignored.
       BlockHeaderState* apply_snapshot(SnapshotLoader&&                             loader,
@@ -1371,21 +1400,10 @@ namespace psibase
                                        const std::vector<snapshot::StateSignature>& signatures)
       {
          check(loader.complete(), "Incomplete snapshot");
-         snapshot::StateSignatureInfo preimage{hash};
          // verify signatures
-         AccountNumber prev{};
          PSIBASE_LOG(logger, info)
              << "Verifying snapshot with producers: " << *loader.validator->producers;
-         for (const auto& sig : signatures)
-         {
-            check(!!loader.validator->producers->getIndex(sig.account, sig.claim),
-                  "Not a producer " + sig.account.str());
-            check(prev < sig.account, "Producers must be in order");
-            verify(loader.validator->producers->authState->revision, preimage, sig.claim,
-                   sig.rawData);
-         }
-         check(signatures.size() >= loader.validator->producers->weak_threshold(),
-               "Not enough signatures on snapshot");
+         verifySnapshotSignatures(*loader.validator->producers, hash, signatures);
          // verify hash
          auto revision   = loader.revision;
          auto actualHash = BuildStateChecksum{revision, systemContext->sharedDatabase}();
