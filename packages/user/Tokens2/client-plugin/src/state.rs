@@ -284,14 +284,91 @@ struct State {
     owned_read: bool,
     /// The user owns more tokens than the first page, which the table holds.
     owned_more: bool,
+    /// The highest block the subscription brought, and when it last
+    /// brought anything, by this device's clock (ms; 0: never).
+    head: u32,
+    heard_ms: u64,
+    /// The liveness the views were last told (`api::live::*`).
+    told: &'static str,
+    /// The task that waits for a silence is running.
+    watching: bool,
 }
 
 thread_local! {
-    static STATE: RefCell<State> = RefCell::new(State { status: sync::STARTING, ..State::default() });
+    static STATE: RefCell<State> = RefCell::new(State { status: sync::STARTING, told: api::live::STARTING, ..State::default() });
 }
 
 fn emit() -> events::api::Proxy<Notify> {
     events::api::Proxy(Notify::views())
+}
+
+// ---------------------------------------------------------------------
+// Liveness: from what the host gives (the subscription's updates), and a
+// local clock for how long ago. Nothing is asked of the node for it.
+
+/// The liveness now, in words.
+pub fn liveness() -> api::Liveness {
+    STATE.with(|s| {
+        let s = s.borrow();
+        crate::show::liveness(s.status, &s.reason, s.head, s.view.as_ref().map_or(0, |v| v.block), s.heard_ms, pcp::now_ms())
+    })
+}
+
+/// Tells the views the liveness if its state is not the one they were
+/// last told (never for a block alone).
+fn tell_liveness() {
+    let now = liveness();
+    let changed = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let state = crate::show::live_state(s.status, now.quiet_ms, s.heard_ms != 0);
+        std::mem::replace(&mut s.told, state) != state
+    });
+    if changed {
+        emit().liveness_changed(now);
+    }
+}
+
+/// The subscription brought something of `block`. A silence is waited
+/// for by ONE sleeping task (the host's clock: nothing is asked of the
+/// node), which ends when it has told of one and starts again with the
+/// next news.
+fn heard(block: u32) {
+    let watch = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.head = s.head.max(block);
+        s.heard_ms = pcp::now_ms();
+        !std::mem::replace(&mut s.watching, true)
+    });
+    if watch {
+        pcp::spawn(watch_for_silence());
+    }
+}
+
+async fn watch_for_silence() -> Result<()> {
+    loop {
+        let (quiet, live) = STATE.with(|s| {
+            let s = s.borrow();
+            (pcp::now_ms().saturating_sub(s.heard_ms), s.status == sync::LIVE)
+        });
+        if quiet > api::live::STALL_MS {
+            STATE.with(|s| s.borrow_mut().watching = false);
+            if live {
+                tell_liveness();
+            }
+            return Ok(());
+        }
+        if host::sleep((api::live::STALL_MS - quiet + 100) as u32).await.is_err() {
+            // A host without a clock to wait by: a view's own clock says.
+            STATE.with(|s| s.borrow_mut().watching = false);
+            return Ok(());
+        }
+    }
+}
+
+/// What the tables hold, as rows: the first page of each of the user's
+/// lists, current as of `block()`. `None` before the first answer.
+pub fn shown() -> Option<WalletData> {
+    STATE.with(|s| s.borrow().shown.clone())
 }
 
 pub fn token_info(details: &logic::TokenDetails) -> api::TokenInfo {
@@ -473,6 +550,7 @@ async fn publish(block: u32) -> Result<()> {
         s.synced.clone()
     });
     emit().synced(block);
+    tell_liveness();
     synced.notify_all();
     Ok(())
 }
@@ -524,6 +602,7 @@ async fn follow(answered: &mut bool) -> Result<String> {
             Ok(update) => update,
             Err(error) => return Ok(error.to_string()),
         };
+        heard(update.block);
         match &update.answer {
             Some(answer) => {
                 // The answer is the service's bytes; that they are JSON is
@@ -661,6 +740,7 @@ async fn keep_current() -> Result<()> {
         } else {
             emit().stale(text);
         }
+        tell_liveness();
     }
 }
 

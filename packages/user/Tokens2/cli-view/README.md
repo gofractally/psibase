@@ -25,6 +25,21 @@ Requests; `s` the send form; `:` a command line (`:send bob 5 psi lunch`,
 `:burn 1 psi`, `:accept psi`, `:watch 3`, `:token psi`, `:q`); `q` leaves.
 The mouse selects a row, switches tabs, scrolls.
 
+## Whose words
+
+The plugin's. Rows, sentences, forms, refusals, receipts and the liveness
+line are what `accounts`, `waiting_rows`, `activity`, `form`, `place`,
+`home` and `liveness` answer; this view lays them out and gives them keys.
+Its own: the key hints, the tables' headings, the command line (a
+command's words are its form's fields, in the form's order; `open
+<address>` reads an address of the wallet's), and the screens the plugin
+does not answer display-ready yet (the issuer's and permissions' tables,
+the approval of another app's request, a token's facts).
+
+`tests/screen.rs` draws every case of
+`../client-plugin/tests/view-cases.json` and looks for every text of its
+`says`.
+
 ## Build
 
 ```sh

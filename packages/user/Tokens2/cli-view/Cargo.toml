@@ -14,3 +14,7 @@ psio.workspace = true
 psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin", features = ["view"] }
 tokens2-client-api = { path = "../client-plugin/api", version = "0.29.0" }
 ratatui = { version = "0.29", default-features = false }
+
+[dev-dependencies]
+# The cases every view is held to (../client-plugin/tests/view-cases.json).
+serde_json.workspace = true
