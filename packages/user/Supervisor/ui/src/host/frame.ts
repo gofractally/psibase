@@ -80,6 +80,8 @@ export type Legacy = {
      */
     /** Resolves when applied, with the block the transaction is in (0: the node did not say) and the block the session then reads from. */
     submit(origin: string, user: string, transaction: HostTransaction): Promise<{ block: number; floor: number }>;
+    /** Takes up, for `origin`'s app, a sign-in that this frame's own storage does not record yet (see `seeded`). Optional. */
+    seed?(origin: string): Promise<void>;
 };
 
 type Page = {
@@ -342,6 +344,19 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             state: { status: "stale", reason: `the host could not start: ${(e as Error)?.message ?? e}`, user: "", service: page.channel.app, session: 0 },
         });
 
+    /**
+     * Before a page's session is first read: where this frame's storage is kept apart from the
+     * sign-in pages' (Safari), the sign-in the vault's page placed for the page's app is taken up
+     * (`legacy.seed`: Supervisor `seedFromVault`). Once for an origin; a failure is nobody signed in.
+     */
+    const seeds = new Map<string, Promise<void>>();
+    const seeded = (origin: string): Promise<void> => {
+        if (!legacy.seed) return Promise.resolve();
+        let seed = seeds.get(origin);
+        if (!seed) seeds.set(origin, (seed = legacy.seed(origin).catch(() => undefined)));
+        return seed;
+    };
+
     const handle = async (event: MessageEvent<ClientPluginRequest>) => {
         const request = event.data;
         const app = serviceFromOrigin(event.origin);
@@ -364,7 +379,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 changing: Promise.resolve(),
             };
             pages.set(key, page);
-            entering.set(key, enter(page).catch(couldNotStart(page)));
+            entering.set(key, seeded(event.origin).then(() => enter(page)).catch(couldNotStart(page)));
             return;
         }
         const page = pages.get(key);
@@ -381,6 +396,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             // origin can read the records, and the host (a worker) is not
             // asked. No answer is `unavailable`: the page asks the legacy
             // supervisor. This frame does NOT load the legacy path for it.
+            await seeded(event.origin);
             const read = await sessionOf(app);
             if (page.closed) return;
             if (!read.ok) {

@@ -36,6 +36,7 @@ import { CLIENT_HOST_ANSWERS, CLIENT_HOST_PROTOCOL, CLIENT_HOST_READY, isClientP
 import { createClientPluginHost } from "./host/frame";
 import { ofThisNetwork, serviceFromOrigin } from "./host/origin";
 import { browserEnv, readIdentity } from "./host/token-reader";
+import { signedButApart } from "./signed-mark";
 
 /** The network's chain id, as `/common/chainid` answers (host.html asks for it with the script). */
 const chainId: Promise<string> = fetch("/common/chainid", { credentials: "same-origin" }).then((r) => {
@@ -71,6 +72,11 @@ const host = createClientPluginHost(
             return (await legacySupervisor()).hostIdentity(origin);
         },
         submit: async (origin, user, transaction) => (await legacySupervisor()).hostSubmit(origin, user, transaction),
+        // Only where this frame is kept apart from the sign-in pages while the browser is signed in
+        // (signed-mark.ts): elsewhere the legacy path is not loaded for it.
+        seed: async (origin) => {
+            if (signedButApart()) await (await legacySupervisor()).seedFor(origin);
+        },
     },
     chainId,
 );

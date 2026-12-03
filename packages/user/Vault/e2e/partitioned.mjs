@@ -12,6 +12,11 @@
 //   origin's localStorage (Vault ui/src/place.ts `SWITCH`). The vault's
 //   frames then keep what they store per top-level origin, as Safari makes
 //   them, and do not see what the vault's own pages stored.
+// - FRAMES_PARTITIONED=1 (with VAULT_PARTITIONED=1): the same for EVERY
+//   origin's frames, the supervisor's among them: a frame under a page of
+//   another origin keeps localStorage, IndexedDB, broadcast channels, locks
+//   and shared workers apart per top-level origin, and apart from its own
+//   origin's pages. Cookies stay one, as they are in Safari.
 // - VAULT_APPROVE=1: where the vault's own page stops and asks whether an
 //   app may use an account (`/grant.html`: it asks whenever the sign-in
 //   page went on by itself), the control is pressed once it is active. The
@@ -39,7 +44,62 @@ import { chromium } from "playwright-core";
 const SWITCH = "psibase-vault.test.partitioned";
 const on = (name) => process.env[name] === "1";
 
+/**
+ * FRAMES_PARTITIONED=1: every origin, when it is FRAMED under a page of another
+ * origin, keeps its storage apart for each top-level origin, and apart from
+ * what its own pages keep, as Safari does (gofractally/psibase#2376:
+ * localStorage, IndexedDB, BroadcastChannel, Web Locks and shared workers
+ * were seen apart there; cookies are one everywhere). The vault's own test
+ * switch does this for the vault alone; this does it for the supervisor's
+ * frame too. Runs in each frame before its scripts. It does not reach into
+ * workers: what a worker stores itself is still shared.
+ */
+const storagePerTopLevelPage = () => {
+    try {
+        if (window.top === window) return;
+    } catch {
+        // A frame may always compare itself with the top: nothing to catch in practice.
+    }
+    // (The vault keeps itself apart by its own switch, which its workers follow; this script does not reach workers.)
+    if (location.hostname.startsWith("vault.")) return;
+    const above = location.ancestorOrigins;
+    const top = above && above.length ? above[above.length - 1] : "unknown";
+    if (top === location.origin) return;
+    const mark = `{${top}}`;
+    const ls = window.localStorage;
+    const S = Storage.prototype;
+    const mine = (k) => typeof k === "string" && k.startsWith(mark);
+    // The vault's own test switch is read by its frame as it is (its workers
+    // store things themselves, where this script does not reach, and the
+    // switch is what keeps those apart).
+    const m = (k) => (String(k).startsWith("psibase-vault.test.") ? "" : mark) + k;
+    const { getItem, setItem, removeItem, key, clear } = S;
+    const length = Object.getOwnPropertyDescriptor(S, "length").get;
+    const keys = (st) => Array.from({ length: length.call(st) }, (_, i) => key.call(st, i)).filter(mine);
+    S.getItem = function (k) { return this === ls ? getItem.call(this, m(k)) : getItem.call(this, k); };
+    S.setItem = function (k, v) { return this === ls ? setItem.call(this, m(k), v) : setItem.call(this, k, v); };
+    S.removeItem = function (k) { return this === ls ? removeItem.call(this, m(k)) : removeItem.call(this, k); };
+    S.key = function (i) { return this === ls ? (keys(this)[i] ?? null)?.slice(mark.length) ?? null : key.call(this, i); };
+    S.clear = function () { if (this !== ls) return clear.call(this); for (const k of keys(this)) removeItem.call(this, k); };
+    Object.defineProperty(S, "length", { configurable: true, get() { return this === ls ? keys(this).length : length.call(this); } });
+    const F = IDBFactory.prototype;
+    const { open, deleteDatabase, databases } = F;
+    F.open = function (name, ...rest) { return open.call(this, mark + name, ...rest); };
+    F.deleteDatabase = function (name, ...rest) { return deleteDatabase.call(this, mark + name, ...rest); };
+    if (databases) F.databases = async function () { return (await databases.call(this)).filter((d) => mine(d.name)).map((d) => ({ ...d, name: d.name.slice(mark.length) })); };
+    const BC = window.BroadcastChannel;
+    if (BC) window.BroadcastChannel = class extends BC { constructor(name) { super(mark + name); } };
+    const SW = window.SharedWorker;
+    if (SW) window.SharedWorker = class extends SW { constructor(url, o) { super(url, typeof o === "string" ? mark + o : { ...(o ?? {}), name: mark + (o?.name ?? "") }); } };
+    const L = window.LockManager?.prototype;
+    if (L) {
+        const { request } = L;
+        L.request = function (name, ...rest) { return request.call(this, mark + name, ...rest); };
+    }
+};
+
 const prepare = async (context) => {
+    if (on("FRAMES_PARTITIONED")) await context.addInitScript(storagePerTopLevelPage);
     if (on("VAULT_PARTITIONED"))
         await context.addInitScript((key) => {
             if (!location.hostname.startsWith("vault.")) return;

@@ -28,7 +28,7 @@ import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
 
 import { VaultError } from "./core";
 import { serviceSecret, settingsKey } from "./derive";
-import { type Epochs, dropAllBut, grantOf, grantSigning } from "./enter/kept";
+import { type Epochs, dropAllBut, grantOf, grantSigning, heldFor } from "./enter/kept";
 import { requestForNoKey } from "./enter/request";
 import { type PrivateKey, idOfPrivate, idOfPublic, parsePkcs8, pemBody, signDigest } from "./keystore-codec";
 import { chainId } from "./session";
@@ -269,6 +269,15 @@ export type KeyStoreOp =
      */
     | { op: "ks/entered"; account: string | null }
     /**
+     * Which accounts' keys the vault's own page placed HERE for `app`, under
+     * an app's pages in a browser that keeps this origin's storage apart
+     * (`partition: true`): Supervisor's frame there, which is kept apart
+     * from the sign-in pages too, learns from it who the app was entered
+     * as. Where this is the vault's own storage: `partition: false` and no
+     * accounts (Supervisor has its own record there). Names only.
+     */
+    | { op: "ks/held"; app: string }
+    /**
      * The settings key of `account` in `app` (derive.ts `settingsKey`), hex:
      * for Supervisor's own code, to encrypt that app's settings and records
      * before the node stores them. Never for a plugin (answer.ts lets only
@@ -289,6 +298,8 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
                     await signWithKept(hexToBytes(request.publicKey), hexToBytes(request.digest), request.transient, direct ? undefined : epochs),
                 ),
             };
+        case "ks/held":
+            return direct ? { partition: false, accounts: [] } : { partition: true, accounts: await heldFor(String(request.app), epochs) };
         case "ks/entered":
             if (!direct) await dropAllBut(typeof request.account === "string" ? request.account : null);
             return {};

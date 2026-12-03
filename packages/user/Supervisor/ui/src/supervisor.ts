@@ -63,6 +63,7 @@ import { noteKeyMissing, noteVaultLocked } from "./vault-locked";
 import { aboutTo, progressFor, progressOver, waitingOn } from "./progress";
 import { namedApps, refused, warmApps, whyNot } from "./warm";
 import { type VaultAnswer, vaultPage, vaultRequest, vaultTell } from "./vault-client";
+import { signedButApart } from "./signed-mark";
 
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 const fromHex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (b) => parseInt(b, 16));
@@ -812,6 +813,7 @@ export class Supervisor implements AppInterface {
     // turn of its own; nothing the page says is believed.
     private signedIn(callerOrigin: string): Promise<boolean> {
         const run = async () => {
+            await this.seedFromVault(callerOrigin).catch(() => undefined);
             try {
                 await networkNamePromise;
                 this.setParentOrigination(callerOrigin);
@@ -856,6 +858,7 @@ export class Supervisor implements AppInterface {
     // its turn like a plugin call, because finding the token is one.
     ownEventsIdentity(callerOrigin: string): Promise<OwnEventsIdentity> {
         const run = async () => {
+            await this.seedFromVault(callerOrigin).catch(() => undefined);
             try {
                 await networkNamePromise;
                 this.setParentOrigination(callerOrigin);
@@ -873,12 +876,79 @@ export class Supervisor implements AppInterface {
         return next;
     }
 
+    /** The pages this frame has already looked for a sign-in to take up for (`seedFromVault`). */
+    private seedTried = new Set<string>();
+
+    /**
+     * WHO THE PAGE'S APP IS ENTERED AS, WHERE THIS FRAME'S STORAGE IS ITS OWN
+     * (gofractally/psibase#2376). In a browser that keeps a framed origin's
+     * storage apart under each top-level page (Safari), this frame under an
+     * app's page sees nothing the sign-in pages recorded: the plugins here
+     * find nobody signed in, though the visitor was just entered and the
+     * vault's own page placed the account's keys for this app with the
+     * vault's frame beside this one. So, once for a page: if this browser
+     * is signed in and this frame is kept apart (signed-mark.ts), and the
+     * plugins know nobody for the app, the vault's frame is asked which
+     * account's keys were placed here for it; if it is exactly one, the
+     * plugins are told, as the sign-in page tells them, that the app is
+     * entered as that account (`adopt-vault-account-for`). The record is
+     * then this partition's own.
+     *
+     * What it rests on: the vault's frame names an account only for a grant
+     * that the vault's own page made for THIS app after the visitor chose
+     * the account, and that still stands (its epoch). Nothing a page says
+     * is used. A browser that shares storage never gets here.
+     *
+     * Called inside a turn of `entryQueue`, with no call in progress.
+     */
+    private async seedFromVault(callerOrigin: string): Promise<void> {
+        if (callerOrigin === window.origin || this.seedTried.has(callerOrigin)) return;
+        if (!signedButApart()) return;
+        this.seedTried.add(callerOrigin);
+        let app: string | undefined;
+        try {
+            await networkNamePromise;
+            this.setParentOrigination(callerOrigin);
+            app = this.parentOrigination?.app;
+            await this.preload([pluginId("host", "auth")]);
+            if (this.supervisorCall(getCallArgs("host", "accounts", "api", "get-current-user", []))) return;
+        } catch (e) {
+            console.debug(`Supervisor: who ${callerOrigin} is entered as could not be read (${(e as Error)?.message ?? e})`);
+            return;
+        } finally {
+            this.plugins.disposeAll();
+            this.cleanupSessionState();
+        }
+        if (!app) return;
+        const answer = await vaultRequest("host", "host", { op: "ks/held", app });
+        const held = answer.ok ? (answer.value as { partition?: boolean; accounts?: unknown }) : undefined;
+        const accounts = held?.partition === true && Array.isArray(held.accounts) ? held.accounts.filter((a): a is string => typeof a === "string") : [];
+        if (accounts.length !== 1) return;
+        // As this origin's own page: only Supervisor may tell the plugins who an app is entered as.
+        // (The answer is posted to this origin, which no window above this frame is: it reaches nobody.)
+        await this.lockedEntry(
+            window.origin,
+            `seed-${window.crypto.randomUUID()}`,
+            getCallArgs("host", "accounts", "admin", "adopt-vault-account-for", [app, accounts[0]]),
+            performance.now(),
+        );
+    }
+
+    /** `seedFromVault` in its turn: for the host-only frame, before it reads the session itself. */
+    seedFor(callerOrigin: string): Promise<void> {
+        const run = () => this.seedFromVault(callerOrigin).catch((e) => console.debug(`Supervisor: ${(e as Error)?.message ?? e}`));
+        const next = this.entryQueue.then(run, run);
+        this.entryQueue = next.catch(() => undefined);
+        return next;
+    }
+
     // For host/frame.ts only (the host of client plugins): who the calling
     // page's app is entered as, and their query token for it. Like
     // `ownEventsIdentity`, it takes its turn and loads `host:auth`; the
     // host remembers the answer so that it is not asked on every page load.
     hostIdentity(callerOrigin: string): Promise<{ user: string | undefined; token: string | undefined }> {
         const run = async () => {
+            await this.seedFromVault(callerOrigin).catch(() => undefined);
             try {
                 await networkNamePromise;
                 this.setParentOrigination(callerOrigin);
@@ -1612,6 +1682,7 @@ export class Supervisor implements AppInterface {
                 30_000,
             );
             try {
+                await this.seedFromVault(callerOrigin).catch(() => undefined);
                 await this.lockedEntry(callerOrigin, id, args, since);
             } finally {
                 window.clearTimeout(slow);

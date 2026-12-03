@@ -108,6 +108,16 @@ export const grantSigning = async (publicId: string, epochs: Epochs): Promise<Gr
     return undefined;
 };
 
+/** The accounts whose grants for `app` are kept here and still stand: nothing is opened to say so. */
+export const heldFor = async (app: string, epochs: Epochs): Promise<string[]> => {
+    const accounts: string[] = [];
+    for (const each of await all()) {
+        if (each.app !== app) continue;
+        if (await usable(each, epochs)) accounts.push(each.account);
+    }
+    return accounts;
+};
+
 /** Whether any grant is kept here for `account` (on any chain): nothing is opened to say so. */
 export const hasGrant = async (account: string): Promise<boolean> => (await all()).some((g) => g.account === account);
 

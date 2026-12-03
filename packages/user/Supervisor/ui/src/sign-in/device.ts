@@ -4,6 +4,7 @@
 // What is kept here is public: account names and the sequence values their
 // keys were derived with. The active private keys are in the vault's key
 // store; owner keys are nowhere.
+import { markSigned } from "../signed-mark";
 import { p256 } from "@noble/curves/p256";
 import { secp256k1 } from "@noble/curves/secp256k1";
 
@@ -116,8 +117,11 @@ export const loadDevice = (): DeviceAccounts => {
     }
 };
 
-const saveDevice = (device: DeviceAccounts) =>
+const saveDevice = (device: DeviceAccounts) => {
     window.localStorage.setItem(DEVICE_KEY, JSON.stringify(device));
+    // What a frame of this origin can see under any app's page (signed-mark.ts).
+    markSigned(device.accounts.length > 0);
+};
 
 export const rememberOnDevice = (
     entry: ListedAccount,
@@ -200,7 +204,10 @@ export const dropFromDevice = (name: string) => {
     });
 };
 
-export const clearDevice = () => window.localStorage.removeItem(DEVICE_KEY);
+export const clearDevice = () => {
+    window.localStorage.removeItem(DEVICE_KEY);
+    markSigned(false);
+};
 
 /**
  * What is left of this browser's sign-in data when its chain is replaced
