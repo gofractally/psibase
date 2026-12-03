@@ -2973,7 +2973,7 @@ mod tests {
         assert_eq!(about(&tokens, 2), ["held", "error"]);
         assert_eq!(psio::from_pssz::<String>(&answer_to(&tokens, 2).body).unwrap(), NEEDS_R7);
         // The plugin's handler did not run a second time.
-        assert_eq!(delivered(&profiles), 1, "the call was delivered once more");
+        assert_eq!(delivered(&profiles), 1, "nothing is delivered again");
         // The view's request is a request between modules again, timed from now.
         broker.expire(REQUEST_TIMEOUT_MS - 1, 0);
         assert_eq!(about(&view, 1), ["held"]);
