@@ -43,7 +43,7 @@ pub use config::{
 };
 pub use error::{classify, CallError, HostError, HostMemoryError, TrapKind};
 pub use host::{host_imports, Host, HostArg, HostResult, HostRet, Import};
-pub use native_stack::in_wasm_call;
+pub use native_stack::{in_wasm_call, run_on_native_stack};
 pub use runtime::{
     CompileCancel, CompileError, EntryPoint, Frame, GuestMemory, HostContext, Instance,
     InstanceLimits, Interrupter, Module, Ptr, Runtime, Span, StoreData, Value,

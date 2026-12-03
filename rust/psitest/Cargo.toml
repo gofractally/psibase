@@ -1,0 +1,44 @@
+[package]
+name = "psitest"
+version = "0.29.0"
+# The wasmtime fork needs 1.97 (psinode-vm).
+rust-version = "1.97"
+repository = "https://github.com/gofractally/psibase"
+homepage = "https://psibase.io"
+edition = "2021"
+publish = false
+description = "The psibase chain-scenario test host in Rust (programs/psitest): runs a test module (wasm, WASI preview 1) and gives it chains whose services run on the Rust node's execution code"
+license = "MIT"
+# A member of the node workspace (see ../psinode-native/NOTES.md, "Workspaces").
+workspace = "../psinode-vm"
+
+[[bin]]
+name = "psitest-rs"
+path = "src/main.rs"
+
+[dependencies]
+psibase = { path = "../psibase" }
+psio = { path = "../../external/psio/rust/psio" }
+psinode-native = { path = "../psinode-native" }
+psinode-storage = { path = "../psinode-storage" }
+psinode-vm = { path = "../psinode-vm" }
+# The console logger in the C++ format (log.cpp), and the install prefix.
+psinode-config = { path = "../psinode-config" }
+# The test module's engine: the node's wasmtime build, with the test module's
+# configuration (src/engine.rs). The same specification as psinode-vm's, so
+# there is one wasmtime in the workspace.
+wasmtime = { git = "https://github.com/gofractally/wasmtime", rev = "64fad474807ed464ec5754d1a521ea884008cfaa", version = "=51.0.0", default-features = false, features = [
+    "runtime",
+    "cranelift",
+    "std",
+    "wat",
+] }
+# A test module may be WebAssembly text (programs/psitest/tests/*.wat); the
+# stack-cost section is attached to the binary. The version wasmtime
+# resolves to; already in the lock file.
+wat = "=1.263.0"
+# stdio, stat, clock_gettime, system: the WASI subset is the C++ one, over
+# the same libc calls.
+libc = "0.2"
+sha2 = "0.10"
+log = "0.4"

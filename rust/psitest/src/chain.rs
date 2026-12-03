@@ -1,0 +1,615 @@
+//! One chain of a test (`test_chain` in `programs/psitest/main.cpp`), and
+//! the socket an HTTP request of a test is answered on (`HttpSocket`).
+//!
+//! A chain is a database (a temporary one, a clone of another chain's, or a
+//! node's directory), a system context over it, the head revision, and at
+//! most one block being built. Everything that runs services goes through
+//! the node's contexts (`psinode-native`): a service of a test chain runs
+//! exactly as it runs in the node.
+
+use crate::logger::{self, ChainScope};
+use psibase::{
+    AccountNumber, BlockNum, BlockTime, Checksum256, Claim, HttpReply, HttpSocketInfo,
+    LocalEndpoint, ProducerMulticastSocketInfo, SignedTransaction, SocketEndpoint, SocketInfo,
+    SocketRow, StatusRow, TermNum, TransactionTrace,
+};
+use psinode_config::log::{Level, Record, TimeStamp, Value};
+use psinode_native::block_context::BlockContext;
+use psinode_native::db::{ConstRevisionPtr, SharedDatabase, Writer, WriterPtr};
+use psinode_native::db_mode::DbMode;
+use psinode_native::error::{check, Error, Result};
+use psinode_native::log_socket::make_log_socket;
+use psinode_native::prover::FixedProver;
+use psinode_native::socket::{Socket, SocketBase, Sockets};
+use psinode_native::system_context::SystemContext;
+use psinode_native::transaction_context::TransactionContext;
+use psinode_native::vm_engine::WasmCache;
+use psinode_native::watchdog::WatchdogManager;
+use psinode_storage::{DatabaseConfig, OpenMode};
+use std::cell::{Cell, RefCell};
+use std::path::Path;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// What the chains of one test process share (`state.shared_wasm_cache`,
+/// `state.watchdogManager`).
+pub struct Shared {
+    pub wasm_cache: WasmCache,
+    pub watchdog_manager: Arc<WatchdogManager>,
+}
+
+/// `psibase::EmittedEvent` (`UiEvent.hpp`): what `takeEvents` returns a
+/// list of.
+#[allow(non_snake_case)]
+#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack)]
+pub struct EmittedEvent {
+    pub blockNum: u32,
+    pub service: AccountNumber,
+    pub kind: u32,
+    pub event: Vec<u8>,
+}
+
+/// `psibase::UiEvent` and its members (`UiEvent.hpp`), for the check an
+/// event must pass before a test is given it.
+pub mod ui_event {
+    use psibase::AccountNumber;
+
+    /// `eventKindShift`
+    pub const EVENT_KIND_SHIFT: u32 = 56;
+    /// `eventTypeBits`
+    pub const EVENT_TYPE_BITS: u64 = (1 << EVENT_KIND_SHIFT) - 1;
+    /// `numEventKinds`
+    pub const NUM_EVENT_KINDS: u32 = 2;
+
+    #[allow(non_snake_case)]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack)]
+    pub struct UiEventBody {
+        pub service: AccountNumber,
+        pub r#type: u64,
+        #[psio(max = 2048)]
+        pub data: Vec<u8>,
+    }
+
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack)]
+    pub struct EventReaders {
+        #[psio(max = 64)]
+        pub accounts: Vec<AccountNumber>,
+    }
+
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack)]
+    #[psio(definition_will_not_change)]
+    pub struct EventKey {
+        pub key: [u8; 32],
+    }
+
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack)]
+    pub enum EventAudience {
+        EventReaders(EventReaders),
+        EventKey(EventKey),
+    }
+
+    /// `maxUiEventBodySize`: 2 + 8 + 8 + 2 + 2048
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack)]
+    pub struct UiEvent {
+        pub audience: EventAudience,
+        pub body: psio::pssz::Nested<UiEventBody, psio::pssz::Checked, 2068>,
+    }
+
+    /// `checkedRecord` (`UiEvents.cpp`): the event as a subscriber is given
+    /// it, or `None` if the node delivers it to nobody. An event the node
+    /// delivers is a well-formed `UiEvent` with exactly one type bit, of a
+    /// kind there is; the copy that is delivered has the emitting service
+    /// and the kind's bit written into its body, and is otherwise the
+    /// service's own bytes.
+    pub fn checked_record(caller: AccountNumber, kind: u32, event: &[u8]) -> Option<Vec<u8>> {
+        if psio::validate_pssz::<UiEvent>(event).is_err() {
+            return None;
+        }
+        let decoded: UiEvent = psio::from_pssz(event).ok()?;
+        let body = decoded.body.decode().ok()?;
+        let bit = body.r#type & EVENT_TYPE_BITS;
+        if bit.count_ones() != 1 || kind >= NUM_EVENT_KINDS {
+            return None;
+        }
+        // Where the body is: the event starts with the size of its fixed
+        // part (two bytes); the offset of each member is counted from the
+        // start of that part. The body starts with the size of its own
+        // fixed part, then the service and the type.
+        let word = |at: usize| -> Option<usize> {
+            Some(usize::from(u16::from_le_bytes(
+                event.get(at..at + 2)?.try_into().ok()?,
+            )))
+        };
+        let body_at = 2 + word(4)?;
+        let body_fixed = word(body_at)?;
+        if body_fixed < 16 || event.len() < body_at + 18 {
+            return None;
+        }
+        let mut out = event.to_vec();
+        out[body_at + 2..body_at + 10].copy_from_slice(&caller.value.to_le_bytes());
+        let type_and_kind = bit | (1u64 << (EVENT_KIND_SHIFT + kind));
+        out[body_at + 10..body_at + 18].copy_from_slice(&type_and_kind.to_le_bytes());
+        Some(out)
+    }
+}
+
+/// `NullSocket`: socket 0 of a test chain. What a service multicasts to the
+/// producers goes nowhere.
+struct NullSocket {
+    base: SocketBase,
+}
+
+impl Socket for NullSocket {
+    fn base(&self) -> &SocketBase {
+        &self.base
+    }
+    fn send(self: Rc<Self>, _writer: &Writer, _data: &[u8], _flags: u32) -> Result<()> {
+        Ok(())
+    }
+    fn info(&self) -> SocketInfo {
+        SocketInfo::ProducerMulticastSocketInfo(ProducerMulticastSocketInfo {})
+    }
+}
+
+/// `sendFileFlag`
+const SEND_FILE_FLAG: u32 = 1;
+
+/// What a request was, for the record of its answer.
+#[derive(Default, Clone)]
+pub struct RequestInfo {
+    pub method: String,
+    pub target: Vec<u8>,
+    pub host: String,
+}
+
+/// `QueryTimes`
+#[derive(Clone, Copy)]
+pub struct QueryTimes {
+    pub pack_time: Duration,
+    pub service_load_time: Duration,
+    pub database_time: Duration,
+    pub wasm_exec_time: Duration,
+    pub start_time: Instant,
+}
+
+/// `HttpSocket`: the socket of one `httpRequest` of a test. The reply a
+/// service sends on it is kept until the test takes it with `socketRecv`.
+pub struct HttpSocket {
+    base: SocketBase,
+    pub response: RefCell<Vec<u8>>,
+    pub trace: RefCell<TransactionTrace>,
+    pub query_times: Cell<Option<QueryTimes>>,
+    pub request: RefCell<RequestInfo>,
+    /// C++ `chain != nullptr`: the request's own run is over, so a reply
+    /// that arrives now is logged when it arrives.
+    pub chain: RefCell<Option<(String, Option<BlockTime>)>>,
+}
+
+impl HttpSocket {
+    pub fn new() -> Rc<HttpSocket> {
+        Rc::new(HttpSocket {
+            base: SocketBase::new(),
+            response: RefCell::new(Vec::new()),
+            trace: RefCell::new(TransactionTrace {
+                action_traces: Vec::new(),
+                error: None,
+            }),
+            query_times: Cell::new(None),
+            request: RefCell::new(RequestInfo::default()),
+            chain: RefCell::new(None),
+        })
+    }
+
+    /// `sendImpl`
+    fn send_impl(&self, reply: Vec<u8>) {
+        *self.response.borrow_mut() = reply;
+        if self.chain.borrow().is_some() {
+            self.log_response();
+        }
+    }
+
+    /// `logResponse`: the record "Handled HTTP request".
+    pub fn log_response(&self) {
+        let response = self.response.borrow();
+        let Ok(reply) = psio::from_pssz::<HttpReply>(&response) else {
+            return;
+        };
+        let trace = std::mem::replace(
+            &mut *self.trace.borrow_mut(),
+            TransactionTrace {
+                action_traces: Vec::new(),
+                error: None,
+            },
+        );
+        let mut record = Record::new(Level::Info, "Handled HTTP request");
+        add_request(&mut record, &self.request.borrow());
+        record.set("Trace", Value::Trace(Arc::new(trace)));
+        if let Some(times) = self.query_times.get() {
+            let micros = |d: Duration| Value::Micros(d.as_micros() as i64);
+            record.set("PackTime", micros(times.pack_time));
+            record.set("ServiceLoadTime", micros(times.service_load_time));
+            record.set("DatabaseTime", micros(times.database_time));
+            record.set("WasmExecTime", micros(times.wasm_exec_time));
+            record.set("ResponseTime", micros(times.start_time.elapsed()));
+        }
+        record.set("ResponseStatus", Value::Unsigned(u32::from(reply.status)));
+        // (The C++ names the size "ReponseBytes", an attribute no format
+        // reads: the size is in no record.)
+        let chain = self.chain.borrow().clone();
+        let _scope = chain.map(|(name, time)| ChainScope::new(timestamp(time), &name));
+        logger::emit(record);
+    }
+}
+
+fn add_request(record: &mut Record, request: &RequestInfo) {
+    record.set("RequestMethod", request.method.as_str());
+    record.set("RequestTarget", Value::Str(request.target.clone()));
+    record.set("RequestHost", request.host.as_str());
+}
+
+impl Socket for HttpSocket {
+    fn base(&self) -> &SocketBase {
+        &self.base
+    }
+    fn can_auto_close(&self) -> bool {
+        true
+    }
+    fn on_close(self: Rc<Self>, message: Option<String>) {
+        if !self.response.borrow().is_empty() {
+            return;
+        }
+        let reply = HttpReply {
+            status: 500,
+            contentType: "text/html".into(),
+            body: match message {
+                Some(message) => message.into_bytes(),
+                None => b"service did not send a response".to_vec(),
+            },
+            headers: Vec::new(),
+        };
+        self.send_impl(psio::to_pssz(&reply));
+    }
+    fn send(self: Rc<Self>, _writer: &Writer, data: &[u8], flags: u32) -> Result<()> {
+        if flags == SEND_FILE_FLAG {
+            // A reply whose body is part of a file. A node sends it from
+            // the file as the client takes it; a test gets it whole. This
+            // tool has no file store (plan T29): the file is not found.
+            if !self.response.borrow().is_empty() {
+                return Ok(());
+            }
+            let reply = HttpReply {
+                status: 404,
+                contentType: "text/plain".into(),
+                body: Vec::new(),
+                headers: Vec::new(),
+            };
+            self.send_impl(psio::to_pssz(&reply));
+            return Ok(());
+        }
+        if flags != 0 {
+            return Err(Error::msg(format!("Invalid flags for HttpSocket: {flags}")));
+        }
+        if !self.response.borrow().is_empty() {
+            return Ok(());
+        }
+        check(
+            psio::validate_pssz::<HttpReply>(data).is_ok(),
+            "HttpReply has invalid format",
+        )?;
+        let reply: HttpReply =
+            psio::from_pssz(data).map_err(|_| Error::msg("HttpReply has invalid format"))?;
+        let code = reply.status;
+        if !(100..=599).contains(&code) {
+            return Err(Error::msg(format!(
+                "HTTP response code not allowed: {code}"
+            )));
+        }
+        self.send_impl(data.to_vec());
+        Ok(())
+    }
+    fn info(&self) -> SocketInfo {
+        SocketInfo::HttpSocketInfo(HttpSocketInfo {
+            endpoint: Some(SocketEndpoint::LocalEndpoint(LocalEndpoint {
+                path: Default::default(),
+            })),
+            tls: None,
+        })
+    }
+}
+
+fn timestamp(time: Option<BlockTime>) -> TimeStamp {
+    match time {
+        Some(time) => TimeStamp(time.ticks()),
+        None => TimeStamp::now(),
+    }
+}
+
+fn empty_trace() -> TransactionTrace {
+    TransactionTrace {
+        action_traces: Vec::new(),
+        error: None,
+    }
+}
+
+/// `test_chain`
+pub struct TestChain {
+    pub db: SharedDatabase,
+    pub writer: WriterPtr,
+    pub sys: Rc<SystemContext>,
+    pub sockets: Rc<Sockets>,
+    revision_at_block_start: Option<ConstRevisionPtr>,
+    pub head: ConstRevisionPtr,
+    pub block_context: Option<Rc<BlockContext>>,
+    /// Created on demand to handle database reads between blocks.
+    alt_block_context: Option<Rc<BlockContext>>,
+    /// C++ `nativeFunctions` with its transaction and action contexts: the
+    /// context the test's own database calls run in (`rpc` mode).
+    native: Option<Rc<TransactionContext>>,
+    pub name: String,
+    /// The events of the blocks finished since `takeEvents` was last called.
+    pub emitted_events: Vec<EmittedEvent>,
+}
+
+impl TestChain {
+    fn with_database(shared: &Shared, db: SharedDatabase) -> Result<TestChain> {
+        let writer = db.create_writer();
+        let sockets = Sockets::new(db.clone())?;
+        let mut sys = SystemContext::new(db.clone(), shared.wasm_cache.clone());
+        *sys.watchdog_manager.borrow_mut() = Some(shared.watchdog_manager.clone());
+        *sys.sockets.borrow_mut() = Some(sockets.clone());
+        // A test sees the trace of what it runs unless it is told not to
+        // (PSITEST_TRACE=0), which is how a node on a live chain runs.
+        if let Some(trace) = std::env::var_os("PSITEST_TRACE") {
+            sys.trace = trace != "0";
+        }
+        // An abort returns to the caller in tests, so that every suite runs
+        // on that path; PSITEST_RETURN_ABORTS=0 for the path a node takes.
+        sys.return_aborts = true;
+        if let Some(value) = std::env::var_os("PSITEST_RETURN_ABORTS") {
+            sys.return_aborts = value != "0";
+        }
+        // A test can read back what a block emitted (takeEvents).
+        sys.keep_events = true;
+        let head = db.get_head();
+        Ok(TestChain {
+            db,
+            writer,
+            sys: Rc::new(sys),
+            sockets,
+            revision_at_block_start: None,
+            head,
+            block_context: None,
+            alt_block_context: None,
+            native: None,
+            name: "testchain".into(),
+            emitted_events: Vec::new(),
+        })
+    }
+
+    fn set_reserved_sockets(&self) -> Result<()> {
+        let null: Rc<dyn Socket> = Rc::new(NullSocket {
+            base: SocketBase::new(),
+        });
+        self.sockets
+            .set(&self.writer, SocketRow::PRODUCER_MULTICAST, &null)?;
+        let name = self.name.clone();
+        let log = make_log_socket(Box::new(move |message| {
+            let severity = Level::from_u32(message.severity).unwrap_or(Level::Info);
+            let mut record = Record::new(severity, message.message.clone());
+            record.set("Channel", "service");
+            if let Some(service) = message.service {
+                record.set("Service", Value::Account(service));
+            }
+            let _ = &name;
+            logger::emit(record);
+        }));
+        self.sockets.set(&self.writer, SocketRow::LOG, &log)?;
+        Ok(())
+    }
+
+    /// `test_chain(state, path, config, mode)`
+    pub fn open(
+        shared: &Shared,
+        path: &Path,
+        config: &DatabaseConfig,
+        mode: OpenMode,
+    ) -> Result<TestChain> {
+        let chain = TestChain::with_database(shared, SharedDatabase::open(path, config, mode)?)?;
+        if mode != OpenMode::ReadOnly {
+            chain.set_reserved_sockets()?;
+        }
+        Ok(chain)
+    }
+
+    /// `test_chain(const test_chain&)`: a fork of the chain's database.
+    pub fn clone_of(shared: &Shared, other: &TestChain) -> Result<TestChain> {
+        let chain = TestChain::with_database(shared, other.db.clone_database())?;
+        chain.set_reserved_sockets()?;
+        Ok(chain)
+    }
+
+    fn reset_contexts(&mut self) {
+        self.native = None;
+    }
+
+    /// `setFork`
+    pub fn set_fork(&mut self, id: &Checksum256) -> Result<bool> {
+        match self.db.get_revision(&self.writer, id)? {
+            Some(new_head) => {
+                self.reset_contexts();
+                self.block_context = None;
+                self.alt_block_context = None;
+                self.revision_at_block_start = None;
+                self.head = new_head;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// `getTimestamp`: the time of the block being built.
+    pub fn block_time(&self) -> Option<BlockTime> {
+        self.block_context
+            .as_ref()
+            .map(|bc| bc.current.borrow().header.time)
+    }
+
+    pub fn scope(&self) -> ChainScope {
+        ChainScope::new(timestamp(self.block_time()), &self.name)
+    }
+
+    pub fn start_block(
+        &mut self,
+        time: Option<BlockTime>,
+        producer: AccountNumber,
+        term: TermNum,
+        commit_num: BlockNum,
+    ) -> Result<()> {
+        // TODO (C++): undo control
+        self.finish_block()?;
+        self.revision_at_block_start = Some(self.head.clone());
+        self.reset_contexts();
+        self.alt_block_context = None;
+
+        let bc = BlockContext::new(&self.sys, self.head.clone(), self.writer.clone(), true)?;
+        self.block_context = Some(bc.clone());
+        bc.start(time, producer, term, commit_num)?;
+        Ok(())
+    }
+
+    /// `start_if_needed`
+    pub fn building(&self) -> Result<Rc<BlockContext>> {
+        self.block_context
+            .clone()
+            .ok_or_else(|| Error::msg("Not building a block"))
+    }
+
+    pub fn revision_at_block_start(&self) -> Result<ConstRevisionPtr> {
+        self.revision_at_block_start
+            .clone()
+            .ok_or_else(|| Error::msg("Not building a block"))
+    }
+
+    pub fn finish_block(&mut self) -> Result<()> {
+        let Some(bc) = self.block_context.clone() else {
+            return Ok(());
+        };
+        let _scope = self.scope();
+        self.reset_contexts();
+        let (revision, block_id) =
+            bc.write_revision(&FixedProver::new(Vec::new()), &Claim::default(), None)?;
+        // The events of the block, as a subscriber of everything is given
+        // them (the C++ taps the hub the block's events are streamed to).
+        let header = bc.current.borrow().header.clone();
+        for event in bc.events.borrow_mut().drain(..) {
+            if let Some(copy) = ui_event::checked_record(event.service, event.kind, &event.event) {
+                self.emitted_events.push(EmittedEvent {
+                    blockNum: header.blockNum,
+                    service: event.service,
+                    kind: event.kind,
+                    event: copy,
+                });
+            }
+        }
+        self.head = revision.clone();
+        self.db.set_head(&self.writer, revision)?;
+        // temp rule: head is now irreversible
+        self.db.remove_revisions(&self.writer, &block_id)?;
+        let mut record = Record::new(Level::Info, "Produced block");
+        record.set("Channel", "block");
+        record.set("BlockId", Value::Hash(block_id));
+        record.set("BlockHeader", Value::BlockHeader(Arc::new(header)));
+        logger::emit(record);
+        self.block_context = None;
+        self.revision_at_block_start = None;
+        Ok(())
+    }
+
+    /// `readBlockContext`
+    pub fn read_block_context(&mut self) -> Result<Rc<BlockContext>> {
+        if let Some(bc) = &self.block_context {
+            return Ok(bc.clone());
+        }
+        if self.alt_block_context.is_none() {
+            self.alt_block_context = Some(BlockContext::new(
+                &self.sys,
+                self.head.clone(),
+                self.writer.clone(),
+                true,
+            )?);
+        }
+        Ok(self.alt_block_context.clone().expect("just made"))
+    }
+
+    /// `writeRevision` (the tester's `commitState`)
+    pub fn write_revision(&mut self) -> Result<()> {
+        check(
+            self.block_context.is_none(),
+            "may not call writeRevision while building a block",
+        )?;
+        if let Some(alt) = self.alt_block_context.clone() {
+            let status: Option<StatusRow> =
+                alt.db.kv_get(StatusRow::DB, &psibase::status_key())?;
+            let Some(head) = status.and_then(|s| s.head) else {
+                return Err(Error::msg("missing status record"));
+            };
+            // (The contexts go: the session they read through has ended.
+            // The C++ keeps them; nothing reads through them afterwards.)
+            self.reset_contexts();
+            let revision = alt.write_session_revision(&head.blockId)?;
+            self.alt_block_context = None;
+            self.head = revision.clone();
+            self.db.set_head(&self.writer, revision)?;
+        }
+        Ok(())
+    }
+
+    /// `native()`: the context of the test's own database calls.
+    pub fn native(&mut self) -> Result<Rc<TransactionContext>> {
+        if self.native.is_none() {
+            let bc = self.read_block_context()?;
+            self.native = Some(TransactionContext::new(
+                &bc,
+                Rc::new(SignedTransaction::default()),
+                DbMode::rpc(),
+            ));
+        }
+        Ok(self.native.clone().expect("just made"))
+    }
+}
+
+impl Drop for TestChain {
+    fn drop(&mut self) {
+        self.native = None;
+        self.block_context = None;
+        self.alt_block_context = None;
+        self.revision_at_block_start = None;
+        self.sockets.shutdown();
+    }
+}
+
+/// The record `BlockContext::exec` and `verifyProof` make of a transaction
+/// (channel `transaction`): its id and its trace.
+pub fn log_transaction(text: &str, id: &Checksum256, trace: &TransactionTrace) {
+    let mut record = Record::new(Level::Info, text);
+    record.set("Channel", "transaction");
+    record.set("TransactionId", Value::Hash(*id));
+    record.set("Trace", Value::Trace(Arc::new(trace.clone())));
+    logger::emit(record);
+}
+
+/// The record of an HTTP request whose service did not answer while it ran
+/// (`testerHttpRequest`).
+pub fn log_serve(socket: &HttpSocket, chain: &TestChain) {
+    let trace = std::mem::replace(&mut *socket.trace.borrow_mut(), empty_trace());
+    let error = trace.error_text();
+    let mut record = match &error {
+        Some(error) => Record::new(Level::Warning, format!("x-http::serve failed: {error}")),
+        None => Record::new(Level::Info, "x-http::serve succeeded"),
+    };
+    add_request(&mut record, &socket.request.borrow());
+    record.set("Trace", Value::Trace(Arc::new(trace)));
+    let _scope = chain.scope();
+    logger::emit(record);
+}

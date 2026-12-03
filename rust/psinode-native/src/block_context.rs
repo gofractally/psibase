@@ -814,6 +814,17 @@ impl BlockContext {
         Ok((session.write_revision(&block_id)?, block_id))
     }
 
+    /// C++ `blockContext.session.writeRevision(blockId)`, which `psitest`'s
+    /// `commitState` calls on a context that executes no block: what was
+    /// written through this context's database becomes the revision of
+    /// `block_id`. Nothing in a node calls this.
+    pub fn write_session_revision(&self, block_id: &Checksum256) -> Result<ConstRevisionPtr> {
+        let Some(session) = self.session.borrow_mut().take() else {
+            return Err(Error::msg("Session ended; can not create revision"));
+        };
+        Ok(session.write_revision(block_id)?)
+    }
+
     /// Verifies proof `i` of a transaction by running the claim's service
     /// in `verify` mode. `token`: a verify token from `call_preverify`; a
     /// matching one skips the verification.
