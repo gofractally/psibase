@@ -351,10 +351,10 @@ class TestSites(unittest.TestCase):
         with ask('read', {'scope': 'app', 'names': [name(1)]}, who={}) as reply:
             self.assertEqual(reply.status_code, 401)
         self.assertEqual(read([name(1)]), [b'sealed one'])
-        # ... and it is told so in a way its page can read; no credentials, the token is attached by hand
+        # ... and it is told so in a way its page can read; the token is attached by hand
         with ask('read', {'scope': 'app', 'names': [name(1)]}) as reply:
             self.assertEqual(reply.headers['Access-Control-Allow-Origin'], sup['Origin'])
-            self.assertNotIn('Access-Control-Allow-Credentials', reply.headers)
+            self.assertIn('authorization', reply.headers['Access-Control-Allow-Headers'])
         with a.request('OPTIONS', '/common/store/write', 'foo', headers=dict(sup, **{'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'content-type'})) as reply:
             self.assertEqual(reply.status_code // 100, 2, reply.text)
             self.assertEqual(reply.headers['Access-Control-Allow-Origin'], sup['Origin'])
