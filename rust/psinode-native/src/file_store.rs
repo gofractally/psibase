@@ -118,7 +118,7 @@ impl FileStore {
             return None;
         }
         let meta = std::fs::metadata(self.path(service, name, pending)).ok()?;
-        meta.is_file().then(|| meta.len())
+        meta.is_file().then_some(meta.len())
     }
 
     /// At most `length` bytes of the file `name` from `offset`.

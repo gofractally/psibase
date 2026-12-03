@@ -247,3 +247,74 @@ impl EventIndexer {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn port_with(events: &[(u64, Vec<u8>)]) -> IndexerPort {
+        let port = IndexerPort::default();
+        *port.records.borrow_mut() = events
+            .iter()
+            .map(|(service, event)| Record {
+                service: AccountNumber::new(*service),
+                event: event.clone(),
+            })
+            .collect();
+        port.working.set(true);
+        port
+    }
+
+    #[test]
+    fn records_are_handed_over_in_order_and_then_the_block_is_finished() {
+        let port = port_with(&[(7, vec![1, 2, 3]), (9, vec![4])]);
+        let mut memory = vec![0u8; 8192];
+        // Nothing is registered yet.
+        assert!(port.wait_events((64, 8192), &mut memory, 0).is_err());
+        assert!(port.register_region((64, 100)).is_err());
+        port.register_region((64, 8192)).unwrap();
+        assert!(port.register_region((64, 8192)).is_err());
+        // Another place is not the region.
+        assert!(port.wait_events((65, 8192), &mut memory, 0).is_err());
+        let filled = port.wait_events((64, 8192), &mut memory, 0).unwrap();
+        assert_eq!(filled, 12 + 3 + 12 + 1);
+        assert_eq!(&memory[0..4], &3u32.to_le_bytes());
+        assert_eq!(&memory[4..12], &7u64.to_le_bytes());
+        assert_eq!(&memory[12..15], &[1, 2, 3]);
+        assert_eq!(&memory[15..19], &1u32.to_le_bytes());
+        assert_eq!(&memory[19..27], &9u64.to_le_bytes());
+        assert_eq!(memory[27], 4);
+        // Reading past what was given is refused; all read: finished.
+        assert!(port.wait_events((64, 8192), &mut memory, 29).is_err());
+        assert_eq!(port.wait_events((64, 8192), &mut memory, 28).unwrap(), FINISHED);
+        port.release_region();
+        port.working.set(false);
+        assert_eq!(port.wait_events((64, 8192), &mut memory, 0).unwrap(), ABANDONED);
+        assert!(port.register_region((64, 8192)).is_err());
+    }
+
+    #[test]
+    fn a_full_region_is_filled_again_from_its_front() {
+        // Three events of 2,000 bytes in a region of 4,096: two fit.
+        let events: Vec<(u64, Vec<u8>)> = (0..3).map(|i| (i, vec![i as u8; 2000])).collect();
+        let port = port_with(&events);
+        let mut memory = vec![0u8; 4096];
+        port.register_region((0, 4096)).unwrap();
+        assert_eq!(port.wait_events((0, 4096), &mut memory, 0).unwrap(), 4024);
+        assert_eq!(port.wait_events((0, 4096), &mut memory, 4024).unwrap(), RESTART);
+        assert_eq!(port.wait_events((0, 4096), &mut memory, 0).unwrap(), 2012);
+        assert_eq!(memory[12], 2);
+        // All of it was read and another event might not fit: once more
+        // from the front, where there is nothing left.
+        assert_eq!(port.wait_events((0, 4096), &mut memory, 2012).unwrap(), RESTART);
+        assert_eq!(port.wait_events((0, 4096), &mut memory, 0).unwrap(), FINISHED);
+    }
+
+    #[test]
+    fn a_block_without_events_is_finished_at_once() {
+        let port = port_with(&[]);
+        let mut memory = vec![0u8; 4096];
+        port.register_region((0, 4096)).unwrap();
+        assert_eq!(port.wait_events((0, 4096), &mut memory, 0).unwrap(), FINISHED);
+    }
+}

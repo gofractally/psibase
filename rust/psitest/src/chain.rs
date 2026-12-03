@@ -186,7 +186,7 @@ pub struct HttpSocket {
     pub request: RefCell<RequestInfo>,
     /// C++ `chain != nullptr`: the request's own run is over, so a reply
     /// that arrives now is logged when it arrives.
-    pub chain: RefCell<Option<(String, Option<BlockTime>)>>,
+    pub chain: Cell<bool>,
     /// The chain's file store: a reply may be part of a file.
     pub files: Option<Rc<FileStore>>,
 }
@@ -203,20 +203,25 @@ impl HttpSocket {
             }),
             query_times: Cell::new(None),
             request: RefCell::new(RequestInfo::default()),
-            chain: RefCell::new(None),
+            chain: Cell::new(false),
         })
     }
 
     /// `sendImpl`
     fn send_impl(&self, reply: Vec<u8>) {
         *self.response.borrow_mut() = reply;
-        if self.chain.borrow().is_some() {
-            self.log_response();
+        if self.chain.get() {
+            // A reply that comes after the request's own run: the record
+            // is made in whatever is running now and does not say what the
+            // request was (in the C++ the request is an attribute of the
+            // scope the request ran in).
+            self.log_response(false);
         }
     }
 
-    /// `logResponse`: the record "Handled HTTP request".
-    pub fn log_response(&self) {
+    /// `logResponse`: the record "Handled HTTP request". `in_request`:
+    /// made by the request's own run, which names the request.
+    pub fn log_response(&self, in_request: bool) {
         let response = self.response.borrow();
         let Ok(reply) = psio::from_pssz::<HttpReply>(&response) else {
             return;
@@ -229,7 +234,9 @@ impl HttpSocket {
             },
         );
         let mut record = Record::new(Level::Info, "Handled HTTP request");
-        add_request(&mut record, &self.request.borrow());
+        if in_request {
+            add_request(&mut record, &self.request.borrow());
+        }
         record.set("Trace", Value::Trace(Arc::new(trace)));
         if let Some(times) = self.query_times.get() {
             let micros = |d: Duration| Value::Micros(d.as_micros() as i64);
@@ -242,8 +249,6 @@ impl HttpSocket {
         record.set("ResponseStatus", Value::Unsigned(u32::from(reply.status)));
         // (The C++ names the size "ReponseBytes", an attribute no format
         // reads: the size is in no record.)
-        let chain = self.chain.borrow().clone();
-        let _scope = chain.map(|(name, time)| ChainScope::new(timestamp(time), &name));
         logger::emit(record);
     }
 }
@@ -662,4 +667,63 @@ pub fn log_serve(socket: &HttpSocket, chain: &TestChain) {
     record.set("Trace", Value::Trace(Arc::new(trace)));
     let _scope = chain.scope();
     logger::emit(record);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ui_event::*;
+    use psibase::AccountNumber;
+
+    fn account(name: &str) -> AccountNumber {
+        name.parse().unwrap()
+    }
+
+    /// The body of a packed event: its service and its type.
+    fn body_of(event: &[u8]) -> (u64, u64) {
+        let decoded: UiEvent = psio::from_pssz(event).unwrap();
+        let body = decoded.body.decode().unwrap();
+        (body.service.value, body.r#type)
+    }
+
+    #[test]
+    fn an_event_is_delivered_with_its_service_and_kind_written_in() {
+        // What the service SDK packs (the bytes the C++ encoder writes for
+        // psibase::UiEvent: psibase's own tests).
+        for readers in [None, Some(vec![account("alice"), account("bob")])] {
+            let packed = psibase::pack_history_event(readers.as_deref(), 1 << 3, b"some data");
+            assert!(psio::validate_pssz::<UiEvent>(&packed).is_ok());
+            // The types here encode the same bytes.
+            let decoded: UiEvent = psio::from_pssz(&packed).unwrap();
+            assert_eq!(psio::to_pssz(&decoded), packed);
+
+            let caller = account("tokens");
+            let delivered = checked_record(caller, 1, &packed).unwrap();
+            assert_eq!(delivered.len(), packed.len());
+            assert_eq!(body_of(&delivered), (caller.value, (1 << 3) | (1 << 57)));
+            // Nothing else changed.
+            let differing = delivered.iter().zip(&packed).filter(|(a, b)| a != b).count();
+            assert!(differing <= 16);
+            // The UI kind is bit 56.
+            let ui = checked_record(caller, 0, &packed).unwrap();
+            assert_eq!(body_of(&ui).1, (1 << 3) | (1 << 56));
+        }
+    }
+
+    #[test]
+    fn what_the_node_delivers_to_nobody() {
+        let caller = account("tokens");
+        // Not a UiEvent
+        assert!(checked_record(caller, 1, b"").is_none());
+        assert!(checked_record(caller, 1, b"not an event at all").is_none());
+        // No type bit, two type bits, a bit in the kind's byte only
+        for bits in [0u64, 0b11, 1 << 60] {
+            let packed = psibase::pack_history_event(None, bits, b"x");
+            assert!(checked_record(caller, 1, &packed).is_none(), "{bits:#x}");
+        }
+        // A kind there is not
+        let packed = psibase::pack_history_event(None, 1, b"x");
+        assert!(checked_record(caller, 2, &packed).is_none());
+        // Cut off inside the body's fixed part
+        assert!(checked_record(caller, 1, &packed[..packed.len() - 3]).is_none());
+    }
 }

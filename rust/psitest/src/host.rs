@@ -11,6 +11,7 @@
 //! trace the function returns.
 
 use crate::chain::{log_serve, log_transaction, HttpSocket, QueryTimes, RequestInfo, TestChain};
+use crate::logger::TransactionScope;
 use crate::state::{
     check_pointer, check_span, fail, memory_and_state, memory_size, native, put_u32, slice,
     slice_mut, std_fail, Fail, HostResult, State,
@@ -251,6 +252,7 @@ fn push_transaction(
         // timing/limits.
         let shared = Rc::new(signed.clone());
         for i in 0..signed.proofs.len() {
+            let _transaction = TransactionScope::new(id);
             let (proof_trace, result) = proof_bc.verify_proof(&shared, i, None, &[0u8; 32]);
             trace.action_traces.extend(proof_trace.action_traces);
             if let Err(e) = result {
@@ -259,6 +261,7 @@ fn push_transaction(
                 return Err(e);
             }
         }
+        let _transaction = TransactionScope::new(id);
         let (exec_trace, result) = if signed.subjectiveData.is_some() {
             bc.is_producing.set(false);
             let result = bc.replay_transaction(signed);
@@ -377,9 +380,9 @@ fn http_request(
         }));
     }
 
-    *socket.chain.borrow_mut() = Some((chain.name.clone(), chain.block_time()));
+    socket.chain.set(true);
     if !socket.response.borrow().is_empty() {
-        socket.log_response();
+        socket.log_response(true);
     } else {
         log_serve(&socket, chain);
     }

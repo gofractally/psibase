@@ -12,6 +12,7 @@
 
 use psinode_config::log::config::Config;
 use psinode_config::log::core::Core;
+use psibase::Checksum256;
 use psinode_config::log::{Level, Record, TimeStamp, Value};
 use std::cell::RefCell;
 
@@ -28,6 +29,7 @@ pub const FORMAT: &str =
 thread_local! {
     static CORE: RefCell<Option<Core>> = const { RefCell::new(None) };
     static SCOPE: RefCell<Vec<(TimeStamp, String)>> = const { RefCell::new(Vec::new()) };
+    static TRANSACTION: RefCell<Vec<Checksum256>> = const { RefCell::new(Vec::new()) };
 }
 
 struct Bridge;
@@ -85,6 +87,11 @@ pub fn emit(mut record: Record) {
             record.set("Host", Value::Str(host.clone().into_bytes()));
         }
     });
+    TRANSACTION.with(|t| {
+        if let Some(id) = t.borrow().last() {
+            record.set("TransactionId", Value::Hash(*id));
+        }
+    });
     // (A record made on another thread, or after the logger is gone, is
     // dropped.)
     let _ = CORE.try_with(|c| {
@@ -110,6 +117,27 @@ impl Drop for ChainScope {
     fn drop(&mut self) {
         SCOPE.with(|s| {
             s.borrow_mut().pop();
+        });
+    }
+}
+
+/// `BOOST_LOG_SCOPED_THREAD_TAG("TransactionId", id)` of
+/// `BlockContext::exec` and `verifyProof`: every record made while a
+/// transaction, or one of its proofs, is executed carries the
+/// transaction's id.
+pub struct TransactionScope;
+
+impl TransactionScope {
+    pub fn new(id: Checksum256) -> TransactionScope {
+        TRANSACTION.with(|t| t.borrow_mut().push(id));
+        TransactionScope
+    }
+}
+
+impl Drop for TransactionScope {
+    fn drop(&mut self) {
+        TRANSACTION.with(|t| {
+            t.borrow_mut().pop();
         });
     }
 }
