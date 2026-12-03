@@ -1,0 +1,61 @@
+// The sign-in page's last step where it was opened with a request of the
+// vault's frame (sign-in/enter.ts; gofractally/psibase#2334, #2380).
+import { describe, expect, it } from "vitest";
+
+import { lastStep, vaultPageAddress } from "./enter";
+
+const APP = "https://tokens2.psibase.localhost";
+const VAULT = "https://vault.psibase.localhost";
+// A request as the vault's frame makes one: 111 characters of the URL-safe alphabet.
+const REQUEST = "AQAE" + "aZ09_-".repeat(17) + "aZ09_";
+const q = (params: Record<string, string>) => new URLSearchParams(params);
+
+describe("the last step's address", () => {
+    it("without `enter` is accept-session, as before: no fragment, no `again`, and a grant is sent nowhere", () => {
+        expect(lastStep(APP, q({ app: "tokens2", path: "/" }))).toEqual({ action: `${APP}/common/accept-session`, again: false });
+        expect(lastStep(APP, q({ app: "tokens2", path: "/", enterAgain: "1" }), "SEALED")).toEqual({ action: `${APP}/common/accept-session`, again: false });
+        expect(lastStep(APP, q({ enter: "" }), "SEALED").action).toBe(`${APP}/common/accept-session`);
+    });
+    it("with `enter` is the app's entering page; the sealed grant, when there is one, is in the fragment and nowhere else", () => {
+        expect(lastStep(APP, q({ enter: REQUEST }))).toEqual({ action: `${APP}/common/enter`, again: false });
+        const withGrant = lastStep(APP, q({ enter: REQUEST }), "SEALED_grant-1");
+        expect(withGrant.action).toBe(`${APP}/common/enter#grant=SEALED_grant-1`);
+        const url = new URL(withGrant.action);
+        expect(url.pathname + url.search).toBe("/common/enter");
+        expect(url.hash).toBe("#grant=SEALED_grant-1");
+        // The request itself is not sent back to the app.
+        expect(withGrant.action).not.toContain(REQUEST);
+    });
+    it("says `again` on the second round, and only then", () => {
+        expect(lastStep(APP, q({ enter: REQUEST, enterAgain: "1" })).again).toBe(true);
+        expect(lastStep(APP, q({ enter: REQUEST, enterAgain: "0" })).again).toBe(false);
+        expect(lastStep(APP, q({ enter: REQUEST })).again).toBe(false);
+    });
+});
+
+describe("the address of the vault's own page", () => {
+    const to = { account: "alice", app: "tokens2", back: "https://supervisor.psibase.localhost/sign-in.html?app=tokens2&path=%2F" };
+    it("carries the request byte for byte, and what the vault's page needs besides", () => {
+        const address = new URL(vaultPageAddress(VAULT, q({ app: "tokens2", enter: REQUEST }), { ...to, handle: "ab".repeat(24), owner: "0", active: "3" }));
+        expect(address.origin + address.pathname).toBe(`${VAULT}/grant.html`);
+        expect(address.searchParams.get("enter")).toBe(REQUEST);
+        expect(address.search).toContain(`enter=${REQUEST}`);
+        expect(Object.fromEntries(address.searchParams)).toEqual({
+            account: "alice",
+            app: "tokens2",
+            enter: REQUEST,
+            pk: "ab".repeat(24),
+            owner: "0",
+            active: "3",
+            return: to.back,
+        });
+        expect(address.hash).toBe("");
+    });
+    it("has no request when this page was opened with none, and says when the account is one signed in from a key file", () => {
+        const address = new URL(vaultPageAddress(VAULT, q({ app: "tokens2" }), { ...to, keyFile: true }));
+        expect(address.searchParams.has("enter")).toBe(false);
+        expect(address.searchParams.get("keyfile")).toBe("1");
+        expect(address.searchParams.has("pk")).toBe(false);
+        expect(address.searchParams.has("owner")).toBe(false);
+    });
+});

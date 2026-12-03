@@ -1,0 +1,62 @@
+// What the sign-in page carries for the vault on the way into an app
+// (gofractally/psibase#2334, "keys in each app's partition"; the node's
+// part is gofractally/psibase#2380).
+//
+// A visitor who is not signed in to an app is sent by the node to an
+// entering page on the app's own host, which holds the vault's frame. That
+// frame gives the page a REQUEST, and the page sends the visitor here with
+// it (`enter`), and a second time at most with `enterAgain=1`. The request
+// is the vault's: this page passes it on to the vault's own page byte for
+// byte, in the address, and never reads, logs or keeps it.
+const query = new URLSearchParams(window.location.search);
+
+/** The two parameters as they came, for every address of this page that carries the destination on. */
+export const enterParams = (): Record<string, string> => {
+    const enter = query.get("enter");
+    if (!enter) return {};
+    return { enter, ...(query.get("enterAgain") === "1" ? { enterAgain: "1" } : {}) };
+};
+
+/** Whether this page was opened from an app's entering page. */
+export const fromEnteringPage = (): boolean => query.has("enter");
+/** And for the second time. */
+export const enteringAgain = (): boolean => query.get("enterAgain") === "1";
+
+/**
+ * THE LAST STEP's address. Opened with `enter`, the session goes back to the
+ * app's entering page: `<app>/common/enter`, with the sealed grant, when the
+ * vault returned one, in the FRAGMENT (which no server is sent) and
+ * `again=1` among the fields on the second round. Opened without, it is
+ * `/common/accept-session`, as it always was, and a grant is not sent
+ * anywhere. `from`: this page's own query.
+ */
+export const lastStep = (appOrigin: string, from: URLSearchParams, sealedGrant?: string): { action: string; again: boolean } => {
+    if (!from.get("enter")) return { action: `${appOrigin}/common/accept-session`, again: false };
+    return {
+        action: `${appOrigin}/common/enter${sealedGrant ? `#grant=${sealedGrant}` : ""}`,
+        again: from.get("enterAgain") === "1",
+    };
+};
+
+/**
+ * The address of the vault's own page on the way into an app
+ * (`/grant.html`), with the request, if this page was opened with one,
+ * passed on as it came.
+ */
+export const vaultPageAddress = (
+    vaultOrigin: string,
+    from: URLSearchParams,
+    to: { account: string; app: string; back: string; handle?: string; owner?: string; active?: string; keyFile?: boolean },
+): string => {
+    const enter = from.get("enter");
+    return `${vaultOrigin}/grant.html?${new URLSearchParams({
+        account: to.account,
+        app: to.app,
+        ...(enter ? { enter } : {}),
+        ...(to.handle ? { pk: to.handle } : {}),
+        ...(to.owner !== undefined && to.active !== undefined ? { owner: to.owner, active: to.active } : {}),
+        // An account signed in from a key file has no passkey and no vault: the vault's page is told.
+        ...(to.keyFile ? { keyfile: "1" } : {}),
+        return: to.back,
+    })}`;
+};

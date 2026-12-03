@@ -61,3 +61,10 @@ export const takeHeldRoot = async (credentialId: string): Promise<Unlocked | und
     }
     return unlockedByHandle(kept.handle);
 };
+
+/**
+ * The handle of what is held, without taking it: for the vault's own page
+ * on the way into an app, which reads the same thing from its own storage
+ * (main.ts `submitSession`). A handle means nothing outside the vault.
+ */
+export const heldHandle = (): string | undefined => read()?.handle;
