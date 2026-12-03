@@ -156,17 +156,53 @@ await step("who is signed in, the vault and the custody signers come from the pl
     return "held for the new account by the bridge: 0.00000000 ETH";
 });
 
-await step("the lists are the plugin's connections, newest first, each read at a block", async () => {
-    await until("#rows", "Deposit 1");
-    expect((await text("#rows")).includes("held for them by the bridge"), "a deposit's line does not say where the credit is");
+await step("PRIVATE: this account's lists are its own (none), alice's deposits and withdrawals are shown to nobody else, and a batch does not say whose a payment is", async () => {
+    // The node test left alice a deposit, withdrawals and a finalized batch. This account has none.
+    await until("#rows", "No records yet.");
+    expect((await text("#title")) === "Your deposits", `the list is titled ${await text("#title")}`);
+    expect(!(await text("#rows")).includes("Deposit 1"), "another account's deposit is listed");
     expect(/Read at block \d+/.test(await text("#read-at")), `the list names no block: ${await text("#read-at")}`);
+    await page.evaluate(() => (document.querySelector("#rows").textContent = "…"));
     await page.click('[data-page="withdrawals"]');
-    await until("#rows", "allocated on Ethereum");
-    const rows = await text("#rows");
-    expect(rows.includes("cancelled") && rows.indexOf("Withdrawal 3") < rows.indexOf("Withdrawal 1"), `newest first: ${rows.slice(0, 160)}`);
+    await until("#rows", "No records yet.");
+    expect((await text("#title")) === "Your withdrawals" && !(await text("#rows")).includes("Withdrawal"), "another account's withdrawals are listed");
     await page.click('[data-page="batches"]');
     await until("#rows", "Batch 0: finalized");
+    const rows = await text("#rows");
+    expect(rows.includes('"payments"') && !rows.includes('"request"') && !rows.includes("alice"), `a batch's record says whose a payment is: ${rows.slice(0, 300)}`);
     return await text("#read-at");
+});
+
+await step("PRIVATE: asked directly from this origin with this account's session, the bridge's service answers nothing of alice's: no list, no row, no REST path", async () => {
+    const got = await page.evaluate(async () => {
+        const ask = async (query) => {
+            const reply = await fetch("/graphql", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query }), credentials: "include" });
+            const body = await reply.json().catch(() => ({}));
+            return { refused: Array.isArray(body.errors) && body.errors.length > 0, data: JSON.stringify(body.data ?? null) };
+        };
+        const page = "first: 5) { edges { node { id owner } } }";
+        const out = {};
+        out.withdrawalsOf = await ask(`{ withdrawals(owner: "alice", ${page} }`);
+        out.depositsOf = await ask(`{ deposits(owner: "alice", ${page} }`);
+        out.withdrawalsAll = await ask(`{ withdrawals(${page} }`);
+        out.depositsAll = await ask(`{ deposits(${page} }`);
+        out.withdrawal = await ask(`{ withdrawal(id: "1") { id owner address amount } }`);
+        out.deposit = await ask(`{ deposit(id: "1") { id owner amount } }`);
+        out.held = await ask(`{ heldFor(owner: "alice") }`);
+        out.requests = await ask(`{ batch(nonce: "0") { requests } }`);
+        out.request = await ask(`{ batch(nonce: "0") { payments { request } } }`);
+        // What anybody may know: that the vault's deposit 1 was proved here, and the batch as Ethereum sees it.
+        out.public = await ask(`{ depositCredited(id: "1") batch(nonce: "0") { status total payments { address amount } } }`);
+        out.rest = {};
+        for (const path of ["/withdrawals", "/withdrawals?limit=100", "/deposits", "/deposit?id=1", "/batches", "/batches?limit=100"]) out.rest[path] = (await fetch(path, { credentials: "include" })).status;
+        return out;
+    });
+    for (const name of ["withdrawalsOf", "depositsOf", "withdrawalsAll", "depositsAll", "withdrawal", "deposit", "held", "requests", "request"]) {
+        expect(got[name].refused && !got[name].data.includes("alice"), `${name} was answered: ${got[name].data.slice(0, 200)}`);
+    }
+    expect(!got.public.refused && got.public.data.includes('"depositCredited":true') && got.public.data.includes('"payments":[{"address"'), `what is public was not answered: ${got.public.data.slice(0, 200)}`);
+    for (const [path, status] of Object.entries(got.rest)) expect(status !== 200, `${path} answers ${status}`);
+    return `nine queries refused; REST ${JSON.stringify(got.rest)}`;
 });
 
 await step("a deposit: the plugin says the transaction, the page hands it to the Ethereum wallet (played here), nothing else is sent", async () => {
@@ -212,17 +248,24 @@ await step("a proof: the page says plainly that a browser's host refuses it toda
     return said.slice(0, 200);
 });
 
-await step("LIVE with no reload and no timer: somebody else's cancelled withdrawal changes what is locked, on this page", async () => {
+await step("LIVE with no reload and no timer: somebody else's cancelled withdrawal changes what is locked, on this page (the total: not whose it was)", async () => {
     const locked = async () => (await text("#config")).match(/Locked for withdrawals([0-9.]+ ETH)/)?.[1];
     const before = await locked();
-    // alice (the node test's user) cancels her queued withdrawal, with the psibase tool.
-    const queued = await page.evaluate(async () => {
-        const plugin = (await import("/common/common-lib.js")).clientPlugin();
-        const page = await plugin.call("withdrawals", { mine: false, page: { first: null, after: null, last: 10, before: null } });
-        return page.edges.map((e) => e.node).filter((w) => w.status === 0 && w.owner === "alice").map((w) => w.id);
+    // alice (the node test's user) cancels her queued withdrawal, with the psibase tool. Which request
+    // that is, is hers to know and not this page's: the newest requests are tried (the bridge refuses a
+    // cancel of one that is not hers or not queued).
+    const next = await page.evaluate(async () => {
+        const reply = await fetch("/graphql", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: "{ state { config { nextRequest } } }" }) });
+        return Number((await reply.json()).data.state.config.nextRequest);
     });
-    expect(queued.length > 0, "alice has no queued withdrawal to cancel (run bridge_test.py --keep first)");
-    push("alice", [{ sender: "alice", service: "ethbridge", method: "cancel", data: { request: Number(queued[0]) } }]);
+    let cancelled = 0;
+    for (let id = next - 1; id >= Math.max(1, next - 10) && !cancelled; id--) {
+        try {
+            push("alice", [{ sender: "alice", service: "ethbridge", method: "cancel", data: { request: id } }]);
+            cancelled = id;
+        } catch {}
+    }
+    expect(cancelled > 0, "alice has no queued withdrawal to cancel (run bridge_test.py --keep first)");
     await page.waitForFunction((was) => (document.querySelector("#config")?.textContent ?? "").match(/Locked for withdrawals([0-9.]+ ETH)/)?.[1] !== was, before, { timeout: 30000 });
     return `locked ${before} -> ${await locked()}, by the bridge's public event`;
 });

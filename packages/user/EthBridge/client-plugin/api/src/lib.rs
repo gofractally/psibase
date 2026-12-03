@@ -48,7 +48,8 @@ pub struct Signer {
 /// The bridge, the relay, and who is signed in.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Summary {
-    /// Empty: nobody is signed in.
+    /// Empty: nobody is signed in, or the caller is not this app's own
+    /// view (who is signed in is not another app's to be told here).
     pub user: String,
     /// `sync::*`
     pub sync: String,
@@ -138,10 +139,10 @@ pub struct Withdrawal {
     pub can_cancel: bool,
 }
 
-/// One payment of a batch.
+/// One payment of a batch, as Ethereum will see it. It does not say
+/// whose it is: a user finds their own by their withdrawal's `batch`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Payment {
-    pub request: String,
     pub address: String,
     pub amount_text: String,
 }
@@ -216,26 +217,44 @@ interface! {
         /// What the app says of itself on the landing page.
         fn card() -> psibase_client_plugin::card::Card;
 
-        // ---- reads ----
-        /// The bridge and the relay, as last read.
+        // WHO MAY CALL WHAT. "Anybody": any app's view or plugin; the
+        // answer is the bridge's own and says nothing of the user. "Own
+        // view": this app's own view (a page or terminal view of
+        // `ethbridge`, with no other app in the chain of calls), for a
+        // signed-in user; anybody else is refused, so no other app learns
+        // what is the user's or acts for them.
+
+        // ---- reads: anybody (the bridge's own state) ----
+        /// The bridge and the relay, as last read. `user` is said to this
+        /// app's own view only.
         fn summary() -> Summary;
-        /// Reads the bridge's state again from the node. The services emit
-        /// no event, so this is how a view learns of what others did.
+        /// Reads the bridge's state again from the node: how a view learns
+        /// of what no event of the bridge's says (Ethereum's finality).
         fn refresh() -> Summary;
-        /// Credited deposits, newest last. `mine`: the signed-in user's only.
-        fn deposits(mine: bool, page: Page) -> Connection<Deposit>;
-        fn deposit(id: String) -> Option<Deposit>;
-        /// Withdrawal requests. `mine`: the signed-in user's only.
-        fn withdrawals(mine: bool, page: Page) -> Connection<Withdrawal>;
+        /// Batches by nonce: status, signatures, and the payments as
+        /// Ethereum will see them (not whose they are).
         fn batches(page: Page) -> Connection<Batch>;
         fn batch(nonce: String) -> Option<Batch>;
+
+        // ---- reads: own view (the signed-in user's own) ----
+        /// The signed-in user's credited deposits, newest last. There is
+        /// no list of everybody's.
+        fn deposits(page: Page) -> Connection<Deposit>;
+        /// One deposit of the signed-in user's, by the vault's id.
+        fn deposit(id: String) -> Option<Deposit>;
+        /// The signed-in user's withdrawal requests. There is no list of
+        /// everybody's.
+        fn withdrawals(page: Page) -> Connection<Withdrawal>;
         /// What the bridge holds for the signed-in account.
         fn held() -> Held;
 
         // ---- what happens on Ethereum: said, not done ----
         /// The deposit of `amount` (a decimal of ETH with at most eight
         /// places) for the signed-in account: `vault.deposit(account)`.
+        /// Own view: it names the account.
         fn deposit_request(amount: String) -> EthCall;
+        // The next two: anybody (a batch's call and a recipient's claim
+        // are the same for everybody).
         /// Executing a batch that has two signatures: `vault.execute(...)`.
         /// Anybody may send it and pays its gas.
         fn batch_call(nonce: String) -> EthCall;
@@ -243,7 +262,7 @@ interface! {
         /// `vault.claimFor(recipient)`. Anybody may send it.
         fn claim_call(recipient: String) -> EthCall;
 
-        // ---- commands: one transaction each, for this app's own view ----
+        // ---- commands: one transaction each. Own view. ----
         /// Asks for `amount` (a decimal of ETH) to be paid to `address` on
         /// Ethereum. The amount and the bridge's fee are taken from what
         /// the bridge holds for the user; what is missing there is put in
@@ -257,7 +276,7 @@ interface! {
         /// Has the bridge take in signer `signer`'s published signature.
         fn gather(batch: String, signer: u32) -> Receipt;
 
-        // ---- proofs: transactions that carry evidence ----
+        // ---- proofs: transactions that carry evidence. Own view. ----
         /// Publishes proofs of what happened on Ethereum. `steps` is JSON
         /// text as a proof source makes it: one step
         /// `{"fact": …, "witness": …, "block": …, "batch": …, "child": …}`

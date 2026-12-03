@@ -15,7 +15,7 @@
 <form id="withdraw-form"><label>Ethereum recipient<input name="address" required placeholder="0x…" spellcheck="false"></label><label>ETH amount<input name="amount" inputmode="decimal" required placeholder="0.05" value="0.05"></label><button>Ask for the withdrawal</button></form><p id="wallet-step" hidden></p>
 <details><summary>Collection and relay tools</summary><form id="claim-form"><label>Allocated recipient<input name="address" required placeholder="0x…"></label><button>Collect allocated ETH</button></form><button id="batch">Create eligible batch</button><p>Publish latest finality proof: with the proof file form above (Publish a proof).</p></details><p id="wallet"></p>
 </section>
-<nav><button data-page="deposits">Deposits</button><button data-page="withdrawals">Withdrawals</button><button data-page="batches">Batches & signatures</button></nav>
-<section><h2 id="title">Deposits</h2><div id="rows"></div><small id="read-at"></small> <button id="prev" hidden>Newer</button><button id="next" hidden>Older</button></section>
+<nav><button data-page="deposits">Your deposits</button><button data-page="withdrawals">Your withdrawals</button><button data-page="batches">Batches & signatures</button></nav>
+<section><h2 id="title">Your deposits</h2><div id="rows"></div><small id="read-at"></small> <button id="prev" hidden>Newer</button><button id="next" hidden>Older</button></section>
 <details><summary>Network and custody</summary><dl id="config"></dl></details>
 <footer>Eight decimal places · one unit = 10 gwei. What your Ethereum wallet reports is shown separately from Psibase-verified settlement. Proofs are published by a relayer or from the terminal client; from this page not yet.</footer></main><script type="module" src="/app.js"></script></html>

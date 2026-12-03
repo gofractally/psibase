@@ -107,16 +107,15 @@ fn page_args(page: &Page) -> Result<String> {
 const PAGE_INFO: &str = "pageInfo { hasNextPage hasPreviousPage startCursor endCursor }";
 const DEPOSIT: &str = "id owner amount credited fee bounty publisher block";
 const WITHDRAWAL: &str = "id owner address amount fee created status batch";
-const BATCH: &str = "nonce payments { request address amount } digest total published gathered calldata status block";
+const BATCH: &str = "nonce payments { address amount } digest total published gathered calldata status block";
 
-fn owner_arg(owner: Option<&str>) -> Result<String> {
-    Ok(match owner {
-        Some(owner) => format!("owner: \"{}\", ", account(owner)?),
-        None => String::new(),
-    })
+/// `owner`'s own rows: the service answers them to `owner` and lists
+/// nobody else's, so there is no query without an owner.
+fn owner_arg(owner: &str) -> Result<String> {
+    Ok(format!("owner: \"{}\", ", account(owner)?))
 }
 
-pub fn deposits_query(owner: Option<&str>, page: &Page) -> Result<String> {
+pub fn deposits_query(owner: &str, page: &Page) -> Result<String> {
     Ok(format!("{{ deposits({}{}) {{ edges {{ cursor node {{ {DEPOSIT} }} }} {PAGE_INFO} }} }}", owner_arg(owner)?, page_args(page)?))
 }
 
@@ -124,7 +123,7 @@ pub fn deposit_query(id: u64) -> String {
     format!("{{ deposit(id: \"{id}\") {{ {DEPOSIT} }} }}")
 }
 
-pub fn withdrawals_query(owner: Option<&str>, page: &Page) -> Result<String> {
+pub fn withdrawals_query(owner: &str, page: &Page) -> Result<String> {
     Ok(format!("{{ withdrawals({}{}) {{ edges {{ cursor node {{ {WITHDRAWAL} }} }} {PAGE_INFO} }} }}", owner_arg(owner)?, page_args(page)?))
 }
 
@@ -373,7 +372,6 @@ pub fn withdrawals_from_json(body: &[u8], user: &str, block: u32) -> Result<Conn
 
 #[derive(Deserialize)]
 struct RawPayment {
-    request: String,
     address: String,
     amount: String,
 }
@@ -415,7 +413,7 @@ fn batch(raw: RawBatch) -> (Batch, String) {
         payments: raw
             .payments
             .into_iter()
-            .map(|p| Payment { request: p.request, address: with_0x(&p.address), amount_text: eth(digits(&p.amount)) })
+            .map(|p| Payment { address: with_0x(&p.address), amount_text: eth(digits(&p.amount)) })
             .collect(),
         digest: raw.digest,
         stage: stage(finalized, ready, &raw.published, &raw.gathered),
@@ -877,8 +875,12 @@ mod tests {
         for bad in ["", "al\"ice", "alice) { x", "Alice", "a b"] {
             assert!(account(bad).is_err(), "{bad}");
         }
-        assert!(deposits_query(Some("x\") { y"), &Page::first(5)).is_err());
-        assert!(deposits_query(None, &Page::after(5, "1\"")).is_err());
+        assert!(deposits_query("x\") { y", &Page::first(5)).is_err());
+        assert!(deposits_query("alice", &Page::after(5, "1\"")).is_err());
+        // A list is always one account's: there is no query of everybody's.
+        assert!(deposits_query("", &Page::first(5)).is_err());
+        assert!(withdrawals_query("", &Page::first(5)).is_err());
+        assert_eq!(withdrawals_query("alice", &Page::first(5)).unwrap().split(" {").next().unwrap(), "{ withdrawals(owner: \"alice\", first: 5)");
         assert_eq!(page_args(&Page::first(1000)).unwrap(), "first: 100");
         assert_eq!(page_args(&Page::before(3, "9")).unwrap(), "last: 3, before: \"9\"");
         assert!(page_args(&Page::default()).is_err());
@@ -936,7 +938,7 @@ mod tests {
         let call = claim_call(&state(), "0xAbCDEFabcdefABCDEF0123456789abcdefABCDEF").unwrap();
         assert_eq!(call.data, "0xddeae033000000000000000000000000abcdefabcdefabcdef0123456789abcdefabcdef");
         assert_eq!(call.value_wei, "0");
-        let body = br#"{"data":{"batch":{"nonce":"0","payments":[{"request":"1","address":"bb","amount":"5000000"}],"digest":"dd","total":"5000000",
+        let body = br#"{"data":{"batch":{"nonce":"0","payments":[{"address":"bb","amount":"5000000"}],"digest":"dd","total":"5000000",
             "published":[true,true,false],"gathered":[true,false,false],"calldata":"","status":0,"block":""}}}"#;
         let (batch, calldata) = batch_from_json(body).unwrap().unwrap();
         assert!(!batch.ready && !batch.finalized);

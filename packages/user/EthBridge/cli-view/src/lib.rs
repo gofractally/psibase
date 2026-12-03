@@ -76,9 +76,8 @@ pub struct Ui {
     screen: Option<Screen>,
     pub tab: usize,
     pub summary: Option<Summary>,
-    /// Which list the Activity and the Explorer show.
+    /// Which of the user's lists the Activity shows.
     pub activity: usize,
-    pub explorer: usize,
     /// The page shown, newest first, and the block it was read at.
     pub rows: Vec<Row>,
     pub block: u32,
@@ -119,7 +118,9 @@ impl Ui {
     pub fn kind(&self) -> Option<Kind> {
         match self.tab {
             ACTIVITY => Some([Kind::Withdrawals, Kind::Deposits][self.activity % 2]),
-            EXPLORER => Some([Kind::Batches, Kind::Withdrawals, Kind::Deposits][self.explorer % 3]),
+            // Batches only: there is no list of everybody's deposits or
+            // withdrawals (an account's rows are answered to that account).
+            EXPLORER => Some(Kind::Batches),
             _ => None,
         }
     }
@@ -153,7 +154,7 @@ impl Ui {
             DEPOSIT => format!("d deposit   {tabs}"),
             WITHDRAW => format!("w withdraw   {tabs}"),
             ACTIVITY => format!("Tab deposits/withdrawals   ↑↓ a row   c cancel   n older   p newer   {tabs}"),
-            EXPLORER => format!("Tab which list   ↑↓ a row   Enter a batch   n older   p newer   {tabs}"),
+            EXPLORER => format!("↑↓ a row   Enter a batch   n older   p newer   {tabs}"),
             RELAY => format!("m make a batch   c collect allocated ETH   p publish a proof   {tabs}"),
             _ => tabs.to_string(),
         }
@@ -203,10 +204,10 @@ fn signer_marks(batch: &Batch) -> String {
 /// One row of a list, as a line.
 pub fn row_text(row: &Row) -> String {
     match row {
-        Row::D(d) => format!("#{:<6} {:>20}  credited {:>20}  to {:<12} by {}", d.id, d.amount_text, d.credited_text, d.owner, d.publisher),
+        Row::D(d) => format!("#{:<6} {:>20}  credited {:>20}  proof published by {}", d.id, d.amount_text, d.credited_text, d.publisher),
         Row::W(w) => {
             let batch = if w.batch.is_empty() { String::new() } else { format!("  batch {}", w.batch) };
-            format!("#{:<6} {:>20}  {:<22} {:<12} to {}{batch}", w.id, w.amount_text, w.status_text, w.owner, short(&w.address, 8))
+            format!("#{:<6} {:>20}  {:<22} to {}{batch}", w.id, w.amount_text, w.status_text, short(&w.address, 8))
         }
         Row::B(b) => format!("batch {:<5} {:>20}  {} payment(s)  {}  {}", b.nonce, b.total_text, b.payments.len(), signer_marks(b), b.stage),
     }
@@ -273,7 +274,8 @@ pub fn lines(u: &Ui) -> (Vec<Line<'static>>, Vec<(usize, String)>, Option<(u16, 
         }
         out.push(Line::from(""));
         for p in &b.payments {
-            out.push(Line::from(format!("  request #{:<6} {:>20}  to {}", p.request, p.amount_text, p.address)));
+            // As Ethereum will see it: whose a payment is, is not said.
+            out.push(Line::from(format!("  {:>20}  to {}", p.amount_text, p.address)));
         }
         out.push(Line::from(""));
         out.push(Line::styled(format!("  digest {}", b.digest), dim));
@@ -534,20 +536,20 @@ fn take<T>(u: &mut Ui, page: Connection<T>, row: impl Fn(T) -> Row) {
 
 /// Reads the page the list in front shows.
 async fn load_list() {
-    let Some((kind, mine, page)) = with(|u| {
+    let Some((kind, page)) = with(|u| {
         let kind = u.kind()?;
         let rows = u.page_rows();
         let page = match &u.before {
             Some(cursor) => Page::before(rows, cursor.clone()),
             None => Page::last(rows),
         };
-        Some((kind, u.tab == ACTIVITY, page))
+        Some((kind, page))
     }) else {
         return;
     };
     let result = match kind {
-        Kind::Deposits => plugin().deposits(mine, page).await.map(|p| with(|u| take(u, p, Row::D))),
-        Kind::Withdrawals => plugin().withdrawals(mine, page).await.map(|p| with(|u| take(u, p, Row::W))),
+        Kind::Deposits => plugin().deposits(page).await.map(|p| with(|u| take(u, p, Row::D))),
+        Kind::Withdrawals => plugin().withdrawals(page).await.map(|p| with(|u| take(u, p, Row::W))),
         Kind::Batches => plugin().batches(page).await.map(|p| with(|u| take(u, p, Row::B))),
     };
     if let Err(error) = result {
@@ -761,7 +763,8 @@ impl ViewHandler for View {
                 with(|u| {
                     match u.tab {
                         ACTIVITY => u.activity = (u.activity + 1) % 2,
-                        _ => u.explorer = (u.explorer + 1) % 3,
+                        // The Explorer has one list.
+                        _ => {}
                     }
                     u.reset_list();
                 });
@@ -1003,11 +1006,16 @@ mod tests {
 
     #[test]
     fn a_batch_says_what_it_waits_for_and_offers_the_step_that_is_due() {
-        let batch = Batch { nonce: "0".into(), published: vec![true, true, false], gathered: vec![true, false, false], stage: "1 of 2".into(), ..Batch::default() };
+        let paid = ethbridge_client_api::Payment { address: "0xbb".into(), amount_text: "0.05000000 ETH".into() };
+        let batch = Batch { nonce: "0".into(), payments: vec![paid], published: vec![true, true, false], gathered: vec![true, false, false], stage: "1 of 2".into(), ..Batch::default() };
         assert_eq!(signer_marks(&batch), "●◐○");
         let u = Ui { tab: EXPLORER, summary: Some(summary()), detail: Some(batch.clone()), ..Ui::default() };
+        // The Explorer is the batches and nothing else: nobody's deposits or withdrawals are listed.
+        assert_eq!((0..4).map(|n| Ui { tab: EXPLORER, activity: n, ..Ui::default() }.kind()).collect::<Vec<_>>(), [Some(Kind::Batches); 4]);
         let (text, hits) = text(&u);
         assert!(text.contains("Signer 1  prova"), "{text}");
+        // A payment is an amount and an Ethereum address: not a request, not an account.
+        assert!(text.contains("0.05000000 ETH  to 0xbb") && !text.contains("request #"), "{text}");
         assert_eq!(hits.iter().map(|(_, k)| k.as_str()).collect::<Vec<_>>(), ["g", "Esc"]);
         let ready = Ui { detail: Some(Batch { ready: true, ..batch.clone() }), ..Ui::default() };
         assert_eq!(self::text(&ready).1.iter().map(|(_, k)| k.as_str()).collect::<Vec<_>>(), ["x", "Esc"]);

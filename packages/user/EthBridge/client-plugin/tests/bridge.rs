@@ -237,7 +237,7 @@ fn the_deposit_is_described_for_the_users_own_wallet_and_nothing_is_sent() {
 #[test]
 fn my_withdrawals_are_asked_for_by_owner_a_page_at_a_time() {
     start(40);
-    broker::request(plugin, VIEW, 9, "withdrawals", psio::to_pssz(&(true, Page::before(10, "7"))));
+    broker::request(plugin, VIEW, 9, "withdrawals", psio::to_pssz(&(Page::before(10, "7"),)));
     let read = a_read(sent());
     let query = query_of(&read);
     assert!(query.contains(r#"withdrawals(owner: "alice", last: 10, before: "7")"#), "{query}");
@@ -252,13 +252,76 @@ fn my_withdrawals_are_asked_for_by_owner_a_page_at_a_time() {
     let page: Connection<api::Withdrawal> = psio::from_pssz(&reply.body).unwrap();
     assert_eq!(page.block, 44, "a page says the block it was read at");
     assert!(page.edges[0].node.can_cancel);
-    // Everybody's: no owner in the query.
-    broker::request(plugin, VIEW, 10, "withdrawals", psio::to_pssz(&(false, Page::last(5))));
-    assert!(query_of(&a_read(sent())).contains("withdrawals(last: 5)"));
-    // Mine, signed out: refused without asking the node.
+    // Deposits the same way: always the signed-in user's, by owner. There is no list of everybody's.
+    broker::request(plugin, VIEW, 10, "deposits", psio::to_pssz(&(Page::last(5),)));
+    assert!(query_of(&a_read(sent())).contains(r#"deposits(owner: "alice", last: 5)"#));
+    // Signed out: refused without asking the node.
     start_guest(40);
-    let refused: Result<Connection<api::Withdrawal>, String> = call("withdrawals", psio::to_pssz(&(true, Page::last(5))));
+    let refused: Result<Connection<api::Withdrawal>, String> = call("withdrawals", psio::to_pssz(&(Page::last(5),)));
     assert!(refused.unwrap_err().starts_with("not-signed-in"));
+    let refused: Result<Connection<api::Deposit>, String> = call("deposits", psio::to_pssz(&(Page::last(5),)));
+    assert!(refused.unwrap_err().starts_with("not-signed-in"));
+    assert!(sent().is_empty(), "nothing was asked of the node");
+}
+
+/// A request from `from`, and what the plugin did about it: its reply and
+/// everything else it sent.
+fn asked_by(from: &str, method: &str, args: Vec<u8>) -> (Envelope, Vec<Envelope>) {
+    broker::request(plugin, from, 30, method, args);
+    let mut out = sent();
+    let at = out.iter().position(|e| e.in_reply_to == Some(30)).unwrap_or_else(|| panic!("{from} asked {method} and got no reply: {out:?}"));
+    (out.remove(at), out)
+}
+
+#[test]
+fn what_is_the_users_own_is_answered_to_this_apps_own_view_and_to_no_other_app() {
+    start(40);
+    // Another app's plugin (`evil`, in a chain another app's view started) and another app's
+    // view asking directly: every read that is the user's own, and everything that names the
+    // user, is refused, and NOTHING is asked of the node or the host for it.
+    let own: Vec<(&str, Vec<u8>)> = vec![
+        ("deposits", psio::to_pssz(&(Page::last(5),))),
+        ("deposit", psio::to_pssz(&("1".to_string(),))),
+        ("withdrawals", psio::to_pssz(&(Page::last(5),))),
+        ("held", psio::to_pssz(&())),
+        ("deposit_request", psio::to_pssz(&("0.1".to_string(),))),
+        ("withdraw", psio::to_pssz(&("0xAbCDEFabcdefABCDEF0123456789abcdefABCDEF".to_string(), "0.001".to_string()))),
+        ("cancel", psio::to_pssz(&("1".to_string(),))),
+        ("make_batch", psio::to_pssz(&())),
+        ("gather", psio::to_pssz(&("0".to_string(), 0u32))),
+    ];
+    for from in ["evil", "evil/view", "tokens2", "homepage/view"] {
+        for (method, args) in &own {
+            let (reply, rest) = asked_by(from, method, args.clone());
+            assert_eq!(reply.method, ERROR, "{from} asked {method}");
+            let words = psio::from_pssz::<String>(&reply.body).unwrap();
+            assert!(words.contains("the ETH bridge's own view") && !words.contains("alice"), "{from} asked {method}: {words}");
+            assert!(rest.is_empty(), "{from} asked {method} and the plugin sent {rest:?}");
+        }
+        // What the bridge tells anybody is answered, WITHOUT who is signed in.
+        let (reply, _) = asked_by(from, "summary", psio::to_pssz(&()));
+        assert_eq!(reply.method, OK, "{from}");
+        let s: api::Summary = psio::from_pssz(&reply.body).unwrap();
+        assert_eq!((s.user.as_str(), s.reserve_text.as_str(), s.block), ("", "0.99900000 ETH", 40), "{from}");
+        assert!(!format!("{s:?}").contains("alice"), "{from}: {s:?}");
+    }
+    // `refresh` reads the bridge's state for anybody, and its answer does not say who is signed in either.
+    broker::request(plugin, "evil", 31, "refresh", psio::to_pssz(&()));
+    let read = a_read(sent());
+    broker::reply(plugin, read.request, OK, stamped(&state_json(99_900_000, "null"), 41));
+    let s: api::Summary = psio::from_pssz(&sent().iter().find(|e| e.in_reply_to == Some(31)).unwrap().body).unwrap();
+    assert_eq!((s.user.as_str(), s.block), ("", 41));
+    // The batches are the bridge's own: anybody's to read, and the query asks for no request.
+    broker::request(plugin, "evil", 32, "batches", psio::to_pssz(&(Page::last(5),)));
+    let query = query_of(&a_read(sent()));
+    assert!(query.contains("batches(last: 5)") && query.contains("payments { address amount }") && !query.contains("request"), "{query}");
+    // This app's own view is told who is signed in, and its own rows.
+    assert_eq!(summary().user, "alice");
+    let (_, rest) = {
+        broker::request(plugin, VIEW, 33, "deposit", psio::to_pssz(&("1".to_string(),)));
+        ((), sent())
+    };
+    assert!(query_of(&a_read(rest)).contains(r#"deposit(id: "1")"#));
 }
 
 /// Answers the read of what the bridge holds for alice.

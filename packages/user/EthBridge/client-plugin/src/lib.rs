@@ -5,8 +5,14 @@
 //! subscription answers the state at a block and then carries the
 //! bridge's events, which are folded in (`stateChanged`) or passed on as
 //! "read that list again" (`depositCredited`, `withdrawalChanged`,
-//! `batchChanged`). Lists (deposits, withdrawals, batches) are read from
-//! the node a page at a time, at a block, and are not kept. Nothing polls.
+//! `batchChanged`). Lists (the user's deposits and withdrawals, the
+//! batches) are read from the node a page at a time, at a block, and are
+//! not kept. Nothing polls.
+//!
+//! What is the user's own (their deposits, their withdrawals, what the
+//! bridge holds for them, who they are) is answered to this app's own
+//! view and to nobody else (`commanding`, `for_caller`): another app that
+//! calls this plugin is told only what the bridge tells anybody.
 //!
 //! What no event of the bridge's says (a subscription carries ONE
 //! service's events): that a signing provider published its signature
@@ -91,7 +97,18 @@ fn own_view() -> bool {
     host::origin() == host::service() && envelope::is_view(&host::sender())
 }
 
-/// A command is this app's own view's to give, for a signed-in user.
+/// What a caller is told of the bridge's state: who is signed in is said
+/// to this app's own view and to nobody else (the rest is the bridge's
+/// own, the same for everybody).
+fn for_caller(mut summary: Summary) -> Summary {
+    if !own_view() {
+        summary.user.clear();
+    }
+    summary
+}
+
+/// A command, and anything that is the user's own, is this app's own
+/// view's to ask for, for a signed-in user.
 fn commanding() -> Result<String> {
     if !own_view() {
         return Err(Error::new("this is for the ETH bridge's own view"));
@@ -378,35 +395,32 @@ impl ApiHandler for Bridge {
 
     async fn summary(&self) -> Result<Summary> {
         first_read().await;
-        Ok(summary())
+        Ok(for_caller(summary()))
     }
 
     async fn refresh(&self) -> Result<Summary> {
         read_state().await?;
         emit().activity_changed();
-        Ok(summary())
+        Ok(for_caller(summary()))
     }
 
-    async fn deposits(&self, mine: bool, page: Page) -> Result<Connection<Deposit>> {
-        let user = host::user();
-        if mine && user.is_empty() {
-            return Err(Error::of(kind::NOT_SIGNED_IN, "sign in to see your deposits"));
-        }
-        let read = read(logic::deposits_query(mine.then_some(user.as_str()), &page)?).await?;
+    async fn deposits(&self, page: Page) -> Result<Connection<Deposit>> {
+        // The user's own rows: for this app's own view, nobody else. (The
+        // service answers them to nobody but the user either.)
+        let user = commanding()?;
+        let read = read(logic::deposits_query(&user, &page)?).await?;
         logic::deposits_from_json(&read.body, block_of(&read))
     }
 
     async fn deposit(&self, id: String) -> Result<Option<Deposit>> {
+        commanding()?;
         let read = read(logic::deposit_query(logic::id(&id)?)).await?;
         logic::deposit_from_json(&read.body)
     }
 
-    async fn withdrawals(&self, mine: bool, page: Page) -> Result<Connection<Withdrawal>> {
-        let user = host::user();
-        if mine && user.is_empty() {
-            return Err(Error::of(kind::NOT_SIGNED_IN, "sign in to see your withdrawals"));
-        }
-        let read = read(logic::withdrawals_query(mine.then_some(user.as_str()), &page)?).await?;
+    async fn withdrawals(&self, page: Page) -> Result<Connection<Withdrawal>> {
+        let user = commanding()?;
+        let read = read(logic::withdrawals_query(&user, &page)?).await?;
         logic::withdrawals_from_json(&read.body, &user, block_of(&read))
     }
 
@@ -428,6 +442,9 @@ impl ApiHandler for Bridge {
     }
 
     async fn deposit_request(&self, amount: String) -> Result<EthCall> {
+        // It names the signed-in account (the deposit's recipient): for
+        // this app's own view.
+        commanding()?;
         let units = logic::units(&amount)?;
         logic::deposit_call(&state().await?, units)
     }

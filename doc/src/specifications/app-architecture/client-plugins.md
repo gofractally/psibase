@@ -1264,7 +1264,9 @@ tests):
 - The ETH bridge (`packages/user/EthBridge/client-plugin`, `cli-view`; tested against a node by
   `rust/clpsi/tests/bridge_test.py`, not in ctest): the bridge's state LIVE from the bridge's
   events (its totals folded in; a deposit credited and a withdrawal changed sent to their owner
-  only), deposits, withdrawals and batches as connections read at a block, withdraw (taken
+  only), the user's own deposits and withdrawals and the bridge's batches as connections read
+  at a block (an account's rows are answered to that account on the bridge's own host and to
+  this app's own view only; a batch says its payments and not whose they are), withdraw (taken
   from what the bridge holds for the user, `ethbridge.<user>.16` at tokens2; what is missing
   is added by the wallet's plugin in ONE transaction across the two apps), cancel / make a
   batch / gather, and the three transactions that happen on Ethereum DESCRIBED (to, value,

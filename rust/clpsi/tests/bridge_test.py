@@ -381,6 +381,20 @@ def get(path, service='ethbridge'):
         return reply.read().decode()
 
 
+def graphql(query, service='ethbridge'):
+    """A GraphQL query of a service's own host, WITH NO SESSION: what
+    anybody is answered. A refusal by status is `{'errors': [...]}` too."""
+    import urllib.error
+    import urllib.request
+    request = urllib.request.Request('http://127.0.0.1:%d/graphql' % HTTP_PORT, data=json.dumps({'query': query}).encode(),
+                                     headers={'Host': '%s.psibase.localhost:%d' % (service, HTTP_PORT), 'Content-Type': 'application/json'})
+    try:
+        with urllib.request.urlopen(request, timeout=60) as reply:
+            return json.loads(reply.read().decode())
+    except urllib.error.HTTPError as error:
+        return {'errors': [{'message': 'HTTP %d' % error.code}], 'data': None}
+
+
 def get_status(path, service='ethbridge'):
     import urllib.error
     try:
@@ -530,15 +544,34 @@ def e3_deposit(alice, bob, carol, network, updated):
     other.close()
     held = session.call('held')
     check(held['units'] == '999000', 'E3 the credit is HELD FOR THE USER BY THE BRIDGE: %s (as of block %d)' % (held['text'], held['block']))
-    mine = session.call('deposits', {'mine': True, 'page': {'last': 10}})
+    mine = session.call('deposits', {'page': {'last': 10}})
     check(len(mine['edges']) == 1 and mine['block'] > 0, 'E3 the user\'s deposits, by owner, read at block %d' % mine['block'])
     d = mine['edges'][0]['node']
     check(d['owner'] == 'alice' and d['amount_text'] == '0.01000000 ETH' and d['credited_text'] == '0.00999000 ETH' and d['publisher'] == 'carol'
           and d['bounty_text'] == '0.00000500 ETH', 'E3 deposit %s: %s, %s credited, %s to its publisher %s' % (d['id'], d['amount_text'], d['credited_text'], d['bounty_text'], d['publisher']))
     check(session.call('deposit', {'id': d['id']}) == d, 'E3 one deposit by its id is the same row')
-    everybody = session.call('deposits', {'mine': False, 'page': {'first': 1}})
-    check(len(everybody['edges']) == 1 and not everybody['pageInfo']['hasNextPage'], 'E3 everybody\'s deposits: a page says whether there is more')
     session.close()
+    # PRIVATE: a deposit is its owner's. Bob, signed in, is listed none of
+    # alice's and is refused her row; nobody without a session is answered
+    # a list, a row or what is held; the REST lists are gone.
+    other = bob.session('ethbridge')
+    theirs = other.call('deposits', {'page': {'last': 10}})
+    check(theirs['edges'] == [] and theirs['block'] > 0, 'E3 PRIVATE: bob\'s deposits are bob\'s own: none (alice\'s is listed to nobody else)')
+    error = other.fails('deposit', {'id': d['id']})
+    check(error and 'permission denied' in error, 'E3 PRIVATE: alice\'s deposit by its id is refused to bob: %s' % (error or '').splitlines()[0][:110])
+    other.close()
+    for query in ('{ deposits(owner: "alice", first: 5) { edges { node { id owner amount } } } }',
+                  '{ deposits(first: 5) { edges { node { id owner amount } } } }',
+                  '{ deposit(id: "%s") { owner amount credited } }' % d['id'],
+                  '{ heldFor(owner: "alice") }'):
+        reply = graphql(query)
+        check(reply.get('errors') and 'alice' not in json.dumps(reply.get('data')) and '999000' not in json.dumps(reply.get('data')),
+              'E3 PRIVATE: with no session, refused: %s' % query[:60])
+    gone = {path: get_status(path) for path in ('/deposits', '/deposits?limit=100', '/deposit?id=%s' % d['id'], '/withdrawals', '/batches')}
+    check(all(status != 200 for status in gone.values()), 'E3 PRIVATE: the REST lists and rows answer nobody: %s' % gone)
+    said = graphql('{ depositCredited(id: "%s") no: depositCredited(id: "999") }' % d['id'])
+    check(said.get('data') == {'depositCredited': True, 'no': False},
+          'E3 public, for whoever publishes proofs: THAT the vault\'s deposit %s was proved here (no account, no amount)' % d['id'])
     # What the bridge holds for somebody is told to that account only.
     refused = get_status('/held')
     check(refused == 401, 'E3 what the bridge holds for an account is not told to somebody who is not signed in (HTTP %d)' % refused)
@@ -571,11 +604,11 @@ def e4_withdrawals(alice):
     session.wait('state_changed')
     check(session.call('summary')['escrow_text'] == '0.00852000 ETH' and session.call('held')['units'] == '0',
           'E4 exactly what was missing was put in and locked (0.00051000 ETH more); nothing is left held')
-    page = session.call('withdrawals', {'mine': True, 'page': {'last': 1}})
+    page = session.call('withdrawals', {'page': {'last': 1}})
     check(len(page['edges']) == 1 and page['pageInfo']['hasPreviousPage'] and page['edges'][0]['node']['amount_text'] == '0.00050000 ETH',
           'E4 the newest of the user\'s withdrawals, one row a page, and "more"')
     newest = page['edges'][0]['node']
-    older = session.call('withdrawals', {'mine': True, 'page': {'last': 1, 'before': page['pageInfo']['startCursor']}})
+    older = session.call('withdrawals', {'page': {'last': 1, 'before': page['pageInfo']['startCursor']}})
     first = older['edges'][0]['node']
     check(first['amount_text'] == '0.00800000 ETH' and not older['pageInfo']['hasPreviousPage'] and first['address'] == address,
           'E4 the page before it: the first withdrawal, and nothing older')
@@ -584,7 +617,7 @@ def e4_withdrawals(alice):
     receipt = session.call('cancel', {'request': newest['id']})
     check(len(receipt['transaction']) == 64 and receipt['block'] > 0, 'E4 cancel THROUGH THE PLUGIN: one transaction, applied in block %d' % receipt['block'])
     session.wait('activity_changed')
-    again = session.call('withdrawals', {'mine': True, 'page': {'last': 1}})['edges'][0]['node']
+    again = session.call('withdrawals', {'page': {'last': 1}})['edges'][0]['node']
     check(again['status_text'] == 'cancelled' and not again['can_cancel'], 'E4 LIVE: the session then reads it cancelled')
     check(session.call('held')['units'] == '51000', 'E4 the cancelled allowance is held for the user again: 0.00051000 ETH')
     error = session.fails('cancel', {'request': newest['id']})
@@ -592,6 +625,14 @@ def e4_withdrawals(alice):
     error = session.fails('withdraw', {'address': address, 'amount': '5'})
     check(error is not None, 'E4 a withdrawal the user cannot pay for is refused: %s' % (error or '').splitlines()[0][:90])
     session.close()
+    # PRIVATE: which Ethereum address an account withdraws to is on no chain but this one,
+    # and is answered to that account only.
+    for query in ('{ withdrawals(owner: "alice", first: 5) { edges { node { id owner address amount } } } }',
+                  '{ withdrawals(first: 5) { edges { node { id owner address amount } } } }',
+                  '{ withdrawal(id: "%s") { owner address amount } }' % first['id']):
+        reply = graphql(query)
+        check(reply.get('errors') and EVM['payments'][0]['address'] not in json.dumps(reply.get('data')),
+              'E4 PRIVATE: with no session, refused: %s' % query[:62])
     return first['id']
 
 
@@ -669,7 +710,11 @@ def e6_complete(alice, carol, network, request):
     check(int(after['finalized_slot']) > int(before['finalized_slot']), 'E6 refresh reads it: slot %s' % after['finalized_slot'])
     batch = session.call('batch', {'nonce': '0'})
     check(batch['finalized'] and batch['block'] == EVM['completed']['block']['hash'], 'E6 the batch is finalized by the Ethereum block of its proof')
-    mine = session.call('withdrawals', {'mine': True, 'page': {'first': 10}})
+    check(batch['payments'] == [{'address': '0x' + EVM['payments'][0]['address'], 'amount_text': '0.00800000 ETH'}],
+          'E6 PRIVATE: a batch says its payments as Ethereum sees them, and not whose they are: %s' % batch['payments'])
+    hidden = graphql('{ batch(nonce: "0") { requests payments { request } } }')
+    check(hidden.get('errors') and not hidden.get('data'), 'E6 PRIVATE: a batch has no request ids to give anybody')
+    mine = session.call('withdrawals', {'page': {'first': 10}})
     status = {x['node']['id']: x['node']['status_text'] for x in mine['edges']}
     check(status[request] == 'allocated on Ethereum' and 'cancelled' in status.values(), 'E6 the user\'s withdrawals: %s' % status)
     session.close()

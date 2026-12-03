@@ -234,7 +234,9 @@ The app connects through native Supervisor/Accounts/AuthSig. Its wallet plugin
 allows only this bridge's token transfers, withdrawals, queued cancellation,
 batch formation and signature gathering. It does not expose administration,
 arbitrary senders or general token transfers. The app constructs integral-10-gwei
-Ethereum deposits, shows paginated deposits/withdrawals/batches, broadcasts signed
+Ethereum deposits, shows the signed-in account its own deposits and withdrawals
+(an account's rows are answered to that account only: there is no list of
+everybody's) and the batches (without whose a payment is), broadcasts signed
 calldata, and permits anyone to collect recipient allocations.
 
 Browser financial-flow tests mock the wallet transport and check exact integer,

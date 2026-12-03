@@ -95,19 +95,41 @@ clpsi --dev ethbridge=<dir> call ethbridge deposit_request '{"amount":"0.1"}'
 | (read) the bridge, the relay, the signers | `summary`, `refresh`, `card` | Bridge (1); `r` | E1, E6 |
 | (Ethereum) `vault.deposit(account)` | `deposit_request(amount)`: described, not sent | Deposit (2) `d` | E2, E7 |
 | `deposit(block, fact)` + a `verify-eth` claim | `prove(steps)`: a receipt's step with `block` and no `batch`. The transaction carries the evidence (`host.submit_with`: the claim is the fact's commitment, the proof its witness) | Relay (6) `p`, a file's path | E3 (through the plugin, by a third account) |
-| (read) deposits | `deposits(mine, page)`, `deposit(id)` | Activity (4) `Tab`; Explorer (5) | E3 |
+| (read) the signed-in user's own deposits (there is no list of everybody's) | `deposits(page)`, `deposit(id)`: this app's own view only | Activity (4) `Tab` | E3 |
 | `withdraw(address, amount)` (after, when needed, `tokens2.transfer` into `ethbridge.<user>.16`, added by the wallet's plugin) | `withdraw(address, amount)` | Withdraw (3) `w` | E4, E7 |
 | (read) what the bridge holds for the user | `held()` | Withdraw (3) | E3, E4 |
-| (read) withdrawals | `withdrawals(mine, page)` | Activity (4); Explorer (5) | E4, E6 |
+| (read) the signed-in user's own withdrawals (there is no list of everybody's) | `withdrawals(page)`: this app's own view only | Activity (4) | E4, E6 |
 | `cancel(request)` | `cancel(request)` | Activity (4) `c` | E4 |
 | `makeBatch()` | `make_batch()` | Relay (6) `m` | E5 |
-| (read) batches, with each signer's state | `batches(page)`, `batch(nonce)` | Explorer (5), Enter | E5, E6 |
+| (read) batches, with each signer's state and the payments as Ethereum will see them (not whose they are) | `batches(page)`, `batch(nonce)`: anybody | Explorer (5), Enter | E5, E6 |
 | `gather(batch, signer)` | `gather(batch, signer)` | a batch, `g` | E5 |
 | (Ethereum) `vault.execute(...)` | `batch_call(nonce)`: described, not sent | a batch, `x` | E5 |
 | (Ethereum) `vault.claimFor(recipient)` | `claim_call(recipient)`: described, not sent | Relay (6) `c` | E5 |
 | `complete(batch, block, fact)` + claim | `prove(steps)`: a receipt's step with `block` and `batch` | Relay (6) `p` | E6 (from the terminal view) |
 | `relay(fact, child)` + claim | `prove(steps)`: a finality update's step, or a block header's with `child` | Relay (6) `p` | E6 (the finality update, from the terminal view; a header's step: native test of its packing only, the fixture has none) |
 | `requestKeys`, `init` (with its two claims), `ethrelay.init` (the bootstrap's claim) | the service accounts' own, once: not a user's. `prove` refuses a bootstrap or an account proof in words | | the test's setup (the relayer) |
+
+### Who is answered what
+
+The chain's content is private: only what is listed as public is answered to anybody.
+
+| What | The query service (`ethbridge+1`) | The client plugin |
+|---|---|---|
+| An account's deposits, one deposit, its withdrawals, one withdrawal, what the bridge holds for it | to THAT account, signed in on the bridge's own host (not through another app's host or `/proxy/`): `deposits(owner!)`, `deposit(id)`, `withdrawals(owner!)`, `withdrawal(id)`, `heldFor(owner)`, REST `/held`. `owner` is required: there is no list of everybody's for anybody, and no REST list at all | to this app's own view, for the signed-in user: `deposits`, `deposit`, `withdrawals`, `held`; and `deposit_request` (it names the account) and every command (`withdraw`, `cancel`, `make_batch`, `gather`, `prove`). Any other app that calls the plugin is refused |
+| Who is signed in | | `summary().user`, `refresh().user`: to this app's own view; empty for any other caller |
+| The bridge's settings and totals, custody keys, the relay, a relayed header | anybody: `state`, `header`, `/snapshot`, `/header?hash=` | anybody: `summary`, `refresh`, `card` (the landing page) |
+| Batches: status, digest, total, which signers published / were gathered, the call's data, the payments (Ethereum address, amount) | anybody. NOT in it: the request ids, so no payment is linked to an account (an account finds its own by its withdrawal's `batch`) | anybody: `batches`, `batch`, `batch_call`, `claim_call` |
+| Whether the vault's deposit N was proved here | anybody: `depositCredited(id)` (no account, no amount; what a publisher of proofs must know, and what the `deposit` action tells any sender by refusing a second proof) | |
+
+Why a batch's payments are public: the three signing providers must see what they sign (the
+digest is of these addresses and amounts), and the call that executes it, which anybody may
+send to Ethereum, carries them. Why the request ids are not: nobody but the owner needs the
+link from a payment to an account, and the owner has it in their own withdrawal.
+
+The service's action `heldFor(account)` answers only its query service's account
+(`ethbridge+1`). A package's install makes that account, like every account of the package,
+an `auth-delegate` account OWNED BY THE ACCOUNT THAT INSTALLED THE PACKAGE: whoever controls
+the app's accounts can act as it (and can replace the app's code); nobody else can.
 
 ### Proofs
 
