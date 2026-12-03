@@ -11,6 +11,10 @@
 //!   folds them into a `View`, and what changed is written to the tables
 //!   and told to the views.
 //! - [`plugin`]: the methods of the interface (`tokens2-client-api`).
+//! - [`show`]: the wallet's words (amounts, sentences, rows, liveness,
+//!   links), and [`ticket`]: its forms. Both are functions of what they
+//!   are given, with no host, so that every view says the same and
+//!   `tests/view-cases.json` can write it down.
 //!
 //! What needs no host is `logic.rs`, included by path from `../plugin/src`
 //! so that there is one copy of the query text, the parsing and the fold.
@@ -25,7 +29,9 @@ pub mod standing;
 
 pub mod pages;
 pub mod plugin;
+pub mod show;
 pub mod state;
+pub mod ticket;
 
 pub use tokens2_client_api as api;
 

@@ -41,7 +41,8 @@ const SNAPSHOT: &str = r#"{"data":{
 /// What the plugin sent, without the runtime's own word to the host that
 /// the plugin's state changed (`card_changed`: tested for itself).
 fn sent() -> Vec<Envelope> {
-    broker::sent().into_iter().filter(|e| !(e.to == HOST && e.method == "card_changed")).collect()
+    // (Nor the wait for a silence, which is the liveness's: its own tests.)
+    broker::sent().into_iter().filter(|e| !(e.to == HOST && (e.method == "card_changed" || e.method == "sleep"))).collect()
 }
 
 fn one(mut sent: Vec<Envelope>, method: &str) -> Envelope {
@@ -50,7 +51,8 @@ fn one(mut sent: Vec<Envelope>, method: &str) -> Envelope {
 }
 
 fn events_of(sent: &[Envelope]) -> Vec<&str> {
-    sent.iter().filter(|e| e.to == VIEWS).map(|e| e.method.as_str()).collect()
+    // (The liveness is told when its state changes: tested for itself.)
+    sent.iter().filter(|e| e.to == VIEWS && e.method != "liveness_changed").map(|e| e.method.as_str()).collect()
 }
 
 /// Signs alice in and answers the plugin up to its subscription. Returns

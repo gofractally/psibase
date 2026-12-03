@@ -422,6 +422,12 @@ pub struct Receipt {
     /// trailing optional, added later). What the command changed shows in
     /// the plugin's tables when that block's events have come.
     pub block: Option<u32>,
+    /// (Added later: trailing optionals.) What a view says of it, the same
+    /// in every view: "Sent 5.0000 PSI to @bob: applied in block 12". An
+    /// account in it is written `@name`, and `names` lists exactly those:
+    /// a view marks `@<name>` for the names listed and nothing else.
+    pub text: Option<String>,
+    pub names: Option<Vec<String>>,
 }
 
 /// A payment an app took under a standing permission.
@@ -617,6 +623,457 @@ pub mod flag {
     pub const UNRECALLABLE: &str = "unrecallable";
 }
 
+// ---------------------------------------------------------------------
+// DISPLAY-READY ANSWERS. Everything below is said by the plugin so that
+// every view (a page, a terminal) shows the same words for the same
+// state and computes none of them. Rules:
+// - An amount text is grouped in thousands and has exactly the token's
+//   places ("1,204.5000"); with its token: "1,204.5000 PSI", and a token
+//   without a symbol is "Token #3".
+// - An ACCOUNT NAME inside a sentence is written `@name`, and the record
+//   lists those names (`names`): a view marks `@<name>` for the names
+//   listed, in that text only. A MEMO is a member of its own, shown as it
+//   was written and never searched for names.
+// - Nothing here knows which view or host asks.
+
+/// What a person fills in for a command: the typed members are text as
+/// typed; `form(draft)` says what to ask and what is wrong, `place(draft)`
+/// does it. Which members a kind reads: [`kind`] (the order of a kind's
+/// fields is also the order of the words of its command line).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Draft {
+    /// `draft::*`
+    pub kind: String,
+    /// The token by number, where a row gave it; 0: `token_text` is read
+    /// ("psi", "3", "#3").
+    pub token: u32,
+    pub token_text: String,
+    /// The other account, as typed: who is sent to, the keeper (custodian),
+    /// the app, who is recalled from, a waiting transfer's other party.
+    pub account: String,
+    /// `deposit-for`: who will own it.
+    pub beneficiary: String,
+    pub amount: String,
+    pub memo: String,
+    /// A sub-account's name; and the second one (`move`: to).
+    pub name: String,
+    pub other: String,
+    /// A keeper's type of account, as typed ("16").
+    pub type_text: String,
+    /// An escrow's or a waiting transfer's tag (from a row).
+    pub tag: String,
+    /// A standing permission's limits, as typed.
+    pub each: String,
+    pub total: String,
+    pub days: String,
+    /// One more word, by kind: keep (`y`/`n`), a token's state, on/off, a
+    /// symbol, a number of decimals, a flag's name, an offer's settings.
+    pub option: String,
+    /// And another: the most that may exist, the most to pay, a file, on/off.
+    pub second: String,
+    /// `move`: from and to as addresses, where rows gave them (all empty:
+    /// `name` and `other` are read).
+    pub from: Address,
+    pub to: Address,
+    pub require_ack: bool,
+    /// A view sets this where it WANTS the form to offer "from now on" (a
+    /// remembered choice: always accept this token). Off by default: no
+    /// form offers one unasked, and nothing is remembered.
+    pub from_now_on: bool,
+}
+
+impl Draft {
+    pub fn of(kind: &str) -> Draft {
+        Draft { kind: kind.to_string(), ..Draft::default() }
+    }
+    /// The typed member a field is for ([`Field::name`]).
+    pub fn get(&self, name: &str) -> &str {
+        match name {
+            "token" => &self.token_text,
+            "account" => &self.account,
+            "beneficiary" => &self.beneficiary,
+            "amount" => &self.amount,
+            "memo" => &self.memo,
+            "name" => &self.name,
+            "other" => &self.other,
+            "type" => &self.type_text,
+            "tag" => &self.tag,
+            "each" => &self.each,
+            "total" => &self.total,
+            "days" => &self.days,
+            "option" => &self.option,
+            "second" => &self.second,
+            _ => "",
+        }
+    }
+    pub fn set(&mut self, name: &str, value: impl Into<String>) {
+        let value = value.into();
+        match name {
+            "token" => {
+                self.token_text = value;
+                // What was typed is read again: a number a row gave no longer stands.
+                self.token = 0;
+            }
+            "account" => self.account = value,
+            "beneficiary" => self.beneficiary = value,
+            "amount" => self.amount = value,
+            "memo" => self.memo = value,
+            "name" => self.name = value,
+            "other" => self.other = value,
+            "type" => self.type_text = value,
+            "tag" => self.tag = value,
+            "each" => self.each = value,
+            "total" => self.total = value,
+            "days" => self.days = value,
+            "option" => self.option = value,
+            "second" => self.second = value,
+            _ => {}
+        }
+    }
+}
+
+/// The kinds of [`Draft`], each with the fields it asks, in order.
+pub mod draft {
+    /// account (to), amount, token, memo.
+    pub const SEND: &str = "send";
+    /// amount, token, memo.
+    pub const BURN: &str = "burn";
+    /// amount, token, account (the keeper), type, memo.
+    pub const DEPOSIT: &str = "deposit";
+    /// amount, token, account, beneficiary, type, memo.
+    pub const DEPOSIT_FOR: &str = "deposit-for";
+    /// amount, token, account (the keeper), type, tag.
+    pub const WITHDRAW: &str = "withdraw";
+    /// A waiting transfer, by its row: `token`, `account` (the other
+    /// party), `tag`. Nothing is asked.
+    pub const ACCEPT: &str = "accept";
+    pub const DECLINE: &str = "decline";
+    pub const CANCEL: &str = "cancel";
+    /// token; `option` is the state (`state::*`).
+    pub const TOKEN_STATE: &str = "token-state";
+    /// token; `option` is `on` or `off`. No transaction.
+    pub const WATCH: &str = "watch";
+    /// option (decimals), second (the most that may exist).
+    pub const CREATE: &str = "create";
+    /// amount, token, memo.
+    pub const MINT: &str = "mint";
+    /// amount, token, account (from), memo.
+    pub const RECALL: &str = "recall";
+    /// token, option (the flag), second (`on`/`off`).
+    pub const FLAG: &str = "flag";
+    /// token, second (a file's name). The view reads the file and calls
+    /// `set_icon` with the form's `draft.token` and `draft.option` (the
+    /// image's type): bytes are not typed.
+    pub const ICON: &str = "icon";
+    /// token.
+    pub const REMOVE_ICON: &str = "remove-icon";
+    pub const ACCEPT_OWNERSHIP: &str = "accept-ownership";
+    pub const UNNAME_TOKEN: &str = "unname-token";
+    /// option (the symbol). A read: the receipt's text is the answer.
+    pub const PRICE: &str = "price";
+    /// option (the symbol), token, second (the most to pay; empty: the
+    /// form says the price and what is confirmed).
+    pub const BUY_SYMBOL: &str = "buy-symbol";
+    /// token, option (the symbol).
+    pub const NAME_TOKEN: &str = "name-token";
+    /// A new sub-account: name, token, amount, option (keep: `y`/`n`).
+    pub const NEW_ACCOUNT: &str = "new-account";
+    /// From the balance into a sub-account, and back: name, token, amount.
+    pub const PUT_IN: &str = "put-in";
+    pub const TAKE_OUT: &str = "take-out";
+    /// Between two of the user's own accounts. As typed: name (from),
+    /// other (to), token, amount (an empty name is the balance). From
+    /// rows: `from`, `to` and `token` are given and only amount is asked;
+    /// either may be the balance, a sub-account, or what a keeper holds
+    /// for the user (then it is that keeper's deposit or withdrawal).
+    pub const MOVE: &str = "move";
+    /// name, token.
+    pub const NAME_ACCOUNT: &str = "name-account";
+    /// token, type, option (settings, or `none`).
+    pub const OFFER: &str = "offer";
+    /// account (the app), token, each, total, days. No transaction.
+    pub const ALLOW: &str = "allow";
+    /// account (the app), token. No transaction.
+    pub const REVOKE: &str = "revoke";
+    /// account (the app), token, `to` (from the row). No transaction.
+    pub const REVOKE_PAYMENT: &str = "revoke-payment";
+}
+
+/// A value a field offers to choose among (the tokens the user can spend).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Choice {
+    /// What is written into the field.
+    pub value: String,
+    /// What the choice says: "PSI · 1,204.5000".
+    pub label: String,
+}
+
+/// One thing a form asks for.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Field {
+    /// The typed member of [`Draft`] it goes to ([`Draft::set`]).
+    pub name: String,
+    pub label: String,
+    /// What stands after the figure (the token's name); may be empty.
+    pub unit: String,
+    /// What it opens with: what the draft holds, else a default.
+    pub value: String,
+    /// What an empty field shows ("1,250.5000"); may be empty.
+    pub placeholder: String,
+    /// What is wrong with what it holds; empty: nothing (an empty field
+    /// that must be filled has no problem: the form is just not `ready`).
+    pub problem: String,
+    /// May be left empty.
+    pub optional: bool,
+    pub choices: Vec<Choice>,
+}
+
+/// A command as a view lays it out: every view asks the same things in
+/// the same words. Asked again whenever the draft changes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Form {
+    pub kind: String,
+    pub title: String,
+    pub fields: Vec<Field>,
+    /// What it is, in a sentence or two; may be empty.
+    pub note: String,
+    /// What a person should read before pressing (a keeper's name is
+    /// anybody's to choose); may be empty.
+    pub caution: String,
+    /// Why this cannot be done at all (nobody is signed in, there is no
+    /// such token); empty: it can. Shown in place of the fields.
+    pub problem: String,
+    /// What is said first and confirmed, where a price is only known now
+    /// (buying a symbol); empty: nothing to confirm.
+    pub confirm: Vec<String>,
+    /// The button; while it runs; when it is done; when it failed:
+    /// "Send", "Sending", "Sent", "Could not send".
+    pub action: String,
+    pub doing: String,
+    pub done: String,
+    pub failed: String,
+    /// Every field that must be filled is, and nothing has a problem:
+    /// `place(draft)` would be sent.
+    pub ready: bool,
+    /// The draft the fields are typed into: what was asked, completed (the
+    /// token's number, an amount with the token's places).
+    pub draft: Draft,
+    /// What may be offered beside the button. Empty unless the draft said
+    /// `from_now_on`.
+    pub offers: Vec<RowAction>,
+    /// The accounts written `@name` in `title`, `note`, `caution`,
+    /// `problem` and `confirm`.
+    pub names: Vec<String>,
+}
+
+/// One thing that can be done to a row: what its button says and the
+/// draft that does it. `form` false: the draft is complete, `place(draft)`
+/// does it. True: something is asked first, `form(draft)` says what.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct RowAction {
+    pub label: String,
+    /// The one a view puts forward.
+    pub primary: bool,
+    pub form: bool,
+    pub draft: Draft,
+}
+
+/// A row as a view shows it: every word is here.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Shown {
+    /// "PSI", "savings", "@bob sent you".
+    pub what: String,
+    /// A second line; may be empty.
+    pub detail: String,
+    /// The row's figure with its token: "1,204.5000 PSI".
+    pub amount: String,
+    /// A note on how it stands; may be empty.
+    pub status: String,
+    pub actions: Vec<RowAction>,
+    /// The accounts written `@name` in `what`, `detail` and `status`.
+    pub names: Vec<String>,
+}
+
+/// One of the user's accounts of a token: their balance, a sub-account,
+/// or what a keeper (a trustee) holds for them. `accounts` lists them in
+/// groups: the user's own first (each balance, then that token's
+/// sub-accounts), then keeper by keeper.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct AccountRow {
+    pub token: TokenInfo,
+    /// The token as it is called: "PSI", "Token #3".
+    pub token_name: String,
+    pub address: Address,
+    /// Who keeps it; empty: the user. And the group's heading: "Yours",
+    /// "Kept by @exchange". A view writes a heading where it changes.
+    pub keeper: String,
+    pub group: String,
+    /// `/token/<id>/<trustee>/<type>[/<tag>]`: the account's fixed address
+    /// within the wallet (the tag is its name where it is one, else hex).
+    pub route: String,
+    /// The amount as the token writes it, ungrouped ("1204.5000").
+    pub amount: String,
+    /// The user can send from it now (their balance, and not zero).
+    pub spendable: bool,
+    pub shown: Shown,
+}
+
+/// The head of the wallet's first screen.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Home {
+    /// The signed-in account; empty for nobody.
+    pub user: String,
+    /// "3 tokens", "1 token", "100 tokens and more".
+    pub title: String,
+    /// "Nothing is waiting for you", "2 transfers waiting for you".
+    pub waiting: String,
+    /// The newest transfer that waits for the user: "@bob sent you 5.0000
+    /// PSI", its memo (as written), and what to do. All empty for none.
+    pub banner: String,
+    pub banner_memo: String,
+    pub banner_hint: String,
+    /// The token the banner is about (its route is `/token/<id>`); 0.
+    pub banner_token: u32,
+    /// Why nothing is listed, where nothing is; empty otherwise.
+    pub empty: String,
+    pub liveness: Liveness,
+    pub names: Vec<String>,
+}
+
+/// A transfer that waits, with its words and what can be done to it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct WaitingRow {
+    pub transfer: PendingTransfer,
+    pub shown: Shown,
+}
+
+/// One movement as a view shows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct ActivityRow {
+    /// The sentence: "Sent to @bob", "@bob sent this, for you to accept".
+    pub title: String,
+    /// The accounts written `@name` in `title`.
+    pub names: Vec<String>,
+    /// As it was written; never searched for names.
+    pub memo: String,
+    /// "5.0000 PSI", grouped, the token's places.
+    pub amount: String,
+    /// What it did to the user's own balance: "+", "−" (a minus sign) or
+    /// empty; and the same as a word: `in`, `out`, `none`.
+    pub sign: String,
+    pub effect: String,
+    pub kind: String,
+    pub token_id: u32,
+    pub token_name: String,
+    /// The block's time as the node wrote it (ISO, UTC); and its day
+    /// ("2026-12-03") and clock ("10:00:01"), UTC. A view with a time
+    /// zone writes its own from `time`.
+    pub time: String,
+    pub day: String,
+    pub clock: String,
+    /// The movement itself.
+    pub activity: Activity,
+}
+
+/// Whether what the wallet shows is being kept current, from what the
+/// host gave: the blocks its subscription brought and when.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Liveness {
+    /// `live::*`
+    pub state: String,
+    /// One or two words: "Live", "Connecting", "Reconnecting", "Not live",
+    /// "Stalled".
+    pub label: String,
+    /// What that means, in a sentence.
+    pub title: String,
+    /// The whole line: "Live · head block 120 · heard 10:00:01 UTC". It
+    /// says WHEN and does not count: a view with a clock may add how long
+    /// ago that is.
+    pub text: String,
+    /// The highest block heard of, and the block the tables are as of.
+    pub head: u32,
+    pub block: u32,
+    /// When the node was last heard from: `HH:MM:SS` (UTC) by this
+    /// device's clock; empty: never. And how long ago, when this was
+    /// answered.
+    pub heard: String,
+    pub quiet_ms: u64,
+    /// Nothing heard for longer than this is `silent`.
+    pub stall_ms: u64,
+}
+
+pub mod live {
+    /// The first answer has not come.
+    pub const STARTING: &str = "starting";
+    /// Followed by events, and heard from lately.
+    pub const LIVE: &str = "live";
+    /// The stream is open and nothing came for longer than `stall_ms`:
+    /// the chain stopped, or the connection hangs.
+    pub const SILENT: &str = "silent";
+    /// The stream ended; it is being asked for again.
+    pub const ENDED: &str = "ended";
+    /// Read once; the node sends no events now.
+    pub const SNAPSHOT: &str = "snapshot";
+    /// The node refused the wallet's query.
+    pub const FAILED: &str = "failed";
+    /// How long without news is a stall.
+    pub const STALL_MS: u64 = 5_000;
+}
+
+/// An amount as it was typed, read.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Typed {
+    /// As the token writes it ("0.1000"); for a token whose places are
+    /// not known (token 0), plainly ("0.1"). Empty while there is a problem.
+    pub amount: String,
+    /// The same, grouped: "1,000.5000".
+    pub text: String,
+    /// In the smallest unit, as digits; empty where the places are not known.
+    pub units: String,
+    pub zero: bool,
+    /// Why it is not an amount; empty: it is one.
+    pub problem: String,
+}
+
+/// What an address of the wallet's asks for (`link`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Linked {
+    /// `link::*`; empty: not a link the wallet reads.
+    pub what: String,
+    /// The form it opens, filled in with what the address gave and was of
+    /// the right form (the rest is dropped and the user fills it in).
+    /// For `invoice` a `send` draft; for `permission` an `allow` draft.
+    pub draft: Draft,
+    /// Why it is not what it claims to be ("It does not say which
+    /// token."); empty: it is. With a problem nothing of it is shown.
+    pub problem: String,
+    /// For `permission`: the account the app says it asked about; empty.
+    pub user: String,
+    /// Where to go afterwards, if the address named a place the wallet
+    /// follows (a page of the paid account's own site); and one that was
+    /// named and is NOT followed, to say so (cut to 200 characters).
+    pub back: String,
+    pub refused_back: String,
+    /// What a view says of a return that is not followed; empty: none.
+    pub back_note: String,
+}
+
+pub mod link {
+    /// `/send?to=&token=&amount=&memo=`: each part kept if well formed.
+    pub const SEND: &str = "send";
+    /// `/invoice?to=&token=&amount=&memo=&return=`: all of the first three.
+    pub const INVOICE: &str = "invoice";
+    /// `/deposit?custodian=&kind=&token=&amount=&return=`, `/withdraw?`.
+    pub const DEPOSIT: &str = "deposit";
+    pub const WITHDRAW: &str = "withdraw";
+    /// `/permission-request?app=&token=&each=&total=&days=&user=&return=`.
+    pub const PERMISSION: &str = "permission";
+    /// The most days a permission request may name.
+    pub const MAX_DAYS: u32 = 366;
+    /// From here up a keeper gives the types of its accounts their meaning.
+    pub const FIRST_KEEPER_KIND: u8 = 16;
+}
+
 interface! {
     /// What the wallet's views (and, where marked, other apps' plugins) ask.
     pub trait Api = "tokens2" {
@@ -661,6 +1118,53 @@ interface! {
         /// account a call: a view asks for the accounts it shows, as it
         /// shows them, never for a list.
         fn profile_of(account: String) -> Option<Person>;
+
+        // ---- display-ready: the same words in every view ----
+        /// The head of the first screen: how many tokens, what waits, the
+        /// newest transfer to decide, and the liveness line.
+        fn home() -> Home;
+        /// The user's accounts, in groups: their own first (each listed
+        /// balance, then that token's sub-accounts), then what each keeper
+        /// holds for them. `token` 0: of every token. Listed are the
+        /// tokens the user has some of or chose to accept, and any other
+        /// of which something waits or is held for them. Of what the
+        /// plugin holds (the first page of each of the user's lists): a
+        /// last page with more to follow at the node says so
+        /// (`has_next_page` with nothing after it is read with `balances`
+        /// and `held_for_me`).
+        fn accounts(token: u32, page: Page) -> Connection<AccountRow>;
+        /// The transfers that wait, either way, each with its words and
+        /// what can be done (`waiting` with `shown`). `from_now_on`: the
+        /// rows may offer "Always accept <token>".
+        fn waiting_rows(page: Page, from_now_on: bool) -> Connection<WaitingRow>;
+        /// The user's movements as sentences, newest first (`first` +
+        /// `after`): of every token (`token` 0) or one; of everything or
+        /// of one account (`address`: until the node has an index by
+        /// address these are the rows of a page of the whole history that
+        /// touch it, so a page may be short or empty with more to follow);
+        /// `fuel_use`: with what the user's own fuel was used for, which
+        /// is left out otherwise.
+        fn activity(token: u32, address: Option<Address>, fuel_use: bool, page: Page) -> Connection<ActivityRow>;
+        /// What a command asks, and what is wrong with the draft as it is.
+        fn form(draft: Draft) -> Form;
+        /// Does it. Refused with the form's problem where it has one.
+        fn place(draft: Draft) -> Receipt;
+        /// An amount as typed: ".1" and "0.1" are the same, a comma only
+        /// groups thousands. `token` 0: the places are not known.
+        fn amount_typed(text: String, token: u32) -> Typed;
+        /// Reads an address of the wallet's: `route` its path ("/send"),
+        /// `query` what follows the `?`, `root` the network's host with
+        /// its port as the view knows it (empty: no return is followed).
+        fn link(route: String, query: String, root: String) -> Linked;
+        /// The address for a draft, path and query, for a view to put its
+        /// own origin before: a request for payment (`send`:
+        /// "/send?to=..."), or a keeper's page (`deposit`, `withdraw`).
+        fn link_to(draft: Draft) -> String;
+        /// `back` with what the user did written into it (`status=paid`):
+        /// what a view navigates to. `back` is one `link` answered.
+        fn link_back(back: String, status: String) -> String;
+        /// Whether the wallet is being kept current, in words.
+        fn liveness() -> Liveness;
 
         // ---- commands: one transaction each ----
         fn send(token: u32, to: String, amount: String, memo: String, require_ack: bool) -> Receipt;
@@ -911,6 +1415,9 @@ pub mod events {
             /// client shows it on its frame when this app is in the
             /// background. It changes nothing a view shows.
             fn notice(text: String);
+            /// The liveness changed its state (news stopped, came back, the
+            /// stream ended): the new line. Not sent for every block.
+            fn liveness_changed(liveness: Liveness);
         }
     }
 }
