@@ -1051,6 +1051,7 @@ fn is_private_header(name: &str) -> bool {
 
 /// C++ `handle_request`: answers `req`, now or later, through `reply`.
 pub fn handle_request(node: &Rc<Node>, req: Request, peer: Peer, reply: ReplySender) {
+    node.requests.set(node.requests.get() + 1);
     let builder = HttpReplyBuilder::new(node, &req, peer.secure);
     let reply = Rc::new(Cell::new(Some(reply)));
     let send_now = {

@@ -684,66 +684,68 @@ held across an await: the node is synchronous between two awaits of the
 loop. That it also *runs* with the new engine: every offline test, the
 capture replays and the live phases below are on `e52df935`.
 
-(b) *What is still single-threaded, exactly.*
+(b) *What crosses threads, and what stays on one* (after plan T32, phase 1;
+the node itself still serves on the node thread).
 
-* `psinode-storage` (the adapter, `psitri_storage.rs`): `Database`,
-  `WriteSession`, `ReadSession`, `SharedRoot`, `OwnedWriter`, `CacheRoot`
-  hold `Rc` and `RefCell` / `Cell` where the C++ has `shared_ptr` and
-  mutexes: the view's mutex, the writer's gate (`access.invoke`), the pool
-  of per-thread read sessions (`threadReaders`, 32) and the cache root's
-  writer thread are not there. Its `NOTES.md` ("What psitri's Rust port
-  lacks", gap 1) was written when psitri could not cross threads; that gap
-  is closed in psitri and still open in the adapter.
-* `psinode-native`: `SharedDatabase` (`Rc<SharedDatabaseImpl>` with
-  `RefCell`s for the top root, the head revision, the subjective revision
-  and the callbacks; `WriteLock` is a `Cell<bool>`), `ConstRevisionPtr`
-  (`Rc<Revision>`), `Database` (`RefCell<DatabaseImpl>`, sessions as
-  `Rc<Self>`), `SystemContext` (shared as `Rc`, a `Cell` counter),
-  `BlockContext`, `TransactionContext`, `ExecutionContext`
-  (`Rc` / `Cell` / `RefCell` throughout, and a raw pointer to the suspended
-  host context), `VerifyProver`, and `ForkDb` (`Rc<ProducerSet>`,
-  `RefCell<Option<Rc<BlockAuthState>>>`, `Rc` blocks and transactions).
-  Process-wide and thread-safe already: the engines
-  (`vm_engine::runtimes`), `WasmCache` (internally locked), the artifact
-  store.
-* `psinode`: `Node` is not `Send` (it owns the `ForkDb`).
+* `psinode-storage`: `Database`, `SharedRoot` and `CacheRoot` are
+  `Send + Sync` (`Arc`); a `ReadSession` / `WriteSession` is `Send` and
+  meant for one thread. **One writer**: the thread that opened the store.
+  The C++ gate around the writer is not ported, because no second thread is
+  given the writer: `Database::start_thread_session()` is the session of
+  any other thread, with an engine read session of its own, and it refuses
+  every write. No lock of the adapter is on a read; the published roots of
+  a view are behind a mutex only the writer takes when it publishes. Not
+  ported: the pool of readers (a thread keeps its session), the cache
+  root's writer thread.
+* `psinode-native` `db.rs`: a `Revision` is immutable and `Send + Sync`
+  (`ConstRevisionPtr` is an `Arc`). What every thread shares of a store
+  (`SharedDatabaseImpl`) is `Send + Sync`. **The head and the published
+  node-local databases are each a `published::Published` value**: the node
+  thread publishes; a thread reads with one load of a version counter in a
+  cache line that nobody writes between two publications, and takes the
+  new value only when the counter changed. A value that was replaced is
+  released by the node thread when no reader's slot (a 128-byte line of the
+  reader's own) protects it any longer. The C++ `headMutex` and
+  `subjectiveSnapshotMutex` are not ported; `topMutex` is a mutex that only
+  the writer takes. `published.rs` has the memory-ordering and the
+  reclamation argument at the code; `tests/published.rs` and
+  `tests/threads.rs` test them.
+* A `SharedDatabase` is **one thread's handle** (not `Send`): the thread's
+  storage session, its readers of the two published values with the
+  thread's own copies of them (so that copying a revision and reading
+  through it write no reference count another thread writes:
+  `SharedRoot::unshared`), and the callbacks, which are closures of the
+  node thread. Another thread gets its handle from a `SharedDatabaseRef`
+  (`Send + Sync + Clone`): `shared.share()`, then `.attach()` on the new
+  thread.
+* Thread-confined, as before and on purpose: `Database`, `SystemContext`,
+  `BlockContext`, `TransactionContext`, `ExecutionContext`, `Sockets`,
+  `VerifyProver`, `ForkDb`, and `psinode`'s `Node`. One `SystemContext` per
+  thread.
+* Process-wide and thread-safe already: the engines
+  (`vm_engine::runtimes`), the artifact store. A `WasmCache` is `Rc`: one
+  per thread, over the same artifact store.
 
-(c) *What serving HTTP queries on other threads needs.* The C++ gives each
-service thread its own `SystemContext` over the one `SharedDatabase`
-(`SharedState::getSystemContext`), reads the head revision under a mutex,
-and runs the query in a `BlockContext` on that revision with a read session
-of the thread's own. For the Rust node that is, in order:
+(c) *What serving HTTP queries on other threads needs*, in the order of
+plan T32:
 
-1. `psinode-storage`: `Rc` → `Arc`; the cells of the shared state become
-   the C++ mutexes (the view's, the gate around the one writer); a read
-   session per reading thread (psitri's `ReadSession` is `Send`, one per
-   thread) instead of the single reader. `SharedRoot` over psitri's
-   `SharedTree` is then `Send + Sync`, which is what lets a revision cross
-   threads.
-2. `psinode-native` `db.rs`: `SharedDatabase` is `Arc` with a mutex around
-   `head` / `top_root` (C++ `headMutex`) and the subjective revision
-   (`subjectiveMutex`, which `WriteLock` stands for); `ConstRevisionPtr` is
-   `Arc<Revision>`. Then `SharedDatabase: Send + Sync + Clone`, and
-   `get_head()` on any thread is a consistent revision that stays alive
-   while the query runs (the writer never changes a published revision;
-   pruning must not drop one that is in use: the C++ keeps it alive by the
-   `shared_ptr`, here by the `Arc`).
-3. The context types **stay** thread-confined (`Rc`, `Cell`): the C++ rule
-   is that a `TransactionContext` never migrates (plan R11). Each service
-   thread builds its own `SystemContext` (a clone of the `SharedDatabase`
-   and of the `WasmCache`) and its own contexts per request. Nothing in
-   `block_context.rs`, `transaction_context.rs`, `execution_context.rs` or
-   `native_functions.rs` needs to change for read-only queries.
-4. Writes from a service thread (subjective state, sockets, the transaction
-   queue) go through the writer's gate of step 1 or, for anything that
-   concerns the chain, through `NodeHandle::call`.
+1. **Done (phase 1)**: (b) above.
+2. Each service thread builds its own `SystemContext` (its attached
+   `SharedDatabase`, a `WasmCache` of its own) and its own contexts per
+   request. Nothing in `block_context.rs`, `transaction_context.rs`,
+   `execution_context.rs` or `native_functions.rs` changes for a query that
+   only reads the chain's state.
+3. **The node-local databases** are what a query does write, on every
+   request, in the C++ and here (`../psinode-http/NOTES.md`, "Threads,
+   sockets and what a service can observe"). How a thread that is not the
+   writer runs a section, and what it does when the section has something
+   to publish, is in `../psinode-native/NOTES.md`, "The node-local databases
+   on a thread that is not the writer".
+4. Anything that concerns the chain or other threads (a pushed transaction,
+   `socketOpen`, a WebSocket, a deferred reply, a native endpoint) goes to
+   the node thread as today.
 
-Until 1 and 2 are done, the HTTP server runs its listeners and connections
-on a thread of its own and executes each request on the node thread,
-between two events of the chain: correct, and serialized with block
-execution. `psinode-http`'s notes ("Where a query runs") list what changes
-on its side when a pool of threads can execute (its `Executor` gets the
-pool; `Sockets` and the run queue get their mutexes back).
+`psinode-http`'s notes ("Where a query runs") list what changes on its side.
 
 ### Adding a subsystem to the loop
 

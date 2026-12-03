@@ -4,9 +4,9 @@ use crate::accounting;
 use psitri::big as engine;
 use psitri::prelude::*;
 use psitri::{EmptyCursor, MergedCursor, PooledDeltaStore};
-use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// `identity`: the value that marks a store as this adapter's.
 pub const IDENTITY: &[u8] = b"psibase.psitri.big.manifest.v1\n";
@@ -208,18 +208,35 @@ pub fn prefix_end(prefix: &[u8]) -> Vec<u8> {
 
 // ---- the open store ---------------------------------------------------------
 
-thread_local! {
-    static NEXT_STATE_ID: Cell<u64> = const { Cell::new(1) };
+static NEXT_STATE_ID: AtomicU64 = AtomicU64::new(1);
+
+type OnFull = Arc<dyn Fn(&FullInfo) + Send + Sync>;
+
+/// A lock of this adapter's own, never held across a call into the engine
+/// or into the caller: a thread that panicked while it held one left
+/// nothing half done.
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-type OnFull = Box<dyn Fn(&FullInfo)>;
-
-/// C++ `State`. One engine, its one writer and its reader.
+/// C++ `State`. One engine, its one writer and the writer thread's reader.
 ///
-/// The C++ has here the writer's gate (`SerializedNativeAccess`), a reader
-/// per thread and a pool of 32 (`ReaderPool`, `threadReader`), and the cache
-/// root's writer thread (`CacheWriter`). The Rust engine's handles belong to
-/// one thread, so there is one reader and no gate.
+/// `Send + Sync`: it is shared (`Arc`) by every root, view and session of the
+/// store, on whatever thread they are. The C++ has here the writer's gate
+/// (`SerializedNativeAccess`), a reader per thread and a pool of 32
+/// (`ReaderPool`, `threadReader`), and the cache root's writer thread
+/// (`CacheWriter`). Here:
+///
+/// * **one writer**: `writer` is used by the thread that opened the store
+///   (the node thread). Nothing in this adapter takes a lock around it; the
+///   engine's session serializes its own calls, so a second thread that used
+///   it would wait, not corrupt. Sessions for other threads
+///   ([`Database::start_thread_session`]) refuse every write before it
+///   reaches the store;
+/// * **a reader per thread**: `reader` is the writer thread's. Every other
+///   thread reads through an engine read session of its own, which its
+///   [`ReadSession`] owns: a read on one thread never waits for a read on
+///   another, and no lock of this adapter is on the read path.
 struct State {
     // Declared in the order they have to go: sessions before the engine.
     writer: Option<engine::WriteSession>,
@@ -229,9 +246,10 @@ struct State {
     id: u64,
     path: PathBuf,
     readonly: bool,
-    temporary: Cell<bool>,
+    temporary: AtomicBool,
     config: DatabaseConfig,
-    on_full: RefCell<Option<OnFull>>,
+    /// Taken only when a write was refused for lack of room.
+    on_full: Mutex<Option<OnFull>>,
 }
 
 impl Drop for State {
@@ -241,7 +259,7 @@ impl Drop for State {
         self.reader = None;
         self.writer = None;
         self.engine = None;
-        if self.temporary.get() {
+        if self.temporary.load(Ordering::Relaxed) {
             let _ = std::fs::remove_dir_all(&self.path);
         }
     }
@@ -288,7 +306,8 @@ impl State {
                         // Whoever called gets the error; the node is told
                         // too, because most callers treat it as one failed
                         // request.
-                        if let Some(on_full) = self.on_full.borrow().as_ref() {
+                        let on_full = locked(&self.on_full).clone();
+                        if let Some(on_full) = on_full {
                             let size_bytes = self
                                 .engine
                                 .as_ref()
@@ -309,27 +328,19 @@ impl State {
             }
         }
     }
-
-    /// C++ `reading`: a read on the caller's thread through its reader.
-    fn reading<T>(&self, function: impl FnOnce(&engine::ReadSession) -> Result<T>) -> Result<T> {
-        accounting::check()?;
-        let result = function(self.reader()?)?;
-        accounting::check()?;
-        Ok(result)
-    }
 }
 
 /// C++ `storage::root`: an immutable tree plus a reference that keeps it (and
 /// the store) alive.
 struct Root {
-    state: Rc<State>,
+    state: Arc<State>,
     tree: engine::SharedTree,
 }
 
 /// C++ `shared_root` (`std::shared_ptr<const root>`): a tree of a store, or
 /// null. A null root reads as an empty tree. Copies share the tree.
 #[derive(Clone, Default)]
-pub struct SharedRoot(Option<Rc<Root>>);
+pub struct SharedRoot(Option<Arc<Root>>);
 
 impl SharedRoot {
     /// The null root.
@@ -343,12 +354,26 @@ impl SharedRoot {
     pub fn reset(&mut self) {
         self.0 = None;
     }
+    /// The same tree behind a handle of its own. Copies of a root share one
+    /// reference count, which every copy and drop writes; a thread that
+    /// reads a root that other threads hold too takes this once and then
+    /// copies its own handle as often as it likes without touching a cache
+    /// line anyone else writes. ([`SharedRoot::ptr_eq`] is false between
+    /// the two.)
+    pub fn unshared(&self) -> SharedRoot {
+        SharedRoot(self.0.as_ref().map(|root| {
+            Arc::new(Root {
+                state: root.state.clone(),
+                tree: root.tree.clone(),
+            })
+        }))
+    }
     /// Whether both are the same tree object (C++ `shared_ptr` equality), or
     /// both null.
     pub fn ptr_eq(&self, other: &SharedRoot) -> bool {
         match (&self.0, &other.0) {
             (None, None) => true,
-            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -363,8 +388,8 @@ impl std::fmt::Debug for SharedRoot {
 }
 
 /// C++ `retain`.
-fn retain(state: &Rc<State>, tree: engine::SharedTree) -> SharedRoot {
-    SharedRoot(Some(Rc::new(Root {
+fn retain(state: &Arc<State>, tree: engine::SharedTree) -> SharedRoot {
+    SharedRoot(Some(Arc::new(Root {
         state: state.clone(),
         tree,
     })))
@@ -376,12 +401,12 @@ fn foreign() -> Error {
 
 /// C++ `native`: writer side, continue from a root. The shared reference
 /// makes every edit copy-on-write, so readers of the root never see a change.
-fn native(state: &Rc<State>, r: &SharedRoot) -> Result<engine::Tree> {
+fn native(state: &Arc<State>, r: &SharedRoot) -> Result<engine::Tree> {
     let writer = state.writer()?;
     match &r.0 {
         None => Ok(writer.create_temporary_tree()?),
         Some(root) => {
-            if !Rc::ptr_eq(&root.state, state) {
+            if !Arc::ptr_eq(&root.state, state) {
                 return Err(foreign());
             }
             Ok(writer.adopt(&root.tree))
@@ -390,23 +415,25 @@ fn native(state: &Rc<State>, r: &SharedRoot) -> Result<engine::Tree> {
 }
 
 /// C++ `publishable`.
-fn publishable(state: &Rc<State>, tree: engine::Tree) -> Result<SharedRoot> {
+fn publishable(state: &Arc<State>, tree: engine::Tree) -> Result<SharedRoot> {
     Ok(retain(state, state.writer()?.share(tree)))
 }
 
 /// C++ `database_view`: one logical view of a store: what it last published
 /// (or, for a clone, what it would have).
 struct DatabaseView {
-    state: Rc<State>,
-    top: RefCell<SharedRoot>,
-    local: RefCell<SharedRoot>,
+    state: Arc<State>,
+    // Written by the store's writer when it publishes, read by it when it
+    // prepares the next publication: never on a read of the state.
+    top: Mutex<SharedRoot>,
+    local: Mutex<SharedRoot>,
     publish: bool,
 }
 
 /// C++ `readValue`: the value under the cursor, or the roots of the root list
 /// stored there.
 fn read_value(
-    state: &Rc<State>,
+    state: &Arc<State>,
     cursor: &mut engine::Cursor,
     value: Option<&mut Vec<u8>>,
     roots: Option<&mut Vec<SharedRoot>>,
@@ -493,6 +520,7 @@ fn position<C: MergeableCursor>(
 
 /// C++ `seek` (on a tree).
 fn seek(
+    reader: &ReadSession,
     source: &SharedRoot,
     key: &[u8],
     kind: Seek,
@@ -503,7 +531,7 @@ fn seek(
     let Some(root) = &source.0 else {
         return Ok(false);
     };
-    root.state.reading(|session| {
+    reader.reading(|session| {
         let mut c = session.borrow_cursor(&root.tree)?;
         if !position(&mut c, key, kind)? {
             return Ok(false);
@@ -630,16 +658,28 @@ impl Delta {
 
 // ---- sessions ---------------------------------------------------------------
 
-/// C++ `read_session`.
+/// C++ `read_session`. It reads through one engine read session: the
+/// store's own on the thread that opened the store, one of its own on any
+/// other thread ([`Database::start_thread_session`]). `Send`, and meant for
+/// one thread: two threads that used one would take turns inside the engine.
 #[derive(Clone)]
 pub struct ReadSession {
-    view: Rc<DatabaseView>,
+    view: Arc<DatabaseView>,
+    reader: engine::ReadSession,
 }
 
 impl ReadSession {
+    /// C++ `reading`: a read on the caller's thread through its reader.
+    fn reading<T>(&self, function: impl FnOnce(&engine::ReadSession) -> Result<T>) -> Result<T> {
+        accounting::check()?;
+        let result = function(&self.reader)?;
+        accounting::check()?;
+        Ok(result)
+    }
+
     fn own(&self, source: &SharedRoot) -> Result<()> {
         match &source.0 {
-            Some(root) if !Rc::ptr_eq(&root.state, &self.view.state) => Err(foreign()),
+            Some(root) if !Arc::ptr_eq(&root.state, &self.view.state) => Err(foreign()),
             _ => Ok(()),
         }
     }
@@ -657,7 +697,7 @@ impl ReadSession {
             return Ok(false);
         };
         self.own(source)?;
-        root.state.reading(|session| {
+        self.reading(|session| {
             let mut c = session.borrow_cursor(&root.tree)?;
             if !c.lower_bound(key)? || c.key() != key {
                 return Ok(false);
@@ -683,7 +723,7 @@ impl ReadSession {
         roots: Option<&mut Vec<SharedRoot>>,
     ) -> Result<bool> {
         self.own(r)?;
-        seek(r, key, Seek::Lower, out_key, value, roots)
+        seek(self, r, key, Seek::Lower, out_key, value, roots)
     }
     /// The last key `< key`.
     pub fn get_less_than(
@@ -695,7 +735,7 @@ impl ReadSession {
         roots: Option<&mut Vec<SharedRoot>>,
     ) -> Result<bool> {
         self.own(r)?;
-        seek(r, key, Seek::Less, out_key, value, roots)
+        seek(self, r, key, Seek::Less, out_key, value, roots)
     }
     /// The last key that starts with `key`.
     pub fn get_max(
@@ -707,7 +747,7 @@ impl ReadSession {
         roots: Option<&mut Vec<SharedRoot>>,
     ) -> Result<bool> {
         self.own(r)?;
-        seek(r, key, Seek::Max, out_key, value, roots)
+        seek(self, r, key, Seek::Max, out_key, value, roots)
     }
 
     // The same reads through changes kept aside. A null root is an empty tree.
@@ -749,7 +789,7 @@ impl ReadSession {
         self.own(source)?;
         let store = match &changes.store {
             Some(store) if !store.empty() => store,
-            _ => return seek(source, key, kind, out_key, value, None),
+            _ => return seek(self, source, key, kind, out_key, value, None),
         };
         match &source.0 {
             None => {
@@ -762,7 +802,7 @@ impl ReadSession {
                     value,
                 )
             }
-            Some(root) => root.state.reading(|session| {
+            Some(root) => self.reading(|session| {
                 seek_merged(
                     MergedCursor::new(store.freeze(), session.borrow_cursor(&root.tree)?),
                     key,
@@ -809,7 +849,7 @@ impl ReadSession {
             return Ok(true);
         };
         self.own(r)?;
-        root.state.reading(|session| {
+        self.reading(|session| {
             let mut c = session.borrow_cursor(&root.tree)?;
             Ok(!c.lower_bound(lower)? || (!upper.is_empty() && c.key() >= upper))
         })
@@ -821,6 +861,9 @@ impl ReadSession {
 #[derive(Clone)]
 pub struct WriteSession {
     read: ReadSession,
+    /// A session of a thread that is not the store's writer
+    /// ([`Database::start_thread_session`]): it reads, and refuses to write.
+    detached: bool,
 }
 
 impl std::ops::Deref for WriteSession {
@@ -852,8 +895,22 @@ fn apply_view(
 }
 
 impl WriteSession {
-    fn state(&self) -> &Rc<State> {
+    fn state(&self) -> &Arc<State> {
         &self.read.view.state
+    }
+    /// Whether this session may write: the store is writable and the session
+    /// is the writer's.
+    fn writable(&self) -> Result<()> {
+        if self.detached {
+            return Err(Error::runtime(
+                "this session only reads: the store is written by the thread that opened it",
+            ));
+        }
+        self.read.view.state.writable()
+    }
+    /// Not in the C++: whether this is a session of a thread that only reads.
+    pub fn is_detached(&self) -> bool {
+        self.detached
     }
     /// One edit of `source`: continue from it, change it, make the result a
     /// root.
@@ -863,7 +920,7 @@ impl WriteSession {
         change: impl FnOnce(&mut engine::WriteTransaction) -> Result<()>,
     ) -> Result<SharedRoot> {
         let state = self.state();
-        state.writable()?;
+        self.writable()?;
         state.invoke(|| {
             let mut edit = state
                 .writer()?
@@ -874,13 +931,13 @@ impl WriteSession {
     }
 
     pub fn get_top_root(&self) -> SharedRoot {
-        self.read.view.top.borrow().clone()
+        locked(&self.read.view.top).clone()
     }
     /// Publishes `source` as the store's top root (engine root 0), flushed as
     /// the database's durability says, and stamps it with the identity.
     pub fn set_top_root(&self, source: SharedRoot) -> Result<()> {
         let state = self.state();
-        state.writable()?;
+        self.writable()?;
         let updated = self.edit(&source, |edit| Ok(edit.upsert(IDENTITY_KEY, IDENTITY)?))?;
         // (C++: accounting::Publication from here to the end)
         if self.read.view.publish {
@@ -890,7 +947,7 @@ impl WriteSession {
                 Ok(tx.commit()?)
             })?;
         }
-        *self.read.view.top.borrow_mut() = updated;
+        *locked(&self.read.view.top) = updated;
         Ok(())
     }
     /// A second published root for node-local state. Publishing it never
@@ -898,11 +955,11 @@ impl WriteSession {
     /// newest version that reached the disk whole, which may be older than
     /// the top root.
     pub fn get_local_root(&self) -> SharedRoot {
-        self.read.view.local.borrow().clone()
+        locked(&self.read.view.local).clone()
     }
     pub fn set_local_root(&self, source: SharedRoot) -> Result<()> {
         let state = self.state();
-        state.writable()?;
+        self.writable()?;
         if self.read.view.publish {
             state.invoke(|| {
                 // Published, never flushed: it becomes durable with the next
@@ -914,7 +971,7 @@ impl WriteSession {
         } else {
             self.read.own(&source)?;
         }
-        *self.read.view.local.borrow_mut() = source;
+        *locked(&self.read.view.local) = source;
         Ok(())
     }
     /// C++ `upsert(root&, key, value)`.
@@ -933,7 +990,7 @@ impl WriteSession {
             return Err(Error::runtime("root-list too large"));
         }
         let state = self.state();
-        state.writable()?;
+        self.writable()?;
         *source = state.invoke(|| {
             let writer = state.writer()?;
             let mut list = writer.start_write_transaction(writer.create_temporary_tree()?)?;
@@ -952,7 +1009,7 @@ impl WriteSession {
         Ok(())
     }
     pub fn remove(&self, source: &mut SharedRoot, key: &[u8]) -> Result<()> {
-        self.state().writable()?;
+        self.writable()?;
         if source.is_null() {
             return Ok(());
         }
@@ -972,7 +1029,7 @@ impl WriteSession {
             return Ok(());
         }
         let state = self.state();
-        state.writable()?;
+        self.writable()?;
         self.read.own(source)?;
         // One edit for all of it: each node on the way to a changed key is
         // copied once, however many of the keys below it changed.
@@ -984,7 +1041,7 @@ impl WriteSession {
     }
     /// Fails on a read-only database.
     pub fn require_writable(&self) -> Result<()> {
-        self.state().writable()
+        self.writable()
     }
 }
 
@@ -998,7 +1055,7 @@ impl WriteSession {
 /// never wait behind the chain's writer. The Rust engine has one session per
 /// database and one thread; this is the same edits through that session.
 pub struct OwnedWriter {
-    state: Rc<State>,
+    state: Arc<State>,
 }
 
 impl OwnedWriter {
@@ -1014,7 +1071,7 @@ impl OwnedWriter {
         let state = &self.state;
         state.writable()?;
         if let Some(root) = &source.0 {
-            if !Rc::ptr_eq(&root.state, state) {
+            if !Arc::ptr_eq(&root.state, state) {
                 return Err(foreign());
             }
         }
@@ -1147,7 +1204,7 @@ fn absolute(path: &Path) -> PathBuf {
 
 /// C++ `storage::database`: an open store, or a clone's view of one.
 pub struct Database {
-    view: Rc<DatabaseView>,
+    view: Arc<DatabaseView>,
 }
 
 impl Database {
@@ -1309,18 +1366,18 @@ impl Database {
             } else {
                 Some(db.start_write_session()?)
             };
-            let state = Rc::new(State {
+            let state = Arc::new(State {
                 writer,
                 reader: Some(reader),
                 engine: Some(db),
-                id: NEXT_STATE_ID.with(|n| n.replace(n.get() + 1)),
+                id: NEXT_STATE_ID.fetch_add(1, Ordering::Relaxed),
                 path: path.to_path_buf(),
                 readonly,
                 // Set once the store is known to be whole: until then the
                 // caller removes the directory.
-                temporary: Cell::new(false),
+                temporary: AtomicBool::new(false),
                 config: *config,
-                on_full: RefCell::new(None),
+                on_full: Mutex::new(None),
             });
             let (top, local);
             if readonly {
@@ -1353,10 +1410,10 @@ impl Database {
                 }
             }
             Ok(Database {
-                view: Rc::new(DatabaseView {
+                view: Arc::new(DatabaseView {
                     state,
-                    top: RefCell::new(top),
-                    local: RefCell::new(local),
+                    top: Mutex::new(top),
+                    local: Mutex::new(local),
                     publish: true,
                 }),
             })
@@ -1365,7 +1422,7 @@ impl Database {
             Ok(db) => {
                 // From here on the store is whole and its directory is the
                 // State's to remove.
-                db.view.state.temporary.set(temporary);
+                db.view.state.temporary.store(temporary, Ordering::Relaxed);
                 Ok(db)
             }
             Err(e) => {
@@ -1389,22 +1446,36 @@ impl Database {
     /// and publishes nothing itself. The storage is shared.
     pub fn clone_view(&self) -> Database {
         Database {
-            view: Rc::new(DatabaseView {
+            view: Arc::new(DatabaseView {
                 state: self.view.state.clone(),
-                top: RefCell::new(self.view.top.borrow().clone()),
-                local: RefCell::new(self.view.local.borrow().clone()),
+                top: Mutex::new(locked(&self.view.top).clone()),
+                local: Mutex::new(locked(&self.view.local).clone()),
                 publish: false,
             }),
         }
     }
+    /// The store's own reader: the writer thread's.
+    fn own_reader(&self) -> engine::ReadSession {
+        self.view
+            .state
+            .reader
+            .clone()
+            .expect("the store's reader lives as long as its state")
+    }
     /// A compatibility proxy is also used for reads by existing psibase
     /// callers. On a read-only database every mutating method rejects the
     /// operation before touching storage.
+    ///
+    /// This is the session of the thread that opened the store: it reads
+    /// through the store's own reader and writes through its one writer. A
+    /// thread that only reads takes [`Database::start_thread_session`].
     pub fn start_write_session(&self) -> WriteSession {
         WriteSession {
             read: ReadSession {
                 view: self.view.clone(),
+                reader: self.own_reader(),
             },
+            detached: false,
         }
     }
     /// C++ `start_owned_writer()`. See [`OwnedWriter`].
@@ -1414,10 +1485,30 @@ impl Database {
             state: self.view.state.clone(),
         })
     }
+    /// The read session of the thread that opened the store (it shares the
+    /// store's reader).
     pub fn start_read_session(&self) -> ReadSession {
         ReadSession {
             view: self.view.clone(),
+            reader: self.own_reader(),
         }
+    }
+    /// Not in the C++ (which keeps a reader per thread behind `threadReader`
+    /// and gives every thread the one writer behind a gate): the session of
+    /// a thread that is not the store's writer. It has an engine read session
+    /// of its own, so its reads share nothing with any other thread's (the
+    /// engine gives it one of the store's 64 session slots at its first
+    /// read), and it refuses every write. It has the shape of a writer
+    /// because that is what the database layer holds; make one per thread
+    /// and keep it, do not make one per request.
+    pub fn start_thread_session(&self) -> Result<WriteSession> {
+        Ok(WriteSession {
+            read: ReadSession {
+                view: self.view.clone(),
+                reader: self.view.state.engine()?.start_read_session()?,
+            },
+            detached: true,
+        })
     }
     /// Unknown: the engine has no pressure signal.
     pub fn is_slow(&self) -> Option<bool> {
@@ -1443,8 +1534,8 @@ impl Database {
     }
     /// Called each time a write is refused for lack of room. Set once, before
     /// the database is shared.
-    pub fn on_full(&self, f: impl Fn(&FullInfo) + 'static) {
-        *self.view.state.on_full.borrow_mut() = Some(Box::new(f));
+    pub fn on_full(&self, f: impl Fn(&FullInfo) + Send + Sync + 'static) {
+        *locked(&self.view.state.on_full) = Some(Arc::new(f));
     }
     pub fn directory(&self) -> &Path {
         &self.view.state.path
@@ -1459,7 +1550,7 @@ impl Database {
     /// Whether `writer` was made by this view (not by a clone or another
     /// database).
     pub fn owns(&self, writer: &WriteSession) -> bool {
-        Rc::ptr_eq(&writer.read.view, &self.view)
+        Arc::ptr_eq(&writer.read.view, &self.view)
     }
     /// The root beside the chain's two. Every handle is the same root.
     pub fn get_cache_root(&self) -> CacheRoot {
@@ -1491,7 +1582,7 @@ impl Database {
 /// same. Like the local root it is published without a flush.
 #[derive(Clone)]
 pub struct CacheRoot {
-    state: Rc<State>,
+    state: Arc<State>,
 }
 
 impl CacheRoot {

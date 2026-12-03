@@ -46,6 +46,13 @@ pub const STATE_CHECKSUM_TARGET: &str = "/native/admin/rs/state-checksum";
 /// How many sockets the node has (the socket set, WebSockets, outgoing
 /// requests): what a test looks at to see that nothing leaks.
 pub const SOCKETS_TARGET: &str = "/native/admin/rs/sockets";
+/// What the node thread did for the requests it executed (plan T32): how
+/// many requests, how often they opened a section of the node-local
+/// databases, took its write lock, published, wrote a native row directly,
+/// and how often the thread took a newer published head or newer
+/// node-local databases. Two readings around a load give the numbers per
+/// request.
+pub const THREADS_TARGET: &str = "/native/admin/rs/threads";
 
 struct LoopExecutor {
     jobs: mpsc::UnboundedSender<Job>,
@@ -138,6 +145,22 @@ impl Http {
             Box::new(move |node: &HttpNode| {
                 let (sockets, websockets, clients) = node.socket_counts();
                 format!("{{\"sockets\":{sockets},\"webSockets\":{websockets},\"clients\":{clients}}}").into_bytes()
+            })
+        }));
+        http.extra_get.push((THREADS_TARGET, {
+            Box::new(move |node: &HttpNode| {
+                let stats = node.system.shared_database.subjective_stats();
+                format!(
+                    "{{\"requests\":{},\"sections\":{},\"lockedSections\":{},\"publishedSections\":{},\"directWrites\":{},\"publicationsTaken\":{},\"headVersion\":{}}}",
+                    node.requests.get(),
+                    stats.sections,
+                    stats.locked_sections,
+                    stats.published_sections,
+                    stats.direct_writes,
+                    stats.publications,
+                    node.system.shared_database.head_version()
+                )
+                .into_bytes()
             })
         }));
         // C++ `node.chain().onSocketP2P(...)` (`main.cpp:2358`): a

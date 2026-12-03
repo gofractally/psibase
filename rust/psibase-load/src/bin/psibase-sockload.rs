@@ -181,7 +181,10 @@ fn raise_nofile() -> (u64, u64, u64) {
             }
         }
     }
-    (before as u64, lim.rlim_cur as u64, lim.rlim_max as u64)
+    // (`rlim_t` is not `u64` on every platform)
+    #[allow(clippy::unnecessary_cast)]
+    let result = (before as u64, lim.rlim_cur as u64, lim.rlim_max as u64);
+    result
 }
 
 /// User + system CPU seconds of this process so far.

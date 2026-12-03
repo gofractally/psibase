@@ -625,16 +625,15 @@ fn durability_levels() {
 
 #[test]
 fn a_full_store_refuses_the_write_tells_the_node_and_changes_nothing() {
-    use std::cell::RefCell;
-    use std::rc::Rc;
+    use std::sync::{Arc, Mutex};
     let base = Scratch::new("full");
     let mut cfg = config();
     cfg.max_bytes = 256 << 20;
     cfg.min_free_bytes = 0;
     let db = Database::open(&base.join("db"), &cfg, OpenMode::CreateNew).unwrap();
-    let told: Rc<RefCell<Vec<FullInfo>>> = Rc::default();
+    let told: Arc<Mutex<Vec<FullInfo>>> = Arc::default();
     let sink = told.clone();
-    db.on_full(move |info| sink.borrow_mut().push(info.clone()));
+    db.on_full(move |info| sink.lock().unwrap().push(info.clone()));
     let w = db.start_write_session();
     let mut root = SharedRoot::null();
     let value = vec![0x5au8; 1 << 20];
@@ -654,7 +653,7 @@ fn a_full_store_refuses_the_write_tells_the_node_and_changes_nothing() {
     }
     assert!(refused.is_some(), "a store bounded at 256 MiB took 4 GiB");
     assert!(stored > 0);
-    let told = told.borrow();
+    let told = told.lock().unwrap();
     assert_eq!(told.len(), 1);
     assert_eq!(told[0].limit_bytes, 256 << 20);
     assert!(!told[0].disk_bound);

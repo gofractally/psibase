@@ -275,6 +275,53 @@ Details and the capture that shows each are in `rust/psinode/NOTES.md` and
   services".
 - **Where the C++ behaviour is a defect (items 0, 0a above) the Rust node
   does the same**, so that both accept and reject the same blocks.
+- **Threads (T32, branch `rust-node-threads`, 2026-12-03; phases 0 and 1
+  done, the node still serves on its one thread).**
+  - *The C++ mutexes are not ported* (your requirement). The head and the
+    published node-local databases are read through a lock-free published
+    value with a version counter and per-reader 128-byte slots
+    (`rust/psinode-native/src/published.rs`: the only new `unsafe`, eight
+    blocks, each with its argument; stress-tested, not sanitizer-tested:
+    this machine has no nightly toolchain). There is **one writer thread**;
+    the C++ gate that lets any thread use the writer in turn does not
+    exist. A thread that is not the writer cannot write the store at all.
+  - *`SharedDatabase` did not become `Send + Sync`*, as the brief said it
+    should: it stayed one thread's handle (it carries the thread's session,
+    its readers and the node thread's callbacks), and what crosses threads
+    is a new `SharedDatabaseRef` (`Send + Sync + Clone`) that a thread
+    attaches through. Making the handle itself `Sync` would have put a lock
+    or an atomic on every read of the head.
+  - *A request's subjective writes, decided for phase 2 and not built*: a
+    section on a thread that is not the writer takes no lock and keeps its
+    writes aside; a request that has something to publish is run again
+    whole on the node thread. A request that is answered inside its own
+    `serve` keeps its socket's number and row in its own thread. Measured
+    today: every request takes the node-local write lock six times and
+    publishes three times, for nothing another request needs
+    (`rust/psinode-http/NOTES.md`, "Threads (T32)").
+  - *Socket numbers*: no service of the tree depends on the order numbers
+    are given in; each thread can take them from a block of its own
+    (phase 4). The test service `x-socklist`, which lists every socket,
+    would see a different list.
+  - *Deliberate differences from the C++ that phases 2 and 4 will bring*
+    (recorded now so that they are decisions, not accidents): a query has
+    a time limit (`http-timeout`, enforced by interrupting the engine) and
+    an inline budget with a request header as a hint, neither of which the
+    C++ has; new node options for the workers, budgets and queue sizes;
+    for UI events, **the chain thread never waits for delivery** (the C++
+    waits up to `socket-lag-budget`, once per episode) and **a subscriber
+    is closed the moment it would need more than a fixed share of memory**
+    (the C++ keeps a subscriber that does not read at all until it reads
+    again: measured). The messages a client sees stay the C++'s.
+  - *Measured, not yet acted on*: the Rust node costs about 110 kB per
+    WebSocket (it held 100,000 idle ones: 11 GB) against the C++ node's 7
+    to 10 kB; the C++ node spends 17 to 18 allocations, 21 to 22 mutex
+    acquisitions and about 60 microseconds of CPU per subscriber per
+    block event and starts closing subscribers between 10,000 and 30,000 on
+    this machine (`rust/psinode-http/NOTES.md`, "Baseline").
+  - *std's bounded channel in place of a hand-written ring* is what phase 2
+    will use between threads unless measurement says otherwise: a ring of
+    our own needs `unsafe`, which the brief keeps for the head.
 
 ## Not verified anywhere yet
 

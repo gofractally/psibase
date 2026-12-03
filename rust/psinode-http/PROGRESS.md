@@ -8,7 +8,7 @@ Branch `rust-node-threads`, worktree `~/psibase-rust-threads`, from
 | Phase | What | State |
 |---|---|---|
 | 0 | baseline on both nodes; what services assume about sockets; how per-block and audience events exist today | **done** (commit "T32 phase 0") |
-| 1 | the shared database and revision types cross threads; the head published without a lock | code and tests written, acceptance runs in progress (not in this commit) |
+| 1 | the shared database and revision types cross threads; the head published without a lock | **done** (commit "T32 phase 1") |
 | 2 | read-only queries on service threads | **not started in code**; designed (see below) |
 
 ## Phase 0: where things are
@@ -43,31 +43,42 @@ Branch `rust-node-threads`, worktree `~/psibase-rust-threads`, from
 
 ## Phase 2: what the next session starts from
 
-Design decisions already recorded (do not redo): `psinode-native/NOTES.md`,
-"The node-local databases on a thread that is not the writer" (sections on
-a thread take no lock; writes kept aside in a `Delta`; a request that has
-something to publish is given to the node thread whole);
-`psinode-http/NOTES.md`, "What would be visible if sockets were owned by
-different threads" (a request answered inside its `serve` keeps its socket
-and row in its thread) and "Threads (T32)" (the list of what must reach the
-node thread, the order of work).
+Not started in code. The requirements, including the owner's additions of
+2026-12-03 (two kinds of thread, an enforced query budget with a hint,
+restarts, options instead of constants), are collected in `NOTES.md`,
+"Threads (T32): where it stands and what phase 2 builds". Design decisions
+already recorded (do not redo): `../psinode-native/NOTES.md`, "The
+node-local databases on a thread that is not the writer";
+`NOTES.md`, "What would be visible if sockets were owned by different
+threads".
 
-First steps, in order:
+Order of work:
 
-1. `db.rs`: on a handle that is not the writer, node-local and `temporary`
-   writes go to `Delta`s with marks per section level; reads merge them;
-   the outermost commit with node-local changes fails with a distinct error
-   ("needs the node thread").
-2. `socket.rs`: a `Sockets` that is a thread's own (numbers from a block of
-   its own, rows in the thread's `Delta` of `nativeSession`).
-3. `psinode-http`: a service thread (`current_thread` runtime, its
+1. `psinode-native/src/db.rs`: on a handle that is not the writer,
+   node-local and `temporary` writes go to `storage::Delta`s with marks per
+   section level; reads merge them (`get_through`); the outermost commit
+   with node-local row changes fails with a distinct error ("needs the node
+   thread"); a commit with only socket changes of the thread's own sockets
+   applies them locally. Today such a handle refuses the write
+   (`tests/threads.rs` pins that; change the test with the code).
+2. `psinode-native/src/socket.rs`: a `Sockets` that is a thread's own
+   (numbers from a block of its own; rows in the thread's `Delta` of
+   `nativeSession`; an unknown number is "needs the node thread", not
+   `EBADF`).
+3. `psinode-http`: the service thread (a `current_thread` runtime, its
    connections, an attached `SharedDatabase`, a `SystemContext` and
    `WasmCache` of its own, no watchdog manager), `handle_request` run in
    place with the reply held back until the context has ended; on "needs
-   the node thread" the request goes to the node's queue as today.
-4. The acceptor handing descriptors round-robin; `service-threads`.
-5. The acceptance list of the brief (allocation and lock counting, the
-   differentials at 1, 4, 16 threads, scaling, the time limit, shutdown).
+   the node thread" the request goes to the node's queue as today. Requests
+   that are known to need the node (`/native/`, an `Upgrade`, `POST
+   /push_transaction`) go there without a local attempt.
+4. The acceptor handing descriptors round-robin (macOS, unix sockets);
+   `SO_REUSEPORT` on Linux; `service-threads`.
+5. Query workers, the inline budget, the hint header, epoch interruption
+   per thread; the new options (see the cautions in `NOTES.md`).
+6. The acceptance list (allocation and lock counting, the differentials at
+   1, 4, 16 threads, scaling against the C++, the time limit, shutdown, the
+   longest time away from the loop).
 
 ## Log
 
@@ -80,3 +91,8 @@ First steps, in order:
 * 01:41 coordinator: the workload is per-block fan-out with audience events
   and some queries; phase 0 extended (UI events of the reference build read
   and measured).
+* 01:50 to 02:10 phase 0 extended and finished: fan-out, mixture, slow
+  readers and call counts on the C++ node; committed.
+* 02:10 to 02:40 phase 1 acceptance: tests, clippy, live phases `single`,
+  `http`, `produce`, replay timing (three runs each), `compare.py`.
+* Phase 2 not started: the session ends at the phase 1 boundary.

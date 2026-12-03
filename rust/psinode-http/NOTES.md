@@ -697,7 +697,8 @@ the service -> `x-http::sendReply`:
   removed);
 * `x-http::serve` opens **sections that only read** (`TransportPolicyTable`,
   the socket's row, `IdentityGateTable`), and `sendReply` opens one that
-  changes a socket flag (`lockClose`) and no row. In the C++ and in the Rust
+  changes a socket flag (`lockClose`) and no row (it is published all the
+  same: a section with a socket change is). In the C++ and in the Rust
   node today each of them takes the write lock of the node-local databases
   (`subjectiveMutex`), because a context that has a writer cannot say in
   advance that it will not write;
@@ -705,8 +706,10 @@ the service -> `x-http::sendReply`:
   which no other context sees;
 * `identifyUser` puts a `SocketIdentityRow`, which is a call, not a write.
 
-So in the C++ every request takes `subjectiveMutex` about five times and
-the socket set's mutex about as often. None of it is needed to answer a
+Counted on the Rust node, which follows the C++ here: four sections and
+two direct writes per request, three of the six publishing ("Threads
+(T32)" below). So in the C++ every request takes `subjectiveMutex` six
+times and the socket set's mutex about as often. None of it is needed to answer a
 request that is answered inside its `serve`: the socket's row is the
 thread's own, a section that publishes nothing needs no lock (it reads one
 published snapshot), and `temporary` is the context's. The plan for phase 2
@@ -1144,3 +1147,109 @@ the next. Block production was not affected (max interval 1.007 s). So the
 C++ bounds what a stalled subscriber costs (its entries) but keeps the
 socket, its 98 kB and its place among the subscribers for as long as it
 stays connected.
+
+## Threads (T32): where it stands and what phase 2 builds
+
+**After phase 1 the node still serves on the node thread**; what changed is
+underneath (`../psinode/NOTES.md`, "Threads" (b)): the database's shared
+types cross threads and the head is read without a lock.
+
+### What a request does to the node-local databases today (measured)
+
+`psinode-rs` (phase 1 build, release), a fresh dev chain, one connection,
+`/native/admin/rs/threads` read before and after 11,114 `GET
+/common/tapos/head` and 5,313 GraphQL queries (`sock_bench.py --do stats`).
+Per request, the same for both kinds:
+
+| | per request |
+|---|---|
+| sections opened (`checkoutSubjective` at depth 0) | 4.00 |
+| of those, sections that took the write lock | 4.00 (the serving context has the writer, so every section locks) |
+| sections that published | 1.00 (`x-http::sendReply`: it changes a flag of the request's socket, `lockClose`, and no row; a section with a socket change is published, as in the C++) |
+| direct writes of a native row | 2.00 (the socket's row: added, removed) |
+| times the thread took newer published node-local databases | 3.00 (after each of the three publications) |
+| heads published meanwhile | 8 in about 7 s (one a block) |
+
+So a request that reads nothing but chain state takes the write lock of the
+node-local databases **six times** (four sections, two direct writes) and
+publishes them **three times**, in the C++ under `subjectiveMutex`. None of
+the three publications changes a row another request needs: the socket's
+row and its flag are the request's own. That is what phase 2 removes from
+the path (decision 3 and 4 of `../psinode-native/NOTES.md`, "The node-local
+databases on a thread that is not the writer").
+
+Phase 1 did not make the request path slower: on the same machine a few
+minutes apart (load average 40), base `6269d0f27` against the phase 1
+build, `GET` at 1 connection 993 and 2,677 against 2,879 a second, at 16
+connections 2,830 and 2,518 against 3,180; GraphQL at 1 connection 1,347
+and 1,007 against 1,290, at 16 connections 1,194 and 1,058 against 1,228
+and 1,170 (6 s per point; the spread between two runs of one build is
+larger than the difference between the builds).
+
+### The thread-shared types a request will touch on a service thread
+
+| Type | What the request does with it | Lock? |
+|---|---|---|
+| `published::Published<ConstRevisionPtr>` (the head) | one load of its version; on a new block, R1..R4 and the thread's own copy | none |
+| `published::Published<IndependentRevision>` (node-local databases) | the same | none |
+| `storage::SharedRoot` / psitri `SharedTree` (the trees of the revision) | read through the thread's own handles and its own engine read session | none of ours; psitri takes the session's own mutex per call (uncontended: the session is the thread's) |
+| the engines (`vm_engine::runtimes`) and the artifact store | instantiation from the thread's `WasmCache`; the store only when a module is first needed | wasmtime's own, in instantiation (not measured yet) |
+| `Limits` (`idle_timeout_us`, an atomic) | one relaxed load per reply | none |
+| the log | one record per request at `info` | the logger's (to be measured; the level can exclude it) |
+
+### Phase 2, as it is to be built (requirements collected 2026-12-03)
+
+From the brief and the owner's additions during phase 0:
+
+1. **Two kinds of thread.** *Service threads* (`service-threads`) own
+   connections for their whole life (and, in phase 4, scan the event ring);
+   they run a query **inline only within a small budget**. *Query workers*
+   (a new option) have a read session, a `SystemContext` and instances of
+   their own and no sockets; they run everything longer. The reply returns
+   to the thread that owns the connection.
+2. **The budget is enforced** with the engine's epoch interruption. A
+   request may carry a hint (a new request header; the C++ node has none):
+   at or under the inline budget it runs inline and is cut off at its hint;
+   over it, it goes straight to a worker and is cut off at min(hint,
+   `http-timeout`). Without a hint the inline budget applies first, and a
+   query that exceeds it is cut off and run again on a worker.
+3. **Is running a cut-off query again safe?** From what phase 0 and 1
+   found: **yes, by construction, on a thread that is not the writer.** A
+   query's effects are (a) its reply, which the thread holds back until the
+   context has ended; (b) rows of `temporary`, which die with the context;
+   (c) writes to the node-local databases, which on such a thread are kept
+   aside and never published by it (a request that has something to
+   publish is given to the node thread whole, before anything of it is
+   visible); (d) `socketSend` to another socket, `socketOpen`, P2P: each
+   ends the local attempt and sends the request to the node thread before
+   it takes effect. So when a query is cut off on a service thread nothing
+   of it exists outside that thread, and a second run sees the same state
+   (or a newer head). On the **node thread** this is not so (a section it
+   committed is published), so a request that was given to the node thread
+   is never restarted. Restarts are to be counted.
+4. Anything that must reach the node (a pushed transaction, a native
+   endpoint under `/native/`, an upgrade to a WebSocket, a deferred reply,
+   an outgoing request, a section that publishes) goes to the node thread
+   as today, through bounded queues; a full queue is a 503.
+5. **Tunables are options, not constants** (owner): the number of query
+   workers, the inline budget, the queue capacities, per-socket and
+   per-thread buffer budgets, beside the existing `service-threads` and
+   `http-timeout`. Cautions that apply when they are added: a key that
+   `x-admin` does not know in the host configuration document has made the
+   services refuse the configuration before, so new options stay out of
+   that document (command line and config file only) unless the reference
+   build's `x-admin` is shown to tolerate them; `psinode-rs --help` is
+   compared with the reference build's text in a test, which has to list
+   the Rust-only options deliberately; and each is a difference from the
+   C++ node to record in `doc/rust-node-review-notes.md`.
+   Constants that are properties of the design and stay constants:
+   `published::MAX_READERS` (64: the store has 64 session slots), the
+   128-byte alignment of per-thread lines, the publication protocol.
+   Phase 1 added no tunable.
+6. Requirements to verify (the brief): the same answers at 1, 4 and 16
+   threads; no allocation and no lock per request on the inline path; no
+   false sharing; the scaling curve against the C++; the query time limit;
+   shutdown; and the stand-in for event delay: the longest time a service
+   thread is away from its loop, with and without the workers.
+
+None of this is built. `PROGRESS.md` has the order of work.

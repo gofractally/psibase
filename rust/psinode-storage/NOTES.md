@@ -171,9 +171,8 @@ each gap blocked):
   anything.
 * 1 (handles that cross threads) is closed in psitri (`Database`,
   `SharedTree`: `Send + Sync + Clone`; sessions: `Send`; a `Transaction`
-  stays on its thread) and **still open in this adapter**: its types hold
-  `Rc` and cells. What changing that involves is in `rust/psinode/NOTES.md`,
-  "Threads".
+  stays on its thread) **and in this adapter** (plan T32, phase 1,
+  2026-12-03): see "Threads" below.
 * 4 to 6 (compactor, the numbers of a refused write, `usage()`): psitri has
   them at this revision according to the commit that pinned it
   (`667e3c8ce`); this adapter does not use them yet (`usage()` still reports
@@ -195,15 +194,60 @@ roots, `PooledDeltaStore` with marks, `freeze`, `at`, `MergedCursor` over a
 tree and over `EmptyCursor`, read-only open, `closed_cleanly`, the size bounds.
 Risk R3 of the plan (subtree values missing) did not materialize.
 
+## Threads (plan T32, phase 1)
+
+`Database`, `SharedRoot`, `CacheRoot`: `Send + Sync` (`Arc`; the compiler
+checks it, `lib.rs`). `ReadSession`, `WriteSession`, `OwnedWriter`: `Send`.
+
+* **The writer is one thread's.** `start_write_session()` is the session of
+  the thread that opened the store: the store's writer and the store's own
+  reader. The C++ `SerializedNativeAccess` (a gate that lets any thread use
+  the one writer in turn) is **not ported**: the node's design gives the
+  writer to the node thread alone. Nothing stops a caller from moving that
+  session to another thread (it is `Send`); two threads that used it at
+  once would take turns inside the engine (psitri's sessions serialize
+  their own calls), but a sequence of calls would no longer be atomic.
+* **`start_thread_session()`** (not in the C++) is the session of any other
+  thread: an engine read session of its own (one of the store's 64 session
+  slots, taken at its first read), and every mutating method refuses with
+  "this session only reads: the store is written by the thread that opened
+  it" before anything is touched. It has the type of a writer because that
+  is what the database layer holds.
+* **Nothing of this crate is locked on a read.** A read goes: the caller's
+  `ReadSession`, its engine session, a cursor borrowed on the root's tree.
+  The engine itself takes its session's own mutex for the length of each
+  call (psitri `engines/big.rs`, `Gate`): uncontended when a thread has its
+  own session, and not this crate's to remove.
+* **Mutexes that exist**: the view's two published roots (`top`, `local`:
+  taken by `get_top_root` / `set_top_root` / `get_local_root` /
+  `set_local_root`, which only the writer calls) and `on_full`'s callback
+  (taken when a write was refused for lack of room). `on_full` now needs a
+  `Send + Sync` closure.
+* **A root's reference count is shared by its copies.** `SharedRoot` is an
+  `Arc`; every copy and drop writes the count. `SharedRoot::unshared()`
+  gives a thread a handle with a count of its own (one write to the tree's
+  own count, once); the database layer takes one per thread per published
+  revision and borrows roots instead of copying them on every read
+  (`db.rs`, `db_root`).
+* The store closes when the last holder on any thread is gone (every root,
+  view and session holds the `State`); `needs_recovery` is false afterwards
+  (`psinode-native/tests/threads.rs`).
+* Not ported: `ReaderPool` (32 pooled readers for threads that come and go:
+  the node's threads live as long as the node), the cache root's writer
+  thread (`CacheRoot` writes through the store's writer on the caller's
+  thread; from a thread that is not the writer that waits inside the
+  engine, and is correct), `serialized_contract.cpp`.
+
 ## Deviations from the plan and from the C++, and judgment calls
 
-1. **One thread** (gap 1). The C++ mutexes became cells; the writer's gate
+1. **One writer thread, readers on any** ("Threads" above; until plan T32
+   this entry said "one thread"). The writer's gate
    (`SerializedNativeAccess`), the reader pool and the cache root's writer
-   thread are not there. `SharedRoot`, `WriteSession` and the rest hold `Rc`.
-   When psitri's handles are `Send`: `Rc` → `Arc`, the cells of
-   `SharedDatabaseImpl` → the three C++ mutexes, the gate and the per-thread
-   readers come back, and `serialized_contract.cpp` and the threaded cases of
-   the two C++ test files become portable. They are **not ported** now.
+   thread are not there, on purpose: the node does not port the C++ mutexes
+   (owner's requirement for T32). `serialized_contract.cpp` and the threaded
+   cases of the two C++ test files test those mutexes and are **not
+   ported**; `psinode-native/tests/threads.rs` and `tests/published.rs`
+   test what replaces them.
 2. **The write lock of the node-local databases** is kept, but a second `lock`
    on the one thread is always the C++ error ("the node-local database was
    written directly inside a section that is writing it"); there is no other

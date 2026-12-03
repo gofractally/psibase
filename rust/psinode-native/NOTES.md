@@ -835,6 +835,143 @@ gets the trace with the error); the node going on afterwards. Against the
 C++: an endless loop pushed as a transaction is ended after 1.005 s there
 and 1.009 s here with the same trace.
 
+## Threads after plan T32, phase 1 (2026-12-03)
+
+The two "Threads" sections of this file describe the state before it; what
+is different now:
+
+* `db.rs`: `Revision` / `ConstRevisionPtr` are `Send + Sync` (`Arc`); the
+  shared state of a store is `Send + Sync`; a `SharedDatabase` is one
+  thread's handle and another thread attaches through a `SharedDatabaseRef`
+  (the module documentation of `db.rs` has the rules).
+* `published.rs` (new, not in the C++): the head and the published
+  node-local databases are read without a lock. The protocol, why a reader
+  never uses a released value and why versions never go back are argued at
+  the top of the file; the `unsafe` blocks (two `Send`/`Sync`
+  implementations, the dereference in `Reader::load`, the frees in the
+  publisher's pass and in `Drop`, the test hook) each say what they rely
+  on. `tests/published.rs` is the stress test: 8 and 48 readers against a
+  publisher at full speed (about 170,000 publications a second in a debug
+  build on this machine), released values poisoned and kept so that a
+  reader holding one is caught deterministically, versions per reader never
+  decreasing, every value dropped exactly once and only by the publisher's
+  thread. Two deliberately broken variants (a pass that ignores `HOLD`
+  slots; a reader that takes the pointer before it pins) were run against
+  it once and both fail it. **AddressSanitizer and Miri were not used: both
+  need a nightly toolchain and this machine has stable 1.100.0 only.**
+* `tests/threads.rs`: six threads attach and read the head (two chain
+  databases that must agree, so a torn revision would show) and a
+  node-local row while the writer publishes 400 blocks; a thread that is
+  not the writer cannot write anything; the store closes cleanly after
+  other threads had sessions.
+* What a reader costs: `get_head()` is a `RefCell` borrow, one atomic load
+  and a copy of the thread's own `Arc` (no line another thread writes).
+  When a new head was published: one pass R1..R4 (four `SeqCst` operations,
+  one of them a store to the reader's own 128-byte line) and seven
+  allocations (the thread's own handles of the six trees and of the
+  revision). `Database::db_root` now borrows a chain database's root
+  instead of copying it on every read.
+* The context types, `Sockets`, `ForkDb` are thread-confined as before.
+
+### Results of phase 1 (2026-12-03, the node unchanged in behaviour)
+
+```sh
+# from rust/psinode-vm (the storage crate from rust/)
+cargo test --offline -p psinode -p psinode-native -p psinode-http -p psitest      # 28 test binaries, no failure
+(cd .. && cargo test --offline -p psinode-storage)                                   # no failure
+cargo clippy --offline -p psinode-native -p psinode-http -p psinode --all-targets --no-deps -- -D warnings   # clean
+(cd .. && cargo clippy --offline -p psinode-storage --all-targets --no-deps -- -D warnings)                  # clean
+cargo build --release --offline -j 6 -p psinode -p psinode-replay -p psinode-http -p psitest
+L="python3 rust/psinode/live/sync_live.py --build $B --state-dump $SD --psinode-rs $R/psinode-rs --tools $R --time-limit 1450"
+$L --phase single     # 37 checks, 0 failed
+$L --phase http       # 4 checks, 0 failed; 720 of 726 requests answered alike, 6 differ in a PSSZ error text (as before)
+$L --phase produce    # 39 checks, 0 failed
+```
+
+`rust/psitest/compare.py` (25 modules): see the end of this section.
+
+**Replay speed is not worse.** One chain produced by the C++ node under the
+transfer load of `tps_bench.py` (16 accounts, 16 connections, 30 s; 81
+loaded blocks, 18,701 transfers; `psibase create-snapshot --blocks`),
+executed by `psinode-replay` of the base (`6269d0f27`) and of this build,
+alternating, three runs each, same warm artifact cache; transfers per
+second over the loaded blocks (the tool's own per-block times), load
+average 23 to 35:
+
+| run | base | phase 1 |
+|---|---|---|
+| 1 | 1,003 (the first run of the series: cold) | 1,660 |
+| 2 | 1,530 | 1,503 |
+| 3 | 1,634 | 1,681 |
+
+Every run: no difference in block ids, state checksums or state rows. The
+request path is not slower either (`../psinode-http/NOTES.md`, "Threads
+(T32)").
+
+### The node-local databases on a thread that is not the writer
+
+**How the C++ guards them** (`usePsitri.cpp`, `db.hpp`): the four
+node-local databases (`subjective`, `nativeSubjective`, persistent;
+`session`, `nativeSession`, gone with the process) are one
+`IndependentRevision` of trees behind `subjectiveSnapshotMutex`. A read
+outside a section copies the tree's pointer under that mutex. A section
+(`checkoutSubjective` .. `commitSubjective`, the `PSIBASE_SUBJECTIVE_TX`
+loop of a service) takes `subjectiveMutex` (through `WriteLock`) for its
+whole length, on whichever thread, edits copies of the trees through the
+one writer (behind the writer's gate), and publishes by replacing the
+pointers. A direct write of a native row (`kvPutSubjective`: the node's
+socket rows, the host configuration) takes the same lock for the one row.
+
+**What queries do with them.** Counted on this node (the status target
+`/native/admin/rs/threads`, two readings around a load; the numbers are in
+`../psinode-http/NOTES.md`, "Threads (T32)"): every request opens sections
+and the node writes the socket's row twice; a request that changes
+node-local state for real (a login, a session, a cache a service keeps, a
+deferred reply, a WebSocket handler, a pushed transaction's queue entry)
+publishes from a section.
+
+**Decision** (owner's constraint: no lock on the common read path; and the
+judgment that a first step with one mutex around all of this would put
+that mutex on every request, about five times):
+
+1. **Reads**: the published `IndependentRevision` is a `Published` value
+   like the head. A thread takes it when its version changed and reads its
+   own copy. Done (phase 1), on every thread including the node's.
+2. **A section on a thread that is not the writer takes no lock.** It reads
+   one published snapshot, which is what the lock gave it in the C++ (no
+   other writer's change appears in the middle). Done (phase 1) for
+   sections that write nothing: `checkout_subjective` with a thread
+   session does not touch the write lock, and its commit publishes nothing.
+3. **A write on such a thread does not go to the store.** Phase 2 keeps it
+   aside in that thread (`storage::Delta`, with marks for nested sections,
+   as the chain databases' changes already are), merged under its reads.
+   Two cases at the outermost commit:
+   * **nothing was written to a node-local database** (only `temporary`
+     rows, which are the context's; socket flag changes of the request's
+     own socket): the commit is local. This is every request that is
+     answered inside its own `serve`;
+   * **something was written**: the thread cannot publish. The first step
+     (phase 2) is to give the whole request to the node thread, which runs
+     it again from the start exactly as today (nothing the thread did has
+     left it: its writes were kept aside and its reply had not been sent).
+     The later step, where it pays (phase 3: pushed transactions), is to
+     send the changes with the version they were read at through the
+     thread's ring; the node thread applies them if the databases it read
+     have not been published since, and otherwise answers `false`, which is
+     the answer a service already handles by running its section again
+     (`commitSubjective` returning false exists today for sockets that
+     began to close).
+4. **The socket's row** of a request that a thread serves is that thread's
+   (kept aside in the thread, removed with the socket), not a write to the
+   shared table: `../psinode-http/NOTES.md`, "What would be visible if
+   sockets were owned by different threads".
+
+No mutex is taken on any of these paths. The write lock (`WriteLock`, an
+atomic flag) stays what it was: the node thread's, held by its own
+sections, and a second `lock` is the C++ error text. What is **not built
+in phase 1**: 3 and 4 (a thread session refuses the write; the test
+`a_thread_that_is_not_the_writer_cannot_write` pins that).
+
 ## Threads
 
 Unchanged: one thread, `Rc` and cells. The watchdog's thread shares with a

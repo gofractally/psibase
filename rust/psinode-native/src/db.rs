@@ -21,13 +21,39 @@
 //! * `temporary` is a tree of one [`Database`], dropped by
 //!   [`Database::clear_temporary`].
 //!
-//! # One thread
+//! # Threads
 //!
-//! As the storage adapter (see `psinode-storage`): a [`SharedDatabase`] and
-//! everything made from it stay on the thread that opened it. The C++ mutexes
-//! (`topMutex`, `headMutex`, `subjectiveSnapshotMutex`) are cells here; the
-//! write lock of the node-local databases is kept, because holding it across
-//! service code and refusing a direct write inside a section are behaviour.
+//! What is shared crosses threads, and reading it takes no lock:
+//!
+//! * a [`Revision`] is immutable and `Send + Sync` ([`ConstRevisionPtr`] is
+//!   an `Arc`);
+//! * the state of the store that every thread sees (`SharedDatabaseImpl`) is
+//!   `Send + Sync`: the **head** and the published **node-local databases**
+//!   are each a [`Published`](crate::published::Published) value: the node
+//!   thread publishes, any thread reads with one load of a line nobody
+//!   writes between publications. The C++ `headMutex` and
+//!   `subjectiveSnapshotMutex` are not ported. `topMutex` is a mutex here
+//!   too, taken only by the writer when it publishes;
+//! * a [`SharedDatabase`] is **one thread's handle** of that state (it is
+//!   not `Send`): it carries the thread's storage session, its readers of
+//!   the two published values with the thread's own copies, and the
+//!   callbacks, which are closures of the node thread. The thread that
+//!   opened the store has the writer. Another thread gets its handle from a
+//!   [`SharedDatabaseRef`] (`Send + Sync + Clone`):
+//!   `shared.share()` there, `.attach()` on the new thread. Such a handle
+//!   reads everything and writes nothing: `set_head`, a write of a
+//!   node-local row and the publication of a section fail in the storage
+//!   session, before anything is changed;
+//! * a [`Database`] and everything above it (the contexts) stay on one
+//!   thread, as in the C++ (a `TransactionContext` never migrates).
+//!
+//! The write lock of the node-local databases is kept, because holding it
+//! across service code and refusing a direct write inside a section are
+//! behaviour. Only the writer's thread can take it (a handle of another
+//! thread cannot publish), so it never waits: a second `lock` is the C++
+//! error. How a thread that is not the writer runs a section is in
+//! `NOTES.md`, "The node-local databases on a thread that is not the
+//! writer".
 //!
 //! # Sockets
 //!
@@ -49,9 +75,13 @@ use psibase::{snapshot_key, status_key, Checksum256, DbId, StatusRow};
 use psinode_storage as storage;
 use crate::socket::{SocketAutoCloseSet, SocketChange, Sockets};
 use psinode_storage::{accounting, Delta, Mark, SharedRoot};
+use crate::published::{Published, Reader};
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 const REVISION_HEAD_PREFIX: u8 = 0;
 const REVISION_BY_ID_PREFIX: u8 = 1;
@@ -140,12 +170,20 @@ pub type IndependentRevision = [DbPtr; NUM_INDEPENDENT_DATABASES];
 pub struct Revision {
     roots: [SharedRoot; NUM_CHAIN_DATABASES],
 }
-pub type ConstRevisionPtr = Rc<Revision>;
+pub type ConstRevisionPtr = Arc<Revision>;
 
 impl Revision {
     fn clone_revision(&self) -> Revision {
         Revision {
             roots: self.roots.clone(),
+        }
+    }
+    /// The same trees behind handles of this thread's own
+    /// (`SharedRoot::unshared`): copying and dropping them writes no line
+    /// another thread writes.
+    fn unshared(&self) -> Revision {
+        Revision {
+            roots: std::array::from_fn(|i| self.roots[i].unshared()),
         }
     }
     /// The tree of one chain database.
@@ -243,30 +281,113 @@ impl DatabaseCallbacks {
 /// one thread every second `lock` is that case.
 #[derive(Default)]
 struct WriteLock {
-    held: Cell<bool>,
+    held: AtomicBool,
 }
 impl WriteLock {
     fn lock(&self) -> Result<()> {
-        if self.held.get() {
+        if self.held.swap(true, Ordering::Acquire) {
             return fail(
                 "the node-local database was written directly inside a section that is writing it",
             );
         }
-        self.held.set(true);
         Ok(())
     }
     fn unlock(&self) {
-        self.held.set(false);
+        self.held.store(false, Ordering::Release);
     }
 }
 
+/// What every thread shares of a store. `Send + Sync`.
 struct SharedDatabaseImpl {
     trie: storage::Database,
-    callbacks: RefCell<Option<Rc<DatabaseCallbacks>>>,
-    top_root: RefCell<SharedRoot>,
-    head: RefCell<ConstRevisionPtr>,
+    /// C++ `topMutex`. The writer's: taken when it publishes a head or a
+    /// revision and when it looks a revision up, never by a query.
+    top_root: Mutex<SharedRoot>,
+    /// C++ `head` under `headMutex`.
+    head: Arc<Published<ConstRevisionPtr>>,
     subjective_mutex: WriteLock,
-    subjective: RefCell<IndependentRevision>,
+    /// C++ `subjective` under `subjectiveSnapshotMutex`.
+    subjective: Arc<Published<IndependentRevision>>,
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// One thread's copy of a published value: taken again only when a newer
+/// one was published.
+struct Cached<T> {
+    reader: Reader<T>,
+    mine: Option<T>,
+}
+
+impl<T> Cached<T> {
+    fn new(cell: &Arc<Published<T>>) -> Result<Cached<T>> {
+        match Reader::new(cell) {
+            Some(reader) => Ok(Cached { reader, mine: None }),
+            None => fail("too many threads read this database"),
+        }
+    }
+    /// The newest value, as this thread's copy of it.
+    #[inline]
+    fn get(&mut self, copy: impl FnOnce(&T) -> T) -> &T {
+        if self.mine.is_none() || self.reader.changed() {
+            // This thread's copy of the value before goes first, while the
+            // reader's slot still protects that value: the publisher, not
+            // this thread, drops the last reference to what it holds.
+            self.mine = None;
+            let (value, _) = self.reader.load();
+            self.mine = Some(copy(value));
+        }
+        self.mine.as_ref().expect("set above")
+    }
+}
+
+/// Not in the C++: what one thread did with the node-local databases
+/// through its handle (for the measurements of plan T32).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SubjectiveStats {
+    /// Outermost sections opened (`checkoutSubjective` at depth 0).
+    pub sections: u64,
+    /// Of those, the ones that took the write lock.
+    pub locked_sections: u64,
+    /// Sections that published something.
+    pub published_sections: u64,
+    /// Direct writes of native rows outside a section (batches).
+    pub direct_writes: u64,
+    /// How often this thread took a newer head or newer node-local
+    /// databases (not how often it looked).
+    pub publications: u64,
+}
+
+/// What one thread keeps of a store: see the module documentation.
+struct Local {
+    callbacks: RefCell<Option<Rc<DatabaseCallbacks>>>,
+    head: RefCell<Cached<ConstRevisionPtr>>,
+    subjective: RefCell<Cached<IndependentRevision>>,
+    /// The thread's storage session: the store's writer on the thread that
+    /// opened it, a session that only reads on any other.
+    session: storage::WriteSession,
+    writer: bool,
+    stats: Cell<SubjectiveStats>,
+}
+
+impl Local {
+    fn new(imp: &SharedDatabaseImpl, session: storage::WriteSession, writer: bool) -> Result<Local> {
+        Ok(Local {
+            callbacks: RefCell::new(None),
+            head: RefCell::new(Cached::new(&imp.head)?),
+            subjective: RefCell::new(Cached::new(&imp.subjective)?),
+            session,
+            writer,
+            stats: Cell::new(SubjectiveStats::default()),
+        })
+    }
+    fn count(&self, f: impl FnOnce(&mut SubjectiveStats)) {
+        let mut stats = self.stats.get();
+        f(&mut stats);
+        self.stats.set(stats);
+    }
 }
 
 impl SharedDatabaseImpl {
@@ -323,19 +444,15 @@ impl SharedDatabaseImpl {
         }
         Ok(SharedDatabaseImpl {
             trie,
-            callbacks: RefCell::new(None),
-            top_root: RefCell::new(top_root),
-            head: RefCell::new(Rc::new(head)),
+            top_root: Mutex::new(top_root),
+            head: Arc::new(Published::new(Arc::new(head))),
             subjective_mutex: WriteLock::default(),
-            subjective: RefCell::new(subjective),
+            subjective: Arc::new(Published::new(subjective)),
         })
     }
 
     fn get_top_root(&self) -> SharedRoot {
-        self.top_root.borrow().clone()
-    }
-    fn get_native_subjective(&self, db: DbId) -> SharedRoot {
-        self.subjective.borrow()[independent_index(db)].clone()
+        locked(&self.top_root).clone()
     }
     fn owns(&self, session: &Writer) -> Result<()> {
         check(
@@ -350,8 +467,8 @@ impl SharedDatabaseImpl {
         session.upsert_roots(&mut proposed, &REVISION_HEAD_KEY, &r.roots)?;
         // (C++: accounting::Publication from here)
         session.set_top_root(proposed.clone())?;
-        *self.top_root.borrow_mut() = proposed;
-        *self.head.borrow_mut() = r;
+        *locked(&self.top_root) = proposed;
+        self.head.publish(r);
         Ok(())
     }
 
@@ -360,7 +477,7 @@ impl SharedDatabaseImpl {
         let mut proposed = self.get_top_root();
         session.upsert_roots(&mut proposed, &revision_by_id(block_id), &r.roots)?;
         session.set_top_root(proposed.clone())?;
-        *self.top_root.borrow_mut() = proposed;
+        *locked(&self.top_root) = proposed;
         Ok(())
     }
 
@@ -383,10 +500,49 @@ impl SharedDatabaseImpl {
 /// C++ `SharedDatabase`: the store of one node: the head, the revisions by
 /// block id, the published node-local databases, the callbacks. A handle:
 /// copies are the same database.
+///
+/// One thread's handle (module documentation, "Threads"): copies stay on the
+/// thread; another thread attaches through a [`SharedDatabaseRef`].
 #[derive(Clone)]
 pub struct SharedDatabase {
-    imp: Rc<SharedDatabaseImpl>,
+    imp: Arc<SharedDatabaseImpl>,
+    local: Rc<Local>,
 }
+
+/// What crosses threads of a [`SharedDatabase`]: `Send + Sync + Clone`.
+/// [`SharedDatabaseRef::attach`] makes the handle of the thread that calls
+/// it.
+#[derive(Clone)]
+pub struct SharedDatabaseRef {
+    imp: Arc<SharedDatabaseImpl>,
+}
+
+impl SharedDatabaseRef {
+    /// The calling thread's handle: a storage session with a reader of its
+    /// own, and this thread's readers of the head and of the node-local
+    /// databases. It reads; every write through it is refused. Make one per
+    /// thread and keep it (it takes a session of the store and a reader slot
+    /// of each published value).
+    pub fn attach(&self) -> Result<SharedDatabase> {
+        let session = self.imp.trie.start_thread_session()?;
+        Ok(SharedDatabase {
+            local: Rc::new(Local::new(&self.imp, session, false)?),
+            imp: self.imp.clone(),
+        })
+    }
+    /// The version of the published head: it changes when a head is
+    /// published (one load; any thread).
+    pub fn head_version(&self) -> u64 {
+        self.imp.head.version()
+    }
+}
+
+const _: fn() = || {
+    fn send_sync<T: Send + Sync>() {}
+    send_sync::<SharedDatabaseRef>();
+    send_sync::<Revision>();
+    send_sync::<ConstRevisionPtr>();
+};
 
 /// One row of a batch for [`SharedDatabase::kv_write_subjective`].
 pub struct SubjectiveWrite {
@@ -403,9 +559,66 @@ impl SharedDatabase {
         config: &storage::DatabaseConfig,
         mode: storage::OpenMode,
     ) -> Result<Self> {
+        let imp = Arc::new(SharedDatabaseImpl::open(dir, config, mode)?);
+        let session = imp.trie.start_write_session();
         Ok(SharedDatabase {
-            imp: Rc::new(SharedDatabaseImpl::open(dir, config, mode)?),
+            local: Rc::new(Local::new(&imp, session, true)?),
+            imp,
         })
+    }
+
+    /// What another thread makes its own handle from.
+    pub fn share(&self) -> SharedDatabaseRef {
+        SharedDatabaseRef {
+            imp: self.imp.clone(),
+        }
+    }
+    /// Whether this is the handle of the thread that writes the store.
+    pub fn is_writer(&self) -> bool {
+        self.local.writer
+    }
+    /// What this thread did with the node-local databases so far.
+    pub fn subjective_stats(&self) -> SubjectiveStats {
+        self.local.stats.get()
+    }
+    /// The version of the published head (one load of a line that only a
+    /// publication writes).
+    pub fn head_version(&self) -> u64 {
+        self.imp.head.version()
+    }
+    /// Stops holding the head and the node-local databases this thread last
+    /// read, so that the publisher can release them: for a thread that is
+    /// going to be idle. The next read takes the newest again.
+    pub fn release_published(&self) {
+        let mut head = self.local.head.borrow_mut();
+        head.mine = None;
+        head.reader.release();
+        let mut subjective = self.local.subjective.borrow_mut();
+        subjective.mine = None;
+        subjective.reader.release();
+    }
+
+    /// C++ `SharedDatabaseImpl::getSubjective(db)`: one of the published
+    /// node-local databases, as this thread's copy.
+    fn get_native_subjective(&self, db: DbId) -> SharedRoot {
+        self.with_subjective(|subjective| subjective[independent_index(db)].clone())
+    }
+    fn with_subjective<R>(&self, f: impl FnOnce(&IndependentRevision) -> R) -> R {
+        let writer = self.local.writer;
+        let mut cached = self.local.subjective.borrow_mut();
+        let before = cached.reader.seen();
+        let value = cached.get(|published| {
+            if writer {
+                published.clone()
+            } else {
+                std::array::from_fn(|i| published[i].unshared())
+            }
+        });
+        let result = f(value);
+        if cached.reader.seen() != before {
+            self.local.count(|s| s.publications += 1);
+        }
+        result
     }
 
     /// Returns a fork of the database.
@@ -413,20 +626,23 @@ impl SharedDatabase {
     /// storage is shared.
     pub fn clone_database(&self) -> SharedDatabase {
         let other = &self.imp;
-        let mut subjective = other.subjective.borrow().clone();
+        let mut subjective = self.get_subjective();
         for session_root in &mut subjective[NUM_PERSISTENT_DATABASES..] {
             session_root.reset();
         }
+        let trie = other.trie.clone_view();
+        let session = trie.start_write_session();
+        let imp = Arc::new(SharedDatabaseImpl {
+            trie,
+            top_root: Mutex::new(other.get_top_root()),
+            head: Arc::new(Published::new(self.get_head())),
+            subjective_mutex: WriteLock::default(),
+            subjective: Arc::new(Published::new(subjective)),
+        });
         SharedDatabase {
-            imp: Rc::new(SharedDatabaseImpl {
-                trie: other.trie.clone_view(),
-                // (the C++ copy constructor leaves the callbacks null)
-                callbacks: RefCell::new(None),
-                top_root: RefCell::new(other.top_root.borrow().clone()),
-                head: RefCell::new(other.head.borrow().clone()),
-                subjective_mutex: WriteLock::default(),
-                subjective: RefCell::new(subjective),
-            }),
+            // (the C++ copy constructor leaves the callbacks null)
+            local: Rc::new(Local::new(&imp, session, true).expect("a new value has no readers")),
+            imp,
         }
     }
 
@@ -436,14 +652,39 @@ impl SharedDatabase {
         self.imp.trie.get_cache_root()
     }
 
+    /// The head: the revision last published with [`SharedDatabase::set_head`].
+    ///
+    /// On any thread: one load to see whether a newer head was published
+    /// and, only then, taking it. What is returned is this thread's own
+    /// handle of the revision: copying and dropping it, and reading through
+    /// it, write no memory another thread writes. (On the writer's thread it
+    /// is the very `Arc` that was published.)
     pub fn get_head(&self) -> ConstRevisionPtr {
-        self.imp.head.borrow().clone()
+        let writer = self.local.writer;
+        let mut cached = self.local.head.borrow_mut();
+        let before = cached.reader.seen();
+        let head = cached
+            .get(|published| {
+                if writer {
+                    published.clone()
+                } else {
+                    Arc::new(published.unshared())
+                }
+            })
+            .clone();
+        if cached.reader.seen() != before {
+            self.local.count(|s| s.publications += 1);
+        }
+        head
     }
     pub fn empty_revision(&self) -> ConstRevisionPtr {
-        Rc::new(Revision::default())
+        Arc::new(Revision::default())
     }
+    /// The storage session of this thread: the store's writer on the thread
+    /// that opened it; on any other, a session that reads and refuses to
+    /// write.
     pub fn create_writer(&self) -> WriterPtr {
-        self.imp.trie.start_write_session()
+        self.local.session.clone()
     }
     /// A writer with an engine session of its own, for the thread that calls
     /// this (`storage::OwnedWriter`). See [`Database::set_owned_writer`].
@@ -466,7 +707,7 @@ impl SharedDatabase {
             &revision_by_id(block_id),
             true,
         )?
-        .map(Rc::new))
+        .map(Arc::new))
     }
 
     /// Relies on block ids sorting by height (their first four bytes are the
@@ -474,7 +715,7 @@ impl SharedDatabase {
     pub fn remove_revisions(&self, writer: &Writer, irreversible: &Checksum256) -> Result<()> {
         let imp = &self.imp;
         imp.owns(writer)?;
-        let native_subjective = imp.get_native_subjective(DbId::NativeSubjective);
+        let native_subjective = self.get_native_subjective(DbId::NativeSubjective);
         let mut proposed = imp.get_top_root();
         let mut key = vec![REVISION_BY_ID_PREFIX];
         let mut found = Vec::new();
@@ -550,7 +791,7 @@ impl SharedDatabase {
         }
 
         writer.set_top_root(proposed.clone())?;
-        *imp.top_root.borrow_mut() = proposed;
+        *locked(&imp.top_root) = proposed;
         Ok(())
     }
 
@@ -589,7 +830,7 @@ impl SharedDatabase {
         key: &[u8],
     ) -> Result<Option<Vec<u8>>> {
         self.imp.owns(reader)?;
-        let root = self.imp.get_native_subjective(db);
+        let root = self.get_native_subjective(db);
         Ok(reader.get(&root, key)?)
     }
     /// Several puts and removes of native rows published together: the write
@@ -607,9 +848,11 @@ impl SharedDatabase {
         if writes.is_empty() {
             return Ok(());
         }
+        writer.require_writable()?;
         imp.subjective_mutex.lock()?;
+        self.local.count(|s| s.direct_writes += 1);
         let result = (|| {
-            let mut proposed = imp.subjective.borrow().clone();
+            let mut proposed = self.get_subjective();
             let root = &mut proposed[independent_index(db)];
             for w in writes {
                 match &w.value {
@@ -618,7 +861,7 @@ impl SharedDatabase {
                 }
             }
             imp.publish_subjective(writer, &proposed)?;
-            *imp.subjective.borrow_mut() = proposed;
+            imp.subjective.publish(proposed);
             Ok(())
         })();
         imp.subjective_mutex.unlock();
@@ -634,7 +877,7 @@ impl SharedDatabase {
         mut f: impl FnMut(&[u8], &[u8]),
     ) -> Result<()> {
         self.imp.owns(reader)?;
-        let root = self.imp.get_native_subjective(db);
+        let root = self.get_native_subjective(db);
         let mut key = prefix.to_vec();
         let (mut found, mut value) = (Vec::new(), Vec::new());
         while reader.get_greater_equal(&root, &key, Some(&mut found), Some(&mut value), None)? {
@@ -649,8 +892,9 @@ impl SharedDatabase {
         Ok(())
     }
 
+    /// The published node-local databases, as this thread's copy.
     pub fn get_subjective(&self) -> IndependentRevision {
-        self.imp.subjective.borrow().clone()
+        self.with_subjective(|subjective| subjective.clone())
     }
     /// The write lock of the node-local databases, for a section
     /// ([`Database::checkout_subjective`] ... `commit_subjective`).
@@ -666,7 +910,8 @@ impl SharedDatabase {
     pub fn publish_subjective(&self, writer: &Writer, updated: IndependentRevision) -> Result<()> {
         self.imp.owns(writer)?;
         self.imp.publish_subjective(writer, &updated)?;
-        *self.imp.subjective.borrow_mut() = updated;
+        self.imp.subjective.publish(updated);
+        self.local.count(|s| s.published_sections += 1);
         Ok(())
     }
 
@@ -677,7 +922,7 @@ impl SharedDatabase {
         self.imp.trie.usage()
     }
     /// Called each time a write finds the store full.
-    pub fn on_storage_full(&self, f: impl Fn(&storage::FullInfo) + 'static) {
+    pub fn on_storage_full(&self, f: impl Fn(&storage::FullInfo) + Send + Sync + 'static) {
         self.imp.trie.on_full(f)
     }
     pub fn directory(&self) -> PathBuf {
@@ -689,10 +934,10 @@ impl SharedDatabase {
     }
 
     pub fn set_callbacks(&self, callbacks: Option<Rc<DatabaseCallbacks>>) {
-        *self.imp.callbacks.borrow_mut() = callbacks;
+        *self.local.callbacks.borrow_mut() = callbacks;
     }
     pub fn get_callbacks(&self) -> Option<Rc<DatabaseCallbacks>> {
-        self.imp.callbacks.borrow().clone()
+        self.local.callbacks.borrow().clone()
     }
 }
 
@@ -782,21 +1027,23 @@ impl DatabaseImpl {
     }
 
     /// C++ `db(revision, db)` for a read: the tree `db` is read from.
-    fn db_root(&self, revision: &Revision, db: DbId) -> SharedRoot {
+    /// Borrowed wherever it can be: a copy of a root is a write to its
+    /// reference count.
+    fn db_root<'a>(&'a self, revision: &'a Revision, db: DbId) -> Cow<'a, SharedRoot> {
         if is_independent(db) {
             match self.subjective_revisions.last() {
                 // Not in a section: what is published now. (A write is
                 // refused before it gets here, see subjective_write.)
-                None => self.shared.imp.get_native_subjective(db),
-                Some(top) => top.db[independent_index(db)].clone(),
+                None => Cow::Owned(self.shared.get_native_subjective(db)),
+                Some(top) => Cow::Borrowed(&top.db[independent_index(db)]),
             }
         } else if db == DbId::Temporary {
             match self.subjective_revisions.last() {
-                Some(top) => top.temporary_db.clone(),
-                None => self.temporary_db.clone(),
+                Some(top) => Cow::Borrowed(&top.temporary_db),
+                None => Cow::Borrowed(&self.temporary_db),
             }
         } else {
-            revision.roots[db as usize].clone()
+            Cow::Borrowed(&revision.roots[db as usize])
         }
     }
     /// C++ `db(revision, db)` for a write to a tree that is edited in place
@@ -960,7 +1207,7 @@ impl DatabaseImpl {
         check(self.write_session.is_some(), "writeSession is missing")?;
         check(self.writing && self.frames.is_empty(), "not final commit")?;
         self.fold(true)?;
-        let rev = Rc::new(self.work.clone_revision());
+        let rev = Arc::new(self.work.clone_revision());
         self.shared
             .imp
             .write_revision(self.write_session()?, block_id, &rev)?;
@@ -998,7 +1245,7 @@ impl DatabaseImpl {
                     .apply(&mut result.roots[i], &self.pending[i], None)?;
             }
         }
-        Ok(Rc::new(result))
+        Ok(Arc::new(result))
     }
 
     fn checkout_empty_subjective(&mut self) -> Result<()> {
@@ -1020,9 +1267,13 @@ impl DatabaseImpl {
         )?;
         if self.subjective_revisions.is_empty() {
             // Without a write session nothing can be published.
-            if self.write_session.is_some() {
+            self.shared.local.count(|s| s.sections += 1);
+            // A session of a thread that is not the store's writer cannot
+            // publish either, and must not hold the writer's lock.
+            if self.write_session.as_ref().is_some_and(|s| !s.is_detached()) {
                 self.shared.lock_subjective()?;
                 self.subjective_locked = true;
+                self.shared.local.count(|s| s.locked_sections += 1);
             }
             self.subjective_revisions.push(SubjectiveRevision {
                 socket_change_pos: 0,
@@ -1400,7 +1651,7 @@ impl Database {
         if !session.is_empty(root, &[], &[])? {
             let mut result = Revision::default();
             result.roots[DbId::Native as usize] = root.clone();
-            Ok(Some(Rc::new(result)))
+            Ok(Some(Arc::new(result)))
         } else {
             Ok(None)
         }

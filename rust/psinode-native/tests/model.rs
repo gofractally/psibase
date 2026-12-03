@@ -421,7 +421,7 @@ impl Run {
         work[DbId::Native as usize]
             .insert(psio::to_key(&psibase::status_key()), psio::to_pssz(&row));
         let revision = outer.write_revision(&id).unwrap();
-        assert!(std::rc::Rc::ptr_eq(&revision, &db.get_base_revision()));
+        assert!(std::sync::Arc::ptr_eq(&revision, &db.get_base_revision()));
         self.written += 1;
         self.model.ever.push(id);
         self.model.parents.insert(id, parent);

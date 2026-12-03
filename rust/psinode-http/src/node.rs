@@ -124,6 +124,9 @@ pub struct Node {
     /// `/shutdown`).
     pub shutdown: RefCell<Option<ShutdownArgs>>,
     stop: Cell<bool>,
+    /// Rust only: how many requests this thread has executed
+    /// (`handle_request`), for the measurements of plan T32.
+    pub requests: Cell<u64>,
     /// The node is stopping: no outgoing connection is started any more
     /// (C++ `Sockets::add` fails with "Shutting down" from the moment the
     /// socket set is shut down, which is before the peers are closed: a
@@ -227,6 +230,7 @@ impl Node {
             shutdown_changed,
             shutdown: RefCell::new(None),
             stop: Cell::new(false),
+            requests: Cell::new(0),
             closing: Cell::new(false),
             next_timer: Cell::new(Some(std::time::Instant::now())),
             websockets: RefCell::new(HashMap::new()),

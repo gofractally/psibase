@@ -506,6 +506,23 @@ class SockBench(tps_bench.Bench):
             except Exception as e:
                 self.note('mixture: %s' % str(e)[-400:])
                 result['mixture'] = {'error': str(e)[-400:]}
+        if 'stats' in todo:
+            # psinode-rs only: what its requests did to the node-local
+            # databases (`/native/admin/rs/threads`), per request.
+            def reading():
+                return json.loads(node.request('GET', '/native/admin/rs/threads', service='x-admin'))
+            result['stats'] = {}
+            for kind in ('get', 'graphql'):
+                before = reading()
+                self.gets(node, kind, 1)
+                after = reading()
+                # (the two readings are requests themselves: one of them is in the difference)
+                n = after['requests'] - before['requests']
+                per = {k: round((after[k] - before[k]) / n, 3) for k in after if k not in ('requests', 'headVersion')}
+                per['requests'] = n
+                per['heads_published'] = after['headVersion'] - before['headVersion']
+                result['stats'][kind] = per
+                self.note('%s per request (%s): %s' % (node.name, kind, per))
         if 'slow' in todo:
             try:
                 result['slow'] = self.slow_readers(node, a.active_sockets)
