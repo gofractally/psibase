@@ -140,6 +140,12 @@ impl BlockConfirmations {
         if let Some(p1) = &self.producers[1] {
             if p1.algorithm == ConsensusAlgorithm::Bft || type_ == ConfirmType::Commit {
                 result = result.min(self.confirmations[1].confirm(idx1, type_, p1.threshold()));
+            } else if let Some(idx1) = idx1 {
+                // The prepares of a CFT group are not counted, but the
+                // message is now known. Without this `is_new` finds it new
+                // every time it arrives, it is stored again, and
+                // `make_view_change` lists the producer once per copy.
+                self.confirmations[1].confirms[type_ as usize][idx1] = true;
             }
         }
         result == ConfirmResult::Confirmed
@@ -356,9 +362,20 @@ pub(crate) fn verify_msig(
     prods: &ProducerSet,
 ) -> Result<(), Error> {
     {
-        // (As the C++: `prevAccount` is never advanced, so this checks only
-        // that no producer is the null account. See NOTES.md, "In the C++".)
-        let prev_account = AccountNumber::default();
+        // The list must be ordered by producer, and hold a threshold of
+        // *distinct* producers. Commits: a producer may appear once.
+        // Prepares: a repeated producer is verified like any other entry
+        // and counted once, not refused (a node that predates the fix to
+        // `BlockConfirmations::confirm` can list one producer's prepare
+        // twice in a view change during a BFT -> CFT joint consensus).
+        // What must never happen is that one producer's signature,
+        // repeated, reaches the threshold. The same rule as the C++
+        // `verifyMsig`.
+        let repeats_allowed = prepare;
+        let mut prev_account = AccountNumber::default();
+        let mut distinct = 0usize;
+        // A list this short cannot hold a threshold of producers; don't
+        // verify any signature for it.
         if confirms.len() < prods.threshold() {
             return Err(Error::msg(format!(
                 "Not enough confirmations: {}/{} ({prods})",
@@ -367,9 +384,12 @@ pub(crate) fn verify_msig(
             )));
         }
         for confirm in confirms {
-            // mostly to guarantee that the producers are unique
-            if prev_account >= confirm.producer {
-                return Err(Error::msg("Confirmations must be ordered by producer"));
+            if !repeats_allowed || distinct == 0 || confirm.producer != prev_account {
+                if prev_account >= confirm.producer {
+                    return Err(Error::msg("Confirmations must be ordered by producer"));
+                }
+                prev_account = confirm.producer;
+                distinct += 1;
             }
             let Some(claim) = prods.get_claim(confirm.producer) else {
                 return Err(Error::msg(format!(
@@ -383,6 +403,12 @@ pub(crate) fn verify_msig(
                 psinode_net::commit_signed_bytes(id, confirm.producer, &claim)
             };
             chain.verify_revision(revision.clone(), &msg, &claim, &confirm.signature)?;
+        }
+        if distinct < prods.threshold() {
+            return Err(Error::msg(format!(
+                "Not enough confirmations: {distinct} distinct producers/{} ({prods})",
+                prods.threshold()
+            )));
         }
         Ok(())
     }
@@ -1526,5 +1552,49 @@ impl Node {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use psibase::{BftConsensus, CftConsensus, ConsensusData, Producer};
+
+    fn producers(names: &[&str]) -> Vec<Producer> {
+        names
+            .iter()
+            .map(|name| Producer {
+                name: name.parse().unwrap(),
+                auth: Claim::default(),
+            })
+            .collect()
+    }
+
+    /// A prepare that arrives twice is one prepare, also when the second
+    /// producer set is CFT and its prepares are not counted. (`Node::confirm`
+    /// stores a message when `is_new` says so.)
+    #[test]
+    fn a_repeated_prepare_is_not_new() {
+        let p0 = Rc::new(ProducerSet::new(&ConsensusData::BftConsensus(BftConsensus {
+            producers: producers(&["a", "b", "c", "d"]),
+        })));
+        let seconds = [
+            Some(Rc::new(ProducerSet::new(&ConsensusData::CftConsensus(CftConsensus {
+                producers: producers(&["a", "b", "c"]),
+            })))),
+            Some(Rc::new(ProducerSet::new(&ConsensusData::BftConsensus(BftConsensus {
+                producers: producers(&["a", "b", "c"]),
+            })))),
+            None,
+        ];
+        for p1 in seconds {
+            let b: AccountNumber = "b".parse().unwrap();
+            let idx0 = p0.get_index(b);
+            let idx1 = p1.as_ref().and_then(|p| p.get_index(b));
+            let mut info = BlockConfirmations::new(Some(p0.clone()), p1);
+            assert!(info.is_new(idx0, idx1, ConfirmType::Prepare));
+            info.confirm(idx0, idx1, ConfirmType::Prepare);
+            assert!(!info.is_new(idx0, idx1, ConfirmType::Prepare));
+        }
     }
 }
