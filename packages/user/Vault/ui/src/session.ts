@@ -127,12 +127,17 @@ export const openWith = async (
      * passkey is known to be its own.
      */
     forNewAccount = false,
+    /**
+     * Whether a vault a sign-up left here may be started again. Not where
+     * the account may have come to exist since (passkey/page.ts `create`).
+     */
+    startAgain = forNewAccount,
 ): Promise<"created" | "restored" | "unlocked"> => {
     const id = await idOf(account);
     let record = await store.load(id);
     // A vault left by a sign-up that was given up holds nothing and was
     // wrapped for a passkey that is gone: a new sign-up starts it again.
-    if (record?.provisional && forNewAccount) record = undefined;
+    if (record?.provisional && forNewAccount && startAgain) record = undefined;
     let outcome: "created" | "restored" | "unlocked" = "unlocked";
     let v: Uint8Array | undefined;
     if (!record) {

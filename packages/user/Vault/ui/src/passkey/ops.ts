@@ -125,10 +125,10 @@ export const holdAndDescribe = async (
  * Opens (or makes) `account`'s vault with what its passkey unlocked. The
  * wrap key is made, used and wiped here.
  */
-export const openVaultWith = async (kept: Unlocked, account: string, fresh: boolean, forNewAccount = false) => {
+export const openVaultWith = async (kept: Unlocked, account: string, fresh: boolean, forNewAccount = false, startAgain = forNewAccount) => {
     const key = vaultWrapKey(kept.chainId, kept.root, numberOf(account));
     try {
-        return await openWith(account, key, fromB64Url(kept.credentialId), fresh, forNewAccount);
+        return await openWith(account, key, fromB64Url(kept.credentialId), fresh, forNewAccount, startAgain);
     } finally {
         key.fill(0);
     }
@@ -142,6 +142,28 @@ export const activeKeyOf = (kept: Unlocked, account: string, ownerSeq: bigint, a
         return activeSecret(kept.chainId, owner, n, activeSeq);
     } finally {
         owner.fill(0);
+    }
+};
+
+/**
+ * The account's active key under what `kept` holds, put in the vault's key
+ * store. `apart`: the account's vault here was not opened by this passkey.
+ */
+export const keepActiveKey = async (kept: Unlocked, account: string, ownerSeq: bigint, activeSeq: bigint, apart = false): Promise<void> => {
+    const active = activeKeyOf(kept, account, ownerSeq, activeSeq);
+    try {
+        // (With the account's epoch as it is now, where that can be read:
+        // a key kept before the account was signed out of this browser is
+        // not one the vault's own page hands on: enter/page.ts.)
+        let epoch: number | undefined;
+        try {
+            epoch = presentEpoch(account);
+        } catch {
+            epoch = undefined;
+        }
+        await keepAccountKey(account, { curve: "k1", secret: active }, epoch, apart);
+    } finally {
+        active.fill(0);
     }
 };
 
@@ -168,21 +190,7 @@ export const adopt = async (kept: Unlocked, account: string, ownerSeq: bigint, a
             vault = "wrong-passkey";
         }
     }
-    const active = activeKeyOf(kept, account, ownerSeq, activeSeq);
-    try {
-        // (With the account's epoch as it is now, where that can be read:
-        // a key kept before the account was signed out of this browser is
-        // not one the vault's own page hands on: enter/page.ts.)
-        let epoch: number | undefined;
-        try {
-            epoch = presentEpoch(account);
-        } catch {
-            epoch = undefined;
-        }
-        await keepAccountKey(account, { curve: "k1", secret: active }, epoch, vault === "wrong-passkey");
-    } finally {
-        active.fill(0);
-    }
+    await keepActiveKey(kept, account, ownerSeq, activeSeq, vault === "wrong-passkey");
     return { ...publicKeys(kept, account, ownerSeq, activeSeq), vault };
 };
 

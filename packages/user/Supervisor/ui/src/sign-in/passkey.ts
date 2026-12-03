@@ -279,6 +279,20 @@ export interface Carried {
 interface Hop {
     state: string;
     resume: Resume;
+    /** The app and the new account the vault's page was asked to make keys ready for (`makePasskey`). */
+    grantFor?: { app: string; account: string };
+}
+
+/**
+ * A new account's keys for an app's pages, sealed by the vault's passkey
+ * page to the vault's frame in that app's entering page. This page cannot
+ * read it. It is good for this account entering this app and nothing else,
+ * and is held by the one page load that came back with it: never stored.
+ */
+export interface SealedGrant {
+    app: string;
+    account: string;
+    sealed: string;
 }
 
 /**
@@ -286,7 +300,7 @@ interface Hop {
  * was doing is kept for this tab, under a value the return must carry: a
  * link from elsewhere cannot make this page carry anything on.
  */
-const toVaultPage = async (params: Record<string, string>, resume: Resume): Promise<never> => {
+const toVaultPage = async (params: Record<string, string>, resume: Resume, grantFor?: Hop["grantFor"]): Promise<never> => {
     // Where the vault's frame in this page does not share the storage of
     // the vault's own page (a browser that keeps a framed origin's storage
     // apart), what the passkey unlocks there is carried back sealed to the
@@ -294,7 +308,7 @@ const toVaultPage = async (params: Record<string, string>, resume: Resume): Prom
     const carry = await ask<{ request?: string }>({ op: "pk/hop-begin" }).catch(() => ({}) as { request?: string });
     if (typeof carry.request === "string") params = { ...params, to: carry.request };
     const state = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
-    window.sessionStorage.setItem(HOP_KEY, JSON.stringify({ state, resume } satisfies Hop));
+    window.sessionStorage.setItem(HOP_KEY, JSON.stringify({ state, resume, ...(grantFor ? { grantFor } : {}) } satisfies Hop));
     const back = new URL(window.location.href);
     for (const name of ["pk", "pk_error", "pk_message"]) back.searchParams.delete(name);
     back.searchParams.set("pk_state", state);
@@ -308,6 +322,8 @@ const toVaultPage = async (params: Record<string, string>, resume: Resume): Prom
 export interface Returned {
     resume: Resume;
     unlocked?: Unlocked;
+    /** The vault's page made the new account's keys ready for the app, as it was asked to. */
+    grant?: SealedGrant;
     /** Why there is nothing unlocked: Cancelled, Unsupported or another error. */
     error?: Error;
 }
@@ -327,7 +343,11 @@ export const takeReturn = async (): Promise<Returned | undefined> => {
     // What the vault's page sealed for the vault's frame in this page, if
     // it had to (`toVaultPage`): the fragment is the vault's, passed on
     // unread and taken out of the address with the rest.
-    const sealed = new URLSearchParams(here.hash.slice(1)).get("pkg");
+    const fragment = new URLSearchParams(here.hash.slice(1));
+    const sealed = fragment.get("pkg");
+    // And the new account's keys for the app's pages, where the vault's
+    // page was asked for them: sealed to the vault's frame under the app.
+    const sealedGrant = fragment.get("vg");
     here.hash = "";
     window.history.replaceState(window.history.state, "", here.href);
     let hop: Hop | undefined;
@@ -346,7 +366,7 @@ export const takeReturn = async (): Promise<Returned | undefined> => {
         if (sealed) await ask<unknown>({ op: "pk/hop-finish", handle, sealed }).catch((e) => console.warn("What the passkey unlocked did not arrive:", e));
         const unlocked = await unlockedByHandle(handle);
         return unlocked
-            ? { resume: hop.resume, unlocked }
+            ? { resume: hop.resume, unlocked, ...(sealedGrant && hop.grantFor ? { grant: { ...hop.grantFor, sealed: sealedGrant } } : {}) }
             : { resume: hop.resume, error: new Error("The passkey has to be used again.") };
     }
     return {
@@ -382,21 +402,29 @@ export const canDiscardPasskey = async () => (await caps()).discard;
  * and `resume` says what to carry on with when the visitor is back.
  * `isNew`: the account does not exist yet; the vault makes its vault and
  * says its public keys. `fresh`: a passkey to take an account over.
+ * `entering`: the new account is on its way into an app from the app's
+ * entering page (enter.ts `newAccountParams`); the vault makes the app's
+ * pages their keys in the same visit, and what comes back says so
+ * (`Returned.grant`).
  */
 export const makePasskey = (
     account: string,
-    options: { isNew: boolean; fresh: boolean },
+    options: { isNew: boolean; fresh: boolean; entering?: Record<string, string> },
     resume: Resume,
-): Promise<never> =>
-    toVaultPage(
+): Promise<never> => {
+    const entering = options.isNew && options.entering?.app && options.entering.enter ? options.entering : undefined;
+    return toVaultPage(
         {
             do: "create",
             account,
             ...(options.isNew ? { new: "1" } : {}),
             ...(options.fresh ? { fresh: "1" } : {}),
+            ...(entering ? { app: entering.app, enter: entering.enter } : {}),
         },
         resume,
+        entering ? { app: entering.app, account } : undefined,
     );
+};
 
 /**
  * Uses a passkey the visitor already has: `credentialId` if it is known,

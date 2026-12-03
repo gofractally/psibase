@@ -1,0 +1,73 @@
+// The grant for an app's pages, made and sealed (gofractally/psibase#2334,
+// "keys in each app's partition": section 2c).
+//
+// Made by a page of the vault that is opened as a page, in the vault's own
+// storage, and by nothing else: the vault's page on the way into an app
+// (page.ts), and the passkey page where a new account's passkey is made on
+// the way into an app (passkey/page.ts), which saves the visitor the second
+// visit. Each decides for itself whether a grant may be made; this is only
+// the making.
+import { bytesToHex } from "@noble/hashes/utils";
+
+import { serviceSecret, settingsKey, stateKey } from "../derive";
+import { signingKeyForGrant } from "../keystore";
+import { chainId, idOf } from "../session";
+import * as store from "../store";
+import { put } from "../transit";
+import { presentEpoch } from "./epoch";
+import { MAX_SEALED_TEXT, encodeGrant } from "./grant";
+import { type Request, sealFor } from "./transport";
+
+/**
+ * The grant of `account`'s keys for `app`'s pages, sealed to the frame that
+ * asked (`request`); the sealed one-time key is left with the node for that
+ * frame. `v`: the account's vault, unlocked (the caller wipes it). Returns
+ * the sealed grant's text, for an address fragment.
+ */
+export const grantFor = async (v: Uint8Array, request: Request, account: string, app: string): Promise<string> => {
+    const chain = await chainId();
+    const chainHex = bytesToHex(chain);
+    const scope = { chainId: chain, account };
+    const signingKey = await signingKeyForGrant(account);
+    if (!signingKey) throw new Error(`This browser's vault has no signing key for ${account}.`);
+    const vs = serviceSecret(v, scope, app);
+    const partitionId = `partition:${chainHex}:${account}:${app}`;
+    // The partition secret: the same for as long as this browser's vault
+    // knows the app's partition, so that what the frame there asks of this
+    // page later can be told from a forgery.
+    const partition =
+        (await store.getRecord<{ id: string; secret: Uint8Array }>(partitionId)) ??
+        ({ id: partitionId, secret: crypto.getRandomValues(new Uint8Array(32)) } as { id: string; secret: Uint8Array });
+    await store.putRecord(partition);
+    const contents = await store.readContents(await idOf(account), stateKey(v, scope));
+    const own = <T>(all: Record<string, T> | undefined): [string, T][] =>
+        Object.entries(all ?? {})
+            .filter(([k]) => k.startsWith(`${app}\n`))
+            .map(([k, value]) => [k.slice(app.length + 1), value]);
+    const hex = (s: string) => Uint8Array.from(s.match(/../g) ?? [], (b) => parseInt(b, 16));
+    const plain = encodeGrant({
+        chainId: chain,
+        account,
+        app,
+        epoch: presentEpoch(account),
+        time: Math.floor(Date.now() / 1000),
+        partitionSecret: partition.secret,
+        signingKey,
+        serviceSecret: vs,
+        settingsKey: settingsKey(vs, scope, app),
+        imported: Object.fromEntries(own(contents.imported)),
+        erasable: Object.fromEntries(own(contents.erasable).map(([k, e]) => [k, hex(e)])),
+    });
+    try {
+        const sealed = await sealFor(request, "grant", app, plain);
+        if (sealed.message.length > MAX_SEALED_TEXT) throw new Error("What this app keeps in the vault is more than can be handed to its pages at once.");
+        // The sealed one-time key, left with the node for the frame: it is
+        // sent before the visitor is, so it is there when the frame asks.
+        await put("key", sealed.key);
+        return sealed.message;
+    } finally {
+        plain.fill(0);
+        signingKey.secret.fill(0);
+        vs.fill(0);
+    }
+};

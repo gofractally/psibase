@@ -115,6 +115,29 @@ const asVault = async (p, fn, arg) => {
         await tab.close();
     }
 };
+/** Deletes the copies of grants kept under `origin`'s pages (as when the browser clears that storage). Returns how many there were. */
+const dropGrantsUnder = (p, origin) =>
+    asVault(
+        p,
+        async (name) => {
+            const db = await new Promise((ok, no) => {
+                const r = indexedDB.open(name);
+                r.onsuccess = () => ok(r.result);
+                r.onerror = () => no(r.error);
+            });
+            const run = (mode, fn) =>
+                new Promise((ok, no) => {
+                    const q = fn(db.transaction("vaults", mode).objectStore("vaults"));
+                    q.onsuccess = () => ok(q.result);
+                    q.onerror = () => no(q.error);
+                });
+            const ids = (await run("readonly", (st) => st.getAllKeys())).map(String).filter((id) => id.startsWith("grant:"));
+            for (const id of ids) await run("readwrite", (st) => st.delete(id));
+            db.close();
+            return ids.length;
+        },
+        `psibase-vault@${origin}`,
+    );
 const b64url = (bytes) => Buffer.from(bytes).toString("base64url");
 /** The note that an account was chosen for an app, as the vault's frame in the sign-in page leaves it. */
 const leaveChosen = (p, note) =>
@@ -207,7 +230,7 @@ const posted = (p, host) => p.requests.filter((r) => r.method === "POST" && r.ur
 
 const a = await visitor("A");
 
-await step(a, `FIRST ENTRY, end to end: ${A} signs up on the way to the wallet; the vault's own page shows which app can now use the account and asks nothing (the visitor made the account on the way to this app, just now); the wallet's pages have the account's keys when the visitor arrives; the passkey was used once`, async (page) => {
+await step(a, `FIRST ENTRY, end to end: ${A} signs up on the way to the wallet; the vault's passkey page makes the wallet's pages their keys in the visit that makes the passkey, and the vault's own page on the way into an app is not visited at all (the visitor made the account on the way to this app, just now); the wallet's pages have the account's keys when the visitor arrives; the passkey was used once`, async (page) => {
     const stop = atGrantPage(a);
     try {
         await page.goto(`${WALLET}/`);
@@ -218,8 +241,9 @@ await step(a, `FIRST ENTRY, end to end: ${A} signs up on the way to the wallet; 
         stop();
     }
     check((await sessionSub(a, wallet)) === A, `the wallet's session is ${await sessionSub(a, wallet)}`);
-    check(a.grants.length === 1 && a.grants[0].kind === "shown", `the vault's page: ${JSON.stringify(a.grants)}`);
-    check(a.grants[0].title === `${wallet}.${rootName} can now use ${A}`, `it showed: "${a.grants[0].title}"`);
+    check(a.grants.length === 0, `the vault's page: ${JSON.stringify(a.grants)}`);
+    const by = route(a).split(" > ");
+    check(by.filter((v) => v === "vault/passkey.html").length === 1 && !by.includes("vault/grant.html"), `the visitor went by ${route(a)}`);
     check(prompts(a).create === 1 && prompts(a).get === 0, `the passkey: ${JSON.stringify(prompts(a))}`);
     const keeps = await vaultKeeps(a);
     const own = (keeps["psibase-vault"] ?? []).map((r) => r.id);
@@ -229,7 +253,7 @@ await step(a, `FIRST ENTRY, end to end: ${A} signs up on the way to the wallet; 
     // The partition holds a grant and nothing of the vault's own: no vault, no key of the key store, no mark.
     check(!partitionOf(keeps, WALLET).some((r) => r.id.startsWith("key:") || r.id.endsWith(`:${A}`) && !r.id.startsWith("grant:") || r.id === "own-page" || r.id === "enter-key"), `under the wallet's pages: ${JSON.stringify(partitionOf(keeps, WALLET))}`);
     a.sealedAtFirst = sealedSeen(a);
-    return `showed "${a.grants[0].title}"; by way of ${route(a)}`;
+    return `by way of ${route(a)}`;
 });
 
 await step(a, "WHAT THE NODE WAS SENT: never the sealed grant (it travels in address fragments only), and of the one-time key only its sealed form, once, to the vault's own host; the frame took it once", async () => {
@@ -243,9 +267,9 @@ await step(a, "WHAT THE NODE WAS SENT: never the sealed grant (it travels in add
     // HPKE: 65 bytes of the sender's point, the 32-byte key, a 16-byte tag: 113 bytes, 151 characters.
     check(/^[A-Za-z0-9_-]{151}$/.test(puts[0].body), `what was put is ${puts[0].body.length} characters`);
     check(a.requests.indexOf(puts[0]) < a.requests.indexOf(takes[0]), "it was taken before it was put");
-    // The frame's request (its public half) went to the sign-in page and the vault's page in addresses, and nowhere else.
+    // The frame's request (its public half) went to the sign-in page and the vault's own pages in addresses, and nowhere else.
     const withRequest = a.requests.filter((r) => /[?&]enter=/.test(r.url)).map((r) => new URL(r.url).host.split(".")[0] + new URL(r.url).pathname);
-    check(withRequest.every((w) => w === "supervisor/sign-in.html" || w === "vault/grant.html"), `the request was sent to ${[...new Set(withRequest)]}`);
+    check(withRequest.every((w) => w === "supervisor/sign-in.html" || w === "vault/passkey.html" || w === "vault/grant.html"), `the request was sent to ${[...new Set(withRequest)]}`);
     return `sealed grant ${sealed[0].length} characters, in no request; sealed key 151 characters, put once and taken once`;
 });
 
@@ -492,8 +516,9 @@ await step(a, `A FALSE "STORAGE IS SHARED" in the request (changed on its way): 
     return `changed ${changed} time(s); two rounds; by way of ${route(a)}`;
 });
 
-await step(a, "THE SEALED KEY IS GONE when the frame asks (taken first by something else, as when the browser did not send it): the frame says so, and the second round places the keys", async (page) => {
+await step(a, "THE SEALED KEY IS GONE when the frame asks (taken first by something else, as when the browser did not send it): the frame says so, and the second round, by the vault's own page, places the keys (the copy that was under the app's pages is deleted first, so what is there afterwards is this round's)", async (page) => {
     await sessionGone(a, app);
+    check((await dropGrantsUnder(a, APP)) === 1, "no copy was under the app's pages to begin with");
     let stolen = 0;
     const back = (url) => url.host === `${app}.${root}` && url.pathname === "/common/enter";
     await a.context.route(back, async (r) => {
@@ -518,31 +543,13 @@ await step(a, "THE SEALED KEY IS GONE when the frame asks (taken first by someth
     check(stolen === 1 && rounds.length === 2 && /again=1/.test(rounds[1].body), `rounds: ${rounds.length}`);
     check(a.grants.length === 2 && a.grants.every((g) => g.kind === "asked"), `the vault's page: ${JSON.stringify(a.grants.map((g) => g.kind))}`);
     check((await sessionSub(a, app)) === A, "the visitor is not signed in to the app");
-    return "two rounds, and in";
+    const placed = grantsIn(await vaultKeeps(a), APP);
+    check(placed.length === 1 && placed[0].app === app, `under the app's pages after the second round: ${JSON.stringify(placed)}`);
+    return "two rounds by the vault's page, and in with the keys placed";
 });
 
 await step(a, `SIGNED IN, AND THE COPY UNDER THE WALLET'S PAGES IS GONE (deleted, as when the browser clears that storage while the session lives on): a transaction there sends nothing; the vault's frame there makes the request itself, and the visitor goes from the page they are on to the sign-in page with it, round by the vault's page, and back to that page with the keys placed; done again, it goes through; no passkey`, async (page) => {
-    const gone = await asVault(
-        a,
-        async (name) => {
-            const db = await new Promise((ok, no) => {
-                const r = indexedDB.open(name);
-                r.onsuccess = () => ok(r.result);
-                r.onerror = () => no(r.error);
-            });
-            const run = (mode, fn) =>
-                new Promise((ok, no) => {
-                    const q = fn(db.transaction("vaults", mode).objectStore("vaults"));
-                    q.onsuccess = () => ok(q.result);
-                    q.onerror = () => no(q.error);
-                });
-            const ids = (await run("readonly", (st) => st.getAllKeys())).map(String).filter((id) => id.startsWith("grant:"));
-            for (const id of ids) await run("readwrite", (st) => st.delete(id));
-            db.close();
-            return ids.length;
-        },
-        `psibase-vault@${WALLET}`,
-    );
+    const gone = await dropGrantsUnder(a, WALLET);
     check(gone === 1, `${gone} copies were under the wallet's pages`);
     await toIssue(page);
     before = await tokens(page);
@@ -670,4 +677,42 @@ await step(a, `SIGNED OUT OF THIS BROWSER: the account's epoch is raised, so eve
     return `epoch ${epochBefore} -> ${epochNow}; the passkey was asked for before anything was offered`;
 });
 
-await done(`account: ${A}`);
+const B = `pb${rand()}1`;
+const b = await visitor("B");
+
+await step(b, `A SIGN-UP WHOSE SEALED KEY IS GONE when the frame asks: ${B} signs up on the way to the wallet, the passkey page makes the grant, and its sealed key is taken by something else before the wallet's entering page gets it; the frame says so, the visitor goes round once more, by the vault's own page this time, and arrives with the keys placed; the passkey was used once`, async (page) => {
+    let stolen = 0;
+    const back = (url) => url.host === `${wallet}.${root}` && url.pathname === "/common/enter";
+    await b.context.route(back, async (r) => {
+        if (r.request().method() === "POST" && stolen === 0) {
+            ++stolen;
+            await asVault(b, () => fetch("/common/transit/key/take", { method: "POST" }).then((x) => x.status));
+        }
+        return r.fallback();
+    });
+    const stop = atGrantPage(b);
+    try {
+        await page.goto(`${WALLET}/`);
+        await welcome(page);
+        await page.click(PROVIDER);
+        await carryOn(b, B, { host: `${wallet}.${root}` });
+        await arrived(page, wallet);
+    } finally {
+        stop();
+        await b.context.unroute(back);
+    }
+    const rounds = posted(b, wallet);
+    check(stolen === 1 && rounds.length === 2 && !/again=1/.test(rounds[0].body) && /again=1/.test(rounds[1].body), `rounds: ${rounds.length}`);
+    // The first round carried the passkey page's grant: the vault's own page was come by in the second round only.
+    check(b.grants.length === 1, `the vault's page: ${JSON.stringify(b.grants.map((g) => g.kind))}`);
+    const by = route(b).split(" > ");
+    check(by.filter((v) => v === "vault/passkey.html").length === 1 && by.filter((v) => v === "vault/grant.html").length === 1, `the visitor went by ${route(b)}`);
+    check(by.indexOf("vault/grant.html") > by.indexOf(`${wallet}/common/enter`), `the vault's page came before the first round was over: ${route(b)}`);
+    check((await sessionSub(b, wallet)) === B, `the wallet's session is ${await sessionSub(b, wallet)}`);
+    check(prompts(b).create === 1 && prompts(b).get === 0, `the passkey: ${JSON.stringify(prompts(b))}`);
+    const placed = grantsIn(await vaultKeeps(b), WALLET);
+    check(placed.length === 1 && placed[0].app === wallet && placed[0].epoch === 1, `under the wallet's pages: ${JSON.stringify(placed)}`);
+    return `the vault's page ${b.grants[0].kind}; by way of ${route(b)}`;
+});
+
+await done(`accounts: ${A}, ${B}`);

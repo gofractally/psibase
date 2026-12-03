@@ -5,11 +5,15 @@
 // holds (ops.ts). This page is for what a frame cannot do:
 //
 //   ?do=create&account=<name>[&new=1][&fresh=1]&return=<sign-in page>
+//             [&app=<app>&enter=<the entering frame's request>]
 //        Makes the passkey for an account. For a NEW account (`new`) the
 //        account's vault is made too, and its two public keys are part of
 //        what the sign-in page is told (wire.ts `made`): all that creating
 //        the account needs. `fresh`: a passkey to take an existing account
-//        over, which replaces no other.
+//        over, which replaces no other. `app` and `enter`: the sign-up is
+//        on the way into an app, from its entering page; the new account's
+//        keys for that app's pages are made ready in this same visit
+//        (`grantForNew`).
 //   ?do=get[&credential=<id>][&account=<name>][&ask=1]&return=<sign-in page>
 //        Uses a passkey where the browser would not let the frame, or the
 //        passkey works with a password, which is typed here and nowhere
@@ -36,10 +40,13 @@ import { looksLikeWif, wifDecode } from "./common-lib";
 import { fromB64Url, accountOfUserId, userIdFor } from "./labels";
 import { exportedKeyPem } from "./account-keys";
 import { wifEncode } from "./common-lib";
+import { readRecord } from "../cli-login/chain-record";
+import { grantFor } from "../enter/make-grant";
 import { decodeRequest, sealFor } from "../enter/transport";
+import { forgetAccountKey, keepsAccountKey } from "../keystore";
 import { put } from "../transit";
 import { carried } from "./held";
-import { activeKeyOf, holdAndDescribe, openVaultWith } from "./ops";
+import { activeKeyOf, holdAndDescribe, keepActiveKey, openVaultWith } from "./ops";
 import {
     Cancelled,
     type PrfResult,
@@ -227,16 +234,19 @@ const leave = (extra: Record<string, string>, fragment = "") => {
  * transport.ts, transit.ts). It stays held here too, for the vault's own
  * page on the way into the app.
  */
-const leaveWith = async (handle: string) => {
+const leaveWith = async (handle: string, sealedGrant?: string) => {
+    // (The grant for the app's pages, where one was made, goes back in the
+    // fragment beside it: `grantForNew`.)
+    const grant = sealedGrant ? `vg=${sealedGrant}` : "";
     const request = decodeRequest(query.get("to"));
-    if (!request || request.shared) return leave({ pk: handle });
+    if (!request || request.shared) return leave({ pk: handle }, grant);
     const bytes = await carried(handle);
-    if (!bytes) return leave({ pk: handle });
-    let fragment = "";
+    if (!bytes) return leave({ pk: handle }, grant);
+    let fragment = grant;
     try {
         const sealed = await sealFor(request, "passkey", handle, bytes);
         await put("pk", sealed.key);
-        fragment = `pkg=${sealed.message}`;
+        fragment = `pkg=${sealed.message}${grant ? `&${grant}` : ""}`;
     } catch (e) {
         // The node did not take it (it has no such route, or refused): then
         // nothing is carried. A frame that shares this page's storage after
@@ -305,11 +315,80 @@ const create = async () => {
     );
     screen("One moment", "Making your keys on this device.", true);
     const unlocked = await unlockWith(prf);
-    // A new account's vault is made with its passkey, before the account
-    // itself: it is there, unlocked, when the account first reaches an app.
-    if (isNew) await openVaultWith(unlocked, account, false, true).catch((e) => console.warn("The vault was not made:", e));
+    let sealedGrant: string | undefined;
+    if (isNew) {
+        // A new account's vault is made with its passkey, before the account
+        // itself: it is there, unlocked, when the account first reaches an app.
+        const made = await openVaultWith(unlocked, account, false, true, await mayStartAgain()).catch((e) => console.warn("The vault was not made:", e));
+        if (made === "created") sealedGrant = await grantForNew(unlocked);
+    }
     const described = await holdAndDescribe(unlocked, { passwordUsed, made: isNew ? account : undefined });
-    await leaveWith(described.handle);
+    await leaveWith(described.handle, sealedGrant);
+};
+
+/**
+ * Whether a vault that a sign-up left here for this name may be started
+ * again with the passkey just made. One that was given up may. But a
+ * sign-up that went into an app straight from this page (`grantForNew`)
+ * leaves its vault as it was made, with the account's signing key beside
+ * it, and the vault's own page, which would have marked it the account's,
+ * may not have been come by since. Such a vault is the account's own unless
+ * the chain says there is no such account: only then does it go, and the
+ * key with it. Where the chain cannot be asked it stays, and is opened as
+ * any vault is.
+ */
+const mayStartAgain = async (): Promise<boolean> => {
+    if (!(await keepsAccountKey(account))) return true;
+    const record = await store.load(await idOf(account));
+    if (!record?.provisional) return true;
+    const noSuchAccount = await readRecord(account).then(
+        (found) => found === undefined,
+        () => false,
+    );
+    if (noSuchAccount) await forgetAccountKey(account);
+    return noSuchAccount;
+};
+
+/**
+ * A NEW ACCOUNT ON ITS WAY INTO AN APP: the sign-up was begun from the
+ * app's entering page, whose request of the vault's frame came with the
+ * visitor (`enter`), for the app the sign-in page names (`app`). The vault
+ * and the passkey are this visit's, so what the vault's own page would do
+ * when the visitor reached it after the account is created (enter/page.ts)
+ * is done now, and that visit is not made: the account's signing key, which
+ * for a new account is the first of each kind, is put in the vault's key
+ * store, and the grant for the app's pages is made and sealed to the
+ * request. Nothing is asked: making an account on the way into an app is
+ * the visitor's own act, and the passkey they have just made is their word
+ * for it. The sign-in page gets the sealed grant in the fragment and passes
+ * it on once the account exists; if the account is not created, it is
+ * dropped, and opens nothing for any other name (the name is inside it).
+ *
+ * Only for a vault this visit made (the caller), where no signing key was
+ * kept for the name before: anything else is left to the vault's own page,
+ * which checks what it finds. Returns nothing where no grant is wanted or
+ * one could not be made; the visitor then goes by the vault's page as ever.
+ */
+const grantForNew = async (unlocked: Unlocked): Promise<string | undefined> => {
+    const app = query.get("app") ?? "";
+    const request = decodeRequest(query.get("enter"));
+    if (!request || request.shared || !ACCOUNT_NAME.test(app) || app === "vault" || app === "supervisor") return undefined;
+    if (await keepsAccountKey(account)) return undefined;
+    let v: Uint8Array | undefined;
+    try {
+        v = await store.recall(await idOf(account));
+        if (!v) return undefined;
+        await keepActiveKey(unlocked, account, 0n, 0n);
+        screen("One moment", `Preparing ${account}'s keys for ${app}.${rootName}.`, true);
+        return await grantFor(v, request, account, app);
+    } catch (e) {
+        // (The node did not take the sealed one-time key, or the key could
+        // not be kept: nothing is handed over another way.)
+        console.warn("The keys were not made ready for the app's pages:", e);
+        return undefined;
+    } finally {
+        v?.fill(0);
+    }
 };
 
 const withExisting = async () => {

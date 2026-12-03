@@ -77,6 +77,7 @@ import {
     fetchChainId,
     discardPasskey,
     fromB64Url,
+    type SealedGrant,
     makePasskey,
     takeReturn,
     warmForLogIn,
@@ -366,9 +367,9 @@ const signupEnv = (): SignupEnv => ({
     forgetPasskey: forgetPasskeyHint,
     // The end of a sign-up: the visitor made this account, on their way to this app, just now.
     // The vault's own page takes that as their choice and does not ask again (`tellVaultChosen`).
-    enterApp: async (session, name) => {
+    enterApp: async (session, name, grant) => {
         await tellVaultChosen(destination.app, name);
-        await enterApp(session, name, true);
+        await enterApp(session, name, true, grant);
     },
     firstScreen: (notice) => {
         if (notice) window.sessionStorage.setItem(SAY_ONCE_KEY, notice);
@@ -601,7 +602,7 @@ const resolveAppOrigin = async (app: string): Promise<string> => {
  * network-wide identity that usage is counted under is set, and the app's
  * own session is left as it is.
  */
-const submitSession = async (session: GuestSession, visitorOnly = false, account?: string) => {
+const submitSession = async (session: GuestSession, visitorOnly = false, account?: string, grant?: SealedGrant) => {
     // THROUGH THE VAULT'S OWN PAGE FIRST, in a browser where the vault's
     // frame in this page does not see the vault's own storage (it keeps a
     // framed origin's storage apart per site: gofractally/psibase#2376).
@@ -637,6 +638,20 @@ const submitSession = async (session: GuestSession, visitorOnly = false, account
             }
         } else {
             window.sessionStorage.removeItem(TRIED_KEY);
+        }
+        // A NEW ACCOUNT, whose passkey was made on the way here from this
+        // app's entering page: the vault's passkey page made the app's pages
+        // their keys in that visit (signup.ts, passkey.ts `makePasskey`),
+        // sealed to the request this page was opened with. The vault's own
+        // page has nothing left to do, and the last step is made now. Only
+        // for the account and the app the grant was asked for: anything
+        // else, and the visitor goes by the vault's page as ever, where the
+        // grant is made anew. (If the sealed one-time key is no longer with
+        // the node when the frame asks, the entering page sends the visitor
+        // round once more, and that round goes by the vault's page too.)
+        if (grant && grant.account === account && grant.app === destination.app && fromEnteringPage()) {
+            await postSession(session, visitorOnly, grant.sealed);
+            return;
         }
         const record = await fetchRecord(siblingOrigin("auth-sig"), account, session.token).catch(() => undefined);
         window.sessionStorage.setItem(
@@ -862,6 +877,8 @@ const enterApp = async (
     session: GuestSession,
     account: string | undefined,
     signedIn = false,
+    /** A new account's keys for the app's pages, made ready by the vault with its passkey (signup.ts). */
+    grant?: SealedGrant,
 ) => {
     if (!account) {
         go("account");
@@ -873,7 +890,7 @@ const enterApp = async (
     // and each keeps its own until it is switched there
     // (gofractally/psibase#2328).
     rememberChoice(destination.app, account);
-    await submitSession(session, true, account);
+    await submitSession(session, true, account, grant);
 };
 
 /**

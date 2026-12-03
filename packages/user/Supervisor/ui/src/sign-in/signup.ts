@@ -26,7 +26,7 @@
 // provider sign-in to it. It ends (the token is forgotten) when the account
 // is made, when the sign-up is left, when the visitor signs out, and with
 // the tab.
-import { enterParams } from "./enter";
+import { enterParams, newAccountParams } from "./enter";
 import { secp256k1 } from "@noble/curves/secp256k1";
 import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex, concatBytes, utf8ToBytes } from "@noble/hashes/utils";
@@ -48,6 +48,7 @@ import {
     Cancelled,
     type Resume,
     type Returned,
+    type SealedGrant,
     type Unlocked,
     accountKeys,
     canDiscardPasskey,
@@ -155,8 +156,12 @@ export interface SignupEnv {
     /** The passkey this browser last used (base64url id), if it remembers one. */
     rememberedPasskey: () => string | undefined;
     forgetPasskey: () => void;
-    /** Leaves for the app as `name`, which is already signed in to it. */
-    enterApp: (session: GuestSession, name: string) => Promise<void>;
+    /**
+     * Leaves for the app as `name`, which is already signed in to it.
+     * `grant`: the keys the vault made ready for the app's pages when it
+     * made the passkey.
+     */
+    enterApp: (session: GuestSession, name: string, grant?: SealedGrant) => Promise<void>;
     /** Back to the first screen, saying `notice` there once. */
     firstScreen: (notice?: string) => void;
     /** The account exists and is the visitor's: the first screen logs in to it. */
@@ -373,7 +378,11 @@ export const runSignupStep = async (env: SignupEnv, back?: Returned) => {
                 return await create(name, await readPasskey(fromB64Url(have), resume, false, name));
             }
             env.working("Creating your passkey", "Follow the prompt from your device.");
-            await makePasskey(name, { isNew: true, fresh: false }, resume);
+            // (On the way into an app from its entering page, the vault makes
+            // the app's pages their keys in that same visit. Not where this
+            // page is in a frame: the last step is another one there.)
+            const entering = window.top === window ? newAccountParams(params, env.app()) : {};
+            await makePasskey(name, { isNew: true, fresh: false, entering }, resume);
         } catch (e) {
             showName(e instanceof Cancelled ? undefined : e instanceof Error ? e.message : "Something went wrong. Try again.");
         }
@@ -394,7 +403,7 @@ export const runSignupStep = async (env: SignupEnv, back?: Returned) => {
     };
 
     /** The passkey for `name` is made: the account is created with its keys, and entered. */
-    const create = async (name: string, unlocked: Unlocked) => {
+    const create = async (name: string, unlocked: Unlocked, grant?: SealedGrant) => {
         try {
             env.working("Creating your account", `Reserving ${name}`);
             // Which passkey was made for the name, so that if this page
@@ -462,7 +471,9 @@ export const runSignupStep = async (env: SignupEnv, back?: Returned) => {
             $("done-detail").textContent = `You're ${name} now`;
             env.show("done");
             await new Promise((r) => setTimeout(r, 900));
-            await env.enterApp(session, name);
+            // (`grant` is for this name only. Where the account was not
+            // created this is not reached, and it is dropped with this call.)
+            await env.enterApp(session, name, grant?.account === name ? grant : undefined);
         } catch (e) {
             showName(e instanceof Error ? e.message : "Something went wrong. Try again.");
         } finally {
@@ -545,7 +556,7 @@ export const runSignupStep = async (env: SignupEnv, back?: Returned) => {
             }
         }
         if (back?.resume.kind === "signup") {
-            if (back.unlocked) return await create(back.resume.name, back.unlocked);
+            if (back.unlocked) return await create(back.resume.name, back.unlocked, back.grant);
             return showName(
                 back.error instanceof Cancelled ? undefined : (back.error?.message ?? "Something went wrong. Try again."),
             );

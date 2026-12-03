@@ -62,3 +62,16 @@ export const vaultPageAddress = (
         return: to.back,
     })}`;
 };
+
+/**
+ * What the vault's passkey page is told when a NEW account's passkey is made
+ * on the way into `app` from its entering page: the app and the request, as
+ * it came. The vault then makes the app's pages their keys in that visit
+ * (the sealed grant comes back in the fragment: passkey.ts `takeReturn`),
+ * and its own page is not visited after the account is created. Nothing
+ * where this page was not opened from an entering page.
+ */
+export const newAccountParams = (from: URLSearchParams, app: string): Record<string, string> => {
+    const enter = from.get("enter");
+    return enter ? { app, enter } : {};
+};

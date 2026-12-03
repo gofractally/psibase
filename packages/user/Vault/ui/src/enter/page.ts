@@ -46,19 +46,17 @@
 import { bytesToHex } from "@noble/hashes/utils";
 
 import { keyId, readRecord, sameKey } from "../cli-login/chain-record";
-import { serviceSecret, settingsKey, stateKey } from "../derive";
-import { accountKeyEpoch, accountKeyPublicId, forgetAccountKey, keepsAccountKey, signingKeyForGrant } from "../keystore";
+import { accountKeyEpoch, accountKeyPublicId, forgetAccountKey, keepsAccountKey } from "../keystore";
 import { take as takeHeld } from "../passkey/held";
 import { accountOfUserId, toB64Url } from "../passkey/labels";
 import { adopt } from "../passkey/ops";
 import { chainId, idOf, rootHost } from "../session";
 import * as store from "../store";
-import { put } from "../transit";
 import { takeChosen } from "./chosen";
-import { epochs, presentEpoch } from "./epoch";
-import { MAX_SEALED_TEXT, encodeGrant } from "./grant";
+import { epochs } from "./epoch";
 import { enteredByGroup } from "./groups";
-import { decodeRequest, sealFor } from "./transport";
+import { grantFor } from "./make-grant";
+import { decodeRequest } from "./transport";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const query = new URLSearchParams(location.search);
@@ -215,7 +213,14 @@ const ownCopy = async (): Promise<Uint8Array | undefined> => {
     const chain = await readRecord(account).catch(() => undefined);
     const keptId = await accountKeyPublicId(account);
     if (chain && keptId !== undefined && keptId !== safeKeyId(chain.active.key)) await forgetAccountKey(account);
-    if (record && v && (await keepsAccountKey(account))) return v;
+    if (record && v && (await keepsAccountKey(account))) {
+        // A vault made with a new account's passkey, whose keys went to the
+        // app the account was made for in that same visit (passkey/page.ts):
+        // this page was not come by then. The chain names the key kept
+        // beside it, so the account exists and the vault is its own.
+        if (record.provisional && chain && keptId !== undefined && keptId === safeKeyId(chain.active.key)) await store.confirm(id);
+        return v;
+    }
     v?.fill(0);
     // Not here, or not whole: from what the account's passkey unlocked.
     const handle = query.get("pk");
@@ -284,55 +289,6 @@ const ownCopy = async (): Promise<Uint8Array | undefined> => {
     return opened;
 };
 
-/** Step 2: the grant for `app`'s pages, sealed to the frame that asked. Returns the sealed grant's text. */
-const grantFor = async (v: Uint8Array, request: NonNullable<ReturnType<typeof decodeRequest>>): Promise<string> => {
-    const chain = await chainId();
-    const chainHex = bytesToHex(chain);
-    const scope = { chainId: chain, account };
-    const signingKey = await signingKeyForGrant(account);
-    if (!signingKey) throw new Error(`This browser's vault has no signing key for ${account}.`);
-    const vs = serviceSecret(v, scope, app);
-    const partitionId = `partition:${chainHex}:${account}:${app}`;
-    // The partition secret: the same for as long as this browser's vault
-    // knows the app's partition, so that what the frame there asks of this
-    // page later can be told from a forgery (page.ts).
-    const partition =
-        (await store.getRecord<{ id: string; secret: Uint8Array }>(partitionId)) ??
-        ({ id: partitionId, secret: crypto.getRandomValues(new Uint8Array(32)) } as { id: string; secret: Uint8Array });
-    await store.putRecord(partition);
-    const contents = await store.readContents(await idOf(account), stateKey(v, scope));
-    const own = <T>(all: Record<string, T> | undefined): [string, T][] =>
-        Object.entries(all ?? {})
-            .filter(([k]) => k.startsWith(`${app}\n`))
-            .map(([k, value]) => [k.slice(app.length + 1), value]);
-    const hex = (s: string) => Uint8Array.from(s.match(/../g) ?? [], (b) => parseInt(b, 16));
-    const plain = encodeGrant({
-        chainId: chain,
-        account,
-        app,
-        epoch: presentEpoch(account),
-        time: Math.floor(Date.now() / 1000),
-        partitionSecret: partition.secret,
-        signingKey,
-        serviceSecret: vs,
-        settingsKey: settingsKey(vs, scope, app),
-        imported: Object.fromEntries(own(contents.imported)),
-        erasable: Object.fromEntries(own(contents.erasable).map(([k, e]) => [k, hex(e)])),
-    });
-    try {
-        const sealed = await sealFor(request, "grant", app, plain);
-        if (sealed.message.length > MAX_SEALED_TEXT) throw new Error("What this app keeps in the vault is more than can be handed to its pages at once.");
-        // The sealed one-time key, left with the node for the frame: it is
-        // sent before the visitor is, so it is there when the frame asks.
-        await put("key", sealed.key);
-        return sealed.message;
-    } finally {
-        plain.fill(0);
-        signingKey.secret.fill(0);
-        vs.fill(0);
-    }
-};
-
 const start = async () => {
     $("brand-host").textContent = location.hostname;
     document.title = `Vault · ${rootName}`;
@@ -373,7 +329,7 @@ const start = async () => {
         screen("One moment", `Preparing ${account}'s keys for ${appHost}.`, true);
         let sealed: string | undefined;
         try {
-            sealed = await grantFor(v, request);
+            sealed = await grantFor(v, request, account, app);
         } catch (e) {
             // The keys could not be handed over (the node did not take the
             // sealed one-time key, or there is more than fits). Nothing is
