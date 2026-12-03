@@ -30,6 +30,8 @@ import {
     screenFor,
     sender,
     siteOf,
+    standingLabel,
+    standingOffer,
     standingWords,
     switchFirst,
 } from "./ask";
@@ -50,6 +52,11 @@ type Methods = {
     request: { args: { id: string }; result: Requested };
     /** The user's decision; answers the path to go back to on the asking app's site. */
     decide: { args: { id: string; allow: boolean }; result: { back: string } };
+    /** Approves, and gives a standing permission with these limits. See STANDING_FROM_THIS_PAGE. */
+    decide_standing: {
+        args: { id: string; each: string; total: string; days: number };
+        result: { back: string };
+    };
     token: { args: { id: number }; result: TokenInfo | null };
     balances: {
         args: { page: Page };
@@ -71,6 +78,16 @@ type Events = {
 // what this switch is for. The plugin says which approval is the first
 // (`first_time`); this page never works it out.
 const CAUTION_ON_FIRST_APPROVAL = false;
+
+// THE STANDING PERMISSION. An app may ask, with a payment, to make the like
+// in future without asking (`standing`: the limits it proposes). Off: the
+// page says that it was asked and that it is not given here, and approves
+// the one payment. The owner: "the last step is the settings to remember..
+// until that process is ready the plugin simply asks user every time". On
+// (the step that brings those settings turns it on): the proposal is shown
+// with a second button that gives it as proposed. Limits of the user's own
+// choosing belong to that step too; nothing here offers them.
+const STANDING_FROM_THIS_PAGE = false;
 
 const plugin = clientPlugin<Methods, Events>();
 const id = requestId(window.location.search);
@@ -172,7 +189,8 @@ const drawDecide = (ask: Asking) => {
     show("left", left ? [left.text] : []);
     $("left").className = left && !left.enough ? "bad" : "";
     put($("history"), historyWords(ask));
-    show("standing", standingWords(ask));
+    const offered = STANDING_FROM_THIS_PAGE && !!ask.standing;
+    show("standing", offered ? standingOffer(ask) : standingWords(ask));
     show(
         "caution",
         CAUTION_ON_FIRST_APPROVAL && ask.first_time
@@ -186,6 +204,10 @@ const drawDecide = (ask: Asking) => {
     const approve = $<HTMLButtonElement>("approve");
     approve.textContent = approveLabel(ask);
     approve.disabled = pressing || (!!left && !left.enough);
+    const also = $<HTMLButtonElement>("approve-also");
+    also.hidden = !offered;
+    also.textContent = offered ? standingLabel(ask) : "";
+    also.disabled = approve.disabled;
     $<HTMLButtonElement>("decline").disabled = pressing;
     const minutes = minutesLeft(ask, now());
     $("time").textContent =
@@ -383,16 +405,22 @@ const read = async () => {
 
 // ------------------------------------------------------------- deciding
 
-const decide = (allow: boolean) => {
+const decide = (allow: boolean, standing = false) => {
     if (!id || pressing) return;
+    const deciding = asked;
+    // The limits given are those the record proposes: read from it at the press.
+    const limits =
+        standing && STANDING_FROM_THIS_PAGE ? deciding?.standing : undefined;
+    if (standing && !limits) return;
     pressing = true;
     const status = $("status");
     status.className = "";
     status.textContent = allow ? "Approving" : "Declining";
     if (asked) drawDecide(asked);
-    const deciding = asked;
-    plugin
-        .call("decide", { id, allow })
+    (limits
+        ? plugin.call("decide_standing", { id, ...limits })
+        : plugin.call("decide", { id, allow })
+    )
         .then(({ back }) => {
             // The plugin recorded the decision and says where the asking
             // app wants the user back: there, if it is on that app's site.
@@ -413,6 +441,7 @@ const decide = (allow: boolean) => {
         });
 };
 $("approve").addEventListener("click", () => decide(true));
+$("approve-also").addEventListener("click", () => decide(true, true));
 $("decline").addEventListener("click", () => decide(false));
 
 // --------------------------------------------------------------- wiring

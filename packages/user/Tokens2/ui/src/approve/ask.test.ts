@@ -19,6 +19,8 @@ import {
     requestUser,
     screenFor,
     sender,
+    standingLabel,
+    standingOffer,
     standingWords,
     switchFirst,
 } from "./ask";
@@ -362,6 +364,30 @@ describe("what else was asked", () => {
             ),
         ).toBe(
             "@exchange also asked to make payments like this one without asking again. That is not given here: you approve this one payment.",
+        );
+    });
+});
+
+describe("what else was asked, where the page may give it", () => {
+    it("is the app's proposal in words, and a button of its own", () => {
+        expect(standingOffer(deposit())).toEqual([]);
+        const asked = deposit({
+            standing: { each: "5.0000", total: "50.0000", days: 30 },
+        });
+        expect(plain(standingOffer(asked))).toBe(
+            "@exchange also asks to make payments like this one without asking again: up to 5.0000 PSI each, and 50.0000 PSI in any 30 days.",
+        );
+        expect(
+            plain(
+                standingOffer(
+                    deposit({
+                        standing: { each: "1.0000", total: "2.0000", days: 1 },
+                    }),
+                ),
+            ),
+        ).toContain("2.0000 PSI in any one day.");
+        expect(standingLabel(asked)).toBe(
+            "Approve, and allow @exchange this in future",
         );
     });
 });
