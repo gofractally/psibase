@@ -114,16 +114,25 @@ struct TempDatabase
 template <typename Node>
 struct TestNode
 {
+   // database: the database of a node that was destroyed, to start it
+   // again. consensusRecord: where the node keeps what its producer has
+   // signed (psinode always has such a file; without one nothing is kept).
    TestNode(boost::asio::io_context&         ctx,
             psibase::AccountNumber           producer,
-            std::shared_ptr<psibase::Prover> prover = std::make_shared<psibase::CompoundProver>())
-       : system(db.getSystemContext()), node(ctx, system.get(), std::move(prover))
+            std::shared_ptr<psibase::Prover> prover = std::make_shared<psibase::CompoundProver>(),
+            TempDatabase                     database        = {},
+            const std::filesystem::path&     consensusRecord = {})
+       : db(std::move(database)),
+         system(db.getSystemContext()),
+         node(ctx, system.get(), std::move(prover))
    {
       auto attr = boost::log::attributes::constant(producer.str());
       node.chain().getBlockLogger().add_attribute("Host", attr);
       node.chain().getLogger().add_attribute("Host", attr);
       node.consensus().logger.add_attribute("Host", attr);
       node.network().logger.add_attribute("Host", attr);
+      if (!consensusRecord.empty())
+         node.open_consensus_record(consensusRecord);
       node.set_producer_id(producer);
       node.load_producers();
       WasmMemoryCache::instance().init(*system);
@@ -422,6 +431,10 @@ TestBlock makeBlock(const BlockArg&                   info,
 psibase::net::BlockConfirm makeBlockConfirm(const BlockArg&                      committed,
                                             const std::vector<std::string_view>& prods,
                                             const std::vector<std::string_view>& next_prods);
+
+// Another block of the same producer, view and height as `block`, with a
+// greater id (the block that fork choice prefers of the two)
+TestBlock makeSibling(const TestBlock& block);
 
 SignedMessage<PrepareMessage> makePrepare(const BlockMessage& block, std::string_view producer);
 SignedMessage<CommitMessage>  makeCommit(const BlockMessage& block, std::string_view producer);
