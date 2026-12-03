@@ -916,6 +916,9 @@ const receipt = await tokens.call("send", { token: 1, to: "bob", amount: "1.5000
 - **An app without `/client-plugin.wasm`** gets the state `stale` with the reason "no client
   plugin", and every call fails as `unavailable`. Nothing else on the page is affected: the
   legacy supervisor and its plugins work beside the host, in the same frame.
+  A 404 is the ONLY answer that means "this app has no client plugin": a refused token (401,
+  403) asks the frames for the token again and the page is served again when it is renewed,
+  and any other answer fails the load and says its status (`host/deps.ts`, `loadPlugin`).
 - **A page that uses only `clientPlugin()` loads none of the legacy supervisor** until its
   first transaction (the host-only frame, under "The hosts"). A page that uses both asks for
   the legacy supervisor (`getSupervisor()`) BEFORE `clientPlugin()`: then they share one
