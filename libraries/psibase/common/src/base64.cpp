@@ -182,3 +182,19 @@ std::string psibase::fromBase64Url(std::string_view s)
    check(okay, "Invalid base64url encoding");
    return result;
 }
+
+std::optional<std::string> psibase::tryFromBase64Url(std::string_view s)
+{
+   for (char ch : s)
+      if (base64url_invtab[static_cast<unsigned char>(ch)] == -1)
+         return std::nullopt;
+   std::string result;
+   result.reserve(s.size() * 3 / 4);
+   bool okay = ::transcode<6, 8, false>(
+       s | std::ranges::views::transform(
+               [](char ch) { return base64url_invtab[static_cast<unsigned char>(ch)]; }),
+       [&](unsigned ch) { result.push_back(static_cast<char>(ch)); });
+   if (!okay)
+      return std::nullopt;
+   return result;
+}

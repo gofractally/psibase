@@ -17,4 +17,7 @@ namespace psibase
    // base64url, no padding
    std::string toBase64Url(std::string_view s);
    std::string fromBase64Url(std::string_view s);
+   // As fromBase64Url, for text that came from outside: nothing when it is
+   // not base64url, where fromBase64Url aborts.
+   std::optional<std::string> tryFromBase64Url(std::string_view s);
 }  // namespace psibase

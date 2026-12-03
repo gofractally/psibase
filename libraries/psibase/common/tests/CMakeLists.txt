@@ -5,6 +5,7 @@ if(DEFINED IS_NATIVE)
     find_package(Threads REQUIRED)
     add_executable(psibase-common-tests
         name.cpp
+        token.cpp
         wif.cpp
     )
     # wif.cpp reads the vectors that the Rust, TypeScript and Python tests
