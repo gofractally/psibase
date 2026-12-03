@@ -348,7 +348,16 @@ const expect = (cond, text) => {
  * on a network that lets a signed-out visitor in, at the app), with its document loaded.
  */
 const loggedOutSettled = async (p = page) => {
-    await p.waitForURL((u) => !u.searchParams.has("intent"), { waitUntil: "load", timeout: 60000 });
+    // (On its way the tab passes the app's `/common/accept-session`, which has no `intent` either and is not where it stays.)
+    await p.waitForURL((u) => !u.searchParams.has("intent") && u.pathname !== "/common/accept-session", { waitUntil: "load", timeout: 60000 });
+    // Arrived: the address is the same at three looks a quarter of a second apart, and its document is loaded.
+    // (A `goto` made before that lands on a page the tab then leaves by itself: a click there is a click on another page.)
+    for (let same = 0, last = p.url(), looks = 0; same < 2 && looks < 80; ++looks) {
+        await p.waitForTimeout(250);
+        same = p.url() === last ? same + 1 : 0;
+        last = p.url();
+    }
+    await p.waitForLoadState("load", { timeout: 60000 }).catch(() => undefined);
 };
 /**
  * `goto`, for a tab that may still be moving by itself: a navigation of the page's own that ends ours is waited
@@ -1246,12 +1255,50 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 return `the one record added: [${own}]; the payment: ${said(result)}`;
             });
 
-            await step(`VOUCH, THE REAL CASE: a page of ANOTHER app (${OTHER}) has the shop's plugin say vouch("${OTHER}"): a standing permission of the shop is given in a page of the shop, so it is refused and nothing is recorded`, async () => {
+            await step(`A SIGN-IN RENEWED IS NOT A LOSS: the wallet and the shop have each been logged out and entered again (the node retired each one's token: whichever of them the host holds, nobody told it). A page of a THIRD app (${OTHER}) then opens: its plugin's file is refused once, the frames state a token the node takes, and the page is live; NO page is told \`stale\` or that anything was lost`, async () => {
+                // The wallet was logged out and entered again above. Now the shop: so the token the host
+                // holds (the one a frame stated; it has one for all its user's apps) is retired for certain.
+                await page.bringToFront();
+                await page.goto(`${SIGN_IN_PAGE}?step=account&intent=guest&app=${SHOP}&path=${encodeURIComponent("/")}`);
+                await loggedOutSettled();
+                await shopTab.waitForFunction(() => window.plugin.state().user === "" && window.plugin.state().session !== 0, null, { timeout: 30000 });
+                await enter(SHOP, HARNESS_PATH);
+                for (const tab of [walletTab, shopTab])
+                    await tab.waitForFunction((u) => window.plugin.state().user === u && window.plugin.state().status === "live", A, { timeout: 30000 });
                 await putOnChain(OTHER);
                 await enter(OTHER, HARNESS_PATH);
+                // What the node answers from here on (its own log, where this script is told the chain's directory).
+                const nodeLog = process.env.CHAIN_DIR ? path.join(process.env.CHAIN_DIR, "node.log") : undefined;
+                const logged = nodeLog ? fs.readFileSync(nodeLog, "utf8").length : 0;
+                // (Every state a page is told is kept by the harness, in order: `window.states`.)
+                const told = await Promise.all([walletTab, shopTab].map((tab) => tab.evaluate(() => window.states.length)));
+                const inWords = () => window.states.map((s) => `${s.status}${s.reason ? ": " + s.reason : ""}`);
                 otherTab = await context.newPage();
                 watch(otherTab);
                 await harness(OTHER, otherTab);
+                await otherTab.waitForFunction((u) => window.plugin.state().user === u && window.plugin.state().status === "live", A, { timeout: 30000 });
+                // (Time for anything that would still be said: the socket's pause after a failure is a second.)
+                await otherTab.waitForTimeout(2500);
+                const states = {
+                    wallet: (await walletTab.evaluate(inWords)).slice(told[0]),
+                    shop: (await shopTab.evaluate(inWords)).slice(told[1]),
+                    [OTHER]: await otherTab.evaluate(inWords),
+                };
+                const answers = nodeLog
+                    ? [...fs.readFileSync(nodeLog, "utf8").slice(logged).matchAll(new RegExp(`GET ${OTHER}\\.[^ ]*/client-plugin\\.wasm (\\d+) `, "g"))].map((m) => m[1])
+                    : undefined;
+                const said = `${Object.entries(states).map(([who, list]) => `${who}: [${list.join(" | ")}]`).join("; ")}; the node answered the host's requests for ${OTHER}'s plugin: ${answers ? answers.join(", ") : "not read (no CHAIN_DIR)"}`;
+                for (const [who, list] of Object.entries(states))
+                    expect(!list.some((s) => /stale|lost|not live|not-signed-in|signed-out/.test(s)), `the page of ${who} was told a loss. ${said}`);
+                for (const tab of [walletTab, shopTab, otherTab]) expect((await tab.evaluate(() => window.plugin.state().status)) === "live", `a page is not live at the end. ${said}`);
+                // THE SEQUENCE HAPPENED: the host's first request was refused for the retired token, the second was served.
+                if (answers) expect(answers.includes("401") && answers.at(-1) === "200", `the host's token was not refused, so this run shows nothing. ${said}`);
+                return said;
+            });
+
+            await step(`VOUCH, THE REAL CASE: a page of ANOTHER app (${OTHER}) has the shop's plugin say vouch("${OTHER}"): a standing permission of the shop is given in a page of the shop, so it is refused and nothing is recorded`, async () => {
+                // (The page of the other app was opened by the step before this one.)
+                expect(!!otherTab, `the page of ${OTHER} was not opened`);
                 const other = await otherTab.evaluate(() => window.live());
                 const shop = await shopTab.evaluate(() => window.live());
                 expect(other.status === "live" && other.user === A && other.service === OTHER, `the page of ${OTHER} is ${JSON.stringify(other)}`);
