@@ -730,7 +730,6 @@ SCENARIO("Mapping a symbol to a token")
       REQUIRE(sysIssuer.setTokenConf(sysToken, Tokens::untransferable, false).succeeded());
       REQUIRE(sysIssuer.mint(sysToken, userBalance, memo).succeeded());
       REQUIRE(t.from(Tokens::service).to<Tokens>().setSysToken(sysToken).succeeded());
-      REQUIRE(t.from(Symbol::service).to<Symbol>().sellLength(3, 10000000, 24, 5000).succeeded());
       sysIssuer.credit(sysToken, alice, userBalance, memo);
 
       // Mint a second token
@@ -740,11 +739,12 @@ SCENARIO("Mapping a symbol to a token")
 
       auto symbolCtx = t.from("symbol"_a);
 
-      // Purchase the symbol and claim the owner NFT
-      auto symbolCost = alice.to<Symbol>().getPrice(3).returnVal();
-      aliceTokens.credit(sysToken, Symbol::service, symbolCost, memo);
+      // The symbol service makes a symbol for alice, and she claims the
+      // owner NFT. (A symbol is no longer BOUGHT through this ledger: the
+      // symbol service bills in the new one, gofractally/psibase#2375.
+      // What is tested here is the mapping, which needs only a symbol.)
       auto symbolId = "abc"_a;
-      auto create   = alice.to<Symbol>().create(symbolId);
+      auto create   = t.from(Symbol::service).to<Symbol>().admin_create(symbolId, alice);
       CHECK(create.succeeded());
       auto symbolRecord = alice.to<Symbol>().getSymbol(symbolId).returnVal();
       auto nftId        = symbolRecord.ownerNft;
@@ -806,9 +806,8 @@ SCENARIO("Mapping a symbol to a token")
 
          THEN("Alice may not map a new symbol to the same token")
          {
-            CHECK(aliceTokens.credit(sysToken, Symbol::service, symbolCost, memo).succeeded());
             auto newSymbol = "bcd"_a;
-            alice.to<Symbol>().create(newSymbol);
+            t.from(Symbol::service).to<Symbol>().admin_create(newSymbol, alice);
             auto newNft = alice.to<Symbol>().getSymbol(newSymbol).returnVal().ownerNft;
             CHECK(alice.to<Nft>().debit(newNft, memo).succeeded());
 
