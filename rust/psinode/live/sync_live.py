@@ -1698,6 +1698,45 @@ class Live(cc.Capture):
                        % (tag, best and best[2][:16], best and best[0], record and record['term']))
             irreversible_advances('%s, restarted' % tag, which)
 
+        def kill_cpp_producer(label, which):
+            """BFT, with a C++ node that keeps a consensus record
+            (--cpp-kill): a C++ producer that does not lead is killed with
+            SIGKILL at a random moment of a round and restarted. It has no
+            crash point and does not log what it signs, so its record is
+            compared with what the other nodes received from it: the block
+            its record gives back as confirmed is the last block they saw
+            it prepare or commit, or a later one."""
+            lead = leader()
+            victims = [nodes[x] for x in which if x.startswith('c') and nodes[x] is not lead and self.running(nodes[x])]
+            if not victims:
+                return
+            victim = victims[0]
+            tag = '%s: the C++ producer %s killed mid-round' % (label, victim.hostname)
+            time.sleep(rng.uniform(0.0, 1.0))
+            victim.child.kill()
+            victim.child.wait()
+            seen = []
+            for other in everyone:
+                if other is not victim:
+                    seen += re.findall(r'Received message: (?:prepare|commit): id=([0-9A-F]{64}) producer=%s\b' % victim.hostname,
+                                       self.node_log(other))
+            last = max(seen, key=lambda i: int(i[:8], 16)) if seen else None
+            offset = log_size(victim)
+            self.step('restart %s after SIGKILL' % victim.hostname, lambda: self.start_node(victim, hub), required=True)
+            ok = blocks(4, '%s, restarted' % tag)
+            caught = self.step('%s catches up after SIGKILL' % victim.hostname,
+                               lambda: self.wait_head(victim, self.head(hub)['blockNum'], timeout=180)) is not None
+            record = restored(log_from(victim, offset))
+            crashes.append({'set': label, 'node': victim.hostname, 'after': 'SIGKILL mid-round', 'killed': True,
+                            'last_signed': last, 'restored': record})
+            good = record is not None and last is not None and (
+                record['confirmed'] == last or int(record['confirmed'][:8], 16) > int(last[:8], 16))
+            self.check(good and ok and caught,
+                       '%s (the last block the others saw it sign for: %s, block %s); restarted, its record gave back term %s and block %s (%s) as confirmed; the chain went on and it caught up'
+                       % (tag, last and last[:16], last and int(last[:8], 16), record and record['term'],
+                          record and int(record['confirmed'][:8], 16), record and record['confirmed'][:16]))
+            irreversible_advances('%s, restarted' % tag, which)
+
         def crash_after_voting(label, which):
             """CFT: a Rust producer is killed right after its first vote of
             a life (for a candidate, or for itself when it asks for votes)
@@ -1803,6 +1842,8 @@ class Live(cc.Capture):
             if algorithm == 'bft' and 'bft' in crash_points:
                 crash_after_signing(label, which, 'prepare')
                 crash_after_signing(label, which, 'commit')
+            if algorithm == 'bft' and self.args.cpp_kill:
+                kill_cpp_producer(label, which)
             if algorithm == 'cft' and 'cft' in crash_points:
                 crash_after_voting(label, which)
             for round_ in range(stops):
@@ -1958,6 +1999,9 @@ class Live(cc.Capture):
                        '%s (%s): %d state checksums verified against the producers\' signatures, 0 consensus failures'
                        % (n.hostname, 'Rust' if rust else 'C++', verified))
             if not rust:
+                restores = len(re.findall(r'Restored consensus record of ', log))
+                if restores:
+                    self.note('%s: its consensus record was read back at %d starts' % (n.hostname, restores))
                 lines = complaints[n.hostname]
                 p2p = [line for line in lines if '[p2p]' in line or '[peer ' in line or '[consensus]' in line or '[block]' in line or '[chain]' in line]
                 # Known, and of the C++ router: an envelope that carries a
@@ -3918,6 +3962,8 @@ def main():
     parser.add_argument('--snapshot-follow', type=int, default=70, help='snapshot: seconds of following after the snapshots are loaded')
     parser.add_argument('--no-through', action='store_true', help='single: without the C++ node that syncs through a Rust node')
     parser.add_argument('--no-aux', action='store_true', help='cluster: without the pair of followers behind proof-rewriting relays')
+    parser.add_argument('--cpp-kill', action='store_true',
+                        help='produce-bft: also SIGKILL a C++ producer mid-round and compare its consensus record with what the others saw it sign (needs a C++ node that keeps the record)')
     parser.add_argument('--no-crash-points', action='store_true',
                         help='produce-cft, produce-bft: without the kills right after a vote / a prepare / a commit')
     parser.add_argument('--bft-sets', default='cft0,bft1,bft2,bft3,cft9',

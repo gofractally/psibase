@@ -12,10 +12,10 @@
 //! conflicts with it in the same term, whatever the other producers send;
 //! in a later term it follows the leader's view change onto the other fork.
 //!
-//! What the same node does after a restart is tested live
-//! (`live/sync_live.py --phase produce-bft`, which kills a producer mid-round):
-//! nothing of this is persisted, in the C++ or here (NOTES.md,
-//! "Production").
+//! What the same node does after a restart is in `consensus_record.rs`
+//! (the producer keeps a record of what it signed) and is tested live
+//! (`live/sync_live.py --phase produce-bft`, which kills a producer right
+//! after a prepare and after a commit).
 
 mod common;
 
