@@ -511,11 +511,11 @@ def tour(terminal, what):
     # (A screen is whole when its last row is the one that goes with it:
     # rows are written from the top.)
     def in_wallet(s):
-        return 'SPENDABLE' in s.text() and 'Your apps' not in s.text() and s.row(0).startswith(' clpsi  tokens2 │ %s' % name) \
+        return 'KEPT BY' in s.text() and 'Your apps' not in s.text() and s.row(0).startswith(' clpsi  tokens2 │ %s' % name) \
             and 'Esc back  F1 or ^G home  Ctrl-C leaves' in s.row(s.rows - 1)
 
     def at_home(s):
-        return 'Your apps' in s.text() and '▸ 1  Wallet' in s.text() and 'SPENDABLE' not in s.text() and s.row(0).startswith(' clpsi  www │ %s' % name) \
+        return 'Your apps' in s.text() and '▸ 1  Wallet' in s.text() and 'KEPT BY' not in s.text() and s.row(0).startswith(' clpsi  www │ %s' % name) \
             and 'F1 back to tokens2  Ctrl-C leaves' in s.row(s.rows - 1)
 
     terminal.send(b'\r')
@@ -653,7 +653,7 @@ def p3_nobodys_terminal(bob, broker, transcripts):
     b.send(b'\x1b[A')
     b.until(lambda s: '▸ 1  Wallet' in s.text(), 'and again')
     b.send(b'\r')
-    b.until(lambda s: 'SPENDABLE' in s.text() and re.search(r'^PSI +[0-9]', s.text(), re.M) and 'Ctrl-C leaves' in s.row(s.rows - 1), 'the wallet opens in the other terminal after the hang-up')
+    b.until(lambda s: 'KEPT BY' in s.text() and re.search(r' PSI +[0-9]', s.text()) and 'Ctrl-C leaves' in s.row(s.rows - 1), 'the wallet opens in the other terminal after the hang-up')
     check(alive(pid) and broker.pid() == pid and 'broker process of this session ended' not in b.screen.text(),
           'the other terminal keeps working (keys, the wallet opens) with the same broker process (pid %d): the hang-up was not its to hear' % pid)
     leaves(b, 'the other terminal')
@@ -688,7 +688,7 @@ def p4_an_app_that_does_not_open(bob, broker, transcripts):
     check(private[0] == 1 and private[1] == said, 'a private clpsi says the same words: %s' % (private[1] and private[1][-1][:140]))
     # The next terminal attaches to the process that stayed, and works.
     terminal = Terminal(bob, 'tokens2')
-    terminal.until(lambda s: 'SPENDABLE' in s.text() and re.search(r'^PSI +[0-9]', s.text(), re.M) and 'Ctrl-C leaves' in s.row(s.rows - 1), 'the wallet, opened by name, after the failure')
+    terminal.until(lambda s: 'KEPT BY' in s.text() and re.search(r' PSI +[0-9]', s.text()) and 'Ctrl-C leaves' in s.row(s.rows - 1), 'the wallet, opened by name, after the failure')
     check(broker.pid() == pid and broker.started() == started, 'the next terminal attaches to the same process (pid %d) and its app opens' % pid)
     leaves(terminal, 'that terminal')
     transcripts.append(terminal.screen.transcript)

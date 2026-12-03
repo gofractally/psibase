@@ -179,11 +179,10 @@ fn account<'a>(w: &Wallet, row: &api::AccountRow, group: bool) -> Row<'a> {
         Cell::from(shown.what.clone()).style(Style::new().add_modifier(Modifier::BOLD)),
         right(&shown.amount),
         Cell::from(shown.detail.clone()),
-        Cell::from(Line::from(said(&shown.status, &shown.names, w))),
     ])
 }
 
-const ACCOUNT_WIDTHS: [Constraint; 5] = [Constraint::Length(20), Constraint::Length(36), Constraint::Length(26), Constraint::Length(34), Constraint::Min(8)];
+const ACCOUNT_WIDTHS: [Constraint; 4] = [Constraint::Length(20), Constraint::Fill(3), Constraint::Length(24), Constraint::Fill(4)];
 
 fn balances(frame: &mut Frame, area: Rect, w: &Wallet) {
     let mut group = "";
@@ -196,7 +195,7 @@ fn balances(frame: &mut Frame, area: Rect, w: &Wallet) {
             account(w, row, first)
         })
         .collect();
-    let header = ["KEPT BY", "ACCOUNT", "                    AMOUNT", "", ""];
+    let header = ["KEPT BY", "ACCOUNT", "                  AMOUNT", ""];
     let empty = w.home.as_ref().map(|h| h.empty.clone()).unwrap_or_default();
     list(frame, area, &w.accounts, &empty, table(&header, rows, &ACCOUNT_WIDTHS));
 }
@@ -207,8 +206,8 @@ fn subs(frame: &mut Frame, area: Rect, w: &Wallet) {
         .iter()
         .map(|row| Row::new(vec![Cell::from(row.shown.what.clone()), Cell::from(row.token_name.clone()), right(&row.shown.amount), Cell::from(row.shown.detail.clone())]))
         .collect();
-    let widths = [Constraint::Length(34), Constraint::Length(10), Constraint::Length(26), Constraint::Min(16)];
-    let header = ["SUB-ACCOUNT", "TOKEN", "                    AMOUNT", ""];
+    let widths = [Constraint::Fill(3), Constraint::Length(10), Constraint::Length(24), Constraint::Fill(2)];
+    let header = ["SUB-ACCOUNT", "TOKEN", "                  AMOUNT", ""];
     // (What is in a sub-account is yours and is NOT in the figure of your
     // balance: it is listed beside it, once.)
     listed(
@@ -239,7 +238,7 @@ fn waiting(frame: &mut Frame, area: Rect, w: &Wallet) {
             ])
         })
         .collect();
-    let widths = [Constraint::Length(34), Constraint::Length(24), Constraint::Length(30), Constraint::Min(8)];
+    let widths = [Constraint::Fill(3), Constraint::Length(24), Constraint::Fill(3), Constraint::Fill(4)];
     let header = ["WAITS", "                  AMOUNT", "MEMO", ""];
     list(frame, area, &w.waiting, "Nothing waits: no transfer to accept, none of yours unaccepted.", table(&header, rows, &widths));
 }
@@ -264,8 +263,8 @@ fn activity(frame: &mut Frame, area: Rect, w: &Wallet) {
             ])
         })
         .collect();
-    let widths = [Constraint::Length(19), Constraint::Min(30), Constraint::Length(26), Constraint::Length(40)];
-    let header = ["WHEN", "WHAT", "                    AMOUNT", "MEMO"];
+    let widths = [Constraint::Length(19), Constraint::Fill(5), Constraint::Length(24), Constraint::Fill(3)];
+    let header = ["WHEN", "WHAT", "                  AMOUNT", "MEMO"];
     list(frame, area, &w.activity, "Nothing has happened yet.", table(&header, rows, &widths));
 }
 
@@ -632,7 +631,8 @@ fn confirm(frame: &mut Frame, area: Rect, f: &api::Form, w: &Wallet) {
 
 fn token(frame: &mut Frame, area: Rect, w: &Wallet, token: &api::TokenInfo) {
     let name = w.of_token.first().map_or_else(|| token.label(), |r| r.token_name.clone());
-    let inner = popup(frame, area, 110, 12 + 2 * w.of_token.len().min(10) as u16, &format!(" {name} "));
+    let title = if token.symbol.is_empty() { format!(" {name} ") } else { format!(" Token {name} ") };
+    let inner = popup(frame, area, 110, 12 + 3 * w.of_token.len().min(10) as u16, &title);
     // (A token's facts are its record's members, under the view's own
     // labels; what is the user's of it is the plugin's rows.)
     let mut lines = vec![
@@ -675,11 +675,12 @@ pub fn wallet(frame: &mut Frame, w: &Wallet) {
     if let Mode::Asking(asking) = &w.mode {
         return self::asking(frame, area, asking, w);
     }
-    let [tabs, status, banner, body, actions, foot] = Layout::vertical([
+    let [tabs, status, banner, body, about, actions, foot] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Min(1),
+        Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(1),
     ])
@@ -748,6 +749,26 @@ pub fn wallet(frame: &mut Frame, w: &Wallet) {
         Tab::Issuer => owned(frame, body, w),
         Tab::Permissions => permissions(frame, body, w),
         Tab::Subs => subs(frame, body, w),
+    }
+
+    // The row the selection is on, in full: a table's column cuts a
+    // sentence, this line has the screen's width.
+    let selected = match (&w.mode, w.tab) {
+        (Mode::Normal, Tab::Balances) => w.accounts.current().map(|r| &r.shown),
+        (Mode::Normal, Tab::Waiting) => w.waiting.current().map(|r| &r.shown),
+        _ => None,
+    };
+    if let Some(shown) = selected {
+        let mut spans = vec![Span::raw("  ")];
+        for part in [&shown.detail, &shown.status] {
+            if !part.is_empty() {
+                if spans.len() > 1 {
+                    spans.push(Span::styled("  ·  ", DIM));
+                }
+                spans.extend(said(part, &shown.names, w));
+            }
+        }
+        frame.render_widget(Paragraph::new(Line::from(spans)), about);
     }
 
     // What can be done to the row the selection is on: the plugin's

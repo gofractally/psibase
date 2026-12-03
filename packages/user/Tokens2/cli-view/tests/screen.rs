@@ -112,7 +112,7 @@ fn open_with(size: (u16, u16), home: &api::Home, rows: Vec<api::AccountRow>, mor
     assert_eq!(asked[0].method, "accounts");
     // A page is asked for by size: the rows there is room for; of every token.
     let asked_for = psio::from_pssz::<args::accounts>(&asked[0].body).unwrap();
-    assert_eq!((asked_for.token, asked_for.page), (0, Page::first((size.1 as u32 - 5).clamp(5, 100))));
+    assert_eq!((asked_for.token, asked_for.page), (0, Page::first((size.1 as u32 - 8).clamp(5, 100))));
     let (frame, asked) = reply(&asked[0], &page(rows, more));
     // And what other apps asked that waits for the user: nothing.
     assert_eq!(asked.len(), 1);
@@ -163,7 +163,7 @@ fn accounts_are_shown_as_the_plugin_words_them_and_an_event_reads_them_again() {
     let (_, asked) = sent();
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0].method, "accounts");
-    assert_eq!(psio::from_pssz::<args::accounts>(&asked[0].body).unwrap().page, Page::first(9));
+    assert_eq!(psio::from_pssz::<args::accounts>(&asked[0].body).unwrap().page, Page::first(6));
     let (frame, asked) = reply(&asked[0], &page(vec![balance(1, "psi", "125.0000"), balance(7, "", "3.0000")], false));
     assert!(asked.is_empty());
     let screen = frame.unwrap();
@@ -191,7 +191,7 @@ fn scrolling_to_the_end_of_a_page_asks_for_the_next() {
     }
     assert_eq!(asked.len(), 1, "moving near the end of what is loaded asks for more");
     let next = psio::from_pssz::<args::accounts>(&asked[0].body).unwrap().page;
-    assert_eq!(next, Page::after(9, "c9"));
+    assert_eq!(next, Page::after(6, "c9"));
     let (frame, _) = reply(&asked[0], &page(vec![balance(10, "", "2.0000")], false));
     assert!(!frame.unwrap().contains("more below"));
 }

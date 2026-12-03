@@ -335,7 +335,7 @@ impl Wallet {
     /// How many rows a list has room for: what a page is sized by.
     fn page_size(&self) -> u32 {
         let rows = self.screen.as_ref().map_or(24, |s| s.size().1);
-        (rows.saturating_sub(5) as u32).clamp(5, pcp::page::MAX_PAGE)
+        (rows.saturating_sub(8) as u32).clamp(5, pcp::page::MAX_PAGE)
     }
 }
 
