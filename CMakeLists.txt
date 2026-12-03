@@ -353,13 +353,16 @@ ADD_BOOK_FILES("/doc/theme/js/" "js")
 ADD_BOOK_FILES("/doc/theme/css/" "css")
 ADD_BOOK_FILES("/doc/src/_img/" "svg")
 
-file(GLOB_RECURSE doc-src ${CMAKE_CURRENT_SOURCE_DIR}/doc/src/*.md)
+# CONFIGURE_DEPENDS: a file that moved or was removed (a header's package renamed, a page
+# deleted) must not leave a configured build directory naming the old path: the build then
+# stops at once with "missing and no known rule to make it" until cmake is run again.
+file(GLOB_RECURSE doc-src CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/doc/src/*.md)
 list(APPEND doc-src ${CMAKE_CURRENT_BINARY_DIR}/doc/book.toml)
 
-file(GLOB_RECURSE doc-cpp ${CMAKE_CURRENT_SOURCE_DIR}/doc/src/development/services/cpp-service/*.cpp)
-file(GLOB_RECURSE doc-cmake doc/src/development/services/cpp-service/*/CMakeLists.txt)
-file(GLOB doc-headers libraries/psibase/common/include/psibase/*.hpp)
-file(GLOB doc-service-headers packages/*/*/include/services/*/*.hpp)
+file(GLOB_RECURSE doc-cpp CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/doc/src/development/services/cpp-service/*.cpp)
+file(GLOB_RECURSE doc-cmake CONFIGURE_DEPENDS doc/src/development/services/cpp-service/*/CMakeLists.txt)
+file(GLOB doc-headers CONFIGURE_DEPENDS libraries/psibase/common/include/psibase/*.hpp)
+file(GLOB doc-service-headers CONFIGURE_DEPENDS packages/*/*/include/services/*/*.hpp)
 add_custom_command(
     OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/book/html/index.html
     BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/book/html
