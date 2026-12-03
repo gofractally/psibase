@@ -70,7 +70,7 @@ const host = createClientPluginHost(
             }
             return (await legacySupervisor()).hostIdentity(origin);
         },
-        submit: async (origin, user, transaction) => (await legacySupervisor()).hostSubmit(origin, user, transaction),
+        submit: async (origin, user, transaction, after) => (await legacySupervisor()).hostSubmit(origin, user, transaction, after),
     },
     chainId,
 );

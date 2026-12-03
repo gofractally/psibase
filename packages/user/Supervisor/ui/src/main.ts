@@ -102,7 +102,7 @@ callHandlers.push({
             createClientPluginHost(
                 {
                     identity: (origin) => (supervisor as Supervisor).hostIdentity(origin),
-                    submit: (origin, user, transaction) => (supervisor as Supervisor).hostSubmit(origin, user, transaction),
+                    submit: (origin, user, transaction, after) => (supervisor as Supervisor).hostSubmit(origin, user, transaction, after),
                 },
                 chainIdPromise,
             ),

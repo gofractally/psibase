@@ -37,6 +37,7 @@
 //     never makes a synchronous request.
 import { Broker, type HostCall, type Outcome } from "./broker";
 import { type ConsentStores, FUEL_APP, WALLET_APP, checkSubmit, denied, readAutoFill } from "./consent";
+import { notHeld } from "./push-after";
 import { type EventSocket, type EventSocketDeps, PREPARED_MS, type SocketState, createEventSocket, failure } from "./events";
 import type { Page, TableStore, Write } from "./tables";
 import type { VouchStore } from "./vouches";
@@ -104,6 +105,13 @@ export type SubmitRequest = {
      * Whoever signs, signs for this page and for no other.
      */
     channel: Channel;
+    /**
+     * The block the push must be tried at or after (`?after=N`, push-after.ts):
+     * THE HOST's word, from its own floor, when it has not seen the node's
+     * head there yet. The node holds the push until its head is at that
+     * block. Absent: the push says none. No plugin and no page sets it.
+     */
+    after?: number;
 };
 
 export type HostDeps = {
@@ -532,20 +540,39 @@ export class ClientHost {
                 };
                 // THE CHECK, on the bytes: consent.ts. It is made again by
                 // the frame that signs and by the key store's side.
+                const send = (after: number) =>
+                    checkSubmit({ ...request, opener: call.app }, channel.app, this.deps.user, this.deps.chain, this.stores()).then(() =>
+                        this.deps.submit(after ? { ...request, after } : request),
+                    );
+                // THE FLOOR HOLDS FOR A WRITE AS FOR A READ: the node does not try this transaction while
+                // its head is below the block of the session's last applied one. Where the host has seen the
+                // head there already, it is sent as it is. Where it has not, the host does NOT wait: the push
+                // says `after=<floor>` and THE NODE holds it until its head is at that block (push-after.ts),
+                // which it knows to the moment. If the node says it would not hold it (`not-held`: it did
+                // not try it either), the host waits for the head itself (`reachedFloor`, as before there
+                // was `after`) and submits once more, with no `after`. A node that said it did not try the
+                // transaction for another reason (409) is told to the plugin in words: nothing is re-sent.
+                const after = this.floor > this.seen ? this.floor : 0;
+                const sent = after
+                    ? send(after).catch((e) => {
+                          if (!notHeld(e)) throw e;
+                          this.deps.log(`the node did not hold a push for block ${after} (${String((e as Error)?.message ?? e).slice(0, 200)}): the host waits for the block itself`);
+                          return this.reachedFloor().then(() => send(0));
+                      })
+                    : send(0);
                 return void settle(
-                    // The floor holds for a WRITE as for a read: not sent while the node's head is below it.
-                    this.reachedFloor()
-                        .then(() => checkSubmit({ ...request, opener: call.app }, channel.app, this.deps.user, this.deps.chain, this.stores()))
-                        .then(() => this.deps.submit(request))
+                    sent
                         .then(({ id, block, floor }) => {
                             // The session's floor: nothing is read below the block of its own last applied transaction.
                             // THIS BLOCK IS OF A FIRST PUSH, ALWAYS: the node names a LATER block when a transaction
                             // already applied is pushed again (gofractally/psibase#2368, item 2), and a receipt's
                             // block must not be taken from such a reply. The browser host has no path that sends a
-                            // transaction twice: it re-sends no refusal, and the key store's side refuses a second
-                            // push for one request (supervisor.ts, hostSubmit's guard: "one transaction is sent for
-                            // a client plugin's request, not two"). Whoever adds a re-send must keep the block of
-                            // the first reply that named one.
+                            // transaction that may have been TRIED twice: it re-sends no refusal but one, the
+                            // node's own word that it did not try a held push (`not-held`, above: nothing of it
+                            // was looked at, and what is submitted then is signed anew), and the key store's side
+                            // refuses a second push for one request (supervisor.ts, hostSubmit's guard: "one
+                            // transaction is sent for a client plugin's request, not two"). Whoever adds another
+                            // re-send must keep the block of the first reply that named one.
                             const whole = (n: unknown) => (Number.isSafeInteger(n) && (n as number) > 0 ? (n as number) : 0);
                             const number = whole(block);
                             const from = number || whole(floor);

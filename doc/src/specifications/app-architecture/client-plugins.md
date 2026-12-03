@@ -1037,14 +1037,27 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
   session's own last applied transaction. *That floor holds for a write too:* a receipt
   names the block its transaction is in while that block is still being produced, and the
   node tries the next transaction against its last head, so a transaction that depends on
-  the one before would be refused for a state that does not have it yet; the host does not
-  send one until it has seen the node's head at or above the floor (nothing is asked when a
-  read or an event already showed it; otherwise the event socket's blocks say it, or one
-  small stamped request of the supervisor's own origin, asked again as `read_at` asks, and
-  at that bound the transaction fails as the host's, not sent). Nothing refused is re-sent
-  blind from the browser, and no transaction is pushed twice: so a receipt's block is always
-  that of a first push (a node names a later block when a transaction already applied is
-  pushed again, gofractally/psibase#2368; a host that re-sends must keep the first reply's). *A host transaction waits for application, not
+  the one before would be refused for a state that does not have it yet. Where the host has
+  already seen the node's head at or above the floor (a read or an event showed it), the
+  transaction is sent as it is. Where it has not, the browser host does NOT wait: the push
+  says `after=<floor>` (gofractally/psibase#2368), and THE NODE holds it, untried, until its
+  head is at that block, and tries it then (`host/push-after.ts`; the word is the host's,
+  from its own floor, set on the push's address at the door beside `wait_for`; no plugin
+  says it, and an address that already says one is refused). The node holds within bounds
+  and says in words when it did not try a push: 409 (more than two blocks above its head, or
+  its head did not get there in three seconds) is told to the plugin as it is, nothing was
+  applied and nothing is sent again; 401 (the push carried no account's session), 413 (over
+  64 KiB), 429 (four held for the account) and 503 (the node holds as much as it holds) mean
+  only that the node would not HOLD it: the host then waits for the head itself, as it did
+  before there was `after` (the event socket's blocks say it, or one small stamped request
+  of the supervisor's own origin, asked again as `read_at` asks; at that bound the
+  transaction fails as the host's, not sent), and submits once more with no `after`. That
+  is the one re-send there is, and it is of a transaction the node said it never looked at.
+  Nothing else refused is re-sent from the browser, and no transaction that may have been
+  tried is pushed twice: so a receipt's block is always that of a first push (a node names a
+  later block when a transaction already applied is pushed again, gofractally/psibase#2368;
+  a host that re-sends must keep the first reply's). (Reads and subscriptions wait for the
+  floor as before: `after` is a word of a push.) *A host transaction waits for application, not
   for finality:* its push is sent with `wait_for=applied` (what counts for a plugin is that
   the transaction is in a block; finality is a later status), and that is the reply on
   which the node names the block: `Applied.block` is `Psibase-In-Block` of that reply (read

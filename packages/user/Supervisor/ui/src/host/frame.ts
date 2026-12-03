@@ -52,6 +52,7 @@ import { failure } from "./failure";
 import { freshFloor, recordFloor } from "./floor-record";
 import { serviceFromOrigin } from "./origin";
 import { type SessionRead, readSession } from "./session-reader";
+import { afterBlock } from "./push-after";
 import { browserEnv } from "./token-reader";
 import workerUrl from "./worker.ts?worker&url";
 import type { Channel, Payload, SubmitRequest } from "./host";
@@ -73,7 +74,8 @@ export type Legacy = {
      * (consent.ts) itself, on what it is about to sign.
      */
     /** Resolves when applied, with the block the transaction is in (0: the node did not say) and the block the session then reads from. */
-    submit(origin: string, user: string, transaction: HostTransaction): Promise<{ block: number; floor: number }>;
+    /** `after`: the block the push must be tried at or after, if the host said one (push-after.ts). */
+    submit(origin: string, user: string, transaction: HostTransaction, after?: number): Promise<{ block: number; floor: number }>;
 };
 
 type Page = {
@@ -139,7 +141,8 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         // (Loaded when the first transaction comes: a page that only reads does not pay for it.)
         const { checkSubmit } = await import("./consent");
         await checkSubmit(transaction, app, user, await chainIdPromise, await stores(origin, user));
-        const { block, floor } = await legacy.submit(origin, user, transaction);
+        // (`after` is the host's word about WHEN the node tries it: not part of what is checked or signed.)
+        const { block, floor } = await legacy.submit(origin, user, transaction, afterBlock(request.after));
         // The receipt's block is written down for a host that starts in the next moment (this tab
         // reloaded: the host that holds the floor ends with it). A block number and a time, at this
         // origin: no credential, nothing of the page or of the transaction (floor-record.ts).

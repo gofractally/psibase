@@ -23,7 +23,8 @@ const made = (answers: Stamped[], submitted: Submitted = { id: "", block: 0 }) =
     const replies: { id: number; method: string; json: string }[] = [];
     let next = 0;
     /** The node's head as `headStamp` answers it, turn by turn (the last one again), and what was asked and sent. */
-    const extra = { heads: [0] as number[], stamps: 0, submits: 0 };
+    /** `afters`: the `after` each submission carried (0: none). `refusals`: what the next submissions fail with, in turn. */
+    const extra = { heads: [0] as number[], stamps: 0, submits: 0, afters: [] as number[], refusals: [] as string[] };
     const host = new ClientHost({
         user: "alice",
         chain: "c0ffee",
@@ -36,7 +37,13 @@ const made = (answers: Stamped[], submitted: Submitted = { id: "", block: 0 }) =
         query: async () => {
             throw new Error("a plugin's read is not made unstamped");
         },
-        submit: async (_request: SubmitRequest) => (++extra.submits, submitted),
+        submit: async (request: SubmitRequest) => {
+            ++extra.submits;
+            extra.afters.push(request.after ?? 0);
+            const refusal = extra.refusals.shift();
+            if (refusal) throw new Error(refusal);
+            return submitted;
+        },
         headStamp: async () => (++extra.stamps, extra.heads[Math.min(extra.stamps - 1, extra.heads.length - 1)] ?? 0),
         enteredAs: async () => "alice",
         now: () => 0,
@@ -204,64 +211,102 @@ describe("a service the host does not have", () => {
     });
 });
 
-describe("the floor holds for a WRITE: a transaction is not sent while the node's head is below the block of the one before", () => {
+describe("the floor holds for a WRITE: a transaction sent while the host has not seen the node's head at the block of the one before says `after`, and the NODE holds it", () => {
     const send = (h: ReturnType<typeof made>) => {
         h.page("tokens2", 7);
         return h.call("submit", { actions: [{ service: "tokens2", method: "transfer", data: "010203" }] });
     };
-    it("the first transaction of a session asks nothing", async () => {
+    /** The node's own words (RTransact.cpp), as the frame that signs hands them on (push-after.ts `notTried`). */
+    const NOT_HELD = {
+        401: "not-held: 401: Not tried: the transaction asked to be tried at or after block 60, which is above this node's head, block 59. A node holds a transaction for a later block only for a request that carries an account's session.",
+        413: "not-held: 413: Not tried: the transaction asked to be tried at or after block 60, which is above this node's head, block 59, and is 70000 bytes. A node holds a transaction of at most 65536 bytes for a later block.",
+        429: "not-held: 429: Not tried: this node already holds 4 transactions of alice for a later block, which is as many as it holds for one account.",
+        503: "not-held: 503: Not tried: this node already holds as much as it holds for a later block (64 transactions or 1048576 bytes).",
+    };
+    it("the first transaction of a session says no `after` and asks nothing", async () => {
         const h = made([], { id: "", block: 60 });
         expect((await h.answerTo(send(h))).method).toBe("ok");
-        expect(h.extra).toMatchObject({ stamps: 0, submits: 1 });
+        expect(h.extra).toMatchObject({ stamps: 0, submits: 1, afters: [0] });
     });
-    it("the next one right after the receipt: the head is asked for until it is at that block, and only then is it sent", async () => {
+    it("the next one right after the receipt is sent AT ONCE, with `after` = the receipt's block: the host asks nothing and waits for nothing", async () => {
         const h = made([], { id: "", block: 60 });
         h.extra.heads = [59, 59, 60];
         await h.answerTo(send(h));
-        const second = send(h);
-        // (While the head is asked for, nothing more has been sent.)
-        expect(h.extra.submits).toBe(1);
-        expect((await h.answerTo(second)).method).toBe("ok");
-        expect(h.extra).toMatchObject({ stamps: 3, submits: 2 });
-        expect(waitsToAskAgain(h.waits)).toBe(2);
-    });
-    it("normally one request: the head is already there when it is asked", async () => {
-        const h = made([], { id: "", block: 60 });
-        h.extra.heads = [60];
-        await h.answerTo(send(h));
         expect((await h.answerTo(send(h))).method).toBe("ok");
-        expect(h.extra).toMatchObject({ stamps: 1, submits: 2 });
+        expect(h.extra).toMatchObject({ stamps: 0, submits: 2, afters: [0, 60] });
         expect(waitsToAskAgain(h.waits)).toBe(0);
     });
-    it("NO request when a stamp at or above the floor was already seen (a read after the receipt)", async () => {
+    it("NO `after` when a stamp at or above the floor was already seen (a read after the receipt): the node's head is there", async () => {
         const h = made([{ body: text("after"), block: 61, id: ID }], { id: "", block: 60 });
         await h.answerTo(send(h));
         await h.answerTo(h.call("read", { request }));
         expect((await h.answerTo(send(h))).method).toBe("ok");
-        expect(h.extra).toMatchObject({ stamps: 0, submits: 2 });
+        expect(h.extra).toMatchObject({ stamps: 0, submits: 2, afters: [0, 0] });
     });
-    it("a receipt that named no block gave the reply's own stamp: the head was there, nothing is asked", async () => {
+    it("a receipt that named no block gave the reply's own stamp: the head was there, no `after`", async () => {
         const h = made([], { id: "", block: 0, floor: 60 });
         await h.answerTo(send(h));
         expect((await h.answerTo(send(h))).method).toBe("ok");
-        expect(h.extra).toMatchObject({ stamps: 0, submits: 2 });
+        expect(h.extra).toMatchObject({ stamps: 0, submits: 2, afters: [0, 0] });
     });
-    it("at the bound it FAILS as the host's (the node has not reached the block), it was not sent, and nothing is re-sent", async () => {
+    it("409, the node did NOT TRY it (too far above its head, or its head did not get there): the plugin is told in words that nothing was applied, and NOTHING is sent again", async () => {
+        const h = made([], { id: "", block: 60 });
+        h.extra.heads = [60];
+        await h.answerTo(send(h));
+        const said =
+            "host: the node did not try this transaction: nothing was applied, and it was not sent again. The node said: Not tried: the transaction asked to be tried at or after block 60, and this node's head, block 59, did not reach it in 3 seconds.";
+        h.extra.refusals = [said];
+        const got = await h.answerTo(send(h));
+        expect(got).toEqual({ method: "error", value: said });
+        expect(h.extra).toMatchObject({ stamps: 0, submits: 2, afters: [0, 60] });
+    });
+    for (const [status, words] of Object.entries(NOT_HELD))
+        it(`${status}, the node would not HOLD it (and did not try it): the host waits for the head itself, as before there was \`after\`, and submits once more with NO \`after\``, async () => {
+            const h = made([], { id: "", block: 60 });
+            h.extra.heads = [59, 59, 60];
+            await h.answerTo(send(h));
+            h.extra.refusals = [words];
+            expect(await h.answerTo(send(h))).toEqual({ method: "ok", value: { id: "", block: { number: 60, id: "" } } });
+            // One submission with `after` (not held), the head asked for until it is at the block, one without.
+            expect(h.extra).toMatchObject({ stamps: 3, submits: 3, afters: [0, 60, 0] });
+            expect(waitsToAskAgain(h.waits)).toBe(2);
+        });
+    it("not held, and the head never gets there: at the bound it FAILS as the host's (the node has not reached the block); it is not sent again", async () => {
         const h = made([], { id: "", block: 60 });
         h.extra.heads = [59];
         await h.answerTo(send(h));
+        h.extra.refusals = [NOT_HELD[401]];
         const got = await h.answerTo(send(h));
         expect(got.method).toBe("error");
         expect(String(got.value)).toMatch(/^host: the node has not reached block 60.*last seen at block 59.*not sent/);
-        expect(h.extra.submits).toBe(1);
-        expect(h.extra.stamps).toBe(ASK_AGAIN.times);
+        expect(h.extra).toMatchObject({ submits: 2, stamps: ASK_AGAIN.times, afters: [0, 60] });
     });
-    it("a head that cannot be learned is not taken for reached", async () => {
+    it("not held: a head that cannot be learned is not taken for reached", async () => {
         const h = made([], { id: "", block: 60 });
         h.extra.heads = [0, 0, 60];
         await h.answerTo(send(h));
+        h.extra.refusals = [NOT_HELD[429]];
         expect((await h.answerTo(send(h))).method).toBe("ok");
-        expect(h.extra).toMatchObject({ stamps: 3, submits: 2 });
+        expect(h.extra).toMatchObject({ stamps: 3, submits: 3, afters: [0, 60, 0] });
+    });
+    it("not held, and the submission that follows fails too: that failure is the answer; there is no third", async () => {
+        const h = made([], { id: "", block: 60 });
+        h.extra.heads = [60];
+        await h.answerTo(send(h));
+        h.extra.refusals = [NOT_HELD[401], NOT_HELD[401]];
+        const got = await h.answerTo(send(h));
+        expect(got).toEqual({ method: "error", value: NOT_HELD[401] });
+        expect(h.extra).toMatchObject({ submits: 3, afters: [0, 60, 0] });
+    });
+    it("any OTHER failure of a push that said `after` (the chain refused it, the user is not entered) is the answer as it is: nothing waits, nothing is sent again", async () => {
+        for (const failure of ["chain: service 'tokens2' aborted with message: insufficient balance", "not-signed-in: this app is no longer entered as alice", "host: the transaction about to be sent is not the one that was checked"]) {
+            const h = made([], { id: "", block: 60 });
+            h.extra.heads = [60];
+            await h.answerTo(send(h));
+            h.extra.refusals = [failure];
+            expect(await h.answerTo(send(h)), failure).toEqual({ method: "error", value: failure });
+            expect(h.extra, failure).toMatchObject({ stamps: 0, submits: 2, afters: [0, 60] });
+        }
     });
 });
 
@@ -294,14 +339,12 @@ describe("a host told the block of the user's transaction of a moment ago (a fra
         expect(h.reads).toHaveLength(2);
         expect(waitsToAskAgain(h.waits)).toBe(0);
     });
-    it("holds its first WRITE too: not sent until the head is at that block", async () => {
+    it("its first WRITE says `after` = that block: sent at once, and the node holds it until its head is there", async () => {
         const h = made([], { id: "", block: 61 });
         h.extra.heads = [59, 60];
         h.host.notBelow(60);
-        const first = send(h);
-        expect(h.extra.submits).toBe(0);
-        expect((await h.answerTo(first)).method).toBe("ok");
-        expect(h.extra).toMatchObject({ stamps: 2, submits: 1 });
+        expect((await h.answerTo(send(h))).method).toBe("ok");
+        expect(h.extra).toMatchObject({ stamps: 0, submits: 1, afters: [60] });
     });
     it("is BOUNDED as the session's own floor is: a node that never reaches it is answered from as it is, its stamp saying so", async () => {
         const h = made([{ body: text("old"), block: 48, id: ID }]);

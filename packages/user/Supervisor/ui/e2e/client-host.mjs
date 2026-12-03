@@ -283,7 +283,8 @@ const pushes = [];
 context.on("request", (request) => {
     if (request.method() !== "POST" || !new URL(request.url()).pathname.endsWith("/push_transaction")) return;
     const body = request.postDataBuffer();
-    const entry = { url: request.url(), actions: body ? pushedActions(body) : undefined, status: undefined, error: undefined };
+    // (`at`: when the request left, by this machine's clock: a step compares it with a page's own `Date.now()`.)
+    const entry = { url: request.url(), at: Date.now(), actions: body ? pushedActions(body) : undefined, status: undefined, error: undefined };
     pushes.push(entry);
     request
         .response()
@@ -490,28 +491,42 @@ await step("that first transaction, and only it, loaded the legacy path into the
     return `${files} supervisor and plugin files so far; the next transaction fetched none`;
 });
 
-await step("two transactions back to back, the second depending on the first: a sub-account is made with an amount, and that amount is withdrawn from it as soon as the first receipt is in (the host waits for the node's head to reach the first's block: not refused, not re-sent)", async () => {
+await step("two transactions back to back, the second depending on the first: a sub-account is made with an amount, and that amount is withdrawn from it as soon as the first receipt is in. THE HOST DOES NOT WAIT: the second is pushed at once with `after=<the first's block>`, the node holds it until its head is at that block, and it is applied in the next block (not refused, not re-sent)", async () => {
     // A receipt names the block its transaction is IN while that block is still being produced, and the
     // node tries the next transaction against its last head: sent at once, the withdrawal would be tried
     // on a state that has no such sub-account. (The Exchange page's "limit order, then cancel" is this.)
+    // So the push says which block it must be tried at or after (gofractally/psibase#2368), and the node,
+    // which knows when its head is there, holds it until then (host/push-after.ts).
     const name = `e2e${Date.now() % 100000}`;
     const from = pushes.length;
     const result = await page.evaluate(async (name) => {
         const began = performance.now();
         const first = await window.plugin.attempt("create_sub_account", { token: 1, name, amount: "0.2500", keep_when_empty: true });
         const between = performance.now();
+        const calledAt = Date.now();
         const second = first.ok ? await window.plugin.attempt("sub_withdraw", { token: 1, name, amount: "0.2500" }) : undefined;
-        return { first, second, firstMs: Math.round(between - began), secondMs: Math.round(performance.now() - between) };
+        return { first, second, calledAt, firstMs: Math.round(between - began), secondMs: Math.round(performance.now() - between) };
     }, name);
-    console.log(`TIMING two dependent transactions back to back: the first ${result.firstMs} ms, the second (given at once, sent when the head reached the first's block) ${result.secondMs} ms`);
+    const sent = pushes.slice(from);
+    // From the second command's call to its push leaving the browser (the check, the signature), and to its receipt.
+    const leftMs = sent[1] ? sent[1].at - result.calledAt : NaN;
+    console.log(`TIMING two dependent transactions back to back: the first ${result.firstMs} ms; the second's push left ${leftMs} ms after its call, and its receipt came ${result.secondMs} ms after its call`);
     expect(result.first.ok, `the first failed: ${JSON.stringify(result.first.error)}`);
-    expect(result.second.ok, `the second, given right after the first's receipt, failed: ${JSON.stringify(result.second.error)}`);
+    expect(result.second.ok, `the second, given right after the first's receipt, failed: ${JSON.stringify(result.second.error)}; pushed to ${sent.map((p) => `${new URL(p.url).search} -> ${p.status}`).join(", ")}`);
     const [a, b] = [result.first.value, result.second.value];
     expect(Number.isInteger(a.block) && Number.isInteger(b.block) && b.block > a.block, `the receipts' blocks are ${a.block} and ${b.block}`);
     // Exactly two were pushed: nothing was refused and sent again.
-    const sent = pushes.slice(from);
-    expect(sent.length === 2, `${sent.length} transactions were pushed for the two commands`);
-    return `blocks ${a.block} then ${b.block}; the second took ${result.secondMs} ms from its call to its receipt`;
+    expect(sent.length === 2, `${sent.length} transactions were pushed for the two commands: ${sent.map((p) => `${new URL(p.url).search} -> ${p.status}`).join(", ")}`);
+    // The first says no block (a session's first write has no floor above the head the host has seen; one
+    // that follows another step's write may say that one's block). The second says the FIRST's block, the
+    // host's own word, beside `wait_for=applied`: that is what the node held it for.
+    const [q1, q2] = sent.map((p) => new URL(p.url).searchParams);
+    expect(q2.get("after") === String(a.block) && q2.get("wait_for") === "applied", `the second push's address says ${sent[1].url.split("?")[1]}; the first's block is ${a.block}`);
+    expect(q1.get("after") !== String(a.block), `the first push's address says ${sent[0].url.split("?")[1]}`);
+    // (The answer's status is written down a turn after the page has its receipt.)
+    for (let i = 0; i < 100 && sent[1].status === undefined; ++i) await new Promise((r) => setTimeout(r, 20));
+    expect(sent[1].status === 200, `the node answered the held push ${sent[1].status}`);
+    return `blocks ${a.block} then ${b.block}; the second push said after=${q2.get("after")} and left ${leftMs} ms after its call (the host waited for nothing); its receipt came ${result.secondMs} ms after its call`;
 });
 
 await step("a send the chain refuses rejects with the reason, and nothing changes", async () => {

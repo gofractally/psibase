@@ -83,7 +83,9 @@ const supervisorWith = (user: string | null, failAt = -1, finish?: (added: Added
         node.sentTo.push(request.uri);
         node.sentBody = request.body.val;
         // The node's answer, as plugin/plugin-host.ts hands it on.
-        supervisor.pushAnswered(request, { status: node.status, headers: node.headers, body: null });
+        supervisor.pushAnswered(request, { status: node.status, headers: node.headers, body: node.body === null ? null : { tag: "text", val: node.body } });
+        // (The legacy plugin makes an error of any answer but 200, as the real `Server::post` does.)
+        if (node.status !== 200) throw new Error(`the node answered ${node.status}`);
     };
     const all = [
         plugin("host", "accounts", () => user),
@@ -127,6 +129,8 @@ const PUSH = "https://transact.psibase.localhost/push_transaction";
 const node = {
     status: 200,
     headers: [] as { key: string; value: string }[],
+    /** The answer's body (text or bytes); null: none. */
+    body: null as string | Uint8Array | null,
     /** The address the legacy plugin posts to. */
     uri: PUSH,
     /** The addresses the requests left for, as the door left them. */
@@ -169,6 +173,7 @@ describe("Supervisor.hostSubmit", () => {
     beforeEach(() => {
         node.status = 200;
         node.headers = [];
+        node.body = null;
         node.uri = PUSH;
         node.sentTo = [];
         vi.clearAllMocks();
@@ -459,6 +464,72 @@ describe("Supervisor.hostSubmit", () => {
         const legacy = { uri: PUSH, method: "POST", headers: [], body: { tag: "bytes", val: new Uint8Array([1]) } };
         supervisor.checkOutgoing(legacy);
         expect(legacy.uri).toBe(PUSH);
+    });
+
+    it("`after`, THE BLOCK THE PUSH MUST BE TRIED AT OR AFTER, is the host's word and is set at the door beside `wait_for`: the body untouched; none when the host gave none or gave what is not a block number", async () => {
+        const sentWith = async (after?: unknown) => {
+            node.sentTo = [];
+            const { supervisor, pushed } = supervisorWith("alice");
+            await (supervisor.hostSubmit as (...a: unknown[]) => Promise<unknown>).call(supervisor, ORIGIN, "alice", tx([action("tokens2")]), after);
+            expect(node.sentBody).toBe(pushed[0]);
+            return node.sentTo;
+        };
+        expect(await sentWith(60)).toEqual([`${PUSH}?wait_for=applied&after=60`]);
+        expect(await sentWith()).toEqual([`${PUSH}?wait_for=applied`]);
+        for (const not of [0, -1, 1.5, 0x1_0000_0000, "60", null, NaN]) expect(await sentWith(not), String(not)).toEqual([`${PUSH}?wait_for=applied`]);
+    });
+
+    it("an address that ALREADY says `after` is refused, whatever it says and whether or not the host gave one: nothing is sent (only the host says it, never a plugin)", async () => {
+        for (const said of ["60", "61", "", "0"])
+            for (const hosts of [0, 60]) {
+                node.sentTo = [];
+                node.uri = `${PUSH}?after=${said}`;
+                const refused = supervisorWith("alice");
+                await expect(refused.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]), hosts), `${said} ${hosts}`).rejects.toThrow(
+                    /already says a block to be tried after/,
+                );
+                expect(refused.pushed, `${said} ${hosts}`).toEqual([]);
+                expect(node.sentTo).toEqual([]);
+            }
+        // With no host transaction open a legacy push's address is not looked at.
+        const legacy = { uri: `${PUSH}?after=60`, method: "POST", headers: [], body: { tag: "bytes", val: new Uint8Array([1]) } };
+        supervisorWith("alice").supervisor.checkOutgoing(legacy);
+        expect(legacy.uri).toBe(`${PUSH}?after=60`);
+    });
+
+    it("THE NODE DID NOT TRY a push that said `after`: 409 is told in words (nothing applied, not sent again); 401, 413, 429 and 503 are told as `not-held` with the node's words; ONE push left either way", async () => {
+        const answered = async (status: number, body: string | Uint8Array | null, after = 60) => {
+            node.status = status;
+            node.body = body;
+            const made = supervisorWith("alice");
+            const failed = await made.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]), after).then(
+                () => "applied",
+                (e) => String(e.message),
+            );
+            expect(made.pushed.length).toBe(1);
+            return failed;
+        };
+        const gaveUp = "Not tried: the transaction asked to be tried at or after block 60, and this node's head, block 59, did not reach it in 3 seconds.";
+        expect(await answered(409, gaveUp)).toBe(
+            `host: the node did not try this transaction: nothing was applied, and it was not sent again. The node said: ${gaveUp}`,
+        );
+        const noSession =
+            "Not tried: the transaction asked to be tried at or after block 60, which is above this node's head, block 59. A node holds a transaction for a later block only for a request that carries an account's session.";
+        expect(await answered(401, noSession)).toBe(`not-held: 401: ${noSession}`);
+        // (As bytes, as a binary answer arrives.)
+        expect(await answered(413, new TextEncoder().encode("Not tried: ... is 70000 bytes. A node holds a transaction of at most 65536 bytes for a later block."))).toMatch(/^not-held: 413: Not tried: /);
+        expect(await answered(429, "Not tried: this node already holds 4 transactions of alice for a later block, which is as many as it holds for one account.")).toMatch(/^not-held: 429: Not tried: /);
+        expect(await answered(503, "Not tried: this node already holds as much as it holds for a later block (64 transactions or 1048576 bytes).")).toMatch(/^not-held: 503: Not tried: /);
+        // An answer that is NOT the node's "Not tried" goes the way every refused push goes: never `not-held`.
+        expect(await answered(409, "something else")).toBe("the node answered 409");
+        expect(await answered(401, '{"error":"sign-in required"}')).toBe("the node answered 401");
+        expect(await answered(413, null)).toBe("the node answered 413");
+        // A push that said NO `after` cannot have been held: its answer is not read as one, whatever it says.
+        expect(await answered(401, noSession, 0)).toBe("the node answered 401");
+        // And the next transaction is its own: nothing of the answer is kept.
+        node.status = 200;
+        node.body = null;
+        expect(await supervisorWith("alice").supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]), 60)).toEqual({ block: 0, floor: 0 });
     });
 
     it("THE BLOCK the transaction is in is the node's own word, `Psibase-In-Block` of the push's answer, or it is not said: it is never guessed from the reply's stamp", async () => {

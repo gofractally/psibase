@@ -566,7 +566,20 @@ export class Supervisor implements AppInterface {
     // `seen`: pushes that reached the door; `passed`: those let through.
     // `block`: the block the node said the pushed transaction is in (0: it did not say).
     // `floor`: the block below which the session then reads nothing (`block`, or the reply's stamp where no block is named).
-    private hostTx: { same(packedSigned: Uint8Array): boolean; seen: number; passed: number; block: number; floor: number } | undefined;
+    // `after`: the block the push says it must be tried at or after (0: it says none), THE HOST'S word (hostSubmit's argument).
+    // `notTried`: the node's answer, if it said it did not try the push (host/push-after.ts).
+    private hostTx:
+        | {
+              same(packedSigned: Uint8Array): boolean;
+              seen: number;
+              passed: number;
+              block: number;
+              floor: number;
+              after: number;
+              notTried: { status: number; text: string } | undefined;
+              readNotTried(status: number, body: Uint8Array | string | null | undefined): { status: number; text: string } | undefined;
+          }
+        | undefined;
 
     // The node's answer to a request a plugin made (plugin/plugin-host.ts),
     // for one thing only: while a client plugin's transaction is being
@@ -589,7 +602,13 @@ export class Supervisor implements AppInterface {
         const guard = this.hostTx;
         if (!guard) return;
         try {
-            if (response.status !== 200 || !new URL(req.uri, window.location.href).pathname.endsWith("/push_transaction")) return;
+            if (!new URL(req.uri, window.location.href).pathname.endsWith("/push_transaction")) return;
+            if (response.status !== 200) {
+                // A push that said `after` and was NOT TRIED (the node's own words): kept for `hostSubmit`,
+                // which says what became of it. Any other refusal goes the way it always went.
+                if (guard.after) guard.notTried = guard.readNotTried(response.status, response.body?.val);
+                return;
+            }
             const header = (name: string) => {
                 const text = response.headers.find(({ key }) => key.toLowerCase() === name)?.value ?? "";
                 const number = /^[0-9]{1,10}$/.test(text.trim()) ? Number(text.trim()) : 0;
@@ -677,6 +696,12 @@ export class Supervisor implements AppInterface {
         if (asked !== null && asked !== "applied")
             throw new Error(`host: a client plugin's transaction waits for application, and the push asks to wait for \`${asked}\``);
         address.searchParams.set("wait_for", "applied");
+        // WHICH BLOCK IT MUST BE TRIED AT OR AFTER (`after`, host/push-after.ts) is the HOST's to say and
+        // nobody else's: an address that already says one (whatever it says) is refused, not rewritten;
+        // the host's, if it gave one, is set here, on this one checked request, beside `wait_for`.
+        if (address.searchParams.has("after"))
+            throw new Error("host: the push's address already says a block to be tried after, which only the host says");
+        if (guard.after) address.searchParams.set("after", String(guard.after));
         req.uri = address.toString();
         guard.passed++;
     }
@@ -738,15 +763,28 @@ export class Supervisor implements AppInterface {
     // Resolves when `finish-tx` returns (the node has the transaction in a
     // block); rejects with the plugin's or the node's reason, as text with
     // a kind (psibase_client_plugin::kind).
+    //
+    // `after` (0: none): the block the push must be tried at or after, which
+    // the HOST says from its session's floor (host/push-after.ts): the node
+    // holds the push until its head is there. It is not part of what is
+    // checked or signed: it is a word on the push's address, set at the door
+    // (`checkOutgoing`). If the node answers that it did NOT TRY the push,
+    // this rejects with what `notTried` makes of the answer: in words that
+    // nothing was applied (409), or with the kind `not-held` (the node would
+    // not hold it: the host waits for the floor itself and submits again).
     hostSubmit(
         callerOrigin: string,
         user: string,
         transaction: HostTransaction,
+        after = 0,
     ): Promise<{ block: number; floor: number }> {
         const { actions } = transaction;
         const run = async () => {
             // The block the node said the transaction is in (0: it did not say), and the block the session reads from afterwards.
             let applied = { block: 0, floor: 0 };
+            // The node's answer that it did not try the push, if it gave one, and what is said of it.
+            let untried: { status: number; text: string } | undefined;
+            let saysNotTried: ((answer: { status: number; text: string }) => string) | undefined;
             try {
                 await networkNamePromise;
                 // The page this frame belongs to, as the browser says it
@@ -764,7 +802,12 @@ export class Supervisor implements AppInterface {
                 // what needs the user's confirmation (nothing here asks).
                 if (actions.length === 0) throw new Error("host: a transaction with no action");
                 if (transaction.confirm) throw new Error("declined: this needs your confirmation, which this client cannot ask for yet");
-                const [{ sameActions }, { transactionOfSigned }] = await Promise.all([import("./host/consent"), import("./host/transaction")]);
+                const [{ sameActions }, { transactionOfSigned }, { afterBlock, notTried, notTriedAnswer }] = await Promise.all([
+                    import("./host/consent"),
+                    import("./host/transaction"),
+                    import("./host/push-after"),
+                ]);
+                saysNotTried = notTried;
                 await this.preload([pluginId("transact", "plugin")]);
                 await this.plugins.instantiateAll();
                 await withTransactionLock(async () => {
@@ -784,6 +827,10 @@ export class Supervisor implements AppInterface {
                         passed: 0,
                         block: 0,
                         floor: 0,
+                        // (A block number or nothing: anything else the caller passed is no `after`.)
+                        after: afterBlock(after),
+                        notTried: undefined,
+                        readNotTried: notTriedAnswer,
                         same: (signed) => {
                             try {
                                 return sameActions(transactionOfSigned(signed), checked);
@@ -814,6 +861,8 @@ export class Supervisor implements AppInterface {
                         // an open transaction for this to empty.)
                         finished = true;
                         this.supervisorCall(getCallArgs("transact", "admin", "admin", "finish-tx", []));
+                        // The node said it did not try the push: that is the outcome, whatever finish-tx made of the answer.
+                        if (guard.notTried) throw new Error("host: the node did not try the push");
                         // finish-tx returned as if all went well: then exactly ONE transaction passed the
                         // door (`checkOutgoing`), the checked one. None (the plugin sent nothing, or sent it
                         // by a path the door does not see), or one that was refused there and the refusal
@@ -833,10 +882,13 @@ export class Supervisor implements AppInterface {
                                 console.error("Supervisor: an unfinished transaction could not be emptied:", e);
                             }
                         }
+                        untried = guard.notTried;
                         this.hostTx = undefined;
                     }
                 });
             } catch (e) {
+                // NOT TRIED, by the node's own word: said as that, not as whatever the legacy plugin made of the answer.
+                if (untried && saysNotTried) throw new Error(saysNotTried(untried));
                 if (e instanceof PromptSignal)
                     throw new Error("needs-user: this needs a question the supervisor cannot ask from here");
                 const err = getRecoverableError(e);
