@@ -198,7 +198,9 @@ pub fn package_accounts(app: &str, owner: Option<&str>, packages: &[(String, Vec
 /// `app` itself; and an account that an installed package lists together
 /// with `app` under `app`'s owner ([`package_accounts`]) AND whose owner
 /// NOW, as the chain's `auth-delg` says (`owners`: account and owner, for
-/// the accounts that have one), is `app`'s owner.
+/// the accounts that have one AND whose auth service is `auth-delg` now:
+/// [`owners_in_control`]), is `app`'s owner. `app`'s own owner is one in
+/// that sense too.
 ///
 /// Why both: `packages.postinstall` records what its sender says under the
 /// sender's own name (and refuses accounts the sender does not control),
@@ -216,6 +218,22 @@ pub fn allowed_verifiers(app: &str, owner: Option<&str>, packages: &[(String, Ve
     allowed.sort();
     allowed.dedup();
     allowed
+}
+
+/// The auth service under which an account's row on `auth-delg` means
+/// something: only then does the owner named there control the account.
+pub const OWNED_UNDER: &str = "auth-delg";
+
+/// The owner rows that prove control: those of accounts whose AUTH
+/// SERVICE, as the `accounts` service says now (`auth`: account and its
+/// auth service), is `auth-delg`. `auth-delg` answers `owner(account)`
+/// from its table whether or not the account still uses it, and anybody
+/// may write their own row there: an account that was moved to another
+/// auth service (`auth-sig`, say) keeps its old row, and that row says
+/// nothing of who controls the account. An account whose auth service is
+/// anything else, or could not be read, has no owner here.
+pub fn owners_in_control(owners: &[(String, String)], auth: &[(String, String)]) -> Vec<(String, String)> {
+    owners.iter().filter(|(account, _)| auth.iter().any(|(a, service)| a == account && service == OWNED_UNDER)).cloned().collect()
 }
 
 /// Reads what [`allowed_verifiers`] needs from the chain: the app's owner
@@ -238,6 +256,17 @@ async fn verifiers_of(node: &Node, app: &str) -> Result<Vec<String>> {
     };
     let owner = ask("auth-delg", format!(r#"query {{ owner(account: "{app}") {{ owner }} }}"#)).await?;
     let owner = owner["owner"]["owner"].as_str().map(str::to_string);
+    // The app's own row counts only while `auth-delg` IS its auth service
+    // (see `owners_in_control`): otherwise the app has no owner here and
+    // names no verify service but itself.
+    let owner = match owner {
+        Some(owner) => {
+            let account = ask("accounts", format!(r#"query {{ getAccount(accountName: "{app}") {{ authService }} }}"#)).await?;
+            let service = account["getAccount"]["authService"].as_str().unwrap_or_default().to_string();
+            owners_in_control(&[(app.to_string(), owner)], &[(app.to_string(), service)]).pop().map(|(_, owner)| owner)
+        }
+        None => None,
+    };
     let mut packages: Vec<(String, Vec<String>)> = Vec::new();
     let mut after = String::new();
     // At most this many pages of a hundred: a chain with more installed
@@ -285,7 +314,20 @@ async fn verifiers_of(node: &Node, app: &str) -> Result<Vec<String>> {
             }
         }
     }
-    Ok(allowed_verifiers(app, owner.as_deref(), &packages, &owners))
+    // And which auth service each of them has NOW: one request more, a
+    // field for each (the same accounts, the same bound). A row on
+    // `auth-delg` of an account that no longer uses it is not an owner.
+    let mut auth = Vec::new();
+    if !owners.is_empty() {
+        let fields: Vec<String> = asked.iter().enumerate().map(|(n, account)| format!(r#"a{n}: getAccount(accountName: "{account}") {{ authService }}"#)).collect();
+        let answer = ask("accounts", format!("query {{ {} }}", fields.join(" "))).await?;
+        for (n, account) in asked.iter().enumerate() {
+            if let Some(service) = answer[format!("a{n}")]["authService"].as_str() {
+                auth.push(((*account).clone(), service.to_string()));
+            }
+        }
+    }
+    Ok(allowed_verifiers(app, owner.as_deref(), &packages, &owners_in_control(&owners, &auth)))
 }
 
 /// What a session knows of where its own last applied transaction is.
@@ -1806,6 +1848,37 @@ mod tests {
     /// each key type, are all in the runtime's `KEY_VERIFIERS` (what no
     /// evidence may name). A key type added there, with its verifier,
     /// fails here until the verifier is added to that list.
+    #[test]
+    fn an_owner_row_counts_only_while_auth_delg_is_the_accounts_auth_service() {
+        let installed = [package("bridgeco", &["ethbridge", "r-ethbridge", "ethrelay", "verify-eth"])];
+        let rows: Vec<(String, String)> = ["r-ethbridge", "ethrelay", "verify-eth"].iter().map(|a| (a.to_string(), "bridgeco".to_string())).collect();
+        let auth = |pairs: &[(&str, &str)]| -> Vec<(String, String)> { pairs.iter().map(|(a, s)| (a.to_string(), s.to_string())).collect() };
+        // All three still under auth-delg: all three are allowed.
+        let all = auth(&[("r-ethbridge", "auth-delg"), ("ethrelay", "auth-delg"), ("verify-eth", "auth-delg")]);
+        assert_eq!(
+            allowed_verifiers("ethbridge", Some("bridgeco"), &installed, &owners_in_control(&rows, &all)),
+            ["ethbridge", "ethrelay", "r-ethbridge", "verify-eth"]
+        );
+        // verify-eth was moved to auth-sig: its row on auth-delg is still
+        // there and still names bridgeco, and proves nothing. Refused.
+        let moved = auth(&[("r-ethbridge", "auth-delg"), ("ethrelay", "auth-delg"), ("verify-eth", "auth-sig")]);
+        assert_eq!(allowed_verifiers("ethbridge", Some("bridgeco"), &installed, &owners_in_control(&rows, &moved)), ["ethbridge", "ethrelay", "r-ethbridge"]);
+        // An auth service that could not be read (no row, no answer): refused.
+        let unread = auth(&[("r-ethbridge", "auth-delg")]);
+        assert_eq!(allowed_verifiers("ethbridge", Some("bridgeco"), &installed, &owners_in_control(&rows, &unread)), ["ethbridge", "r-ethbridge"]);
+        assert_eq!(allowed_verifiers("ethbridge", Some("bridgeco"), &installed, &owners_in_control(&rows, &[])), ["ethbridge"]);
+        // Another service whose name only begins the same is not auth-delg.
+        let near = auth(&[("ethrelay", "auth-delg2"), ("verify-eth", "")]);
+        assert_eq!(allowed_verifiers("ethbridge", Some("bridgeco"), &installed, &owners_in_control(&rows, &near)), ["ethbridge"]);
+        // The app itself is always allowed; but ITS owner row counts by the
+        // same rule: moved to auth-sig, it has no owner, so no package speaks for it.
+        let app_row = [("ethbridge".to_string(), "bridgeco".to_string())];
+        let owner_of = |service: &str| owners_in_control(&app_row, &auth(&[("ethbridge", service)])).pop().map(|(_, owner)| owner);
+        assert_eq!(owner_of("auth-delg").as_deref(), Some("bridgeco"));
+        assert_eq!(owner_of("auth-sig"), None);
+        assert_eq!(allowed_verifiers("ethbridge", owner_of("auth-sig").as_deref(), &installed, &owners_in_control(&rows, &all)), ["ethbridge"]);
+    }
+
     #[test]
     fn every_verifier_of_every_key_type_is_a_key_verifier_no_evidence_names() {
         use psibase::KeyType;
