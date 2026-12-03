@@ -57,6 +57,11 @@ pub struct Views {
     running: HashMap<(SeatId, String), Instance>,
     next_instance: u64,
     asked: HashMap<u64, Asked>,
+    /// What a view told a plugin without wanting an answer (the broker's
+    /// number of it), and whose view: until the broker's answer, which is
+    /// nobody's, has come out. A transaction such a message leads to is
+    /// still that terminal's.
+    told: HashMap<u64, SeatId>,
     /// What views sent and nobody has routed yet.
     queue: VecDeque<(SeatId, String, Envelope)>,
     pub log: Vec<String>,
@@ -101,13 +106,14 @@ impl Views {
     pub fn end_seat(&mut self, seat: SeatId) {
         self.running.retain(|(s, _), _| *s != seat);
         self.asked.retain(|_, asked| asked.seat != seat);
+        self.told.retain(|_, s| *s != seat);
         self.queue.retain(|(s, _, _)| *s != seat);
     }
 
     /// The terminal whose view made the outside request `root` (a host
     /// call's `root`), if it is still there.
     pub fn seat_of(&self, root: u64) -> Option<SeatId> {
-        self.asked.get(&root).map(|asked| asked.seat)
+        self.asked.get(&root).map(|asked| asked.seat).or_else(|| self.told.get(&root).copied())
     }
 
     /// Delivers to a view and queues what it sends in turn.
@@ -187,6 +193,9 @@ impl Views {
             match message.in_reply_to {
                 Some(number) => {
                     let Some(asked) = self.asked.get(&number) else {
+                        if message.method != NEXT {
+                            self.told.remove(&number);
+                        }
                         rest.push(message);
                         continue;
                     };
@@ -262,8 +271,13 @@ impl Views {
             }
             let id = broker.request_as(&view_address(&app), &envelope.to, &envelope.method, envelope.body);
             // (A notification is delivered as a request whose answer is nobody's.)
-            if envelope.request != 0 {
-                self.asked.insert(id, Asked { seat, app, instance: number, local: envelope.request });
+            match envelope.request {
+                0 => {
+                    self.told.insert(id, seat);
+                }
+                local => {
+                    self.asked.insert(id, Asked { seat, app, instance: number, local });
+                }
             }
         }
         (calls, routed)
@@ -271,7 +285,7 @@ impl Views {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use anyhow::Result;
     use psibase_client_plugin::envelope::VIEWS;
@@ -281,21 +295,25 @@ mod tests {
     /// A module that keeps what it is delivered and sends, with the next
     /// delivery, what it was told to.
     #[derive(Clone, Default)]
-    struct Fake {
+    pub(crate) struct Fake {
         got: Rc<RefCell<Vec<Envelope>>>,
         next: Rc<RefCell<Vec<Envelope>>>,
         trap: Rc<RefCell<bool>>,
     }
 
     impl Fake {
-        fn got(&self) -> Vec<Envelope> {
+        /// Sent with the next delivery, as written.
+        pub(crate) fn will_say(&self, envelope: Envelope) {
+            self.next.borrow_mut().push(envelope);
+        }
+        pub(crate) fn got(&self) -> Vec<Envelope> {
             self.got.borrow().clone()
         }
-        fn instance(&self) -> u64 {
+        pub(crate) fn instance(&self) -> u64 {
             self.got().iter().find(|e| e.method == LOGIN).map(|e| e.instance).expect("it was started")
         }
         /// Sent with the next delivery.
-        fn will_send(&self, to: &str, request: u64, method: &str, body: &[u8]) {
+        pub(crate) fn will_send(&self, to: &str, request: u64, method: &str, body: &[u8]) {
             let envelope = Envelope { instance: self.instance(), request, to: to.to_string(), method: method.to_string(), body: body.to_vec(), ..Envelope::default() };
             self.next.borrow_mut().push(envelope);
         }
@@ -304,7 +322,7 @@ mod tests {
             self.next.borrow_mut().push(envelope);
         }
         /// The replies it got to its request `local`: (method, body).
-        fn replies(&self, local: u64) -> Vec<(String, Vec<u8>)> {
+        pub(crate) fn replies(&self, local: u64) -> Vec<(String, Vec<u8>)> {
             self.got().into_iter().filter(|e| e.in_reply_to == Some(local)).map(|e| (e.method, e.body)).collect()
         }
         fn heard(&self, method: &str) -> usize {

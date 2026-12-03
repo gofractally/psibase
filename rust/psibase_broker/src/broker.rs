@@ -1596,7 +1596,14 @@ impl Broker {
 
     /// Fails the requests whose time is up. A module that is waited on by a
     /// person is not timed: `paused_ms` is how long a question was open
-    /// since the last call, and every deadline moves by it.
+    /// since the last call, and every WAIT moves by it (the time a module
+    /// has to answer another, and the fuel app's). What is HELD does not
+    /// move: a request that waits for the user's decision in a presented
+    /// view, and the requests it was made for, have the life of what was
+    /// offered ([`PRESENTATION_TIMEOUT_MS`]), and that ends on real time
+    /// whatever question is open anywhere (a host may serve several
+    /// terminals: one's open question never lengthens what another was
+    /// offered).
     pub fn expire(&mut self, now_ms: u64, paused_ms: u64) {
         self.now = now_ms;
         let mut late = Vec::new();
@@ -1604,7 +1611,9 @@ impl Broker {
             if pending.deadline == 0 {
                 continue;
             }
-            pending.deadline += paused_ms;
+            if !pending.held {
+                pending.deadline += paused_ms;
+            }
             if now_ms >= pending.deadline {
                 late.push(*id);
             }
@@ -2813,6 +2822,30 @@ mod tests {
         assert!(tokens.seen().iter().all(|e| e.in_reply_to != Some(2) || e.method == "held"), "it waits longer than a call between modules");
         broker.expire(PRESENTATION_TIMEOUT_MS + 2, 0);
         assert_eq!(psio::from_pssz::<String>(&answer_to(&tokens, 2).body).unwrap(), "timed out");
+    }
+
+    #[test]
+    fn a_question_open_anywhere_moves_what_waits_and_never_the_life_of_what_was_offered() {
+        let (mut broker, view, tokens, _profiles, _at_profiles, _call) = asked();
+        // Beside what waits for the decision, a plain wait: tokens2 asks
+        // profiles something else.
+        tokens.send_next(request("profiles", "other", 3));
+        poke(&mut broker, "tokens2");
+        // A question was open, on some terminal, for all of 31 minutes.
+        let long = PRESENTATION_TIMEOUT_MS + 60_000;
+        broker.expire(long - 2 * 60_000, long - 2 * 60_000);
+        assert!(view.seen().iter().chain(tokens.seen().iter()).all(|e| e.method != "error"), "29 minutes: nothing is over");
+        broker.expire(long, 2 * 60_000);
+        // What was offered is over on real time: the parked request and
+        // the view's request it was made for.
+        assert_eq!(psio::from_pssz::<String>(&answer_to(&tokens, 2).body).unwrap(), "timed out");
+        assert_eq!(psio::from_pssz::<String>(&answer_to(&view, 1).body).unwrap(), "timed out");
+        // The wait was moved by the question's time: it is not late.
+        assert!(tokens.seen().iter().all(|e| e.in_reply_to != Some(3)), "a module's time to answer does not run while a person is asked");
+        broker.expire(long + REQUEST_TIMEOUT_MS - 1, 0);
+        assert!(tokens.seen().iter().all(|e| e.in_reply_to != Some(3)));
+        broker.expire(long + REQUEST_TIMEOUT_MS + 1, 0);
+        assert_eq!(psio::from_pssz::<String>(&answer_to(&tokens, 3).body).unwrap(), "timed out");
     }
 
     #[test]
