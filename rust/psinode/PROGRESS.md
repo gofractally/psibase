@@ -393,20 +393,77 @@ Runs after the snapshot merge (`/tmp/psinode-rs-integ-build/live3-*.log`):
 
 **State: both steps done and committed.** Nothing open from them. Missing from the frozen reference copy (not needed by anything that was run): `rust/release/cargo-psibase`, `_deps/simdjson-src/include`, `native/external/psizam-wasmtime/cargo/release/libpsizam_wasmtime_shim.a`, `native/libraries/net/test/`, `share/psibase/services`.
 
-# T20 (peers through services): asked for, NOT STARTED
+# T20 (peers through services): branch `rust-node-peers`
 
-Asked after `9d554e53a` was accepted. **No code was changed for it; the
-tree is `9d554e53a` plus notes.** Reason: it replaces the peer path of the
-node (hand-over of a WebSocket from the HTTP server, an HTTP client for
-`socketOpen`, a second link in the run loop, then all eight live phases
-again), which is a piece of the size of the HTTP merge, at the end of a
-session that had already done the integration and two merges; started and
-not finished it would have left the peer path half moved in files the
-production worker is editing. Stopping point reached: none (not even 1).
-What was done instead: the C++ model, the hooks that already wait in
-`psinode-native` and `psinode-http`, the work per acceptance item and the
-files it will touch are written down in `NOTES.md`, "Peers through services
-(T20): not started; the design, from reading". Nothing in it was run.
+Worktree `/Users/dlarimer/psibase-rust-peers`, from `01d7d7f2e`. Updated
+after each step. Scratch `/tmp/psinode-rs-peers-*`; logs of the live runs
+`/tmp/psinode-rs-peers-build/live-*.log`. The live phase is
+`live/sync_live.py --phase peers [--peers-parts serve,connect,reconnect,duplicates,snapshot,robust]`:
+
+    perl -e 'alarm 1500; exec @ARGV' python3 rust/psinode/live/sync_live.py \
+      --build /Users/dlarimer/psibase-cpp-reference \
+      --state-dump /tmp/psinode-rs-peers-build/state-dump.wasm \
+      --phase peers --time-limit 1450 --work /tmp/psinode-rs-peers-runN
+
+What was built (details in `NOTES.md`, "Peers through services (T20)"):
+
+* `psinode-native`: `Socket::enable_p2p`, `ConnectionBase` (C++
+  `net::connection_base`), `Sockets::enable_p2p`, the `SET_P2P_FLAG` change
+  applied at publication, `Database::socket_enable_p2p`, the row rewrite
+  `WebSocketInfo` -> `P2PSocketInfo` in `verify_write_session`, the
+  `socket_open` / `socket_p2p` callbacks, the native function `socketOpen`.
+* `psinode-http`: `websocket.rs` (the P2P state, the two kinds of frame,
+  `ConnectionBase for WebSocket`), `send_request.rs` (new: the connector
+  behind `socketOpen`, `HttpClientSocket`, upgrade to a client WebSocket),
+  `server.rs` (`Client`: outgoing connections on the I/O thread; the
+  WebSocket loop in either role; write completions).
+* `psinode`: `peer_manager.rs` (new: C++ `peer_manager.hpp` over the
+  connections the services hand over), `run.rs` (the loop drains it),
+  `http.rs` (the peers are back in the configuration document; the
+  `socketP2P` callback; `/native/admin/rs/sockets`), `settings.rs` (`p2p`
+  no longer reported). The native connector of `psinode-net` is used only
+  by a node without node-local services.
+
+| Step | State | Numbers |
+|---|---|---|
+| reading (notes, plan, C++: XPeers, Socket, websocket, send_request, peer_manager) | done | |
+| hand-over + `socketOpen` + peer manager | done | commit `7ed263d2d` |
+| **stopping point 1** (a C++ node dials the Rust node over unix and TCP and is served; `/peers` both ends) | **passed** | final: run 9 below |
+| **stopping point 2** (old phases through x-peers; `http` phase `/peers` count) | **passed** with the final binary (`live-old-b-*.log`): through 6/6, single 32/32, bad 34/34, cluster 17/17, kill 22/22, http 4/4, snapshot 64/64, snapshot-cluster 34/34 | `http`: **720 of 726** alike (was 716); the 6 others are the PSSZ error text |
+| **stopping point 3** (`/connect`, `/disconnect`, reconnect, duplicates) | **passed** | 15 of 15 requests alike; `--p2p` off 401 on both; reconnect: failed dial at 30.0 s, connected again at 90.0 s on both; duplicates: (made, ended) per node (4,2) (4,2) (5,2) in the mixed trio and in the C++ trio, nothing after 45 s of 75 s |
+| **stopping point 4** (snapshot to a C++ node that dials in) | **passed** | far: "Receiving snapshot from peer", 3 headers, 23 parts, 1,668 rows, head 380, followed to 573, state byte-identical |
+| **stopping point 5** (robustness of `/p2p`) | **passed** | 11 kinds of client, 28 connections; 10 as the C++; 1 known difference (the C++ keeps a dead socket, the Rust node closes it); socket set back at baseline (4 sockets, 3 WebSockets) |
+| the whole `--phase peers` (run 9, final binary) | **102 checks, 0 failed** | `/tmp/psinode-rs-peers-build/live-peers-9.log`; 7 Rust nodes and 11 C++ followers on block 573, 1,916 rows byte-identical to the producer's |
+| offline | passed | node workspace (`rust/psinode-vm`, `--workspace`): 158 passed, 0 failed, 1 ignored; `rust/` node crates: 159 passed, 0 failed, 12 ignored; clippy `-D warnings` clean for psinode, psinode-http, psinode-native |
+| notes | done | `NOTES.md` "Peers through services (T20)" (the "not started" section is replaced); `../psinode-http/NOTES.md`, `../psinode-native/NOTES.md`, `../psinode-net/NOTES.md`; `doc/rust-node-review-notes.md` |
+
+Runs of `--phase peers` (logs `/tmp/psinode-rs-peers-build/live-peers-N.log`):
+1-2 serve only (the hand-over worked at the first run; the failures were
+the script's); 3 connect; 4 hung in the script (`activity(seconds=0)` ran
+for ever; fixed); 5 reconnect + duplicates (C++ disconnects were counted by
+the wrong log line; a node that was still syncing kept the C++ producer
+from shutting down); 6 all parts (robust: the test client did not answer
+close frames; one socket left over: the dead-socket case); 7 serve + robust
+(no close frame on a protocol error: fixed); 8 all parts, 105 checks, 2
+failed (a C++ peer logged "Socket is not connected" for an orderly close:
+the teardown was missing; a C++ node of the reference trio hung at
+shutdown: C++ only); **9: 102 checks, 0 failed**.
+
+Found in the node on the way (each fixed and in the notes): a stopping
+node let x-peers dial its peers again; no close frame on protocol errors;
+no teardown after the close handshake; a WebSocket whose service failed
+and that had a second message waiting was never read again (as in the
+C++; judgment call 2).
+
+Found, not T20's: a Rust node that serves peers spends about 0.3 s per
+block between "New head block" and its next log line (`reset_producers` /
+`blocknet_on_fork_switch` / `gc`), in the pre-T20 logs too
+(`/tmp/psinode-rs-integ-1j9jpb9q/out/through/logs`): a debug build that
+serves peers while it syncs gains about half a block a second on the chain.
+
+**State: all five stopping points reached and committed.** Open: TLS;
+x-proxy not run; what is in `NOTES.md`, "What a C++ node does that this
+one still does not" and "Not verified". No process left running.
 
 # Progress of branch `rust-node-snapshot` (T26), as its worker wrote it
 
@@ -575,3 +632,154 @@ run (`live-*.log`; the final ones are `live-fin-<phase>.log`), the node
 logs and reports of the final runs (`keep/<phase>/`), the scripts used
 along the way (`scripts/`), the compiled artifacts and the cargo target
 directory (4.7 GB; delete at will).
+
+
+# Progress (merge of T20 with T23 to T25: branch `rust-node-merge2`)
+
+Started 2026-12-02 in the worktree `/Users/dlarimer/psibase-rust-merge2`
+(`rust-node` at `32fdaa90b`, merging `rust-node-peers` at `00367a7c3`).
+Scratch: `/tmp/psinode-rs-merge2-*` (build and run logs in
+`/tmp/psinode-rs-merge2-build/`). Updated after each step.
+
+| # | Step | State |
+|---|---|---|
+| 1 | merge: textual conflicts (`lib.rs`, `sync_live.py`, three notes files) | done |
+| 2 | one owner of the database callbacks (`psinode-http` `Node::new`; `HttpConfig::next_transaction`); `producer::watch_next_transaction` and the thread-local hooks removed; the production flush after the services' and the peers' turn; the node lent to HTTP jobs during shutdown too | done, builds (`cargo build --workspace --all-targets` in `rust/psinode-vm`) |
+| 3 | offline tests, clippy | done on the final tree: `rust/psinode-vm` workspace 162 passed, 0 failed, 1 ignored; `rust/` node crates 159 passed, 0 failed, 12 ignored; clippy `-D warnings` clean for psinode, psinode-native, psinode-http (`/tmp/psinode-rs-merge2-build/test-vm-final.log`, `test-rust-final.log`, `clippy-final.log`) |
+| 4 | the 13 existing live phases with the merged binary | done, all pass with binary 2: "Runs" below |
+| 5 | new live phases: `produce-peers`, `produce-cft-mesh`, `produce-bft-mesh` | done: 52, 64, 129 checks, 0 failed |
+| 6 | notes, review notes | done: `NOTES.md`, "Production with peers through services"; `../psinode-http/NOTES.md`; `doc/rust-node-review-notes.md` |
+
+## Judgment calls and findings (merge)
+
+1. **Owner of the database callbacks: `psinode_http::node::Node::new`.**
+   It builds the whole `DatabaseCallbacks` and calls `set_callbacks` once.
+   The node's two (`nextTransaction`, `socketP2P`) are given in the
+   `HttpConfig` (`next_transaction` is new, beside `socket_p2p`).
+   `producer::watch_next_transaction` (which re-installed a wrapped copy
+   and would have dropped `socket_open` / `socket_p2p`) is gone. A node
+   without local services has no HTTP side: `run.rs` installs a set with
+   `next_transaction` alone there.
+2. **The thread-local `HTTP_HOOKS` is gone**: `Http::prepare` takes the
+   `producer::HttpHooks` (it existed only so that the production branch
+   did not have to touch `http.rs`). `Http` keeps the loan and lends the
+   node around every job, also the jobs it runs while the node stops.
+3. **`Node::flush_production` runs after the services' turn and the
+   peers' turn** of a pass (it ran before them): a posted run of
+   r-transact or a block from a peer is where "transactions available",
+   socket-0 messages and state signatures come from.
+4. **Acceptance 3d as worded cannot pass, in the C++ either.** A
+   transaction pushed to a node that is not in the producer set is not
+   forwarded: C++ `ProducerMulticastSocket::send` (`blocknet.hpp:260-277`)
+   sends only when the node is leader, follower or candidate. Shown live
+   with two C++ nodes (`/tmp/psinode-rs-merge2-build/scripts/fwd_ref.py`):
+   HTTP 200 with `"error":"Transaction expired"` after 10.7 s. The
+   `produce-peers` phase pushes to a C++ and to a Rust node that do not
+   produce, with a Rust and with a C++ producer, and checks that all four
+   do what the C++ pair does (run t1: all four "Transaction expired", not
+   included). What is forwarded is a transaction pushed to a *producer
+   that is not the leader*: the mesh phases check that in all four
+   pairings between direct neighbours.
+5. **A C++ node that dialled over TCP does not dial again** when its peer
+   is killed and restarted; one that dialled a unix socket does (at once,
+   then after 30 s). Shown with C++ nodes only
+   (`scripts/tcp_reconnect_ref.py`: unix back after 30 s, TCP not in
+   140 s). `produce-peers` therefore runs the kill on a reference chain
+   with a C++ producer first and compares who comes back by itself; a
+   peer that does not is told to connect (`POST /connect`).
+6. **Restart cost with checkpoints every second** (not from the merge):
+   on start a node reads back from the head while the store has the
+   previous block's revision (C++ `ForkDb` constructor, the same loop),
+   and with `setSnapTime 1` that is every block since the first
+   checkpoint; the first commit then computes every one of those state
+   checksums again. The C++ does the same (`scripts/restart_ref.py`:
+   "Read last committed block" 13 at head ~150) and produces 0.7 s after
+   the start; the Rust debug build needs 0.07 to 0.3 s per checksum on
+   the chain thread (290 checkpoints: 80 s before the next block; run
+   t1). Open issue, reported.
+7. **Mesh phases: C++ diallers are connected with `POST /connect`** (as
+   the C++ tests do), Rust diallers have `--peer`. A C++ node with live
+   `--peer`s may not shut down (T20 notes, "In the C++"), and the mesh
+   phases stop and restart leaders.
+8. **Found by `produce-bft-mesh` (first run, binary 1): two Rust nodes
+   that write a large message to each other at the same moment stop
+   talking for good.** `psinode-http`'s `websocket_session` wrote a
+   message with `ws.send(..).await` inside its loop and did not read
+   meanwhile. In the mesh the Rust producers rb and rc both forwarded the
+   11 MB boot block to each other at 00:09:27: each waited for the other
+   to read; the connection stayed open and carried nothing for 4 minutes
+   (until rc was restarted). Nothing failed in that run (126 of 126; the
+   only trace: 8 "Wrong message type" on C++ node cc, which was relaying
+   the two nodes' forwarded transactions), and the same had happened in
+   `produce-cft-mesh` (66 of 66). Neither branch could see it: it needs
+   two Rust nodes that are neighbours and both have the block (T20 had no
+   producers; production had no Rust neighbours). Fixed: the session has
+   an outbox and reads while a message is being flushed (C++: Beast reads
+   and writes independently). Offline test
+   `two_nodes_that_write_a_large_message_to_each_other_at_once_both_get_it`
+   (`psinode-http/tests/p2p.rs`: fails in 20 s without the fix, passes in
+   5 s with it). The mixed-cluster and `produce-peers` phases now check
+   every peer connection of every Rust node for silence (open 20 s or
+   more, fewer than one message received per 10 s); on the logs of the
+   runs with binary 1 the check names exactly rb's and rc's connection in
+   both mesh runs.
+
+9. **`produce-bft` (the hub phase) failed 2 of 75 with binary 2, and why
+   it is the script that changed.** In the last set a transaction pushed
+   to C++ producer ca 12 s after ca had been restarted was not applied
+   (HTTP read timed out after 10 s): the Rust leader ra was not ca's
+   neighbour at that moment. ra has ca as `--peer`; when ca was stopped
+   ra's x-peers dialled at once (refused, 00:47:14) and would dial again
+   30 s later (00:47:44); ca was back at 00:47:26 and the push came at
+   00:47:38, so ca's forwarded transaction went to the hub, which does
+   not relay it. On the production branch the Rust node's own connector
+   retried every second (`--reconnect-seconds 1`), and the phase relied
+   on that without saying so. The node now does what a C++ node with
+   `--peer` does (the same wasm decides; T20 measured the same schedule
+   on both), so the phase was changed, not the node: when a C++ producer
+   is restarted the Rust producers that have it as `--peer` are told to
+   connect at once (`POST /connect`), in the hub phases as in the mesh
+   phases. `produce-cft` passed (48 of 48) before that change by timing;
+   both hub phases are run again with it.
+
+## Runs
+
+Binary 1 (the merge commit `8112277e4`; logs in
+`/tmp/psinode-rs-merge2-build/binary1/`): `through` 6 of 6, `single` 32
+of 32, `bad` 34 of 34, `cluster` 17 of 17, `produce-peers` 48 of 48,
+`produce-cft-mesh` 66 of 66, `produce-bft-mesh` 126 of 126 (with finding
+8 present in the two mesh runs). `kill` was stopped for the rebuild.
+
+Binary 2 (with the fix of finding 8): every phase is run again; results
+below as they come.
+
+Binary 2, as they finish (`/tmp/psinode-rs-merge2-build/live-A-*.log`,
+`live-B-*.log`; two streams at a time):
+
+* `produce-bft-mesh`: 129 checks, 0 failed (no silent connection, no
+  "Wrong message type" on any C++ node).
+* `produce-cft-mesh`: 64 checks, 0 failed.
+* `through`: 6 of 6. `single --no-through`: 32 of 32.
+* `produce-peers`: 52 checks, 0 failed. `produce-cft` (hub): 48 of 48.
+* `bad` 34 of 34, `cluster` 17 of 17, `kill` 22 of 22 (20 SIGKILLs),
+  `http` 4 of 4.
+* `produce-bft` (hub): **73 of 75** (finding 9); to be run again with the
+  changed script.
+* `snapshot` 64 of 64, `snapshot-cluster` 34 of 34, `peers` 102 of 102.
+* `produce`: 38 of 39 with the unchanged script (the late C++ node was
+  dialled 25 s after it started: x-peers' retry; the same reliance on the
+  old connector as finding 9); with the producer told to connect: **39 of
+  39** (`live-C-produce.log`). `produce-dev` 13 of 13.
+* With the changed script (finding 9): `produce-bft` **75 of 75**,
+  `produce-cft` **49 of 49** (`live-C-*.log`).
+
+Final state: every one of the 13 older phases and the 3 new ones passes
+with binary 2; offline tests and clippy on the final tree are clean; the
+binary that ran is byte-identical to a build of the final tree.
+
+Second runs of the mesh phases with the final script
+(`live-C-produce-*-mesh.log`): `produce-bft-mesh` 129 of 129,
+`produce-cft-mesh` 74 of 74.
+
+Nothing is left running (checked: no process whose command line names
+`/tmp/psinode-rs-merge2`). Not pushed.

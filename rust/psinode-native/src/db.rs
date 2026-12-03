@@ -40,10 +40,10 @@
 //! [`Database::commit_subjective`], without a socket set, is for callers
 //! that have none; it fails if the section changed a socket.
 //!
-//! # Not here
-//!
-//! `socketEnableP2P` and the `socketOpen` / `socketP2P` callbacks (T19,
-//! T20).
+//! [`Database::socket_enable_p2p`] hands a WebSocket to the peer manager
+//! the same way: at once outside a section, with the section's publication
+//! inside one, through the `socketP2P` callback. `socketOpen` is the other
+//! callback of the node's HTTP side: an outgoing connection.
 
 use psibase::{snapshot_key, status_key, Checksum256, DbId, StatusRow};
 use psinode_storage as storage;
@@ -188,7 +188,22 @@ pub struct DatabaseCallbacks {
     pub validate_host_config: Option<ValidateHostConfig>,
     pub host_config: Option<Box<dyn Fn()>>,
     pub shutdown: Option<Box<dyn Fn()>>,
+    /// C++ `socketOpen`: opens an outgoing connection for the packed
+    /// arguments of the native function (`HttpRequest`, `Option<TLSInfo>`,
+    /// `Option<SocketEndpoint>`) and gives its socket to `add`, once,
+    /// before it returns.
+    pub socket_open: Option<SocketOpen>,
+    /// C++ `socketP2P`: a socket that became a peer connection.
+    pub socket_p2p: Option<Box<crate::socket::SocketP2P>>,
 }
+
+/// See [`DatabaseCallbacks::socket_open`].
+pub type SocketOpen = Box<
+    dyn Fn(
+        &[u8],
+        &mut dyn FnMut(&Rc<dyn crate::socket::Socket>) -> crate::error::Result<()>,
+    ) -> crate::error::Result<()>,
+>;
 
 /// `DatabaseCallbacks::Flags`.
 pub type CallbackFlags = u32;
@@ -1053,7 +1068,9 @@ impl DatabaseImpl {
                         return fail("a section changed a socket and was committed without a socket set");
                     };
                     self.shared.imp.owns(session)?;
-                    if !sockets.apply_changes(changes, closing) {
+                    let callbacks = self.shared.get_callbacks();
+                    let connect = callbacks.as_ref().and_then(|c| c.socket_p2p.as_deref());
+                    if !sockets.apply_changes(changes, closing, connect) {
                         // The socket changes could not be applied (a socket
                         // went away meanwhile). Nothing was published; the
                         // caller runs the section again on what is
@@ -1121,6 +1138,18 @@ impl DatabaseImpl {
             Some(&mut self.socket_changes)
         };
         sockets.set_flags(socket, mask, value, closing, diff)
+    }
+    fn socket_enable_p2p(&mut self, socket: i32, sockets: &Sockets) -> Result<i32> {
+        let callbacks = self.shared.get_callbacks();
+        let Some(connect) = callbacks.as_ref().and_then(|c| c.socket_p2p.as_deref()) else {
+            return fail("P2P not supported");
+        };
+        let diff = if self.subjective_revisions.is_empty() {
+            None
+        } else {
+            Some(&mut self.socket_changes)
+        };
+        Ok(sockets.enable_p2p(socket, diff, connect))
     }
     fn save_subjective(&mut self) -> usize {
         std::mem::replace(&mut self.subjective_limit, self.subjective_revisions.len())
@@ -1427,6 +1456,12 @@ impl Database {
         self.imp
             .borrow_mut()
             .socket_set_flags(socket, mask, value, sockets, closing)
+    }
+    /// C++ `Database::socketEnableP2P`: the socket is handed to the peer
+    /// manager, at once outside a section, with the section's publication
+    /// inside one. The value is a WASI error number, 0 for none.
+    pub fn socket_enable_p2p(&self, socket: i32, sockets: &Sockets) -> Result<i32> {
+        self.imp.borrow_mut().socket_enable_p2p(socket, sockets)
     }
     pub fn abort_subjective(&self) -> Result<()> {
         self.imp.borrow_mut().abort_subjective()

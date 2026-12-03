@@ -19,6 +19,7 @@
 //! | [`snapshot`] | `blocknet.hpp`: the fast-forward and snapshot connection states; `light_verify` |
 //! | [`cft`] | `cft.hpp` |
 //! | [`bft`] | `bft.hpp`, what a node that does not vote runs |
+//! | [`peer_manager`] | `peer_manager.hpp` over the connections `x-peers` hands to the node |
 //! | [`run`] | `main.cpp` `run`: the database, the loop, the subsystems |
 //! | [`http`] | the HTTP server (`psinode-http`) as a part of the run loop: `main.cpp:1716-1749`, `:2356-2393` |
 //! | [`settings`] | what the node does with its options, and which it does not act on yet |
@@ -35,6 +36,7 @@ pub mod http;
 pub mod logging;
 pub mod load_snapshot;
 pub mod node;
+pub mod peer_manager;
 pub mod producer;
 pub mod run;
 pub mod settings;

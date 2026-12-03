@@ -11,7 +11,14 @@ configuration, recovers after SIGKILL, and, after the merge of
 node"; the server's own notes are `../psinode-http/NOTES.md`). Since
 branch `rust-node-produce` it also **produces**: it boots a chain, produces
 and signs blocks, and is a voting producer under CFT and BFT beside C++
-producers ("Production", plan T23 to T25). The logger and config file notes are `../psinode-config/NOTES.md`,
+producers ("Production", plan T23 to T25). Since branch `rust-node-peers`
+(plan T20) **its peers are x-peers'**, as a C++ node's are: it takes C++
+nodes that dial it, over unix sockets and TCP, and serves them ("Peers
+through services (T20)", at the end). The two were merged on branch
+`rust-node-merge2`: a Rust producer has incoming peers, and Rust and C++
+producers are each other's direct neighbours ("Production with peers
+through services (the merge of T20 and T23 to T25)", the last section).
+The logger and config file notes are `../psinode-config/NOTES.md`,
 the keys' `../psinode-prover/NOTES.md`, the storage layer's
 `../psinode-storage/NOTES.md`, the execution layer's and the fork
 database's `../psinode-native/NOTES.md`, the peer link's
@@ -68,6 +75,7 @@ name `psinode-options`, not `psinode`, in its `Cargo.toml`.
 | `src/logging.rs` | the `log` crate's records as C++ log records, to the configured loggers | the use of `log.cpp` by the node |
 | `src/run.rs` | the database (opened as the C++ opens it; recovered if it was not closed), the config file made from the template, the keys check, the loop: the peer link, signals, timers, the subsystems (`Subsystem`, `NodeHandle`) | `main.cpp:1588-1716`, `:1948-1960` |
 | `src/http.rs` | the HTTP server as a part of the run loop: its executor, its turn after every event, the node-local services, the Rust node's status targets | `main.cpp:1716-1749`, `:2356-2393` |
+| `src/peer_manager.rs` | the peer manager over the connections x-peers hands to the node (a WebSocket of the HTTP server, accepted on `/p2p` or opened by `socketOpen`): peer ids, `InitMessage`, one read at a time, writes with completions, disconnect | `peer_manager.hpp`, `main.cpp:2357-2360` |
 | `src/status.rs` | the status report, the status endpoint of a node without HTTP (a `Subsystem`), the state dump | (new) |
 | `src/node.rs` | `Node`: the one object the C++ composes from mixins; the receive path of `routing_base` (dispatch, signature verification, "an error disconnects the peer") | `node.hpp`, `routing_base.hpp:102-219`, `peer_manager.hpp` as seen from above |
 | `src/shortest_path_routing.rs` | the whole class: neighbour, route, source and selected tables, feasibility, retraction, seqno requests and their cache, `RequestRoutes`, envelopes (to this node; forwarded, with `validate_message`), deferred delivery, the broadcast forms, `incrementSeqno` and its timer | `shortest_path_routing.hpp` |
@@ -90,7 +98,7 @@ name `psinode-options`, not `psinode`, in its `Cargo.toml`.
 | `tests/routing.rs`, unit tests in `shortest_path_routing.rs` | `test_shortest_path_routing.cpp`, ported | plan T16 acceptance |
 | `../psinode-native/tests/fork_db.rs` | fork choice, commit, pruning | plan T14 acceptance |
 | `../psinode-options/tests/cpp_corpus.rs`, `cpp_help.rs` | the corpus and the help through the library | plan T22 acceptance |
-| `live/sync_live.py` | the M1 gate against live C++ nodes, and SIGKILL recovery; the production phases `produce`, `produce-dev`, `produce-cft`, `produce-bft` | plan T17, T23, T24, T25 acceptance |
+| `live/sync_live.py` | the M1 gate against live C++ nodes, and SIGKILL recovery; the peers phase `peers`; the production phases `produce`, `produce-dev`, `produce-cft`, `produce-bft`; the phases of a producer with peers through services `produce-peers`, `produce-cft-mesh`, `produce-bft-mesh` | plan T17, T20, T23, T24, T25 acceptance |
 | `../psinode-options/capture/config_check.py`, `config_corpus.py`, `../psinode-options/fixtures/` | the differential check of the options against a running C++ node, its corpus, what one run recorded | plan T22 acceptance |
 | `../psinode-difftest/src/bin/ws_relay.rs` (extended) | mutate mode: `--corrupt KIND@N` | plan T17 acceptance 6 |
 
@@ -147,6 +155,13 @@ perl -e 'alarm 1500; exec @ARGV' $L --phase produce-cft
 perl -e 'alarm 1500; exec @ARGV' $L --phase produce-bft
 # The scripted-peer test of a BFT producer (offline, a second):
 (cd rust/psinode-vm && cargo test --offline -p psinode --test bft_producer)
+perl -e 'alarm 1500; exec @ARGV' $L --phase peers          # T20: about 16 minutes, 20 nodes
+# The merge of the two (`rust-node-merge2`): a Rust producer with incoming
+# peers, non-producing nodes that push, a snapshot from a Rust producer;
+# the mixed clusters as a full mesh without the C++ hub.
+perl -e 'alarm 1500; exec @ARGV' $L --phase produce-peers
+perl -e 'alarm 1500; exec @ARGV' $L --phase produce-cft-mesh
+perl -e 'alarm 1500; exec @ARGV' $L --phase produce-bft-mesh
 # The Rust nodes of these phases serve HTTP with the node-local services
 # of $B (the script sets PSINODE_RS_PREFIX=$B for them).
 
@@ -210,13 +225,13 @@ option that only has its default is not reported.
 | `http-timeout` | the idle timeout of HTTP connections |
 | `database-template` | the template of node-local services a new database is initialized from (default `XDefault`). Reported, if given and not empty, in a node without the local services |
 | `service-threads` | **reported**: "queries run on the execution thread, between blocks". The value is in the configuration document the services read; no thread is made |
-| `--peer URL`, `--peer=URL`; `peer = URL` in the file | the peers the node stays connected to. These are service options in the C++ too: x-admin reads them and gives them to x-peers. Here the same reading (`options::AdminOptions`: the command line's peers hide the file's) feeds the outgoing connector. A unix socket path, `host:port`, `http://host:port` (`psinode_net::PeerUrl`, C++ `XPeers::connect`); `https` has no TLS connector plugged in and fails to connect |
+| `--peer URL`, `--peer=URL`; `peer = URL` in the file | the peers the node stays connected to. These are service options, as in the C++: they are in the configuration document, x-admin gives them to x-peers, and x-peers dials them through `socketOpen` and dials again on its own schedule ("Peers through services (T20)"). A unix socket path, `host:port`, `http://host:port` (C++ `XPeers::connect`: a TCP peer is reached at `x-peers.<host>`, so the host must be a name whose subdomains resolve); `https` fails to connect (no TLS). In a node without the local services the same options feed `psinode-net`'s connector (`psinode_net::PeerUrl`) |
 | `--vm-engine`, `PSIBASE_VM_ENGINE` | `wasmtime` or an error, as in a C++ build with that one engine |
 | `-h`, `--help`; `-V`, `--version` | the C++ text, on standard error, exit status 1 |
 | `-k`, `--key` | read by `psinode-prover` (a `ClaimKey` JSON object or a WIF string; a bad one is the C++ error). Each key is checked when the node starts: it must prove its own claim (`run::check_keys`: the prover signs, the native verifier of `psinode-prover` checks). The node signs with them: blocks, state checkpoints, consensus messages ("Production"). `POST /native/admin/keys` adds one and rewrites the `key` lines of the config file. Block and state signatures of *other* nodes are verified by the chain's verify services, as in the C++ (a consensus rule), not by `psinode-prover` |
 | `-p`, `--producer` | the producer name (a text that is not an account name is no producer, silently, as in the C++). With it the node boots a chain (`push_boot`), produces when it is the leader, and votes under CFT and BFT ("Production") |
 | `proof-timeout-ms` | how long the proof of a transaction taken from the queue may run (`ForkDb::set_proof_watchdog_limit`) |
-| `--p2p`, `p2p = on` | **reported** when on: no incoming peer connections |
+| `--p2p`, `p2p = on` | x-peers' option, in the configuration document as in the C++: with it any node may connect on `/p2p`, without it only a named peer user (a peer that is refused gets `401`). **Reported** when on in a node without the local services (nobody listens there) |
 | `mount`, `passphrase-file`, `pkcs11-module`, `tls-trustfile`, `tls-cert`, `tls-key`, `max-websockets`, `socket-lag-budget`, `ui-events`, `transaction-traces`, `usage-metering`, `usage-trusted-proxy`, `usage-max-records`, `usage-retention-base`, `usage-retention-per-unit`, `usage-retention-max`, `usage-window`, `usage-flush-interval`, `--debug-services` / `PSIBASE_DEBUG_SERVICES` | **reported** (`passphrase-file` only when not empty). Their values are still checked as the C++ checks them: a bad one is the C++ error and the node does not start |
 | any other `--option`, positional argument or config file key | a service option. x-admin stops the C++ node on one it does not know ("Unknown option: ..."), and so does `psinode-rs`, with the same line at `error` and exit status 1 |
 
@@ -226,9 +241,9 @@ local services: `passphrase-file`, TLS `listen`, `mount`, `tls-trustfile`,
 only), `service-threads`, `max-websockets`, `socket-lag-budget`, `ui-events`, `transaction-traces`,
 `usage-metering`, `usage-trusted-proxy`, `usage-max-records`,
 `usage-retention-base`, `usage-retention-per-unit`, `usage-retention-max`,
-`usage-window`, `usage-flush-interval`, `debug-services`, and the service
-option `p2p`. (A node without the local services adds TCP `listen`,
-`host`, `http-timeout`, `database-template`.) The rule is in `src/settings.rs`
+`usage-window`, `usage-flush-interval`, `debug-services`. (A node without
+the local services adds TCP `listen`, `host`, `http-timeout`,
+`database-template`, and the service option `p2p`.) The rule is in `src/settings.rs`
 (`IMPLEMENTED` lists what is acted on; everything else that is given is
 reported), so an option cannot be forgotten: it is reported until someone
 adds it to that list.
@@ -286,7 +301,9 @@ different ones:
   irreversible block, term, producers, peers, counters, the last rejected
   block and its reason (`src/status.rs`). `GET
   /native/admin/rs/state-checksum`: the `KvMerkle` roots of `service` and
-  `native` at the head, computed on request. Both are served by the HTTP
+  `native` at the head, computed on request. `GET
+  /native/admin/rs/sockets`: how many sockets, WebSockets and outgoing
+  requests the node has (T20). They are served by the HTTP
   server as native targets the C++ does not have: they are looked at after
   every C++ target, and `/native/` is not a service's to route. The C++
   `/native/admin/status` (a list of flags: `startup`, `needgenesis`, ...)
@@ -305,9 +322,12 @@ different ones:
 **Stopping.** SIGINT and SIGTERM end the loop after the message being
 handled (so after the block being executed): the HTTP listeners close,
 requests that are being answered get a moment (jobs are run until none
-comes for 100 ms, at most 1 s), the subsystems are stopped and the peer
-connections are closed with close code 1001 (the node waits at most 2 s
-for both, `run::SHUTDOWN_LIMIT`), the store is closed, "Shutdown" is logged,
+comes for 100 ms and no connection is open, at most 1 s), the subsystems
+are stopped and the peer connections are closed (through the services: a
+close frame with code 1000 like the C++, and no new outgoing connection
+from that moment on, "Peers through services (T20)", "Stopping"; the
+native link of a node without services: code 1001; the node waits at most
+2 s, `run::SHUTDOWN_LIMIT`), the store is closed, "Shutdown" is logged,
 exit status 0. A consensus failure ends it with "Exiting because of
 consensus failure" at `critical` and status 1, as the C++. An error before
 the loop (the database does not open, a key does not check, an unknown
@@ -512,18 +532,13 @@ the loop (its last arm, so that everything else that is ready goes first).
 `POST /shutdown` on x-admin ends the loop like a signal.
 
 **What the services are told.** The configuration document
-(`HostConfigRow`) is the C++ one for the same command line and config file
-**without the peers** (`AdminOptions::without_peers`): x-admin gives the
-peers it finds there to x-peers, which opens the connections with
-`socketOpen`, and `psinode-http` has no `socketOpen` (outgoing HTTP and
-WebSocket are not ported). The node's own connector has the peers. So:
-
-* **`GET /peers` on x-peers answers `[]` on the Rust node** whatever it is
-  connected to, and x-admin's `/config` shows no `peers`. This is the one
-  place where the Rust node's HTTP answers differ from a C++ node's in the
-  same situation (results below), and it goes away with plan T20;
-* a peer added through x-admin or x-peers (`POST /connect`) fails in the
-  service ("Failed to open socket"): peers are `--peer` / `peer =` only.
+(`HostConfigRow`) is the C++ one for the same command line and config
+file, peers included: x-admin gives the peers it finds there to x-peers,
+which opens the connections with `socketOpen` and hands them to the node
+("Peers through services (T20)"). `GET /peers`, `POST /connect` and
+`/disconnect` on x-peers and x-admin's `/config` answer as on a C++ node.
+(Before T20 the document was written without the peers, the node dialled
+them itself, and x-peers knew no peer.)
 
 **Watchdog and sockets in the syncing node.** Because of step 2 the
 syncing node has a watchdog manager and a socket set (on the sync branch
@@ -539,9 +554,8 @@ in every phase ("Results of the HTTP merge").
 
 **Not wired** (each is listed as not ported in `psinode-http`'s notes, or
 is the node's to do): TLS (`server::TlsAcceptor` is a trait nobody fills);
-`mount` and file replies; `socketOpen`; the log stream
-`/native/admin/log`; the hand-over of a WebSocket to the peer manager
-(`/p2p`); UI events; usage metering; the PKCS #11 key endpoints
+`mount` and file replies; TLS for `socketOpen`; the log stream
+`/native/admin/log`; UI events; usage metering; the PKCS #11 key endpoints
 (`keys/devices`, `keys/unlock`, `keys/lock` answer as a node without a
 module; `GET` and `POST /native/admin/keys` and `push_boot` are wired
 since T23: "Production");
@@ -1427,11 +1441,12 @@ only peer (the Rust node dials it):
 | `h2` | `rsp`: itself just loaded over p2p; `h2` was connected before that (the `h` of `test_snapshot.py`) | the same |
 
 In `snapshot-cluster` (7 headers with the BFT proof, 23 parts) the
-same two, with the same results (1,109 rows). Not done: a C++ node that
-connects *to* the Rust node (no listener, plan T20), and a Rust producer
-(T23); neither is needed for serving. What the listener task must provide
-is only the accepted connection: `Node::connect(peer)` is all the sender
-needs.
+same two, with the same results (1,109 rows). Not done on that branch: a
+C++ node that connects *to* the Rust node, and a Rust producer; neither is
+needed for serving. Both were run later: a C++ node that dials in is
+served a snapshot ("Peers through services (T20)"), and by a Rust producer
+that signed the checkpoint itself ("Production with peers through
+services").
 
 **State signatures as a follower.** Unchanged code (`on_state_checksum`,
 `on_state_signature` are from T14); what T26 adds is the evidence above
@@ -1519,8 +1534,9 @@ existing crate; nothing in one was "fixed".
 
 ### Not verified
 
-* **Serving to a C++ node that connects *to* the Rust node.** The Rust
-  node has no listener; in every test it dialled the C++ node it served.
+* **Serving to a C++ node that connects *to* the Rust node** (on this
+  branch; verified since T20, "Peers through services (T20)"). The Rust
+  node had no listener; in every test it dialled the C++ node it served.
   The protocol is symmetric after the WebSocket upgrade, and the sender
   never depends on who dialled, so nothing is expected to change; but it
   was not run.
@@ -1900,8 +1916,8 @@ empty C++ node). `--phase through`: the C++ node got 216 blocks from the
 Rust node and nothing from anyone else, ended on the producer's last block
 with 1,221 rows of `service` and `native` byte-identical to the
 producer's, and logged nothing above info. In the single run the same thing was started 435 blocks behind: the C++ node behind `rs3` got 651 blocks, all with the producer's ids, but the script stopped the producer while `rs3` was still 5 blocks from the head, so that run's end-state comparison of the node behind it failed (its two failed checks; the script now waits). It does not work
-the other way round: the Rust node has no listener, so a C++ node cannot
-connect *to* it (plan T20). Getting here took two fixes, both found by
+the other way round on that branch: the Rust node had no listener, so a
+C++ node could not connect *to* it (it can since T20). Getting here took two fixes, both found by
 this test: the starved writes ("Threads") and "In the C++", 10.
 
 **7. `programs/psinode/tests/cross_engine.py`: cannot drive `psinode-rs`
@@ -2604,21 +2620,26 @@ Nothing beyond what a follower persists. In particular:
 
 ### Judgment calls (2026-12-02, nobody to ask)
 
-1. **The Rust producers dial.** The listener is T20, on another branch.
-   In the live phases a Rust node is given `--peer <socket of each C++
-   node>`; in the mixed clusters a C++ node that does not produce (the
-   hub) connects everybody, and two Rust producers talk through it
-   (routing envelopes). The acceptance text asks for a C++ node "dialled
-   by" the Rust node for this reason.
-2. **`psinode-http` and `psinode-net` are not touched** (the T20 worker
-   has them). The `nextTransaction` callback is added by wrapping the
-   callbacks the HTTP crate installed (`producer::watch_next_transaction`);
-   the native endpoints are given to `HttpConfig` through one line in
-   `src/http.rs` and a thread-local set by `run.rs`
-   (`producer::set_http_hooks`), so that `Http::prepare` keeps its
-   signature; `push_boot` reaches the node through a loan
-   (`producer::NodeLoan`: a pointer that is valid while the loop runs one
-   HTTP job; the one `unsafe` block of the crate's production code).
+1. **The Rust producers dialled** on the production branch, which had no
+   listener: in the phases `produce`, `produce-dev`, `produce-cft` and
+   `produce-bft` a Rust node is given `--peer <socket of each C++ node>`,
+   and in the mixed clusters a C++ node that does not produce (the hub)
+   connects everybody; two Rust producers talk through it (routing
+   envelopes). Those phases are kept as they were. Since the merge with
+   T20 a Rust producer's `--peer`s are x-peers' and peers dial it; the
+   phases `produce-peers`, `produce-cft-mesh` and `produce-bft-mesh` run
+   that ("Production with peers through services", the last section).
+2. **How the HTTP side reaches the node.** `push_boot` reaches the node
+   through a loan (`producer::NodeLoan`: a pointer that is valid while
+   the loop runs one HTTP job; the one `unsafe` block of the crate's
+   production code), because the HTTP server's callbacks are made before
+   the node exists. What the native endpoints and the database's
+   `nextTransaction` callback need is one value, `producer::HttpHooks`,
+   which `run.rs` makes and `Http::prepare` puts into the `HttpConfig`.
+   (On the production branch, which was not to touch `psinode-http`, the
+   callback was added by wrapping the installed callbacks from outside
+   and the hooks travelled in a thread-local; the merge removed both:
+   "Production with peers through services".)
 3. **Nothing is persisted that the C++ does not persist** (votes,
    `best_confirm`), and a stored state signature is not sent again after
    a restart: the brief says to find what the C++ persists and do exactly
@@ -2702,11 +2723,13 @@ BFT sets, BFT -> CFT, each with Rust producers in the old and the new set.
 ### Results (2026-12-02, final binary; logs `/tmp/psinode-rs-prod-build/live-fin-*.log`)
 
 All with `live/sync_live.py` against the frozen C++ reference, every node
-on a unix socket, the Rust node a debug build. A Rust node has no listener
-(T20 is another branch): **it dials the C++ nodes** (`--peer`); two Rust
-producers reach each other through a C++ node that does not produce (the
-hub). The numbers are those of the last run of each phase, all with the
-same binary (the earlier runs, and what each found, are in `PROGRESS.md`).
+on a unix socket, the Rust node a debug build. On that branch a Rust node
+had no listener: **it dials the C++ nodes** (`--peer`); two Rust producers
+reach each other through a C++ node that does not produce (the hub). The
+numbers are those of the last run of each phase on the production branch,
+all with the same binary (the earlier runs, and what each found, are in
+`PROGRESS.md`). The same phases with the merged binary, and the phases
+without the hub: "Production with peers through services".
 
 **`--phase produce --follow-seconds 60 --seed 20261211`: 39 checks, 0
 failed.** By acceptance item:
@@ -2879,10 +2902,10 @@ capture replays (7) and the snapshot tests (8) pass with it; clippy
 
 ### Not verified
 
-* A listener: no C++ node ever connected *to* a Rust producer; two Rust
-  producers were never neighbours. So forwarding of pending transactions
-  between two Rust producers was not seen working (through a C++ hub it
-  cannot: item 5 above).
+* (Verified since the merge with T20, "Production with peers through
+  services": C++ nodes that connect *to* a Rust producer, Rust producers
+  as direct neighbours, and a pending transaction forwarded between two
+  Rust producers.)
 * Production under load: the plan's workloads W1 to W3 "under load",
   `test_txqueue.py`, `block_size_limit.py`, `test_usage.py`,
   `cross_engine.py` were not run. The pushes of the phases are serial; a
@@ -2929,19 +2952,18 @@ What is left of the three tasks:
 3. PKCS #11 and the secrets file in the node (`pkcs11-module`,
    `passphrase-file`, `keys/unlock`, `keys/lock`, `keys/devices`): the
    library is `psinode-prover`; the node signs with software keys.
-4. With T20: Rust producers as neighbours of each other and of C++ nodes
-   that connect to them; `sync_live.py`'s hub then becomes optional.
+4. (Done by the merge with T20: Rust producers are neighbours of each
+   other and of C++ nodes that connect to them; `sync_live.py` has the
+   mixed clusters with and without the hub.)
 5. A decision for the owner, not a task: whether a producer should persist
    its vote (CFT) and `best_confirm` (BFT), and send a stored state
    signature again after a restart. The C++ does neither ("Production",
    "In the C++").
 
-### 2. Incoming peers through x-peers and a listener (T20)
+### 2. Incoming peers through x-peers and a listener (T20): done
 
-Asked for and **not started**: "Peers through services (T20): not started;
-the design, from reading" has the C++ model, the hooks that are waiting in
-the Rust tree, the work in the order of its acceptance items, and the files
-it will change.
+"Peers through services (T20)" below: what was built, what was run, what a
+C++ node does that this one still does not.
 
 ### 3. Snapshots (T26): merged
 
@@ -2957,131 +2979,776 @@ live phases exercise (a loaded directory is then started with HTTP on);
 and a producing node (T23) is what turns `should_make_snapshot` into a
 signed `StateChecksumMessage` of its own.
 
-## Peers through services (T20): not started; the design, from reading
+## Peers through services (T20)
 
-**Nothing of T20 is implemented.** It was asked for after the snapshot
-merge, in the same session as the integration, the HTTP merge and the
-snapshot merge; it is a change of the peer path of every node (a new link,
-an HTTP client, the hand-over, and then all eight live phases again), and
-it was not begun rather than left half done beside the production work
-that another worker is doing in the same files. The tree is as the last
-commit left it. What follows is what was read to plan it, with the places
-in the code, so that whoever does it starts from the model and not from the
-sources. Nothing below was run.
+(Branch `rust-node-peers`, from `01d7d7f2e`. What was read before it was
+built is the plan's 4.2-4.4 and the C++ named below; this section is what
+exists and what was run on that branch, where the node did not produce.
+With production merged in: the next section.)
 
-**The C++ model.**
+**A peer connection of the Rust node is a WebSocket that `x-peers` owns, as
+in the C++ node.** The node itself has no connector and no listener for
+peers any more when it has its node-local services: `--peer` / `peer =`
+are in the configuration document again, x-admin gives them to x-peers,
+x-peers dials them with `socketOpen` and takes the peers that dial in on
+`/p2p`, and hands every connection to the node's peer manager. `x-peers`,
+`x-http`, `x-admin` and `x-timer` are the C++ build's wasm, unchanged: only
+their native side is new.
 
-* A peer connection is a WebSocket that x-peers owns. *Incoming*: `GET
-  /p2p` with an upgrade on host `x-peers.<host>`; x-peers checks
-  (`checkP2PAuth`, `p2p` on), answers `101`, and rewrites the socket's row
-  from `WebSocketInfo` to `P2PSocketInfo` (`XPeers.cpp:574-600`).
-  *Outgoing*: x-peers `connect` asks x-http for a WebSocket
-  (`XHttp::websocket` → native `socketOpen`, `NativeFunctions.cpp:1166`,
-  `send_request.cpp`), gets `onP2P(socket, reply)` or `errP2P`, and does
-  the same rewrite (`XPeers.cpp:842-880`).
-* The rewrite is the hand-over: `kvPut` of a `SocketRow` whose info goes
-  from `WebSocketInfo` to `P2PSocketInfo` calls `socketEnableP2P`
-  (`NativeFunctions.cpp:360-380`; `usePsitri.cpp:1013`), which, when the
-  subjective section publishes (`SocketChange::setP2PFlag`,
-  `Socket.cpp:466-495`, `:625-650`), calls `WebSocket::enableP2P`
-  (`websocket.hpp:406`), which calls the node's `socketP2P` callback with
-  the socket as a `net::connection_base`: `peer_manager::connect`.
-* From then on **one WebSocket carries two kinds of frame**
-  (`websocket.cpp:99`): a message whose first byte is below 64 goes to the
-  peer manager (`async_read`); any other goes to the service as before
-  (`x-http::recv` → `XPeers::recvP2P`: `IdMessage`, `HostnamesMessage`,
-  `CheckDuplicatesMessage`, `DuplicateConnectionMessage`). Both sides
-  write to the same socket (`async_write` for the peer manager,
-  `socketSend` for the service). When it closes, the service gets
-  `closeP2P` and the peer manager its disconnect.
-* Everything about *which* peers is x-peers': the URL table and its
-  timers (x-timer; 30 s base, 30 s step, 300 s maximum), `/connect`,
-  `/disconnect`, `/peers`, `/urls`, autoconnect from x-admin's options
-  (`XPeers.cpp:780-840`), and duplicates (`getDuplicates`, `hasCommonHost`;
-  which side closes, with `DuplicateConnectionMessage`, is decided in
-  `XPeers.cpp:427-475`, not read closely here).
+### The hand-over
 
-**What the Rust tree has, and the hooks that are waiting.**
-
-| Piece | State | Where |
+| Step | C++ | Rust |
 |---|---|---|
-| the upgrade to a WebSocket a service holds; `x-http::recv` / `close` | done | `psinode-http/src/websocket.rs`, `server.rs` |
-| `supports_p2p`, `SocketChange::SET_P2P_FLAG` | declared; `Sockets::enable_p2p` answers "not supported"; `apply_changes` masks the flag and does nothing with it | `psinode-native/src/socket.rs:170`, `:288`, `:732`, `:817` |
-| the row rewrite | refused: "Socket cannot enable P2P: 52" | `psinode-native/src/native_functions.rs:342-347` |
-| `socketOpen` | "no connector" | `psinode-native/src/native_functions.rs:1218-1231` |
-| the callbacks `socketP2P`, `socketOpen` | absent from `DatabaseCallbacks` | `psinode-native/src/db.rs:185` |
-| x-peers, x-timer, the run queue and its timer | installed and running (x-peers answers `/peers`, with no peer) | |
-| the native link | `psinode-net`: its own connector does the upgrade *and* answers the four service messages itself (`XPeersState`), and sends `InitMessage` | `psinode-net/src/connection.rs`, `connector.rs` |
-| the node | takes peers by id from whoever has them: `Node::connect(peer)`, `recv`, `on_sent`, `disconnect`; `Action::Send { peer, frame, notify }` | `psinode/src/node.rs`, `run.rs` (`drain_actions`) |
+| a peer dials in: `GET /p2p`, host `x-peers.<host>`, upgrade | `XPeers::serveSys`: `checkP2PAuth` (`p2p` on, or a named peer user), `101`, the request's socket becomes a `WebSocket` | the same service; `HttpSocket::accept_web_socket` (`psinode-http/src/handle_request.rs`, as before T20) |
+| x-peers dials: `POST /connect`, or the `peer` options | `connect` → `XHttp::websocket` → native `socketOpen` → `send_request.cpp`; the reply comes to `x-http::recv`, which calls `onP2P`, or the socket closes and `errP2P` runs | `psinode-native` `socket_open` → the `socket_open` callback → `psinode-http/src/send_request.rs` (`HttpClientSocket`): connect, write the request as Beast writes it, read one reply, replace the socket by a `WebSocket` (client role) if the reply answers the handshake, then `x-http::recv` |
+| the socket becomes a peer connection | x-peers rewrites the socket's row from `WebSocketInfo` to `P2PSocketInfo` (`XPeers.cpp:596-599`, `:863-864`); `verifyWriteSession` sees the rewrite and calls `socketEnableP2P`; at the section's publication `Sockets::applyChanges` calls `WebSocket::enableP2P(socketP2P)` | `native_functions.rs` `verify_write_session` → `Database::socket_enable_p2p` → `Sockets::enable_p2p` (a `SocketChange` with `SET_P2P_FLAG`, applied by `apply_changes` at publication) → `Socket::enable_p2p` of `psinode-http`'s `WebSocket` |
+| the node is given the connection | the `socketP2P` callback posts `node.add_connection(conn)` to the chain's context (`main.cpp:2358`); `conn` is the `WebSocket` as a `net::connection_base` | the callback (`HttpConfig::socket_p2p`, set in `src/http.rs`) queues the `WebSocket` as a `psinode_native::socket::ConnectionBase`; the loop's `peer_manager::PeerManager::turn` adds it: a peer id (counting from 0, as the C++), "Connected", `InitMessage`, `Node::connect`, the first read |
 
-**The work, in the order of the acceptance items.**
+### Two kinds of frame on one socket
 
-1. *Hand-over (incoming peers).*
-   `psinode-native`: `Socket::enable_p2p(self: Rc<Self>)`;
-   `Sockets::enable_p2p(fd, diff)` as the C++ (push
-   `SocketChange { SET_P2P_FLAG }` when a subjective section is open, else
-   call at once); `apply_changes` calls it for the flag;
-   `Database::socket_enable_p2p` beside `socket_set_flags`; the `kvPut`
-   branch calls it instead of refusing.
-   `psinode-http` `WebSocket`: `supports_p2p` true; a `p2p` state;
-   `on_message` routes by the first byte (`< 64`: to a sink, and
-   `WsCommand::ReadNext` when the sink has taken it; otherwise the service
-   path it has); a `p2p_send(data, done)` that reports the write's end
-   (the node waits for a block's write before it sends the next:
-   `WsCommand::Message` needs a completion, `server.rs:529`); `on_closed`
-   tells the sink. The sink is three callbacks in `HttpConfig`
-   (`on_p2p_connect`, `on_p2p_message`, `on_p2p_closed`), set by the node.
-   `psinode`: a second link beside `psinode-net`'s, keyed by socket number
-   as the C++ peer ids are: the callbacks queue `Connect` / `Message` /
-   `Disconnect` for the loop (they already run on the node thread, so a
-   `VecDeque` the loop drains after `http.turn()`), and `drain_actions`
-   sends to a service peer through `p2p_send`. `InitMessage` and the
-   version check, which `psinode-net`'s link does today, must be done for
-   these peers by the node (`peer_manager.hpp:connect`). `p2p` leaves
-   `settings`' reported list.
-   Until item 2 the two links' peer ids must not collide (the native
-   link numbers its peers itself).
-2. *Outgoing through x-peers.* `socketOpen`: the HTTP client of
-   `send_request.cpp` in `psinode-http` (connect to a unix socket or TCP,
-   send the request x-http built, read the reply, give it to the callback
-   x-http registered: `onP2P` / `errP2P`; on `101` the socket is a
-   `WebSocket` like an accepted one). `psinode-net`'s `build_request`,
-   `parse_reply`, `check_reply` and `PeerUrl` are that client's pieces and
-   are tested against the C++ wire bytes; its `Connection` task is what the
-   WebSocket of `psinode-http` replaces. Then the peers go back into the
-   configuration document (`AdminOptions::without_peers` goes), x-admin
-   hands them to x-peers, and `settings.peers`, `PeerManager::add_url` and
-   the native reconnect go, or stay behind an option as a fallback.
-   `x-proxy`'s outgoing HTTP is the same native function without the
-   upgrade and should come with it.
-   Every live phase then runs on the new path. Two things the native link
-   does that the node relies on and that must be re-checked there: writes
-   on worker threads while a block executes ("Threads": the HTTP crate has
-   one I/O thread, which is enough, but the 2.3 MB-block starvation was
-   found by measurement, not by reasoning), and the bounded outbox (4,096
-   messages, then disconnect).
-3. *`/connect`, `/disconnect`, reconnect, duplicates.* All x-peers', so
-   they should need nothing native beyond 1 and 2; what must be verified
-   is timing (x-timer through the run queue's timer, which the loop wakes
-   for) and that a close by the service (`DuplicateConnectionMessage`,
-   close code `duplicate`) reaches the node as a disconnect and is not
-   retried by anything native.
-4. *Serving a snapshot to a peer that dialled in* needs only 1
-   (`snapshot.rs` sends to whatever peer `Node::connect` was told about).
-5. *Robustness of `/p2p`*: garbage below 64 is the node's (`decode_frame`
-   error → disconnect, as for any peer); garbage at or above 64 is
-   x-peers' ("Unknown message type", the context fails, the socket
-   closes); silence is nobody's (the C++ has no handshake timeout on a p2p
-   socket; check before adding one); a flood is the one-message-at-a-time
-   reading the WebSocket already does. The check is the socket set's size
-   before and after.
+After the hand-over the one WebSocket carries the peer protocol and
+x-peers' own messages (`websocket.cpp:95-121`, `WebSocket::handleP2P`):
 
-**Files this will change** (for whoever coordinates it with the production
-work): `psinode-native/src/socket.rs`, `db.rs`, `native_functions.rs`;
-`psinode-http/src/websocket.rs`, `server.rs`, `handle_request.rs`
-(`HttpConfig`), a new client module; `psinode/src/run.rs` (the loop's
-arms and `drain_actions`), `http.rs`, `settings.rs`, `node.rs` (only if
-`InitMessage` is handled there), `live/sync_live.py`;
-`psinode-options/src/options.rs` (`without_peers`). Not `block_context.rs`,
-`fork_db.rs`, `cft.rs`, `bft.rs`; `blocknet.rs` only if the peer id type
-changes, which it should not.
+* **first byte below 64**: the peer manager's. It is given to the read the
+  manager asked for (`ConnectionBase::async_read`), and the connection is
+  not read further until the manager asks again: one message at a time per
+  peer, which is the C++ back-pressure (`peer_manager::async_recv` asks for
+  the next message when `network().recv` has returned). The states are the
+  C++ ones (`P2PState`: `off`, `reading`, `messageReady`, `running`);
+* **anything else** (an empty message too): the service's, as before
+  (`x-http::recv` → `XPeers::recvP2P`: `IdMessage` 64,
+  `DuplicateConnectionMessage` 65, `HostnamesMessage` 66,
+  `CheckDuplicatesMessage` 67; any other type makes the service abort,
+  which is logged and leaves the socket open, in both nodes).
+
+Both sides write to the same connection: the manager with `async_write`
+(binary, with a completion that the node's `on_sent` gets: a block's write
+ends before the next block is sent to that peer), the service with
+`socketSend`. Writes are done by the HTTP crate's I/O thread, so they go on
+while a block executes. When the socket closes, x-peers is told first
+(`x-http::close` → `closeP2P`: it forgets the peer and may dial again) and
+then the manager's read ends (`None`), which is its disconnect.
+
+A message that was waiting for the service when the socket was handed over
+is looked at again when the service takes it (`on_lock`, as the C++
+`onLock`).
+
+### `socketOpen`
+
+`psinode-http/src/send_request.rs` is `send_request.cpp`: any outgoing
+request of a node-local service, with or without an upgrade. Where it
+connects: the endpoint if the service gave one (an address, or the path of
+a unix socket: that is what a `--peer /path/socket` is), otherwise the
+request's `Host`, resolved by name, port 80 unless the host names one
+(x-peers asks for `x-peers.<host>:<port>`, so **a TCP peer must be given by
+a name whose `x-peers.` subdomain resolves**, e.g. `psibase.localhost:8080`;
+`127.0.0.1:8080` does not work, in the C++ either). The reply's head is
+read with `httparse`, the body by `Content-Length`, chunks, or to the end
+of the stream, up to the server's `max_request_size`. Tested offline
+(`send_request::tests`, `tests/p2p.rs`).
+
+`x-proxy`'s outgoing HTTP is the same native function without the upgrade
+and came with it; **it was not run** (no test here uses x-proxy).
+
+**Not there: TLS.** A request that asks for it (`https://` peer) gets a
+socket that fails like a refused connection, with a warning ("TLS
+connections are not available in this node"); x-peers then retries on its
+schedule. A request to a unix socket with TLS aborts the service's call,
+as in the C++.
+
+### What x-peers owns, and what the node does
+
+x-peers (the service, unchanged): which URLs to connect to and when (the
+URL table; a connection that ends is dialled again at once if its URL has
+been up for 30 s, otherwise at the URL's retry time; a dial that fails
+waits 30 s, then 60 s, ... up to 300 s, through x-timer and the run queue's
+timer, which the loop wakes for), `GET /peers`, `/urls`, `POST /connect`,
+`/disconnect`, `/users`, `/authorization`, GraphQL, who may connect (`p2p`,
+peer users), node ids and host names (`IdMessage`, `HostnamesMessage`), and
+duplicates (`CheckDuplicatesMessage`, `DuplicateConnectionMessage`: which
+of two connections between the same two nodes is closed).
+
+The node (`src/peer_manager.rs`, `peer_manager.hpp`): numbers the
+connections, sends `InitMessage`, reads and writes, and closes a
+connection whose peer sent something invalid (`Node::disconnect_peer` →
+`Sockets::async_close`, which x-peers hears of like any close). Nothing
+native reconnects.
+
+**`psinode-net`'s connector is the fallback of a node without node-local
+services** (a binary with no `share/psibase/packages` beside it): there is
+no x-peers then, and `run.rs` dials `--peer` itself as before
+(`tests/cli.rs` runs that path). `--reconnect-seconds` only applies there.
+The two links are never active together, so their peer ids cannot collide.
+
+### Stopping
+
+A node that stops refuses `socketOpen` first (`psinode_http::node::Node::closing`,
+set before the peers are disconnected): x-peers dials a peer again in its
+close handler, and without this a stopping node opened a new connection to
+every peer and dropped it (the C++ peer logged "Broken pipe"; found by the
+`single` phase). Then every peer connection is closed (`disconnect_all`,
+as the C++), each WebSocket sends a close frame, waits up to a second for
+the peer's, shuts its side of the connection down and waits for the
+peer's end of stream (Beast's teardown; without it a C++ peer logged
+"Socket is not connected" at warning for an orderly close), and the HTTP
+side stops when no connection is open or after 1 s. Measured: 0.13 to
+1.09 s from SIGTERM to exit (33 stops in the final runs).
+
+### Results (2026-12-02; `live/sync_live.py`, C++ reference `/Users/dlarimer/psibase-cpp-reference`)
+
+Commands (from the repository root; each run in a new scratch directory;
+the binaries of a run are a copy in `/tmp/psinode-rs-peers-build/bin`, so
+that a rebuild cannot change them under a run):
+
+```sh
+B=/Users/dlarimer/psibase-cpp-reference
+SD=/tmp/psinode-rs-peers-build/state-dump.wasm     # as in "How to run"
+BIN=/tmp/psinode-rs-peers-build/bin                # psinode-rs, psinode-rs-load-snapshot, ws-relay
+L="python3 rust/psinode/live/sync_live.py --build $B --state-dump $SD --psinode-rs $BIN/psinode-rs --tools $BIN"
+perl -e 'alarm 1500; exec @ARGV' $L --phase peers --time-limit 1450 --work /tmp/psinode-rs-peers-run9 --keep
+# parts: --peers-parts serve,connect,reconnect,duplicates,snapshot,robust
+# the old phases, one after another: /tmp/psinode-rs-peers-build/old-phases.sh
+# (the commands of "How to run" with --psinode-rs and --tools as above)
+```
+
+**`--phase peers`, run 9 (final binary): 102 checks, 0 failed**
+(`/tmp/psinode-rs-peers-build/live-peers-9.log`). One chain of 573 blocks,
+one C++ producer `a` (unix socket and a loopback TCP port), 7 Rust nodes
+and 12 C++ followers (and one more of each without `--p2p`, for a moment).
+At the end the 7 Rust nodes and 11 of the C++ followers are on block 573
+with the producer's block ids and a state byte-identical to the
+producer's (1,916 rows); the twelfth C++ follower, `ce`, could not be
+compared (below).
+
+| Acceptance item | What was run | Result |
+|---|---|---|
+| 1. a C++ node dials the Rust node | `rs1` follows `a` (`--peer <a's socket>`, through x-peers); `c1` started with `--peer <rs1's unix socket>`, `c2` with `--peer psibase.localhost:<rs1's TCP port>` (the Rust node listens on `127.0.0.1:<free port>`) | both dialled, got blocks 1..93 from the Rust node in 15 s, followed, ended on block 573; state byte-identical to the producer's; nothing above info in their logs about a peer. `GET /peers` on both ends of each of the 4 connections that have a Rust end (`c1`→`rs1` unix, `c2`→`rs1` TCP, `rs1`→`a` unix, `rs4`→`a` TCP) has the fields and values of the C++ pair of the same kind (`b`→`a`, `bt`→`a`): `urls`, `hosts`, `secure`, `local`, `outgoing`, and `socket` / `peerSocket` / `nodeId` consistent across the two ends |
+| 2. the Rust node the C++ way | every Rust node of every phase is started with `--peer`; `rs4` dials the C++ producer over TCP by name | synced and followed; the old phases: table below |
+| 3. `/connect`, `/disconnect` | the same 15 requests to x-peers of a Rust node and of a C++ node (good and bad: wrong content type, wrong method, a socket nobody listens on, broken JSON, a unix socket, an unknown id, a disconnect, the same again, a TCP URL, `/peers` between them, `/urls`) | 15 of 15 alike in status, content type and body (ids and the retry clock taken out); both then follow the producer through the connection made. `--p2p` off: `/p2p` answers 401 on both, a `/connect` to such a node 400 "Could not open p2p connection" on both |
+| 3. reconnect | the only peer of a Rust node and of a C++ node is stopped 19 s after they start and started again 31 s later | both: one failed dial 30.0 s after their first connection, connected again at 90.0 s (x-peers' schedule: the URL's retry time, then 30 s + 30 s more) |
+| 3. duplicates | two Rust nodes and a C++ node started with each other as peers (the first also with the producer), 75 s; three C++ nodes the same way as the reference | connections made and ended per node: (4, 2), (4, 2), (5, 2) in the mixed trio and in the C++ trio; none made or ended after the first 45 s; each pair is left with one connection; all six follow |
+| 4. snapshot to a C++ node that dials in | `rss`: a Rust database loaded from the producer's snapshot file (block 59), follows `a`; `far`: an empty C++ node started with `--peer <rss>` at block ~370 | `far` logged "Receiving snapshot from peer", got 3 headers, 23 parts, 1,668 rows from the Rust node, head 380, then followed to 573; state byte-identical to the producer's |
+| 5. robustness | 11 kinds of client that upgrade on `/p2p` (28 connections: unix and TCP to the Rust node, unix to a C++ node): a block message that does not decode, an `InitMessage` of version 7, an empty message, a type x-peers does not know, a text message, bytes that are no frame, nothing, 20,000 messages of a peer type nobody handles, 20,000 of an x-peers type nobody handles, 48 messages of 1 MiB, a message of 17 MiB | 10 of 11: the Rust node does what the C++ node does (closes with a close frame; or leaves the connection open until the client goes: an unknown or empty or text message, silence, the floods it only reads). The eleventh is judgment call 2 (the C++ keeps the socket for good; `GET /peers` on it still listed the client at the end). Afterwards the Rust node's socket set is at its baseline (4 sockets, 3 WebSockets, 0 outgoing), its 3 peer connections are the ones it had, and the C++ node behind it still follows (block 560 of 561) |
+
+Also seen in that run: C++ node `ce` (one of the three C++ nodes that peer
+with each other) did not exit within 10 s of `POST /shutdown` and was
+killed by the harness, so its database could not be dumped ("In the C++").
+
+**The old phases, peers through the services** (final binary,
+`/tmp/psinode-rs-peers-build/live-old-b-*.log`):
+
+| Phase | Checks | Numbers |
+|---|---|---|
+| `through` | 6 of 6 | a C++ node whose only peer is the Rust node synced 130 blocks in 59 s, ended on block 220, 219 ids equal |
+| `single --no-through` | 32 of 32 | catch-up 187 blocks in 27.5 s; live follow 130 s, at most 1 block behind; two SIGTERM restarts; 388 block ids and 1,511 rows byte-identical to the producer's, also read by the C++ psitest; `create-snapshot` identical |
+| `bad` | 34 of 34 | the five corruptions behind relays: the same reasons and actions as the C++ node (the Rust node now dials the relay through x-peers and comes back on x-peers' schedule) |
+| `cluster` | 17 of 17 | CFT, BFT, view change, CFT, election: 86 ids, 56 commits each reached within 3 s of the C++ follower (worst +0.04 s) |
+| `kill` | 22 of 22 | 20 SIGKILLs (none / flush, mid-sync and mid-follow), each start recovered and went on |
+| `http` | 4 of 4 | **720 of 726** requests answered alike while both followers follow the producer (it was 716: the 4 `/peers` answers are equal now, and `/config` with its `peers`); the 6 others are the one PSSZ error text; SIGTERM with open connections: 1.09 s |
+| `snapshot` | 64 of 64 | as before, with the C++ nodes that are served a snapshot dialled by x-peers |
+| `snapshot-cluster` | 34 of 34 | as before |
+
+A first pass of the eight (`live-old-a-*.log`, with the binary of that
+moment) had found two things, both fixed before the runs above: `single`
+31 of 32 (the C++ producer logged "Broken pipe" when a Rust node was
+stopped: "Stopping") and `http` 714 of 726 (the script started the two
+followers differently: judgment call 8).
+
+**Offline**: `cargo test --offline --workspace --no-fail-fast` in `rust/psinode-vm`:
+158 passed, 0 failed, 1 ignored (152 before: 4 in
+`psinode-http/src/send_request.rs`, 2 in `psinode-http/tests/p2p.rs`; one
+expectation of `psinode/tests/settings.rs` changed: `p2p` is reported only
+without local services). In `rust/`, the node crates (`-p psinode-options
+-p psinode-config -p psinode-prover -p psinode-net -p psinode-storage -p
+psinode-difftest -p psinode-admission`): 159 passed, 0 failed, 12 ignored.
+`cargo clippy --offline --no-deps --all-targets -- -D warnings` is clean
+for `psinode`, `psinode-http`, `psinode-native`.
+
+
+### Judgment calls
+
+1. **The native connector stays as a fallback** for a node without
+   node-local services, behind no option: there is no x-peers there. With
+   services it is not used at all (not even constructed with peers), so the
+   peer path is not half moved: one link or the other.
+2. **A dead socket is closed.** A WebSocket whose service failed on a
+   message (x-peers aborts on a message type it does not know) is not
+   asked for the next one; the C++ node then never reads that socket
+   again, so it does not even see the client go away, and keeps the socket
+   and its `PeerConnection` row until the node stops ("In the C++" below).
+   The Rust node does the same up to the next message: when one arrives
+   for a socket in that state it closes the socket (warning "the service
+   failed on the last message and takes no more: closing"), and x-peers is
+   told (`closeP2P`). A client that sends one bad message and nothing more
+   is treated exactly as by the C++ (left open until it goes away, then
+   removed).
+3. **A bound on the peer manager's unwritten messages** (4,096 per peer,
+   then the peer is closed), as the node's own link had; the C++ queue has
+   none. Not reached in any run.
+4. **`peer_id`s count from 0** in the order x-peers hands connections over
+   (C++ `next_peer_id`), not socket numbers; the log line is "[peer N]
+   Connected: socket S <endpoint>".
+5. **Close frames**: code 1000 always (the C++ `close(code)` has "TODO:
+   propagate code" and sends `normal`); after a close frame of its own the
+   node waits 1 s for the peer's and then drops the connection, where the
+   C++ waits without a limit (a peer connection has no close deadline
+   there). On a WebSocket protocol error, an oversized message or invalid
+   UTF-8 it sends the close frame Beast sends (1002, 1009, 1007).
+6. **A connect timeout of 30 s** for `socketOpen` (the C++ leaves it to
+   the system).
+7. **`/native/admin/rs/sockets`**: a third Rust-only status target (how
+   many sockets, WebSockets and outgoing requests the node has), for the
+   live check that nothing leaks.
+8. **The `http` phase starts its C++ follower with `--peer`** like the Rust
+   node (it used `POST /connect`), so that `/config` and `/peers` are
+   comparable; `/peers` is compared without `peerSocket` (the producer's
+   own socket number for the connection, which is not the same for two
+   nodes).
+
+### What a C++ node does that this one still does not
+
+* **TLS**: `https://` peers, TLS listeners, `tls-*` options.
+* **Usage metering of a peer connection** (`setUsage` in `enableP2P`),
+  UI events, `socketSubscribe`.
+* **Logging**: no `RemoteEndpoint` attribute on a peer's log lines (the
+  endpoint is in the "Connected" line); a write to a peer that has gone is
+  the connection's end at info, where the C++ logs "Broken pipe" at
+  warning; a failed dial is logged as `GET x-peers.<host>/p2p: <error>`
+  without a channel.
+* **Persisting a peer list changed at run time**: a `PUT /config` on
+  x-admin with other peers reaches x-peers (`onConfig`, all in the
+  services) but the config file is not rewritten (`on_host_config` is not
+  wired; "The HTTP server in the node"). Not run.
+* **Reading ahead of a block being applied**: the node applies a block
+  inside the handler of its message, so a peer's close frame (or anything
+  else) behind unread blocks is seen only when those are done. A C++
+  producer that is stopped while a Rust node is still syncing from it
+  waits for the Rust node's answer to its close frame (the test harness
+  kills it after 10 s). The C++ node hands a block to the fork database
+  and reads on.
+* `x-proxy` (outgoing HTTP of a service through the same `socketOpen`) is
+  there and was not run.
+
+### In the C++ (found by the `peers` phase; reproduced unless said)
+
+* **A socket whose service failed is never read again.** `XPeers::recvP2P`
+  aborts on an unknown message type ("Unknown message type: -16": the type
+  byte printed as a signed char) or an empty message; `x-http::recv` fails
+  before it sets the socket's `recv` flag again; the next message waits
+  for a lock that nobody will take, the read loop is not restarted, and
+  the connection's end is never seen. Live: a client that sent 20,000 such
+  messages and hung up was still in the C++ node's `GET /peers` at the end
+  of the run. (Not reproduced: judgment call 2.)
+* **A C++ node with live `--peer`s may not shut down.** `POST /shutdown`
+  closes its connections; x-peers' close handler dials each peer of the
+  `peer` list again at once; the connections that this makes keep the
+  server waiting. In run 8 and run 9 of the `peers` phase one of three
+  C++ nodes that peer with each other (`ce`) logged the new connections
+  and nothing more, and was killed by the harness after 10 s. (The Rust
+  node refuses `socketOpen` from the moment it stops: "Stopping".)
+* **A peer connection the node closes has no deadline**: after its close
+  frame the C++ waits for the peer's as long as it takes (a client that
+  does not answer keeps the socket; only UI sockets have
+  `startCloseDeadline`).
+* **`127.0.0.1:8080` is not a peer**: x-peers asks for `x-peers.<host>`,
+  which does not resolve for an address literal (`psinode-net`'s connector
+  tried the address as a fallback; x-peers does not).
+* The duplicate rule, the reconnect schedule and `/connect` were compared
+  and are equal by construction (the same wasm); what the comparison
+  checks is that the native side gives the service the same events in the
+  same order.
+
+### Not verified
+
+* TLS in any form; `x-proxy`; peers changed through x-admin at run time;
+  a peer user (`/users`, login tokens) instead of `--p2p`.
+* The hand-over when x-peers rewrites the row outside a section
+  (`Sockets::enable_p2p` with no `diff`): x-peers always does it inside
+  one.
+* More than a few peers per node, and a peer that reads slowly enough to
+  reach the 4,096-message bound.
+* Two Rust nodes far apart in height where the one behind dials (snapshot
+  serving Rust to Rust through x-peers): only Rust to C++ was run.
+* (Block production on this path is verified since the merge: the next
+  section.)
+
+### Existing files changed for T20
+
+`git diff --numstat 01d7d7f2e` (added, removed):
+
+| File (under `rust/`) | + | - |
+|---|---|---|
+| `psinode-http/src/handle_request.rs` | 12 | 1 |
+| `psinode-http/src/lib.rs` | 5 | 1 |
+| `psinode-http/src/node.rs` | 84 | 16 |
+| `psinode-http/src/server.rs` | 124 | 22 |
+| `psinode-http/src/websocket.rs` | 270 | 13 |
+| `psinode-http/tests/support/mod.rs` | 61 | 1 |
+| `psinode-native/src/db.rs` | 40 | 5 |
+| `psinode-native/src/native_functions.rs` | 36 | 8 |
+| `psinode-native/src/socket.rs` | 98 | 9 |
+| `psinode/live/sync_live.py` | 813 | 15 |
+| `psinode/src/http.rs` | 47 | 13 |
+| `psinode/src/lib.rs` | 2 | 0 |
+| `psinode/src/run.rs` | 65 | 7 |
+| `psinode/src/settings.rs` | 4 | 2 |
+| `psinode/tests/settings.rs` | 6 | 1 |
+
+New files: `psinode/src/peer_manager.rs`, `psinode-http/src/send_request.rs`,
+`psinode-http/tests/p2p.rs`. Not touched: `block_context.rs`, `fork_db.rs`,
+`cft.rs`, `bft.rs`, `blocknet.rs`, `node.rs`, `psinode-net/src/*`,
+`psinode-options`, every `Cargo.toml` and lock file (no new dependency:
+`tokio-tungstenite`, `httparse` and `tokio` were `psinode-http`'s already).
+
+### Seen on the way, not T20's
+
+A Rust node that has peers to serve spends about 0.3 s per block between
+"New head block" and its next log line (`reset_producers`,
+`blocknet_on_fork_switch`, `gc` in `blocknet.rs`; median 0.27 s in the
+pre-T20 `through` logs too, 0.00 s on a node with nobody to serve). With
+the state checksum of every block that is 0.6 s a block in a debug build:
+such a node gains about half a block a second on the chain while it
+syncs, and the `peers` phase waits for it (up to 600 s) before it stops
+the producer.
+
+## Production with peers through services (the merge of T20 and T23 to T25)
+
+(Branch `rust-node-merge2`: `rust-node` at `32fdaa90b`, which had
+production, merged with `rust-node-peers` at `00367a7c3`, 2026-12-02. The
+sections "Production" and "Peers through services (T20)" describe each
+side as it was built and tested alone; this one says what had to change
+for them to be one node, and what was run that neither side could run.)
+
+**A Rust producer's peers are x-peers', in both directions.** It is
+started like a C++ producer (`-p name --p2p --peer ...`); x-peers dials
+its `--peer`s and takes the nodes that dial it; every connection is handed
+to the node's peer manager, and block production, CFT and BFT run over
+those connections. Nothing in `producer.rs`, `cft.rs`, `bft.rs`,
+`blocknet.rs` or `shortest_path_routing.rs` knows which link a peer is on.
+
+### Who owns the database callbacks
+
+`psinode_native::db::DatabaseCallbacks` has seven members. In the C++
+`main.cpp` sets each once on the chain (`onChangeNextTransaction`,
+`onChangeRunQueue`, `onSocketOpen`, `onSocketP2P`, ...). Here:
+
+* **`psinode_http::node::Node::new` builds the whole set and calls
+  `SharedDatabase::set_callbacks` once.** It is the only place that
+  installs callbacks on a database that has an HTTP side (and
+  `Node::shutdown_sockets` the only place that takes them away).
+* Four are the HTTP crate's own: `run_queue`, `host_config`, `shutdown`
+  (flags its `turn` reads) and `socket_open` (`send_request.rs`).
+  `validate_host_config` is not set.
+* Two belong to the node and are given in the `HttpConfig`, where `Node::new`
+  finds them: `HttpConfig::socket_p2p` (the peer manager's queue,
+  `peer_manager::Events::socket_p2p`) and `HttpConfig::next_transaction`
+  (a flag the loop reads: "transactions available",
+  `producer::HttpHooks::transactions_available`). `src/http.rs`,
+  `Http::prepare`, sets both.
+* A node without node-local services has no HTTP side; `run.rs` installs
+  a set with `next_transaction` alone there (the other callbacks have
+  nothing to call).
+
+Before the merge each side had its own idea: the peers side added
+`socket_open` and `socket_p2p` to what `Node::new` installs; the
+production side, which was not to touch `psinode-http`, read the installed
+set back, wrapped five of its members in a new set with `next_transaction`
+and installed that (`producer::watch_next_transaction`). Merged as they
+were, the second would have replaced the first and dropped `socket_open`
+and `socket_p2p`: no outgoing connection and no hand-over, on a node that
+compiles (after the two missing fields are added with `..Default`) and
+starts. `watch_next_transaction` is removed.
+
+### How a producer's messages reach its peers
+
+One path, for every message and both kinds of peer:
+
+1. The node queues `node::Action::Send { peer, frame, notify }` (and
+   `Action::Disconnect`). Everything a producer sends ends there: a block
+   to every ready peer (`blocknet_on_fork_switch`), `sendto` /
+   `multicast_producers` / `multicast_producers_after_block` (routing
+   envelopes to the next hop of each producer's route), `multicast`
+   (state signatures), the CFT and BFT messages.
+2. `run::drain_actions` gives the queue to the link that is active: with
+   node-local services `peer_manager::PeerManager::async_send`, which
+   writes to the connection's WebSocket
+   (`ConnectionBase::async_write`); without them `psinode-net`'s link.
+   The two are never active together, so a `PeerId` names one connection.
+3. A connection of the peer manager is the same object whether x-peers
+   accepted it on `/p2p` (an incoming peer) or opened it with `socketOpen`
+   (a `--peer`, a `POST /connect`): the manager numbers them in the order
+   they are handed over and does not know the direction. So routes
+   (`routing.selected_routes`), `peer_has_block`, the write completions
+   that pace blocks (`Node::on_sent`) and `disconnect_peer` work on
+   incoming peers as on outgoing ones.
+
+**Socket 0** (`SocketRow::producer_multicast`): a service's `socketSend`
+on it (`x-http::sendProds`, which is how `r-transact` forwards a pending
+transaction) lands in `ProducerMulticastSocket`'s outbox;
+`Node::flush_production` signs one `WasmProducerMessage` per key and gives
+it to `multicast_producers`, that is to step 1. A received one
+(`Node::recv_wasm_producer`) goes to `x-http::recv` on socket 0. The
+socket is installed by `Node::new_producer` in the socket set that
+`Http::prepare` made just before (`run.rs` keeps that order), beside the
+peers' WebSockets, which get numbers from 2 on.
+
+**When the flush runs.** One pass of the loop is: an event (a deadline, an
+HTTP job, one transaction of the queue, ...); the services' turn
+(`Http::turn`: what sockets posted, one posted run of the run queue); the
+peers' turn (`PeerManager::turn`, until nothing is queued: new
+connections, one message per connection, ends); `flush_production`; the
+actions. The flush moved behind the two turns in the merge: a posted run
+of `r-transact` and a block from a peer are where "transactions
+available", socket-0 messages and state signatures come from, and before
+the move they waited for the next event (up to a block interval).
+
+A peer's message reaches the node as an HTTP job (the WebSocket's read
+ends on the node thread, inside a job) and is handled in the peers' turn
+of the same pass; the connection is asked for its next message only then.
+So between two messages of any peer the loop passes through its `select`,
+whose first branches are the node's deadlines: a peer that sends a long
+chain cannot keep a leader from its block timer for longer than one
+block's execution.
+
+### What changed in either side to fit the other
+
+| Where | Change | Why |
+|---|---|---|
+| `psinode-http/src/handle_request.rs`, `src/node.rs` | `HttpConfig::next_transaction`; `Node::new` forwards it as `DatabaseCallbacks::next_transaction` | one owner of the callbacks |
+| `psinode/src/producer.rs` | `watch_next_transaction`, `set_http_hooks`, `http_loan` and the thread-local `HTTP_HOOKS` removed; `HttpHooks` carries `transactions_available`; `install_native_endpoints(http, hooks)` | the production side reached `http.rs` around its signature because it was not to change it |
+| `psinode/src/http.rs` | `Http::prepare(.., hooks)` sets `push_boot`, the key endpoints, `next_transaction` and `socket_p2p` in one `HttpConfig`; `Http::run(chain, job)` lends the chain's node to the job (`NodeLoan`); `Http::stop(chain, ..)` lends it too | the jobs that `stop` runs while the node shuts down were run without the loan (a `push_boot` in that second would have been answered "the node is not available"; not provoked) |
+| `psinode/src/run.rs` | the callbacks comment and the no-services set; `flush_production` after the two turns; the loan is the `Http`'s | above |
+| `psinode-http/src/server.rs` | `websocket_session` reads while it writes (an outbox, one message in flight) | found by the mesh phases: "What the merge found" |
+| `psinode-http/tests/p2p.rs`, `tests/support/mod.rs` | the test of two large writes at once | |
+| `psinode/src/lib.rs` | both modules | |
+| `live/sync_live.py` | `rs_producer(listen=, producer=)`; `mixed_cluster(mesh=)`; the phases `produce-peers`, `produce-cft-mesh`, `produce-bft-mesh` | acceptance 3 and 4 |
+
+Not changed: `peer_manager.rs`, `websocket.rs`, `send_request.rs`,
+`psinode-native`, `cft.rs`, `bft.rs`, `blocknet.rs`, `node.rs`,
+`shortest_path_routing.rs`, `settings.rs` (its two sides merged without a
+conflict: `--p2p` is reported only without local services, `-p` and
+`--key` are acted on). No new dependency.
+
+What the two sides had assumed differently, and what became of it:
+
+* *"The Rust producers dial; a C++ hub connects two of them."* With
+  services the `--peer`s of a producer are dialled by x-peers (first
+  failure retried after 30 s, then 60 s, ... as a C++ node), not by
+  `psinode-net`'s connector every `--reconnect-seconds`. The four
+  production phases pass unchanged with that (a Rust producer that is
+  restarted dials at once; a C++ node that is restarted is connected to
+  the hub by the script, as before). The hub is no longer needed: the
+  mesh phases.
+* *"`push_boot` and the keys reach the node through a pointer the loop
+  lends to each HTTP job."* Still so; the loan now belongs to the `Http`
+  and covers every place a job is run (read from the code: no request was
+  sent to a stopping node). The peers' turn does not need it (it is given
+  the node).
+* *"The run loop drains the peer manager after every HTTP job."* Still
+  so, and the producer's flush follows it.
+* *"The native connector is a fallback only without local services."*
+  Still so; a producer without local services (`tests/cli.rs`) dials
+  natively and has no socket 0, as on the production branch.
+
+### What the merge found: a connection that reads only between two writes
+
+`psinode-http`'s `websocket_session` (T20) wrote a message to its end
+(`ws.send(..).await`) inside its loop, and did not read the connection
+meanwhile. Against a C++ node that is harmless (Beast reads and writes one
+stream independently, so the C++ end always reads). Between two Rust nodes
+it is a deadlock as soon as each has a message larger than the
+connection's buffers for the other at the same moment: both write, neither
+reads, for good. The connection stays open, x-peers lists it, nothing is
+logged.
+
+Two Rust producers that are neighbours do exactly that with the boot
+block: both get it from the booting node and both forward it to every peer
+that is not known to have it. First run of `produce-bft-mesh` (binary 1):
+at 00:09:27 rb and rc each queued block 2 (11 MB) for the other; from then
+until rc was restarted four minutes later rb received 2 messages from rc
+and rc 3 from rb. The run passed all 126 checks: consensus and blocks went
+over the other connections of the mesh, and the only trace was 8 "Wrong
+message type" warnings on C++ node cc, through which the two nodes'
+forwarded transactions were routed (a C++ node does not relay those:
+"Production", "In the C++"). The same had happened in the first
+`produce-cft-mesh` run (66 of 66).
+
+Neither branch could have seen it: it needs two Rust nodes that are
+neighbours and both have the block. T20 had no Rust producer and its two
+Rust nodes that dial each other synced a chain whose blocks the other
+already had from the C++ producer; production had no Rust neighbours.
+
+Fixed in `psinode-http/src/server.rs`: the session keeps an outbox (C++
+`WebSocket::outbox`), gives the stream one message at a time
+(`start_send`), and polls the flush, the commands and, when the node has
+asked for the next message, the read in the same wait; a close from the
+node goes out when the outbox has (C++ `draining`). The write's completion
+(`Written`) is reported when the message is flushed, as before. Offline:
+`tests/p2p.rs`,
+`two_nodes_that_write_a_large_message_to_each_other_at_once_both_get_it`
+(two 12 MiB messages and a small one each way at once; without the fix it
+fails after 20 s, with it it takes 5 s). Live: the mixed-cluster phases
+and `produce-peers` now check every peer connection of every Rust node
+that was open for 20 s or more for silence (fewer than one message
+received per 10 s); on the logs of the two runs with binary 1 the check
+names rb's and rc's connection and no other.
+
+### The live phases of the merge
+
+All in `live/sync_live.py`, C++ reference
+`/Users/dlarimer/psibase-cpp-reference`, Rust nodes debug builds with the
+node-local services of the reference, started through the C++ test
+harness's `Node` class like the C++ nodes.
+
+**`produce-peers`** (acceptance 3a, 3c, 3d, 4). Two chains.
+
+* Chain 2 first, the reference: a C++ producer `ca` (unix socket and a
+  loopback TCP port), and four nodes that do not produce and dial it: a
+  C++ node and a Rust node over the unix socket, a C++ node and a Rust
+  node over TCP (`--peer psibase.localhost:<port>`). A transaction is
+  pushed to the C++ and to the Rust node. Then `ca` is killed with SIGKILL
+  when every connection has been up for 40 s, and started again: who
+  dials again by itself within 75 s is recorded.
+* Chain 1: the Rust producer `ra` (unix socket and TCP) boots the chain,
+  gets a key and signs a state checkpoint every second (`setSnapTime 1`).
+  C++ node `1` was started with `--peer <ra's socket>` before the boot;
+  C++ node `2` (`--peer psibase.localhost:<port>`) and the Rust nodes
+  `rn` (unix) and `rt` (TCP), which do not produce, start at block ~30
+  and sync from genesis. `GET /peers` on both ends of the four
+  connections. A transaction pushed to node `1` and to `rn`. `ra` is
+  killed with SIGKILL with its four incoming peers, restarted; then
+  SIGTERM (must exit within 5 s), restarted: after each, who comes back
+  by itself is compared with chain 2, and a peer that does not (there
+  either) is told to connect (`POST /connect`) and must follow.
+* The snapshot: C++ node `1` is stopped, `psibase create-snapshot` of its
+  directory (the checkpoint in it carries `ra`'s signature), started
+  again. `psinode-rs-load-snapshot` loads the file into a new directory,
+  on which `rb` starts as a producer (`-p rb`, `--peer <ra>`): its block
+  log starts at the snapshot. It gets a key and the producers become
+  `[rb]`. An empty C++ node `3` then starts with `--peer <rb>`: it is
+  behind the start of `rb`'s block log, so `rb` sends headers and its
+  last snapshot, whose checkpoint `rb` signed itself; node `3` verifies
+  it and follows.
+* The end: checkpoints off, `rb` gets SIGTERM, everything stops at one
+  block; block ids, verified checksums, the C++ nodes' logs, and the
+  state of all seven nodes row for row against C++ node `1`.
+
+**`produce-cft-mesh`, `produce-bft-mesh`** (acceptance 3b, and 3d between
+producers): `produce-cft` and `produce-bft` (`mixed_cluster`, the same
+producer sets, leader stops, SIGKILLs and checks) with `mesh=True`: no
+hub. Every two producers have one direct connection whose direction is
+fixed by the order of the names (the lower dials when the sum of the two
+positions is odd): with `[ra, ca, cb, rb, rc]` that is C++ dials C++ x1,
+C++ dials Rust x3, Rust dials C++ x3, Rust dials Rust x3; with the six
+names of the BFT phase 3, 4, 5, 3. A Rust dialler has the other as
+`--peer`; a C++ dialler is told `POST /connect`, as the C++ tests connect
+nodes (judgment call 3). When a node is started again, the nodes that
+dial it are told to connect at once (x-peers' own retry is 30 s and more
+away). What the hub was looked at for is looked at on the running node
+with the highest head, and at the end on the first C++ producer. In a
+mesh:
+
+* a leader of each kind the set has is stopped (the hub phases stop
+  after two rounds; here up to two rounds more if the new leader is of
+  the kind that was just stopped);
+* a transaction is pushed to *every* running producer that is not the
+  leader, after the set forms, after each leader stop and after each
+  restart, and the pairings (pushed to -> leader, by kind) are counted;
+  the run must have seen all four;
+* the C++ nodes' logs: nothing above info about a peer, a block or
+  consensus except "Wrong message type" for a relayed
+  forwarded-transaction envelope (as in the hub phases) and what the
+  transport says about a connection to a node that was stopped or killed
+  at that moment (from its stop to 5 s after it was back);
+* no peer connection of a Rust node went silent.
+
+### Results (2026-12-02, binary 2; logs `/tmp/psinode-rs-merge2-build/live-*.log`)
+
+Commands (from the repository root; a copy of the binaries in
+`/tmp/psinode-rs-merge2-build/bin`, each phase in a new
+`/tmp/psinode-rs-merge2-<stream>-<phase>` directory, two phases at a
+time; the wrapper is `/tmp/psinode-rs-merge2-build/live.sh`):
+
+```sh
+B=/Users/dlarimer/psibase-cpp-reference
+D=/tmp/psinode-rs-merge2-build     # bin/{psinode-rs,psinode-rs-load-snapshot,psinode-replay,ws-relay}, state-dump.wasm
+L="python3 rust/psinode/live/sync_live.py --build $B --state-dump $D/state-dump.wasm --psinode-rs $D/bin/psinode-rs --tools $D/bin --keep --time-limit 1450"
+perl -e 'alarm 1500; exec @ARGV' $L --phase produce-peers    --work /tmp/psinode-rs-merge2-A-produce-peers
+perl -e 'alarm 1500; exec @ARGV' $L --phase produce-cft-mesh --work /tmp/psinode-rs-merge2-A-produce-cft-mesh
+perl -e 'alarm 1500; exec @ARGV' $L --phase produce-bft-mesh --work /tmp/psinode-rs-merge2-A-produce-bft-mesh
+# the thirteen older phases: the commands of "How to run" with these --psinode-rs, --tools
+```
+
+"Binary 1" is the merge commit (`8112277e4`); "binary 2" has the
+`websocket_session` change and is the final code (`cmp` of the binary
+that ran against a build of the final tree: equal). Every number below is
+of binary 2 unless it says otherwise.
+
+**Offline** (final tree): `cargo test --offline --workspace --no-fail-fast`
+in `rust/psinode-vm`: 162 passed, 0 failed, 1 ignored (161 before the
+merge's new test); in `rust/`, `-p psinode-options -p psinode-config -p
+psinode-prover -p psinode-net -p psinode-storage -p psinode-difftest -p
+psinode-admission`: 159 passed, 0 failed, 12 ignored. `cargo clippy
+--offline --no-deps --all-targets -- -D warnings` clean for `psinode`,
+`psinode-native`, `psinode-http`.
+
+**The thirteen phases that existed** (acceptance 2):
+
+| Phase | Checks | Numbers |
+|---|---|---|
+| `single --no-through` | 32 of 32 | catch-up 188 blocks in 41.6 s (a second stream was running); follow 130 s, at most 1 block behind; 429 block ids and 1,552 rows byte-identical for both Rust nodes; `create-snapshot` of all four directories identical (39,530,597 bytes) |
+| `bad` | 34 of 34 | the five corruptions: the same reasons and actions as the C++ node |
+| `cluster` | 17 of 17 | 90 ids, 55 commits compared (worst +0.04 s), 1,058 rows |
+| `through --through-blocks 120` | 6 of 6 | a C++ node behind the Rust node: 172 blocks, 1,247 rows byte-identical |
+| `kill` | 22 of 22 | 20 SIGKILLs (none / flush, mid-sync and mid-follow), each start recovered; 329 ids and 1,400 rows for both nodes |
+| `http` | 4 of 4 | 720 of 726 requests alike while both follow (the 6: one PSSZ error text); SIGTERM with open connections 1.10 s |
+| `snapshot` | 64 of 64 | as before the merge |
+| `snapshot-cluster` | 34 of 34 | as before the merge |
+| `peers` | 102 of 102 | as on the T20 branch: C++ nodes dial the Rust node over a unix socket and TCP (block 94 in 10 s); reconnect at 30.0 s and 90.0 s on both kinds; duplicates (4, 2), (4, 2), (5, 2) in both trios; the snapshot to a C++ node that dials in; the 11 misbehaving clients; 18 nodes byte-identical to the producer (1,828 rows) |
+| `produce --follow-seconds 60` | 39 of 39 | (script: judgment call 5; 38 of 39 without it) two SIGKILLs mid-production (stored head 62 and 65, nothing produced is missing); the late C++ node synced 67 blocks from genesis in 4 s and verified its first checkpoint at the block it started at; both C++ nodes and the producer 1,254 rows byte-identical; `psinode-replay` of the produced chain equal; SIGTERM 0.15 s |
+| `produce-dev` | 13 of 13 | the dev packages (70) on a Rust and on a C++ producer, the same psibase commands and answers |
+| `produce-cft` (hub) | 49 of 49 | (48 of 48 before the script's change) five leaders stopped (Rust -> C++ elected, C++ -> C++, C++ -> Rust, Rust -> C++, Rust -> Rust); 6 nodes on block 114, 1,056 rows byte-identical to the hub's |
+| `produce-bft` (hub) | 75 of 75 | (script: judgment call 5; 73 of 75 without it) three SIGKILLs of a Rust producer mid-round, five leaders stopped (view changes to C++ and to Rust leaders); 7 nodes on block 155, 1,082 rows byte-identical; the three Rust producers signed 90 / 65 / 39 prepares and 86 / 65 / 35 commits, never two blocks at one height in one term |
+
+Every stop of a Rust node on a signal in these runs took 0.12 to 0.28 s
+(1.10 s in `http`, which waits for open connections).
+
+**The combinations neither side could test** (acceptance 3 and 4):
+
+| Item | Phase, what was run | Result |
+|---|---|---|
+| 3a. a C++ node dials a Rust producer and follows from genesis | `produce-peers` (52 checks, 0 failed): C++ node `1` with `--peer <ra's unix socket>`, started before the boot; C++ node `2` with `--peer psibase.localhost:<port>`, started at block 30 | `1` accepted every block from block 2; `2` synced from genesis in 10 s; `GET /peers` on both ends of each connection (and of the two Rust nodes' that dial `ra`) as a dialler and an acceptor; at the end both C++ nodes accepted 344 blocks with the ids the Rust producers logged, verified 506 and 104 state checksums against the Rust producers' signatures, logged nothing above info about a peer, a block or consensus, and are byte-identical to each other and to the four Rust nodes (1,650 rows) |
+| 3b. mixed CFT cluster without the hub | `produce-cft-mesh` (64 checks, 0 failed): 5 producers, 10 direct connections (C++ dials C++ 1, C++ dials Rust 3, Rust dials C++ 3, Rust dials Rust 3); sets [ra,ca,cb] -> [ra,rb,ca] -> [ra,rb,rc] | five leaders stopped and restarted (Rust -> C++ elected, C++ -> C++, Rust -> C++, C++ -> Rust, Rust -> Rust); every node committed the reference's chain; after the end all 5 on block 132, 1,084 rows byte-identical; blocks of the final chain by ra 36, ca 26, cb 17, rb 33, rc 19; the C++ nodes logged nothing above info about a peer, a block or consensus (no "Wrong message type" either); no connection of a Rust node silent |
+| 3b. mixed BFT cluster without the hub | `produce-bft-mesh` (129 checks, 0 failed): 6 producers, 15 direct connections (3, 4, 5, 3); CFT [ra,ca,cb] -> BFT [ra,ca,cb,cc] -> [ra,rb,ca,cb] -> [ra,rb,rc,ca] -> CFT [ra,rb,ca] | three SIGKILLs of a Rust producer mid-round, each caught up; nine leaders stopped (view changes: 14 s each; C++ -> C++, C++ -> Rust, Rust -> C++, C++ -> C++, C++ -> Rust, Rust -> Rust, Rust -> C++, C++ -> Rust; then the CFT election Rust -> C++); all 6 on block 241, 1,179 rows byte-identical; by producer ra 92, ca 71, cb 29, cc 14, rb 19, rc 15; the Rust producers signed 172 / 113 / 51 prepares and 160 / 111 / 45 commits, never two blocks at one height in one term; the C++ nodes: nothing above info about a peer, a block or consensus; no connection of a Rust node silent (73 looked at) |
+| 3c. a C++ node far behind gets a snapshot from a Rust producer | `produce-peers`: `rb` on a database loaded from a snapshot file (checkpoint signed by the Rust producer `ra`), made the producer at block 316; C++ node `3`, empty, `--peer <rb>` at block 328 | `3` logged "Receiving snapshot from peer"; `rb` sent 5 headers, 23 parts, 1,626 rows; the snapshot is of block 327, which `rb` produced and whose checkpoint `rb` signed; `3` then accepted blocks 328..345 from it, verified 15 checkpoints, and is byte-identical to the others |
+| 3d. transactions pushed to a node that is not the leader | between producers, direct neighbours, the mesh phases: pushed to -> leader, counted when applied | CFT mesh: C++ -> C++ 3, C++ -> Rust 4, Rust -> C++ 6, Rust -> Rust 8; BFT mesh: 11, 17, 18, 10. **To a node that does not produce: not forwarded, by either kind, to either kind**, as between two C++ nodes (judgment call 2): the four pushes of `produce-peers` were each answered with HTTP 200 and "Transaction expired" after 10.5 to 10.9 s and none was included |
+| 4. SIGTERM of a Rust producer with incoming peers | `produce-peers`: `ra` with 4 incoming peers; `rb` mid-production with 1 incoming and 1 outgoing | exit status 0 in 0.13 s, both |
+| 4. SIGKILL of a Rust producer with incoming peers | `produce-peers`: `ra` with 4 incoming peers (2 C++, 2 Rust; 2 unix, 2 TCP), at block 68 | the restart recovered its store and read head 68 (the last it had reported and produced), and it produced again. The two peers on the unix socket dialled again by themselves and followed 32.2 s (C++) and 34.0 s (Rust) after the restart; the two on TCP did not, which is what the same four kinds of peer did to the C++ producer of chain 2 (30.9 s, 30.9 s, not back, not back: "In the C++", 1); told to connect, they followed after 3.8 s and 11.2 s. The same after the SIGTERM and a restart (30.8 s, 32.6 s; then 3.6 s, 10.8 s); the restart produced again after 14 s ("In the C++", 3) |
+
+**Runs with binary 1** (before the `websocket_session` change; logs in
+`/tmp/psinode-rs-merge2-build/binary1/`): `through` 6 of 6, `single` 32 of
+32, `bad` 34 of 34, `cluster` 17 of 17, `produce-peers` 48 of 48 (and a
+first run of 33 of 38 that found "In the C++" 1 and 3 and judgment call
+4), `produce-cft-mesh` 66 of 66, `produce-bft-mesh` 126 of 126: the two
+mesh runs with the silent connection in them ("What the merge found").
+
+**Verified and assumed.** Verified by a run: everything in the two tables,
+and the three C++-only observations of "In the C++". Read from the code
+and not provoked: that the jobs `Http::stop` runs had no loan before the
+merge (no `push_boot` was sent to a stopping node); the bound on the time
+between a peer's message and the next deadline ("When the flush runs").
+Each mesh phase was run twice with binary 2 (the second runs, with the
+final script: `live-C-produce-bft-mesh.log` 129 of 129, 6 nodes on block
+244, pairings 11 / 17 / 18 / 10; `live-C-produce-cft-mesh.log` 74 of 74,
+5 nodes on block 149, pairings C++ -> C++ 2, C++ -> Rust 14, Rust -> C++
+1, Rust -> Rust 10; no "Wrong message type" on any C++ node in either)
+and once with binary 1; `produce-peers` once with binary 2 and twice with
+binary 1.
+
+### Judgment calls (2026-12-02, nobody to ask)
+
+1. **The owner of the database callbacks is `psinode_http::node::Node::new`**,
+   with the node's two given in the `HttpConfig` (above). The alternative,
+   building the set in `run.rs`, would have had `psinode-http` export its
+   five closures and its own test binary install them a second way.
+2. **Acceptance 3d as worded ("transactions pushed to a non-producing
+   node are forwarded to the producer and included") is not what a C++
+   node does, and the Rust node does what the C++ node does.** A node
+   that is not in the producer set does not forward: C++
+   `ProducerMulticastSocket::send` (`blocknet.hpp:260-277`) sends only as
+   leader, follower or candidate, and so does `Node::send_producer_messages`.
+   With two C++ nodes the push is answered after 10 s with HTTP 200 and
+   `"error":"Transaction expired"`; `produce-peers` pushes to a C++ and to
+   a Rust node that do not produce, on a chain with a Rust producer and
+   on one with a C++ producer, and checks that all four answer as the
+   C++ pair does (they do: nothing is forwarded, nothing is included).
+   What *is* forwarded, a transaction pushed to a producer that is not
+   the leader, is checked in all four pairings between direct neighbours
+   by the mesh phases. No check was written that expects the C++ pair to
+   do what it does not.
+3. **In the mesh phases a C++ dialler is connected with `POST /connect`**
+   (as `programs/psinode/tests` connect nodes), a Rust dialler has
+   `--peer`. A C++ node with `--peer`s that are up may not shut down
+   ("Peers through services", "In the C++"), and these phases stop and
+   restart leaders. A C++ node that dials a Rust producer because of its
+   own `--peer` is `produce-peers`.
+4. **A peer that does not dial again by itself is told to connect.**
+   Which peers come back after their peer was killed is x-peers'
+   schedule, the same wasm in both kinds of node; `produce-peers` measures
+   it on a C++ producer first and requires the same of the Rust producer's
+   peers (below, "In the C++", 1). The peers that do not come back there
+   either get a `POST /connect`.
+5. **The phases of the production branch were changed in two places, not
+   the node**, where they had relied on the Rust node's own connector
+   trying its `--peer`s every second: `produce` (the Rust producer is told
+   to connect to the C++ node that starts late) and the hub phases (the
+   Rust producers are told to connect to a C++ producer that was
+   restarted). x-peers tries a `--peer` that went away at once, then after
+   30 s, 60 s, ..., on a Rust node as on a C++ node. With the binary of
+   the merge and the unchanged script `produce` failed 1 of 39 (the late
+   node verified its first checkpoint 25 blocks after its start: the
+   producer dialled it 25 s after it was up) and `produce-bft` 2 of 75 (a
+   transaction pushed to a C++ producer 12 s after its restart was not
+   forwarded to the Rust leader, which dialled it again 18 s after its
+   restart); both pass with the two connects.
+6. **`websocket_session` drains its outbox before it closes** a
+   connection the node closed, as before the change (then because the
+   commands were handled one after another) and as the C++ (`draining`).
+
+### In the C++ (found by the merge's phases; shown with C++ nodes only)
+
+The three scripts are `/tmp/psinode-rs-merge2-build/scripts/` (`fwd_ref.py`,
+`tcp_reconnect_ref.py`, `restart_ref.py`: C++ nodes of the frozen
+reference and nothing else).
+
+1. **A node that dialled its peer over TCP does not dial again** when the
+   peer is killed and started again; one that dialled a unix socket does
+   (at once, which fails, and 30 s later). C++ node to C++ producer: the
+   unix dialler is back after 30 s, the TCP dialler logs "End of file"
+   and nothing more (140 s watched; in `produce-peers` 75 s, on the Rust
+   producer's chain 100 s). A Rust node that dialled over TCP does the
+   same, to either kind of producer: it is x-peers' decision. Why it
+   decides so was not looked into.
+2. **A transaction pushed to a node that is not a producer is never
+   applied** (judgment call 2): accepted with 200, answered "Transaction
+   expired" when its expiration passes.
+3. **A producer that is started again computes the state checksum of
+   every checkpoint whose revision is still in its store.** The
+   constructor of `ForkDb` reads blocks back from the head for as long as
+   the previous block's revision exists (`ForkDb.hpp:2217-2257`), and with
+   a checkpoint in every block (`setSnapTime 1`) that is every block since
+   the first checkpoint; the first commit after the start then walks all
+   of them. C++ producer at block ~150: "Read last committed block" names
+   block 13, and its next block is produced 0.7 s after the start. The
+   Rust node does the same thing and computes each checksum on the chain
+   thread: 0.07 to 0.3 s each in a debug build, so a Rust producer that is
+   restarted with 290 such checkpoints produced one block and then nothing
+   for 80 s (first run of `produce-peers`, where the restart came late;
+   the phase now restarts it at about 110 blocks: 14 to 16 s). Not
+   changed (it is what the C++ does); the cost is the open issue below.
+
+### Not verified, and open
+
+* **Restart time of a Rust producer with many checkpoints** (above, 3):
+  linear in the number of checkpoints since the store last dropped a
+  revision, on the chain thread. A release build was not measured. Open.
+* **Two Rust nodes far apart where the one behind dials a Rust producer**
+  and is sent a snapshot: only a C++ node was served by a Rust producer.
+* **A mesh with more connections than one per pair**, peers that
+  reconnect by x-peers' own schedule in the middle of a round (the mesh
+  phases tell diallers to connect at once), duplicate connections between
+  producers.
+* **`produce-peers` and the mesh phases were each run a few times** (the
+  runs are listed above); no run produced a fork. Which pairings a mesh
+  run sees depends on who is elected: the CFT mesh has few C++ leaders
+  with a Rust non-leader (1 such push in its second run), so its "all
+  four pairings" check can fail on a run where none occurs; the BFT mesh
+  saw each pairing 10 times or more in all three runs.
+* **TCP between producers**: the mesh phases use unix sockets;
+  `produce-peers` has a C++ node and a Rust node that follow a Rust
+  producer over loopback TCP, by name.
+* TLS, peer users instead of `--p2p`, `x-proxy`: as in the two sections
+  before.
+* The session change (`websocket_session`) on UI WebSockets and other
+  services' sockets: they go through the same loop; only the peers'
+  traffic and `psinode-http`'s tests exercised it.

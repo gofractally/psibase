@@ -185,7 +185,12 @@ fn defaults_and_empty_values_are_not_named() {
     let (options, startup) = read(&scratch, &["db"]);
     let settings = Settings::new(&options, &startup, None).unwrap();
     assert_eq!(settings.peers, ["/tmp/p/socket", "example.org:8080"]);
-    assert_eq!(settings.not_implemented, ["p2p = on (incoming peer connections; the node connects out)"]);
+    // `p2p` is x-peers' option: nobody takes incoming peers in a node
+    // without the node-local services; with them nothing is left to name.
+    assert_eq!(settings.not_implemented, ["p2p = on (no HTTP server: no incoming peer connections)"]);
+    let with_services = Settings::new(&options, &startup, Some(scratch.0.join("packages"))).unwrap();
+    assert!(with_services.not_implemented.is_empty(), "{:?}", with_services.not_implemented);
+    assert_eq!(with_services.peers, ["/tmp/p/socket", "example.org:8080"]);
     let (options, startup) = read(&scratch, &["db", "--peer", "/tmp/q/socket"]);
     assert_eq!(Settings::new(&options, &startup, None).unwrap().peers, ["/tmp/q/socket"]);
 

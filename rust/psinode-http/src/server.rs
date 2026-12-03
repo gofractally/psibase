@@ -51,7 +51,8 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
-use tokio_tungstenite::tungstenite::protocol::{Message, Role, WebSocketConfig};
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Message, Role, WebSocketConfig};
 use tokio_tungstenite::WebSocketStream;
 
 pub trait AsyncStream: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
@@ -108,6 +109,9 @@ enum Listener {
 
 pub struct Server {
     thread: Option<std::thread::JoinHandle<()>>,
+    /// The I/O thread's runtime and what its connections share: outgoing
+    /// connections (`send_request`) run there too.
+    client: Client,
     stop: watch::Sender<u8>,
     pub bound: Vec<Bound>,
     pub stats: Arc<ServerStats>,
@@ -203,23 +207,34 @@ impl Server {
             stats: stats.clone(),
             stop: stop_rx,
         });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        let client = Client {
+            runtime: runtime.handle().clone(),
+            shared: shared.clone(),
+        };
         let thread = std::thread::Builder::new()
             .name("http-0".into())
             .spawn(move || {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect("the http runtime starts");
                 runtime.block_on(serve(listeners, shared));
             })
             .map_err(|e| e.to_string())?;
         Ok(Server {
             thread: Some(thread),
+            client,
             stop,
             bound,
             stats,
             local_paths,
         })
+    }
+
+    /// The way onto the I/O thread for outgoing connections (C++
+    /// `server_service::get_connector`).
+    pub fn client(&self) -> Client {
+        self.client.clone()
     }
 
     /// C++ `server_service::async_close`: no new connections; a connection
@@ -253,10 +268,36 @@ impl Drop for Server {
     }
 }
 
-struct Shared {
-    limits: Arc<Limits>,
+/// Starts outgoing connections on the server's I/O thread.
+#[derive(Clone)]
+pub struct Client {
+    runtime: tokio::runtime::Handle,
+    shared: Arc<Shared>,
+}
+
+impl Client {
+    /// Runs `connection` on the I/O thread. It is dropped, wherever it is,
+    /// when the server stops.
+    pub(crate) fn spawn<F, Fut>(&self, connection: F)
+    where
+        F: FnOnce(Arc<Shared>) -> Fut,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        // Counted like an accepted connection while it is open.
+        self.shared.stats.open.fetch_add(1, Ordering::Relaxed);
+        let open = OpenGuard(self.shared.stats.clone());
+        let connection = connection(self.shared.clone());
+        self.runtime.spawn(async move {
+            let _open = open;
+            connection.await;
+        });
+    }
+}
+
+pub(crate) struct Shared {
+    pub(crate) limits: Arc<Limits>,
     tls: Option<Arc<dyn TlsAcceptor>>,
-    executor: Arc<dyn Executor>,
+    pub(crate) executor: Arc<dyn Executor>,
     stats: Arc<ServerStats>,
     stop: watch::Receiver<u8>,
 }
@@ -272,7 +313,7 @@ async fn stopped(stop: &mut watch::Receiver<u8>, at_least: u8) {
     }
 }
 
-fn tcp_endpoint(addr: SocketAddr) -> SocketEndpoint {
+pub(crate) fn tcp_endpoint(addr: SocketAddr) -> SocketEndpoint {
     match addr {
         SocketAddr::V4(a) => SocketEndpoint::IPV4Endpoint(IPV4Endpoint {
             address: IPV4Address { bytes: a.ip().octets() },
@@ -490,7 +531,7 @@ async fn session(mut stream: BoxStream, peer: Peer, shared: Arc<Shared>) {
                     shared.executor.post(Box::new(move |node| websocket::on_closed(node, key)));
                     return;
                 }
-                return websocket_session(stream, reader.into_rest(), link, shared).await;
+                return websocket_session(stream, reader.into_rest(), link, shared, Role::Server).await;
             }
         }
     }
@@ -510,7 +551,15 @@ async fn write_response(stream: &mut BoxStream, response: &Response, deadline: O
 }
 
 /// The connection after a `101` (`WebSocketImpl::readLoop` / `writeLoop`).
-async fn websocket_session(stream: BoxStream, leftover: Vec<u8>, mut link: WsLink, shared: Arc<Shared>) {
+/// `role`: `Server` for a connection this node accepted, `Client` for one
+/// it opened (`send_request`).
+pub(crate) async fn websocket_session(
+    stream: BoxStream,
+    leftover: Vec<u8>,
+    mut link: WsLink,
+    shared: Arc<Shared>,
+    role: Role,
+) {
     let key = link.key;
     let post = |job: crate::node::Job| shared.executor.post(job);
     // Beast's defaults: messages up to 16 MiB.
@@ -518,41 +567,132 @@ async fn websocket_session(stream: BoxStream, leftover: Vec<u8>, mut link: WsLin
     config.max_message_size = Some(16 * 1024 * 1024);
     config.max_frame_size = Some(16 * 1024 * 1024);
     let mut ws =
-        WebSocketStream::from_partially_read(stream, leftover, Role::Server, Some(config)).await;
+        WebSocketStream::from_partially_read(stream, leftover, role, Some(config)).await;
     post(Box::new(move |node| websocket::on_ready(node, key)));
     let mut stop = shared.stop.clone();
+    // C++ `WebSocketImpl::close`: code `normal` whatever the reason ("TODO:
+    // propagate code" there), then the peer's close frame is waited for,
+    // so that what the peer was writing meanwhile is taken and its writes
+    // do not fail. A peer that does not answer is dropped after a second.
+    async fn close(ws: &mut WebSocketStream<BoxStream>) {
+        let _ = ws
+            .close(Some(CloseFrame {
+                code: CloseCode::Normal,
+                reason: "".into(),
+            }))
+            .await;
+        let _ = tokio::time::timeout(Duration::from_secs(1), async {
+            while let Some(Ok(_)) = ws.next().await {}
+        })
+        .await;
+        teardown(ws).await;
+    }
+    // Beast's `teardown` after the close handshake: this side's half of
+    // the connection is shut down and the peer's end of stream is waited
+    // for, briefly. A connection that is dropped at once instead makes
+    // the peer's own teardown fail (a C++ node then logs "Socket is not
+    // connected" at warning for a close that was orderly).
+    async fn teardown(ws: &mut WebSocketStream<BoxStream>) {
+        let stream = ws.get_mut();
+        let _ = stream.shutdown().await;
+        let mut scratch = [0u8; 4096];
+        let _ = tokio::time::timeout(Duration::from_secs(1), async {
+            while let Ok(n) = stream.read(&mut scratch).await {
+                if n == 0 {
+                    break;
+                }
+            }
+        })
+        .await;
+    }
     // Whether the execution side is ready for the next message.
     let mut reading = true;
+    // C++ `WebSocket::outbox`: what is to be written, in order. The
+    // connection is read while a message is being written, as Beast reads
+    // and writes one stream independently: two nodes that each write a
+    // message larger than the connection's buffers to the other (two
+    // producers forwarding the boot block to each other) would otherwise
+    // both wait for the other to read, for good.
+    let mut outbox: std::collections::VecDeque<(Message, Option<websocket::Written>)> =
+        std::collections::VecDeque::new();
+    // A message has been given to the stream and is not flushed yet
+    // (`Some(None)`: something without a completion, a pong).
+    let mut writing: Option<Option<websocket::Written>> = None;
+    // The execution side closed the socket: the close frame goes out when
+    // the outbox has (C++ `StateType::draining`).
+    let mut draining = false;
+    enum Step {
+        Command(Option<WsCommand>),
+        Flushed(bool),
+        Incoming(Option<Result<Message, tokio_tungstenite::tungstenite::Error>>),
+    }
     loop {
-        tokio::select! {
-            command = link.commands.recv() => match command {
-                Some(WsCommand::Message { data, binary }) => {
-                    let message = if binary {
-                        Message::Binary(data.into())
-                    } else {
-                        match String::from_utf8(data) {
-                            Ok(text) => Message::Text(text.into()),
-                            // A text message that is not UTF-8 cannot be
-                            // sent as one.
-                            Err(_) => continue,
-                        }
-                    };
-                    if ws.send(message).await.is_err() {
-                        break;
+        if writing.is_none() {
+            if let Some((message, written)) = outbox.pop_front() {
+                // (The stream takes one message at a time: the last was
+                // flushed, so it is ready.)
+                if ws.start_send_unpin(message).is_err() {
+                    drop(written);
+                    break;
+                }
+                writing = Some(written);
+            } else if draining {
+                close(&mut ws).await;
+                return;
+            }
+        }
+        let is_writing = writing.is_some();
+        let step = tokio::select! {
+            step = std::future::poll_fn(|cx| {
+                use std::task::Poll;
+                if !draining {
+                    if let Poll::Ready(command) = link.commands.poll_recv(cx) {
+                        return Poll::Ready(Step::Command(command));
                     }
                 }
-                Some(WsCommand::ReadNext) => reading = true,
-                Some(WsCommand::Close) | None => {
-                    let _ = ws.close(None).await;
-                    // The peer's close frame, briefly.
-                    let _ = tokio::time::timeout(Duration::from_secs(1), async {
-                        while let Some(Ok(_)) = ws.next().await {}
-                    })
-                    .await;
-                    return;
+                if is_writing {
+                    if let Poll::Ready(result) = ws.poll_flush_unpin(cx) {
+                        return Poll::Ready(Step::Flushed(result.is_ok()));
+                    }
                 }
-            },
-            message = ws.next(), if reading => match message {
+                if reading {
+                    if let Poll::Ready(message) = ws.poll_next_unpin(cx) {
+                        return Poll::Ready(Step::Incoming(message));
+                    }
+                }
+                Poll::Pending
+            }) => step,
+            _ = stopped(&mut stop, CLOSING) => {
+                close(&mut ws).await;
+                break;
+            }
+        };
+        match step {
+            Step::Command(Some(WsCommand::Message { data, binary, written })) => {
+                let message = if binary {
+                    Message::Binary(data.into())
+                } else {
+                    match String::from_utf8(data) {
+                        Ok(text) => Message::Text(text.into()),
+                        // A text message that is not UTF-8 cannot be
+                        // sent as one.
+                        Err(_) => continue,
+                    }
+                };
+                outbox.push_back((message, written));
+            }
+            Step::Command(Some(WsCommand::ReadNext)) => reading = true,
+            Step::Command(Some(WsCommand::Close) | None) => draining = true,
+            Step::Flushed(sent) => {
+                // The peer manager's write handler.
+                if let Some(Some(written)) = writing.take() {
+                    written.done(sent);
+                }
+                if !sent {
+                    break;
+                }
+            }
+            Step::Incoming(message) => match message {
                 Some(Ok(Message::Text(text))) => {
                     reading = false;
                     let data = text.as_bytes().to_vec();
@@ -567,8 +707,8 @@ async fn websocket_session(stream: BoxStream, leftover: Vec<u8>, mut link: WsLin
                 Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {
                     // The pong is queued; it goes out now, not with the
                     // next message.
-                    if ws.flush().await.is_err() {
-                        break;
+                    if writing.is_none() {
+                        writing = Some(None);
                     }
                 }
                 Some(Ok(Message::Close(_))) => {
@@ -579,14 +719,28 @@ async fn websocket_session(stream: BoxStream, leftover: Vec<u8>, mut link: WsLin
                         while let Some(Ok(_)) = ws.next().await {}
                     })
                     .await;
+                    teardown(&mut ws).await;
                     break;
                 }
-                Some(Err(_)) | None => break,
+                // What the peer sent is not the protocol, or is over the
+                // limits: Beast answers with a close frame that says so
+                // (1002, 1009, 1007) and ends the connection.
+                Some(Err(error)) => {
+                    use tokio_tungstenite::tungstenite::Error;
+                    let code = match &error {
+                        Error::Protocol(_) => Some(CloseCode::Protocol),
+                        Error::Capacity(_) => Some(CloseCode::Size),
+                        Error::Utf8(_) => Some(CloseCode::Invalid),
+                        _ => None,
+                    };
+                    if let Some(code) = code {
+                        let frame = CloseFrame { code, reason: "".into() };
+                        let _ = tokio::time::timeout(Duration::from_secs(1), ws.close(Some(frame))).await;
+                    }
+                    break;
+                }
+                None => break,
             },
-            _ = stopped(&mut stop, CLOSING) => {
-                let _ = ws.close(None).await;
-                break;
-            }
         }
     }
     post(Box::new(move |node| websocket::on_closed(node, key)));

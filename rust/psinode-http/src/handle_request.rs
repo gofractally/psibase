@@ -123,6 +123,17 @@ pub struct HttpConfig {
     /// after every target of the C++, so one of these can never take the
     /// place of one of those.
     pub extra_get: Vec<(&'static str, NativeGet)>,
+    /// C++ `ForkDb::onSocketP2P` (`main.cpp:2358`): a WebSocket that
+    /// `x-peers` made a peer connection is given to the node's peer
+    /// manager. `None`: the node takes no peers through services, and a
+    /// service that tries fails with "P2P not supported".
+    pub socket_p2p: Option<Box<psinode_native::socket::SocketP2P>>,
+    /// C++ `ForkDb::onChangeNextTransaction` (`main.cpp`): a service wrote
+    /// the `nextTransaction` notification row (there are transactions for a
+    /// producer to take). `None`: the node does not produce. Like
+    /// `socket_p2p`, it is the node's part of the database callbacks, which
+    /// [`crate::node::Node::new`] installs, all of them, once.
+    pub next_transaction: Option<Box<dyn Fn()>>,
     /// A service changed the host configuration.
     pub on_host_config: Option<OnHostConfig>,
     /// A service asked the node to stop.
@@ -153,6 +164,8 @@ impl HttpConfig {
             lock_keyring: None,
             get_pkcs11_tokens: None,
             extra_get: Vec::new(),
+            socket_p2p: None,
+            next_transaction: None,
             on_host_config: None,
             on_shutdown: None,
         }
@@ -720,7 +733,8 @@ impl HttpSocket {
         if !lock.is_held() {
             return Ok(());
         }
-        let (socket, link) = WebSocket::new(&node, info, lock);
+        // C++ `toWebSocketInfo(HttpSocketInfo&&)`
+        let (socket, link) = WebSocket::new(&node, info.endpoint, info.tls, lock);
         node.sockets
             .replace(writer, self, socket.clone() as Rc<dyn Socket>)?;
         // What Beast's accept writes, then the service's headers
@@ -1018,6 +1032,10 @@ pub fn call_close(node: &Rc<Node>, socket: &dyn Socket) {
         })();
         match result {
             Ok(()) => node.log(Level::Debug, "x-http::close succeeded"),
+            // While the node stops, a service that wants to open a
+            // connection in its close handler (x-peers dials a peer that
+            // went away again) is refused: that is not worth a warning.
+            Err(e) if node.closing.get() => node.log(Level::Debug, &format!("x-http::close failed: {e}")),
             Err(e) => node.log(Level::Warning, &format!("x-http::close failed: {e}")),
         }
     }

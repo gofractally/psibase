@@ -806,24 +806,23 @@ impl NodeLoan {
     }
 }
 
-/// What the native endpoints of a producer need from the node.
+/// What the HTTP server's callbacks need from the node that produces: the
+/// native endpoints (`push_boot`, the keys) and the database's
+/// `nextTransaction` callback. `run.rs` makes it before the HTTP server is
+/// prepared and gives it to `Http::prepare`, which puts all of it into the
+/// one `HttpConfig`; the node is given the same flags.
 #[derive(Clone)]
 pub struct HttpHooks {
     pub loan: NodeLoan,
     pub prover: Arc<psinode_prover::CompoundProver>,
     /// Set when the keys changed (C++ `node.on_key_update()`).
     pub key_update: Rc<Cell<bool>>,
+    /// Set when a service writes the `nextTransaction` notification row
+    /// (C++ `chain().onChangeNextTransaction(...)`, which posts
+    /// `schedule_process_transactions`).
+    pub transactions_available: Rc<Cell<bool>>,
     /// `<database>/config`: rewritten when a key is added.
     pub config_path: std::path::PathBuf,
-}
-
-thread_local! {
-    static HTTP_HOOKS: RefCell<Option<HttpHooks>> = const { RefCell::new(None) };
-}
-
-/// Called by the loop before the HTTP server is prepared.
-pub fn set_http_hooks(hooks: HttpHooks) {
-    HTTP_HOOKS.with(|h| *h.borrow_mut() = Some(hooks));
 }
 
 /// C++ `NewKeyRequest`.
@@ -839,10 +838,7 @@ struct NewKeyRequest {
 /// Gives the HTTP server the endpoints of a node that holds keys and
 /// produces: `push_boot`, `GET` and `POST /native/admin/keys`. (The PKCS #11
 /// endpoints stay those of a node without a module.)
-pub fn install_native_endpoints(http: &mut psinode_http::handle_request::HttpConfig) {
-    let Some(hooks) = HTTP_HOOKS.with(|h| h.borrow().clone()) else {
-        return;
-    };
+pub fn install_native_endpoints(http: &mut psinode_http::handle_request::HttpConfig, hooks: &HttpHooks) {
     // main.cpp:2101-2123
     let loan = hooks.loan.clone();
     http.push_boot = Some(Box::new(move |_, packed| {
@@ -894,46 +890,4 @@ pub fn install_native_endpoints(http: &mut psinode_http::handle_request::HttpCon
         }
         Ok(psio::to_ijson(&claim).into_bytes())
     }));
-}
-
-/// The loan the native endpoints reach the node through, for the loop to
-/// lend the node with.
-pub fn http_loan() -> NodeLoan {
-    HTTP_HOOKS.with(|h| h.borrow().as_ref().map(|hooks| hooks.loan.clone()).unwrap_or_default())
-}
-
-/// C++ `chain().onChangeNextTransaction(...)`: `flag` is set when a service
-/// writes the `nextTransaction` notification row. The callbacks the HTTP
-/// server installed (the run queue, the host configuration, shutdown) stay
-/// as they are.
-pub fn watch_next_transaction(shared: &psinode_native::db::SharedDatabase, flag: Rc<Cell<bool>>) {
-    use psinode_native::db::DatabaseCallbacks;
-    let old = shared.get_callbacks();
-    type Callback = Option<Box<dyn Fn()>>;
-    let forward = |pick: fn(&DatabaseCallbacks) -> &Callback| -> Callback {
-        let old = old.clone()?;
-        pick(&old).as_ref()?;
-        Some(Box::new(move || {
-            if let Some(f) = pick(&old) {
-                f()
-            }
-        }))
-    };
-    let validate: Option<psinode_native::db::ValidateHostConfig> = match &old {
-        Some(o) if o.validate_host_config.is_some() => {
-            let o = o.clone();
-            Some(Box::new(move |value: &[u8]| match &o.validate_host_config {
-                Some(f) => f(value),
-                None => Ok(()),
-            }))
-        }
-        _ => None,
-    };
-    shared.set_callbacks(Some(Rc::new(DatabaseCallbacks {
-        next_transaction: Some(Box::new(move || flag.set(true))),
-        run_queue: forward(|c| &c.run_queue),
-        validate_host_config: validate,
-        host_config: forward(|c| &c.host_config),
-        shutdown: forward(|c| &c.shutdown),
-    })));
 }

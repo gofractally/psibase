@@ -212,9 +212,15 @@ peers.shutdown(false).await;                  // close all (1001), wait, at most
 9. **`direct_routing` is not ported**: `psinode` uses
    `shortest_path_routing` (T16). A `ProducerMessage` frame is ignored, as
    the C++ node ignores it.
-10. **The service handshake lives in the connector**, not in a service:
-    T20 replaces it with the real `x-peers` (plan: "removal of the T15
-    connector").
+10. **The service handshake lives in the connector**, not in a service.
+    Since T20 a node with its node-local services does not use this
+    connector at all: its peers are the real `x-peers`' (the WebSocket
+    hand-over, `../psinode/NOTES.md`, "Peers through services (T20)"). The
+    connector, the connection task, the manager and `reconnect.rs` remain
+    as the link of a node *without* local services (a binary with no
+    `share/psibase/packages` beside it), and of this crate's own tests and
+    live script; the message types, the framing and `decode_native` are
+    used by both links.
 
 ### Changed by the sync task (T16, T17)
 
