@@ -1,4 +1,4 @@
-use psibase::{AccountNumber, services::tokens::Decimal};
+use psibase::{AccountNumber, services::token_types::Decimal};
 use serde::{Deserialize, de::DeserializeOwned};
 
 use crate::Wrapper;

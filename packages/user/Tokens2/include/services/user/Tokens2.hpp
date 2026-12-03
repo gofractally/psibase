@@ -146,6 +146,8 @@ namespace UserService
       void setSymbol(std::uint32_t token_id, std::optional<psibase::AccountNumber> symbol);
 
       std::optional<Tokens2Token> getToken(std::uint32_t token_id);
+      /// What `account` can spend itself; answered to the account and to the
+      /// token's owner, and to nobody else.
       Quantity                    getBalance(std::uint32_t token_id, psibase::AccountNumber account);
       /// What is at an address; answered to its trustee, its beneficiary and
       /// the token's owner.

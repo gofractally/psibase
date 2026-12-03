@@ -94,6 +94,12 @@ constexpr const char anyAccountColumn[] = "any_account";
 // another column as well, by the indexes over (account column, that
 // column), merged: mergePlan - 1 - that column's number
 constexpr int mergePlan = -2;
+// A column group (Events::addGroupIndex): the hidden columns <name>_0, ...
+// stand for the components of any of its members. With `=` on every one of
+// them and on the group's second column, the query is answered by the
+// members' indexes, merged as any_account's are: groupPlan - the group's
+// number among the table's.
+constexpr int groupPlan = -1000;
 
 struct EventVTab : sqlite3_vtab
 {
@@ -103,10 +109,69 @@ struct EventVTab : sqlite3_vtab
       auto secondary = SecondaryIndexTable(
           DbId::writeOnly,
           psio::encode(psio::key{}, std::tuple(EventIndex::service, secondaryIndexReadyTableNum)));
+      std::vector<ColumnGroup> readyGroups;
       if (auto row = secondary.getIndex<0>().get(std::tuple(db, service, event)))
-         indexes = std::move(row->indexes);
+      {
+         indexes     = std::move(row->indexes);
+         readyGroups = std::move(row->groups);
+      }
       else
          indexes = std::vector{SecondaryIndexInfo{}};
+      // The groups the service declared. One is ready when the indexer
+      // has taken it up as it is declared and every member's index is
+      // built; until then a query for it is refused.
+      if (auto row = EventConfig{}.open<SecondaryIndexTable>(KvMode::read).getIndex<0>().get(
+              std::tuple(db, service, event)))
+         for (auto& group : row->groups)
+         {
+            // (A schema that has changed since: the group is not one of
+            // this table's)
+            bool valid = group.second < type->columns.size() && !group.members.empty();
+            for (const auto& member : group.members)
+               for (auto column : member)
+                  valid = valid && column < type->columns.size();
+            for (const auto& column : type->columns)
+               valid = valid && !column.name.starts_with(group.name + "_");
+            if (!valid)
+               continue;
+            bool ready = std::ranges::find(readyGroups, group) != readyGroups.end();
+            for (std::size_t m = 0; m < group.members.size(); ++m)
+               ready = ready &&
+                       std::ranges::find(indexes, SecondaryIndexInfo::tuple(static_cast<std::uint8_t>(
+                                                      group.firstSlot + m))) != indexes.end();
+            groups.push_back({std::move(group), ready});
+         }
+   }
+   struct Group
+   {
+      ColumnGroup def;
+      bool        ready;
+      std::size_t size() const { return def.members[0].size(); }
+   };
+   // The groups' hidden columns follow any_account's, group by group
+   std::vector<Group> groups;
+   // The group and the component that a hidden column is, if it is one
+   bool groupColumn(int column, std::size_t& group, std::size_t& component) const
+   {
+      auto at = static_cast<std::size_t>(column);
+      if (column < 0 || at <= rowType->columns.size())
+         return false;
+      at -= rowType->columns.size() + 1;
+      for (group = 0; group < groups.size(); ++group)
+      {
+         if (at < groups[group].size())
+         {
+            component = at;
+            return true;
+         }
+         at -= groups[group].size();
+      }
+      return false;
+   }
+   std::string tableName() const
+   {
+      return std::string(index.db == EventDb::historyEvent ? "history." : "merkle.") +
+             index.service.str() + "." + index.event.str();
    }
    // The indexed columns that hold accounts: the ones `any_account` reads
    std::vector<int> accountColumns() const
@@ -407,8 +472,8 @@ int event_column(sqlite3_vtab_cursor* cursor, sqlite3_context* ctx, int n)
 {
    auto*       c    = static_cast<EventCursor*>(cursor);
    const auto& type = *c->vtab()->rowType;
-   // `any_account` is asked about, not read
-   if (n >= 0 && static_cast<std::size_t>(n) == type.columns.size())
+   // `any_account` and a group's columns are asked about, not read
+   if (n >= 0 && static_cast<std::size_t>(n) >= type.columns.size())
    {
       sqlite3_result_null(ctx);
       return SQLITE_OK;
@@ -548,6 +613,18 @@ int event_connect(sqlite3*           db,
       stream.write(",", 1);
    stream.write(anyAccountColumn, sizeof(anyAccountColumn) - 1);
    stream.write(" HIDDEN TEXT COLLATE ACCOUNT", 28);
+   for (const auto& group : vtab->groups)
+      for (std::size_t i = 0; i < group.size(); ++i)
+      {
+         const auto&       column = vtab->rowType->columns[group.def.members[0][i]];
+         const std::string text =
+             "," + group.def.name + "_" + std::to_string(i) + " HIDDEN" +
+             (column.kind == ColumnKind::account
+                  ? " TEXT COLLATE ACCOUNT"
+                  : column.kind == ColumnKind::integer ? " INTEGER"
+                                                       : column.kind == ColumnKind::text ? " TEXT" : " BLOB");
+         stream.write(text.data(), text.size());
+      }
    stream.write(")", 2);
    if (int err = sqlite3_declare_vtab(db, index.data()))
       return err;
@@ -613,9 +690,114 @@ void applyOrderByLimitCost(sqlite3_index_info* info, IndexConstraints& orderByCo
       orderByCol.limit = sqlite3_value_int64(value);
 }
 
+// The bounds on the row number that a query has, as arguments of the plan
+void appendRowBounds(sqlite3_index_info* info, char* buf, int& argc)
+{
+   for (int j = 0; j < info->nConstraint; ++j)
+   {
+      if (!info->aConstraint[j].usable || info->aConstraint[j].iColumn != -1)
+         continue;
+      char type = 0;
+      switch (info->aConstraint[j].op)
+      {
+         case SQLITE_INDEX_CONSTRAINT_EQ: type = '='; break;
+         case SQLITE_INDEX_CONSTRAINT_LT: type = ')'; break;
+         case SQLITE_INDEX_CONSTRAINT_LE: type = ']'; break;
+         case SQLITE_INDEX_CONSTRAINT_GT: type = '('; break;
+         case SQLITE_INDEX_CONSTRAINT_GE: type = '['; break;
+      }
+      if (type)
+      {
+         buf[++argc]                         = type;
+         info->aConstraintUsage[j].argvIndex = argc;
+      }
+   }
+}
+
+// A query that constrains a group's hidden column: every component of the
+// group and its second column with `=`, answered from the members'
+// indexes, or refused in words. (SQLITE_CONSTRAINT, no plan, only where a
+// value is not to be had in this order of a join.)
+int group_best_index(EventVTab* vtab, sqlite3_index_info* info, std::size_t g)
+{
+   const auto&       group = vtab->groups[g];
+   const std::string name  = group.def.name;
+   const auto&       second = vtab->rowType->columns[group.def.second];
+   const std::string how =
+       "The columns " + name + "_0 ... " + name + "_" + std::to_string(group.size() - 1) +
+       " of " + vtab->tableName() + " are asked all together, each with =, and with " +
+       second.name + " = a value";
+   std::vector<int> found(group.size(), -1);
+   int              foundSecond = -1;
+   for (int i = 0; i < info->nConstraint; ++i)
+   {
+      const auto& constraint = info->aConstraint[i];
+      std::size_t cg, component;
+      if (vtab->groupColumn(constraint.iColumn, cg, component))
+      {
+         if (cg != g)
+            abortMessage(how + ", and with no other group's");
+         if (!constraint.usable)
+            return SQLITE_CONSTRAINT;
+         // (What a component equals is this reader's to say, in
+         // event_filter: the constraint is not checked again by SQLite,
+         // whatever collation the query names.)
+         if (constraint.op != SQLITE_INDEX_CONSTRAINT_EQ || found[component] != -1)
+            abortMessage(how + " (" + name + "_" + std::to_string(component) + " is not)");
+         found[component] = i;
+      }
+      else if (constraint.iColumn == group.def.second && constraint.usable &&
+               constraint.op == SQLITE_INDEX_CONSTRAINT_EQ && foundSecond == -1 &&
+               sqlite3_vtab_collation(info, i) == vtab->get_collation(constraint.iColumn))
+         foundSecond = i;
+   }
+   if (foundSecond == -1)
+      abortMessage(how + " (" + second.name + " is not)");
+   if (auto missing = std::ranges::find(found, -1); missing != found.end())
+      abortMessage(how + " (" + name + "_" + std::to_string(missing - found.begin()) +
+                   " is not)");
+   // Never answered by reading other rows
+   if (!group.ready)
+      abortMessage("The index " + name + " of " + vtab->tableName() +
+                   " is being built: ask again later");
+   auto buf  = static_cast<char*>(alloca(info->nConstraint + 3));
+   int  argc = 0;
+   bool desc = false;
+   if (info->nOrderBy == 1 && info->aOrderBy[0].iColumn == -1)
+   {
+      info->orderByConsumed = 1;
+      desc                  = info->aOrderBy[0].desc;
+   }
+   buf[0] = desc ? '-' : '+';
+   for (int i : found)
+   {
+      buf[++argc]                         = '=';
+      info->aConstraintUsage[i].argvIndex = argc;
+      info->aConstraintUsage[i].omit      = 1;
+   }
+   buf[++argc]                                   = '#';
+   info->aConstraintUsage[foundSecond].argvIndex = argc;
+   appendRowBounds(info, buf, argc);
+   buf[argc + 1] = '\0';
+   info->idxNum  = groupPlan - static_cast<int>(g);
+   info->idxStr  = (char*)sqlite3_malloc(argc + 2);
+   if (!info->idxStr)
+      return SQLITE_NOMEM;
+   std::memcpy(info->idxStr, buf, argc + 2);
+   info->needToFreeIdxStr = 1;
+   info->estimatedCost    = 5;
+   return SQLITE_OK;
+}
+
 int event_best_index(sqlite3_vtab* base_vtab, sqlite3_index_info* info)
 {
    auto vtab = static_cast<EventVTab*>(base_vtab);
+   for (int i = 0; i < info->nConstraint; ++i)
+   {
+      std::size_t group, component;
+      if (vtab->groupColumn(info->aConstraint[i].iColumn, group, component))
+         return group_best_index(vtab, info, group);
+   }
    // `any_account = ?`: the indexes of the account columns, merged in the
    // order of the rows. With it go the bounds on the row number (paging).
    const int anyAccount = static_cast<int>(vtab->rowType->columns.size());
@@ -660,25 +842,7 @@ int event_best_index(sqlite3_vtab* base_vtab, sqlite3_index_info* info)
          info->aConstraintUsage[j].argvIndex = argc;
          plan                                = mergePlan - 1 - other.iColumn;
       }
-      for (int j = 0; j < info->nConstraint; ++j)
-      {
-         if (!info->aConstraint[j].usable || info->aConstraint[j].iColumn != -1)
-            continue;
-         char type = 0;
-         switch (info->aConstraint[j].op)
-         {
-            case SQLITE_INDEX_CONSTRAINT_EQ: type = '='; break;
-            case SQLITE_INDEX_CONSTRAINT_LT: type = ')'; break;
-            case SQLITE_INDEX_CONSTRAINT_LE: type = ']'; break;
-            case SQLITE_INDEX_CONSTRAINT_GT: type = '('; break;
-            case SQLITE_INDEX_CONSTRAINT_GE: type = '['; break;
-         }
-         if (type)
-         {
-            buf[++argc]                         = type;
-            info->aConstraintUsage[j].argvIndex = argc;
-         }
-      }
+      appendRowBounds(info, buf, argc);
       buf[argc + 1] = '\0';
       info->idxNum  = plan;
       info->idxStr  = (char*)sqlite3_malloc(argc + 2);
@@ -1031,9 +1195,13 @@ int event_filter(sqlite3_vtab_cursor* cursor,
    c->merging             = index <= mergePlan;
    if (c->merging)
    {
+      // A group's members' indexes, or any_account's
+      const EventVTab::Group* group =
+          index <= groupPlan ? &vtab->groups[groupPlan - index] : nullptr;
       // The second column of the indexes that are merged, if they have one
-      const int other = mergePlan - 1 - index;
-      const int first = other >= 0 ? 2 : 1;
+      const int other = group ? group->def.second : mergePlan - 1 - index;
+      // The values that are in the indexes' keys come first
+      const int first = group ? static_cast<int>(group->size()) + 1 : other >= 0 ? 2 : 1;
       c->descending = argTypes[0] == '-';
       c->idLow      = 0;
       c->idHigh     = ~std::uint64_t{0};
@@ -1043,10 +1211,31 @@ int event_filter(sqlite3_vtab_cursor* cursor,
       // and neither a number nor a text that is no name is an account; the
       // empty name is the account of the columns that name nobody, which
       // is not asked for here.
-      bool none = sqlite3_value_type(argv[0]) != SQLITE_TEXT || !is_account_name(argv[0]) ||
-                  sqlite3_value_bytes(argv[0]) == 0;
+      bool none = false;
+      if (!group)
+         none = sqlite3_value_type(argv[0]) != SQLITE_TEXT || !is_account_name(argv[0]) ||
+                sqlite3_value_bytes(argv[0]) == 0;
+      else
+         // A group's component equals a value of its own type: an account
+         // the name of one, a string a text, bytes a blob, and an integer
+         // a number or a text that is one (sql_to_key). NULL equals nothing.
+         for (std::size_t i = 0; i < group->size() && !none; ++i)
+            switch (vtab->rowType->columns[group->def.members[0][i]].kind)
+            {
+               case ColumnKind::account:
+                  none = sqlite3_value_type(argv[i]) != SQLITE_TEXT || !is_account_name(argv[i]);
+                  break;
+               case ColumnKind::text:
+                  none = sqlite3_value_type(argv[i]) != SQLITE_TEXT;
+                  break;
+               case ColumnKind::blob:
+                  none = sqlite3_value_type(argv[i]) != SQLITE_BLOB;
+                  break;
+               default:
+                  none = sqlite3_value_type(argv[i]) == SQLITE_NULL;
+            }
       // The value of the second column: NULL equals nothing
-      if (other >= 0 && sqlite3_value_type(argv[1]) == SQLITE_NULL)
+      if (other >= 0 && sqlite3_value_type(argv[first - 1]) == SQLITE_NULL)
          none = true;
       // The bounds on the row number (before them: the account, and the
       // value of the second column)
@@ -1054,26 +1243,48 @@ int event_filter(sqlite3_vtab_cursor* cursor,
          none = !boundRowId(argTypes[i + 1], argv[i], c->idLow, c->idHigh);
       if (none || c->idLow > c->idHigh)
          return SQLITE_OK;
-      std::vector<SecondaryIndexInfo> merged;
-      if (other >= 0)
-         merged = vtab->composites(other);
+      // The indexes that are merged, and the columns in the keys of each:
+      // the value of the i-th of them is argv[i]
+      struct Merged
+      {
+         std::uint8_t              id;
+         std::vector<std::uint8_t> columns;
+      };
+      std::vector<Merged> merged;
+      if (group)
+         for (std::size_t m = 0; m < group->def.members.size(); ++m)
+         {
+            const auto info =
+                SecondaryIndexInfo::tuple(static_cast<std::uint8_t>(group->def.firstSlot + m));
+            merged.push_back({info.id(), group->def.members[m]});
+            merged.back().columns.push_back(group->def.second);
+         }
+      else if (other >= 0)
+         for (const auto& info : vtab->composites(other))
+            merged.push_back({info.id(), {info.first(), info.second()}});
       else
          for (int column : vtab->accountColumns())
-            merged.push_back(SecondaryIndexInfo{static_cast<std::uint8_t>(column)});
+            merged.push_back({static_cast<std::uint8_t>(column), {static_cast<std::uint8_t>(column)}});
       for (const auto& info : merged)
       {
-         const int         column = info.isComposite() ? info.first() : info.indexNum;
          EventCursor::Part part;
          part.lower = vtab->key();
-         part.lower.push_back(static_cast<char>(info.id()));
+         part.lower.push_back(static_cast<char>(info.id));
          c->prefixLen = part.lower.size();
          // An account that cannot be one (the text is no account name) is
-         // in no row; nor is a value the second column cannot have
-         if (sql_to_key(vtab->rowType->columns[column], argv[0], part.lower) != KeyResult::exact)
+         // in no row; nor is a value a column cannot have
+         bool exact = true;
+         for (std::size_t i = 0; i < info.columns.size() && exact; ++i)
+            exact = sql_to_key(vtab->rowType->columns[info.columns[i]], argv[i], part.lower) ==
+                    KeyResult::exact;
+         if (!exact)
             continue;
-         if (other >= 0 &&
-             sql_to_key(vtab->rowType->columns[other], argv[1], part.lower) != KeyResult::exact)
-            continue;
+         // A row whose values are more bytes than a group's key has is
+         // not in the index: a query for such values is not answered
+         if (group && part.lower.size() - c->prefixLen > ColumnGroup::maxKeySize)
+            abortMessage("The values asked of " + group->def.name + " of " + vtab->tableName() +
+                         " are more than " + std::to_string(ColumnGroup::maxKeySize) +
+                         " bytes in a key: rows with such values are not in the index");
          part.upper = part.lower;
          {
             // The first key after the value's: its last byte that is not

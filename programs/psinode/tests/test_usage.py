@@ -16,6 +16,7 @@ import time
 from predicates import *
 from services import AuthSig, Tokens, Transact, XAdmin
 from psinode import PrivateKey
+from psibase import Transaction, Action
 import websockets
 from test_websocket import websocket_url
 
@@ -361,6 +362,106 @@ class TestUsage(unittest.TestCase):
         total = counters(wait_for(failed)['total'])
         self.assertEqual(total['trxPushed'], 1)
         self.assertEqual(total['trialOk'], 0)
+
+    @testutil.psinode_test
+    def test_held_push(self, cluster):
+        # A transaction pushed with `after=N` above the head is held and
+        # tried later, by a run the node posts from a timer
+        # (gofractally/psibase#2368). A timer is nobody, so what it posts
+        # would be the node's; the run is posted for the account whose
+        # session the push came with, and the trial, the signature check
+        # and the count of pushed transactions are that account's, as an
+        # ordinary push's are, and not local:node's.
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
+        a.push_action('alice', 'tokens', 'debit', FAUCET_DEBIT)
+        a.wait(new_block())
+        key = PrivateKey()
+        AuthSig(a).set_key('alice', key)
+        a.wait(new_block())
+        user = forwarded_api(a, '203.0.113.60')
+        user.session.headers['Authorization'] = 'Bearer ' + Transact(a).login('alice', keys=[key])
+        self.assertEqual(me(user)['identity'], 'account:alice')
+
+        def credit(memo):
+            return a.pack_signed_transaction(Transaction(a.get_tapos(timeout=30), actions=[
+                Action('alice', 'tokens', 'credit',
+                       {"token_id": 1, "debitor": "bob", "amount": {"value": 100}, "memo": memo})],
+                claims=[]), [key])
+        def push(packed, after=None):
+            query = 'wait_for=applied' + ('&after=%d' % after if after is not None else '')
+            with user.post('/push_transaction?' + query, service='transact',
+                           headers={'Content-Type': 'application/octet-stream'}, data=packed) as reply:
+                self.assertEqual(reply.status_code, 200, reply.text)
+                trace = reply.json()
+                self.assertIsNone(trace['error'])
+                return int(reply.headers['Psibase-In-Block'])
+        def head():
+            return a.get_block_header()['blockNum']
+        def total(name):
+            row = identity(a, name)
+            return row['total'] if row else {k: 0 for k in COUNTERS}
+        def alice(n):
+            usage = total('account:alice')
+            return usage if usage['trxPushed'] >= n and usage['trialOk'] >= n and usage['verifyRuns'] >= n else None
+        # What the node is charged that a pushed transaction costs
+        charged = ['trxPushed', 'trialOk', 'trialFailed', 'trialNs', 'verifyRuns', 'verifyNs']
+
+        # An ordinary push: tried at once, in the request's own name
+        push(credit('at once'))
+        one = wait_for(lambda: alice(1))
+        self.assertEqual(one['trxPushed'], 1)
+        self.assertEqual(one['trialOk'], 1)
+        self.assertGreaterEqual(one['verifyRuns'], 1)
+        # Rows are written together, once a second: what the node itself
+        # was charged up to now
+        time.sleep(2.5)
+        node = total('local:node')
+
+        # A held push. The head is read right after it changed, and the
+        # transaction names the block two above it: the node holds it for
+        # two blocks and it is in the block after those at the earliest (a
+        # push that is tried at once is in the block after the head).
+        packed = credit('held')
+        was = head()
+        while head() == was:
+            time.sleep(0.01)
+        was = head()
+        begin = time.monotonic()
+        block = push(packed, after=was + 2)
+        self.assertGreaterEqual(block, was + 3)
+        self.assertGreaterEqual(time.monotonic() - begin, 1.0)
+
+        two = wait_for(lambda: alice(2))
+        self.assertEqual(two['trxPushed'], 2)
+        self.assertEqual(two['trialOk'], 2)
+        self.assertEqual(two['trialFailed'], 0)
+        self.assertEqual(two['verifyRuns'], 2 * one['verifyRuns'])
+        self.assertGreater(two['trialNs'], one['trialNs'])
+        self.assertGreater(two['verifyNs'], one['verifyNs'])
+        # And none of it is the node's, now or a write later
+        time.sleep(2.5)
+        after = total('local:node')
+        self.assertEqual({k: after[k] for k in charged}, {k: node[k] for k in charged})
+        self.assertEqual(total('account:alice')['trxPushed'], 2)
+
+    @testutil.psinode_test
+    def test_run_origin_writer(self, cluster):
+        # Which account a run is posted for is said by x-run alone. Another
+        # local service, privileged like it and able to write the node's
+        # session rows (the test's x-socklist), is refused by the node: its
+        # request aborts with the node's words.
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        XAdmin(a).install(os.path.join(testutil.test_packages(), "XSocketList.psi"))
+        time.sleep(0.5)
+        # The service is there and can read the node's session rows
+        sockets = a.graphql(service='x-socklist', query='query { sockets { edges { node { fd } } } }')
+        self.assertGreater(len(sockets['sockets']['edges']), 0)
+        with a.get('/run-origin', service='x-socklist') as reply:
+            self.assertEqual(reply.status_code, 500, reply.text)
+            self.assertIn('Only x-run may say which account a run is posted for', reply.text)
+            self.assertNotIn('written', reply.text)
+        self.assertIsNone(identity(a, 'account:alice'))
 
     @testutil.psinode_test
     def test_signature_and_compile(self, cluster):

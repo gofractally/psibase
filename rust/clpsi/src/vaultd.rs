@@ -32,11 +32,15 @@ use std::time::Duration;
 
 /// What clpsi asks the vault process. The process adds what the module
 /// needs of the world (the key's file, randomness) and stores what comes
-/// back.
-#[derive(Debug, Clone, Default, PsszPack, PsszUnpack)]
-struct Ask {
+/// back. NEVER `Debug`: it carries a passphrase (`crate::keep::never_debug`).
+#[derive(Clone, Default, PsszPack, PsszUnpack)]
+pub(crate) struct Ask {
     /// `names`, `generate`, `import`, `export`, `public`, `unlock`,
-    /// `unlocked`, `spki`, `sign`, `stop`.
+    /// `unlocked`, `spki`, `sign`, `stop`; `rewrap` (`passphrase`: the
+    /// one the key is under, `text`: the one to put it under); `opens`
+    /// (whether `passphrase` opens the key: a flag, nothing is unlocked);
+    /// `put_aside` (answers the file's new name) and `discard` (`text`:
+    /// that name; the file is deleted).
     op: String,
     name: String,
     passphrase: String,
@@ -102,7 +106,7 @@ impl Module {
     fn load() -> Result<Module> {
         let path = module_path()?;
         let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-        let engine = wasmtime::Engine::new(&wasmtime::Config::new())?;
+        let engine = wasmtime::Engine::new(&crate::wasm::config())?;
         let module = wasmtime::Module::new(&engine, &bytes).context("vault.wasm is not a wasm module")?;
         // Its own domain: it is given nothing. A vault that imports
         // anything is not run.
@@ -190,11 +194,36 @@ impl Server {
             }
             // A key is put aside, not destroyed: its file is renamed, so
             // that it is no longer a key of the vault under that name.
-            "put_aside" => {
-                let path = self.key_path(&ask.name)?;
-                let aside = self.home.path(format!("keys/{}.aside-{}", ask.name, std::process::id()));
-                std::fs::rename(&path, &aside).with_context(|| format!("the vault has no key `{}`", ask.name))?;
+            "put_aside" => Answer { text: set_aside(&self.home, &ask.name)?, ..Answer::default() },
+            // The file a key was put aside as is deleted: for a key whose
+            // passphrase nobody has any more (`keep::sign_out`).
+            "discard" => {
+                discard_aside(&self.home, &ask.name, &ask.text)?;
                 Answer::default()
+            }
+            // Whether a passphrase opens the key: the module opens the
+            // file as it does to give a key out, and what it gives stays
+            // here and is dropped. Nothing is unlocked, nothing is answered
+            // but yes or no.
+            "opens" => {
+                let file = self.file(&ask.name)?;
+                Answer { flag: self.module.ask(&Request { passphrase: ask.passphrase.clone(), file, ..request(method::EXPORT) }).is_ok_and(|reply| reply.error.is_none()), ..Answer::default() }
+            }
+            // The key's file written again under another passphrase: opened
+            // with the old one and sealed with the new one by the module,
+            // and put in place whole (the old file stays until then).
+            "rewrap" => {
+                let path = self.key_path(&ask.name)?;
+                if ask.text.is_empty() {
+                    bail!("a passphrase to keep the key under is needed");
+                }
+                let file = self.file(&ask.name)?;
+                let taken = self.module(Request { passphrase: ask.passphrase.clone(), file, ..request(method::EXPORT) })?.text;
+                let mut entropy = vec![0u8; 60];
+                ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut entropy).map_err(|_| anyhow!("no randomness"))?;
+                let reply = self.module(Request { passphrase: ask.text.clone(), text: taken, entropy, ..request(method::SEAL) })?;
+                write_private(&path, &reply.file)?;
+                Answer { text: reply.text, ..Answer::default() }
             }
             "unlock" => {
                 let file = self.file(&ask.name)?;
@@ -217,6 +246,40 @@ impl Server {
             other => bail!("the vault process has no `{other}`"),
         })
     }
+}
+
+/// A key's name, as a file's: nothing that is a path.
+fn key_name(name: &str) -> Result<&str> {
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        bail!("a key's name is letters, digits, - and _: {name}");
+    }
+    Ok(name)
+}
+
+/// Puts the key `name` aside: `keys/<name>.key` is renamed to
+/// `keys/<name>.aside-<this process's id>`, so that it is no key of the
+/// vault under that name. The new file's name.
+pub(crate) fn set_aside(home: &Home, name: &str) -> Result<String> {
+    let aside = format!("{}.aside-{}", key_name(name)?, std::process::id());
+    std::fs::rename(home.path(format!("keys/{name}.key")), home.path(format!("keys/{aside}"))).with_context(|| format!("the vault has no key `{name}`"))?;
+    Ok(aside)
+}
+
+/// Deletes the file the key `name` was put aside as: ONE file, in
+/// `keys/`, whose name is exactly `<name>.aside-<digits>` and which is a
+/// file itself (not a link, not a directory). Never a key of the vault
+/// (`<name>.key`), never anything outside `keys/`.
+pub(crate) fn discard_aside(home: &Home, name: &str, aside: &str) -> Result<()> {
+    let digits = aside.strip_prefix(key_name(name)?).and_then(|rest| rest.strip_prefix(".aside-")).unwrap_or_default();
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        bail!("`{aside}` is not a file the key `{name}` was put aside as: nothing is deleted");
+    }
+    let path = home.path(format!("keys/{aside}"));
+    let seen = std::fs::symlink_metadata(&path).with_context(|| format!("no {}", path.display()))?;
+    if !seen.file_type().is_file() {
+        bail!("{} is not a file (a link, or a directory): not deleted", path.display());
+    }
+    std::fs::remove_file(&path).with_context(|| format!("deleting {}", path.display()))
 }
 
 /// `clpsi vault serve`: the vault process. Runs until it is told to stop
@@ -305,18 +368,24 @@ impl VaultClient {
         if let Ok(stream) = UnixStream::connect(&path) {
             return Ok(stream);
         }
-        // Not running: start it, as its own process, detached from this
-        // one's terminal, and wait for its socket.
+        // Not running: start it, as its own process, and wait for its
+        // socket. It is no terminal's, as the broker process is none's
+        // (`brokerd::own_session`): a session of its own, nothing of the
+        // terminal's as its input or output. The clpsi that starts it is
+        // only the first to need a key: closing that terminal, or its
+        // Ctrl-C, does not end the vault and lock the keys under every
+        // other clpsi of the home.
         let exe = std::env::current_exe()?;
-        std::process::Command::new(exe)
+        let mut command = std::process::Command::new(exe);
+        command
             .args(["vault", "serve"])
             .env("CLPSI_HOME", &self.home.0)
             .env_remove("CLPSI_PASSPHRASE")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .context("starting the vault process")?;
+            .stderr(std::process::Stdio::null());
+        crate::brokerd::own_session(&mut command);
+        command.spawn().context("starting the vault process")?;
         for _ in 0..100 {
             std::thread::sleep(Duration::from_millis(50));
             if let Ok(stream) = UnixStream::connect(&path) {
@@ -360,9 +429,24 @@ impl VaultClient {
     pub fn export(&self, name: &str, passphrase: &str, form: &str) -> Result<String> {
         Ok(self.ask(Ask { passphrase: passphrase.to_string(), text: form.to_string(), ..Self::named("export", name) })?.text)
     }
+    /// Puts a key under another passphrase: `old` opens it, `new` is the
+    /// one from now on.
+    pub fn rewrap(&self, name: &str, old: &str, new: &str) -> Result<()> {
+        self.ask(Ask { passphrase: old.to_string(), text: new.to_string(), ..Self::named("rewrap", name) }).map(|_| ())
+    }
     /// Takes a key out of the vault's list (its file is kept, renamed).
-    pub fn put_aside(&self, name: &str) -> Result<()> {
-        self.ask(Self::named("put_aside", name)).map(|_| ())
+    /// Where the file is now.
+    pub fn put_aside(&self, name: &str) -> Result<PathBuf> {
+        Ok(self.home.path("keys").join(self.ask(Self::named("put_aside", name))?.text))
+    }
+    /// Whether a passphrase opens a key. Nothing is unlocked by asking.
+    pub fn opens(&self, name: &str, passphrase: &str) -> bool {
+        self.ask(Ask { passphrase: passphrase.to_string(), ..Self::named("opens", name) }).is_ok_and(|answer| answer.flag)
+    }
+    /// Deletes the file a key was put aside as ([`VaultClient::put_aside`]).
+    pub fn discard(&self, name: &str, aside: &std::path::Path) -> Result<()> {
+        let file = aside.file_name().map(|file| file.to_string_lossy().to_string()).unwrap_or_default();
+        self.ask(Ask { text: file, ..Self::named("discard", name) }).map(|_| ())
     }
     pub fn public_key(&self, name: &str) -> Result<String> {
         Ok(self.ask(Self::named("public", name))?.text)
@@ -394,11 +478,13 @@ impl VaultClient {
     }
 
     /// A transaction with this key's claim, packed, and its digest: what
-    /// the vault is asked to sign.
+    /// the vault is asked to sign. The key's claim is the FIRST; claims the
+    /// transaction came with (evidence) follow it in their order, and are
+    /// part of what is signed.
     pub fn prepare(&self, name: &str, mut transaction: psibase::Transaction) -> Result<(Vec<u8>, [u8; 32])> {
         let spki = self.spki(name)?;
         let service = psibase::verifier_for(&spki).ok_or_else(|| anyhow!("no verifier accepts this key"))?;
-        transaction.claims = vec![psibase::Claim { service, rawData: spki.into() }];
+        transaction.claims.insert(0, psibase::Claim { service, rawData: spki.into() });
         let packed = psio::to_pssz(&transaction);
         let digest = psibase::sha256(&packed);
         Ok((packed, digest))
@@ -406,9 +492,18 @@ impl VaultClient {
 
     /// The signed transaction, packed: for the node.
     pub fn assemble(packed: Vec<u8>, signature: Vec<u8>) -> Vec<u8> {
+        Self::assemble_with(packed, signature, Vec::new())
+    }
+
+    /// The same, with the proofs of the claims that follow the key's (in
+    /// the claims' order): the signature is the first proof, as the key's
+    /// claim is the first claim.
+    pub fn assemble_with(packed: Vec<u8>, signature: Vec<u8>, proofs: Vec<Vec<u8>>) -> Vec<u8> {
+        let mut all = vec![signature.into()];
+        all.extend(proofs.into_iter().map(Into::into));
         psio::to_pssz(&psibase::SignedTransaction {
             transaction: psio::pssz::Nested::unchecked(packed),
-            proofs: vec![signature.into()],
+            proofs: all,
             subjectiveData: None,
         })
     }
@@ -462,5 +557,64 @@ mod tests {
         assert_eq!((opened.error, opened.text), (None, made.text));
         let signed = vault.handle(&Request { method: method::SIGN.into(), name: "alice".into(), bytes: vec![1; 32], ..Request::default() });
         assert_eq!(signed.bytes.len(), 64);
+    }
+
+    #[test]
+    fn a_key_put_aside_is_one_renamed_file_and_only_such_a_file_is_ever_deleted() {
+        use super::{discard_aside, set_aside};
+        use crate::config::Home;
+        let dir = std::env::temp_dir().join(format!("clpsi-vault-aside-{}", std::process::id()));
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir_all(dir.join("keys")).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let home = Home(dir.clone());
+        let keys = |name: &str| dir.join("keys").join(name);
+        for file in ["alice.key", "bob.key"] {
+            std::fs::write(keys(file), "sealed").unwrap();
+        }
+        std::fs::write(elsewhere.join("precious"), "not the vault's").unwrap();
+        let list = || std::fs::read_dir(dir.join("keys")).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().to_string()).collect::<std::collections::BTreeSet<String>>();
+        let set = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<std::collections::BTreeSet<String>>();
+        // Put aside: renamed, under a name that is no key's; the file's content is as it was.
+        let aside = set_aside(&home, "alice").unwrap();
+        assert_eq!(aside, format!("alice.aside-{}", std::process::id()));
+        assert_eq!(list(), set(&[&aside, "bob.key"]));
+        assert_eq!(std::fs::read_to_string(keys(&aside)).unwrap(), "sealed");
+        assert!(set_aside(&home, "alice").is_err(), "there is no such key any more");
+        assert!(set_aside(&home, "../elsewhere/precious").is_err() && set_aside(&home, "").is_err());
+        // Nothing but a file this key was put aside as is deleted: not a key of the vault, not another
+        // key's file, not a path, not a link, not a directory.
+        std::os::unix::fs::symlink(elsewhere.join("precious"), keys("alice.aside-7")).unwrap();
+        std::fs::create_dir(keys("alice.aside-8")).unwrap();
+        for (name, file) in [
+            ("bob", "bob.key"),
+            ("alice", "bob.key"),
+            ("bob", aside.as_str()),
+            ("alice", "alice.aside-"),
+            ("alice", "alice.aside-1x"),
+            ("alice", "alice.aside-1/../bob.key"),
+            ("alice", "../elsewhere/precious"),
+            ("alice", "alice.aside-7"),
+            ("alice", "alice.aside-8"),
+            ("alice", "alice.aside-9"),
+            ("../elsewhere", "precious"),
+            ("", ".aside-1"),
+        ] {
+            assert!(discard_aside(&home, name, file).is_err(), "{name} {file}");
+        }
+        assert_eq!(list(), set(&["alice.aside-7", "alice.aside-8", &aside, "bob.key"]));
+        assert_eq!(std::fs::read_to_string(elsewhere.join("precious")).unwrap(), "not the vault's");
+        // The one file: deleted; a second time there is none.
+        discard_aside(&home, "alice", &aside).unwrap();
+        assert_eq!(list(), set(&["alice.aside-7", "alice.aside-8", "bob.key"]));
+        assert!(discard_aside(&home, "alice", &aside).is_err());
+        // (The test's own directory, file by file: nothing is removed by a tree.)
+        let _ = std::fs::remove_file(keys("alice.aside-7"));
+        let _ = std::fs::remove_dir(keys("alice.aside-8"));
+        let _ = std::fs::remove_file(keys("bob.key"));
+        let _ = std::fs::remove_file(elsewhere.join("precious"));
+        for made in [dir.join("keys"), elsewhere, dir] {
+            let _ = std::fs::remove_dir(made);
+        }
     }
 }

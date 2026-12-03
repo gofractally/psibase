@@ -8,7 +8,7 @@
 use crate::tables::tables::*;
 use crate::{Address, Wrapper};
 use psibase::services::nft;
-use psibase::services::tokens::{Precision, Quantity};
+use psibase::services::token_types::{Precision, Quantity};
 use psibase::*;
 use std::collections::BTreeSet;
 use tokens2_core::actions::Action;
@@ -328,7 +328,8 @@ fn reads_for_other_services(chain: psibase::Chain) -> Result<(), psibase::Error>
     let alice = account!("alice");
     let bob = account!("bob");
     let carol = account!("carol");
-    for account in [alice, bob, carol] {
+    let dave = account!("dave");
+    for account in [alice, bob, carol, dave] {
         chain.new_account(account)?;
     }
     let a = Wrapper::push_from(&chain, alice);
@@ -351,8 +352,21 @@ fn reads_for_other_services(chain: psibase::Chain) -> Result<(), psibase::Error>
     assert_eq!(escrow.tag.len(), 32);
 
     let read = Wrapper::push(&chain);
-    assert_eq!(read.getBalance(token, alice).get()?.value, 70);
-    assert_eq!(read.getBalance(token, bob).get()?.value, 0);
+    // A balance is read by its account and by the token's owner (alice
+    // owns this token), and by nobody else: not a third account, and not
+    // whoever pushes with no particular sender.
+    assert_eq!(a.getBalance(token, alice).get()?.value, 70);
+    assert_eq!(a.getBalance(token, bob).get()?.value, 0);
+    assert_eq!(Wrapper::push_from(&chain, bob).getBalance(token, bob).get()?.value, 0);
+    for stranger in [carol, dave] {
+        let refused = Wrapper::push_from(&chain, stranger).getBalance(token, alice);
+        assert!(refused.trace.error_text().is_some_and(|e| e.contains("not authorized")), "{stranger} read alice's balance");
+    }
+    let refused = read.getBalance(token, bob);
+    assert!(refused.trace.error_text().is_some_and(|e| e.contains("not authorized")), "anybody read bob's balance");
+    // Bob, who does not own the token, is not told alice's.
+    let refused = Wrapper::push_from(&chain, bob).getBalance(token, alice);
+    assert!(refused.trace.error_text().is_some_and(|e| e.contains("not authorized")), "bob read alice's balance");
     assert!(read.getToken(99).get()?.is_none());
     assert_eq!(read.getOffer(token, alice, 16).get()?, None);
 
@@ -365,13 +379,30 @@ fn reads_for_other_services(chain: psibase::Chain) -> Result<(), psibase::Error>
     // Bob accepts: he moves the waiting transfer to his own balance.
     let b = Wrapper::push_from(&chain, bob);
     b.transfer(token, escrow.clone(), Address::own(bob), 30.into(), "".into(), vec![], false).get()?;
-    assert_eq!(read.getBalance(token, bob).get()?.value, 30);
+    assert_eq!(b.getBalance(token, bob).get()?.value, 30);
     assert_eq!(chain.open::<_, PendingTable>().get_index_pk().iter().count(), 0);
 
     // Bob says he accepts the token: the next one lands.
     b.setState(token, State::Accept as u8).get()?;
     a.transfer(token, Address::own(alice), Address::own(bob), 5.into(), "".into(), vec![], false).get()?;
-    assert_eq!(read.getBalance(token, bob).get()?.value, 35);
+    assert_eq!(b.getBalance(token, bob).get()?.value, 35);
+
+    // The token's owner reads an escrow it is no party to: what bob sent
+    // carol, which waits for her. An account that is neither party nor
+    // the owner is refused there too.
+    b.transfer(token, Address::own(bob), Address::own(carol), 10.into(), "".into(), vec![], false).get()?;
+    let waiting: Vec<_> = chain.open::<_, PendingTable>().get_index_pk().iter().collect();
+    assert_eq!(waiting.len(), 1);
+    let between = Address {
+        trustee: bob,
+        beneficiary: carol,
+        kind: kind::PENDING,
+        tag: crate::tag_text(whole(waiting[0].tag_hi, waiting[0].tag_lo)),
+    };
+    assert_eq!(a.getEscrow(token, between.clone()).get()?.value, 10);
+    assert_eq!(Wrapper::push_from(&chain, carol).getEscrow(token, between.clone()).get()?.value, 10);
+    let refused = Wrapper::push_from(&chain, dave).getEscrow(token, between);
+    assert!(refused.trace.error_text().is_some_and(|e| e.contains("not authorized")));
 
     // `data` has to be pjson, and a tag 32 hex digits.
     let not_pjson = a.transfer(token, Address::own(alice), Address::own(bob), 1.into(), "".into(), vec![0xff; 5], false);
@@ -778,6 +809,23 @@ fn an_accounts_lists_are_read_a_page_at_a_time_in_the_order_of_their_keys(chain:
         assert!(reply.get("errors").is_some(), "{query}: {reply}");
     }
 
+    // What a trustee offers for a type of escrow is public: anybody reads
+    // it, by token, account and type. Nothing where there is no offer.
+    let offer = |user: AccountNumber, token: u32, account: &str, kind: u8| {
+        ask(user, &format!("offer(tokenId: {token}, account: \"{account}\", kind: {kind})"))
+    };
+    let none = offer(carol, tokens[1], "alice", 16);
+    assert!(none.get("errors").is_none() && none["data"]["offer"].is_null(), "{none}");
+    a.setOffer(tokens[1], 16, Some(tokens2_core::setting::EXCHANGE)).get()?;
+    assert_eq!(offer(carol, tokens[1], "alice", 16)["data"]["offer"], tokens2_core::setting::EXCHANGE);
+    assert_eq!(offer(alice, tokens[1], "alice", 16)["data"]["offer"], tokens2_core::setting::EXCHANGE);
+    for (token, account, kind) in [(tokens[1], "alice", 17), (tokens[0], "alice", 16), (tokens[1], "bob", 16)] {
+        let reply = offer(carol, token, account, kind);
+        assert!(reply.get("errors").is_none() && reply["data"]["offer"].is_null(), "{token} {account} {kind}: {reply}");
+    }
+    // The escrow that was there before the offer keeps its own terms.
+    assert_eq!(escrow(bob, "alice", "bob", 16, tag)["data"]["escrow"]["settings"], 0);
+
     // Bob's records, by token: what waits for him and what is kept for
     // him are in each token's total.
     let reply = ask(
@@ -940,7 +988,7 @@ fn a_transfers_data_is_well_formed_pjson(chain: psibase::Chain) -> Result<(), ps
         assert!(sent.trace.error_text().is_none(), "{}: {:?}", psio::to_hex(data), sent.trace.error_text());
         taken += 1;
     }
-    assert_eq!(Wrapper::push(&chain).getBalance(token, bob).get()?.value, taken);
+    assert_eq!(Wrapper::push_from(&chain, bob).getBalance(token, bob).get()?.value, taken);
 
     // Refused: what is not a frame at all, a frame cut short, and more
     // than 256 bytes of anything.
@@ -954,7 +1002,7 @@ fn a_transfers_data_is_well_formed_pjson(chain: psibase::Chain) -> Result<(), ps
         let refused = send(data);
         assert!(refused.trace.error_text().is_some(), "{what} was taken");
     }
-    assert_eq!(Wrapper::push(&chain).getBalance(token, bob).get()?.value, taken);
+    assert_eq!(Wrapper::push_from(&chain, bob).getBalance(token, bob).get()?.value, taken);
     Ok(())
 }
 
@@ -1227,7 +1275,9 @@ fn an_accounts_tokens_follow_the_nft_as_it_moves(chain: psibase::Chain) -> Resul
     }
     let nfts = |sender: AccountNumber| nft::Wrapper::push_from(&chain, sender);
     // This service asked, at its install, to be told of all four.
-    assert_eq!(nft::Wrapper::push(&chain).getNotify(Wrapper::SERVICE).get()?, notify::ALL);
+    // (An issuer's mask is told to the issuer; anybody else is refused.)
+    assert_eq!(nfts(Wrapper::SERVICE).getNotify(Wrapper::SERVICE).get()?, notify::ALL);
+    assert!(nft::Wrapper::push(&chain).getNotify(Wrapper::SERVICE).trace.error_text().is_some_and(|e| e.contains("not authorized")));
 
     // What an account's list says, as its own query answers.
     let listed = |user: AccountNumber| -> Vec<(u64, bool)> {

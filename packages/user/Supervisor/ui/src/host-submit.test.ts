@@ -5,7 +5,8 @@ import { Supervisor } from "@/supervisor";
 import { TestPlugin } from "@/test/test-plugin";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { NO_ARGUMENTS, accountNumber, actionsOf, packSignedTransaction, packTransaction, packTransfer, transactionOfSigned } from "./host/transaction";
+import type { Evidence } from "./host/consent";
+import { NO_ARGUMENTS, accountNumber, actionsOf, claimsOf, packSignedTransaction, packTransaction, packTransfer, signedOf, transactionOfSigned } from "./host/transaction";
 import { heldPluginClock } from "./component-loading/loader";
 import { methodNumber } from "./host/transaction";
 import { chainMoved, queryRoundsOpen } from "./plugin/plugin-host";
@@ -79,7 +80,27 @@ type Call = { plugin: string; method: string; params: unknown[]; caller: string 
  * a refill, as the real one does, then signs and pushes exactly them).
  */
 type Added = { sender: string; service: string; method: string; data: Uint8Array };
-const supervisorWith = (user: string | null, failAt = -1, finish?: (added: Added[], push: (actions: Added[]) => void) => void) => {
+/** Evidence as the legacy plugin holds it once added: the claim as it is packed, and its proof. */
+type Carried = { claim: { service: bigint; data: Uint8Array }; proof: Uint8Array };
+/** The key of the test's account as its claim carries it, and the signature the test's key store answers. */
+// (On this branch the key store is the vault, which is asked for a key by its
+// name: the keys here are real public keys, DER SubjectPublicKeyInfo of
+// secp256k1, where head's were single bytes. `OTHER_KEY` stands where head
+// wrote `OTHER_KEY`.)
+const spki = (point: string) => Uint8Array.from(("3036301006072a8648ce3d020106052b8104000a032200" + point).match(/../g)!.map((b) => parseInt(b, 16)));
+const KEY = spki("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798");
+const OTHER_KEY = spki("02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5");
+const THIRD_KEY = spki("02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9");
+const SIGNATURE = new Uint8Array([7, 7]);
+/** For a `finish` that does what the real path does not: the key store asked to sign (as host:crypto asks), and bytes sent as they are. */
+type Tools = { sign: (key?: Uint8Array) => Uint8Array; send: (body: Uint8Array) => void };
+const supervisorWith = (
+    user: string | null,
+    failAt = -1,
+    finish?: (added: Added[], push: (actions: Added[], evidence?: Carried[]) => void, carried: Carried[], tools: Tools) => void,
+    /** The case looks at the rounds the vault's signature takes: nothing is asked ahead of its `finish`. */
+    throughVault = false,
+) => {
     const calls: Call[] = [];
     const supervisor = new Supervisor();
     let adds = 0;
@@ -95,10 +116,36 @@ const supervisorWith = (user: string | null, failAt = -1, finish?: (added: Added
         return made;
     };
     let added: Added[] = [];
+    /** Where in `calls` the transaction being made now began (its `start-tx`). */
+    let roundStart = 0;
+    /** What `add-evidence` was given, in order (the real plugin puts it after the key's claim and the signature). */
+    let carried: Carried[] = [];
     const pushed: Uint8Array[] = [];
-    /** What the real path does at the end: the signed transaction is POSTed through the supervisor's request hook. */
-    const push = (actions: Added[]) => {
-        const body = signedTransaction(actions);
+    /** The key store is asked for a signature as the real path asks: host:crypto's `sign` is the supervisor's own. */
+    const sign = (key: Uint8Array = KEY) => supervisor.sign(new Uint8Array(32), key as unknown as string);
+    // (On this branch the signature is the vault's: the first time it is
+    // asked for, the call is cut off (`VaultSignal`), the vault is asked and
+    // the transaction is made again. The cases of the first group are head's
+    // and are about ONE making of the transaction, so for them the cut-off
+    // happens HERE, before the case's own `finish` runs: the key store is
+    // asked once for the signature `sign()` will ask for; the round in which
+    // that is cut off is dropped from `calls`; in the round that follows the
+    // answer is there, and what this asked is taken out of the record of
+    // signatures made, so that the record is what the case's `finish` asked.
+    // The vault's own cases below look at every round: `throughVault`.)
+    const askedAhead = () => {
+        if (throughVault) return;
+        try {
+            sign();
+        } catch (e) {
+            if ((e as Error)?.constructor?.name === "VaultSignal") calls.length = roundStart;
+            throw e;
+        }
+        (supervisor as unknown as { hostTx?: { made: unknown[] } }).hostTx?.made.pop();
+    };
+    /** What the real path does at the end: the key store signs, and the signed transaction is POSTed through the supervisor's request hook. */
+    const push = (actions: Added[], evidence: Carried[] = carried) => send(signedTransaction(actions, evidence, KEY, sign()));
+    const send = (body: Uint8Array) => {
         const request = { uri: node.uri, method: "POST", headers: [], body: { tag: "bytes", val: body } };
         supervisor.checkOutgoing(request);
         pushed.push(body);
@@ -111,20 +158,32 @@ const supervisorWith = (user: string | null, failAt = -1, finish?: (added: Added
         plugin("host", "accounts", () => user),
         plugin("host", "auth", () => "a-token"),
         plugin("transact", "admin", (method) => {
-            if (method === "start-tx") added = [];
+            if (method === "start-tx") {
+                roundStart = calls.length - 1;
+                added = [];
+                carried = [];
+            }
             if (method === "finish-tx") {
                 // The legacy refill, asked as the real finish-tx asks it: of the SERVICE the plugin's
                 // namespace `virtual-server` maps to on a network (the account `vserver`), as seen on a chain.
+                askedAhead();
                 supervisor.call({ service: "vserver", plugin: "plugin", intf: "transact", method: "auto-fill-gas-tank", params: [user] } as never);
-                (finish ?? ((list, send) => send(list)))(added, push);
+                (finish ?? ((list, pushIt) => pushIt(list)))(added, push, carried, { sign, send });
             }
             return null;
         }),
-        plugin("transact", "plugin", (_method, params) => {
+        plugin("transact", "plugin", (method, params) => {
+            if (method === "add-evidence") {
+                const [claim, proof] = params as [{ verifyService: string; rawData: Uint8Array }, Uint8Array];
+                carried.push({ claim: { service: accountNumber(claim.verifyService)!, data: claim.rawData }, proof });
+                return null;
+            }
             if (adds++ === failAt) throw new Error("the action could not be added");
             added.push({ sender: user ?? "", service: callerNow() ?? "", method: params[0] as string, data: params[1] as Uint8Array });
             return null;
         }),
+        // The key store: it answers a signature for whatever it is asked to sign with.
+        plugin("webcrypto", "plugin", (method) => (method === "sign" ? SIGNATURE.slice() : null)),
         // The legacy resource plugin: asked for a refill, it would add one to the open transaction.
         plugin("vserver", "plugin", () => {
             added.push({ sender: user ?? "", service: "tokens2", method: "transfer", data: new Uint8Array([9]) });
@@ -159,16 +218,32 @@ const node = {
 const action = (service: string, method = "transfer") => ({ service, method, data: new Uint8Array([1, 2, 3]) });
 const txCalls = (calls: Call[]) => calls.filter((c) => c.plugin.startsWith("transact")).map((c) => c.method);
 /** A transaction as the host hands it over: the broker's words with the actions. */
-const tx = (actions: { service: string; method: string; data: Uint8Array }[], words: { confirm?: boolean; under?: string; fuel?: number } = {}) => ({
+const tx = (
+    actions: { service: string; method: string; data: Uint8Array }[],
+    words: { confirm?: boolean; under?: string; fuel?: number; evidence?: Evidence[] } = {},
+) => ({
     actions,
     confirm: words.confirm ?? false,
     under: words.under,
     fuel: words.fuel ?? 0,
     opener: "tokens2",
+    ...(words.evidence ? { evidence: words.evidence } : {}),
 });
-/** A packed SignedTransaction of these actions, with the signer's tapos and one proof. */
-const signedTransaction = (actions: Added[]) =>
-    packSignedTransaction(packTransaction(actions, { expiration: 1_800_000_000n, refBlockSuffix: 7, flags: 0, refBlockIndex: 3 }), [new Uint8Array([7, 7])]);
+/** A packed SignedTransaction of these actions, with the signer's tapos, the key's claim and its proof; then the evidence's. */
+const signedTransaction = (
+    actions: Added[],
+    evidence: { claim: { service: bigint; data: Uint8Array }; proof: Uint8Array }[] = [],
+    key: Uint8Array | null = KEY,
+    signature: Uint8Array = SIGNATURE,
+    verifier = "verify-sig",
+) =>
+    packSignedTransaction(
+        packTransaction(actions, { expiration: 1_800_000_000n, refBlockSuffix: 7, flags: 0, refBlockIndex: 3 }, [
+            ...(key ? [{ service: accountNumber(verifier)!, data: key }] : []),
+            ...evidence.map((e) => e.claim),
+        ]),
+        [...(key ? [signature] : []), ...evidence.map((e) => e.proof)],
+    );
 const n = (name: string) => accountNumber(name)!;
 const refill = [
     {
@@ -194,6 +269,9 @@ describe("Supervisor.hostSubmit", () => {
         node.uri = PUSH;
         node.sentTo = [];
         vi.clearAllMocks();
+        // The key store of this group answers a signature for whatever it is asked to sign with.
+        vault.request.mockReset();
+        vault.request.mockResolvedValue({ ok: true, value: { signature: "0707" } });
         vouches.rows.clear();
         sealed.users = {};
     });
@@ -374,6 +452,222 @@ describe("Supervisor.hostSubmit", () => {
         expect(pushed).toHaveLength(1);
     });
 
+    describe("EVIDENCE (a plugin's `submit_with`)", () => {
+        const BRIDGE = "http://bridge.psibase.localhost:8080";
+        const piece = (verifyService = "bridgev", claim = Uint8Array.of(7, 7), proof = Uint8Array.of(9, 9, 9)): Evidence => ({ verifyService, claim, proof });
+        /**
+         * The chain, as the list's requests see it (host/verifiers.ts): `own` owns the app
+         * `bridge` and installed a package that lists it with `bridgev`, which `own` still owns
+         * (both under auth-delg). `reachable` false: the node answers nothing. `during`: called
+         * with each of the list's requests while the check waits for it.
+         */
+        const chain = (reachable = true, during?: (query: string) => void) => {
+            const asked: string[] = [];
+            vi.stubGlobal(
+                "fetch",
+                vi.fn(async (_url: string, init?: { body?: unknown }) => {
+                    const body = typeof init?.body === "string" ? init.body : "";
+                    // (The supervisor asks other things of the node too: only these are the list's.)
+                    const ofTheList = body.includes("installed(") || body.includes("owner(account:") || body.includes("getAccount(");
+                    if (!ofTheList) return { ok: true, json: async () => ({ data: { depsFor: null } }), text: async () => "{}" };
+                    asked.push(body);
+                    during?.(body);
+                    const one = body.includes("getAccount(") ? { authService: "auth-delg" } : { owner: "own" };
+                    const data = body.includes("installed(")
+                        ? { installed: { edges: [{ node: { owner: "own", accounts: ["bridge", "bridgev"] } }, { node: { owner: "mallory", accounts: ["bridge", "evilv"] } }], pageInfo: { hasNextPage: false, endCursor: "" } } }
+                        : body.includes("a0:")
+                          ? { a0: one }
+                          : body.includes("getAccount(")
+                            ? { getAccount: one }
+                            : { owner: one };
+                    return { ok: reachable, json: async () => ({ data: { depsFor: null } }), text: async () => JSON.stringify({ data }) };
+                }),
+            );
+            return asked;
+        };
+        const deposit = [action("bridge", "deposit")];
+
+        it("is added after the actions, under the page's app's name, piece by piece in the plugin's order; what leaves has the key's claim and proof, then exactly the evidence's", async () => {
+            const asked = chain();
+            const { supervisor, calls, pushed } = supervisorWith("alice");
+            const evidence = [piece("bridgev", Uint8Array.of(1), Uint8Array.of(2, 3)), piece("bridge", Uint8Array.of(4, 5), Uint8Array.of(6))];
+            await supervisor.hostSubmit(BRIDGE, "alice", tx(deposit, { evidence }));
+            expect(txCalls(calls)).toEqual(["start-tx", "add-action-to-transaction", "add-evidence", "add-evidence", "finish-tx"]);
+            const adds = calls.filter((c) => c.method === "add-evidence");
+            expect(adds.map((c) => c.caller)).toEqual(["bridge", "bridge"]);
+            expect(adds.map((c) => c.params)).toEqual([
+                [{ verifyService: "bridgev", rawData: Uint8Array.of(1) }, Uint8Array.of(2, 3)],
+                [{ verifyService: "bridge", rawData: Uint8Array.of(4, 5) }, Uint8Array.of(6)],
+            ]);
+            expect(pushed).toHaveLength(1);
+            const { transaction, proofs } = signedOf(pushed[0]);
+            expect(claimsOf(transaction).map((c) => c.service)).toEqual([n("verify-sig"), n("bridgev"), n("bridge")]);
+            expect(proofs.slice(1)).toEqual([Uint8Array.of(2, 3), Uint8Array.of(6)]);
+            // The list was the chain's word, read where the key is: the app's auth service and owner, the installed packages, the auth services and owners now.
+            for (const part of ['getAccount(accountName: "bridge")', 'owner(account: "bridge")', "installed(", 'a0: getAccount(accountName: "bridgev")', 'a0: owner(account: "bridgev")'])
+                expect(asked.some((q) => q.includes(part)), part).toBe(true);
+        });
+
+        it("what leaves is compared with what was checked, claim for claim and proof for proof: anything else is not sent", async () => {
+            chain();
+            const evidence = [piece("bridgev", Uint8Array.of(1), Uint8Array.of(2, 3)), piece("bridge", Uint8Array.of(4, 5), Uint8Array.of(6))];
+            const other: Carried = { claim: { service: n("bridgev"), data: Uint8Array.of(8) }, proof: Uint8Array.of(8) };
+            const cases: [string, (carried: Carried[]) => Carried[]][] = [
+                ["none of it", () => []],
+                ["one missing", (c) => [c[0]]],
+                ["one more", (c) => [...c, other]],
+                ["reordered", (c) => [c[1], c[0]]],
+                ["another proof", (c) => [{ ...c[0], proof: Uint8Array.of(2, 4) }, c[1]]],
+                ["another claim", (c) => [{ ...c[0], claim: { ...c[0].claim, data: Uint8Array.of(0) } }, c[1]]],
+                ["another verify service", (c) => [{ ...c[0], claim: { ...c[0].claim, service: n("tokens2") } }, c[1]]],
+            ];
+            for (const [what, change] of cases) {
+                const { supervisor, pushed } = supervisorWith("alice", -1, (added, push, carried) => push(added, change(carried)));
+                await expect(supervisor.hostSubmit(BRIDGE, "alice", tx(deposit, { evidence })), what).rejects.toThrow(/not the one that was checked/);
+                expect(pushed, what).toEqual([]);
+            }
+            // And a transaction that was checked with NO evidence does not leave with a claim somebody added.
+            const { supervisor, pushed } = supervisorWith("alice", -1, (added, push) => push(added, [other]));
+            await expect(supervisor.hostSubmit(BRIDGE, "alice", tx(deposit))).rejects.toThrow(/not the one that was checked/);
+            expect(pushed).toEqual([]);
+        });
+
+        it("is refused before anything is started: a verify service the chain does not list for the app, a key verifier, a chain that cannot be asked, bounds, and under a standing permission", async () => {
+            chain();
+            const refused = async (words: Parameters<typeof tx>[1], why: RegExp, actions = deposit) => {
+                const { supervisor, calls, pushed } = supervisorWith("alice");
+                await expect(supervisor.hostSubmit(BRIDGE, "alice", tx(actions, words))).rejects.toThrow(why);
+                expect(txCalls(calls)).toEqual([]);
+                expect(pushed).toEqual([]);
+            };
+            // Listed with the app by a package of ANOTHER owner's: not the app's.
+            await refused({ evidence: [piece("evilv")] }, /evilv is not a verify service of bridge's/);
+            await refused({ evidence: [piece("tokens2")] }, /tokens2 is not a verify service of bridge's/);
+            await refused({ evidence: [piece("verify-sig")] }, /a key verifier checks signatures, not evidence/);
+            await refused({ evidence: [piece("bridgev", new Uint8Array(0))] }, /a claim is 1 to 64 bytes/);
+            await refused({ evidence: Array.from({ length: 9 }, () => piece()) }, /at most 8 pieces/);
+            // Under a standing permission (recorded, and its app entered): still no evidence.
+            vouches.rows.add("chain-id alice tokens2 bridge");
+            sealed.users = { tokens2: "alice" };
+            await refused({ evidence: [piece()], under: "tokens2" }, /not signed under a standing permission/, [action("tokens2", "transfer")]);
+            // A proof the legacy key store's plugin does not take, though the contract allows it.
+            await refused({ evidence: [piece("bridgev", Uint8Array.of(1), new Uint8Array(262145))] }, /^host: evidence: a proof of 262145 bytes is more than this browser's key store signs with \(262144\)/);
+            // THE TOTAL-SIZE MISMATCH: four proofs of 262,144 bytes pass every bound of the contract (1 MiB of proofs) and are
+            // four bytes of claims over what the signer takes (claims AND proofs, 1,048,576): the host's refusal, before start-tx.
+            const four = [1, 2, 3, 4].map((i) => piece("bridgev", Uint8Array.of(i), new Uint8Array(262144)));
+            await refused({ evidence: four }, /^host: evidence: claims and proofs of 1048580 bytes together are more than this browser's key store signs with \(1048576\)/);
+            // The chain cannot be asked: no list is not "the app alone".
+            chain(false);
+            await refused({ evidence: [piece("bridge")] }, /could not be asked which verify services are bridge's/);
+        });
+
+        it("exactly the signer's bound is signed: three proofs of 262,144 bytes and a fourth that fills what is left", async () => {
+            chain();
+            const { supervisor, pushed, calls } = supervisorWith("alice");
+            const evidence = [1, 2, 3].map((i) => piece("bridgev", Uint8Array.of(i), new Uint8Array(262144)));
+            evidence.push(piece("bridgev", Uint8Array.of(4), new Uint8Array(262144 - 4)));
+            await supervisor.hostSubmit(BRIDGE, "alice", tx(deposit, { evidence }));
+            expect(pushed).toHaveLength(1);
+            expect(calls.filter((c) => c.method === "add-evidence")).toHaveLength(4);
+        });
+
+        it("COPY, THEN CHECK, THEN AWAIT: what the caller changes while the chain's list is read is neither measured nor added; the checked copies are", async () => {
+            // The evidence is small and of a listed verify service when hostSubmit is called. While the list is
+            // being read (the await in the check) the caller swaps the verify service, the bytes, and makes the proof huge.
+            const evidence = [piece("bridgev", Uint8Array.of(1), Uint8Array.of(2, 3))];
+            const handed = tx(deposit, { evidence });
+            let changed = false;
+            chain(true, () => {
+                if (changed) return;
+                changed = true;
+                evidence[0].verifyService = "evilv";
+                evidence[0].claim[0] = 0xff;
+                evidence[0].proof = new Uint8Array(300000);
+                evidence.push(piece("verify-sig"));
+            });
+            const { supervisor, calls, pushed } = supervisorWith("alice");
+            await supervisor.hostSubmit(BRIDGE, "alice", handed);
+            expect(changed).toBe(true);
+            expect(calls.filter((c) => c.method === "add-evidence").map((c) => c.params)).toEqual([[{ verifyService: "bridgev", rawData: Uint8Array.of(1) }, Uint8Array.of(2, 3)]]);
+            const { transaction, proofs } = signedOf(pushed[0]);
+            expect(claimsOf(transaction).slice(1)).toEqual([{ service: n("bridgev"), data: Uint8Array.of(1) }]);
+            expect(proofs.slice(1)).toEqual([Uint8Array.of(2, 3)]);
+        });
+
+        it("AN ACCOUNT THAT SIGNS WITH NO KEY (auth-any) sends no evidence: it would stand at claim 0; without evidence it is signed as before", async () => {
+            chain();
+            // The legacy path for such an account: no claim of its own, no signature; the evidence alone.
+            const noKey = (added: Added[], _push: unknown, carried: Carried[], tools: Tools) => tools.send(signedTransaction(added, carried, null));
+            const withEvidence = supervisorWith("alice", -1, noKey);
+            await expect(withEvidence.supervisor.hostSubmit(BRIDGE, "alice", tx(deposit, { evidence: [piece()] }))).rejects.toThrow(
+                /^host: the transaction about to be sent is not the one that was checked: evidence: this account signs with no key, .* sends no evidence through the host$/,
+            );
+            expect(withEvidence.pushed).toEqual([]);
+            const without = supervisorWith("alice", -1, noKey);
+            await without.supervisor.hostSubmit(BRIDGE, "alice", tx(deposit));
+            expect(without.pushed).toHaveLength(1);
+            expect(claimsOf(signedOf(without.pushed[0]).transaction)).toEqual([]);
+        });
+
+        it("a transaction with no evidence asks the chain nothing about verify services", async () => {
+            const asked = chain();
+            const { supervisor, pushed } = supervisorWith("alice");
+            await supervisor.hostSubmit(BRIDGE, "alice", tx(deposit));
+            expect(pushed).toHaveLength(1);
+            expect(asked).toEqual([]);
+        });
+    });
+
+    it("THE LEADING CLAIM IS THE KEY THE KEY STORE SIGNED WITH, and the first proof the signature it made (both pass this frame's own `sign`)", async () => {
+        const one = [action("tokens2")];
+        const refused = async (finish: Parameters<typeof supervisorWith>[2], why: RegExp) => {
+            const { supervisor, pushed } = supervisorWith("alice", -1, finish);
+            await expect(supervisor.hostSubmit(ORIGIN, "alice", tx(one))).rejects.toThrow(why);
+            expect(pushed).toEqual([]);
+        };
+        // The key store signed with one key and the claim names another (same verifier; any bytes will not do).
+        await refused((added, _p, _c, { sign, send }) => send(signedTransaction(added, [], OTHER_KEY, sign())), /^host: .*its key claim is not the key the key store signed with$/);
+        await refused((added, _p, _c, { sign, send }) => send(signedTransaction(added, [], KEY, sign(OTHER_KEY))), /its key claim is not the key the key store signed with$/);
+        // The claim is the key that signed, and the proof is not the signature that was made.
+        await refused((added, _p, _c, { sign, send }) => (sign(), send(signedTransaction(added, [], KEY, new Uint8Array([7, 8])))), /its first proof is not the signature the key store made$/);
+        // A key claim and a proof, and the key store was never asked; or it was asked twice.
+        await refused((added, _p, _c, { send }) => send(signedTransaction(added, [])), /the key store made 0 signature\(s\) for it, and its own claims are 1$/);
+        await refused((added, _p, _c, { sign, send }) => (sign(), send(signedTransaction(added, [], KEY, sign()))), /the key store made 2 signature\(s\) for it, and its own claims are 1$/);
+        // And each transaction has its own record: after a refused one, the next is signed and sent as ever.
+        const again = supervisorWith("alice");
+        await again.supervisor.hostSubmit(ORIGIN, "alice", tx(one));
+        await again.supervisor.hostSubmit(ORIGIN, "alice", tx(one));
+        expect(again.pushed).toHaveLength(2);
+    });
+
+    it("AN ACCOUNT THAT SIGNS ANOTHER WAY cannot use the host, and is TOLD SO: a claim that is not a key's, or more than one claim of its own", async () => {
+        const one = [action("tokens2")];
+        // Its auth plugin answers a claim of a verify service that is not a key verifier (a passkey's, say).
+        const other = supervisorWith("alice", -1, (added, _p, _c, { sign, send }) => send(signedTransaction(added, [], KEY, sign(), "verify-wa")));
+        await expect(other.supervisor.hostSubmit(ORIGIN, "alice", tx(one))).rejects.toThrow(
+            /^host: the transaction about to be sent is not the one that was checked: this account signs with a claim that is not a key's .*; the host signs for an account that signs with ONE key \(auth-sig, auth-recover\) or with none \(auth-any\), so this account cannot use an app's client plugin here$/,
+        );
+        expect(other.pushed).toEqual([]);
+        // Two claims of its own (two keys; or a legacy plugin's add-signature beside the key's).
+        const two = supervisorWith("alice", -1, (added, _p, _c, { sign, send }) => {
+            const extra: Carried = { claim: { service: n("verify-sig"), data: THIRD_KEY }, proof: sign(THIRD_KEY) };
+            send(signedTransaction(added, [extra], KEY, sign()));
+        });
+        await expect(two.supervisor.hostSubmit(ORIGIN, "alice", tx(one))).rejects.toThrow(/this account signs with 2 claims of its own; the host signs for an account that signs with ONE key/);
+        expect(two.pushed).toEqual([]);
+    });
+
+    it("SUBJECTIVE DATA beside the checked transaction is not sent, though the transaction and its proofs are the checked ones", async () => {
+        const psio = await import("../../../../../external/psio/js/src/index");
+        const Written = psio.record("SignedTransaction", { transaction: psio.bytes, proofs: psio.list(psio.bytes), subjectiveData: psio.optional(psio.list(psio.bytes)) });
+        const { supervisor, pushed } = supervisorWith("alice", -1, (added, _p, _c, { sign, send }) => {
+            const { transaction, proofs } = signedOf(signedTransaction(added, [], KEY, sign()));
+            send(Written.encodeChecked({ transaction, proofs, subjectiveData: [Uint8Array.of(1)] }));
+        });
+        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).rejects.toThrow(/^host: the transaction about to be sent is not the one that was checked: a signed transaction with subjective data$/);
+        expect(pushed).toEqual([]);
+    });
+
     it("EXACTLY ONE PUSH MUST BE SEEN: a legacy plugin that sends nothing, or sends by another path, has not sent the checked transaction", async () => {
         // finish-tx returns as if all went well, and nothing was pushed.
         const silent = supervisorWith("alice", -1, () => undefined);
@@ -549,11 +843,7 @@ describe("Supervisor.hostSubmit", () => {
 // hold across those rounds.
 
 // A secp256k1 public key (DER SubjectPublicKeyInfo, compressed point) and a digest.
-const PUBLIC_KEY = Uint8Array.from(
-    ("3036301006072a8648ce3d020106052b8104000a032200" + "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")
-        .match(/../g)!
-        .map((b) => parseInt(b, 16)),
-);
+const PUBLIC_KEY = KEY;
 const DIGEST = new Uint8Array(32).fill(7);
 const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 const SIGNED = { ok: true, value: { signature: "ab".repeat(64) } };
@@ -565,10 +855,11 @@ const SIGNED = { ok: true, value: { signature: "ab".repeat(64) } };
  */
 const signingSupervisor = (user: string | null, tamper?: (added: Added[]) => Added[]) => {
     const signatures: string[] = [];
-    const made = supervisorWith(user, -1, (added, push) => {
-        signatures.push(hex(made.supervisor.sign(DIGEST, PUBLIC_KEY)));
-        push(tamper ? tamper(added) : added);
-    });
+    const made = supervisorWith(user, -1, (added, _push, carried, { send }) => {
+        const signature = made.supervisor.sign(DIGEST, PUBLIC_KEY);
+        signatures.push(hex(signature));
+        send(signedTransaction(tamper ? tamper(added) : added, carried, PUBLIC_KEY, signature));
+    }, true);
     return { ...made, signatures };
 };
 /** getJson answers from a plugin's description: a stand-in, so that no real plugin file is fetched or read. */
@@ -865,10 +1156,11 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         const digests = [new Uint8Array(32).fill(1), new Uint8Array(32).fill(2), new Uint8Array(32).fill(2)];
         const signatures: string[] = [];
         let round = 0;
-        const made = supervisorWith("alice", -1, (added, push) => {
-            signatures.push(hex(made.supervisor.sign(digests[round++], PUBLIC_KEY)));
-            push(added);
-        });
+        const made = supervisorWith("alice", -1, (added, _push, carried, { send }) => {
+            const signature = made.supervisor.sign(digests[round++], PUBLIC_KEY);
+            signatures.push(hex(signature));
+            send(signedTransaction(added, carried, PUBLIC_KEY, signature));
+        }, true);
         vault.request
             .mockResolvedValueOnce({ ok: true, value: { signature: "11".repeat(64) } })
             .mockResolvedValueOnce({ ok: true, value: { signature: "22".repeat(64) } });
@@ -967,7 +1259,7 @@ describe("what is left when a call is over", () => {
     });
 
     it("a submit that needs a question nobody here can ask (needs-user)", async () => {
-        const made = supervisorWith("alice", -1, () => made.supervisor.requestPrompt());
+        const made = supervisorWith("alice", -1, () => made.supervisor.requestPrompt(), true);
         const began = Date.now();
         await expect(made.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).rejects.toThrow(/^needs-user/);
         expect(left(made.supervisor)).toEqual(NOTHING);
@@ -988,7 +1280,7 @@ describe("what is left when a call is over", () => {
         await text(signingSupervisor("alice").supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")])));
         vault.request.mockResolvedValueOnce({ ok: false, code: "no-key", detail: { publicKey: "" } });
         await text(signingSupervisor("alice").supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")])));
-        const prompting = supervisorWith("alice", -1, () => prompting.supervisor.requestPrompt());
+        const prompting = supervisorWith("alice", -1, () => prompting.supervisor.requestPrompt(), true);
         await text(prompting.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")])));
         expect(texts).toHaveLength(3);
         for (const message of texts) expect(message).not.toMatch(/^needs-user: \S+ \S+: /);

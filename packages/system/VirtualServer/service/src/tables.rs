@@ -1,7 +1,7 @@
 #[psibase::service_tables]
 pub mod tables {
     use async_graphql::SimpleObject;
-    use psibase::services::tokens::TID;
+    use psibase::services::token_types::TID;
     use psibase::*;
 
     #[table(name = "InitTable", index = 0)]

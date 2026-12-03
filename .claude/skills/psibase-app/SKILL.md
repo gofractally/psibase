@@ -92,6 +92,71 @@ The design is gofractally/psibase#2311: read it before designing events. It is b
 
 `packages/user/Tokens/` is not a model for events. Its amounts are strings, its three events are told apart by an `action` string, several actions emit nothing (`setUserConf`, `setBalConf`, `createSub`, `deleteSub`), and a recall does not say which balance it took from.
 
+## Showing an account name
+
+The owner's rule (2 December 2026): **an account name that is referred to is never plain text.** Wherever a view shows the name of an account (a person, an app, a custodian, the signed-in user), in a browser or in the terminal, it is shown the same way everywhere:
+
+- with the `@` mark in front (`@exchange`, `@alice`), which is the indicator that does not depend on colour, and in one distinct style (the shared component in a page; the reserved name colour in the terminal). Never by colour alone.
+- whole and exact: never shortened in the middle, never re-cased, never broken across lines; a name too long for its place wraps as a unit or the place grows.
+- through ONE function or component per kind of client (the shared-ui component in a React page; one function in a plain page; the terminal's one helper), so no view formats a name by hand.
+- as a link where there is something to open: an app's name goes to its site (`https://<account>.<root>`), a trustee's "your account" to its `/account`; a name with nothing to open is styled the same and is not a link.
+- only for names the PROGRAM put there. Text a user or another app wrote (a memo, a message) is never scanned for `@words` and styled as an account: that would let a memo impersonate one.
+- for the unique account name and nothing else: a display name from a profile is the account's own claim about itself and is never given the `@` or the account style, so the style always means "this is the unique name".
+- in a sentence that asks the user to decide something (an approval, a transfer), the name that matters stands out more than the words around it, and is repeated on the button.
+
+## Asking another app for something
+
+This is the owner's flow for one app asking another to act for the user (decided 2026-12-02; the example is the exchange asking the wallet to move the user's tokens). It applies to every request across apps: a payment, a read of private data, a permission. **Use it; do not invent another.** What is built is listed at the end.
+
+**The parts.** `A` is the asking app (the exchange), `O` the owning app (tokens: it owns the user's balances and the rules about them). Each has a client plugin and views. The supervisor (the broker, `supervisor.wasm`) carries every message and stamps each one with who sent it and which app's view started the chain of requests; a plugin never learns that from the caller's own words.
+
+**The flow.**
+
+1. `A`'s plugin asks `O`'s plugin through the supervisor for exactly what it wants done (for a payment: token, amount, where to, and optionally "may I do this without asking in future"). `A` never builds an action of `O`'s service itself.
+2. `O`'s plugin consults ITS rules for this user and this asking app (the app as the supervisor stamped it).
+   - **A permission that covers the request exists:** `O`'s plugin adds its own action to the transaction `A` is building (the supervisor's shared transaction) and answers yes. Go to step 7.
+   - **None exists:** `O`'s plugin stores a record of the request in its own table (who asked, as stamped; the user; exactly what was asked; whether a standing permission was asked for; where to return; when it was made) under a new one-time id that cannot be guessed, and REFUSES with the kind `needs-user` and that id. Nothing is added to any transaction.
+3. The supervisor returns the refusal to `A`'s plugin, and `A`'s view tells the user plainly what happens next: "you are about to be taken to the wallet to approve this transfer". `A` keeps what the user had entered (a draft) so nothing is lost by leaving.
+4. `A` sends the user to `O`'s own view with the id and nothing else that matters: in a browser a navigation to `O`'s approval page (`https://<O>.<root>/approve.html?request=<id>&user=<account>`: a small document of its own that loads only the host, not the app's whole page; write the `.html`, since a path without a dot is answered with the app's single page); in the terminal the supervisor brings `O`'s view to the front (`host.present`). **What `O` shows comes from the record its plugin stored, never from the address.**
+5. `O`'s view looks the id up through its own plugin. If the record is there, is this user's, and is not used or expired, it shows who is asking (the stamped app) and exactly what, and the user approves or declines: once, or as a standing permission with limits the USER chooses. The decision is saved by `O`'s plugin in its own settings; a standing permission is also told to the host (`host::vouch`), which is what lets a later transaction be signed without asking.
+6. `O`'s view returns the user to `A` at the return address in the RECORD (in a browser a navigation back; in the terminal `host.dismiss`).
+7. `A` asks again through the supervisor, the same request. `O`'s plugin now finds the permission, adds its action to the transaction `A` is building, and answers yes. `A` adds its own actions and submits ONE transaction: the transfer and what it pays for are applied together or not at all.
+
+**The owning app may be signed in as somebody else, or as nobody.** Each app is entered as a user of its own on a device, so arriving at `O`'s view proves nothing about who is using it there. A request belongs to the user `A` was running as when it was made, and it is reviewed and decided AS THAT USER or not at all:
+
+- The address names the user the request was made as (`user=<account>`). It is a HINT and nothing more: `O`'s view checks that it has the form of an account name, compares it with the user it is entered as, and never shows or does anything else on the strength of it.
+- The same user: go on.
+- Another user, or nobody: if the named account is already connected to `O` on this device, `O` says so in words ("this request was made as alice; the wallet is open as bob") and switches when the user presses, never by itself. If it is NOT connected, `O` does not say the name at all (a link must not make `O` show an account as if it knew it): it offers its ordinary sign-in, which takes no name from an address. Then it continues with the same request. If the user will not switch, the request stays undecided.
+- After a switch the RECORD under that user is the only truth: no record for that id there means nothing of a request is shown, and nothing is said about whose it might have been.
+- Why the name travels in the address and is not looked up in something the host keeps: a browser may give a frame of the supervisor different storage under each app's page, so what was written under `A`'s page cannot be counted on under `O`'s.
+- Nothing of a request is shown, and no decision is saved, under any user but the request's own. A permission granted is that user's permission to `A`, kept in that user's settings.
+- In the terminal there is one user for every app of a session, so this case does not arise there.
+
+**An unknown request.** A visit to `O`'s approval or deposit page WITHOUT a record behind it (no id, an id nobody stored, another user's, a used or expired one: a link from anywhere) is the only case where `O` shows its caution ("Read the name before you deposit: <name>. Anyone can make an account with a name close to one you know."). A known request is identified by the supervisor's stamp, not by a name somebody typed.
+
+**Rules for whoever builds either side.**
+
+- The asking app is whoever the supervisor says started the request. Never take it from an argument, a URL or the page.
+- The id is random (at least 128 bits), single-use, bound to (chain, user, asking app), and short-lived. It is not a secret that grants anything: it only names a record on this device.
+- The address carries the id (and, coming back, at most a hint such as `status=declined`). Amounts, tokens, names and return addresses are read from the record. A hint is never trusted: `A` learns the outcome by asking again.
+- The return address is stored when the request is made and must be on `A`'s own origin. `O` never redirects to an address taken from the URL.
+- A one-time approval covers exactly the recorded request and is consumed by it. A standing permission is scoped (asking app, kind of action, token, destination) and bounded (per transaction and in total or per period, with an end date), is the user's choice on `O`'s screen whatever `A` asked for, and can be seen and taken back in `O`'s settings.
+- A decline is remembered for that request only. `A` must take "no" without asking again in a loop: the user repeats the action if they change their mind.
+- `O`'s plugin authors every action of `O`'s service. `A`'s plugin authors only `A`'s.
+- Both plugins answer only the callers they mean to: a method that reads or reveals something that is the user's alone checks the stamped sender and the stamped origin first and refuses everybody else in the same words whatever the answer would have been.
+- Pending requests are bounded per asking app and expire; a request table is not a place another app can fill.
+
+**Fixed addresses between an app that holds funds and the wallet.** An app that holds tokens for users (a trustee: an exchange, a bridge) and the wallet link to each other at addresses that do not vary by app, so neither needs to know the other's pages:
+
+- `https://<trustee>.<root>/account[?token=<id>]`: "your account at this app": the signed-in user's accounts there and their history in that app's own terms. Every trustee app serves it.
+- `https://<wallet>.<root>/token/<id>/<trustee>/<type>[/<tag>]`: "this account in your wallet": one account's balance and its movements.
+- `https://<wallet>.<root>/deposit?…` and `/withdraw?…`: a plain link carrying what to move. It has no record behind it, so it is an unknown request and shows the caution; an app that can ask through the supervisor should ask that way instead.
+- A trustee app's client plugin answers `account_kinds() -> [(type, name)]` to anybody: the names of the kinds of account it keeps ("Trading balance"). The wallet shows such a name under the app's account name, never larger than it.
+
+**A user's own named accounts.** A user may keep tokens in accounts of their own beside the main balance. The account's name IS the tag of its address in the ledger: UTF-8, 1 to 16 bytes, padded with zero bytes at the end, no zero byte inside, printable characters only, no space first or last, compared exactly. It is not a hash and it is stored nowhere else, so it is there on a new device. A tag that does not read as such text is shown as hex.
+
+**What is built (2 December 2026) and what is not.** Built: the supervisor's stamps; `needs-user` with a held request delivered once more; `host.present` / `host.dismiss` in the terminal; a persistent request table and standing permissions in tokens2's client plugin (`request_permission`); `host::vouch` / `unvouch` and the host signing under a standing permission (not on WebKit); the shared transaction (`tx_open` / `tx_add` / `tx_submit`); the wallet's `/deposit` and `/withdraw` pages (reached by a plain link with the caution always shown). NOT built: the browser's approval page that reads a request by id; a one-time approval the host will sign under (the consent check's CONFIRMED branch); loading `O`'s plugin for a page of `A` when no tab of `O` is open; the exchange asking this way (its page links to `/deposit` today). Until they are, say so in what you build and do not fake the flow with a link that carries the amounts.
+
 ## How to work
 
 **Before writing.** Say which of the four parts the change touches and why. A new piece of state needs all four: table and action, a query, a plugin function, a screen. Decide the trust level of each new plugin function and say what the user would be told. For each new or changed action, write down its largest input and the event it emits; for each query field, the events that change it.

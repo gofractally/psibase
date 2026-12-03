@@ -49,8 +49,9 @@ screen (`signin.rs`), with three ways in:
 1. **With your browser** (accounts made with a passkey): clpsi shows a link and an 8-character
    code, listens on `127.0.0.1`, and the sign-in page delivers the account's key sealed to a
    one-time key (`handoff.rs`; the contract with the page is in the design page, "Signing in
-   to the terminal client through the browser"). `--no-browser` shows the link without opening
-   it. Where the browser cannot reach this machine, the page shows a text to paste into the
+   to the terminal client through the browser"). The link is shown AT ONCE: nobody is asked
+   for a passphrase to keep the key under (clpsi makes one and keeps it: "The passphrase clpsi
+   keeps", below). `--no-browser` shows the link without opening it. Where the browser cannot reach this machine, the page shows a text to paste into the
    terminal (offered after a while; on a remote shell a key file is the way meanwhile).
 2. An account whose key is already in this terminal's vault.
 3. A key file (`clpsi key import`, then `clpsi login <account>`, do the same from the shell).
@@ -102,12 +103,29 @@ cd rust && cargo test -p clpsi -p psibase_client_plugin -p psibase_broker -p psi
 cd packages/user && cargo test -p tokens2-client-plugin -p tokens2-cli-view --target "$(rustc -vV | sed -n 's/host: //p')"   # the plugin and the view against a scripted host
 cd packages/system/VirtualServer/client-plugin && cargo test --target "$(rustc -vV | sed -n 's/host: //p')"   # the fuel plugin's rule (a workspace of its own)
 rust/clpsi/tests/wallet_test.py [--tcp]                    # against a real node; see its header
+rust/clpsi/tests/pty_test.py                               # the interactive terminal in a real pseudo-terminal, against a real node; see its header
 ```
 
 `wallet_test.py` boots a chain from `$CLPSI_NODE` (psinode, the `psibase`
 tool, the packages), makes and funds two accounts, and checks the runtime
 (echo plugin), the wallet's reads live, its commands, and the terminal
 wallet through the headless mode. It is not wired into ctest.
+
+`pty_test.py` is the only test of what a person uses: `clpsi open` on a tty. It
+runs each clpsi in a pseudo-terminal of its own (Python's `os.openpty`, `termios`,
+`fcntl`: nothing to install), writes the bytes a keyboard and a mouse send (arrows,
+Enter, Esc, F1, Ctrl-G, Ctrl-C, presses of the pointer), changes the window's size,
+closes the window, and reads the screen back through a small terminal of its own. It
+waits for what the screen shows, never for time. It takes the same variables as
+`wallet_test.py` (its own port, 8778, and chain) and is not wired into ctest either.
+
+Known, found with it and NOT fixed: a key typed in the same instant as the window's size
+changes is held back until the next key. crossterm's reader (0.28, its default event
+source) returns at the SIGWINCH and does not read the tty it was told of by the same
+wake, and it is not told again until more is typed. Nothing is lost; it is seen only
+when signals and keys are sent together by a program (400 SIGWINCH and then a key: the
+key waited in 6 runs of 10). crossterm's other event source (`use-dev-tty`) asks the
+tty each time and would not have this; it brings a dependency (`filedescriptor`).
 
 ## Finding the way
 
@@ -173,6 +191,127 @@ P-256 PEM; a secp256k1 WIF key is not taken by `vault.wasm` yet.
 No module can address the vault (`to: "vault"` is refused by the broker,
 for a plugin and for a view). A plugin's transaction reaches it as a
 digest, by `Broker::sign`.
+
+## The passphrase clpsi keeps
+
+A key in the vault is a file encrypted under a passphrase. For a key that arrives from the
+browser nobody is asked to think of one: clpsi makes it (`src/keep.rs`: 32 bytes of the
+system's randomness, base64url), never shows or logs it, never puts it in an argument or in
+the environment of a process it starts, and keeps it so that the next `clpsi` opens the key
+without asking. Where it rests, and what that protects:
+
+- **macOS: the user's Keychain** (the login keychain; a generic password, service
+  `clpsi vault`, account `<the home's path>#<the key's name>`; through the
+  `security-framework` crate, which this workspace already had for TLS). The key's file is
+  then of no use to somebody who can only READ the user's files (a backup, a synced folder,
+  another account with read access, a program confined to files): the passphrase is not in
+  them. The Keychain gives an item to the program that made it without asking, and asks the
+  user ("clpsi wants to use your confidential information stored in "clpsi vault" in your
+  keychain", with the login password) before giving it to any other. clpsi's binaries are not
+  signed with a developer's identity (the linker signs them ad hoc: their designated
+  requirement is the build's own hash), so "the program that made it" is that exact build:
+  after clpsi is REBUILT OR UPDATED it is another program to the Keychain, the system asks
+  once more, and "Always Allow" lasts until the next build. (Tried on macOS 26 with a
+  throwaway item: the build that made it reads and removes it unasked; the same binary
+  signed again as another build, with the system's questions switched off, is refused the
+  read, code -25293, and the removal, code -25244. The question itself was not put on a
+  screen for the trial.) Another program of the same user can ask for the item too; the same
+  question is then put to the user, naming that program. The Keychain is used only when the
+  default keychain is there, unlocked and writable when the passphrase is made (it usually
+  is not on a remote shell); WRITING never puts a question of the system's on the screen (a
+  Keychain that would have to ask refuses, and the file below is the place); reading and
+  removing may. A developer who rebuilds clpsi often sets `CLPSI_PASSPHRASE_STORE=file`.
+- **Linux, and wherever the Keychain is not usable or refuses: a file**,
+  `<home>/passphrases/<the key's name>`, 0600, in a directory that is 0700, the user's own
+  and itself a directory (a link there is refused: nothing is written, read or removed
+  through it); written beside under a name that did not exist (`O_EXCL`) and put in place
+  whole. Here THE PASSPHRASE ADDS NOTHING beyond the files' permissions: whoever can read the
+  user's files reads the key's file and the passphrase beside it, and can use the account.
+  The sign-in screen says so in one line when it shows the link, and clpsi says it again
+  when the sign-in is done. (Linux has a Secret Service and a kernel keyring. The first needs
+  D-Bus, which would be new crates in `rust/Cargo.lock`; the second does not outlast a
+  restart, and a passphrase nobody knows must. So, for now, the file.)
+  `$CLPSI_PASSPHRASE_STORE=file` chooses the file on any system: every test sets it (a test
+  never writes into, or reads, the Keychain of whoever runs it).
+
+In both cases a program that runs as the user can use the account WITHOUT the passphrase
+while the key is unlocked: the vault process signs for any process of its user (as an
+ssh-agent does), and so does the broker process ("WHO CAN ATTACH", below). The passphrase
+protects the key at rest, not a session that is open.
+
+- `$CLPSI_PASSPHRASE` given beforehand wins, as before: the key is kept under it, nothing is
+  made, nothing is kept, and nothing kept is read.
+- Unlocking: wherever clpsi asked for a key's passphrase (the sign-in screen's "The
+  passphrase of the key `<account>` in this terminal's vault:", the question "Passphrase of
+  your key" before a transaction, `clpsi login`, `clpsi key export`, a switch of account),
+  it first tries what it keeps for that key, silently, and asks only where it keeps nothing
+  or that does not open the key. A key that was put under a passphrase somebody TYPED (a key
+  file; a sign-in before clpsi made passphrases; `clpsi key generate | import`) is asked for
+  as before, and what is typed is never kept.
+- `clpsi key passphrase <name>` puts a key under a passphrase of the user's own (asked for
+  twice on the terminal; or one line of the input where that is no terminal; never an
+  argument) and removes what clpsi kept: from then on it is asked for.
+- Signing out (`o`, `clpsi logout`, a view's sign-out) removes what is kept for the session's
+  key (`keep::sign_out`). Nobody ever knew that passphrase, so once it is gone the key's file
+  can never be opened again: the key is taken out of the vault (its file renamed, as a
+  replaced key's is) and, when every store has CONFIRMED that it keeps nothing for the key
+  any more, that one file is DELETED. Nothing of the key or its passphrase is then left on
+  the machine, and clpsi says nothing; the next sign-in is through the browser again.
+  WHAT MAY REMAIN, and is then said on the terminal in words (not only in the developer's
+  log):
+  - the store did not let go of the passphrase (the Keychain may refuse for an item another
+    build of clpsi made): "the passphrase clpsi kept for the key `<name>` could not be removed
+    from the Keychain (…): remove 'clpsi vault' there by hand (Keychain Access, the login
+    keychain: the item named 'clpsi vault' whose account is '<home>#<name>')", and, because
+    that passphrase still opens it, the key's file is KEPT, put aside, and its path is said:
+    `<home>/keys/<name>.aside-<digits>`. Remove the item, then delete that file. (For the
+    file store: the path of the file to delete.)
+  - the store gave nothing out when it was read but let something be removed (the Keychain,
+    the user having refused the read): whether that opened the key was not checked, so the
+    key is put aside and NOT deleted, and its path is said.
+  - the file could not be deleted: its path is said.
+
+  A key under a passphrase somebody typed (nothing is kept for it, or what is kept does not
+  open it) stays in the vault at sign-out, as before. Files put aside for other reasons (a
+  key replaced by a new hand-off, a hand-off of the wrong key: `<home>/keys/<name>.aside-*`)
+  are not this sign-out's and are never deleted by clpsi: they are files under passphrases
+  that may be the user's own, and are the user's to delete. The vault process still holds a
+  key it had unlocked until it ends (`clpsi vault stop`, or idle), as it did before this.
+  Switching to ANOTHER account of the vault (`u`) removes nothing: the account left is still
+  in the vault, and what is kept for its key is what opens it when the user switches back.
+- SIGNING OUT OF THIS TERMINAL DOES NOT RETIRE THE KEY ON CHAIN (unchanged: `clpsi logout`
+  never sent a transaction, and does not now). The key that came from the browser is the
+  account's active (signing) key itself, handed over by the sign-in page: the browser still
+  holds it, and so does any other terminal it was handed to. Signing out removes this terminal's copy and nothing else. To make every
+  copy useless (a terminal that is lost, a machine given away), replace the account's active
+  key where the account is managed, in the browser (with its owner key); a terminal that is still signed in then
+  shows "<account>'s key was replaced: sign in again".
+- A key that the node does not take for the account (a hand-off of the wrong key) is put
+  aside, and what was kept for it is removed. A new hand-off for an account replaces the key
+  and what was kept for it.
+- The broker process and the vault process never read or write what is kept. The terminal's
+  process reads it and LENDS ONE: in its hello, what it keeps for the key the session signs
+  with, and for no other key of the vault (a broker process acts for one account), with one
+  new passphrase for a key that may arrive from the browser during the connection; exactly
+  as `$CLPSI_PASSPHRASE` goes there: only over a channel that is the user's alone, held in
+  the broker process's memory for that connection, gone with it (`Driver::detach`). Another
+  key's passphrase leaves the terminal's process only when the user chooses that account on
+  the sign-in screen and its key is locked: the broker process then asks its terminal for
+  that key by name (a `want` record), the terminal answers with what it keeps for that one
+  key (`lend`; nothing where the channel is not the user's alone, where a passphrase was
+  given beforehand, or for a name that is no key of this home's vault), and the answer is
+  tried on the key and dropped. (`u`, and a view's `switch_to`, never needed it: they end
+  the session, and the terminal's own process opens the next account's key.) No type that
+  holds a passphrase is `Debug` (`keep::never_debug` makes a `derive(Debug)` on one a
+  compile error), and none is written to the developer's log. When the broker
+  process has put a key under the lent new passphrase, it says so as the session ends, and
+  the terminal's process keeps it then. (Between those two moments, a fraction of a second,
+  the key is under a passphrase that only the two processes' memory holds: a terminal
+  killed exactly then leaves a key that is asked for and cannot be opened once the vault
+  locks; signing in with the browser again replaces it. Where one process does both, a guest
+  signing in or `--private`, the passphrase is kept BEFORE the key is put under it.)
+- NOT changed: the sign-in screen's "I have a key file" still takes a passphrase the user
+  types, and so do `clpsi key generate` and `clpsi key import`.
 
 ## One app asks another for the user's data
 
@@ -285,12 +424,98 @@ the request the opener was serving.
   only keeps what ran.
 - Sign-in is by a key in the vault; the hand-off from a browser is not built.
 
+## Where this has been run
+
+**The terminal client has so far been run on macOS only** (arm64). Nothing in it is
+written for macOS alone: the peer's uid is asked through tokio's `UnixStream::peer_cred`
+(`SO_PEERCRED` on Linux, `getpeereid` on macOS: `tokio/src/net/unix/ucred.rs`), the
+file modes and `symlink_metadata` are std's, `getuid` / `setsid` / `dup2` are POSIX, and
+`pty_test.py` waits for a process with a pidfd where there is no kqueue. But none of it
+has been built or run on Linux yet, and clpsi is not in the CMake build. (Remove this
+paragraph when a Linux run is in.) On an x86 Linux server, from the repository's root,
+with `external/psio` present (the CMake configure fetches it) and the rust targets
+`wasm32-unknown-unknown` and `wasm32-wasip1` installed:
+
+```
+cargo build --release --manifest-path rust/Cargo.toml -p clpsi          # no features
+cargo test  --release --manifest-path rust/Cargo.toml -p clpsi -p psibase_client_plugin -p psibase_broker -p psibase_vault
+TARGET=$PWD/build-clpsi rust/clpsi/dev-build.sh /tmp/clpsi-dev          # clpsi, vault.wasm beside it, and the modules the tests load
+# Against a node. $NODE holds ./psinode, ./rust/release/psibase and ./share/psibase/packages
+# (a build directory of this repository has them); the development certificate of
+# tools/page-load/boot-chain.sh is in ~/.psibase-dev-ca. No display is needed: the pty
+# test makes its own pseudo-terminals. Each boots a chain of its own and ends it.
+export CLPSI=$PWD/build-clpsi/rust/release/clpsi CLPSI_NODE=$NODE \
+       CLPSI_DEV=/tmp/clpsi-dev/tokens2 CLPSI_ECHO=/tmp/clpsi-dev/echo CLPSI_APPS=/tmp/clpsi-dev
+CLPSI_PORT=8778 CLPSI_CHAIN=/tmp/clpsi-pty-chain  python3 rust/clpsi/tests/pty_test.py
+CLPSI_PORT=8777 CLPSI_CHAIN=/tmp/clpsi-test-chain python3 rust/clpsi/tests/wallet_test.py --tcp
+CLPSI_PORT=8777 CLPSI_CHAIN=/tmp/clpsi-test-chain CLPSI_PRIVATE=1 python3 rust/clpsi/tests/wallet_test.py --tcp
+```
+
+(`pty_test.py` uses `ps -o tty=`, `ps -o stat=` and `pgrep -P`, which procps has; Python 3.9
+or later for `os.pidfd_open`.)
+
+## The broker process (stage 1 of "the terminal's host is a process of its own")
+
+A signed-in user's `clpsi open` (also `--headless`) is a TERMINAL of that user's broker
+process, `clpsi broker serve`, which it starts if none runs. The process holds the user's
+lock, `<home>/<chain>/<user>/broker.lock`, listens on `<home>/broker/<digest>.sock` (the
+digest is of the chain and the user: a socket's path is bounded at about 100 bytes, and
+a home, a chain id and a name do not fit; the directory 0700, the socket 0600; the
+peer's uid is checked before anything is read), and
+runs the broker, the plugins and the views. The terminal sends keys, pointer presses and
+its size and is sent composed screens; it runs no wasm. When its terminal has gone the
+process stays for a grace (`$CLPSI_BROKER_GRACE_MS`, 3000) and the next terminal finds it
+warm: the same plugin instances, the same subscription at the node.
+`clpsi broker status | stop`.
+
+- A terminal says, in its hello, what it would start a broker process with (the node,
+  `--dev`, the `CLPSI_*` variables, who is signed in). If the process that runs was started
+  with something else: with no terminal attached it ends and a new one starts; with one
+  attached the newcomer is refused in words that name the setting.
+- `$CLPSI_PASSPHRASE` of the terminal's process (or, where none is given, what that process
+  keeps of passphrases clpsi made: "The passphrase clpsi keeps") goes in its hello, is held in the broker
+  process's memory for that connection's questions only, and is gone with the connection.
+  It is sent only where the directory and the socket are the user's alone; otherwise it is
+  not sent and the key counts as locked for that terminal (it is asked).
+- `--private` (or `$CLPSI_PRIVATE` for every clpsi of a script): a broker of the process's own, as before. A guest's session (nobody signed
+  in) is always private. `clpsi call` and `clpsi session` are private too (until stage 3).
+- If the broker process ends under a terminal, the terminal says so on the whole screen and
+  starts another on Enter; `--headless` ends with the sentence.
+- The broker process is no terminal's. The terminal that starts it is only the first to
+  need it: the process is started in a session of its own (`setsid`), with no controlling
+  terminal, its input nothing and its error stream its log, `<home>/broker/<digest>.log`
+  (0600; what the process itself says when it fails, never a passphrase or a token). A
+  hang-up of the terminal that started it (its window closed), or that terminal's Ctrl-C,
+  is not the process's to hear: another terminal attached to it goes on.
+- An app that does not open (`clpsi <app>` of an app with no client plugin, say) is said
+  to the terminal that asked, in the words a `--private` clpsi says, and that terminal
+  ends; the process and its plugins stay for the next.
+- What a plugin keeps only in memory lasts as long as the broker process, so longer than
+  a terminal: a test that needs new plugin instances ends the process first
+  (`clpsi broker stop`; `User.new_session()` in `wallet_test.py`, used twice, each saying why).
+- WHO CAN ATTACH (the trust boundary, plainly). Another USER of the machine cannot: the
+  socket's directory is 0700 and the socket 0600, the process takes a connection only
+  from its own uid, and a terminal attaches only to a process of its own uid. Another
+  PROCESS OF THE SAME USER can: it can attach as a terminal and use the session (see what
+  the user's apps show, and act where no question is asked), as a process of the same
+  user can use an ssh-agent. The uid check is no more than that. While a terminal is
+  attached, the broker process holds in memory the passphrase that terminal's process was
+  given (`$CLPSI_PASSPHRASE`, if any) for that connection, and the digest of the session's
+  token it was started with (and, as every clpsi of the session, the token itself, read
+  from the home). The passphrase is sent only where the socket's directory is a directory
+  (itself, never a link to one), the user's, 0700, and the socket the user's, 0600; the
+  process looks at its directory the same way before it makes its socket there, and does
+  not serve from a link or from somebody else's directory.
+- STAGE 1 hosts one terminal at a time: a second one while it is attached runs a broker of
+  its own (below), as before.
+
 ## Two clpsi of one user on one home
 
-The first `clpsi` somebody sits at (`open`, also `--headless`) holds the user's lock,
-`<home>/<chain>/<user>/broker.lock`, while its session lasts. A second one runs, with a
-broker and plugin instances of its own, and says so on its title bar: `bob (second view:
-separate from the first)`. `clpsi call` and `clpsi session` take no lock.
+The user's lock, `<home>/<chain>/<user>/broker.lock`, is held by the user's broker process
+(or by a `--private` clpsi that found it free). A second attended `clpsi` while a terminal
+is attached runs with a broker and plugin instances of its own, and says so on its title
+bar: `bob (second view: separate from the first)`. `clpsi call` and `clpsi session` take
+no lock.
 
 A home has one session. When another process signs it out, or in (as anybody, or the
 same user again), an attended `clpsi` shows, on the whole screen and in its own colour,

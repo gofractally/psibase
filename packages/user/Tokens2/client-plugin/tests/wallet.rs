@@ -585,7 +585,7 @@ fn added_transfer(out: Vec<Envelope>, handle: u64) -> Vec<u8> {
 fn transfer(from: tokens2::Address, to: tokens2::Address, units: u64, memo: &str) -> Vec<u8> {
     use psibase::ServiceWrapper;
     let memo = psibase::Memo::try_from(memo.to_string()).unwrap();
-    let action = tokens2::Wrapper::pack().transfer(1, from, to, psibase::services::tokens::Quantity::new(units), memo, vec![], false);
+    let action = tokens2::Wrapper::pack().transfer(1, from, to, psibase::services::token_types::Quantity::new(units), memo, vec![], false);
     action.rawData.to_vec()
 }
 
@@ -904,4 +904,122 @@ fn a_request_not_decided_in_time_is_expired_and_cannot_be_decided() {
     assert!(permissions(&mut store).is_empty());
     // The app may ask again: a new request.
     assert_ne!(shop_asks(&mut store), id);
+}
+
+// ---------------------------------------------------------------------
+// What a custodian would do with the user's deposit, and what it holds.
+
+/// Asks `custody` as `from` and returns what the plugin sent because of it.
+fn asks_custody(from: &str, request: u64, token: u32, custodian: &str, kind: u8) -> Vec<Envelope> {
+    broker::request(plugin, from, request, "custody", psio::to_pssz(&(token, custodian.to_string(), kind)));
+    sent()
+}
+
+/// The node's answer to the custody query, stamped with a block.
+fn custody_answer(offer: &str, escrow: &str, token: &str, block: u32) -> Vec<u8> {
+    let body = format!(r#"{{"data":{{"offer":{offer},"escrow":{escrow},"token":{token}}}}}"#).into_bytes();
+    psio::to_pssz(&psibase_client_plugin::stamp::Stamped { body, block: Some(psibase_client_plugin::stamp::Stamp { number: block, id: "ab".repeat(32) }) })
+}
+
+/// One `custody` of the wallet's own view, answered by the node as given.
+fn custody_of(request: u64, offer: &str, escrow: &str, token: &str) -> Result<api::CustodyTerms, String> {
+    let asked = one(asks_custody(VIEW, request, 1, "bank", 16), "read");
+    broker::reply(plugin, asked.request, OK, custody_answer(offer, escrow, token, 77));
+    let out = sent();
+    assert!(out.iter().all(|e| e.method != "query" && e.method != "read" && e.method != "submit"), "one read and nothing else: {out:?}");
+    let reply = out.into_iter().find(|e| e.in_reply_to == Some(request)).expect("an answer");
+    match reply.method.as_str() {
+        OK => Ok(psio::from_pssz(&reply.body).unwrap()),
+        _ => Err(psio::from_pssz::<String>(&reply.body).unwrap()),
+    }
+}
+
+const PSI: &str = r#"{"precision":4}"#;
+
+#[test]
+fn the_wallets_view_reads_a_custodians_terms_and_what_it_holds_in_one_stamped_read() {
+    let subscription = start();
+    answer(subscription, 40);
+    // ONE read, of three keys: the custodian's offer for the type, the
+    // escrow without a tag it holds for the user, the token's precision.
+    let asked = one(asks_custody(VIEW, 51, 1, "bank", 16), "read");
+    assert_eq!(asked.to, HOST);
+    let text = String::from_utf8(psio::from_pssz::<args::read>(&asked.body).unwrap().request.body).unwrap();
+    assert!(text.contains(r#"offer(tokenId: 1, account: "bank", kind: 16)"#), "{text}");
+    assert!(text.contains(r#"escrow(tokenId: 1, trustee: "bank", beneficiary: "alice", kind: 16, tag: "")"#), "{text}");
+    assert!(text.contains("token(tokenId: 1)"), "{text}");
+    // No escrow yet: the terms are the offer's (deposits land, funds leave
+    // in part), and nothing is held. Stamped with the block it was read at.
+    broker::reply(plugin, asked.request, OK, custody_answer("18", "null", PSI, 77));
+    let reply = sent().into_iter().find(|e| e.in_reply_to == Some(51)).expect("the terms");
+    assert_eq!(reply.method, OK, "{:?}", psio::from_pssz::<String>(&reply.body));
+    let terms: api::CustodyTerms = psio::from_pssz(&reply.body).unwrap();
+    assert_eq!(
+        terms,
+        api::CustodyTerms { takes_deposits: true, withdrawable: true, whole_only: false, opened: false, held: "0.0000".into(), block: 77 }
+    );
+}
+
+#[test]
+fn an_escrow_that_exists_has_its_own_terms_whatever_its_custodian_offers_now() {
+    let subscription = start();
+    answer(subscription, 40);
+    // The offer says deposits land and funds leave in part; the escrow was
+    // opened one-way and whole-only: ITS settings are the terms.
+    let terms = custody_of(52, "18", r#"{"amount":"12500","settings":1}"#, PSI).unwrap();
+    assert_eq!(
+        terms,
+        api::CustodyTerms { takes_deposits: false, withdrawable: false, whole_only: true, opened: true, held: "1.2500".into(), block: 77 }
+    );
+    // An escrow with the default settings and nothing in it, no offer now:
+    // opened, nothing arrives unasked, the user may take back, whole only.
+    let terms = custody_of(53, "null", r#"{"amount":"0","settings":0}"#, PSI).unwrap();
+    assert_eq!(
+        terms,
+        api::CustodyTerms { takes_deposits: false, withdrawable: true, whole_only: true, opened: true, held: "0.0000".into(), block: 77 }
+    );
+    // Neither an offer nor an escrow: nothing can be deposited, nothing is held.
+    let terms = custody_of(54, "null", "null", PSI).unwrap();
+    assert_eq!(terms, api::CustodyTerms { held: "0.0000".into(), block: 77, ..Default::default() });
+    // A token the service does not have is said, not answered as zeros.
+    assert!(custody_of(55, "null", "null", "null").unwrap_err().contains("no such token"));
+}
+
+#[test]
+fn custody_is_refused_in_words_before_anything_is_asked_of_the_node() {
+    let subscription = start();
+    answer(subscription, 40);
+    // A type of the service's own (below 16), the user as their own
+    // custodian, what is no account's name: nothing is read.
+    for (request, custodian, kind, why) in [(61u64, "bank", 2u8, "not a type a custodian holds deposits under"), (62, "alice", 16, "not its own custodian"), (63, "Not A Name", 16, "")] {
+        let out = asks_custody(VIEW, request, 1, custodian, kind);
+        assert!(out.iter().all(|e| e.method != "read" && e.method != "query"), "{custodian} {kind}: {out:?}");
+        let reply = out.iter().find(|e| e.in_reply_to == Some(request)).unwrap();
+        assert_eq!(reply.method, ERROR, "{custodian} {kind}");
+        let said = psio::from_pssz::<String>(&reply.body).unwrap();
+        assert!(said.contains(why), "{said}");
+    }
+    // Another app's plugin: what a custodian holds for the user is the
+    // user's own to know, in the wallet's own view.
+    let out = asks_custody("shop", 64, 1, "bank", 16);
+    assert!(out.iter().all(|e| e.method != "read" && e.method != "query" && e.method != "present"), "{out:?}");
+    let reply = out.iter().find(|e| e.in_reply_to == Some(64)).unwrap();
+    assert_eq!(reply.method, ERROR);
+    assert!(psio::from_pssz::<String>(&reply.body).unwrap().contains("shop may not"));
+}
+
+#[test]
+fn custody_on_a_host_without_stamped_reads_is_answered_from_a_plain_query_and_says_no_block() {
+    let subscription = start();
+    answer(subscription, 40);
+    let asked = one(asks_custody(VIEW, 71, 1, "bank", 16), "read");
+    broker::reply(plugin, asked.request, ERROR, psio::to_pssz(&psibase_client_plugin::Error::unknown_method("read").to_string()));
+    let asked = one(sent(), "query");
+    assert!(query_of(&asked).contains(r#"offer(tokenId: 1, account: "bank", kind: 16)"#));
+    let body = format!(r#"{{"data":{{"offer":2,"escrow":null,"token":{PSI}}}}}"#);
+    broker::reply(plugin, asked.request, OK, psio::to_pssz(&body.into_bytes()));
+    let reply = sent().into_iter().find(|e| e.in_reply_to == Some(71)).expect("the terms");
+    assert_eq!(reply.method, OK, "{:?}", psio::from_pssz::<String>(&reply.body));
+    let terms: api::CustodyTerms = psio::from_pssz(&reply.body).unwrap();
+    assert_eq!(terms, api::CustodyTerms { takes_deposits: true, withdrawable: true, whole_only: true, opened: false, held: "0.0000".into(), block: 0 });
 }

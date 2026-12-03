@@ -11,6 +11,7 @@ import { accountNumber } from "../sign-in/account-keys";
 import { socketCodec } from "./codec";
 import { ClientHost, type Payload } from "./host";
 import { createTableStore, memoryBackend } from "./tables";
+import { memorySubscribed } from "./subscribed";
 import { memoryVouches } from "./vouches";
 
 const env = process.env;
@@ -32,7 +33,7 @@ describe.skipIf(!live)("the host against a node", () => {
             chain,
             token: () => token,
             session: 1,
-            broker: await WebAssembly.compile(readFileSync(`${dir}/supervisor.wasm`)),
+            broker: () => WebAssembly.compile(readFileSync(`${dir}/supervisor.wasm`)),
             loadPlugin: async (app) => {
                 try {
                     return await WebAssembly.compile(readFileSync(`${dir}/${app}/client-plugin.wasm`));
@@ -58,6 +59,7 @@ describe.skipIf(!live)("the host against a node", () => {
                 if (!res.ok) throw new Error(`refused: the node refused the query (${res.status}): ${(await res.text()).slice(0, 200)}`);
                 return { body: new Uint8Array(await res.arrayBuffer()), block: Number(res.headers.get("Psibase-Block") ?? 0) || 0, id: res.headers.get("Psibase-Block-Id") ?? "" };
             },
+            headStamp: async () => Number((await fetch(`${root.origin}/common/chainid`)).headers.get("Psibase-Block") ?? 0),
             stamped: async () => {
                 throw new Error("host: this test asks nothing of its own");
             },
@@ -70,6 +72,7 @@ describe.skipIf(!live)("the host against a node", () => {
                 connect: () => new WebSocket(sibling("x-events", "/subscribe").replace(/^http/, "ws")) as any,
             },
             vouches: memoryVouches(),
+            subscribed: memorySubscribed(),
             tables: createTableStore(user, memoryBackend()),
             now: Date.now,
             setTimeout: (run, ms) => setTimeout(run, ms),

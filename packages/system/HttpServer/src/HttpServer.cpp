@@ -105,6 +105,7 @@ namespace SystemService
                                                      "Access-Control-Allow-Methods",
                                                      "Access-Control-Allow-Origin",
                                                      "Access-Control-Expose-Headers",
+                                                     "Access-Control-Max-Age",
                                                      "Allow",
                                                      "Cache-Control",
                                                      "Content-Encoding",
@@ -114,6 +115,9 @@ namespace SystemService
                                                      "Set-Cookie",
                                                      "Vary",
                                                      "X-Content-Type-Options"};
+      // The list is searched by binary search: a name out of its place
+      // would be refused with no other sign.
+      static_assert(std::ranges::is_sorted(allowedHeaders));
 
       // A reply to a request that reached its service through another app's
       // host (`/proxy/<service>/...`, gofractally/psibase#2328) is delivered
@@ -837,6 +841,12 @@ namespace SystemService
       {
          if (result)
          {
+            // A service's own answer to a preflight may be kept by the
+            // browser like the default one, if it is an answer (2xx) and
+            // allows something: a refusal is not kept.
+            if (req.method == "OPTIONS" && static_cast<int>(result->status) / 100 == 2 &&
+                HttpHeader::get(result->headers, "Access-Control-Allow-Origin"))
+               http_detail::setPreflightMaxAge(result->headers);
             sendReplyImpl(server, sock, std::move(*result), proxied);
          }
          else if (req.method == "OPTIONS")

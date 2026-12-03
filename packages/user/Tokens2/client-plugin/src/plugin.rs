@@ -9,7 +9,7 @@ use crate::standing::{Permission, Refusal};
 use crate::state::{self, Asked, Balance, HeldRow, Owned, Reader, RequestRow, StandingRow, SubName, Token, Waiting};
 use psibase_client_plugin::{envelope, Remote};
 use std::future::Future;
-use psibase::services::tokens::Quantity;
+use psibase::services::token_types::Quantity;
 use psibase::{AccountNumber, Memo, ServiceWrapper};
 use psibase_client_plugin::page::page_of;
 use psibase_client_plugin::{host, Connection, Error, Page, Result, Table};
@@ -1155,6 +1155,30 @@ impl ApiHandler for Tokens2 {
         command(format!("offer for type {kind} of {}", info.label()), action).await
     }
 
+    // What a custodian holds for the user is the user's own to know: the
+    // wallet's own view only (the legacy plugin's `queries.custody`, with
+    // the same query and the same reading of its answer: `logic`).
+    async fn custody(&self, token: u32, custodian: String, kind: u8) -> Result<api::CustodyTerms> {
+        own_view_only()?;
+        signed_in()?;
+        let query = logic::custody_query(&host::user(), token, &custodian, kind)?;
+        // Read with the block the answer is of (the reply's own stamp): the
+        // session's floor holds for it, so it has the user's last deposit.
+        let (answer, stamp) = match host::read(query.clone()).await {
+            Ok(read) => (String::from_utf8(read.body).map_err(|_| Error::new("the wallet's answer is not text"))?, read.block),
+            Err(_) => (host::query(query).await?, None),
+        };
+        let found = logic::custody_from_json(&answer)?;
+        Ok(api::CustodyTerms {
+            takes_deposits: found.takes_deposits,
+            withdrawable: found.withdrawable,
+            whole_only: found.whole_only,
+            opened: found.opened,
+            held: found.held,
+            block: stamp.map_or(0, |stamp| stamp.number),
+        })
+    }
+
     async fn burn(&self, token: u32, amount: String, memo_text: String) -> Result<Receipt> {
         own_view_only()?;
         signed_in()?;
@@ -1210,7 +1234,7 @@ impl ApiHandler for Tokens2 {
         signed_in()?;
         logic::check_precision(precision)?;
         let units = logic::parse_amount(&max_issued, precision)?;
-        let places = psibase::services::tokens::Precision::new(precision)
+        let places = psibase::services::token_types::Precision::new(precision)
             .map_err(|_| Error::from(crate::errors::ErrorType::BadPrecision))?;
         let action = Service::pack().create(places, Quantity::new(units));
         let receipt = command(format!("create a token: {precision} decimals, at most {}", max_issued.trim()), action).await;

@@ -283,5 +283,22 @@ impl ModuleIo for Running {
 }
 
 pub fn engine() -> Result<Engine> {
-    Ok(Engine::new(&wasmtime::Config::new())?)
+    Ok(Engine::new(&config())?)
+}
+
+/// How every engine of clpsi is made (the vault process's too).
+///
+/// On macOS wasmtime by default hears of a module's traps on a thread of
+/// its own that waits in `mach_msg`, and ends the whole process
+/// (`mach_msg failed with 268451845`, abort) when that wait is interrupted
+/// by a signal: any signal the process handles that happens to be given
+/// to that thread. clpsi on a terminal handles one, SIGWINCH (the window's
+/// size changed), so a clpsi that ran wasm itself could end, once in many
+/// resizes, with the tty left as it was (seen in `tests/pty_test.py`: a
+/// private terminal, a resize). With signal handlers instead, as on every
+/// other unix, there is no such thread.
+pub fn config() -> wasmtime::Config {
+    let mut config = wasmtime::Config::new();
+    config.macos_use_mach_ports(false);
+    config
 }

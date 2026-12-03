@@ -3,6 +3,7 @@
 //! ```text
 //! session.json                          which node, which network, who is signed in, the token
 //! keys/<name>.key                       the vault's keys, each encrypted under the passphrase (0600)
+//! passphrases/<name>                    the passphrase clpsi made for a key, where no Keychain keeps it (0600 in 0700; `keep.rs`)
 //! cache/<sha256>.wasm                   modules fetched from apps' sites
 //! <chain id>/<user>/<service>/tables    a client plugin's persistent tables (0600)
 //! ```
@@ -28,6 +29,13 @@ impl Home {
 
     pub fn path(&self, relative: impl AsRef<Path>) -> PathBuf {
         self.0.join(relative)
+    }
+
+    /// A user's directory on this home, for a network: their plugins'
+    /// tables, their lock, their broker process's socket.
+    pub fn user_dir(&self, chain: &str, user: &str) -> PathBuf {
+        let user = if user.is_empty() { "-" } else { user };
+        self.0.join(chain.to_ascii_lowercase()).join(user)
     }
 
     /// Where a client plugin's persistent tables are kept.

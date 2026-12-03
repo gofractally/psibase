@@ -548,14 +548,36 @@ pub mod service {
         }
     }
 
+    /// What `account` has said about NFTs offered to it (whether it takes
+    /// them at once). For the account itself; nobody else is told: whoever
+    /// offers it an NFT learns from the offer whether it was taken.
     #[action]
     fn getNftHolder(account: AccountNumber) -> NftHolder {
+        if get_sender() != account {
+            psibase::abort_message("not authorized: an account's NFT settings are told to the account");
+        }
         NftHolder::get_or_new(account)
     }
 
+    /// Who has offered an NFT to whom, while the offer stands. For the
+    /// NFT's owner (who made the offer), the account it is offered to and
+    /// the NFT's issuer. Anybody else is refused, and in the same words
+    /// whether or not an offer stands: a refusal says nothing about it.
+    ///
+    /// An NFT that does not exist is on offer to nobody, and anybody is
+    /// told so: that it does not exist is public (`exists`).
     #[action]
     fn getCredRecord(nftId: NID) -> Option<CreditRecord> {
-        CreditRecord::get(nftId)
+        let nft = Nft::get(nftId)?;
+        let asker = get_sender();
+        let offer = CreditRecord::get(nftId);
+        let its_own = nft.owner == asker
+            || nft.issuer == asker
+            || offer.as_ref().is_some_and(|offer| offer.debitor == asker);
+        if !its_own {
+            psibase::abort_message("not authorized: an offer of an NFT is told to its two accounts and to the NFT's issuer");
+        }
+        offer
     }
 
     #[action]
@@ -628,9 +650,13 @@ pub mod service {
         IssuerNotify::set(get_sender(), mask);
     }
 
-    /// The mask `issuer` set with `setNotify`; 0 for none.
+    /// The mask `issuer` set with `setNotify`; 0 for none. For the issuer
+    /// itself: nobody else has a use for it.
     #[action]
     pub fn getNotify(issuer: AccountNumber) -> u8 {
+        if get_sender() != issuer {
+            psibase::abort_message("not authorized: what an issuer is told of is told to the issuer");
+        }
         IssuerNotify::mask(issuer)
     }
 

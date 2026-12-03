@@ -314,4 +314,31 @@ namespace psibase
       std::vector<std::pair<std::string, std::string>> forwardedKey_;
       UsageHandle                                      forwarded_;
    };
+
+   // A run posted for an account (gofractally/psibase#2368): what native
+   // does with a write of a RunOriginRow to nativeSession. The write is a
+   // message and is never stored. `writer` is the service whose code is
+   // making the write and `writerIsLocal` whether that code is the node's
+   // own (a local service), not the chain's.
+   //
+   // Throws, and changes nothing, unless all of these hold:
+   // - the writer is the local service x-run (runServiceNum). Any local
+   //   service that is privileged can hold a handle to nativeSession; only
+   //   x-run's code may say who a run is for.
+   // - the row is well formed, under its own key, and names an account
+   //   that is a valid account name. The row has no way to name an
+   //   address, a host, a visitor, a peer or the node.
+   // - the RunRow of that run exists in `db` as the writer sees it now
+   //   (inside the section that posted it, if it is in one).
+   //
+   // Then the run's origin is the account's record (created as by any first
+   // use, or the overflow record when the table is full): the run, its
+   // continuation and whatever they post are charged to it. `meter` may be
+   // null or disabled: the checks are the same and nothing is recorded.
+   void applyRunOrigin(UsageMeter*           meter,
+                       Database&             db,
+                       AccountNumber         writer,
+                       bool                  writerIsLocal,
+                       std::span<const char> key,
+                       std::span<const char> value);
 }  // namespace psibase

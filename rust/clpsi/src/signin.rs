@@ -11,9 +11,15 @@
 //!    the design page: "Signing in to the terminal client through the
 //!    browser"). A link, a code that is its checksum, a listener on
 //!    127.0.0.1 for the page's POST; and, only where that did not
-//!    happen, a text to paste here.
-//! 2. **An account whose key is in this terminal's vault**: its passphrase
-//!    if the key is locked, then the node is asked.
+//!    happen, a text to paste here. The link is shown AT ONCE: nobody is
+//!    asked for a passphrase to keep the key under. clpsi makes one
+//!    itself and keeps it where the next clpsi finds it ([`crate::keep`]);
+//!    a passphrase given beforehand (`$CLPSI_PASSPHRASE`) is used instead,
+//!    and then nothing is made or kept.
+//! 2. **An account whose key is in this terminal's vault**: if the key is
+//!    locked, the passphrase clpsi keeps for it, or (where it keeps none,
+//!    or that one does not open the key) the passphrase is asked for;
+//!    then the node is asked.
 //! 3. **I have a key file**: the account's name, the file (a PEM file, or
 //!    a file holding a secp256k1 key in WIF) and a passphrase to keep it
 //!    under.
@@ -24,22 +30,32 @@
 //! a file that turns out not to be the account's is put aside again.
 
 use crate::handoff::{self, Listener, Offer};
+use crate::keep::{Kept, Place, Wrote};
 use crate::vaultd::VaultClient;
 use psibase_client_plugin::term::{self, Key};
 use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 
 /// One hand-off from the browser: the one-time key, and the listener
-/// while it listens.
+/// while it listens. (It holds the passphrase the key will be under:
+/// never `Debug`, as [`SignIn`], which holds it, never is.)
 struct Handoff {
     offer: Offer,
     listener: Option<Listener>,
     link: String,
     started: Instant,
     deadline: Instant,
-    /// What the key will be kept under in the vault.
+    /// What the key will be kept under in the vault. Never shown.
     passphrase: String,
+    /// clpsi made it (nobody gave one): it is kept for the next clpsi.
+    made: bool,
+    /// It will rest in a file: the screen says so.
+    in_file: bool,
 }
+
+/// How long a broker process waits for its terminal's answer to `want`
+/// before the user is asked for the passphrase.
+const ASK_WAIT: Duration = Duration::from_secs(3);
 
 fn seconds(name: &str, default: u64) -> Duration {
     Duration::from_secs(std::env::var(name).ok().and_then(|s| s.parse().ok()).unwrap_or(default))
@@ -68,8 +84,45 @@ fn open_in_browser(link: &str) {
 /// The app to open in the session that follows a sign-in.
 static THEN: Mutex<Option<String>> = Mutex::new(None);
 
+/// What the terminal's own process has to do, or to say, once the session
+/// a sign-in ended is over (the screen is the shell's again by then).
+#[derive(Default)]
+struct After {
+    /// A key was put under the passphrase the terminal LENT its broker
+    /// process: the terminal keeps that passphrase now, for that key.
+    lent_used: bool,
+    /// The passphrase of the key that was signed in with rests in a file.
+    in_file: bool,
+}
+
+static AFTER: Mutex<After> = Mutex::new(After { lent_used: false, in_file: false });
+
+/// For a terminal attached to a broker process: a key was put under the
+/// passphrase this terminal lent it.
+pub fn set_lent_used() {
+    AFTER.lock().unwrap().lent_used = true;
+}
+
+pub fn take_lent_used() -> bool {
+    std::mem::take(&mut AFTER.lock().unwrap().lent_used)
+}
+
+pub fn set_in_file() {
+    AFTER.lock().unwrap().in_file = true;
+}
+
+pub fn take_in_file() -> bool {
+    std::mem::take(&mut AFTER.lock().unwrap().in_file)
+}
+
 pub fn take_then() -> Option<String> {
     THEN.lock().unwrap().take()
+}
+
+/// For a terminal attached to a broker process: the app its sign-in
+/// screen (which ran there) said to open afterwards.
+pub fn set_then(app: String) {
+    *THEN.lock().unwrap() = Some(app);
 }
 
 /// A sign-in to try: the terminal's loop asks the node (it waits for the
@@ -86,10 +139,13 @@ pub struct Attempt {
 enum Stage {
     Menu,
     Passphrase { account: String, typed: String },
+    /// A broker process: the key of the account that was chosen is
+    /// locked, and the terminal is asked for what it keeps for it (`told`:
+    /// it has been asked). Its answer ([`SignIn::lent`]) opens the key, or
+    /// the passphrase is asked for.
+    Asking { account: String, since: Instant, told: bool },
     /// Account, file, passphrase; and which is typed into.
     KeyFile { fields: [String; 3], focus: usize },
-    /// The passphrase a key from the browser will be kept under.
-    Keep { typed: String },
     /// The link and the code are shown; the listener waits for the page.
     Waiting(Box<Handoff>),
     /// The page could not reach this terminal: its text is pasted here.
@@ -97,6 +153,8 @@ enum Stage {
     Working(Attempt),
 }
 
+/// The sign-in screen. NEVER `Debug`: it holds passphrases (the given
+/// one, the kept ones, a hand-off's): `crate::keep::never_debug`.
 pub struct SignIn {
     accounts: Vec<String>,
     user: String,
@@ -104,6 +162,15 @@ pub struct SignIn {
     stage: Stage,
     selected: usize,
     message: String,
+    /// The passphrase given beforehand (`$CLPSI_PASSPHRASE` of the process
+    /// at the terminal): the one a key from the browser is kept under.
+    given: Option<String>,
+    /// What this process knows of the passphrases clpsi keeps, and
+    /// whether it can keep one.
+    kept: Kept,
+    /// The key of the attempt in work was put under a passphrase clpsi
+    /// made, and who wrote that passphrase down.
+    wrote: Option<Wrote>,
     pub attempt: Option<Attempt>,
     /// Shown because the signed-in account's key was replaced: the screen
     /// says so, and signing in again as the SAME account is what it is for.
@@ -143,6 +210,9 @@ impl SignIn {
             stage: Stage::Menu,
             selected: 0,
             message: String::new(),
+            given: None,
+            kept: Kept::Nothing,
+            wrote: None,
             attempt: None,
             again: false,
             network: String::new(),
@@ -156,6 +226,18 @@ impl SignIn {
     /// `root`: the network's root as a browser names it (with the port,
     /// where the node's address has one): what the sign-in page's link is
     /// built on.
+    /// The passphrase the terminal's process was given beforehand, if any.
+    pub fn given(mut self, passphrase: Option<String>) -> SignIn {
+        self.given = passphrase;
+        self
+    }
+
+    /// What this process knows of kept passphrases ([`crate::keep`]).
+    pub fn keeping(mut self, kept: Kept) -> SignIn {
+        self.kept = kept;
+        self
+    }
+
     pub fn at(mut self, root: &str) -> SignIn {
         self.root = root.to_string();
         self
@@ -177,18 +259,29 @@ impl SignIn {
         entries
     }
 
-    /// The browser hand-off: first the passphrase the key will be kept
-    /// under (it is this terminal's, not the account's), then the link.
+    /// The browser hand-off: the link, at once. The passphrase the key
+    /// will be kept under is this terminal's, not the account's, and
+    /// nobody is asked for it: the one given beforehand, else one clpsi
+    /// makes now and keeps when the key arrives.
     fn browser(&mut self, _vault: &VaultClient) {
-        match std::env::var("CLPSI_PASSPHRASE") {
-            Ok(passphrase) => self.offer(passphrase),
-            Err(_) => self.stage = Stage::Keep { typed: String::new() },
+        if let Some(passphrase) = self.given.clone() {
+            return self.offer(passphrase, false, false);
+        }
+        match self.kept.fresh() {
+            Ok(Some((passphrase, in_file))) => self.offer(passphrase, true, in_file),
+            // A broker process whose terminal lent it none (the channel
+            // between them is not the user's alone, so no passphrase
+            // crosses it).
+            Ok(None) => {
+                self.message = "This terminal cannot keep a key from the browser through its broker process (the channel to it is not yours alone). Leave, and run `clpsi --private`.".to_string()
+            }
+            Err(error) => self.message = format!("{error:#}"),
         }
     }
 
     /// Makes the one-time key, listens on 127.0.0.1 and shows the link.
     /// Where it cannot listen, the text to paste is the way.
-    fn offer(&mut self, passphrase: String) {
+    fn offer(&mut self, passphrase: String, clpsi_made: bool, in_file: bool) {
         let port = std::env::var("CLPSI_SIGNIN_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(0);
         let started = Instant::now();
         let deadline = started + seconds("CLPSI_SIGNIN_TIMEOUT_S", 300);
@@ -225,12 +318,12 @@ impl SignIn {
         match listener {
             Ok(listener) => {
                 open_in_browser(&link);
-                self.stage = Stage::Waiting(Box::new(Handoff { offer, listener: Some(listener), link, started, deadline, passphrase }));
+                self.stage = Stage::Waiting(Box::new(Handoff { offer, listener: Some(listener), link, started, deadline, passphrase, made: clpsi_made, in_file }));
             }
             Err(error) => {
                 // Nothing can be delivered here: the page will show its text.
                 self.message = format!("{error:#} Open the address in your browser and paste the response it shows.");
-                self.stage = Stage::Paste { handoff: Box::new(Handoff { offer, listener: None, link, started, deadline, passphrase }), typed: String::new() };
+                self.stage = Stage::Paste { handoff: Box::new(Handoff { offer, listener: None, link, started, deadline, passphrase, made: clpsi_made, in_file }), typed: String::new() };
             }
         }
     }
@@ -241,11 +334,20 @@ impl SignIn {
     pub fn poll(&mut self, vault: &VaultClient) -> bool {
         let delivery = match &self.stage {
             Stage::Waiting(handoff) | Stage::Paste { handoff, .. } => handoff.listener.as_ref().and_then(|l| l.deliveries.try_recv().ok()),
+            Stage::Asking { .. } => None,
             _ => return false,
         };
         if let Some(delivery) = delivery {
             self.take(&delivery.sealed.clone(), Some(delivery.verdict), vault);
             return true;
+        }
+        if let Stage::Asking { account, since, told: true } = &self.stage {
+            // The terminal did not answer (an older clpsi): the user is asked.
+            if since.elapsed() >= ASK_WAIT {
+                self.stage = Stage::Passphrase { account: account.clone(), typed: String::new() };
+                return true;
+            }
+            return false;
         }
         if let Stage::Waiting(handoff) = &self.stage {
             if Instant::now() >= handoff.deadline {
@@ -264,9 +366,9 @@ impl SignIn {
     /// or pasted: opened, checked, the key put in the vault, and the node
     /// asked whether it is the account's.
     fn take(&mut self, sealed: &str, verdict: Option<mpsc::Sender<std::result::Result<(String, String), String>>>, vault: &VaultClient) {
-        let (record, passphrase) = {
+        let (record, passphrase, made) = {
             let (Stage::Waiting(handoff) | Stage::Paste { handoff, .. }) = &self.stage else { return };
-            (handoff.offer.open(sealed), handoff.passphrase.clone())
+            (handoff.offer.open(sealed), handoff.passphrase.clone(), handoff.made)
         };
         let refuse = |verdict: &Option<mpsc::Sender<_>>, why: &str| {
             if let Some(verdict) = verdict {
@@ -291,12 +393,32 @@ impl SignIn {
             if vault.names().unwrap_or_default().iter().any(|name| *name == record.account) {
                 vault.put_aside(&record.account)?;
             }
-            vault.import(&record.account, &record.private_key, &passphrase).map(|_| ())
+            // A passphrase clpsi made is kept BEFORE the key is put under
+            // it: there is no moment in which the key is under a
+            // passphrase nobody has. (In a broker process the terminal
+            // keeps it, when it is told: `Wrote::Terminal`.) A given
+            // passphrase is not kept, and what was kept for a key of that
+            // name before is of no use any more.
+            let wrote = match made {
+                true => Some(self.kept.keep(&record.account, &passphrase)?),
+                false => {
+                    self.kept.forget(&record.account);
+                    None
+                }
+            };
+            if let Err(error) = vault.import(&record.account, &record.private_key, &passphrase) {
+                if matches!(wrote, Some(Wrote::Here(_))) {
+                    self.kept.forget(&record.account);
+                }
+                return Err(error);
+            }
+            Ok(wrote)
         });
         // The one-time key is of no more use, whatever comes: it goes with the stage.
         self.stage = Stage::Menu;
         match checked {
-            Ok(()) => {
+            Ok(wrote) => {
+                self.wrote = wrote;
                 self.verdict = verdict;
                 if !self.accounts.contains(&record.account) {
                     self.accounts.push(record.account.clone());
@@ -307,6 +429,34 @@ impl SignIn {
                 self.message = format!("{error:#}");
                 refuse(&verdict, &self.message);
             }
+        }
+    }
+
+    /// For a broker process: the key whose kept passphrase its terminal
+    /// is to be asked for now, once ([`Stage::Asking`]).
+    pub fn wanted(&mut self) -> Option<String> {
+        match &mut self.stage {
+            Stage::Asking { account, since, told } if !*told => {
+                *told = true;
+                *since = Instant::now();
+                Some(account.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// The terminal's answer: what it keeps for the key `name`. Tried on
+    /// the key at once and held nowhere; where it opens the key the
+    /// sign-in goes on, else the passphrase is asked for.
+    pub fn lent(&mut self, name: &str, passphrases: &[String], vault: &VaultClient) {
+        let Stage::Asking { account, .. } = &self.stage else { return };
+        if account != name {
+            return;
+        }
+        let account = account.clone();
+        match crate::keep::unlock_with(vault, &account, passphrases) {
+            true => self.try_with(Attempt { account: account.clone(), key: account, imported: false }),
+            false => self.stage = Stage::Passphrase { account, typed: String::new() },
         }
     }
 
@@ -335,6 +485,12 @@ impl SignIn {
         if !self.then.is_empty() {
             *THEN.lock().unwrap() = Some(self.then.clone());
         }
+        // For the terminal's process, once this session is over.
+        match self.wrote.take() {
+            Some(Wrote::Terminal) => set_lent_used(),
+            Some(Wrote::Here(Place::File)) => set_in_file(),
+            Some(Wrote::Here(Place::System)) | None => {}
+        }
     }
 
     /// The node refused (or could not be asked): said, and back to the list.
@@ -344,11 +500,16 @@ impl SignIn {
         }
         if let Stage::Working(attempt) = &self.stage {
             if attempt.imported {
-                // Not that account's key: it does not stay under its name.
+                // Not that account's key: it does not stay under its name,
+                // and neither does a passphrase clpsi kept for it.
                 let _ = vault.put_aside(&attempt.key);
+                if matches!(self.wrote, Some(Wrote::Here(_))) {
+                    self.kept.forget(&attempt.key);
+                }
                 self.accounts.retain(|a| *a != attempt.key);
             }
         }
+        self.wrote = None;
         self.message = error;
         self.stage = Stage::Menu;
     }
@@ -364,16 +525,11 @@ impl SignIn {
         };
         match &mut self.stage {
             Stage::Working(_) => {}
-            Stage::Keep { typed: text } => match code {
-                "Esc" => self.stage = Stage::Menu,
-                "Enter" if text.is_empty() => self.message = "A passphrase to keep the key under is needed.".to_string(),
-                "Enter" => {
-                    let passphrase = std::mem::take(text);
-                    self.message.clear();
-                    self.offer(passphrase);
+            Stage::Asking { .. } => {
+                if code == "Esc" {
+                    self.stage = Stage::Menu;
                 }
-                _ => typed(text),
-            },
+            }
             Stage::Waiting(handoff) => match code {
                 "Esc" => {
                     self.message = "The sign-in was cancelled.".to_string();
@@ -426,8 +582,16 @@ impl SignIn {
                             self.stage = Stage::KeyFile { fields: Default::default(), focus: 0 };
                         } else {
                             let account = self.accounts[self.selected - 1].clone();
-                            if vault.is_unlocked(&account) {
+                            // Locked: the passphrase clpsi keeps for it is
+                            // tried, silently; only where there is none, or
+                            // it does not open the key, is one asked for.
+                            if vault.is_unlocked(&account) || crate::keep::unlock_with(vault, &account, &self.kept.of(&account)) {
                                 self.try_with(Attempt { account: account.clone(), key: account, imported: false });
+                            } else if self.kept.asks(&account) {
+                                // A broker process was lent the passphrase
+                                // of its session's key only: for this key
+                                // it asks its terminal, now.
+                                self.stage = Stage::Asking { account, since: Instant::now(), told: false };
                             } else {
                                 self.stage = Stage::Passphrase { account, typed: String::new() };
                             }
@@ -477,10 +641,10 @@ impl SignIn {
             Stage::Menu => "↑↓ and Enter: choose   Esc back",
             Stage::Passphrase { .. } => "Enter: unlock and sign in   Esc back",
             Stage::KeyFile { .. } => "Tab next field   Enter next, and on the last: sign in   Esc back",
-            Stage::Keep { .. } => "Enter: go on   Esc back",
             Stage::Waiting(_) => "waiting for your browser…   Esc cancels",
             Stage::Paste { .. } => "Enter: sign in with the pasted response   Esc cancels",
             Stage::Working(_) => "asking the network…",
+            Stage::Asking { .. } => "opening the key…   Esc back",
         }
     }
 
@@ -502,7 +666,7 @@ impl SignIn {
         line(2, who, 9, 0);
         let mut y = 4;
         match &self.stage {
-            Stage::Menu | Stage::Working(_) => {
+            Stage::Menu | Stage::Working(_) | Stage::Asking { .. } => {
                 for (i, entry) in self.entries().into_iter().enumerate() {
                     let mark = if i == self.selected { "▸" } else { " " };
                     // A row can be pointed at: it is chosen, as Enter on it.
@@ -512,15 +676,6 @@ impl SignIn {
                 }
                 y += 1;
                 line(y, "A key never leaves this terminal's vault; no app sees it, or your passphrase.".to_string(), 9, 0);
-            }
-            Stage::Keep { typed } => {
-                line(y, "Sign in with your browser   (accounts made with a passkey)".to_string(), 0, term::style::BOLD);
-                line(y + 2, "The account's key will be kept in this terminal's vault. A passphrase to keep it under".to_string(), 0, 0);
-                line(y + 3, "(this terminal's own: not your passkey, and nothing the browser knows):".to_string(), 0, 0);
-                let stars = "•".repeat(typed.chars().count());
-                cursor = Some((4 + stars.chars().count() as u16, y + 4));
-                line(y + 4, format!("  {stars}"), 0, 0);
-                y += 5;
             }
             Stage::Waiting(handoff) => {
                 line(y, "Sign in with your browser   (accounts made with a passkey)".to_string(), 0, term::style::BOLD);
@@ -543,6 +698,14 @@ impl SignIn {
                 }
                 line(y + 5, "On a remote shell, a key file works meanwhile: Esc, then \"I have a key file\".".to_string(), 9, 0);
                 y += 6;
+                if handoff.made && handoff.in_file {
+                    // Where the passphrase clpsi makes will rest: said, plainly.
+                    y += 1;
+                    for row in wrapped(crate::keep::FILE_NOTICE, (cols as usize).saturating_sub(4).max(20)) {
+                        line(y, row, 11, 0);
+                        y += 1;
+                    }
+                }
             }
             Stage::Paste { handoff, typed } => {
                 line(y, "Paste the response".to_string(), 0, term::style::BOLD);
@@ -588,6 +751,21 @@ impl SignIn {
         }
         term::Frame { cols, rows, runs, cursor, hits: Some(hits).filter(|hits| !hits.is_empty()) }
     }
+}
+
+/// A sentence in rows of at most `width` characters, broken between words.
+fn wrapped(text: &str, width: usize) -> Vec<String> {
+    let mut rows: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match rows.last_mut() {
+            Some(row) if row.chars().count() + 1 + word.chars().count() <= width => {
+                row.push(' ');
+                row.push_str(word);
+            }
+            _ => rows.push(word.to_string()),
+        }
+    }
+    rows
 }
 
 /// Takes a key file into the vault under the account's name.

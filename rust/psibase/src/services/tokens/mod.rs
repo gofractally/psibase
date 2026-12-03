@@ -1,25 +1,14 @@
-pub mod decimal;
-pub mod precision;
-pub mod quantity;
-
-pub use decimal::Decimal;
-pub use precision::Precision;
-pub use quantity::Quantity;
+// The shared types live in `services::token_types`. They are re-exported
+// here for ONE landing only, for the code that still names this module and
+// leaves the build with it (gofractally/psibase#2375, step 3). Nothing new
+// imports them from here.
+pub use crate::services::token_types::{
+    decimal, precision, quantity, Decimal, Precision, Quantity, TokensError, TID,
+};
 
 use async_graphql::{InputObject, SimpleObject};
-use custom_error::custom_error;
-
-
 
 use crate::AccountNumber;
-
-custom_error! { pub TokensError
-    InvalidNumber = "Invalid Number",
-    PrecisionOverflow = "Precision overflow",
-    Overflow = "Overflow",
-}
-
-pub type TID = u32;
 
 #[derive(
     Debug,

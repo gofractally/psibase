@@ -3,20 +3,25 @@ import { describe, expect, it } from "vitest";
 import { describeActivity } from "./activity";
 import {
     byteLength,
+    commaHint,
     exampleAmount,
     formatAmount,
     fromUnits,
     isZero,
     largestAmount,
     normalizeAmount,
+    notAnAmount,
+    plainAmount,
     sumAmounts,
     toUnits,
 } from "./decimal";
 import { activityChanged, mergeHead, readUntilAt } from "./history-merge";
 import {
     buildRequestLink,
+    custodyLink,
     daysText,
     invoiceReturn,
+    parseCustody,
     parseInvoice,
     parsePermissionRequest,
     parseRequest,
@@ -40,6 +45,40 @@ describe("amounts", () => {
         expect(toUnits(".5", 1)).toBe(5n);
         expect(toUnits("7", 0)).toBe(7n);
         expect(toUnits("7.", 0)).toBe(7n);
+        expect(toUnits("1,000.5", 2)).toBe(100050n);
+        expect(toUnits("12,345,678", 0)).toBe(12345678n);
+    });
+
+    it("never reads a comma as anything but a thousands separator", () => {
+        // A keyboard that writes decimals with a comma: not fifteen.
+        expect(toUnits("1,5", 4)).toBeNull();
+        expect(toUnits(",5", 4)).toBeNull();
+        expect(toUnits("1,0000", 4)).toBeNull();
+        expect(toUnits("1,000,", 4)).toBeNull();
+        expect(toUnits("1000,000", 4)).toBeNull();
+        expect(toUnits("1.000,5", 4)).toBeNull();
+        expect(toUnits("1.5,000", 4)).toBeNull();
+        expect(normalizeAmount("1,5", 4)).toBeNull();
+        expect(commaHint("1,5")).toMatch(/comma only groups thousands/);
+        expect(commaHint("1,000.5")).toBeNull();
+        expect(commaHint("1.5")).toBeNull();
+        expect(notAnAmount("1,5", 4)).toMatch(/comma/);
+        expect(notAnAmount("x", 4)).toBe(
+            "Enter a number with at most 4 decimal places.",
+        );
+        expect(notAnAmount("x", 0)).toBe("Enter a whole number.");
+        expect(notAnAmount("x")).toBe("Enter a number.");
+    });
+
+    it("reads an amount for a token whose decimal places are not known", () => {
+        expect(plainAmount(".1")).toBe("0.1");
+        expect(plainAmount("1.")).toBe("1");
+        expect(plainAmount(" 1,000.50 ")).toBe("1000.50");
+        expect(plainAmount("12")).toBe("12");
+        expect(plainAmount(".")).toBeNull();
+        expect(plainAmount("")).toBeNull();
+        expect(plainAmount("1,5")).toBeNull();
+        expect(plainAmount("lots")).toBeNull();
     });
 
     it("refuses what the token cannot hold", () => {
@@ -110,6 +149,20 @@ describe("payment request links", () => {
             amount: "1.50",
             memo: "lunch & coffee",
         });
+    });
+
+    it("takes an amount written without the zero before the point", () => {
+        const amount = (text: string) =>
+            parseRequest(new URLSearchParams({ amount: text })).amount;
+        expect(amount(".1")).toBe("0.1");
+        expect(amount(".0500")).toBe("0.0500");
+        expect(amount("0.1")).toBe("0.1");
+        expect(amount("12")).toBe("12");
+        // Not amounts: a point alone, nothing after the point, two points.
+        expect(amount(".")).toBeUndefined();
+        expect(amount("1.")).toBeUndefined();
+        expect(amount("1..2")).toBeUndefined();
+        expect(amount(".1.2")).toBeUndefined();
     });
 
     it("drops what does not have the right form", () => {
@@ -808,5 +861,123 @@ describe("a history list catching up with what the wallet showed", () => {
             },
         );
         expect({ reads, waited }).toEqual({ reads: 1, waited: [400] });
+    });
+});
+
+describe("a deposit with a custodian, or a withdrawal from one", () => {
+    const ROOT = "psibase.localhost:8080";
+    const read = (query: string) =>
+        parseCustody(new URLSearchParams(query), ROOT);
+
+    it("says who holds it, in which of its holdings, and which token; the amount is a suggestion", () => {
+        expect(read("custodian=exchange&kind=16&token=3&amount=12.50")).toEqual(
+            {
+                request: {
+                    custodian: "exchange",
+                    kind: 16,
+                    token: 3,
+                    symbol: undefined,
+                    amount: "12.50",
+                },
+            },
+        );
+        // Without an amount the user types one; a token by its symbol.
+        const bare = read("custodian=exchange&kind=255&token=CFE");
+        expect("request" in bare && bare.request).toEqual({
+            custodian: "exchange",
+            kind: 255,
+            token: undefined,
+            symbol: "cfe",
+            amount: undefined,
+        });
+        // An amount that is not one is dropped, not shown.
+        const odd = read("custodian=exchange&kind=16&token=3&amount=1e9");
+        expect("request" in odd && odd.request.amount).toBeUndefined();
+    });
+
+    it("reads nothing else from the address: no memo, no tag, nobody else to hold it for", () => {
+        const got = read(
+            "custodian=exchange&kind=16&token=3&memo=hello&tag=000000000000000000000000000000a7&beneficiary=mallory&to=mallory",
+        );
+        expect(got).toEqual({
+            request: {
+                custodian: "exchange",
+                kind: 16,
+                token: 3,
+                symbol: undefined,
+                amount: undefined,
+            },
+        });
+    });
+
+    it("is not one without a custodian, one of its holdings and a token", () => {
+        expect(read("kind=16&token=3")).toEqual({
+            problem: "It does not say who holds it.",
+        });
+        expect(read("custodian=NOT+AN+ACCOUNT&kind=16&token=3")).toEqual({
+            problem: "It does not say who holds it.",
+        });
+        for (const kind of ["", "x", "016", "256", "1000", "-1", "16.0"]) {
+            expect(
+                read(`custodian=exchange&kind=${kind}&token=3`),
+                kind,
+            ).toEqual({ problem: "It does not say in which of its holdings." });
+        }
+        expect(read("custodian=exchange&kind=16")).toEqual({
+            problem: "It does not say which token.",
+        });
+    });
+
+    it("refuses the network's own holdings: a transfer that waits, fuel, anything below a custodian's types", () => {
+        for (const kind of [0, 1, 2, 15]) {
+            const got = read(`custodian=exchange&kind=${kind}&token=3`);
+            expect("problem" in got && got.problem, String(kind)).toMatch(
+                /not a custodian's/,
+            );
+        }
+    });
+
+    it("goes back only to the site of the custodian", () => {
+        const back = (address: string) => {
+            const got = read(
+                `custodian=exchange&kind=16&token=3&return=${encodeURIComponent(address)}`,
+            );
+            if (!("request" in got)) throw new Error("not read");
+            return got.request;
+        };
+        const ok = back(`https://exchange.${ROOT}/market/7`);
+        expect(ok.returnTo).toBe(`https://exchange.${ROOT}/market/7`);
+        for (const elsewhere of [
+            `https://otherapp.${ROOT}/market/7`,
+            `https://exchange.${ROOT}.evil.example/`,
+            `http://exchange.${ROOT}/`,
+            "javascript:alert(1)",
+            "/market/7",
+        ]) {
+            const refused = back(elsewhere);
+            expect(refused.returnTo, elsewhere).toBeUndefined();
+            expect(refused.refusedReturn, elsewhere).toBe(elsewhere);
+        }
+        expect(
+            invoiceReturn(`https://exchange.${ROOT}/market/7`, "deposited"),
+        ).toBe(`https://exchange.${ROOT}/market/7?status=deposited`);
+    });
+
+    it("is linked to from the wallet's own list by the same address it reads", () => {
+        const link = custodyLink("withdraw", {
+            custodian: "exchange",
+            kind: 16,
+            tokenId: 3,
+        });
+        expect(link).toBe("/withdraw?custodian=exchange&kind=16&token=3");
+        expect(read(link.slice(link.indexOf("?") + 1))).toEqual({
+            request: {
+                custodian: "exchange",
+                kind: 16,
+                token: 3,
+                symbol: undefined,
+                amount: undefined,
+            },
+        });
     });
 });

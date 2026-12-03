@@ -71,7 +71,7 @@ pub mod service {
     use crate::tables::tables::*;
     use crate::Address;
     use psibase::services::events;
-    use psibase::services::tokens::{Precision, Quantity};
+    use psibase::services::token_types::{Precision, Quantity};
     use psibase::*;
     use tokens2_core::actions::{execute, Action};
     use tokens2_core::ledger::{Addr, IconType, Ledger};
@@ -95,6 +95,29 @@ pub mod service {
             Some(addr) => addr,
             None => abort_message(Error::BadAddress.message()),
         }
+    }
+
+    /// What is at an address of a token, for whoever may know: an
+    /// account's own balance for the account, an escrow for its trustee
+    /// and its beneficiary, and either for the token's owner (who can
+    /// recall it). Anybody else is refused. The one check behind
+    /// `getBalance` and `getEscrow`.
+    fn held_at(token_id: u32, a: &Addr) -> Quantity {
+        let chain = reading();
+        let sender = get_sender().value;
+        // `nft` is asked who owns the token only for a caller that is
+        // neither party: a trustee reading what it holds (an exchange
+        // does, in every one of its actions) pays for no call into `nft`.
+        if sender != a.trustee
+            && sender != a.beneficiary
+            && chain.token(token_id).and_then(|t| chain.nft_owner(t.nft)) != Some(sender)
+        {
+            abort_message(Error::Unauthorized.message());
+        }
+        if a.is_own() {
+            return chain.record(a.trustee, token_id).map_or(0, |r| r.own).into();
+        }
+        tokens2_core::ledger::escrow_at(&chain, token_id, a).map_or(0, |r| r.amount).into()
     }
 
     /// Declares the indexes of the stored history. Run once at install.
@@ -265,27 +288,20 @@ pub mod service {
         TokenTable::read().get_index_pk().get(&token_id)
     }
 
-    /// What `account` can spend itself.
+    /// What `account` can spend itself. For the account and the token's
+    /// owner; nobody else is told. (What a wallet shows of a balance comes
+    /// from the query service, which asks who is asking; an action that
+    /// answered anybody was that same balance one push away.)
     #[action]
     fn getBalance(token_id: u32, account: AccountNumber) -> Quantity {
-        reading().record(account.value, token_id).map_or(0, |r| r.own).into()
+        held_at(token_id, &Addr::own(account.value))
     }
 
     /// What is in an escrow. For its trustee, its beneficiary and the
     /// token's owner; nobody else is told.
     #[action]
     fn getEscrow(token_id: u32, address: Address) -> Quantity {
-        let chain = reading();
-        let a = addr(&address);
-        let sender = get_sender().value;
-        let owner = chain.token(token_id).and_then(|t| chain.nft_owner(t.nft));
-        if sender != a.trustee && sender != a.beneficiary && owner != Some(sender) {
-            abort_message(Error::Unauthorized.message());
-        }
-        if a.is_own() {
-            return chain.record(a.trustee, token_id).map_or(0, |r| r.own).into();
-        }
-        tokens2_core::ledger::escrow_at(&chain, token_id, &a).map_or(0, |r| r.amount).into()
+        held_at(token_id, &addr(&address))
     }
 
     /// What `account` offers as a trustee for a type of escrow in a

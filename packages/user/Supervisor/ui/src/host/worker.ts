@@ -2,11 +2,16 @@
 // PLAN A: the host of client plugins in a SharedWorker of the supervisor's
 // origin, one per user and chain (the worker's name), shared by every tab of
 // that user: one set of plugins, one event socket. See remote.ts.
-import { makeDeps } from "./deps";
+import { loadBroker, makeDeps } from "./deps";
 import { ClientHost } from "./host";
 import { APP_PLACEHOLDER, type FromHost, type ToHost, serveHost } from "./remote";
 
 declare const self: SharedWorkerGlobalScope;
+
+// The broker is asked for before anybody has connected: it is this origin's
+// own file and the same for every user, and what a frame says first (who the
+// user is, their token) is not needed to fetch it.
+void loadBroker(new URL("/supervisor.wasm", self.location.href).href).catch(() => undefined);
 
 const connect = serveHost(
     async (hello, services) =>

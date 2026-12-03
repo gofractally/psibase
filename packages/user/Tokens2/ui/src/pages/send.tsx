@@ -7,7 +7,13 @@ import { TokenSelect } from "@/components/token-select";
 
 import { useFoundToken } from "@/hooks/use-tokens";
 import { useWallet } from "@/hooks/use-wallet";
-import { formatAmount, isZero, normalizeAmount, toUnits } from "@/lib/decimal";
+import {
+    formatAmount,
+    isZero,
+    normalizeAmount,
+    notAnAmount,
+    toUnits,
+} from "@/lib/decimal";
 import { parseRequest } from "@/lib/request-link";
 import { ACCOUNT_PATTERN, spendable, tokenName, tokenOf } from "@/lib/wallet";
 
@@ -87,10 +93,7 @@ export const Send = () => {
     let amountError: string | null = null;
     if (holds && amount.trim() !== "") {
         if (normalized === null) {
-            amountError =
-                precision === 0
-                    ? "Enter a whole number."
-                    : `Enter a number with at most ${precision} decimal places.`;
+            amountError = notAnAmount(amount, precision);
         } else if (isZero(normalized)) {
             amountError = "Enter more than zero.";
         } else if (

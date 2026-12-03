@@ -10,6 +10,7 @@
 #include <psibase/schema.hpp>
 #include <psio/reflect.hpp>
 #include <span>
+#include <string>
 #include <vector>
 
 namespace UserService
@@ -54,6 +55,9 @@ namespace UserService
    // - 0x80 | first << 4 | second: the index over two columns, `first`
    //   one of the event's first 7 and `second` one of its first 16
    //   (Events::addCompositeIndex)
+   // - 0xf0 | slot (slot below 15): the index of one member of a column
+   //   group (Events::addGroupIndex). Its columns are not in the byte:
+   //   they are in the event's SecondaryIndexRecord::groups.
    // Within the keys of one value of its columns an index has the rows in
    // their order.
    struct SecondaryIndexInfo
@@ -67,7 +71,16 @@ namespace UserService
       {
          return {static_cast<std::uint8_t>(0x80 | (first << 4) | second)};
       }
-      constexpr bool isComposite() const { return indexNum >= 0x80 && indexNum != 0xff; }
+      static constexpr std::uint8_t tupleBase          = 0xf0;
+      static constexpr std::uint8_t maxTupleSlots      = 15;
+      static constexpr SecondaryIndexInfo tuple(std::uint8_t slot)
+      {
+         return {static_cast<std::uint8_t>(tupleBase | slot)};
+      }
+      constexpr bool isComposite() const { return indexNum >= 0x80 && indexNum < tupleBase; }
+      // The index of a member of a column group
+      constexpr bool         isTuple() const { return indexNum >= tupleBase && indexNum != 0xff; }
+      constexpr std::uint8_t slot() const { return indexNum & 15; }
       // The columns of an index over two
       constexpr std::uint8_t first() const { return (indexNum >> 4) & 7; }
       constexpr std::uint8_t second() const { return indexNum & 15; }
@@ -79,7 +92,8 @@ namespace UserService
          const std::uint8_t* end() const { return values + count; }
          std::size_t         size() const { return count; }
       };
-      // The columns whose values are in the index's keys, in their order
+      // The columns whose values are in the index's keys, in their order.
+      // (Not to be asked of a group member's index: indexColumns.)
       constexpr Columns columns() const
       {
          if (indexNum == 0xffu)
@@ -104,17 +118,64 @@ namespace UserService
    };
    PSIO_REFLECT(SecondaryIndexInfo, indexNum)
 
+   // A column group (Events::addGroupIndex): a name for "any of these
+   // tuples of columns", and one more column. Member i has the index
+   // SecondaryIndexInfo::tuple(firstSlot + i), whose keys are the values of
+   // the member's columns, then `second`'s, then the row.
+   struct ColumnGroup
+   {
+      std::string                            name;
+      std::uint8_t                           second = 0;
+      std::vector<std::vector<std::uint8_t>> members;
+      std::uint8_t                           firstSlot = 0;
+
+      static constexpr std::size_t maxMembers    = 4;
+      static constexpr std::size_t maxComponents = 6;
+      static constexpr std::size_t maxNameSize   = 32;
+      // The most bytes the values of a member's columns and of `second`
+      // have in a key. (A key of the node is at most 128 bytes; before
+      // them are 28 of the table and the index, after them 8 of the row.)
+      // A row with more is not in that member's index, and a query for a
+      // value with more is refused: no query that is answered misses a row.
+      static constexpr std::size_t maxKeySize = 88;
+
+      friend bool operator==(const ColumnGroup&, const ColumnGroup&) = default;
+   };
+   PSIO_REFLECT(ColumnGroup, name, second, members, firstSlot)
+
    struct SecondaryIndexRecord
    {
       EventDb                         db;
       psibase::AccountNumber          service;
       psibase::MethodNumber           event;
       std::vector<SecondaryIndexInfo> indexes;
+      std::vector<ColumnGroup>        groups;
+
+      // The columns whose values are in the keys of one of the event's
+      // indexes, in their order. (None for a group member's index whose
+      // group is not known: nothing is written to it.)
+      std::vector<std::uint8_t> indexColumns(SecondaryIndexInfo info) const
+      {
+         if (!info.isTuple())
+         {
+            auto columns = info.columns();
+            return {columns.begin(), columns.end()};
+         }
+         for (const auto& group : groups)
+            if (info.slot() >= group.firstSlot &&
+                info.slot() < group.firstSlot + group.members.size())
+            {
+               auto result = group.members[info.slot() - group.firstSlot];
+               result.push_back(group.second);
+               return result;
+            }
+         return {};
+      }
       using PrimaryKey = psibase::CompositeKey<&SecondaryIndexRecord::db,
                                                &SecondaryIndexRecord::service,
                                                &SecondaryIndexRecord::event>;
    };
-   PSIO_REFLECT(SecondaryIndexRecord, db, service, event, indexes);
+   PSIO_REFLECT(SecondaryIndexRecord, db, service, event, indexes, groups);
 
    // The queue of indexes being added or removed
    struct PendingIndexRecord

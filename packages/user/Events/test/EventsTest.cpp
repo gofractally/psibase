@@ -2,6 +2,7 @@
 #include <services/user/REvents.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <functional>
 #include <iomanip>
 #include <services/system/HttpServer.hpp>
@@ -1227,4 +1228,475 @@ TEST_CASE("events: a block with very many history events is indexed")
    REQUIRE(two.status == HttpStatus::ok);
    CHECK(memos(two) == std::vector<std::string>{"10078", "77"});
    CHECK(two.visited == 2);
+}
+
+// ---- a column group: any of several tuples of columns ----
+//
+// tokens2's activity has the address funds left in four columns and the
+// address they are at now in four others. The history of ONE address in one
+// token is a group of the two tuples with the token as its second column
+// (Events::addGroupIndex): read from the two members' indexes, merged.
+namespace
+{
+   using EscrowRow = TestService::EscrowRow;
+   using Address   = TestService::Address;
+   Address fromOf(const EscrowRow& row) { return {row.a, row.b, row.from_kind, row.from_tag}; }
+   Address toOf(const EscrowRow& row) { return {row.c, row.d, row.to_kind, row.to_tag}; }
+   template <typename F>
+   std::vector<std::string> expectedEscrow(bool descending, std::size_t limit, F&& keep)
+   {
+      const auto               n = TestService::escrowRows;
+      std::vector<std::string> result;
+      for (std::uint32_t k = 0; k < n && result.size() < limit; ++k)
+      {
+         const auto row = TestService::escrowRow(descending ? n - 1 - k : k);
+         if (keep(row))
+            result.push_back(row.memo);
+      }
+      return result;
+   }
+   auto at(const Address& address, std::uint32_t token)
+   {
+      return [=](const EscrowRow& row)
+      { return row.token_id == token && (fromOf(row) == address || toOf(row) == address); };
+   }
+   // The condition, with the values written out
+   std::string whereAddress(const Address& address, const std::string& token)
+   {
+      return "any_address_0 = '" + address.trustee.str() + "' AND any_address_1 = '" +
+             address.beneficiary.str() + "' AND any_address_2 = " + std::to_string(address.kind) +
+             " AND any_address_3 = '" + address.tag + "' AND token_id = " + token;
+   }
+   bool refused(const Asked& asked, std::string_view words)
+   {
+      return asked.status != HttpStatus::ok && asked.body.find(words) != std::string::npos;
+   }
+   using Members = std::vector<std::vector<std::uint16_t>>;
+   const Members addressMembers{{2, 3, 6, 8}, {4, 5, 7, 9}};
+   void fillEscrow(DefaultTestChain& chain, auto& testService)
+   {
+      const std::uint32_t n = TestService::escrowRows;
+      for (std::uint32_t first = 0; first < n; first += 4000)
+      {
+         expect(testService.template to<TestService>()
+                    .fillEscrow(first, std::min<std::uint32_t>(4000, n - first))
+                    .trace());
+         chain.finishBlock();
+      }
+   }
+}  // namespace
+
+TEST_CASE("events: one address of a table with two is read from a group's indexes")
+{
+   DefaultTestChain chain;
+   auto testService = chain.from(chain.addService<TestService>("Events-TestService.wasm"));
+   expect(testService.to<Packages>().setSchema(ServiceSchema::make<TestService>()).trace());
+   const MethodNumber escrow{"escrow"};
+   auto declare = [&](std::string name, Members members,
+                      std::uint8_t second)
+   {
+      return testService.to<Events>().addGroupIndex(EventDb::historyEvent, TestService::service,
+                                                    escrow, std::move(name), std::move(members),
+                                                    second);
+   };
+   // What is no group
+   CHECK(declare("Any", addressMembers, 0).failed("A group's name"));
+   CHECK(declare("any_account", addressMembers, 0).failed("any_account is not a group's name"));
+   CHECK(declare("from", addressMembers, 0).failed("The event has a column named"));
+   CHECK(declare("g", {}, 0).failed("from 1 to 4 members"));
+   CHECK(declare("g", {{2}, {3}, {4}, {5}, {6}}, 0).failed("from 1 to 4 members"));
+   CHECK(declare("g", {{}}, 0).failed("from 1 to 6 columns"));
+   CHECK(declare("g", {{2, 3, 4, 5, 6, 7, 8}}, 0).failed("from 1 to 6 columns"));
+   CHECK(declare("g", {{2, 3}, {4}}, 0).failed("of one length"));
+   CHECK(declare("g", {{2, 12}}, 0).failed("Unknown column 12: the event has 12"));
+   CHECK(declare("g", {{2, 300}}, 0).failed("Unknown column 300"));
+   CHECK(declare("g", {{2, 3}}, 12).failed("Unknown column"));
+   CHECK(declare("g", {{2, 0}}, 0).failed("in none of its members"));
+   CHECK(declare("g", {{2, 2}}, 0).failed("a column twice"));
+   CHECK(declare("g", {{2, 3}, {2, 3}}, 0).failed("a member twice"));
+   CHECK(declare("g", {{2, 6}, {6, 2}}, 0).failed("alike in type"));
+   CHECK(declare("g", {{2, 0}, {3, 10}}, 1).failed("alike in type"));
+   CHECK(testService.to<Events>()
+             .addGroupIndex(EventDb::historyEvent, TestService::service, MethodNumber{"testevent"},
+                            "g", Members{{0}}, 1)
+             .failed("an integer, an account, a string or bytes"));
+   CHECK(testService.to<Events>()
+             .addGroupIndex(EventDb::historyEvent, TestService::service, MethodNumber{"opt"}, "g",
+                            Members{{0}}, 0)
+             .failed("is not optional"));
+   CHECK(chain.from(chain.addAccount("mallory"))
+             .to<Events>()
+             .addGroupIndex(EventDb::historyEvent, TestService::service, escrow, "g",
+                            addressMembers, 0)
+             .failed("Wrong sender"));
+   chain.finishBlock();
+
+   const std::string table = R"("history.test-svc.escrow")";
+   const std::string cols  = "SELECT ROWID AS rowid, memo FROM " + table + " WHERE ";
+   const std::string desc  = " ORDER BY ROWID DESC LIMIT ";
+   const std::string asc   = " ORDER BY ROWID ASC LIMIT ";
+   const std::string page  = desc + "26";
+   const auto        addr  = TestService::escrowAddress();
+   const std::uint32_t n   = TestService::escrowRows;
+
+   // No group yet: the columns are not there
+   {
+      auto got = ask(chain, cols + whereAddress(addr, "1") + page);
+      CHECK(got.status != HttpStatus::ok);
+   }
+
+   // ---- half the rows, then the group is declared: built from them ----
+   for (std::uint32_t first = 0; first < 8000; first += 4000)
+   {
+      expect(testService.to<TestService>().fillEscrow(first, 4000).trace());
+      chain.finishBlock();
+   }
+   expect(declare("any_address", addressMembers, 0).trace());
+   chain.finishBlock();
+   // Until both members' indexes are built the query is refused, in
+   // words, and nothing is read: 1000 rows of an index in each block that
+   // has history events, the two one after the other. (Every transaction
+   // of this test is a block of its own, and every block here has
+   // history events.)
+   int blocks = 0;
+   for (;; ++blocks)
+   {
+      auto got = ask(chain, cols + whereAddress(addr, "1") + page);
+      if (got.status == HttpStatus::ok)
+         break;
+      INFO("after " << blocks << " blocks: " << got.body);
+      REQUIRE(refused(got, "The index any_address of history.test-svc.escrow is being built"));
+      REQUIRE(blocks < 100);
+      expect(testService.to<TestService>().sendString("block " + std::to_string(blocks)).trace());
+      chain.finishBlock();
+   }
+   std::cout << "the group's two indexes of 8000 rows were built in " << blocks << " blocks"
+             << std::endl;
+   CHECK(blocks >= 2 * 8000 / 1000);
+   CHECK(blocks <= 2 * 8000 / 1000 + 5);
+   // the same declaration again: nothing; another under the name: refused
+   expect(declare("any_address", addressMembers, 0).trace());
+   CHECK(declare("any_address", {{2, 3, 6, 8}}, 0).failed("is declared, with other columns"));
+   CHECK(declare("any_address", addressMembers, 1).failed("is declared, with other columns"));
+   // the rest of the rows: indexed as they arrive
+   expect(testService.to<TestService>().fillEscrow(8000, n - 8000).trace());
+   chain.finishBlock();
+
+   // ---- the address's rows of token 1: from side, to side, both (once) ----
+   const auto want = expectedEscrow(true, n, at(addr, 1));
+   {
+      std::size_t fromOnly = 0, toOnly = 0, both = 0;
+      for (std::uint32_t i = 0; i < n; ++i)
+      {
+         const auto row = TestService::escrowRow(i);
+         if (row.token_id != 1)
+            continue;
+         const bool f = fromOf(row) == addr, t = toOf(row) == addr;
+         fromOnly += f && !t;
+         toOnly += t && !f;
+         both += f && t;
+      }
+      REQUIRE(fromOnly > 1000);
+      REQUIRE(toOnly > 1000);
+      REQUIRE(both > 500);
+      REQUIRE(want.size() == fromOnly + toOnly + both);
+   }
+   explain(chain, cols + whereAddress(addr, "1") + page);
+   {
+      // every one of them, each once, in order, and no other row read
+      auto got = ask(chain, cols + whereAddress(addr, "1") + desc + "4000");
+      INFO(got.body);
+      REQUIRE(got.status == HttpStatus::ok);
+      CHECK(memos(got) == want);
+      CHECK(got.visited == want.size());
+      auto oldest = ask(chain, cols + whereAddress(addr, "1") + asc + "4000");
+      REQUIRE(oldest.status == HttpStatus::ok);
+      CHECK(memos(oldest) == expectedEscrow(false, n, at(addr, 1)));
+      CHECK(oldest.visited == want.size());
+   }
+   // a page, either way: its rows read and no more
+   {
+      auto got = ask(chain, cols + whereAddress(addr, "1") + page);
+      REQUIRE(got.status == HttpStatus::ok);
+      CHECK(memos(got) == expectedEscrow(true, 26, at(addr, 1)));
+      CHECK(got.visited == 26);
+      auto oldest = ask(chain, cols + whereAddress(addr, "1") + asc + "26");
+      REQUIRE(oldest.status == HttpStatus::ok);
+      CHECK(memos(oldest) == expectedEscrow(false, 26, at(addr, 1)));
+      CHECK(oldest.visited == 26);
+   }
+   // The address in another token; the address with no tag; and each of
+   // the addresses that have three of its four parts: their own rows
+   {
+      auto got = ask(chain, cols + whereAddress(addr, "2") + desc + "4000");
+      REQUIRE(got.status == HttpStatus::ok);
+      const auto token2 = expectedEscrow(true, n, at(addr, 2));
+      REQUIRE(token2.size() > 1000);
+      CHECK(memos(got) == token2);
+      CHECK(got.visited == token2.size());
+      auto noTag = addr;
+      noTag.tag  = "";
+      got        = ask(chain, cols + whereAddress(noTag, "1") + desc + "4000");
+      REQUIRE(got.status == HttpStatus::ok);
+      const auto untagged = expectedEscrow(true, n, at(noTag, 1));
+      REQUIRE(untagged.size() > 20);
+      REQUIRE(untagged.size() < 100);
+      CHECK(memos(got) == untagged);
+      CHECK(got.visited == untagged.size());
+      for (std::uint32_t j = 0; j < 4; ++j)
+      {
+         const auto near = TestService::nearAddress(j);
+         got             = ask(chain, cols + whereAddress(near, "1") + desc + "4000");
+         INFO(j << ": " << got.body);
+         REQUIRE(got.status == HttpStatus::ok);
+         const auto theirs = expectedEscrow(true, n, at(near, 1));
+         REQUIRE(theirs.size() > 100);
+         CHECK(memos(got) == theirs);
+         CHECK(got.visited == theirs.size());
+         for (const auto& memo : theirs)
+            CHECK(std::ranges::find(want, memo) == want.end());
+      }
+   }
+   // An address that is in no row, and values no column has
+   for (const std::string where : {
+            whereAddress({AccountNumber{"bank"}, AccountNumber{"carol"}, 1, addr.tag}, "1"),
+            whereAddress(addr, "3"),
+            whereAddress(addr, "-1"),
+            whereAddress(addr, "NULL"),
+            "any_address_0 = 'bank' AND any_address_1 = 'alice' AND any_address_2 = 256 AND "
+            "any_address_3 = '" + addr.tag + "' AND token_id = 1",
+            "any_address_0 = 'bank' AND any_address_1 = 'alice' AND any_address_2 = 'x' AND "
+            "any_address_3 = '" + addr.tag + "' AND token_id = 1",
+            "any_address_0 = 'bank' AND any_address_1 = 'alice' AND any_address_2 = NULL AND "
+            "any_address_3 = '" + addr.tag + "' AND token_id = 1",
+            "any_address_0 = 'Not A Name' AND any_address_1 = 'alice' AND any_address_2 = 1 AND "
+            "any_address_3 = '" + addr.tag + "' AND token_id = 1",
+            "any_address_0 = 7 AND any_address_1 = 'alice' AND any_address_2 = 1 AND "
+            "any_address_3 = '" + addr.tag + "' AND token_id = 1",
+            std::string("any_address_0 = 'bank' AND any_address_1 = 'alice' AND "
+                        "any_address_2 = 1 AND any_address_3 = 5 AND token_id = 1"),
+        })
+   {
+      auto got = ask(chain, cols + where + page);
+      INFO(where << ": " << got.body);
+      REQUIRE(got.status == HttpStatus::ok);
+      CHECK(got.rows.empty());
+      CHECK(got.visited == 0);
+   }
+   // The values as parameters are texts: a text that is a number is that
+   // number where the component is an integer. And SQL's row value: the
+   // same condition, the same plan
+   {
+      auto got = ask(chain, cols + "any_address_0 = 'bank' AND any_address_1 = 'alice' AND "
+                                   "any_address_2 = '1' AND any_address_3 = '" + addr.tag +
+                                "' AND token_id = 1" + page);
+      INFO(got.body);
+      REQUIRE(got.status == HttpStatus::ok);
+      CHECK(memos(got) == expectedEscrow(true, 26, at(addr, 1)));
+      CHECK(got.visited == 26);
+      got = ask(chain,
+                cols + "(any_address_0, any_address_1, any_address_2, any_address_3) = ('bank', "
+                       "'alice', 1, '" + addr.tag + "') AND token_id = 1" + page);
+      INFO(got.body);
+      REQUIRE(got.status == HttpStatus::ok);
+      CHECK(memos(got) == expectedEscrow(true, 26, at(addr, 1)));
+      CHECK(got.visited == 26);
+   }
+   // What else the query says only leaves rows out of those
+   {
+      auto got = ask(chain, cols + whereAddress(addr, "1") + " AND c = 'bank'" + desc + "4000");
+      REQUIRE(got.status == HttpStatus::ok);
+      CHECK(memos(got) == expectedEscrow(true, n, [&](const EscrowRow& row)
+                                         { return at(addr, 1)(row) && toOf(row) == addr; }));
+      CHECK(got.visited == want.size());
+   }
+
+   // ---- pages that follow one another, either way ----
+   {
+      const std::string          where = cols + whereAddress(addr, "1");
+      std::vector<std::string>   newestFirst;
+      std::vector<std::uint64_t> ids;
+      std::string                before;
+      for (int p = 0; p < 5; ++p)
+      {
+         auto got = ask(chain, where + before + desc + "10");
+         INFO(got.body);
+         REQUIRE(got.status == HttpStatus::ok);
+         REQUIRE(got.rows.size() == 10);
+         CHECK(got.visited == 10);
+         for (const auto& row : got.rows)
+         {
+            newestFirst.push_back(row.memo);
+            ids.push_back(row.rowid);
+         }
+         before = " AND ROWID < " + std::to_string(got.rows.back().rowid);
+      }
+      CHECK(newestFirst == std::vector<std::string>(want.begin(), want.begin() + 50));
+      for (std::size_t i = 1; i < ids.size(); ++i)
+         CHECK(ids[i] < ids[i - 1]);
+      std::vector<std::string> oldestFirst;
+      std::string              after = " AND ROWID >= " + std::to_string(ids.back());
+      for (int p = 0; p < 5; ++p)
+      {
+         auto got = ask(chain, where + after + asc + "10");
+         INFO(got.body);
+         REQUIRE(got.status == HttpStatus::ok);
+         REQUIRE(got.rows.size() == 10);
+         CHECK(got.visited == 10);
+         for (const auto& row : got.rows)
+            oldestFirst.push_back(row.memo);
+         after = " AND ROWID > " + std::to_string(got.rows.back().rowid);
+      }
+      CHECK(oldestFirst == std::vector<std::string>(newestFirst.rbegin(), newestFirst.rend()));
+      auto between = ask(chain, where + " AND ROWID < " + std::to_string(ids[10]) +
+                                    " AND ROWID > " + std::to_string(ids[20]) + page);
+      REQUIRE(between.status == HttpStatus::ok);
+      CHECK(memos(between) ==
+            std::vector<std::string>(newestFirst.begin() + 11, newestFirst.begin() + 20));
+      CHECK(between.visited == 9);
+      auto one = ask(chain, where + " AND ROWID = " + std::to_string(ids[7]) + page);
+      REQUIRE(one.status == HttpStatus::ok);
+      CHECK(memos(one) == std::vector<std::string>{newestFirst[7]});
+      CHECK(one.visited == 1);
+   }
+
+   // ---- asked any other way: refused, and says how it is asked ----
+   for (const std::string where : {
+            // a component missing
+            std::string("any_address_0 = 'bank' AND any_address_1 = 'alice' AND any_address_2 = 1 "
+                        "AND token_id = 1"),
+            // no second column
+            "any_address_0 = 'bank' AND any_address_1 = 'alice' AND any_address_2 = 1 AND "
+            "any_address_3 = '" + addr.tag + "'",
+            // not an equality
+            "any_address_0 = 'bank' AND any_address_1 = 'alice' AND any_address_2 > 0 AND "
+            "any_address_3 = '" + addr.tag + "' AND token_id = 1",
+            "any_address_0 = 'bank' AND any_address_1 = 'alice' AND any_address_2 = 1 AND "
+            "any_address_3 = '" + addr.tag + "' AND token_id > 0",
+        })
+   {
+      auto got = ask(chain, cols + where + page);
+      INFO(where << ": " << got.body);
+      CHECK(refused(got, "are asked all together, each with =, and with token_id = a value"));
+   }
+
+   // ---- a row whose values are more than a group's key has ----
+   // 88 bytes: two accounts (16), a u8 (1), the tag (its length and 2),
+   // the token (4): a tag of 65 characters is the longest
+   const std::string longest(65, 'a');
+   const std::string tooLong(66, 'a');
+   const auto bank = AccountNumber{"bank"}, alice = AccountNumber{"alice"},
+              carol = AccountNumber{"carol"};
+   expect(testService.to<TestService>()
+              .sendEscrow(1, bank, alice, carol, carol, 1, 0, longest, "", "longest")
+              .trace());
+   // (on the to side, and the from side is the test's address: that
+   // member's index has the row)
+   expect(testService.to<TestService>()
+              .sendEscrow(1, bank, alice, bank, alice, 1, 1, addr.tag, tooLong, "too long")
+              .trace());
+   chain.finishBlock();
+   {
+      auto got = ask(chain, cols + whereAddress({bank, alice, 1, longest}, "1") + page);
+      INFO(got.body);
+      REQUIRE(got.status == HttpStatus::ok);
+      CHECK(memos(got) == std::vector<std::string>{"longest"});
+      CHECK(got.visited == 1);
+      // The row is not in the index, and the query for its exact value is
+      // refused: it is not answered with the row missing
+      got = ask(chain, cols + whereAddress({bank, alice, 1, tooLong}, "1") + page);
+      INFO(got.body);
+      CHECK(refused(got, "are more than 88 bytes in a key"));
+      // Another address is asked as before, and has the row where it is
+      // on the other side
+      got = ask(chain, cols + whereAddress(addr, "1") + desc + "3");
+      INFO(got.body);
+      REQUIRE(got.status == HttpStatus::ok);
+      CHECK(memos(got) == std::vector<std::string>{"too long", want[0], want[1]});
+      CHECK(got.visited == 3);
+      // and the row is a row of the table as any other
+      got = ask(chain, cols + "ROWID > 0 ORDER BY ROWID DESC LIMIT 1");
+      REQUIRE(got.status == HttpStatus::ok);
+      CHECK(memos(got) == std::vector<std::string>{"too long"});
+   }
+   // any_account knows nothing of this table (no account column has an
+   // index of its own), as before
+   {
+      auto got = ask(chain, cols + "any_account = 'alice'" + page);
+      CHECK(got.status != HttpStatus::ok);
+   }
+}
+
+// A group declared before the table has a row is ready once the request is
+// taken up (by the next block that has history events), and the rows are
+// indexed as they arrive. What the two more keys of each row cost is told
+// (not checked: it is the machine's time, and of the whole of emitting,
+// storing and indexing a row in this tester): with no index but the rows,
+// with the group alone, with the eight indexes tokens2 asks for today (four
+// account columns, and each with the token), and with those and the group.
+TEST_CASE("events: a group declared at the start; what its indexes cost")
+{
+   const char* const what[4] = {"no index", "the group", "the eight of today",
+                                "the eight and the group"};
+   double            seconds[4] = {};
+   const MethodNumber escrow{"escrow"};
+   for (int config = 0; config < 4; ++config)
+   {
+      const bool withGroup = config & 1, withEight = config & 2;
+      DefaultTestChain chain;
+      auto testService = chain.from(chain.addService<TestService>("Events-TestService.wasm"));
+      expect(testService.to<Packages>().setSchema(ServiceSchema::make<TestService>()).trace());
+      if (withEight)
+         for (std::uint8_t column : {2, 3, 4, 5})
+         {
+            expect(testService.to<Events>()
+                       .addIndex(EventDb::historyEvent, TestService::service, escrow, column)
+                       .trace());
+            expect(testService.to<Events>()
+                       .addCompositeIndex(EventDb::historyEvent, TestService::service, escrow,
+                                          column, 0)
+                       .trace());
+         }
+      if (withGroup)
+         expect(testService.to<Events>()
+                    .addGroupIndex(EventDb::historyEvent, TestService::service, escrow,
+                                   "any_address", addressMembers, 0)
+                    .trace());
+      chain.finishBlock();
+      const auto start = std::chrono::steady_clock::now();
+      fillEscrow(chain, testService);
+      seconds[config] =
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+      const std::string cols =
+          R"(SELECT ROWID AS rowid, memo FROM "history.test-svc.escrow" WHERE )";
+      const std::string page = " ORDER BY ROWID DESC LIMIT 26";
+      const auto        addr = TestService::escrowAddress();
+      if (withGroup)
+      {
+         auto got = ask(chain, cols + whereAddress(addr, "1") + page);
+         INFO(got.body);
+         REQUIRE(got.status == HttpStatus::ok);
+         CHECK(memos(got) == expectedEscrow(true, 26, at(addr, 1)));
+         CHECK(got.visited == 26);
+      }
+      // any_account is answered as it was, beside a group or without one
+      if (withEight)
+      {
+         auto got = ask(chain, cols + "any_account = 'alice' AND token_id = 1" + page);
+         INFO(got.body);
+         REQUIRE(got.status == HttpStatus::ok);
+         CHECK(memos(got) ==
+               expectedEscrow(true, 26, [](const EscrowRow& row)
+                              {
+                                 const AccountNumber alice{"alice"};
+                                 return row.token_id == 1 && (row.a == alice || row.b == alice ||
+                                                              row.c == alice || row.d == alice);
+                              }));
+         CHECK(got.visited == 26);
+      }
+   }
+   const auto n = TestService::escrowRows;
+   for (int config = 0; config < 4; ++config)
+      std::cout << "escrow: " << n << " rows emitted, stored and indexed with " << what[config]
+                << ": " << seconds[config] * 1e6 / n << " us a row" << std::endl;
 }

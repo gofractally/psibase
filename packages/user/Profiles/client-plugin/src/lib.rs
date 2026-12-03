@@ -59,6 +59,33 @@ table!(Mirror as "Profile", transient, String, |row| row.account.clone());
 
 const FRESH_MS: u64 = 60_000;
 
+/// For how long an answer that says the SIGNED-IN USER has NO profile is
+/// held: about two blocks, enough for the calls of one page as it opens
+/// (the card and the form ask the same thing), and no more.
+///
+/// It is the one answer that must not be held as [`FRESH_MS`] long. A
+/// plugin that has just started holds nothing, so the node's first answer
+/// is all it has; "you have no profile" is what a node says that is a block
+/// behind the user's own first save (made in another session of theirs a
+/// moment ago: another device, or this browser before its host ended), and
+/// it is the answer the user ACTS on: the form is shown empty, and saving
+/// it writes over what they had. A minute of that was seen. The client's
+/// host now keeps a reload from reading below the write; this is the
+/// plugin's own bound for what the host cannot know of. Another account's
+/// missing profile, and any profile that is there, stay held as long as
+/// before: asking again every few seconds for every account that has none
+/// would cost the node much and gain nothing the user acts on.
+const NONE_OF_MINE_FRESH_MS: u64 = 2_000;
+
+/// How long this mirror row is answered from before the node is asked again.
+fn fresh_for(held: &Mirror) -> u64 {
+    if !held.found && held.account == host::user() {
+        NONE_OF_MINE_FRESH_MS
+    } else {
+        FRESH_MS
+    }
+}
+
 #[derive(Default)]
 struct State {
     /// Apps the user refused, until this instance ends.
@@ -99,7 +126,7 @@ async fn read(account: &str) -> Result<Option<Profile>> {
     let name = AccountNumber::from_exact(account).map_err(|_| Error::new(format!("{account} is not an account")))?.to_string();
     let now = pcp::now_ms();
     if let Some(held) = Table::<Mirror>::new().get(&name).await? {
-        if now.saturating_sub(held.read_at) < FRESH_MS && !pcp::stamp::overdue(held.provisional_until, now) {
+        if now.saturating_sub(held.read_at) < fresh_for(&held) && !pcp::stamp::overdue(held.provisional_until, now) {
             return Ok(held.found.then_some(held.profile));
         }
     }

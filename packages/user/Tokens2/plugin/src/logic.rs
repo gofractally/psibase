@@ -286,6 +286,84 @@ pub fn held_for_me_within_query(user: &str, token: u32, trustee: &str, first: u3
     ))
 }
 
+/// What the wallet says before the user deposits with a custodian, or
+/// takes back from it: of the escrow without a tag that `custodian` holds,
+/// or would hold, for the user under one of its types.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Custody {
+    /// A deposit by the user would be taken there.
+    pub takes_deposits: bool,
+    /// The user may take back what is held there themselves.
+    pub withdrawable: bool,
+    /// What is held there leaves only all at once.
+    pub whole_only: bool,
+    /// There is an escrow there already (it may hold nothing).
+    pub opened: bool,
+    /// What is held for the user there now, as the token writes amounts.
+    pub held: String,
+}
+
+/// One query for [`Custody`]: what `custodian` offers for the type, the
+/// escrow without a tag it holds for `user`, and the token's precision.
+/// Only a type a trustee gives its own meaning (16 and up): the others
+/// are the service's (a transfer that waits, fuel) and nobody deposits
+/// into them by hand. Read the answer with [`custody_from_json`].
+pub fn custody_query(user: &str, token: u32, custodian: &str, kind: u8) -> Result<String> {
+    let user = account(user)?;
+    let custodian = account(custodian)?;
+    if kind < kind::FIRST_FREE {
+        return Err(query_error(format!("{kind} is not a type a custodian holds deposits under")));
+    }
+    if user == custodian {
+        return Err(query_error("an account is not its own custodian"));
+    }
+    Ok(format!(
+        "query {{ offer(tokenId: {token}, account: \"{custodian}\", kind: {kind}) \
+         escrow(tokenId: {token}, trustee: \"{custodian}\", beneficiary: \"{user}\", kind: {kind}, tag: \"\") {{ amount settings }} \
+         token(tokenId: {token}) {{ precision }} }}"
+    ))
+}
+
+#[derive(Deserialize)]
+struct CustodyEscrowJson {
+    amount: String,
+    settings: u8,
+}
+
+#[derive(Deserialize)]
+struct CustodyTokenJson {
+    precision: u8,
+}
+
+#[derive(Deserialize)]
+struct CustodyData {
+    offer: Option<u8>,
+    escrow: Option<CustodyEscrowJson>,
+    token: Option<CustodyTokenJson>,
+}
+
+/// The terms are the escrow's own where there is one, and the offer's
+/// where there is none: that is the service's rule. An escrow that exists
+/// takes its beneficiary's deposit by ITS settings, whatever its trustee
+/// offers now; with none, the offer opens one on the offer's terms; with
+/// neither, nothing can be deposited and nothing is held.
+pub fn custody_from_json(json: &str) -> Result<Custody> {
+    let data: CustodyData = data(json)?;
+    let precision = data.token.ok_or_else(|| query_error("no such token"))?.precision;
+    let held = match &data.escrow {
+        Some(escrow) => raw_amount(&escrow.amount)?,
+        None => 0,
+    };
+    let terms = data.escrow.as_ref().map(|escrow| escrow.settings).or(data.offer);
+    Ok(Custody {
+        takes_deposits: terms.is_some_and(|settings| settings & setting::AUTO_DEPOSIT != 0),
+        withdrawable: terms.is_some_and(claimable),
+        whole_only: terms.is_some_and(|settings| settings & setting::PARTIAL == 0),
+        opened: data.escrow.is_some(),
+        held: decimal::format(held, precision),
+    })
+}
+
 /// The user's record for one token, by its key, with the token.
 pub fn holding_query(user: &str, token: u32) -> Result<String> {
     let user = account(user)?;

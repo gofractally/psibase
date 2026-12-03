@@ -29,16 +29,19 @@ const fakeHost = (services: Services) => {
     const attached: Channel[] = [];
     const detached: Channel[] = [];
     let renewed = 0;
+    const order: string[] = [];
     const host = {
-        attach: (c: Channel) => void attached.push(c),
+        attach: (c: Channel) => void (attached.push(c), order.push(`attach ${c.app}`)),
         detach: (c: Channel) => void detached.push(c),
         call: (c: Channel, id: number, method: string, args: string) =>
-            c.send({ kind: "reply", id, ok: true, json: JSON.stringify({ method, args, app: c.app }) }),
+            (order.push(`call ${method}`), c.send({ kind: "reply", id, ok: true, json: JSON.stringify({ method, args, app: c.app }) })),
         networkName: (c: Channel, id: number) => c.send({ kind: "network-name", id, ok: true, name: `net of ${c.app}`, block: 7 }),
         renewed: () => void (renewed += 1),
+        // (In the order things reached the host: a floor it is told, a page it is given, a call.)
+        notBelow: (block: number) => void order.push(`floor ${block}`),
         end: () => undefined,
     } as unknown as ClientHost;
-    return { host, attached, detached, services, renewed: () => renewed };
+    return { host, attached, detached, services, renewed: () => renewed, order };
 };
 
 const hello = (user: string, lock: string, chain = "c", token = "t"): Extract<ToHost, { t: "hello" }> => ({
@@ -367,5 +370,86 @@ describe("a shared host", () => {
         await turns();
         expect(pa.got.map((p) => p.kind)).toEqual(["state", "reply"]);
         expect(pa.got[1]).toMatchObject({ ok: false, source: "host" });
+    });
+});
+
+describe("the floor a frame states in its hello (the block of the user's transaction of a moment ago, from the record the signing frame wrote)", () => {
+    const stating = (user: string, lock: string, floor: unknown) => ({ ...hello(user, lock), floor }) as Extract<ToHost, { t: "hello" }>;
+    it("a host STARTED with it is told before it is given a page or a call: its first read is already held", async () => {
+        const s = setup();
+        const a = s.frame(stating("alice", "lock-a", 379));
+        const p = s.page("profiles");
+        a.host.attach(p.channel);
+        a.host.call(p.channel, 1, "my_profile", "{}");
+        await turns();
+        expect(s.made()).toBe(1);
+        expect(s.fake().order).toEqual(["floor 379", "attach profiles", "call my_profile"]);
+    });
+    it("a hello that states none (no record, or an old one) tells the host nothing", async () => {
+        const s = setup();
+        const a = s.frame(hello("alice", "lock-a"));
+        const p = s.page("profiles");
+        a.host.attach(p.channel);
+        a.host.call(p.channel, 1, "my_profile", "{}");
+        await turns();
+        expect(s.fake().order).toEqual(["attach profiles", "call my_profile"]);
+    });
+    it("a frame that JOINS a live host is served by that same host (it holds the floor of its own receipts already); a higher block the frame states is taken, a lower one is not", async () => {
+        const s = setup();
+        const a = s.frame(stating("alice", "lock-a", 379));
+        const pa = s.page("profiles");
+        a.host.attach(pa.channel);
+        await turns();
+        // A second tab, a moment later, with the same record: the same host, told nothing new.
+        const b = s.frame(stating("alice", "lock-b", 379));
+        const pb = s.page("profiles");
+        b.host.attach(pb.channel);
+        b.host.call(pb.channel, 1, "my_profile", "{}");
+        await turns();
+        expect(s.made()).toBe(1);
+        expect(s.fake().order).toEqual(["floor 379", "attach profiles", "attach profiles", "call my_profile"]);
+        // A third whose record is of a later transaction (signed in a host of the frame's own, say), and one of an earlier.
+        s.frame(stating("alice", "lock-c", 385));
+        s.frame(stating("alice", "lock-d", 380));
+        await turns();
+        expect(s.made()).toBe(1);
+        expect(s.fake().order.filter((line) => line.startsWith("floor"))).toEqual(["floor 379", "floor 385"]);
+    });
+    it("what is not a block number is not taken: the host is told nothing", async () => {
+        const s = setup();
+        for (const [i, floor] of [0, -5, 1.5, NaN, Infinity, 2 ** 32, "379", null, {}, [379]].entries()) s.frame(stating("alice", `lock-${i}`, floor));
+        const a = s.frame(hello("alice", "lock-z"));
+        const p = s.page("profiles");
+        a.host.attach(p.channel);
+        await turns();
+        expect(s.made()).toBe(1);
+        expect(s.fake().order).toEqual(["attach profiles"]);
+    });
+    it("a frame of ANOTHER account is refused before its floor is looked at", async () => {
+        const s = setup();
+        const a = s.frame(hello("alice", "lock-a"));
+        const p = s.page("profiles");
+        a.host.attach(p.channel);
+        await turns();
+        const b = s.frame(stating("bob", "lock-b", 999));
+        await turns();
+        expect(b.refused).toHaveLength(1);
+        expect(s.fake().order).toEqual(["attach profiles"]);
+    });
+    it("the host made AGAIN after the session ended (somebody signed in again) is told it before anything else, too", async () => {
+        const s = setup();
+        const a = s.frame({ ...stating("alice", "lock-a", 379), token: "retired" }, undefined, async () => "retired");
+        const pa = s.page("profiles");
+        a.host.attach(pa.channel);
+        await turns();
+        s.fake().services.refused();
+        await turns();
+        s.tick(3000);
+        await turns();
+        expect(s.made()).toBe(1);
+        s.frame({ ...hello("alice", "lock-c"), token: "fresh" });
+        await turns();
+        expect(s.made()).toBe(2);
+        expect(s.fake().order).toEqual(["floor 379", "attach profiles"]);
     });
 });

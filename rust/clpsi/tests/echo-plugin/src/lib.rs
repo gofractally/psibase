@@ -72,11 +72,33 @@ interface! {
         /// with no permission given anywhere. Whether the host took it,
         /// and the host's words if it did not.
         fn vouch_as(app: String) -> (bool, String);
+        /// Has ANOTHER app's plugin (`to`, which must be this same test
+        /// plugin served under another account) tell the host
+        /// `vouch(app)`: the case a plugin cannot produce alone, a vouch
+        /// said by the plugin of one app on a chain of requests that a
+        /// view of another app started. What that plugin answered.
+        fn vouch_through(to: String, app: String) -> (bool, String);
+        /// One transaction of this app's service's action `method` with up
+        /// to three text arguments, carrying one piece of evidence (none
+        /// if `verify` is empty): the claim (hex) that `verify` checks
+        /// against `proof`. The transaction's id.
+        fn prove(method: String, arguments: Vec<String>, verify: String, claim: String, proof: String) -> String;
         /// Asks the host for a service it does not have, as a plugin built
         /// for a newer host would: whether the failure is recognised as
         /// "no such method" (`Error::is_unknown_method`), which is what a
         /// plugin falls back on, and its words.
         fn ask_newer_host() -> (bool, String);
+        /// Asks ANOTHER app's plugin (`to`) for a list of its own
+        /// (`method`, whose one argument is a page), as an app that has
+        /// no business reading it would: whether it was answered, and the
+        /// other plugin's words if it was not.
+        fn peek(to: String, method: String) -> (bool, String);
+        /// Asks the symbol app's plugin (`to`) to put the user's symbol
+        /// `name` on `token`, as an app that only wants to learn whether
+        /// the user holds that name would (no transaction of its own is
+        /// opened: the handle is 0). Whether it went on, and the other
+        /// plugin's words if it did not.
+        fn peek_assign(to: String, token: u32, name: String) -> (bool, String);
     }
 }
 
@@ -178,10 +200,47 @@ impl ApiHandler for Echo {
             Err(error) => Ok((false, error.message().to_string())),
         }
     }
+    async fn vouch_through(&self, to: String, app: String) -> Result<(bool, String)> {
+        api::Proxy(Remote::to(&to)).vouch_as(app).await
+    }
+    async fn prove(&self, method: String, arguments: Vec<String>, verify: String, claim: String, proof: String) -> Result<String> {
+        let data = match arguments.as_slice() {
+            [] => psio::to_pssz(&()),
+            [a] => psio::to_pssz(&(a.clone(),)),
+            [a, b] => psio::to_pssz(&(a.clone(), b.clone())),
+            [a, b, c] => psio::to_pssz(&(a.clone(), b.clone(), c.clone())),
+            _ => return Err("at most three arguments".to_string().into()),
+        };
+        let mut tx = host::transaction();
+        tx.add(method, data);
+        if !verify.is_empty() {
+            let digit = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+            let claim = claim
+                .as_bytes()
+                .chunks(2)
+                .map(|pair| Some(digit(pair[0])? << 4 | digit(*pair.get(1)?)?))
+                .collect::<Option<Vec<u8>>>()
+                .ok_or_else(|| pcp::Error::new("the claim is hex"))?;
+            tx.evidence(verify, claim, proof.into_bytes());
+        }
+        Ok(tx.submit().await?.id)
+    }
     async fn ask_newer_host(&self) -> Result<(bool, String)> {
         match Remote::to("host").call_raw("a_service_of_a_newer_host", Vec::new()).await {
             Ok(_) => Ok((false, "the host answered".to_string())),
             Err(error) => Ok((error.is_unknown_method(), error.message().to_string())),
+        }
+    }
+    async fn peek(&self, to: String, method: String) -> Result<(bool, String)> {
+        match Remote::to(&to).call_raw(&method, psio::to_pssz(&(pcp::Page::first(10),))).await {
+            Ok(bytes) => Ok((true, format!("answered {} bytes", bytes.len()))),
+            Err(error) => Ok((false, error.message().to_string())),
+        }
+    }
+    async fn peek_assign(&self, to: String, token: u32, name: String) -> Result<(bool, String)> {
+        match Remote::to(&to).call_raw("assign", psio::to_pssz(&(0u64, token, name))).await {
+            Ok(_) => Ok((true, "it went on".to_string())),
+            Err(error) => Ok((false, error.message().to_string())),
         }
     }
     async fn shout(&self, text: String, times: u32) -> Result<()> {

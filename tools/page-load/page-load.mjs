@@ -77,6 +77,7 @@ const PREPARED = opt("prepared", "seeded");
 const SHOTS = opt("shots", ""); // a directory: a screenshot of each page's first cold load, to check the marker by eye
 const MAX_LOAD = Number(opt("max-load", 3)); // 1-minute load average at or above which the next timed load waits
 const MAX_WAIT = Number(opt("max-wait", 300)); // … for at most this many seconds, each time
+const WARM_GAP = Number(opt("warm-gap", 6000)); // ms between the end of a cold load and its warm load (see where it is used)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const WAVE_GAP = 60; // ms between request starts that begins a new wave (as profile-waves.mjs)
 const IDLE_QUIET = 500; // ms with nothing in flight that counts as network idle
@@ -451,8 +452,15 @@ const inPage = (m) => {
 const startProxy = async (delay, upstreamPort) => {
     const agent = new https.Agent({ keepAlive: true, maxSockets: 256, rejectUnauthorized: false });
     const stats = { requests: 0, bytes: 0 };
+    // Every request as the proxy saw it arrive. It sees what the page's own
+    // DevTools session does not: the requests of a SHARED WORKER (the host of
+    // client plugins fetches supervisor.wasm, the client plugin and its
+    // queries there), with their preflights and the event socket.
+    const seen = [];
+    const note = (req, kind) => seen.push({ t: Date.now(), method: req.method, host: (req.headers.host ?? "").split(":")[0], url: req.url, ...(kind ? { kind } : {}) });
     const server = https.createServer({ cert: fs.readFileSync(TLS_CERT), key: fs.readFileSync(TLS_KEY) }, (req, res) => {
         stats.requests++;
+        note(req);
         setTimeout(() => {
             const up = https.request({ host: "127.0.0.1", port: upstreamPort, method: req.method, path: req.url, headers: req.headers, agent, setHost: false }, (r) => {
                 res.writeHead(r.statusCode, r.statusMessage, r.rawHeaders);
@@ -464,6 +472,7 @@ const startProxy = async (delay, upstreamPort) => {
         }, delay);
     });
     server.on("upgrade", (req, socket, head) => {
+        note(req, "socket");
         setTimeout(() => {
             const up = tls.connect({ host: "127.0.0.1", port: upstreamPort, rejectUnauthorized: false, servername: req.headers.host?.split(":")[0] }, () => {
                 let h = `${req.method} ${req.url} HTTP/1.1\r\n`;
@@ -477,7 +486,7 @@ const startProxy = async (delay, upstreamPort) => {
         }, delay);
     });
     await new Promise((r) => server.listen(0, "127.0.0.1", r));
-    return { port: server.address().port, stats, close: () => new Promise((r) => { server.closeAllConnections(); agent.destroy(); server.close(r); }) };
+    return { port: server.address().port, stats, seen, close: () => new Promise((r) => { server.closeAllConnections(); agent.destroy(); server.close(r); }) };
 };
 
 // ---------------------------------------------------------------- helpers
@@ -754,6 +763,19 @@ const describeRequest = (u, type, method) => {
     return (url.pathname.split("/").pop() || svc).slice(0, 24) + "@" + svc;
 };
 
+const proxyWavesOf = (seen, t0, content) => {
+    const name = (x) => `${x.kind === "socket" ? "socket " : x.method === "GET" ? "" : x.method + " "}${x.url.split("?")[0].split("/").pop().slice(0, 28) || "/"}${/[?&]v=/.test(x.url) ? "?v" : ""}@${x.host.replace(`.${ROOT}`, "")}`;
+    const before = seen.filter((x) => content == null || x.t - t0 <= content);
+    const waves = [];
+    let last = -1e9;
+    for (const x of before) {
+        if (x.t - last > WAVE_GAP) waves.push({ at: x.t - t0, items: [] });
+        last = x.t;
+        waves[waves.length - 1].items.push(name(x));
+    }
+    return { proxyWaves: waves.length, proxyRequestsBeforeContent: before.length, proxyWaveList: waves, proxyList: seen.map((x) => ({ at: x.t - t0, what: name(x) })) };
+};
+
 const load = async (context, p, profile, credentials, proxy) => {
     const page = await context.newPage();
     const cdp = await context.newCDPSession(page);
@@ -841,6 +863,7 @@ const load = async (context, p, profile, credentials, proxy) => {
         await sleep(25);
     }
     const proxied = proxy ? proxy.stats.requests - proxied0 : undefined;
+    const proxySeen = proxy ? proxy.seen.filter((x) => x.t >= t0) : undefined;
     await sleep(200);
     const probe = await page.evaluate(() => window.__pl).catch(() => null);
     const end = idleAt ?? Date.now();
@@ -964,6 +987,10 @@ const load = async (context, p, profile, credentials, proxy) => {
             .map((x) => `${x.type} ${x.status} ${x.url.slice(0, 100)} ${x.end - x.start} ms`)
             .slice(0, 8),
         requestsSeenByProxy: proxied, // cross-check of `requests` when the delay proxy is in use
+        // The same waves from the PROXY's side (arrival times; the same 60 ms rule), which include
+        // what a shared worker asked: the true number of round trips before the content of a page
+        // whose data comes from the host of client plugins.
+        ...(proxySeen ? proxyWavesOf(proxySeen, t0, content) : {}),
         note,
     };
 };
@@ -1505,6 +1532,10 @@ for (const profileName of PROFILES) {
                 context.__shot = i === 0 ? `${profileName}-${p.id}-cold` : null;
                 cold.push({ preparedPluginsBefore: seed ? preparedInSeed(seed) : 0, ...(await load(context, p, profile, p.signedIn ? session.credentials : null, proxy)) });
                 context.__shot = null;
+                // The warm load is taken WARM_GAP after the cold one ended: Chromium keeps a CORS preflight for 5 s
+                // when the node names no Access-Control-Max-Age, so a warm load taken sooner is spared preflights
+                // that a returning visitor pays.
+                if (WARM_GAP > 0) await sleep(WARM_GAP);
                 warm.push({ preparedPluginsBefore: cold.at(-1).preparedPluginsAfter, ...(await load(context, p, profile, p.signedIn ? session.credentials : null, proxy)) });
             } finally {
                 await context.close();
@@ -1516,7 +1547,7 @@ for (const profileName of PROFILES) {
             loadSeen.push(quiet.load);
             idleSeen.push(c.cpuIdlePct);
             if (quiet.load >= MAX_LOAD) startedBusy++;
-            console.error(`${profileName} ${p.id} #${i + 1}: cold content ${c.content ?? "-"} lcp ${c.lcp ?? "-"} idle ${c.idle ?? "-"} req ${c.requests} (${(c.bytes / 1024) | 0} KB) waves ${c.waves} before-content ${c.requestsBeforeContent} ${JSON.stringify(c.categories)} prepared ${c.preparedPluginsBefore}->${c.preparedPluginsAfter} proxy ${c.requestsSeenByProxy ?? '-'} undelayed ${c.undelayed.length}${c.note ? " [" + c.note + "]" : ""} | warm content ${w.content ?? "-"} lcp ${w.lcp ?? "-"} idle ${w.idle ?? "-"} req ${w.requests} cached ${w.cached} waves ${w.waves} proxy ${w.requestsSeenByProxy ?? '-'}${w.note ? " [" + w.note + "]" : ""}`);
+            console.error(`${profileName} ${p.id} #${i + 1}: cold content ${c.content ?? "-"} lcp ${c.lcp ?? "-"} idle ${c.idle ?? "-"} req ${c.requests} (${(c.bytes / 1024) | 0} KB) waves ${c.waves} (proxy's: ${c.proxyWaves ?? "-"}, ${c.proxyRequestsBeforeContent ?? "-"} req) before-content ${c.requestsBeforeContent} ${JSON.stringify(c.categories)} prepared ${c.preparedPluginsBefore}->${c.preparedPluginsAfter} proxy ${c.requestsSeenByProxy ?? '-'} undelayed ${c.undelayed.length}${c.note ? " [" + c.note + "]" : ""} | warm content ${w.content ?? "-"} lcp ${w.lcp ?? "-"} idle ${w.idle ?? "-"} req ${w.requests} cached ${w.cached} waves ${w.waves} (proxy's: ${w.proxyWaves ?? "-"}, ${w.proxyRequestsBeforeContent ?? "-"} req) proxy ${w.requestsSeenByProxy ?? '-'}${w.note ? " [" + w.note + "]" : ""}`);
         }
         const sum = (loads) => {
             const flat = loads.map((l) => ({ ...l, catApp: l.categories.app ?? 0, catLoading: l.categories.loading ?? 0, catQuery: l.categories.query ?? 0, catPreflightLoading: l.categories["preflight-loading"] ?? 0, catPreflightQuery: l.categories["preflight-query"] ?? 0, queryWaves: l.categoryWaves.query ?? 0, moreMs: l.more?.ms, moreRequests: l.more?.requests }));

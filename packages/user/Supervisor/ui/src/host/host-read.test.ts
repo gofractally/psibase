@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 
 import type { HostCall } from "./broker";
 import { ASK_AGAIN, type Channel, ClientHost, type HostDeps, type Stamped, type SubmitRequest, type Submitted, UNKNOWN_METHOD, toHex } from "./host";
+import { memorySubscribed } from "./subscribed";
 import { memoryVouches } from "./vouches";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
@@ -21,10 +22,13 @@ const made = (answers: Stamped[], submitted: Submitted = { id: "", block: 0 }) =
     const waits: number[] = [];
     const replies: { id: number; method: string; json: string }[] = [];
     let next = 0;
+    /** The node's head as `headStamp` answers it, turn by turn (the last one again), and what was asked and sent. */
+    const extra = { heads: [0] as number[], stamps: 0, submits: 0 };
     const host = new ClientHost({
         user: "alice",
         chain: "c0ffee",
         vouches: memoryVouches(),
+        subscribed: memorySubscribed(),
         read: async (app: string, contentType: string, body: Uint8Array) => {
             reads.push(`${app} ${contentType} ${new TextDecoder().decode(body)}`);
             return answers[Math.min(next++, answers.length - 1)];
@@ -32,7 +36,8 @@ const made = (answers: Stamped[], submitted: Submitted = { id: "", block: 0 }) =
         query: async () => {
             throw new Error("a plugin's read is not made unstamped");
         },
-        submit: async (_request: SubmitRequest) => submitted,
+        submit: async (_request: SubmitRequest) => (++extra.submits, submitted),
+        headStamp: async () => (++extra.stamps, extra.heads[Math.min(extra.stamps - 1, extra.heads.length - 1)] ?? 0),
         enteredAs: async () => "alice",
         now: () => 0,
         // (No time passes in the test: what is waited is counted.)
@@ -58,7 +63,7 @@ const made = (answers: Stamped[], submitted: Submitted = { id: "", block: 0 }) =
         return { method: found.method, value: JSON.parse(found.json) };
     };
     const page = (app: string, root: number) => inner.open.set(root, { channel: { app, send: () => undefined }, id: 1 });
-    return { call, answerTo, reads, waits, page };
+    return { call, answerTo, reads, waits, page, extra, host };
 };
 const request = { content_type: "application/graphql", body: toHex(text("{ balances }")) };
 const waitsToAskAgain = (waits: number[]) => waits.filter((ms) => ms === ASK_AGAIN.ms).length;
@@ -196,5 +201,125 @@ describe("a service the host does not have", () => {
         const got = await h.answerTo(h.call("read_through_time", { request }));
         expect(got).toEqual({ method: "error", value: "no such method: read_through_time" });
         expect(UNKNOWN_METHOD).toBe("no such method: ");
+    });
+});
+
+describe("the floor holds for a WRITE: a transaction is not sent while the node's head is below the block of the one before", () => {
+    const send = (h: ReturnType<typeof made>) => {
+        h.page("tokens2", 7);
+        return h.call("submit", { actions: [{ service: "tokens2", method: "transfer", data: "010203" }] });
+    };
+    it("the first transaction of a session asks nothing", async () => {
+        const h = made([], { id: "", block: 60 });
+        expect((await h.answerTo(send(h))).method).toBe("ok");
+        expect(h.extra).toMatchObject({ stamps: 0, submits: 1 });
+    });
+    it("the next one right after the receipt: the head is asked for until it is at that block, and only then is it sent", async () => {
+        const h = made([], { id: "", block: 60 });
+        h.extra.heads = [59, 59, 60];
+        await h.answerTo(send(h));
+        const second = send(h);
+        // (While the head is asked for, nothing more has been sent.)
+        expect(h.extra.submits).toBe(1);
+        expect((await h.answerTo(second)).method).toBe("ok");
+        expect(h.extra).toMatchObject({ stamps: 3, submits: 2 });
+        expect(waitsToAskAgain(h.waits)).toBe(2);
+    });
+    it("normally one request: the head is already there when it is asked", async () => {
+        const h = made([], { id: "", block: 60 });
+        h.extra.heads = [60];
+        await h.answerTo(send(h));
+        expect((await h.answerTo(send(h))).method).toBe("ok");
+        expect(h.extra).toMatchObject({ stamps: 1, submits: 2 });
+        expect(waitsToAskAgain(h.waits)).toBe(0);
+    });
+    it("NO request when a stamp at or above the floor was already seen (a read after the receipt)", async () => {
+        const h = made([{ body: text("after"), block: 61, id: ID }], { id: "", block: 60 });
+        await h.answerTo(send(h));
+        await h.answerTo(h.call("read", { request }));
+        expect((await h.answerTo(send(h))).method).toBe("ok");
+        expect(h.extra).toMatchObject({ stamps: 0, submits: 2 });
+    });
+    it("a receipt that named no block gave the reply's own stamp: the head was there, nothing is asked", async () => {
+        const h = made([], { id: "", block: 0, floor: 60 });
+        await h.answerTo(send(h));
+        expect((await h.answerTo(send(h))).method).toBe("ok");
+        expect(h.extra).toMatchObject({ stamps: 0, submits: 2 });
+    });
+    it("at the bound it FAILS as the host's (the node has not reached the block), it was not sent, and nothing is re-sent", async () => {
+        const h = made([], { id: "", block: 60 });
+        h.extra.heads = [59];
+        await h.answerTo(send(h));
+        const got = await h.answerTo(send(h));
+        expect(got.method).toBe("error");
+        expect(String(got.value)).toMatch(/^host: the node has not reached block 60.*last seen at block 59.*not sent/);
+        expect(h.extra.submits).toBe(1);
+        expect(h.extra.stamps).toBe(ASK_AGAIN.times);
+    });
+    it("a head that cannot be learned is not taken for reached", async () => {
+        const h = made([], { id: "", block: 60 });
+        h.extra.heads = [0, 0, 60];
+        await h.answerTo(send(h));
+        expect((await h.answerTo(send(h))).method).toBe("ok");
+        expect(h.extra).toMatchObject({ stamps: 3, submits: 2 });
+    });
+});
+
+describe("a host told the block of the user's transaction of a moment ago (a frame's hello: the host that held the floor ended with its only tab)", () => {
+    const send = (h: ReturnType<typeof made>) => {
+        h.page("tokens2", 7);
+        return h.call("submit", { actions: [{ service: "tokens2", method: "transfer", data: "010203" }] });
+    };
+    it("holds its FIRST read while the node answers below that block, and answers when the head reaches it", async () => {
+        const below = { body: text("no profile yet"), block: 59, id: ID };
+        const at = { body: text("what was saved"), block: 60, id: ID };
+        for (const [method, args] of [
+            ["read", { request }],
+            ["query", { request }],
+            ["read_at", { request, at_least: 10 }],
+        ] as const) {
+            const h = made([below, below, at]);
+            h.host.notBelow(60);
+            const got = await h.answerTo(h.call(method, args));
+            expect(h.reads, method).toHaveLength(3);
+            expect(waitsToAskAgain(h.waits), method).toBe(2);
+            expect(method === "query" ? got.value : got.value.body, method).toBe(toHex(text("what was saved")));
+        }
+    });
+    it("holds nothing once the node is there: a read at that block or later is answered at once, and so is every read after it", async () => {
+        const h = made([{ body: text("a"), block: 60, id: ID }]);
+        h.host.notBelow(60);
+        await h.answerTo(h.call("read", { request }));
+        await h.answerTo(h.call("read", { request }));
+        expect(h.reads).toHaveLength(2);
+        expect(waitsToAskAgain(h.waits)).toBe(0);
+    });
+    it("holds its first WRITE too: not sent until the head is at that block", async () => {
+        const h = made([], { id: "", block: 61 });
+        h.extra.heads = [59, 60];
+        h.host.notBelow(60);
+        const first = send(h);
+        expect(h.extra.submits).toBe(0);
+        expect((await h.answerTo(first)).method).toBe("ok");
+        expect(h.extra).toMatchObject({ stamps: 2, submits: 1 });
+    });
+    it("is BOUNDED as the session's own floor is: a node that never reaches it is answered from as it is, its stamp saying so", async () => {
+        const h = made([{ body: text("old"), block: 48, id: ID }]);
+        h.host.notBelow(60);
+        const got = await h.answerTo(h.call("read", { request }));
+        expect(got.value.block.number).toBe(48);
+        expect(h.reads).toHaveLength(1 + ASK_AGAIN.times);
+    });
+    it("only raises the floor: a lower block than the session's own, and anything that is not a block number, change nothing", async () => {
+        const h = made([{ body: text("a"), block: 60, id: ID }], { id: "", block: 60 });
+        await h.answerTo(send(h));
+        for (const stated of [59, 0, -1, 1.5, NaN, Infinity, 2 ** 32, "70" as unknown as number, undefined as unknown as number]) h.host.notBelow(stated);
+        await h.answerTo(h.call("read", { request }));
+        expect(h.reads).toHaveLength(1);
+        // (And what is not a block number does not make a floor where there was none.)
+        const none = made([{ body: text("a"), block: 3, id: ID }]);
+        for (const stated of [0, -1, 1.5, NaN, Infinity, 2 ** 32, "70" as unknown as number]) none.host.notBelow(stated);
+        await none.answerTo(none.call("read", { request }));
+        expect(none.reads).toHaveLength(1);
     });
 });

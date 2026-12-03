@@ -10,7 +10,7 @@ pub use symbol_client_api as api;
 
 use api::{ApiHandler, FreeSymbol, Quote};
 use psibase::services::symbol::Wrapper as Service;
-use psibase::services::tokens::Quantity;
+use psibase::services::token_types::Quantity;
 use psibase::{AccountNumber, ServiceWrapper};
 use psibase_client_plugin::page::page_of;
 use psibase_client_plugin::{envelope, host, Connection, Error, Page, Remote, Result};
@@ -90,6 +90,69 @@ fn from_a_plugin() -> Result<String> {
     Ok(sender)
 }
 
+/// The wallet's app. Its plugin is the one other reader of what the user
+/// holds and was offered: its `symbols` list is this plugin's answer.
+const WALLET: &str = "tokens2";
+
+/// The wallet's plugin, serving a request the wallet's own view started.
+/// The broker writes both words: the sender (`tokens2` is that app's
+/// plugin, `tokens2/view` one of its views, and a view reaches only its
+/// own app's plugin) and the origin (the app whose view started the chain
+/// of requests).
+fn the_wallet_for_its_own_view(sender: &str, origin: &str) -> bool {
+    sender == WALLET && origin == WALLET
+}
+
+/// A refusal names who asked and whose view started the request.
+fn refused(sender: String, origin: String, what: &str) -> Error {
+    let who = if sender.is_empty() { "nobody".to_string() } else { sender };
+    Error::new(format!("{who} (on a request {} started) {what}", if origin.is_empty() { "no view" } else { &origin }))
+}
+
+/// What the user holds, and above all what the user was OFFERED, is the
+/// user's alone: it is answered to this app's own view, and to the
+/// wallet's plugin while that serves a request the wallet's own view
+/// started. Anybody else is refused, the host included.
+fn may_read_the_users_symbols() -> Result<()> {
+    let (sender, origin, service) = (host::sender(), host::origin(), host::service());
+    let own_view = envelope::is_view(&sender) && origin == service;
+    if own_view || the_wallet_for_its_own_view(&sender, &origin) {
+        return Ok(());
+    }
+    Err(refused(sender, origin, "may not read the symbols you hold or were offered: they are shown in the symbol app and in the wallet only"))
+}
+
+/// `assign` looks a name up among the symbols the user holds or was
+/// offered, so whether it goes on or fails says which of them it is: the
+/// same knowledge as the list, one name at a time. It is the wallet's
+/// plugin's to call, on a request the wallet's own view started, and
+/// nobody else's. This is asked BEFORE anything is read or sent, and the
+/// refusal is the same whatever the name.
+fn may_assign_the_users_symbols() -> Result<()> {
+    let (sender, origin) = (host::sender(), host::origin());
+    if the_wallet_for_its_own_view(&sender, &origin) {
+        return Ok(());
+    }
+    Err(refused(sender, origin, "may not put a symbol of yours on a token: which symbols you hold or were offered is yours alone, and a symbol is put on a token in the wallet only"))
+}
+
+/// The signed-in user's free symbols, a page of them. No caller is
+/// checked here: `free_symbols` and `card` do that, each by its own rule.
+async fn free_page(page: &Page) -> Result<Connection<FreeSymbol>> {
+    page.size()?;
+    let user = host::user();
+    if user.is_empty() {
+        return Ok(Connection::default());
+    }
+    // The service lists at most 100; the page is cut here.
+    let keyed: BTreeMap<Vec<u8>, FreeSymbol> = free_symbols_of(&user)
+        .await?
+        .into_iter()
+        .map(|h| (h.symbol.clone().into_bytes(), FreeSymbol { symbol: h.symbol, nft: h.nft, offered: h.offered }))
+        .collect();
+    page_of(&keyed, page, |_, row| row.clone())
+}
+
 #[derive(Deserialize)]
 struct HeldSymbol {
     symbol: String,
@@ -146,7 +209,8 @@ impl ApiHandler for Symbol {
         }
         let mut card = Card { title: "Symbols".to_string(), lines: vec!["Names for tokens".to_string()], ..Card::default() };
         if !host::user().is_empty() {
-            let free = self.free_symbols(Page::first(10)).await?;
+            // The landing page gets a number, never the names.
+            let free = free_page(&Page::first(10)).await?;
             if !free.edges.is_empty() {
                 let more = if free.page_info.has_next_page { "+" } else { "" };
                 card.lines.push(format!("You hold {}{more} on no token yet", free.edges.len()));
@@ -160,19 +224,8 @@ impl ApiHandler for Symbol {
     }
 
     async fn free_symbols(&self, page: Page) -> Result<Connection<FreeSymbol>> {
-        page.size()?;
-        let user = host::user();
-        if user.is_empty() {
-            return Ok(Connection::default());
-        }
-        // The service lists at most 100; the page is cut here.
-        let rows: BTreeMap<String, FreeSymbol> = free_symbols_of(&user)
-            .await?
-            .into_iter()
-            .map(|h| (h.symbol.clone(), FreeSymbol { symbol: h.symbol, nft: h.nft, offered: h.offered }))
-            .collect();
-        let keyed: BTreeMap<Vec<u8>, FreeSymbol> = rows.into_iter().map(|(k, v)| (k.into_bytes(), v)).collect();
-        page_of(&keyed, &page, |_, row| row.clone())
+        may_read_the_users_symbols()?;
+        free_page(&page).await
     }
 
     async fn assigned(&self, token: u32) -> Result<Option<String>> {
@@ -188,7 +241,7 @@ impl ApiHandler for Symbol {
     }
 
     async fn assign(&self, tx: u64, token: u32, name_text: String) -> Result<()> {
-        from_a_plugin()?;
+        may_assign_the_users_symbols()?;
         let user = signed_in()?;
         let (lower, symbol) = name(&name_text)?;
         let held = free_symbols_of(&user)

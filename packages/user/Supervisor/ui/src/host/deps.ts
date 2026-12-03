@@ -8,6 +8,7 @@ import { socketCodec } from "./codec";
 import { failure } from "./events";
 import type { HostDeps, SubmitRequest, Submitted } from "./host";
 import { createTableStore, indexedDbBackend, memoryBackend } from "./tables";
+import { idbSubscribed, memorySubscribed } from "./subscribed";
 import { idbVouches, memoryVouches } from "./vouches";
 import { compileResponse } from "./wasm-module";
 
@@ -29,11 +30,22 @@ export type Environment = {
 
 let broker: Promise<WebAssembly.Module> | undefined;
 
+/**
+ * `supervisor.wasm`, compiled: one for every host of this context, asked for
+ * ONCE. It needs nobody's token (it is the supervisor's own file), so a
+ * context asks for it as soon as it runs (worker.ts: before a frame has said
+ * who the user is), and a host asks for an app's client plugin WHILE this is
+ * on its way instead of after it: the two files cost one round trip, not two.
+ */
+export const loadBroker = (url: string): Promise<WebAssembly.Module> => {
+    const loading = (broker ??= compileResponse(fetch(url)));
+    // A load that failed is tried again by the next host.
+    loading.catch(() => broker === loading && (broker = undefined));
+    return loading;
+};
+
 export const makeDeps = async (env: Environment): Promise<HostDeps> => {
     const { user, chain } = env;
-    const module = await (broker ??= compileResponse(fetch(env.sibling("supervisor", "/supervisor.wasm"))));
-    // A load that failed is tried again by the next host.
-    broker.catch(() => (broker = undefined));
     let tables;
     try {
         tables = createTableStore(user, indexedDbBackend(chain, user));
@@ -71,18 +83,37 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         chain,
         token: env.token,
         session: env.session,
-        broker: module,
+        broker: () => loadBroker(env.sibling("supervisor", "/supervisor.wasm")),
         loadPlugin: async (app) => {
             // A network that lets nobody in unidentified asks who this is
             // for an app's files too.
             const res = await fetch(env.sibling(app, "/client-plugin.wasm"), { headers: authorized() });
-            return res.ok ? res : undefined;
+            if (res.ok) return res;
+            // ONLY "not there" says the app has no client plugin (the host keeps that answer for as
+            // long as it lives). A token the node no longer takes (the user signed out of an app a
+            // moment ago: the token was retired, and this host has not been told the new one yet)
+            // is a REFUSAL, as for a query: the frames are asked for the token again, and this load
+            // FAILS, so that the next page that asks tries again. So does any other answer (the
+            // node is busy, or cannot say): what could not be asked is not "there is none".
+            if (res.status === 404) return undefined;
+            if (res.status === 401 || res.status === 403) {
+                env.refused?.();
+                throw new Error(failure("not-signed-in", "the network no longer takes this sign-in"));
+            }
+            throw new Error(failure("refused", `the node did not give ${app}'s client plugin (${res.status})`));
         },
         query: async (app, contentType, body) => (await post(app, contentType, body, true)).body,
         read: (app, contentType, body) => post(app, contentType, body, true),
         // The host's own question (the network's name): a refusal of it fails that question and
         // does not put the user's sign-in in doubt (a guest without a token is refused it).
         stamped: (app, contentType, body) => post(app, contentType, body, false),
+        // The node stamps every answer with its head (`Psibase-Block`): the chain id at the supervisor's
+        // own origin is the smallest there is, needs nobody's token and, from here, no preflight.
+        headStamp: async () => {
+            const res = await fetch(env.sibling("supervisor", "/common/chainid"), { cache: "no-store" });
+            const block = Number(res.headers.get("Psibase-Block") ?? 0);
+            return res.ok && Number.isSafeInteger(block) && block > 0 ? block : 0;
+        },
         submit: env.submit,
         socket: {
             codec: socketCodec,
@@ -92,6 +123,7 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         tables,
         // (No IndexedDB: nothing is vouched in this context, and nothing under a standing permission is signed.)
         vouches: typeof indexedDB !== "undefined" ? idbVouches(indexedDB) : memoryVouches(),
+        subscribed: typeof indexedDB !== "undefined" ? idbSubscribed(indexedDB, chain) : memorySubscribed(),
         now: () => Date.now(),
         setTimeout: (run, ms) => setTimeout(run, ms),
         clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),

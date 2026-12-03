@@ -1,7 +1,7 @@
 use crate::bindings::host::types::types as HostTypes;
 use crate::bindings::host::types::types::Error;
 use crate::{bindings::host::http::api as CommonServer, errors::ErrorType};
-use psibase::services::tokens::TID;
+use psibase::services::token_types::TID;
 use psibase::AccountNumber;
 use serde::{Deserialize, Serialize};
 

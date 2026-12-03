@@ -1,7 +1,7 @@
 use crate::Wrapper;
 use psibase::{
     AccountNumber, ChainEmptyResult, InnerTraceEnum, Push, ServiceWrapper, account,
-    services::tokens::{Precision, Quantity, TID},
+    services::token_types::{Precision, Quantity, TID},
     services::tokens2::{self, Address, STATE_ACCEPT},
     services::virtual_server::{fees_address, fuel_address},
     tester::PRODUCER_ACCOUNT,

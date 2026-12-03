@@ -155,6 +155,94 @@ class TestSites(unittest.TestCase):
         with a.post('/plugin-hashes', 'sites', json={'files': [{'site': 'foo', 'path': '/plugin.wasm'}] * 257}) as reply:
             self.assertGreaterEqual(reply.status_code, 400)
 
+    # A browser asks before a request made across apps (a preflight). The
+    # answer is the site's own, with the lifetime http-server adds to it
+    # (gofractally/psibase#2315): it must be an answer, on every app's host.
+    # Head once answered every one of these 500, because the header
+    # http-server added was not one it lets a service's reply carry.
+    @testutil.psinode_test
+    def test_preflight(self, cluster):
+        a = cluster.complete(*testutil.generate_names(1))[0]
+        a.boot(packages=['Minimal', 'Explorer', 'Sites'])
+
+        apps = TestPackage('Apps', '1.0.0').depends('Sites')
+        apps.service('foo', data={'index.html': 'foo home'})
+        with tempfile.TemporaryDirectory() as dir:
+            make_package_repository(dir, [apps])
+            a.install(['Apps'], sources=[dir])
+        a.wait(new_block())
+
+        asking = {'Origin': 'http://bar.psibase.localhost',
+                  'Access-Control-Request-Method': 'POST',
+                  'Access-Control-Request-Headers': 'content-type'}
+        kept = 0
+        for (service, path) in [('foo', '/index.html'), ('foo', '/graphql'), ('sites', '/graphql'), ('transact', '/guest-login'),
+                                ('transact', '/login'), ('explorer', '/graphql'), ('common-api', '/common/tapos/head')]:
+            with a.request('OPTIONS', path, service, headers=asking) as reply:
+                self.assertEqual(reply.status_code // 100, 2, '%s%s: %s' % (service, path, reply.text))
+                if 'Access-Control-Allow-Origin' in reply.headers:
+                    kept += 1
+                    self.assertEqual(reply.headers.get('Access-Control-Max-Age'), '7200', service + path)
+        # ... and at least the site's own file is one a browser may ask across apps
+        self.assertGreater(kept, 0)
+        # The lifetime is a preflight's: an ordinary answer carries none
+        with a.get('/index.html', 'foo', headers={'Origin': 'http://bar.psibase.localhost'}) as reply:
+            reply.raise_for_status()
+            self.assertNotIn('Access-Control-Max-Age', reply.headers)
+
+    # A path's content policy belongs to the path (gofractally/psibase#2369):
+    # storing the file again keeps it. It once went back to the site's policy
+    # without any action that said so.
+    @testutil.psinode_test
+    def test_path_policy_kept(self, cluster):
+        a = cluster.complete(*testutil.generate_names(1))[0]
+        a.boot(packages=['Minimal', 'Explorer', 'Sites'])
+
+        apps = TestPackage('Apps', '1.0.0').depends('Sites')
+        apps.service('foo', data={'index.html': 'foo home', 'other.html': 'foo other'})
+        with tempfile.TemporaryDirectory() as dir:
+            make_package_repository(dir, [apps])
+            a.install(['Apps'], sources=[dir])
+        a.wait(new_block())
+
+        def policy(path):
+            with a.get(path, 'foo', headers=NAVIGATE) as reply:
+                reply.raise_for_status()
+                return (reply.text, reply.headers['Content-Security-Policy'])
+
+        def store(path, text):
+            a.push_action('foo', 'sites', 'storeSys', {'path': path, 'contentType': 'text/html',
+                                                        'contentEncoding': None, 'content': text.encode().hex()})
+
+        (_, site) = policy('/other.html')
+        strict = "default-src 'none'; frame-ancestors 'none'"
+        self.assertNotEqual(site, strict)
+        a.push_action('foo', 'sites', 'setCsp', {'path': '/index.html', 'csp': strict})
+        a.wait(new_block())
+        self.assertEqual(policy('/index.html'), ('foo home', strict))
+        self.assertEqual(policy('/other.html'), ('foo other', site))
+
+        # Stored again with other content, and again with the same
+        for text in ['foo home, again', 'foo home, again']:
+            store('/index.html', text)
+            a.wait(new_block())
+            self.assertEqual(policy('/index.html'), (text, strict))
+        # Storing another path gives it no policy
+        store('/other.html', 'foo other, again')
+        a.wait(new_block())
+        self.assertEqual(policy('/other.html'), ('foo other, again', site))
+
+        # Only deleteCsp takes it away while the file is there ...
+        a.push_action('foo', 'sites', 'deleteCsp', {'path': '/index.html'})
+        a.wait(new_block())
+        self.assertEqual(policy('/index.html'), ('foo home, again', site))
+        # ... and removing the file removes its policy with it
+        a.push_action('foo', 'sites', 'setCsp', {'path': '/index.html', 'csp': strict})
+        a.push_action('foo', 'sites', 'remove', {'path': '/index.html'})
+        store('/index.html', 'foo home, new')
+        a.wait(new_block())
+        self.assertEqual(policy('/index.html'), ('foo home, new', site))
+
     @testutil.psinode_test
     def test_tokens_transfer_prompt(self, cluster):
         # An app's transfer is confirmed on a page of the tokens site, shown by the supervisor

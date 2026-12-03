@@ -6,7 +6,7 @@ use psibase::{
         auth_sig::SubjectPublicKeyInfo,
         credentials,
         invite::{self, InvPayload},
-        tokens::{Decimal, Quantity},
+        token_types::{Decimal, Quantity},
         tokens2::Address,
         virtual_server::{fees_address, fuel_address},
     },
@@ -51,6 +51,22 @@ fn consumption_details(
 }
 
 // shortfall tracking after consumption, capacity increases, and supply reductions
+/// An account's fuel, asked as that account (the action tells nobody
+/// else), as a read with no transaction, so that asking costs it nothing.
+fn fuel_of(chain: &psibase::Chain, account: AccountNumber) -> Quantity {
+    psio::from_pssz::<Quantity>(
+        &chain
+            .run_action(
+                RunMode::RPC,
+                false,
+                Wrapper::pack_from(account).get_resources(account),
+            )
+            .action_traces[0]
+            .raw_retval,
+    )
+    .unwrap()
+}
+
 #[psibase::test_case(packages("VirtualServer", "StagedTx"))]
 fn relay_balance_basics(chain: psibase::Chain) -> Result<(), psibase::Error> {
     chain.finish_block();
@@ -400,10 +416,19 @@ fn fees_are_owed_at_settlement_and_paid_on_request(
     let alice = account!("alice");
     let bob = account!("bob");
     let owed = |receiver: AccountNumber| -> Result<u64, psibase::Error> {
-        Ok(Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
-            .get_fees_owed(receiver)
-            .get()?
-            .value)
+        // Asked as the receiver itself, as a read with no transaction.
+        Ok(psio::from_pssz::<Quantity>(
+            &chain
+                .run_action(
+                    RunMode::RPC,
+                    false,
+                    Wrapper::pack_from(receiver).get_fees_owed(receiver),
+                )
+                .action_traces[0]
+                .raw_retval,
+        )
+        .unwrap()
+        .value)
     };
 
     // The transaction that enables billing is the first to be settled, and
@@ -437,7 +462,10 @@ fn fees_are_owed_at_settlement_and_paid_on_request(
     paying.get()?;
     assert_eq!(system_writes(&paying.trace), Vec::<i64>::new());
     let paid = fees_held(&chain, token, FEES);
-    assert!(paid > collected, "{paid} paid of {collected} owed before");
+    // Exactly what was owed: asking what is owed is a read as the receiver
+    // and costs nothing. (When the question was a pushed transaction its own
+    // fees were added between the answer and the payment.)
+    assert_eq!(paid, collected, "{paid} paid of {collected} owed before");
     let owed_again = owed(FEES)?;
     assert!(owed_again > 0 && owed_again < collected);
     // With nothing owed, it does nothing.
@@ -572,9 +600,7 @@ fn settlement_exhausts_resource_buffer(chain: psibase::Chain) -> Result<(), psib
             .useCpuSys(alice, 1);
         charged.get()?;
         assert_eq!(
-            Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
-                .get_resources(alice)
-                .get()?
+            fuel_of(&chain, alice)
                 .value,
             0
         );
@@ -683,9 +709,7 @@ fn resources_bought_in_a_transaction_pay_for_the_rest_of_it(
         "a transaction that bought resources in its first action did not complete: {}",
         trace.error_text().unwrap_or_default()
     );
-    let left = Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
-        .get_resources(alice)
-        .get()?
+    let left = fuel_of(&chain, alice)
         .value;
     assert!(
         left > start && left < start + purchase.value,
@@ -722,9 +746,7 @@ fn named_reserves(chain: psibase::Chain) -> Result<(), psibase::Error> {
             false,
         )
         .get()?;
-    let before = Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
-        .get_resources(alice)
-        .get()?
+    let before = fuel_of(&chain, alice)
         .value;
 
     // Its owner returns it to the main fuel: all of it arrives (alice pays for
@@ -732,9 +754,7 @@ fn named_reserves(chain: psibase::Chain) -> Result<(), psibase::Error> {
     Wrapper::push_from(&chain, alice)
         .del_res_sub("games".to_string())
         .get()?;
-    let after = Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
-        .get_resources(alice)
-        .get()?
+    let after = fuel_of(&chain, alice)
         .value;
     assert!(
         after > before && after < before + 500_0000,
@@ -978,9 +998,15 @@ fn invites(chain: psibase::Chain) -> Result<(), psibase::Error> {
     assert_eq!(cred_resources.value, min_resource_buffer);
 
     // The new account has the fuel the invite held for it.
-    let new_fuel = Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
-        .get_resources(account!("alicealice"))
-        .get()?;
+    let new_fuel = fuel_of(&chain, account!("alicealice"));
+    // Nobody else is told an account's fuel (gofractally/psibase#2113).
+    assert!(
+        Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
+            .get_resources(account!("alicealice"))
+            .get()
+            .is_err(),
+        "another account was told alicealice's fuel"
+    );
     assert!(new_fuel.value > 0, "the invited account has no fuel");
 
     Ok(())

@@ -150,6 +150,71 @@ handle to another app's plugin in a message, which adds its own service's action
 opener submits. So "buy a symbol and pay for it" is one transaction built by two plugins, and
 the rule that a plugin acts only on its own service holds.
 
+### Evidence in a transaction
+
+A service may accept an action only if the transaction carries *evidence*: a claim that one
+of the chain's verify services checks against a proof before any action runs (a finality
+proof of another chain, a receipt's inclusion). The claim sits among the transaction's
+claims and its proof at the same place among the proofs, as the signer's key and signature
+do. A client plugin adds it with `host.submit_with(actions, evidence)`
+(`Transaction::evidence(verify_service, claim, proof)`), and these rules hold on every host:
+
+1. **Which verify service is the host's to say, from the chain.** A plugin of app `a` may
+   name `a`'s own account, or an account that ONE installed package lists together with `a`
+   where that package's owner is the account that owns `a` (the `packages` service's
+   installed packages; the owner by `auth-delg`). The second half matters:
+   `packages.postinstall` records what its sender says under the sender's own name, so only
+   the owner of an app speaks for it. And a package's row is of the day it was installed:
+   such an account is allowed only if its owner NOW, read from `auth-delg`, is still `a`'s
+   owner AND its auth service NOW, read from `accounts` (`getAccount(accountName) {
+   authService }`), is `auth-delg`: that service answers an owner row whether or not the
+   account still uses it, so a row alone does not prove control, and the same holds for
+   `a`'s own owner (an account with no owner there is not allowed; at most 32 accounts of a package
+   are read, the rest are not allowed). The broker has no I/O: the host reads the list
+   (`Broker::set_allowed_verifiers`; the broker asks for it with the host call `verifiers`
+   and the transaction waits) and the broker refuses anything else. With no list, every
+   evidence is refused. The chain's key verifiers (`verify-sig`, `verify-k1`, `verify-r1`,
+   `verify-br1`) are refused whatever a package lists. That list is the `psibase` crate's
+   allowed verifiers of every key type (`KeyType::allowed_verifiers`,
+   `rust/psibase/src/verifier.rs`; a test in `clpsi` holds the two together). A new key
+   type is added to it in the same change as its verifier.
+2. **Only on the app's own transaction, started in its own view.** `submit_with` is the only
+   door: a shared transaction (`tx_open` / `tx_add`) carries none, a transaction under a
+   standing permission carries none, and a transaction with evidence that would need the
+   user's word (another app's view started it) is refused, not asked about. Evidence
+   authorizes nothing by itself and names no sender: it is consumed only by an action that
+   recomputes the claim and requires it.
+3. **Bounds, in the contract, checked by the broker and again by the host before it signs:**
+   at most 8 pieces in a transaction; a proof at most 1 MiB; the proofs of one transaction at
+   most 1 MiB together; a claim 1 to 64 bytes (`host::MAX_EVIDENCE`, `MAX_PROOF`,
+   `MAX_PROOFS_TOTAL`, `MAX_CLAIM`). **A host's signer may take less, and a plugin author
+   should size a proof for the smallest:** in the BROWSER, until signing is the vault's,
+   the key store signs through the legacy `transact` plugin, whose `add-evidence` takes a
+   proof of at most **262,144 bytes** (256 KiB) and the claims AND proofs of one
+   transaction together at most **1,048,576 bytes** (`open_tx_table.rs`, `add_evidence`;
+   `host/consent.ts`, `SIGNER_MAX_PROOF`, `SIGNER_MAX_EVIDENCE_BYTES`). So four proofs of
+   256 KiB, which the contract allows, are four bytes of claims too many in a browser. The
+   browser host refuses what is over either in its own words ("more than this browser's key
+   store signs with") before the transaction is started; the terminal signs up to the
+   contract's bounds. The bounds are the client's because a node does not
+   bill a proof to the sender today (gofractally/psibase#2367): a proof is checked in a
+   context of its own under the node's proof watchdog (`ForkDb.hpp`, `proofBC.verifyProof`;
+   `BlockContext::verifyProof`), while `transact` bills the packed transaction's bytes,
+   which hold the claims and not the proofs, and the transaction's own time
+   (`Transact.cpp`, `useNetSys` / `useCpuSys`). For the same reason the fuel app is asked
+   nothing about evidence: a quote for a charge the chain does not make would mislead.
+4. **Opaque.** The claim and the proof are the plugin's bytes. No host interprets them and
+   they have no part in which keys sign: claims = the signer's key claim, then the
+   evidence's claims; proofs = the signature, then the evidence's proofs; in the plugin's
+   order. What is signed is the transaction with those claims.
+5. **The signer's key claim always comes first.** An auth service finds the signer's claim
+   among the transaction's claims, so evidence never stands where it would be: a
+   transaction WITH evidence always has the signer's key claim at claim 0. An account
+   whose auth service asks for no key (`auth-any`) therefore sends no evidence through the
+   browser host (its transactions without evidence are signed as before); if an app must
+   take evidence from such an account, that is a case to design, not one that works by
+   accident.
+
 ### Fuel
 
 A network bills every transaction to the account that sends it, from that account's fuel
@@ -215,11 +280,64 @@ A transaction for a page of `p` as `u` is signed if and only if every action's s
 The branches are exclusive on the broker's fields: `under` with `confirm` true is refused,
 not resolved.
 
+*Group trust is about entry only.* The vault may let every app of a trusted group (a named
+set of apps with an owner; the network's own apps are the first) be entered without a
+question at the vault. That is a rule of ENTRY, decided by the vault. It does not make one
+member's request to another member's service pass without confirmation, creates no standing
+permission and touches no spending: STANDING is still the record
+`vouch[chain][u][s][p]` for that one pair of apps, made by the user in `s`'s own view.
+Whether a group should ever be the unit of a standing permission is an open question of this
+design, to be decided once for both.
+
 *A limit on WebKit (Safari), and it is one of function, not of speed:* who an app is entered
 as is read from the key store's sealed record, which a frame cannot read there (the client
 key is in a cookie). For the page's own app the legacy key store is asked instead, so OWN
 works; for the app that keeps a standing permission nothing can establish its session, so
 STANDING is REFUSED on WebKit until signing and these records are at the vault's origin.
+
+*What Safari keeps apart, as checked on Safari itself* (26.3.1, macOS, HTTPS on a registered
+domain; gofractally/psibase#2376 has the table; iOS, a private window and the removal of
+script-written storage after seven idle days were not checked). A document of the
+supervisor's origin framed under one app's page wrote to every kind of storage; the same
+document framed under ANOTHER app's page, and opened as a page of its own, then saw: no
+`localStorage`, no IndexedDB, another `SharedWorker` of the same name, not the Web Lock, no
+`BroadcastChannel` message; cookies, set by script or by the server, it saw, and they were
+sent with its requests. A second tab of the same app saw everything. So on Safari the
+partition is per top-level ORIGIN (two subdomains of one domain are apart), the frame's
+storage is not even what the supervisor's own top-level pages have, and **cookies are the
+only thing in the browser that is one for all apps' pages.** What follows for what is
+described on this page, each a FAULT against the rule that the supervisor's origin is one
+store for every app's page, not a limit to accept:
+
+- the host's record of a standing permission (IndexedDB) written under the page of the app
+  that keeps it is not there under the asking app's page: a second reason STANDING is
+  refused there. A record that is not found is never a permission, and no other top-level
+  page's copy is trusted: this refusal is the interim, fail-closed behaviour;
+- a client plugin's persistent tables (IndexedDB) and the lock that makes a table's
+  read-modify-write exclusive hold within one app's pages only;
+- the floor record and every `storage` event (`localStorage`) stay within one app's pages:
+  a reload of the same app's page is covered, another app's page is not, and nothing in the
+  browser tells one app's frame that the user signed out under another's;
+- "one host per user" is one host per user AND app there (tabs of one app share it): one
+  event socket per app the user has open, a floor per host, each app's transactions
+  serialised only among themselves, and a plugin that another app addresses is NOT loaded
+  because its own app's tab happens to be open;
+- the sealed records of the legacy key store are in that same `localStorage`: a frame reads
+  only what a supervisor frame under the same app's page wrote.
+
+Where these records should live so that they are one on every engine is open
+(gofractally/psibase#2376; upstream moved the legacy store's records to the node for this
+reason, gofractally/psibase#2134, not on this line). A run on the WebKit build that
+Playwright ships is NOT evidence for Safari: that build shares `localStorage` and delivers
+`storage` events across top-level pages, which Safari does not.
+
+*A limit where there is no SharedWorker, and on Safari between two apps' pages (their
+workers are apart: above):* each tab's frame then has a host of its own, so a
+write in one tab is not a floor for a host ALREADY running in another tab: that tab may be
+answered, for about a block, as of the block before the other tab's write. A host started
+or joined after the write is covered (the signing frame's record of the receipt's block,
+below: "The floor outlives the host"), and with a SharedWorker the user's tabs share one
+host and one floor.
 
 *The vouch.* A plugin's word alone (`submit_under`) is not enough: the host must have seen
 the grant pass. A plugin that keeps standing permissions tells the host when the user gave
@@ -289,9 +407,30 @@ is answered "nothing to add" (the fuel is already the checked prefix), and the t
 that is pushed is unpacked and compared with the checked list before it leaves; one that
 differs is not sent, and exactly one push must have been seen to pass that comparison: a
 legacy plugin that sent nothing, or sent by a path the comparison does not see, has not sent
-the checked transaction and the request fails. (The pushed transaction's claims and proofs
-are outside the comparison too: today only the key store adds them. Evidence that carries
-more than the user's signature must extend it.)
+the checked transaction and the request fails. *The claims and the proofs are inside the
+comparison* (`whyNotSigned`): what leaves has the key store's own claim and proof and then
+EXACTLY the checked evidence, claim for claim and proof for proof, in order; a transaction
+checked with no evidence leaves with none. The key store's own is ONE claim of a key
+verifier, and it must be THE KEY THE KEY STORE SIGNED WITH, its proof THE SIGNATURE IT
+MADE: every signature of the legacy path is made by the frame's own `sign`, which keeps
+both for the comparison, and exactly one must have been made. Or it is NONE, for an
+account whose auth service asks for no key, and then the transaction has no evidence
+either. The bytes must be one signed transaction in its one form, with no subjective data.
+Outside the comparison are the tapos, which key the user's account has on the chain (the
+claim is compared with the key that signed, not with a key read from the chain), and the
+hash the signature is over (the chain's verify service checks it against the transaction
+it receives).
+
+**An account that signs another way cannot use the host.** The browser host signs for an
+account whose auth plugin answers one key claim (`auth-sig`, `auth-recover`) or none
+(`auth-any`). An account whose auth plugin answers a claim of a verify service that is not
+a key verifier, or more than one claim, is refused for EVERY client plugin's transaction,
+and only where the transaction leaves, after its signature was made and dropped; the
+refusal says so ("this account signs with ...; the host signs for an account that signs
+with ONE key ... or with none ..., so this account cannot use an app's client plugin
+here"). No auth service in the tree does that today (`auth-delg`'s plugin answers neither
+and `auth-dyn` has none of its own); one that is added must be met by the host's
+comparison first.
 
 ### The landing page is an app; signing in is the host's
 
@@ -370,9 +509,15 @@ transpiling in a browser. The typed interface is the psio schema.
 - **A write's block is not a read's.** A read's block is `Psibase-Block` with its id: the
   head the answer was read at. A write's block is the block the transaction is IN:
   `Psibase-In-Block` (a number only: the block is not finished and has no id yet), which a
-  node adds to the reply that says a transaction was applied (on head since 56a65f1fc); from
-  a node older than that, the reply's `Psibase-Block` + 1 (the "applied" reply is sent from inside that
-  block, whose parent is the head the reply is stamped with). A row a plugin changed by its
+  node adds to the reply that says a transaction was applied (on head since 56a65f1fc). It
+  is the node's own word or it is not said, on every host: a reply without it gives a
+  receipt that names no block (never the reply's `Psibase-Block` + 1, which holds only for a
+  reply sent from inside the transaction's block: a transaction already applied that is
+  pushed again is answered later, as of a later head), and the session then reads from that
+  reply's stamp. The terminal client pushes a transaction once (below), so the reply it
+  reads is the only one it was given for those bytes; `clpsi call` then
+  prints "applied in block N", or "applied" with no block and the block to read from. A row
+  a plugin changed by its
   own transaction is tagged (inBlock, no id): a read stamped BELOW inBlock is older and is
   dropped; one stamped at inBlock or above replaces it and supplies the id.
 - **"In block N" is provisional** (gofractally/psibase#2357, "A write's block"): block N is
@@ -407,8 +552,15 @@ transpiling in a browser. The typed interface is the psio schema.
 - **A transaction is trial-run against the node's last head**, always, in parallel with
   others; that head can be older than the block whose events this client already has. What a
   trial says is speculative: nothing is shown to the user from it but "not applied", with the
-  reason. The client's rule: re-send, a bounded number of times, when the refusal is of a
-  block older than its own state; otherwise report it.
+  reason. The client's rule: a push says the block the client's own state is of
+  (`push_transaction?after=N`, gofractally/psibase#2368) and the NODE holds the transaction,
+  untried, until its head is there (N is the host's: no page and no plugin supplies it or any
+  part of it); so a refusal is a refusal, reported once in the
+  service's words, and nothing is sent a second time. A node that does not hold it (its head
+  did not get there in the node's time, N is too far ahead, it holds enough already, or the
+  push came without an account's session) says "Not tried: …": that is reported in the
+  node's words as something that did not happen, and is not sent again either. A push
+  without an account's session names no block.
 - **Nothing polls.** That a plugin's state changed is said by its runtime (`card_changed` to
   the host, when a table was written, at most about once a block; a write marked as
   bookkeeping does not count); the broker passes it to the landing page's plugin, which asks
@@ -479,7 +631,9 @@ Every host follows the same rule: the browser host checks the same export.
     persistent tables, but not what is only in memory.
   - Shared workers are recent on Chrome for Android (2026), and whether one worker is shared
     across a network's app subdomains must be tested per browser (it is in Chromium: the
-    supervisor's frame is same-site with every app's page). Only Chromium has been tried.
+    supervisor's frame is same-site with every app's page; it is NOT in Safari, where a
+    worker of one name is another worker under another app's page: "What Safari keeps
+    apart", above).
   - *What only a document of the supervisor's origin has stays with the frame* in either
     plan, and the host asks the frame for it: who an app is entered as and their token, the
     key store that signs, and any table bound to a store a worker cannot read (below). A
@@ -533,6 +687,11 @@ Every host follows the same rule: the browser host checks the same export.
     elsewhere), the host asks its frames for it again, at most once in five seconds. A
     frame that states a DIFFERENT token (somebody signed in again, in any tab) is believed:
     the host's socket is made again as that token says and every plugin subscribes again.
+    That is a renewal, not a loss: the new connection is made at once (no pause, and it does
+    not count as a failure of the connection), a page is `starting` until it speaks and is
+    never told `stale` for it, and a page whose plugin's file the node refused for the old
+    token stays `starting` while the frames are asked (it is told of the refusal only if
+    neither a token nor the session's end followed within four seconds).
     If none does within three seconds the session is OVER: every page is told so (its state
     says nobody is signed in, with a reason that begins `signed-out:`; `onSession` fires
     and what was open is rejected), the socket is closed, and the refused token is
@@ -807,10 +966,22 @@ const receipt = await tokens.call("send", { token: 1, to: "bob", amount: "1.5000
 - **An app without `/client-plugin.wasm`** gets the state `stale` with the reason "no client
   plugin", and every call fails as `unavailable`. Nothing else on the page is affected: the
   legacy supervisor and its plugins work beside the host, in the same frame.
+  A 404 is the ONLY answer that means "this app has no client plugin": a refused token (401,
+  403) asks the frames for the token again and the page is served again when it is renewed,
+  and any other answer fails the load and says its status (`host/deps.ts`, `loadPlugin`).
 - **A page that uses only `clientPlugin()` loads none of the legacy supervisor** until its
   first transaction (the host-only frame, under "The hosts"). A page that uses both asks for
   the legacy supervisor (`getSupervisor()`) BEFORE `clientPlugin()`: then they share one
   frame. The other order works and pays for two frames.
+  What that removes is more than a load: a legacy plugin's call is a SYNCHRONOUS request on
+  the page's own thread (the supervisor's frame shares it; `src/plugin/plugin-host.ts`,
+  `sendRequestNow`), so whatever delays that one request freezes the tab, and nothing in the
+  page can time it out. A test that routes requests is one such thing: a route on a browser
+  context pauses every request of it until the test's process lets it go, and a legacy
+  page navigated on meanwhile did not move for 30 s and more. So
+  `packages/user/Supervisor/ui/e2e/client-host.mjs` routes nothing; a script that opens a
+  legacy page should not either. A client plugin's requests are made by the host, off the
+  page's thread, and are never synchronous.
 - **The page's own chrome (its account menu) needs no legacy plugin either.** Beside
   `clientPlugin()`'s calls: `session()` answers `{ user, accounts }`, who this app is entered
   as and the accounts connected to it, read FRESH at each call by the supervisor's frame from
@@ -857,8 +1028,9 @@ plugin first.
 
 ## The terminal's host is a process of its own
 
-(Decided; NOT built. What is built toward it is the user's lock and the notice when a
-home's session changes: see "What is built".)
+(Decided. STAGE 1 IS BUILT: the process, and one terminal attached to it; see "What is
+built" for exactly what, and for the one place the built thing departs from this text: the
+socket's path.)
 
 The broker is a process of its own, as the vault is: `clpsi broker serve`, one per (home,
 chain, user). It is started on demand by the first clpsi that finds none; it takes the
@@ -911,6 +1083,37 @@ fail as `instance-ended`).
 
 On `bytemaster/head` as of 2 December 2026:
 
+- **Evidence in a transaction (a candidate, not on head when this was written):**
+  `host.submit_with` and its bounds in the runtime; the broker's rules (the host's list of
+  an app's verify services, the key verifiers refused, the app's own transaction only) with
+  tests; `clpsi` reads the list from `packages` and `auth-delg`, puts the claims after
+  the key's claim and the proofs after the signature, and says what a transaction carried;
+  `rust/clpsi/tests/evidence_test.py` publishes an ETH bridge deposit with its proof from a
+  client plugin against a node. *The browser host's side (a candidate):* `supervisor.wasm`
+  exports `host_lists_verifiers` and `set_verifiers` and hands the host call `verifiers`
+  (`{"app"}`) and a submit's `evidence` to the host as JSON; the host reads the list from
+  the chain with nothing of the plugin's (`host/verifiers.ts`, the terminal's rule and
+  requests: `accounts` `getAccount`, `auth-delg` `owner`, `packages` `installed`, the auth
+  services and the owners now), answers the
+  broker, and THE CHECK reads it again at each of its three places (the host, the frame of
+  the page that asked, the key store's side) and treats a transaction with evidence as a
+  case of its own (own actions only, never under a standing permission, never asked about,
+  the bounds again). The key store's side adds each checked piece through the legacy
+  `transact` plugin's `add-evidence` and compares what is pushed with what was checked,
+  claims and proofs included; the key claim in front must be the key the key store signed
+  with and its proof the signature it made, and a transaction with evidence always has it.
+  *Limits there:* the legacy plugin takes a proof of at most 262,144 bytes and claims and
+  proofs of at most 1,048,576 bytes together (the contract allows more: what is over is
+  refused in the host's words until signing is the vault's); an account that signs with no
+  key sends no evidence, and one that signs with anything but one key cannot use the host;
+  and the list is kept by the broker until the host ends (the terminal forgets it when the
+  app's module changes; the check's own reads are of the moment). A plugin can send a host
+  call named `verifiers` itself: all it obtains is a new read of its own app's list (the
+  app is the broker's stamp, never an argument; one read at a time for an app).
+  `e2e/client-host.mjs` reads the pushed claims and proofs from the bytes, and with the
+  test service `VerifyMirror` (`packages/psibase_tests`, a service carrying the verify
+  flag) deployed on the test app's account it shows a transaction with evidence APPLIED
+  through the browser host and a wrong proof refused by the chain.
 - `rust/psibase_client_plugin` (runtime), `rust/clpsi` (terminal host), the tokens2 client
   plugin and terminal view (`packages/user/Tokens2/client-plugin`, `cli-view`): live balances,
   paged lists, history, sending and settling transfers, tested against a node by
@@ -952,7 +1155,17 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
   and `Psibase-Block-Id`; `host.read_at(query, block)` asks again while the node answers below
   that block (34 times, 300 ms apart, about 10 s; then the answer is given as it is and its
   stamp says so); `query`, `read` and `read_at` are never answered below the block of the
-  session's own last applied transaction. *A host transaction waits for application, not
+  session's own last applied transaction. *That floor holds for a write too:* a receipt
+  names the block its transaction is in while that block is still being produced, and the
+  node tries the next transaction against its last head, so a transaction that depends on
+  the one before would be refused for a state that does not have it yet; the host does not
+  send one until it has seen the node's head at or above the floor (nothing is asked when a
+  read or an event already showed it; otherwise the event socket's blocks say it, or one
+  small stamped request of the supervisor's own origin, asked again as `read_at` asks, and
+  at that bound the transaction fails as the host's, not sent). Nothing refused is re-sent
+  blind from the browser, and no transaction is pushed twice: so a receipt's block is always
+  that of a first push (a node names a later block when a transaction already applied is
+  pushed again, gofractally/psibase#2368; a host that re-sends must keep the first reply's). *A host transaction waits for application, not
   for finality:* its push is sent with `wait_for=applied` (what counts for a plugin is that
   the transaction is in a block; finality is a later status), and that is the reply on
   which the node names the block: `Applied.block` is `Psibase-In-Block` of that reply (read
@@ -973,6 +1186,16 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
   (5 s) the row is read again rather than kept on the write's word. What is NOT built: the
   status stream that would say `final` (or that the block was replaced) for a transaction
   (#2311, section 9a): today nothing tells a page that a receipt's block became final.
+  *The floor outlives the host:* the host that holds the session's floor ends with its last
+  tab, so the only tab loaded again right after a receipt would start a host that reads
+  below the user's own write; the frame that had the transaction signed therefore writes
+  the receipt's block and the time at the supervisor's origin (`localStorage`,
+  `psibase-client-host-floor:<chain>:<user>` = `{ floor, at }`: a block number and a time,
+  no credential, removed by `clearHostState()`), a frame that greets a host within ten
+  seconds of it states that block in its hello, and a host started or joined with one takes
+  the higher of it and its own (floor-record.ts; an older or malformed record is never
+  stated: a stale block would hold every read until the bound). (On Safari that record is
+  seen only under pages of the same app: "What Safari keeps apart".)
   A host service this host does not have is refused
   as `no such method: <name>`, the one form a plugin recognises
   (`Error::is_unknown_method`), in the browser host and in the broker's own arm.
@@ -1112,10 +1335,17 @@ tests):
   regions, and hit regions in a frame (the wallet's tabs, the landing page's cards).
 - A transaction is pushed for "applied" and its outcome told at once (a failure within
   seconds, not when it expires). The node trial-runs a transaction against its last head,
-  which can be older than the block whose events the client already has; the client's rule
-  is to re-send a refused transaction, a bounded number of times, when the refusal is of an
-  older block than its own state. Interim: the node does not say yet which block a trial ran
-  on (gofractally/psibase#2311, 9a), so every refusal is re-sent twice, a block apart.
+  which can be older than the block whose events the client already has; so clpsi pushes
+  ONCE, with `after=N` (gofractally/psibase#2368), N the higher of the session's floor (its
+  own last applied transaction, `--at-least-block`) and the highest block the event socket
+  has told this client of, and the node holds the transaction until its head is at N. N
+  never comes from anything a page, a view or a plugin supplies: its only sources are the
+  node's own reply to this session's last transaction, the node's event socket, and the
+  command line of whoever started clpsi. The block a plugin names for a read
+  (`host.read_at`) is used for that read and for nothing else. A
+  refusal is reported once; the node's "Not tried: …" (401, 409, 413, 429, 503) is reported
+  in its words as the host's failure "the node did not try the transaction, so nothing was
+  applied"; nothing is sent again. Without an account's session a push names no block.
 - The contract's version (`contract()`, refused in words on a mismatch) and `Frame::hits`
   as a trailing optional, with a test that an older clpsi runs today's views and today's
   clpsi runs older views.
@@ -1128,9 +1358,8 @@ tests):
   takes `--at-least-block`; `card_changed` from the runtime through the broker, and the
   landing page without its timer. NOT the end state: reads still travel by HTTP (stamped);
   they move onto the event socket with the protocol revision that adds the pql body
-  (gofractally/psibase#2311). The refused-transaction re-send is unconditional (twice) until
-  the node says which block a trial ran on (#2311, 9a); a refusal already known is told
-  within 3 s, and an error of the re-send never replaces it. `host.read_at(query, block)`
+  (gofractally/psibase#2311). No refused transaction is re-sent: a push names the block it is
+  to be tried at or after, and the node holds it until then (#2368). `host.read_at(query, block)`
   is a read of that block or later (the client asks again while the node answers below
   it); a session never reads below the block of its own last applied transaction. No timed
   re-read remains in the wallet: its owned tokens follow the service's `OwnedSet` event (a
@@ -1199,9 +1428,67 @@ Known shortcuts and gaps in the prototype:
   last key the plugin's view holds of it (its reach), one query a call. Its table of owned tokens
   is read again on a token's change, a movement and the user's own commands, not on a change
   of owner made elsewhere.
-- Two `clpsi` of one user are two brokers; they share only the plugins' persistent tables
-  (a file, written whole under a lock). One broker per user that others attach to is not built. What is built
-  toward it (step A): the first attended `clpsi` of a user on a home holds that user's
+- **The terminal's host as a process of its own, stage 1** (`rust/clpsi/src/brokerd.rs`;
+  `wallet_test.py` C19 and the whole wallet run through it). A signed-in user's `clpsi open`
+  (also `--headless`) is a terminal of `clpsi broker serve`, started on demand: the terminal
+  sends `hello`, `key`, `mouse`, `resize`, `bye` and is sent `frame`, `notice`, `ended`
+  (pssz records behind a 4-byte length; a frame says how many of the terminal's records it
+  answers, so a script's screen is never the one before its key). The process holds the
+  user's lock, checks the peer's uid before it reads anything, stays for a grace (3 s) after
+  its terminal has gone, and ends at once when its session is over (signed out, signed in as
+  another). *The socket is not beside the lock:* a socket's path is bounded (104 bytes on
+  macOS), and `<home>/<chain id>/<user>/broker.sock` does not fit; it is
+  `<home>/broker/<digest of chain and user>.sock`, in a directory of its own (0700; the
+  socket 0600). *Settings:* a terminal's hello names what it would start a process with (the
+  node, `--dev`, the `CLPSI_*` variables, who is signed in, the session's token as a digest);
+  a process started with something else ends if no terminal is attached (a new one starts)
+  and otherwise refuses in words that name the setting. *The passphrase* a terminal's
+  process was given (`$CLPSI_PASSPHRASE`) is in its hello only when the directory and the
+  socket are the user's alone, is held for that connection's questions and dropped with it;
+  otherwise the key counts as locked for that terminal. A guest's session and `--private`
+  (`$CLPSI_PRIVATE`) run a broker in the terminal's own process. If the process ends under a
+  terminal, the terminal says so on the whole screen and starts another on Enter. A
+  terminal waits for a process it started by listening for the line the process writes
+  when its socket is bound (at most 30 s), and for a lock to be let go of by waiting for the
+  lock (at most 2 s): nothing is tried again on a timer.
+  *The process is no terminal's:* it is started in a session of its own (`setsid`), with no
+  controlling terminal, its input nothing, its error stream (and its output, once it has
+  said that its socket is bound) its log, `<home>/broker/<digest>.log` (0600). A hang-up
+  of the terminal that started it is not its to hear. (Before this, the process was a
+  child in that terminal's session: closing that terminal's window ended the process
+  under whoever was attached, and left its socket behind.) *An app that does not open*
+  inside the process is said to the terminal that asked, in the words a private clpsi
+  says; the process and its plugins stay for the next terminal.
+  *The interactive terminal is tested in a real pseudo-terminal*
+  (`rust/clpsi/tests/pty_test.py`, against a node; not in ctest): the bytes of arrows,
+  Enter, Esc, F1, Ctrl-G, Ctrl-C and presses of the pointer; the window's size changed;
+  the window closed (a hang-up); a second terminal while one is attached; the process
+  killed under a terminal and started again on Enter; an app that does not open; and the
+  same with `--private`. It holds that a terminal leaves its tty as it found it (termios
+  equal, the alternate screen left, the cursor shown, the mouse let go of) and that after
+  the last terminal and the grace there is no process, no socket, and the lock is free.
+  *What the pty test found besides:* a clpsi that runs wasm in the terminal's own process
+  (`--private`, a guest; every clpsi before stage 1) ended at a resize of its window in
+  one run of ten, on macOS, with `mach_msg failed with 268451845`: wasmtime's thread for
+  traps there waits in `mach_msg` and aborts the process when a signal (here SIGWINCH)
+  interrupts that wait. Every engine of clpsi is now made without that thread
+  (`wasm::config`: traps by signal handlers, as on every other unix).
+  *The vault process is NOT detached this way* (unchanged here): where a terminal's own
+  process starts it (`--private`, a guest, `clpsi login`, `clpsi key`, `clpsi call`), it
+  is a child in that terminal's session and a hang-up of that terminal ends it (seen in a
+  pty with `--private` and with `clpsi key list`: its keys are locked again; nothing is
+  lost). Started by the broker process, it is
+  in the broker process's session and a terminal's hang-up does not reach it.
+  *What a plugin keeps in memory now outlives a terminal* (it lasts as long as the process:
+  "declined, not again in this session" holds for the next terminal within the grace).
+  NOT built (stages 2 to 4): a second terminal attached (today it runs a broker of its own,
+  as below), views per terminal outside the broker, `clpsi call` and `session` attached, a
+  host question routed to the terminal whose input caused it, and the tests with several
+  processes. A connection from another uid is refused by one comparison that a unit test
+  holds; no test makes such a connection (it needs a second account on the machine).
+- Two `clpsi` of one user AT ONCE are still two brokers; they share only the plugins' persistent tables
+  (a file, written whole under a lock). What was built
+  toward one broker per user before stage 1 (step A): the first attended `clpsi` of a user on a home holds that user's
   lock (`<home>/<chain>/<user>/broker.lock`, held while its session lasts; `clpsi call`
   and `clpsi session` take none); a second says on its title bar that it is a second,
   separate view (a broker and plugin instances of its own: what one writes to a

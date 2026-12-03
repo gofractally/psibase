@@ -3,7 +3,7 @@ use async_graphql::{InputObject, SimpleObject};
 
 
 use crate::services::nft;
-use crate::services::tokens::TID;
+use crate::services::token_types::TID;
 use crate::AccountNumber;
 use nft::NID;
 
@@ -66,8 +66,8 @@ pub struct Mapping {
 #[allow(unused_variables)]
 pub mod Service {
     use crate::services::symbol::{Mapping, SymbolLength, SymbolRecord, SID};
-    use crate::services::tokens::TID;
-    use crate::services::tokens::{Precision, Quantity};
+    use crate::services::token_types::TID;
+    use crate::services::token_types::{Precision, Quantity};
     use crate::AccountNumber;
 
     #[action]
@@ -172,6 +172,13 @@ pub mod Service {
 
     #[action]
     fn getTokenOf(symbol: AccountNumber) -> Option<u32> {
+        unimplemented!()
+    }
+
+    /// The account a symbol's NFT is on offer to, if it is on offer.
+    /// Answered to the service's own query service and to nobody else.
+    #[action]
+    fn offeredTo(symbol: AccountNumber) -> Option<AccountNumber> {
         unimplemented!()
     }
 

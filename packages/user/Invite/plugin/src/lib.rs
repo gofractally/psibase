@@ -32,7 +32,7 @@ use psibase::{
     services::{
         credentials::CREDENTIAL_SENDER,
         invite::{self as Invite, InvPayload},
-        tokens::{Decimal, Quantity},
+        token_types::{Decimal, Quantity},
     },
     AccountNumber, MethodNumber,
 };

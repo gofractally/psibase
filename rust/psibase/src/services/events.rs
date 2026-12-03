@@ -70,6 +70,22 @@ mod service {
         unimplemented!()
     }
 
+    /// Declares a column group (see Events.hpp): a name for "any of
+    /// these tuples of columns". `<name>_0 = ? AND ... AND <name>_{k-1} = ?
+    /// AND <second> = ?` is answered from the members' indexes, merged in
+    /// row order; until they are built it is refused.
+    #[action]
+    fn addGroupIndex(
+        db: EventDb,
+        service: AccountNumber,
+        event: MethodNumber,
+        name: String,
+        members: Vec<Vec<u16>>,
+        second: u8,
+    ) {
+        unimplemented!()
+    }
+
     /// Writes an event to the event log
     #[action]
     fn event(db: EventDb, r#type: MethodNumber, rawData: Vec<u8>) -> u64 {
@@ -103,4 +119,27 @@ mod service {
 #[test]
 fn verify_schema() {
     crate::assert_schema_matches_package::<Wrapper>();
+}
+
+/// How a package's install script (`postinstall`, JSON packed by the
+/// service's schema) writes a group's members: lists of column NUMBERS.
+#[test]
+fn group_members_in_an_install_script_are_lists_of_numbers() {
+    use crate::ToServiceSchema;
+    let mut schemas = crate::SchemaMap::new();
+    schemas.insert(SERVICE, std::sync::Arc::new(Wrapper::schema()));
+    let pack = |members: &str| {
+        let text = format!(
+            r#"{{"sender":"tokens2","service":"events","method":"addGroupIndex","data":{{"db":0,"service":"tokens2","event":"activity","name":"any_address","members":{members},"second":0}}}}"#
+        );
+        let action: crate::PrettyAction = psio::from_ijson(&text).unwrap();
+        action.to_action(&schemas)
+    };
+    let action = pack("[[2,3,6,8],[4,5,7,9]]").unwrap();
+    let args = psio::from_pssz::<action_structs::addGroupIndex>(&action.rawData).unwrap();
+    assert_eq!(args.members, vec![vec![2u16, 3, 6, 8], vec![4, 5, 7, 9]]);
+    assert_eq!(args.name, "any_address");
+    assert_eq!(args.second, 0);
+    // Hex text is bytes' form, and these are not bytes: refused
+    assert!(pack(r#"["02030608","04050709"]"#).is_err());
 }

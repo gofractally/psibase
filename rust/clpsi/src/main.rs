@@ -15,11 +15,13 @@
 //! ```
 
 mod apps;
+mod brokerd;
 
 mod config;
 mod driver;
 mod events;
 mod handoff;
+mod keep;
 mod node;
 mod reflect;
 mod screen;
@@ -71,8 +73,9 @@ struct NodeOptions {
     /// Read no earlier than this block: an answer the node gives as of an
     /// earlier one is asked for again (for a moment) until it is of this
     /// block or later. What `clpsi call` prints as "applied in block N"
-    /// for a transaction is what the next call passes here to read its
-    /// own write: the client asks again; the node holds nothing.
+    /// for a transaction (where the node named no block: "as of block N")
+    /// is what the next call passes here to read its own write: the
+    /// client asks again; the node holds nothing.
     #[arg(long, global = true)]
     at_least_block: Option<u32>,
     /// An operator's allowance: say `x-psibase-local` to a node on this machine
@@ -161,6 +164,12 @@ enum Command {
         #[command(subcommand)]
         command: VaultCommand,
     },
+    /// The broker process: the signed-in user's plugins and views, in a
+    /// process of their own that terminals attach to
+    Broker {
+        #[command(subcommand)]
+        command: BrokerCommand,
+    },
     /// Open an app, full screen (no app: the home screen)
     Open(OpenArgs),
     /// `clpsi <app>` opens the app
@@ -183,6 +192,21 @@ struct OpenArgs {
     /// Approve transactions without the question (for --headless tests of other things)
     #[arg(long)]
     yes: bool,
+    /// A broker of this process's own (its own plugin instances and
+    /// views), not the user's broker process: for what needs to be alone
+    #[arg(long)]
+    private: bool,
+}
+
+#[derive(Subcommand)]
+enum BrokerCommand {
+    /// Run the signed-in user's broker process (clpsi starts it itself
+    /// when a terminal is opened and none runs)
+    Serve,
+    /// End it: a terminal attached to it says so
+    Stop,
+    /// Whether it runs
+    Status,
 }
 
 #[derive(Subcommand)]
@@ -217,6 +241,12 @@ enum KeyCommand {
         #[arg(long)]
         wif: bool,
     },
+    /// Put a key under a passphrase of your own. A key that came from the
+    /// browser is kept under one clpsi made and keeps for you; after
+    /// this, clpsi keeps none for the key and asks for yours. The new
+    /// passphrase is asked for on the terminal (or, where the input is
+    /// not a terminal, read as one line of it); never an argument.
+    Passphrase { name: String },
     /// A key's public key
     Public { name: String },
     /// The keys in the vault
@@ -229,6 +259,66 @@ fn passphrase(prompt: &str) -> Result<String> {
         return Ok(passphrase);
     }
     Ok(rpassword::prompt_password(prompt)?)
+}
+
+/// Unlocks the key `key` of the vault: with the passphrase given
+/// beforehand; else with the one clpsi keeps for it, silently; and only
+/// where there is none, or it does not open the key, with one asked for.
+fn unlock(vault: &VaultClient, home: &Home, key: &str, prompt: &str) -> Result<()> {
+    if let Ok(passphrase) = std::env::var("CLPSI_PASSPHRASE") {
+        return vault.unlock(key, &passphrase);
+    }
+    if keep::unlock_with(vault, key, &keep::Keep::locate(home).kept(key)) {
+        return Ok(());
+    }
+    vault.unlock(key, &rpassword::prompt_password(prompt)?)
+}
+
+/// A new passphrase of the user's own: asked for twice on the terminal;
+/// where the input is no terminal, one line of it.
+fn new_passphrase() -> Result<String> {
+    use std::io::IsTerminal;
+    let passphrase = if std::io::stdin().is_terminal() {
+        let first = rpassword::prompt_password("A passphrase of your own to keep the key under: ")?;
+        if rpassword::prompt_password("Once more: ")? != first {
+            bail!("the two were not the same: nothing was changed");
+        }
+        first
+    } else {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        line.trim_end_matches(['\n', '\r']).to_string()
+    };
+    if passphrase.is_empty() {
+        bail!("a passphrase to keep the key under is needed: nothing was changed");
+    }
+    Ok(passphrase)
+}
+
+/// The signed-in account is signed out of this home ([`keep::sign_out`]):
+/// the passphrase clpsi kept for its key is removed, and the key it
+/// opened, which nobody can open any more, is deleted from the vault. A
+/// key under a passphrase the user typed stays, as before. What REMAINS
+/// on this machine (a store that did not let go of the passphrase; the
+/// key's file, then kept and put aside) is said to the user, on the
+/// terminal: not only in the developer's log.
+fn forget_key_of(home: &Home, key: Option<&str>) {
+    let Some(key) = key else { return };
+    for line in keep::sign_out(&keep::Keep::locate(home), &VaultClient::new(home), key) {
+        eprintln!("clpsi: {line}");
+    }
+}
+
+impl keep::Keys for VaultClient {
+    fn opens(&self, name: &str, secret: &str) -> bool {
+        VaultClient::opens(self, name, secret)
+    }
+    fn put_aside(&self, name: &str) -> Result<std::path::PathBuf> {
+        VaultClient::put_aside(self, name)
+    }
+    fn discard(&self, name: &str, aside: &std::path::Path) -> Result<()> {
+        VaultClient::discard(self, name, aside)
+    }
 }
 
 struct Context_ {
@@ -308,7 +398,7 @@ async fn driver(context: &mut Context_) -> Result<Driver> {
 
 async fn run(cli: Cli) -> Result<()> {
     let Some(command) = cli.command else {
-        let args = OpenArgs { app: None, headless: false, keys: String::new(), size: "100x30".into(), yes: false };
+        let args = OpenArgs { app: None, headless: false, keys: String::new(), size: "100x30".into(), yes: false, private: false };
         return open(&cli.node, args).await;
     };
     match command {
@@ -331,7 +421,29 @@ async fn run(cli: Cli) -> Result<()> {
                 }
                 KeyCommand::Export { name, pem, wif } => {
                     let form = if pem { "pem" } else if wif { "wif" } else { "" };
-                    println!("{}", vault.export(&name, &passphrase("The key's passphrase: ")?, form)?.trim_end());
+                    // The passphrase clpsi keeps for the key opens it, where nothing was given.
+                    let kept = match std::env::var_os("CLPSI_PASSPHRASE") {
+                        Some(_) => Vec::new(),
+                        None => keep::Keep::locate(&home).kept(&name),
+                    };
+                    let text = match kept.iter().find_map(|kept| vault.export(&name, kept, form).ok()) {
+                        Some(text) => text,
+                        None => vault.export(&name, &passphrase("The key's passphrase: ")?, form)?,
+                    };
+                    println!("{}", text.trim_end());
+                }
+                KeyCommand::Passphrase { name } => {
+                    let keep = keep::Keep::locate(&home);
+                    vault.public_key(&name)?;
+                    let kept = keep.kept(&name);
+                    let new = new_passphrase()?;
+                    if !kept.iter().any(|old| vault.rewrap(&name, old, &new).is_ok()) {
+                        vault.rewrap(&name, &passphrase("The key's passphrase now: ")?, &new)?;
+                    }
+                    if let Err(error) = keep.forget(&name) {
+                        eprintln!("clpsi: the passphrase clpsi kept for the key `{name}` opens nothing any more, and was not removed: {error:#}");
+                    }
+                    eprintln!("the key `{name}` is under your passphrase now: clpsi keeps none for it, and asks for yours when the key is locked");
                 }
                 KeyCommand::Public { name } => println!("{}", vault.public_key(&name)?.trim_end()),
                 KeyCommand::List => {
@@ -353,6 +465,7 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Logout => {
             let home = Home::locate()?;
             let mut session = Session::load(&home);
+            forget_key_of(&home, session.key.as_deref());
             session.user = None;
             session.token = None;
             session.key = None;
@@ -385,13 +498,14 @@ async fn run(cli: Cli) -> Result<()> {
             let mut context = context(&cli.node)?;
             let mut driver = driver(&mut context).await?;
             driver.unattended = Some(Unattended { approve: yes });
+            driver.kept = own_kept(&context.home);
             let plugin = reflect::Plugin::start(&mut driver, &service)?;
             let result = plugin.call(&mut driver, &method, json.as_deref().unwrap_or(""), &mut VecDeque::new()).await?;
             // A transaction of this call was applied: in which block (on
             // the error stream, so that the result alone is on the output).
             // A later call reads its write with `--at-least-block <number>`.
-            if let Some(block) = &driver.last_applied {
-                eprintln!("clpsi: applied in block {} {}", block.number, block.id);
+            if let Some(applied) = &driver.last_applied {
+                eprintln!("{}", applied_line(applied));
             }
             println!("{result}");
             Ok(())
@@ -400,8 +514,39 @@ async fn run(cli: Cli) -> Result<()> {
             let mut context = context(&cli.node)?;
             let mut driver = driver(&mut context).await?;
             driver.unattended = Some(Unattended { approve: yes });
+            driver.kept = own_kept(&context.home);
             let plugin = reflect::Plugin::start(&mut driver, &service)?;
             reflect::session(&mut driver, &plugin).await
+        }
+        Command::Broker { command } => {
+            let mut context = context(&cli.node)?;
+            let chain = chain_of(&context).await?;
+            let dir = context.home.user_dir(&chain, context.session.user.as_deref().unwrap_or_default());
+            match command {
+                BrokerCommand::Serve => {
+                    if context.session.user.is_none() {
+                        bail!("a broker process is a user's: nobody is signed in on this home (a guest's session runs in its own process)");
+                    }
+                    let settings = settings(&cli.node, &context);
+                    let network = context.args.node()?.root_host().to_string();
+                    let mut driver = driver(&mut context).await?;
+                    // No terminal is attached yet: a passphrase is a
+                    // terminal's, given with its hello. (And this process
+                    // never reads or writes what clpsi keeps: `driver.kept`
+                    // is nothing until a terminal lends it.)
+                    driver.passphrase = None;
+                    driver.note_session();
+                    brokerd::serve(driver, dir, settings, network).await
+                }
+                BrokerCommand::Stop => {
+                    println!("{}", if brokerd::stop(&dir).await { "the broker process ended" } else { "no broker process runs" });
+                    Ok(())
+                }
+                BrokerCommand::Status => {
+                    println!("{}", if brokerd::is_running(&dir).await { "the broker process runs" } else { "no broker process runs" });
+                    Ok(())
+                }
+            }
         }
         Command::Vault { command } => {
             let home = Home::locate()?;
@@ -439,7 +584,7 @@ async fn run(cli: Cli) -> Result<()> {
             if words.len() > 1 {
                 bail!("`clpsi {app}` opens the app; for one command use `clpsi call {app} <method> [json]`");
             }
-            let args = OpenArgs { app: Some(app.clone()), headless: false, keys: String::new(), size: "100x30".into(), yes: false };
+            let args = OpenArgs { app: Some(app.clone()), headless: false, keys: String::new(), size: "100x30".into(), yes: false, private: false };
             open(&cli.node, args).await
         }
     }
@@ -453,7 +598,7 @@ async fn sign_in(context: &mut Context_, account: &str, key: &str) -> Result<Str
     // The vault process keeps a key unlocked for the clpsi that come
     // after: the passphrase is asked for when it is locked.
     if !vault.is_unlocked(key) {
-        vault.unlock(key, &passphrase(&format!("The passphrase of the key `{key}`: "))?)?;
+        unlock(&vault, &context.home, key, &format!("The passphrase of the key `{key}`: "))?;
     }
     let user = psibase::AccountNumber::from_exact(account).map_err(|_| anyhow!("not an account name: {account}"))?;
     context.args.token = None;
@@ -488,6 +633,83 @@ async fn sign_in(context: &mut Context_, account: &str, key: &str) -> Result<Str
     Ok(chain)
 }
 
+/// What a process that sits at the terminal knows of the passphrases
+/// clpsi keeps: its own store. Nothing where a passphrase was given
+/// beforehand (`$CLPSI_PASSPHRASE` wins: nothing is made, read or kept).
+fn own_kept(home: &Home) -> keep::Kept {
+    match std::env::var_os("CLPSI_PASSPHRASE") {
+        Some(_) => keep::Kept::Nothing,
+        None => keep::Kept::Own(std::sync::Arc::new(keep::Keep::locate(home))),
+    }
+}
+
+/// The network's id: the home's word for it, else the node's.
+async fn chain_of(context: &Context_) -> Result<String> {
+    match &context.session.chain {
+        Some(chain) => Ok(chain.clone()),
+        None => context.args.node()?.chain_id().await.context("asking the node which network it is"),
+    }
+}
+
+/// What a broker process is started with, by name: what a terminal that
+/// comes to it must have the same of (see `brokerd`). The session's token
+/// is named by a digest of it, never itself.
+fn settings(options: &NodeOptions, context: &Context_) -> Vec<brokerd::Setting> {
+    let mut list = Vec::new();
+    let mut put = |name: &str, value: String| list.push(brokerd::Setting { name: name.to_string(), value });
+    put("node (-a)", context.args.api.clone());
+    put("--proxy", context.args.proxy.clone().unwrap_or_default());
+    put("--cacert", context.args.cacert.clone().unwrap_or_default());
+    put("--local", options.local.to_string());
+    put("signed-in user", context.session.user.clone().unwrap_or_default());
+    put("signed-in key", context.session.key.clone().unwrap_or_default());
+    put("sign-in (the session's token)", brokerd::token_digest(context.session.token.as_deref().unwrap_or_default()));
+    for (service, dir) in &context.dev {
+        put(&format!("--dev {service}"), dir.display().to_string());
+    }
+    // What the process reads of its environment. Not the home (it is where
+    // the socket is), not the passphrase (a terminal's, given with its
+    // hello), not what is said per terminal.
+    for (name, value) in std::env::vars() {
+        if name.starts_with("CLPSI_") && !["CLPSI_HOME", "CLPSI_PASSPHRASE", "CLPSI_NO_BROWSER"].contains(&name.as_str()) {
+            put(&format!("${name}"), value);
+        }
+    }
+    list.sort_by(|a, b| a.name.cmp(&b.name));
+    list
+}
+
+/// Starts the user's broker process: this program again, with the same
+/// node options, detached from this terminal. The passphrase is not in
+/// its environment: each terminal gives its own.
+fn start_broker(options: &NodeOptions, context: &Context_, dir: &std::path::Path) -> Result<std::process::Child> {
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command.args(["-a", &context.args.api]);
+    if let Some(proxy) = &context.args.proxy {
+        command.args(["--proxy", proxy]);
+    }
+    if let Some(cacert) = &context.args.cacert {
+        command.args(["--cacert", cacert]);
+    }
+    if options.local {
+        command.arg("--local");
+    }
+    for entry in &options.dev {
+        command.args(["--dev", entry]);
+    }
+    command
+        .args(["broker", "serve"])
+        .env("CLPSI_HOME", &context.home.0)
+        .env_remove("CLPSI_PASSPHRASE")
+        .env_remove("CLPSI_NO_BROWSER")
+        // (It says one line there when its socket is bound: `brokerd::attach` listens for it.)
+        .stdout(std::process::Stdio::piped());
+    // Not this terminal's: a session of its own, no controlling terminal,
+    // its error stream to its log.
+    brokerd::detached(&mut command, dir)?;
+    command.spawn().context("starting the broker process")
+}
+
 async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
     let mut context = context(options)?;
     // One session is one user. Being somebody else (the home screen's `u`,
@@ -496,26 +718,99 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
     // The app to open first in a session that follows a sign-in.
     let mut then: Option<String> = None;
     loop {
-        let mut driver = driver(&mut context).await?;
         let first = then.take().or_else(|| args.app.clone());
         let network = context.args.node()?.root_host().to_string();
-        if args.yes {
-            driver.unattended = Some(Unattended { approve: true });
-        }
-        driver.attend();
-        // The apps the home screen lists: those with a terminal view.
-        let available: Vec<String> = match &args.app {
-            Some(_) => Vec::new(),
-            None => driver.apps.candidates().into_iter().filter(|app| driver.apps.has_view(app)).collect(),
-        };
-        let outcome = if args.headless {
+        let size = if args.headless {
             let (cols, rows) = args.size.split_once('x').ok_or_else(|| anyhow!("--size is COLSxROWS"))?;
-            tui::headless(driver, first.as_deref(), available, &network, (cols.parse()?, rows.parse()?), &args.keys).await?
+            (cols.parse()?, rows.parse()?)
         } else {
-            tui::interactive(driver, first.as_deref(), available, &network).await?
+            tui::terminal_size()?
         };
+        // A signed-in user's terminal attaches to that user's broker
+        // process (started here if none runs). A guest's session, and one
+        // asked to be alone (`--private`), run in this process; so does a
+        // terminal the broker process cannot take now.
+        let mut seat = None;
+        // The passphrase this terminal lent its broker process for a key
+        // from the browser: kept here when a key was put under it.
+        let mut lent: Option<String> = None;
+        // (`$CLPSI_PRIVATE`: `--private` for every clpsi of a script or a test run.)
+        let private = args.private || std::env::var_os("CLPSI_PRIVATE").is_some();
+        if !private && context.session.user.is_some() {
+            let dir = context.home.user_dir(&chain_of(&context).await?, context.session.user.as_deref().unwrap_or_default());
+            // What this terminal keeps for THE SESSION'S KEY (and for no
+            // other key of the vault) is lent to the broker process for
+            // this connection, as a passphrase given beforehand is, with
+            // a new one for a key that may come from the browser; and
+            // with one given, nothing of it. The kept passphrase of
+            // another key leaves this process only when the user chooses
+            // that account on the sign-in screen and the broker process
+            // asks for it by name (`remote.lends`, below).
+            let given = std::env::var("CLPSI_PASSPHRASE").ok();
+            let keep = given.is_none().then(|| keep::Keep::locate(&context.home));
+            let hello = brokerd::Hello {
+                version: brokerd::VERSION,
+                cols: size.0,
+                rows: size.1,
+                app: first.clone(),
+                yes: args.yes,
+                headless: args.headless || options.no_browser,
+                at_least: context.at_least,
+                settings: settings(options, &context),
+                passphrase: given,
+                ..brokerd::Hello::default()
+            };
+            let hello = match &keep {
+                Some(keep) => hello.lending(context.session.key.as_deref(), keep::lend(keep, context.session.key.as_deref())),
+                None => hello,
+            };
+            lent = hello.fresh.clone();
+            let start = || start_broker(options, &context, &dir);
+            if let brokerd::Attach::Attached(mut remote) = brokerd::attach(&dir, hello, &start).await? {
+                if let Some(keep) = keep {
+                    // Only a key of this home's vault is answered for.
+                    let vault = VaultClient::new(&context.home);
+                    remote.lends(Box::new(move |name| match vault.names().unwrap_or_default().iter().any(|key| key == name) {
+                        true => keep.kept(name),
+                        false => Vec::new(),
+                    }));
+                }
+                seat = Some(tui::Seat::Remote(remote));
+            }
+        }
+        let seat = match seat {
+            Some(seat) => seat,
+            None => {
+                let mut driver = driver(&mut context).await?;
+                if args.yes {
+                    driver.unattended = Some(Unattended { approve: true });
+                }
+                driver.attend();
+                driver.kept = own_kept(&context.home);
+                // The apps the home screen lists: those with a terminal view.
+                let available: Vec<String> = match &args.app {
+                    Some(_) => Vec::new(),
+                    None => driver.apps.candidates().into_iter().filter(|app| driver.apps.has_view(app)).collect(),
+                };
+                if args.headless {
+                    // Nobody is at this screen: no browser is opened for a sign-in.
+                    std::env::set_var("CLPSI_NO_BROWSER", "1");
+                }
+                tui::Seat::Local(tui::App::start(driver, first.as_deref(), available, &network, size)?)
+            }
+        };
+        let outcome = if args.headless { tui::headless(seat, &args.keys).await? } else { tui::interactive(seat).await? };
         match outcome {
             tui::Outcome::Quit => return Ok(()),
+            tui::Outcome::Lost(why) => {
+                // The broker process is gone (the user said to go on: Enter
+                // on its notice) or did not take this terminal: said, and
+                // an attended terminal starts over, which starts another.
+                eprintln!("clpsi: {why}");
+                if args.headless {
+                    bail!("{why}");
+                }
+            }
             tui::Outcome::Follow(why) => {
                 // The home has one session, and another terminal changed
                 // it: this terminal goes on as what the home now says
@@ -526,13 +821,32 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
                 }
             }
             tui::Outcome::Switch(Some(account)) => {
+                // The account's key was put in the vault, by the broker
+                // process, under the passphrase this terminal lent: it is
+                // kept here, now.
+                if crate::signin::take_lent_used() {
+                    let kept = lent.as_deref().map(|lent| keep::Keep::locate(&context.home).keep(&account, lent));
+                    if matches!(kept, Some(Ok(_))) {
+                        dev_log(&format!("the passphrase lent to the broker process is kept now, for the key `{account}`"));
+                    }
+                    match kept {
+                        Some(Ok(keep::Place::File)) => crate::signin::set_in_file(),
+                        Some(Ok(keep::Place::System)) => {}
+                        Some(Err(error)) => eprintln!("clpsi: the passphrase of {account}'s key could not be kept ({error:#}): when the vault has locked the key, sign in with your browser again"),
+                        None => {}
+                    }
+                }
                 // The terminal is the user's again here: the passphrase is
                 // asked on it, as `clpsi login` asks.
                 sign_in(&mut context, &account, &account).await?;
                 eprintln!("signed in as {account}");
+                if crate::signin::take_in_file() {
+                    eprintln!("clpsi: {}", keep::FILE_NOTICE);
+                }
                 then = crate::signin::take_then();
             }
             tui::Outcome::Switch(None) => {
+                forget_key_of(&context.home, context.session.key.as_deref());
                 context.session.user = None;
                 context.session.token = None;
                 context.session.key = None;
@@ -612,6 +926,33 @@ fn test_sign_in(key: &std::path::Path, port: u16, nonce: Option<String>, chain: 
     // The tab is answered before the listener goes.
     std::thread::sleep(std::time::Duration::from_millis(300));
     Ok(())
+}
+
+/// What `clpsi call` says of a transaction it sent, on the error stream.
+/// The block is the node's own word for the block the transaction is in;
+/// where the node named none, none is said, and the line says the block to
+/// read from instead (the write is in the state as of it).
+fn applied_line(applied: &driver::LastApplied) -> String {
+    match (applied.block, applied.floor) {
+        (Some(block), _) => format!("clpsi: applied in block {block}"),
+        (None, Some(floor)) => format!("clpsi: applied (the node did not say in which block; its state as of block {floor} has it)"),
+        (None, None) => "clpsi: applied (the node did not say in which block)".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_call_names_the_block_of_its_transaction_only_where_the_node_did() {
+        let line = |block, floor| applied_line(&driver::LastApplied { block, floor });
+        assert_eq!(line(Some(58), Some(58)), "clpsi: applied in block 58");
+        let unnamed = line(None, Some(60));
+        assert!(!unnamed.starts_with("clpsi: applied in block"), "{unnamed}");
+        assert!(unnamed.contains("as of block 60"), "{unnamed}");
+        assert_eq!(line(None, None), "clpsi: applied (the node did not say in which block)");
+    }
 }
 
 fn main() {

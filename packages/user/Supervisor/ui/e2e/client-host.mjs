@@ -22,6 +22,7 @@
 // Those steps set the account's auto-fill setting and put it back; on a
 // network that does not bill they print one SKIP line and assert nothing.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createRequire, stripTypeScriptTypes } from "node:module";
 import os from "node:os";
@@ -48,9 +49,9 @@ const exe =
         "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64",
         "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
     );
-// A harness document does not come from the node, and Chrome will not let
-// such a page embed a frame from a loopback address unless its
-// local-network check is off. A page the node serves needs no such flag.
+// (Kept from when a harness document did not come from the node: Chrome
+// will not let such a page embed a frame from a loopback address unless its
+// local-network check is off. A page the node serves needs no such flag.)
 const browser = await chromium.launch({
     executablePath: exe,
     headless: true,
@@ -86,40 +87,130 @@ await cdp.send("WebAuthn.addVirtualAuthenticator", {
     },
 });
 
-const HARNESS_PATH = "/__client-host-harness.html";
-const HARNESS = `<!doctype html><meta charset="utf-8"><title>client host harness</title>
-<body><script type="module">
-import * as lib from "/common/common-lib.js";
-const plugin = lib.clientPlugin();
-window.states = [];
-window.events = [];
-plugin.onState((s) => window.states.push(s));
-for (const name of ["synced", "stale", "balance_changed"])
-    plugin.on(name, (args) => window.events.push({ name, args }));
-window.plugin = plugin;
-window.lib = lib;
-window.sessions = [];
-plugin.onSession?.((s) => window.sessions.push(s));
-window.changes = 0;
-plugin.onSessionChanged?.(() => (window.changes += 1));
-window.page1 = { page: { first: 20, after: null, last: null, before: null } };
-window.live = () => new Promise((resolve) => {
-    const stop = plugin.onState((s) => { if (s.status !== "starting") { resolve(s); setTimeout(() => stop(), 0); } });
-});
-window.ready = true;
-</script>`;
-await context.route(`**${HARNESS_PATH}`, (route) => route.fulfill({ status: 200, contentType: "text/html", body: HARNESS }));
+// THE HARNESS PAGES, and why NOTHING IS ROUTED in this script.
+//
+// A harness is a page at an app's own origin that this script wrote. It
+// used to be put there by a route (the answer to a made-up address was
+// fulfilled by the script). But a route on a context, whatever it matches,
+// makes EVERY request of that context pause in the browser until this
+// script's process lets it go; and a legacy plugin's call is a SYNCHRONOUS
+// request on the page's own thread (src/plugin/plugin-host.ts,
+// `sendRequestNow`). A tab navigated on while such a request waited for the
+// script did not move for 30 s and more (seen here with the legacy wallet;
+// found by the tokens track in its own script). So no route is installed,
+// ever, on anything: this script opens legacy pages.
+//
+// Instead a harness is a small document the NODE serves at every app's
+// origin to anybody, with no content policy of its own and no script
+// (`/common/chainid`, `/common/rootdomain`: a line of JSON), and the
+// harness's script is run in it as the document is made (an init script:
+// nothing of the network is touched). Which address is which harness is
+// all that tells them apart.
+const HARNESS_PATH = "/common/chainid";
 // A page that uses the LEGACY supervisor, to ask it what the host's page is answered without it.
-const LEGACY_HARNESS_PATH = "/__legacy-harness.html";
-const LEGACY_HARNESS = `<!doctype html><meta charset="utf-8"><title>legacy harness</title>
-<body><script type="module">
-import * as lib from "/common/common-lib.js";
-const supervisor = lib.getSupervisor();
-window.accounts = (intf, method, params = []) => supervisor.functionCall({ service: "host", plugin: "accounts", intf, method, params });
-window.legacy = (service, intf, method, params = []) => supervisor.functionCall({ service, plugin: "plugin", intf, method, params });
-window.ready = true;
-</script>`;
-await context.route(`**${LEGACY_HARNESS_PATH}`, (route) => route.fulfill({ status: 200, contentType: "text/html", body: LEGACY_HARNESS }));
+const LEGACY_HARNESS_PATH = "/common/rootdomain";
+// For three steps the supervisor's host-only frame must fail. With no route
+// to answer `/host.html` otherwise, the frame's own document is made to:
+// this item of the supervisor origin's localStorage, set by `hostFrame()`
+// below for the length of a step, is read as that frame's document is made.
+//   "absent"          the frame's document is replaced by an empty one
+//                     before its script is asked for: it loads and says
+//                     nothing, as the answer to an address that is not
+//                     there does;
+//   "other-protocol"  it says it is ready with a protocol nobody speaks,
+//                     before its own script can say anything.
+// And one mode in which it does NOT fail:
+//   "in-frame"        the frame's address is given `?host=frame` before its
+//                     script runs (src/host/frame.ts: the host then lives in
+//                     the frame, as in a browser with no SharedWorker).
+const HOST_FRAME_SWITCH = "__e2e-host-frame";
+await context.addInitScript(
+    ([clientPath, legacyPath, hostFrameSwitch]) => {
+        if (window.top !== window) {
+            // The supervisor's host-only frame, in a step that needs it to fail.
+            if (window.location.pathname !== "/host.html" || !window.location.hostname.startsWith("supervisor.")) return;
+            let mode = null;
+            try {
+                mode = window.localStorage.getItem(hostFrameSwitch);
+            } catch {
+                // No storage here: the frame is left as it is.
+            }
+            if (mode === "absent") window.location.replace("about:blank");
+            else if (mode === "other-protocol") window.parent.postMessage({ type: "CLIENT_HOST_READY", protocol: 99 }, "*");
+            else if (mode === "in-frame") window.history.replaceState(null, "", "/host.html?host=frame");
+            return;
+        }
+        const client = async () => {
+        const lib = await import("/common/common-lib.js");
+        const plugin = lib.clientPlugin();
+        window.states = [];
+        window.events = [];
+        plugin.onState((s) => window.states.push(s));
+        for (const name of ["synced", "stale", "balance_changed"])
+            plugin.on(name, (args) => window.events.push({ name, args }));
+        window.plugin = plugin;
+        window.lib = lib;
+        window.sessions = [];
+        plugin.onSession?.((s) => window.sessions.push(s));
+        window.changes = 0;
+        plugin.onSessionChanged?.(() => (window.changes += 1));
+        window.page1 = { page: { first: 20, after: null, last: null, before: null } };
+        window.live = () => new Promise((resolve) => {
+            const stop = plugin.onState((s) => { if (s.status !== "starting") { resolve(s); setTimeout(() => stop(), 0); } });
+        });
+        window.ready = true;
+        };
+        const legacy = async () => {
+        const lib = await import("/common/common-lib.js");
+        const supervisor = lib.getSupervisor();
+        window.accounts = (intf, method, params = []) => supervisor.functionCall({ service: "host", plugin: "accounts", intf, method, params });
+        window.legacy = (service, intf, method, params = []) => supervisor.functionCall({ service, plugin: "plugin", intf, method, params });
+        window.ready = true;
+        };
+        const run = window.location.pathname === clientPath ? client : window.location.pathname === legacyPath ? legacy : undefined;
+        if (!run) return;
+        const start = () => run().catch((e) => console.error("harness:", e));
+        // (The supervisor's frame is appended to the body: not before there is one.)
+        if (document.body) start();
+        else document.addEventListener("DOMContentLoaded", start);
+    },
+    [HARNESS_PATH, LEGACY_HARNESS_PATH, HOST_FRAME_SWITCH],
+);
+/**
+ * Makes `tab` a page of the supervisor's origin that has `clearHostState`
+ * (src/host/storage-keys.ts, which imports nothing) as `window.clearHostState`:
+ * a document the node serves there, and the function imported into it as
+ * a module from a blob. Nothing is routed.
+ */
+const clearHostStatePage = async (tab) => {
+    const source = fs.readFileSync(path.join(here, "../src/host/storage-keys.ts"), "utf8");
+    const script = `${stripTypeScriptTypes(source)}\nwindow.clearHostState = clearHostState; window.ready = true;`;
+    await tab.goto(`https://supervisor.${root}/common/chainid`);
+    await tab.evaluate(async (text) => {
+        const url = URL.createObjectURL(new Blob([text], { type: "text/javascript" }));
+        try {
+            await import(url);
+        } finally {
+            URL.revokeObjectURL(url);
+        }
+    }, script);
+    await tab.waitForFunction(() => window.ready === true, null, { timeout: 20000 });
+};
+/** Runs `during` with the supervisor's host-only frame failing as `mode` says (see HOST_FRAME_SWITCH), in every tab; then as served again. */
+const hostFrame = async (mode, during) => {
+    const at = await context.newPage();
+    try {
+        await at.goto(`https://supervisor.${root}/common/chainid`);
+        await at.evaluate(([name, value]) => window.localStorage.setItem(name, value), [HOST_FRAME_SWITCH, mode]);
+        try {
+            return await during();
+        } finally {
+            await at.evaluate((name) => window.localStorage.removeItem(name), HOST_FRAME_SWITCH);
+        }
+    } finally {
+        await at.close();
+    }
+};
 
 // ---------------------------------------------------------------------
 // THE PUSHED TRANSACTION, read from the bytes that leave the browser.
@@ -144,6 +235,22 @@ const pushedActions = (body) => {
         // Action { sender u64, service u64, method u64, rawData }
         return { sender: u64(el, 4), service: u64(el, 12), method: u64(el, 20), data: el.subarray(4 + u32(el, 28)) };
     });
+};
+/**
+ * The claims and the proofs of a pushed `SignedTransaction`, in order: `Claim { service u64, rawData }` at the
+ * end of the nested transaction, and the list of proofs (each its bytes) after it. For EVIDENCE: a claim after
+ * the signer's own and, at the same place among the proofs, its proof.
+ */
+const pushedClaims = (body) => {
+    const items = (list) => {
+        if (list.length === 0) return [];
+        const count = u32(list, 0) / 4;
+        return Array.from({ length: count }, (_, i) => list.subarray(u32(list, 4 * i), i + 1 < count ? u32(list, 4 * (i + 1)) : list.length));
+    };
+    const tx = body.subarray(4 + u32(body, 4), 4 + u32(body, 8));
+    const claims = items(tx.subarray(4 + u32(tx, 23))).map((el) => ({ service: u64(el, 4), data: el.subarray(4 + u32(el, 12)) }));
+    const proofs = items(body.subarray(4 + u32(body, 8)));
+    return { claims, proofs };
 };
 /** tokens2's transfer(token_id, from, to, amount, memo, data, requireAck), from its packed arguments. */
 const transferArgs = (d) => {
@@ -194,6 +301,11 @@ context.on("request", (request) => {
     if (request.method() !== "POST" || !new URL(request.url()).pathname.endsWith("/push_transaction")) return;
     const body = request.postDataBuffer();
     const entry = { url: request.url(), actions: body ? pushedActions(body) : undefined, status: undefined, error: undefined };
+    try {
+        Object.assign(entry, body ? pushedClaims(body) : {});
+    } catch {
+        // (What cannot be read is left out: a step that reads the claims says so.)
+    }
     pushes.push(entry);
     request
         .response()
@@ -206,6 +318,18 @@ context.on("request", (request) => {
             entry.status = response?.status() ?? 0;
         })
         .catch(() => (entry.status = 0));
+});
+// What the node REFUSED, and every answer about a client plugin's file, as the browser's network layer saw it
+// (a page's, a frame's or a worker's request): kept with what the tabs say, so that a step that fails shows the
+// answer it failed on. (A host that is told "not there" for an app's plugin says "<app> has no client plugin"
+// and keeps to that: which answer it was is only known here.)
+context.on("response", (response) => {
+    const url = response.url();
+    const plugin = /\/client-plugin\.wasm(\?|$)/.test(url);
+    if (response.status() < 400 && !plugin) return;
+    const line = `[response] ${response.status()} ${response.request().method()} ${url.slice(0, 200)}${plugin ? ` (block ${response.headers()["psibase-block"] ?? "not said"})` : ""}`;
+    log.push(line);
+    if (process.env.CONSOLE) fs.appendFileSync(process.env.CONSOLE, line + "\n");
 });
 /** One action in words: `service.method` where the name is known, and for a transfer where it goes. */
 const told = (a, user) => {
@@ -238,8 +362,42 @@ const step = async (label, fn) => {
 const expect = (cond, text) => {
     if (!cond) throw new Error(text);
 };
+/**
+ * A page that was sent to the sign-in page to LOG OUT does not stay where it was sent: that page, having logged
+ * out, goes on by itself to the app's own address, and the node sends a signed-out visit back to the sign-in
+ * page (without `intent`). Until that has ended, a `goto` of this script is "interrupted by another navigation".
+ * So a step that logs out waits here until the tab has arrived: at the sign-in page with no `intent` left (or,
+ * on a network that lets a signed-out visitor in, at the app), with its document loaded.
+ */
+const loggedOutSettled = async (p = page) => {
+    // (On its way the tab passes the app's `/common/accept-session`, which has no `intent` either and is not where it stays.)
+    await p.waitForURL((u) => !u.searchParams.has("intent") && u.pathname !== "/common/accept-session", { waitUntil: "load", timeout: 60000 });
+    // Arrived: the address is the same at three looks a quarter of a second apart, and its document is loaded.
+    // (A `goto` made before that lands on a page the tab then leaves by itself: a click there is a click on another page.)
+    for (let same = 0, last = p.url(), looks = 0; same < 2 && looks < 80; ++looks) {
+        await p.waitForTimeout(250);
+        same = p.url() === last ? same + 1 : 0;
+        last = p.url();
+    }
+    await p.waitForLoadState("load", { timeout: 60000 }).catch(() => undefined);
+};
+/**
+ * `goto`, for a tab that may still be moving by itself: a navigation of the page's own that ends ours is waited
+ * out and ours is made again (twice at most; anything else that fails, fails).
+ */
+const go = async (p, url) => {
+    for (let attempt = 0; ; ++attempt) {
+        try {
+            return await p.goto(url);
+        } catch (e) {
+            if (attempt === 2 || !/interrupted by another navigation/.test(String(e.message))) throw e;
+            console.log(`     (a navigation of the page's own ended the script's to ${url.slice(0, 120)}: waited out, made again)`);
+            await p.waitForLoadState("load", { timeout: 60000 }).catch(() => undefined);
+        }
+    }
+};
 const harness = async (app, p = page) => {
-    await p.goto(`https://${app}.${root}${HARNESS_PATH}`);
+    await go(p, `https://${app}.${root}${HARNESS_PATH}`);
     await p.waitForFunction(() => window.ready === true, null, { timeout: 30000 });
 };
 const legacyPluginRequests = () => requests.filter((u) => /\/plugin\.wasm|\/[a-z-]+\.wasm/.test(u) && !/client-plugin\.wasm|supervisor\.wasm/.test(u));
@@ -364,6 +522,30 @@ await step("that first transaction, and only it, loaded the legacy path into the
     return `${files} supervisor and plugin files so far; the next transaction fetched none`;
 });
 
+await step("two transactions back to back, the second depending on the first: a sub-account is made with an amount, and that amount is withdrawn from it as soon as the first receipt is in (the host waits for the node's head to reach the first's block: not refused, not re-sent)", async () => {
+    // A receipt names the block its transaction is IN while that block is still being produced, and the
+    // node tries the next transaction against its last head: sent at once, the withdrawal would be tried
+    // on a state that has no such sub-account. (The Exchange page's "limit order, then cancel" is this.)
+    const name = `e2e${Date.now() % 100000}`;
+    const from = pushes.length;
+    const result = await page.evaluate(async (name) => {
+        const began = performance.now();
+        const first = await window.plugin.attempt("create_sub_account", { token: 1, name, amount: "0.2500", keep_when_empty: true });
+        const between = performance.now();
+        const second = first.ok ? await window.plugin.attempt("sub_withdraw", { token: 1, name, amount: "0.2500" }) : undefined;
+        return { first, second, firstMs: Math.round(between - began), secondMs: Math.round(performance.now() - between) };
+    }, name);
+    console.log(`TIMING two dependent transactions back to back: the first ${result.firstMs} ms, the second (given at once, sent when the head reached the first's block) ${result.secondMs} ms`);
+    expect(result.first.ok, `the first failed: ${JSON.stringify(result.first.error)}`);
+    expect(result.second.ok, `the second, given right after the first's receipt, failed: ${JSON.stringify(result.second.error)}`);
+    const [a, b] = [result.first.value, result.second.value];
+    expect(Number.isInteger(a.block) && Number.isInteger(b.block) && b.block > a.block, `the receipts' blocks are ${a.block} and ${b.block}`);
+    // Exactly two were pushed: nothing was refused and sent again.
+    const sent = pushes.slice(from);
+    expect(sent.length === 2, `${sent.length} transactions were pushed for the two commands`);
+    return `blocks ${a.block} then ${b.block}; the second took ${result.secondMs} ms from its call to its receipt`;
+});
+
 await step("a send the chain refuses rejects with the reason, and nothing changes", async () => {
     const r = await page.evaluate(async () => {
         const a = await window.plugin.attempt("send", { token: 1, to: "prod", amount: "100000.0000", memo: "", require_ack: false });
@@ -375,16 +557,87 @@ await step("a send the chain refuses rejects with the reason, and nothing change
     return r.slice(0, 120);
 });
 
+/** The supervisor's frame of `p`: the host-only frame, or the legacy one. */
+const supFrame = (p = page) => p.frames().find((f) => f.url().startsWith(`https://supervisor.${root}`));
+/**
+ * A write whose receipt names its block and that leaves the balance as it was: a sub-account made with an
+ * amount, and the amount withdrawn again. A read as of the block BEFORE the withdrawal shows the balance
+ * 0.2500 short: that is how a read below the write is told from one at it.
+ */
+const writeAndBack = (p = page) =>
+    p.evaluate(async (name) => {
+        await window.plugin.call("create_sub_account", { token: 1, name, amount: "0.2500", keep_when_empty: true });
+        return window.plugin.call("sub_withdraw", { token: 1, name, amount: "0.2500" });
+    }, `r${Date.now() % 1000000}`);
+const psiOf = (got) => got.edges.find((e) => e.node.token.id === 1)?.node.amount;
+/**
+ * THE RELOAD RIGHT AFTER A WRITE. A receipt is of APPLICATION: it names block N while the node's head is
+ * N-1. The host keeps the session from reading below N, but the host ENDS with its last tab; the only tab
+ * loaded again at once starts a new host, and its first read must still not be below the write (the
+ * Profiles page showed an empty profile after "Saved"). Returns what it saw.
+ */
+const reloadedAfterWrite = async (expected) => {
+    const before = await page.evaluate(() => window.live());
+    const receipt = await writeAndBack();
+    expect(Number.isInteger(receipt.block) && receipt.block > 0, `the receipt names no block: ${JSON.stringify(receipt)}`);
+    // What the signing frame wrote down as the receipt passed: the block, and a time. Read before the page goes.
+    const record = await supFrame().evaluate((name) => window.localStorage.getItem(name), `psibase-client-host-floor:${await page.evaluate(async () => (await fetch("/common/chainid")).json())}:${A}`);
+    expect(JSON.parse(record ?? "{}").floor === receipt.block, `the record of the last transaction's block is ${record}, the receipt names block ${receipt.block}`);
+    // At once: nothing is waited for between the receipt and the navigation.
+    await harness("tokens2");
+    const got = await page.evaluate(() => window.plugin.call("balances", window.page1));
+    const state = await page.evaluate(() => window.live());
+    expect(state.status === "live" && state.user === A, `the state is ${JSON.stringify(state)}`);
+    // It is ANOTHER host (the one that held the floor is gone): otherwise this step proved nothing.
+    expect(state.session !== before.session, `the host survived the reload (session ${state.session}): nothing was proved`);
+    expect(Number.isInteger(got.block) && got.block >= receipt.block, `the new host's FIRST read is of block ${got.block}: below the write, which is in block ${receipt.block}`);
+    expect(psiOf(got) === expected, `the first read after the reload shows ${psiOf(got)} PSI: the state before the write (expected ${expected})`);
+    return `the write is in block ${receipt.block}; a new host (session ${state.session}, was ${before.session}); its first read is of block ${got.block}`;
+};
+
+await step("the only tab loaded again RIGHT AFTER a receipt (the host that held the floor ends with it): the new host's first read is not below the write (the signing frame wrote the block down, the new frame stated it)", async () => {
+    return reloadedAfterWrite("98.5000");
+});
+
+await step("the same with the host IN THE FRAME (no SharedWorker: every reload ends the host): the first read after the reload is not below the write", async () => {
+    return hostFrame("in-frame", async () => {
+        // (The frame's address, once the browser lists the frame under it: right after a load it may not yet, and
+        // one run of this step failed there with no frame to ask.)
+        const frameAddress = async () => {
+            for (let i = 0; i < 100 && !supFrame(); ++i) await page.waitForTimeout(100);
+            return supFrame()?.url() ?? "no frame of the supervisor's";
+        };
+        const inFrame = (address) => address.startsWith("https://") && new URL(address).search === "?host=frame";
+        await harness("tokens2");
+        const first = await frameAddress();
+        expect(inFrame(first), `the supervisor's frame is at ${first}`);
+        await page.evaluate(() => window.live());
+        const note = await reloadedAfterWrite("98.5000");
+        const second = await frameAddress();
+        expect(inFrame(second), `after the reload the supervisor's frame is at ${second}`);
+        return note;
+    });
+});
+
 await step("loaded again, the page is live as the user and answered (the token is read from the key store each start: nothing of it is at rest)", async () => {
     requests.length = 0;
     await harness("tokens2");
     const state = await page.evaluate(() => window.live());
     expect(state.status === "live" && state.user === A, `the state is ${JSON.stringify(state)}`);
     await page.evaluate(() => window.plugin.call("balances", window.page1));
-    const atRest = await page.frames().find((f) => f.url().startsWith(`https://supervisor.${root}`))?.evaluate(() =>
-        Object.keys(window.localStorage).filter((k) => k.includes("client-host")),
+    // What the host has at rest in localStorage: only the record of the block of the user's last transaction
+    // (src/host/floor-record.ts), which is a block number and a time and NOTHING else: no token is in it.
+    const atRest = await supFrame().evaluate(() =>
+        Object.keys(window.localStorage)
+            .filter((k) => k.includes("client-host"))
+            .map((k) => [k, window.localStorage.getItem(k)]),
     );
-    expect(atRest && atRest.length === 0, `the supervisor's localStorage holds ${atRest}`);
+    const chainId = await page.evaluate(async () => (await fetch("/common/chainid")).json());
+    for (const [name, value] of atRest) {
+        expect(name === `psibase-client-host-floor:${chainId}:${A}`, `the supervisor's localStorage holds ${name}`);
+        expect(/^\{"floor":[0-9]{1,10},"at":[0-9]{13}\}$/.test(value), `the record of the last transaction's block is ${value}: more than a block number and a time`);
+    }
+    expect(atRest.length === 1, `the supervisor's localStorage holds ${JSON.stringify(atRest.map(([k]) => k))}: the record of the last transaction's block was expected, alone`);
     return `${requests.length} requests in all, ${legacyPluginRequests().length} of them legacy plugin files`;
 });
 
@@ -417,23 +670,32 @@ await step("a second tab of the same user is served by the SAME host: one sessio
     return `session ${mine.session}; the second tab: ${secondTab}`;
 });
 
+await step("a tab that JOINS a live host right after a write in another tab reads nothing below it: it is the same host, which holds the floor", async () => {
+    const mine = await page.evaluate(() => window.live());
+    const receipt = await writeAndBack();
+    const other = await context.newPage();
+    watch(other);
+    try {
+        await harness("tokens2", other);
+        const got = await other.evaluate(() => window.plugin.call("balances", window.page1));
+        const theirs = await other.evaluate(() => window.live());
+        expect(theirs.session === mine.session, `two hosts: sessions ${mine.session} and ${theirs.session}`);
+        expect(Number.isInteger(got.block) && got.block >= receipt.block, `the joining tab's first read is of block ${got.block}, the write is in block ${receipt.block}`);
+        expect(psiOf(got) === "98.0000", `the joining tab's first read shows ${psiOf(got)} PSI`);
+        return `the write is in block ${receipt.block}; the joining tab's first read is of block ${got.block}, in the same session ${theirs.session}`;
+    } finally {
+        await other.close();
+    }
+});
+
 await step("clearHostState(), as sign-out will call it, while a tab's host holds the tables open: it resolves at once with the database gone, and the host goes on", async () => {
     // The function itself (src/host/storage-keys.ts, which imports nothing),
     // run in a page of the supervisor's origin in a second tab. A host that
     // did not close its connection when told would hold the deletion up.
-    const source = fs.readFileSync(path.join(here, "../src/host/storage-keys.ts"), "utf8");
-    const script = `${stripTypeScriptTypes(source)}\nwindow.clearHostState = clearHostState; window.ready = true;`;
-    await context.route(`https://supervisor.${root}/__clear-host-state.html`, (route) =>
-        route.fulfill({ status: 200, contentType: "text/html", body: '<!doctype html><script type="module" src="/__clear-host-state.js"></script>' }),
-    );
-    await context.route(`https://supervisor.${root}/__clear-host-state.js`, (route) =>
-        route.fulfill({ status: 200, contentType: "text/javascript", body: script }),
-    );
     // The plugin keeps a row on the device first, so there is something to remove.
     await page.evaluate(() => window.plugin.call("watch", { token: 1, on: true }));
     const other = await context.newPage();
-    await other.goto(`https://supervisor.${root}/__clear-host-state.html`);
-    await other.waitForFunction(() => window.ready === true, null, { timeout: 20000 });
+    await clearHostStatePage(other);
     const rowsBefore = await other.evaluate(
         () =>
             new Promise((resolve) => {
@@ -446,11 +708,19 @@ await step("clearHostState(), as sign-out will call it, while a tab's host holds
             }),
     );
     expect(rowsBefore > 0, "the plugin kept nothing on the device, so the step proves nothing");
+    // The records of the last transaction's block (floor-record.ts) go too: this user's, written by the
+    // signing frame in the steps above, and one of another user on another network.
+    const floors = () => other.evaluate(() => Object.keys(window.localStorage).filter((k) => k.startsWith("psibase-client-host-floor:")));
+    await other.evaluate(() => window.localStorage.setItem("psibase-client-host-floor:beef:somebody", JSON.stringify({ floor: 7, at: Date.now() })));
+    const floorsBefore = await floors();
+    expect(floorsBefore.length === 2, `the records of a last transaction's block before it are ${JSON.stringify(floorsBefore)}`);
     const took = await other.evaluate(async () => {
         const began = performance.now();
         await window.clearHostState();
         return Math.round(performance.now() - began);
     });
+    const floorsAfter = await floors();
+    expect(floorsAfter.length === 0, `after clearHostState() these records are left: ${JSON.stringify(floorsAfter)}`);
     const left = await other.evaluate(async () => (await indexedDB.databases()).map((d) => d.name));
     await other.close();
     expect(took < 1500, `it took ${took} ms: the deletion was held up`);
@@ -459,7 +729,7 @@ await step("clearHostState(), as sign-out will call it, while a tab's host holds
     await page.evaluate(() => window.plugin.call("watch", { token: 1, on: true }));
     const got = await page.evaluate(() => window.plugin.call("balances", window.page1));
     expect(got.edges.length > 0, "the plugin no longer answers");
-    return `${rowsBefore} row(s) removed, database deleted, in ${took} ms`;
+    return `${rowsBefore} row(s) removed, database deleted, in ${took} ms; ${floorsBefore.length} records of a last transaction's block removed`;
 });
 
 await step("clearHostState() clears the host's record of standing permissions: one app's with an app named, all of it with none", async () => {
@@ -467,7 +737,7 @@ await step("clearHostState() clears the host's record of standing permissions: o
     // and value), in a page of the supervisor's origin: no app's plugin on this chain vouches yet.
     const other = await context.newPage();
     try {
-        await other.goto(`https://supervisor.${root}/__clear-host-state.html`);
+        await clearHostStatePage(other);
         await other.waitForFunction(() => window.ready === true, null, { timeout: 20000 });
         const chain = (await (await other.request.get(`https://${root}/common/chainid`)).text()).replace(/"/g, "");
         const keys = [
@@ -539,10 +809,8 @@ await step("an app with no client plugin: the state says so and a call is `unava
     return `session() ${JSON.stringify(session)}, networkName() ${JSON.stringify(name)}`;
 });
 
-await step("a supervisor with no host-only frame (host.html is not there): the page uses the legacy frame and is answered", async () => {
-    const url = `https://supervisor.${root}/host.html`;
-    await context.route(url, (route) => route.fulfill({ status: 404, contentType: "text/plain", body: "not found" }));
-    try {
+await step("a supervisor with no host-only frame (what answers at host.html loads and says nothing, as an address that is not there does): the page uses the legacy frame and is answered", async () => {
+    await hostFrame("absent", async () => {
         await harness("tokens2");
         const state = await page.evaluate(() => window.live());
         expect(state.status === "live" && state.user === A, `the state is ${JSON.stringify(state)}`);
@@ -550,17 +818,11 @@ await step("a supervisor with no host-only frame (host.html is not there): the p
         expect(frames.length === 1 && frames[0] === "iframe-supervisor /", `the frames are ${JSON.stringify(frames)}`);
         const got = await page.evaluate(() => window.plugin.call("balances", window.page1));
         expect(got.edges.length > 0, "no balances");
-    } finally {
-        await context.unroute(url);
-    }
+    });
 });
 
 await step("a host-only frame that speaks other messages: the same, at once", async () => {
-    const url = `https://supervisor.${root}/host.html`;
-    await context.route(url, (route) =>
-        route.fulfill({ status: 200, contentType: "text/html", body: '<!doctype html><script>parent.postMessage({ type: "CLIENT_HOST_READY", protocol: 99 }, "*")</script>' }),
-    );
-    try {
+    return hostFrame("other-protocol", async () => {
         const began = Date.now();
         await harness("tokens2");
         const state = await page.evaluate(() => window.live());
@@ -568,9 +830,7 @@ await step("a host-only frame that speaks other messages: the same, at once", as
         const frames = await frameList();
         expect(frames.length === 1 && frames[0] === "iframe-supervisor /", `the frames are ${JSON.stringify(frames)}`);
         return `live in ${Date.now() - began} ms`;
-    } finally {
-        await context.unroute(url);
-    }
+    });
 });
 
 await step("the wallet's own page (the legacy path) still shows the balance", async () => {
@@ -801,6 +1061,12 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
     //   PSIBASE=<psibase> CHAIN_DIR=<the chain's directory> \
     //   SHOP_PLUGIN=<dir>/wasm32-unknown-unknown/release/echo_plugin.wasm node client-host.mjs <port>
     // Without them these steps print one SKIP line and assert nothing.
+    // For a transaction with EVIDENCE to be APPLIED (and a wrong proof refused by the chain), also:
+    //   VERIFY_WASM=<build>/VerifyMirror.wasm VERIFY_SCHEMA=<build>/VerifyMirror-schema.json
+    // the test packages' verify service (packages/psibase_tests/src/VerifyMirror.cpp; the `wasm` build's
+    // target VerifyMirror). Without them the evidence steps hold what is PUSHED and expect the node's refusal.
+    // A NOTE line then says that the applied-evidence checks were skipped. Either way the Supervisor package
+    // of the chain must carry THIS tree's supervisor.wasm (the broker): an older one refuses every evidence.
     const SHOP = "echo";
     const cli = process.env.PSIBASE;
     const socket = process.env.CHAIN_DIR && path.join(process.env.CHAIN_DIR, "socket");
@@ -810,15 +1076,18 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
     } else {
         const P = (args, input) => execFileSync(cli, [...args, "-a", `http://${process.env.PSIBASE_HOST ?? "psibase.localhost"}/`, "--proxy", `unix:${socket}`], { input, stdio: ["pipe", "pipe", "pipe"] }).toString();
         const SHOP_N = accountNumber(SHOP);
+        /** A second app with the same test plugin: the app whose PAGE asks, in the last VOUCH step. */
+        const OTHER = "echob";
+        let otherTab;
         const chain = (await (await context.request.get(`https://${root}/common/chainid`)).text()).replace(/"/g, "");
         // The host's record of standing permissions, read (and one record removed) in a page of the supervisor's origin.
         const sup = await context.newPage();
-        await sup.goto(`https://supervisor.${root}/__clear-host-state.html`);
+        await clearHostStatePage(sup);
         await sup.waitForFunction(() => window.ready === true, null, { timeout: 20000 });
         /** Enters the account at an app in this browser (the first tab has the passkey), coming back to `to`. */
         const enter = async (app, to) => {
             await page.bringToFront();
-            await page.goto(`${SIGN_IN_PAGE}?step=account&app=${app}&path=${encodeURIComponent(to)}`);
+            await go(page, `${SIGN_IN_PAGE}?step=account&app=${app}&path=${encodeURIComponent(to)}`);
             await page.click(`button:has-text("Continue as ${A}")`, { timeout: 60000 });
             await page.waitForURL((u) => u.host === `${app}.${root}` && u.pathname === to, { timeout: 60000 });
         };
@@ -857,27 +1126,43 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
             const t = transferArgs(rest[0].data);
             return t.from.trustee === ME && t.from.beneficiary === ME && t.from.kind === 0 && t.to.trustee === SHOP_N && t.to.beneficiary === SHOP_N && t.to.kind === 0 ? t : undefined;
         };
+        /**
+         * Puts an app on the chain: the account, funded as a sign-up is, with clpsi's test plugin as its /client-plugin.wasm.
+         * ONCE for a chain and a plugin: a run on a chain where an earlier run of this script put the same app with the
+         * same plugin's bytes changes nothing there (no second welcome, no more fuel, no second upload). What says so
+         * is a file of this script's own in the system's temporary directory, named by the chain's id, the app and the
+         * plugin's hash, written when the upload has been applied: nothing can be asked of the node about an app's
+         * files without a token (it answers 401 to that, whether the file is there or not).
+         */
+        const putOnChain = async (app) => {
+            const marker = path.join(os.tmpdir(), `client-host-e2e-${chain.slice(0, 16)}-${app}-${createHash("sha256").update(fs.readFileSync(shopPlugin)).digest("hex").slice(0, 16)}`);
+            // (REUPLOAD=1: everything is sent again all the same, as every run did before.)
+            if (!process.env.REUPLOAD && fs.existsSync(marker)) return `${app} is on this chain with this plugin already (an earlier run): nothing was sent`;
+            try {
+                P(["create", "-i", app]);
+            } catch {
+                // (It exists: this chain was used before.)
+            }
+            try {
+                P(["push", "-"], JSON.stringify([{ sender: "prod", service: "genesis", method: "welcome", data: { account: app } }]));
+            } catch (e) {
+                throw new Error(`${app} could not be funded (was the chain booted by demo-chain.sh?): ${String(e.stderr ?? e).slice(0, 300)}`);
+            }
+            // Its page's files are paid from its own fuel: more of it, from the treasury (as tools/tokens2-demo/fuel.sh).
+            const token = Number(fs.readFileSync(path.join(process.env.CHAIN_DIR, "psi-token"), "utf8").trim() || 1);
+            const own = { trustee: "prod", beneficiary: "prod", kind: 0, tag: "" };
+            const fuel = { trustee: "vserver", beneficiary: app, kind: 2, tag: "" };
+            P(["push", "-"], JSON.stringify([{ sender: "prod", service: "tokens2", method: "transfer", data: { token_id: token, from: own, to: fuel, amount: { value: 50000000 }, memo: "fuel from the treasury", data: "", requireAck: false } }]));
+            P(["upload", "-S", app, "-t", "application/wasm", shopPlugin, "/client-plugin.wasm"]);
+            const served = await context.request.get(`https://${app}.${root}/client-plugin.wasm`);
+            // (A network that lets nobody in unidentified answers 401 to a request with no token: the file is there.)
+            expect(served.status() === 200 || served.status() === 401, `/client-plugin.wasm of ${app} answers ${served.status()}`);
+            fs.writeFileSync(marker, new Date().toISOString());
+            return undefined;
+        };
         try {
             await step(`STANDING: a shop is put on the chain: the app account ${SHOP}, funded as a sign-up is, with clpsi's test plugin as its /client-plugin.wasm`, async () => {
-                try {
-                    P(["create", "-i", SHOP]);
-                } catch {
-                    // (It exists: this chain was used before.)
-                }
-                try {
-                    P(["push", "-"], JSON.stringify([{ sender: "prod", service: "genesis", method: "welcome", data: { account: SHOP } }]));
-                } catch (e) {
-                    throw new Error(`${SHOP} could not be funded (was the chain booted by demo-chain.sh?): ${String(e.stderr ?? e).slice(0, 300)}`);
-                }
-                // Its page's files are paid from its own fuel: more of it, from the treasury (as tools/tokens2-demo/fuel.sh).
-                const token = Number(fs.readFileSync(path.join(process.env.CHAIN_DIR, "psi-token"), "utf8").trim() || 1);
-                const own = { trustee: "prod", beneficiary: "prod", kind: 0, tag: "" };
-                const fuel = { trustee: "vserver", beneficiary: SHOP, kind: 2, tag: "" };
-                P(["push", "-"], JSON.stringify([{ sender: "prod", service: "tokens2", method: "transfer", data: { token_id: token, from: own, to: fuel, amount: { value: 50000000 }, memo: "fuel from the treasury", data: "", requireAck: false } }]));
-                P(["upload", "-S", SHOP, "-t", "application/wasm", shopPlugin, "/client-plugin.wasm"]);
-                const served = await context.request.get(`https://${SHOP}.${root}/client-plugin.wasm`);
-                // (A network that lets nobody in unidentified answers 401 to a request with no token: the file is there.)
-                expect(served.status() === 200 || served.status() === 401, `/client-plugin.wasm of ${SHOP} answers ${served.status()}`);
+                return putOnChain(SHOP);
             });
 
             await step(`STANDING: ${A} is entered at the shop too, and the wallet's own page and the shop's page are open (one host: the wallet's plugin is loaded because its page is open)`, async () => {
@@ -933,6 +1218,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 await page.bringToFront();
                 await page.goto(`${SIGN_IN_PAGE}?step=account&intent=guest&app=tokens2&path=${encodeURIComponent("/")}`);
                 walletLoggedOut = true;
+                await loggedOutSettled();
                 await walletTab.waitForFunction(() => window.plugin.state().user === "" && window.plugin.state().session !== 0, null, { timeout: 30000 });
                 expect((await vouches()).includes(RECORD), "logging one app out removed the host's record");
                 const { result, sent } = await charge("the wallet is logged out");
@@ -975,6 +1261,95 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 return `shop_ask answered ${asked.ok ? JSON.stringify(asked.value) : `${asked.error.source}/${asked.error.code}`}; the host's records: ${JSON.stringify(rows)}`;
             });
 
+            // WHAT A PLUGIN'S OWN WORD CAN AND CANNOT DO (the test plugin's `vouch_as(app)` tells the host
+            // vouch(app) as the plugin it is; `vouch_through(to, app)` has the plugin of `to` say it).
+            /** A tuple (bool, String) as it arrives: [accepted, the host's words]. */
+            const pair = (value) => {
+                expect(Array.isArray(value) && value.length === 2 && typeof value[0] === "boolean" && typeof value[1] === "string", `vouch_as answered ${JSON.stringify(value)}`);
+                return value;
+            };
+            await step("VOUCH: the shop's plugin cannot vouch for ITSELF (vouch_as of its own app, from its own page): refused, and the host's records are as they were", async () => {
+                const before = await vouches();
+                const [accepted, why] = pair(await shopTab.evaluate((app) => window.plugin.call("vouch_as", { app }), SHOP));
+                const rows = await vouches();
+                expect(!accepted, "the host took a plugin's vouch for its own app");
+                expect(JSON.stringify(rows) === JSON.stringify(before), `the host's records changed: ${JSON.stringify(before)} -> ${JSON.stringify(rows)}`);
+                return why;
+            });
+
+            await step("VOUCH: what the shop's plugin CAN say from its own page is about its OWN service (vouch_as of the wallet: [user, shop, tokens2]): no record whose service is tokens2 appears, and the shop's payment is still refused", async () => {
+                const before = await vouches();
+                const [accepted, why] = pair(await shopTab.evaluate(() => window.plugin.call("vouch_as", { app: "tokens2" })));
+                const rows = await vouches();
+                const own = `${A} ${SHOP} tokens2`;
+                expect(accepted && rows.includes(own), `the vouch was ${accepted ? "taken" : `refused (${why})`}; the host's records are ${JSON.stringify(rows)}`);
+                const added = rows.filter((r) => !before.includes(r));
+                expect(added.length === 1 && added[0] === own, `records added: ${JSON.stringify(added)}`);
+                expect(!rows.some((r) => r.startsWith(`${A} tokens2 `)), `a record of the WALLET's service appeared: ${JSON.stringify(rows)}`);
+                const { result, sent } = await charge("after the shop vouched for itself");
+                expect(!result.ok && sent.length === 0, `the payment ${result.ok ? "was applied" : "failed"}; pushed ${words(sent)}`);
+                // (Removed: the steps after this one expect no record.)
+                await vouches([chain, A, SHOP, "tokens2"]);
+                return `the one record added: [${own}]; the payment: ${said(result)}`;
+            });
+
+            await step(`A SIGN-IN RENEWED IS NOT A LOSS: the wallet and the shop have each been logged out and entered again (the node retired each one's token: whichever of them the host holds, nobody told it). A page of a THIRD app (${OTHER}) then opens: its plugin's file is refused once, the frames state a token the node takes, and the page is live; NO page is told \`stale\` or that anything was lost`, async () => {
+                // The wallet was logged out and entered again above. Now the shop: so the token the host
+                // holds (the one a frame stated; it has one for all its user's apps) is retired for certain.
+                await page.bringToFront();
+                await page.goto(`${SIGN_IN_PAGE}?step=account&intent=guest&app=${SHOP}&path=${encodeURIComponent("/")}`);
+                await loggedOutSettled();
+                await shopTab.waitForFunction(() => window.plugin.state().user === "" && window.plugin.state().session !== 0, null, { timeout: 30000 });
+                await enter(SHOP, HARNESS_PATH);
+                for (const tab of [walletTab, shopTab])
+                    await tab.waitForFunction((u) => window.plugin.state().user === u && window.plugin.state().status === "live", A, { timeout: 30000 });
+                await putOnChain(OTHER);
+                await enter(OTHER, HARNESS_PATH);
+                // What the node answers from here on (its own log, where this script is told the chain's directory).
+                const nodeLog = process.env.CHAIN_DIR ? path.join(process.env.CHAIN_DIR, "node.log") : undefined;
+                const logged = nodeLog ? fs.readFileSync(nodeLog, "utf8").length : 0;
+                // (Every state a page is told is kept by the harness, in order: `window.states`.)
+                const told = await Promise.all([walletTab, shopTab].map((tab) => tab.evaluate(() => window.states.length)));
+                const inWords = () => window.states.map((s) => `${s.status}${s.reason ? ": " + s.reason : ""}`);
+                otherTab = await context.newPage();
+                watch(otherTab);
+                await harness(OTHER, otherTab);
+                await otherTab.waitForFunction((u) => window.plugin.state().user === u && window.plugin.state().status === "live", A, { timeout: 30000 });
+                // (Time for anything that would still be said: the socket's pause after a failure is a second.)
+                await otherTab.waitForTimeout(2500);
+                const states = {
+                    wallet: (await walletTab.evaluate(inWords)).slice(told[0]),
+                    shop: (await shopTab.evaluate(inWords)).slice(told[1]),
+                    [OTHER]: await otherTab.evaluate(inWords),
+                };
+                const answers = nodeLog
+                    ? [...fs.readFileSync(nodeLog, "utf8").slice(logged).matchAll(new RegExp(`GET ${OTHER}\\.[^ ]*/client-plugin\\.wasm (\\d+) `, "g"))].map((m) => m[1])
+                    : undefined;
+                const said = `${Object.entries(states).map(([who, list]) => `${who}: [${list.join(" | ")}]`).join("; ")}; the node answered the host's requests for ${OTHER}'s plugin: ${answers ? answers.join(", ") : "not read (no CHAIN_DIR)"}`;
+                for (const [who, list] of Object.entries(states))
+                    expect(!list.some((s) => /stale|lost|not live|not-signed-in|signed-out/.test(s)), `the page of ${who} was told a loss. ${said}`);
+                for (const tab of [walletTab, shopTab, otherTab]) expect((await tab.evaluate(() => window.plugin.state().status)) === "live", `a page is not live at the end. ${said}`);
+                // THE SEQUENCE HAPPENED: the host's first request was refused for the retired token, the second was served.
+                if (answers) expect(answers.includes("401") && answers.at(-1) === "200", `the host's token was not refused, so this run shows nothing. ${said}`);
+                return said;
+            });
+
+            await step(`VOUCH, THE REAL CASE: a page of ANOTHER app (${OTHER}) has the shop's plugin say vouch("${OTHER}"): a standing permission of the shop is given in a page of the shop, so it is refused and nothing is recorded`, async () => {
+                // (The page of the other app was opened by the step before this one.)
+                expect(!!otherTab, `the page of ${OTHER} was not opened`);
+                const other = await otherTab.evaluate(() => window.live());
+                const shop = await shopTab.evaluate(() => window.live());
+                expect(other.status === "live" && other.user === A && other.service === OTHER, `the page of ${OTHER} is ${JSON.stringify(other)}`);
+                // (The shop's plugin is loaded: its page is open, in the same host.)
+                expect(shop.status === "live" && shop.session === other.session, `the shop's page is ${JSON.stringify(shop)}; the other's session ${other.session}`);
+                const before = await vouches();
+                const [accepted, why] = pair(await otherTab.evaluate(([to, app]) => window.plugin.call("vouch_through", { to, app }), [SHOP, OTHER]));
+                const rows = await vouches();
+                expect(!accepted, `the vouch was TAKEN; the host's records are ${JSON.stringify(rows)}`);
+                expect(!rows.includes(`${A} ${SHOP} ${OTHER}`) && JSON.stringify(rows) === JSON.stringify(before), `the host's records changed: ${JSON.stringify(before)} -> ${JSON.stringify(rows)}`);
+                return why;
+            });
+
             await step("STANDING: clearHostState() removes the record of a permission the user really gave, and the payment is refused afterwards", async () => {
                 await grant();
                 expect((await vouches()).includes(RECORD), "the permission was not recorded");
@@ -985,10 +1360,114 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 expect(!result.ok && sent.length === 0, `the payment ${result.ok ? "was applied" : "failed"}; pushed ${words(sent)}`);
                 return said(result);
             });
+
+            // EVIDENCE: a claim a verify service of the chain checks against a proof before any action runs,
+            // carried by the app's OWN transaction (the test plugin's `prove(method, arguments, verify, claim,
+            // proof)`: one action of its own service, and one piece of evidence unless `verify` is empty).
+            // WHICH verify service the shop's plugin may name is the HOST's word, read from the chain
+            // (src/host/verifiers.ts): its own account, here, since it has no package. What is held to is the
+            // transaction that is PUSHED: the claims and the proofs, read from the bytes by this script.
+            // THE CHAIN'S OWN ANSWER depends on what the shop's account runs. With VERIFY_WASM and VERIFY_SCHEMA
+            // naming the test packages' verify service `VerifyMirror` (packages/psibase_tests: it accepts a proof
+            // that is the claim's bytes in REVERSE order and aborts otherwise; any other action it takes and
+            // does nothing), it is deployed here on the shop's account WITH THE VERIFY FLAG, and then a
+            // transaction with evidence is APPLIED through the browser host, and one with a wrong proof is
+            // signed and sent by the host (the bytes are the plugin's: no host reads them) and REFUSED BY THE
+            // CHAIN. Without them the node refuses both (the account runs nothing), which is the NODE's refusal
+            // of what the host signed and sent, and is said as that.
+            const prove = (verify, claim, proof, method = "anything") =>
+                pushedBy(() => shopTab.evaluate((args) => window.plugin.call("prove", args), { method, arguments: [], verify, claim, proof }));
+            const verifyWasm = process.env.VERIFY_WASM;
+            const accepting = !!verifyWasm && fs.existsSync(verifyWasm) && !!process.env.VERIFY_SCHEMA && fs.existsSync(process.env.VERIFY_SCHEMA);
+            // What these steps do NOT hold without the verify service, said where it is read: the count of steps is the same either way.
+            if (!accepting)
+                console.log(
+                    `     NOTE EVIDENCE: ${verifyWasm || process.env.VERIFY_SCHEMA ? "VERIFY_WASM or VERIFY_SCHEMA names no file" : "VERIFY_WASM and VERIFY_SCHEMA are not set"}: the APPLIED-evidence checks are SKIPPED (no verify service is deployed on ${SHOP}: that the chain applies a right proof and that its verify service refuses a wrong one is not held). The steps below hold what is pushed and expect the node's refusal.`,
+                );
+            // Every evidence step needs the broker THIS tree builds: one from before evidence was wired has no
+            // `host_lists_verifiers`, the host is never asked for an app's verify services, and every evidence is
+            // refused before anything is pushed ("no verify service is known to be <app>'s"). That is the chain's
+            // Supervisor package being older than the tree, not a refusal to hold a step to: it is said here.
+            const brokerExports = await context.request
+                .get(`https://supervisor.${root}/supervisor.wasm`)
+                .then(async (r) => WebAssembly.Module.exports(await WebAssembly.compile(await r.body())).map((e) => e.name))
+                .catch(() => undefined);
+            if (brokerExports && !["host_lists_verifiers", "set_verifiers"].every((name) => brokerExports.includes(name)))
+                console.log(
+                    `     NOTE EVIDENCE: the supervisor.wasm this chain serves is OLDER than this tree's broker (rust/psibase_broker: it exports no host_lists_verifiers/set_verifiers), so it refuses every evidence: the EVIDENCE steps below will FAIL with "no verify service is known to be ${SHOP}'s" until the chain's Supervisor package carries the tree's supervisor.wasm.`,
+                );
+            const SIGNERS = ["verify-sig", "verify-k1", "verify-r1", "verify-br1"].map(accountNumber);
+            const hexOf = (bytes) => Buffer.from(bytes).toString("hex");
+            // A claim the mirror service accepts with this proof: the proof is the claim's bytes in reverse.
+            const CLAIM_TEXT = "a deposit of 7";
+            const CLAIM = hexOf(Buffer.from(CLAIM_TEXT));
+            const PROOF = [...CLAIM_TEXT].reverse().join("");
+            /** CodeRow::isVerify (libraries/psibase/common/include/psibase/nativeTables.hpp). */
+            const IS_VERIFY = 2;
+            await step(`EVIDENCE: the shop's own transaction carries a claim for its own account to check, with its proof: what is pushed has the signer's claim and signature FIRST, then exactly the plugin's claim and proof${accepting ? "; the shop's account runs a service with the VERIFY flag, and THE CHAIN APPLIES IT" : ""}`, async () => {
+                if (accepting) {
+                    P(["deploy", SHOP, verifyWasm, process.env.VERIFY_SCHEMA]);
+                    // The verify flag, as a package's install sets it: setcode's own action (a development chain: its account
+                    // signs with no key). On a chain that bills, its sender pays: fuel for it from the treasury first, as the shop got.
+                    const token = Number(fs.readFileSync(path.join(process.env.CHAIN_DIR, "psi-token"), "utf8").trim() || 1);
+                    const treasury = { trustee: "prod", beneficiary: "prod", kind: 0, tag: "" };
+                    const fuel = { trustee: "vserver", beneficiary: "setcode", kind: 2, tag: "" };
+                    P(["push", "-"], JSON.stringify([{ sender: "prod", service: "tokens2", method: "transfer", data: { token_id: token, from: treasury, to: fuel, amount: { value: 5000000 }, memo: "fuel from the treasury", data: "", requireAck: false } }]));
+                    P(["push", "-"], JSON.stringify([{ sender: "setcode", service: "setcode", method: "setFlags", data: { service: SHOP, flags: IS_VERIFY } }]));
+                }
+                const { result, sent } = await prove(SHOP, CLAIM, PROOF);
+                expect(sent.length === 1, `pushed ${sent.length} transaction(s); the call ${result.ok ? "passed" : `failed: ${said(result)}`}`);
+                const [p] = sent;
+                expect(p.claims && p.proofs, "the pushed transaction's claims could not be read");
+                expect(p.actions.length >= 1 && p.actions.at(-1).service === SHOP_N && p.actions.at(-1).sender === ME, `the pushed actions are ${words(sent)}`);
+                expect(p.claims.length === 2 && p.proofs.length === 2, `pushed ${p.claims.length} claim(s) and ${p.proofs.length} proof(s)`);
+                expect(SIGNERS.includes(p.claims[0].service), "the first claim is not the signer's key");
+                expect(p.claims[1].service === SHOP_N && hexOf(p.claims[1].data) === CLAIM, `the second claim is of service #${p.claims[1].service}, ${hexOf(p.claims[1].data)}`);
+                expect(p.proofs[1].toString("utf8") === PROOF, `the second proof is ${hexOf(p.proofs[1]).slice(0, 80)}`);
+                if (accepting) expect(result.ok && applied(p), `the chain refused it: ${result.ok ? JSON.stringify(p.error) : said(result)}`);
+                else expect(!result.ok && !/^host: |evidence: /.test(said(result)), `expected the NODE's refusal (the shop's account runs no service); the call ${result.ok ? "passed" : `failed with: ${said(result)}`}`);
+                return `claims: [the signer's key (${p.claims[0].data.length} bytes), ${SHOP} "${CLAIM_TEXT}"]; proofs: [a signature of ${p.proofs[0].length} bytes, the plugin's "${PROOF}"]; ${accepting ? `APPLIED (the node answered ${p.status})` : `the node: ${said(result).slice(0, 120)}`}`;
+            });
+
+            await step(`EVIDENCE: a WRONG proof is the plugin's bytes all the same: the host signs and sends it, and ${accepting ? "THE CHAIN's verify service refuses it: nothing is applied" : "the node refuses it"}`, async () => {
+                const wrong = `${PROOF.slice(0, -1)}!`;
+                const { result, sent } = await prove(SHOP, CLAIM, wrong);
+                expect(sent.length === 1, `pushed ${sent.length} transaction(s); the call ${result.ok ? "passed" : `failed: ${said(result)}`}`);
+                const [p] = sent;
+                expect(p.claims?.length === 2 && p.proofs?.length === 2 && p.proofs[1].toString("utf8") === wrong, `pushed ${p.claims?.length} claim(s), ${p.proofs?.length} proof(s)`);
+                expect(!result.ok && !applied(p), `a wrong proof was ${result.ok ? "accepted" : "refused"}; applied: ${applied(p)}`);
+                // The refusal is the chain's, not the host's: the host said nothing against it.
+                expect(!/^host: |evidence: /.test(said(result)), `refused by the host, not the chain: ${said(result)}`);
+                if (accepting) expect(/proof is not the claim's bytes in reverse order/.test(`${said(result)} ${JSON.stringify(p.error)}`), `refused, but not by the verify service: ${said(result)} | ${JSON.stringify(p.error).slice(0, 300)}`);
+                return `the node: ${said(result).slice(0, 160)}`;
+            });
+
+            await step("EVIDENCE: without evidence the same call is a plain transaction: one claim and one proof, the signer's", async () => {
+                const { result, sent } = await prove("", "", "");
+                expect(sent.length === 1 && sent[0].claims?.length === 1 && sent[0].proofs?.length === 1, `pushed ${sent.length}; claims ${sent[0]?.claims?.length}, proofs ${sent[0]?.proofs?.length}`);
+                expect(SIGNERS.includes(sent[0].claims[0].service), "the claim is not the signer's key");
+                if (accepting) expect(result.ok && applied(sent[0]), `the chain refused it: ${said(result)}`);
+            });
+
+            await step("EVIDENCE: a verify service that is not the app's by the chain (the wallet's account), one of the chain's key verifiers, and a claim out of bounds are refused, and NOTHING is pushed", async () => {
+                const refused = [];
+                for (const [verify, claim, why] of [
+                    ["tokens2", "c0ffee", /tokens2 is not a verify service of/],
+                    ["verify-sig", "c0ffee", /checks the signatures of accounts/],
+                    [SHOP, "", /a claim is 1 to 64 bytes|claim/],
+                    [SHOP, "00".repeat(65), /a claim is 1 to 64 bytes|claim/],
+                ]) {
+                    const { result, sent } = await prove(verify, claim, "a proof");
+                    expect(!result.ok && sent.length === 0, `evidence for ${verify} with a claim of ${claim.length / 2} bytes: the call ${result.ok ? "passed" : "failed"}, pushed ${sent.length}`);
+                    expect(why.test(result.error), `evidence for ${verify}: refused, but with: ${said(result)}`);
+                    refused.push(said(result).slice(0, 90));
+                }
+                return refused.join(" | ");
+            });
         } finally {
             // (A step failed while the wallet was logged out: the steps after these need it entered.)
             if (walletLoggedOut) await enter("tokens2", HARNESS_PATH).catch((e) => console.log(`     the wallet could not be entered again: ${String(e.message).slice(0, 200)}`));
-            await Promise.all([sup, walletTab, shopTab].map((p) => p.close().catch(() => undefined)));
+            await Promise.all([sup, walletTab, shopTab, otherTab].map((p) => p?.close().catch(() => undefined)));
         }
     }
 }
@@ -1121,6 +1600,7 @@ await step(`${B} is disconnected from the app in the other tab (the user stays $
 
 await step("logged out of the app in the other tab, by signInUrls.logOut: the page is nobody's, session() says nobody and keeps the connected account", async () => {
     await page.goto(await other.evaluate(() => window.lib.signInUrls.logOut()));
+    await loggedOutSettled();
     await other.waitForFunction(() => window.plugin.state().user === "" && window.plugin.state().session !== 0, null, { timeout: 30000 });
     const session = await sessionOf(other);
     expect(JSON.stringify(session) === JSON.stringify({ user: null, accounts: [A] }), `session() is ${JSON.stringify(session)}`);
@@ -1131,18 +1611,14 @@ await step("logged out of the app in the other tab, by signInUrls.logOut: the pa
 });
 
 await step("in the legacy supervisor's frame session() is `unavailable` and networkName() is refused as unavailable: such a page asks the legacy supervisor", async () => {
-    const url = `https://supervisor.${root}/host.html`;
-    await context.route(url, (route) => route.fulfill({ status: 404, contentType: "text/plain", body: "not found" }));
-    try {
+    await hostFrame("absent", async () => {
         await harness("tokens2");
         await page.evaluate(() => window.live());
         const session = await sessionOf();
         expect(JSON.stringify(session) === JSON.stringify({ unavailable: true }), `session() is ${JSON.stringify(session)}`);
         const name = await page.evaluate(() => window.plugin.networkName().then((v) => JSON.stringify(v), (e) => `${e.source}/${e.code}`));
         expect(name === "host/unavailable", `networkName() gave ${name}`);
-    } finally {
-        await context.unroute(url);
-    }
+    });
 });
 
 console.log(failed ? `${failed} FAILED` : "all passed");

@@ -176,6 +176,66 @@ namespace SystemService
    using TraceClientTable = psibase::Table<TraceClientRow, &TraceClientRow::id>;
    PSIO_REFLECT_TYPENAME(TraceClientTable)
 
+   // A transaction that was pushed with `after=N` while this node's head
+   // was below block N (gofractally/psibase#2368). It is held here, untried:
+   // nothing has looked at it but its size. When the head is at or above N
+   // it goes the way of any pushed transaction, from the start. Whoever
+   // waits for it is in TraceClientTable, as for any transaction.
+   //
+   // Kept for the session only, like the sockets of those who wait and the
+   // timer that gives it up.
+   struct HeldTransactionRecord
+   {
+      psibase::Checksum256 id;
+      // The account whose session the push came with. Only a request that
+      // says who it is from is held for, and each account for a few.
+      psibase::AccountNumber          user;
+      psibase::BlockNum               after;
+      // When it is given up if the head has not arrived
+      psibase::MonotonicTimePointUSec deadline;
+      psibase::TimePointSec           expiration;
+      std::uint32_t                   size;
+      // Set once the head has arrived: the run that tries it (release)
+      std::optional<std::uint64_t> run;
+      // Set by that run before it looks at the transaction. From then on
+      // the transaction is an ordinary pushed one and nobody is told it
+      // was not tried; the row stays until the run has ended (onRelease),
+      // which is where a run that failed is answered.
+      bool tried = false;
+   };
+   PSIO_REFLECT(HeldTransactionRecord, id, user, after, deadline, expiration, size, run, tried)
+   using HeldTransactionTable =
+       psibase::Table<HeldTransactionRecord, &HeldTransactionRecord::id>;
+   PSIO_REFLECT_TYPENAME(HeldTransactionTable)
+
+   // The bytes of a held transaction
+   struct HeldData
+   {
+      psibase::Checksum256       id;
+      psibase::SignedTransaction trx;
+   };
+   PSIO_REFLECT(HeldData, id, trx)
+   using HeldDataTable = psibase::Table<HeldData, &HeldData::id>;
+   PSIO_REFLECT_TYPENAME(HeldDataTable)
+
+   // A HeldData row over a packed transaction that is already in memory
+   struct HeldDataView
+   {
+      psibase::Checksum256                        id;
+      psio::pssz_view<psibase::SignedTransaction> trx;
+   };
+   PSIO_REFLECT(HeldDataView, id, trx)
+
+   // How much is held, which is bounded (maxHeld, maxHeldBytes)
+   struct HeldTotalsRecord
+   {
+      std::uint32_t count = 0;
+      std::uint64_t bytes = 0;
+   };
+   PSIO_REFLECT(HeldTotalsRecord, count, bytes)
+   using HeldTotalsTable = psibase::Table<HeldTotalsRecord, psibase::SingletonKey{}>;
+   PSIO_REFLECT_TYPENAME(HeldTotalsTable)
+
    struct JWTKeyRecord
    {
       std::vector<char> key;
@@ -325,7 +385,10 @@ namespace SystemService
                                                                 // this list is its number
                                                                 // in a node's database.
                                                                 RetiredTokenTable>;
-      using Session                 = psibase::SessionTables<TraceClientTable>;
+      using Session                 = psibase::SessionTables<TraceClientTable,
+                                                             HeldTransactionTable,
+                                                             HeldDataTable,
+                                                             HeldTotalsTable>;
       using WriteOnly               = psibase::WriteOnlyTables<UnappliedTransactionTable,
                                                                ReversibleBlocksTable,
                                                                TxSuccessTable,
@@ -335,8 +398,15 @@ namespace SystemService
       std::optional<psibase::SignedTransaction>                    next();
       std::optional<std::vector<std::optional<psibase::RunToken>>> preverify(
           psio::pssz_view<psibase::SignedTransaction> transaction);
-      // Handles transactions coming over P2P
+      // Handles transactions coming over P2P. A transaction that was held
+      // for a later block (push_transaction?after=N) is handed on when it
+      // is released and not before: `after` does not travel between nodes.
       void recv(psio::pssz_view<psibase::SignedTransaction> transaction);
+      // The head has changed, or a held transaction's time is up (x-timer)
+      void onHeld(std::uint64_t timer);
+      // Puts a held transaction through what a pushed one goes through
+      void release(const psibase::Checksum256& id);
+      void onRelease(std::uint64_t id, psio::pssz_view<psibase::TransactionTrace> trace);
       // Callbacks used to track successful/expired transactions
       void onTrx(const psibase::Checksum256& id, psio::pssz_view<psibase::TransactionTrace> trace);
       // Callback run when after signature verification
@@ -377,6 +447,9 @@ namespace SystemService
                 method(next),
                 method(preverify, transaction),
                 method(recv, transaction),
+                method(onHeld, timer),
+                method(release, id),
+                method(onRelease, id, trace),
                 method(onTrx, id, trace),
                 method(onBlock),
                 method(onVerify, id, trace, token),

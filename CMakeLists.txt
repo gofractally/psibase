@@ -278,7 +278,7 @@ if(DEFINED WASI_SDK_PREFIX)
         PSubjectiveService CounterService AsyncQueryService
         SubjectiveCounterService KeepSocketService Loop
         XPackages XPeers XProxy XSignup XUsage XIpfs XEvents XIndex XSocketListService WSEcho XDelay ServerId
-        UiEmitter)
+        UiEmitter VerifyMirror)
     set(WASM_BYPRODUCTS)
     foreach(s ${SERVICES})
         list(APPEND WASM_BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/${s}.wasm ${CMAKE_CURRENT_BINARY_DIR}/${s}-schema.json)
@@ -353,13 +353,16 @@ ADD_BOOK_FILES("/doc/theme/js/" "js")
 ADD_BOOK_FILES("/doc/theme/css/" "css")
 ADD_BOOK_FILES("/doc/src/_img/" "svg")
 
-file(GLOB_RECURSE doc-src ${CMAKE_CURRENT_SOURCE_DIR}/doc/src/*.md)
+# CONFIGURE_DEPENDS: a file that moved or was removed (a header's package renamed, a page
+# deleted) must not leave a configured build directory naming the old path: the build then
+# stops at once with "missing and no known rule to make it" until cmake is run again.
+file(GLOB_RECURSE doc-src CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/doc/src/*.md)
 list(APPEND doc-src ${CMAKE_CURRENT_BINARY_DIR}/doc/book.toml)
 
-file(GLOB_RECURSE doc-cpp ${CMAKE_CURRENT_SOURCE_DIR}/doc/src/development/services/cpp-service/*.cpp)
-file(GLOB_RECURSE doc-cmake doc/src/development/services/cpp-service/*/CMakeLists.txt)
-file(GLOB doc-headers libraries/psibase/common/include/psibase/*.hpp)
-file(GLOB doc-service-headers packages/*/*/include/services/*/*.hpp)
+file(GLOB_RECURSE doc-cpp CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/doc/src/development/services/cpp-service/*.cpp)
+file(GLOB_RECURSE doc-cmake CONFIGURE_DEPENDS doc/src/development/services/cpp-service/*/CMakeLists.txt)
+file(GLOB doc-headers CONFIGURE_DEPENDS libraries/psibase/common/include/psibase/*.hpp)
+file(GLOB doc-service-headers CONFIGURE_DEPENDS packages/*/*/include/services/*/*.hpp)
 add_custom_command(
     OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/book/html/index.html
     BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/book/html
@@ -2097,7 +2100,23 @@ psibase_package(
     PACKAGE_DEPENDS "XHttp(^${PSIBASE_VERSION}.0)"
 )
 
-write_package_index(test-index ${CMAKE_CURRENT_BINARY_DIR}/test-packages 0 PSubjective Counter AsyncQuery SubjectiveCounter KeepSocket Loop XSocketList WSEcho XDelay XWithServer UiEmitter)
+# A verify service for tests of evidence in a transaction: it accepts a proof
+# that is the claim's bytes in reverse order (packages/psibase_tests,
+# VerifyMirror.hpp). The browser host's e2e/client-host.mjs deploys its wasm
+# on its test app's account (VERIFY_WASM / VERIFY_SCHEMA).
+psibase_package(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/test-packages/VerifyMirror.psi
+    NAME VerifyMirror
+    VERSION ${PSIBASE_VERSION}.0
+    DESCRIPTION "Test verify service: a proof is the claim's bytes in reverse order"
+    SERVICE v-mirror
+        WASM ${CMAKE_CURRENT_BINARY_DIR}/VerifyMirror.wasm
+        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/VerifyMirror-schema.json
+        FLAGS isVerify
+    DEPENDS wasm
+)
+
+write_package_index(test-index ${CMAKE_CURRENT_BINARY_DIR}/test-packages 0 PSubjective Counter AsyncQuery SubjectiveCounter KeepSocket Loop XSocketList WSEcho XDelay XWithServer UiEmitter VerifyMirror)
 
 ExternalProject_Add(
     reserved-names

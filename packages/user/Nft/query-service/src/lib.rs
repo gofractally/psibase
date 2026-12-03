@@ -242,9 +242,11 @@ mod service {
             }
         }
 
-        /// Current NFT holder settings for `user` (no history).
-        async fn userConf(&self, user: AccountNumber) -> NftHolder {
-            NftHolder::get_or_new(user)
+        /// Current NFT holder settings for `user` (no history). The user
+        /// only, as the service's own `getNftHolder`.
+        async fn userConf(&self, user: AccountNumber) -> async_graphql::Result<NftHolder> {
+            self.check_user_auth(user)?;
+            Ok(NftHolder::get_or_new(user))
         }
 
         /// Pending NFT credits/debits for `user`.

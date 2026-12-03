@@ -33,6 +33,7 @@ namespace psibase
    static constexpr NativeTableNum usageTable                 = 20;  // subjective
    static constexpr NativeTableNum usageConfigTable           = 21;  // subjective
    static constexpr NativeTableNum socketIdentityTable        = 22;  // subjective
+   static constexpr NativeTableNum runOriginTable             = 23;  // subjective
 
    static constexpr uint8_t nativeTablePrimaryIndex = 0;
 
@@ -620,6 +621,35 @@ namespace psibase
    };
    using SocketIdentityTable = Table<SocketIdentityRow, &SocketIdentityRow::fd>;
 
+   // A message to native code, not a stored row: writing it tells the meter
+   // that run `run` was posted for `account`, and from then on that run,
+   // its continuation and the runs they post are charged to the account
+   // instead of whoever was executing when the run's row was written (a
+   // timer callback is nobody: the node). Native consumes the write;
+   // nothing is stored and nothing can be read back.
+   //
+   // Native accepts it only
+   // - from the code of the local service x-run (whoever else holds a
+   //   handle to nativeSession is refused): x-run::postFor writes it and
+   //   decides who may ask it to;
+   // - for an account (the row cannot name any other kind of identity; an
+   //   account that is not a valid name is refused);
+   // - while the RunRow of `run` exists as the writer sees it (the same
+   //   section that posted it). A run that does not exist is refused, so
+   //   nothing waits for a future run with that number.
+   using RunOriginKeyType = std::tuple<std::uint16_t, std::uint8_t, std::uint64_t>;
+   auto runOriginKey(std::uint64_t run) -> RunOriginKeyType;
+   struct RunOriginRow
+   {
+      std::uint64_t run;
+      AccountNumber account;
+
+      static const auto db = psibase::DbId::nativeSession;
+      auto              key() const -> RunOriginKeyType;
+      PSIO_REFLECT(RunOriginRow, run, account)
+   };
+   using RunOriginTable = Table<RunOriginRow, &RunOriginRow::run>;
+
    struct Native
    {
       using Tables = ExternTables<void,
@@ -644,7 +674,8 @@ namespace psibase
                                   TimerTable,
                                   UsageTable,
                                   UsageConfigTable,
-                                  SocketIdentityTable>;
+                                  SocketIdentityTable,
+                                  RunOriginTable>;
       static Tables tables(KvMode mode = KvMode::readWrite)
       {
          return Tables{proxyKvOpen(DbId::native, {}, mode), mode};

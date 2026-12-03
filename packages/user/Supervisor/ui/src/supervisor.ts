@@ -19,7 +19,7 @@ import {
 import { pluginId } from "@psibase/common-lib/messaging/plugin-id";
 
 import { AppInterface } from "./app-interface";
-import type { Checked, HostTransaction } from "./host/consent";
+import type { Checked, HostTransaction, KeyStoreSignature } from "./host/consent";
 import type { HttpRequest, HttpResponse } from "./host-interface";
 import { CallContext } from "./call-context";
 import { getClientKeyBytes } from "./client-key";
@@ -79,8 +79,13 @@ import {
 
 const rootDomain = siblingUrl();
 
+/** Bytes as a plugin hands them over (a byte array; a binary string in older bindings) as a COPY; anything else: none. */
+const bytesOf = (val: unknown): Uint8Array =>
+    val instanceof Uint8Array ? val.slice() : typeof val === "string" ? Uint8Array.from(val, (c) => c.charCodeAt(0) & 0xff) : new Uint8Array(0);
+
 // System plugins are always loaded, even if they are not used
 //   in a given call context.
+
 const systemPlugins: Array<QualifiedPluginId> = [
     pluginId("accounts", "plugin"),
     pluginId("accounts", "query"),
@@ -462,7 +467,24 @@ export class Supervisor implements AppInterface {
         const key = `host\nks\n${request.digest}\n${request.publicKey}`;
         const answer = this.vaultAnswers.get(key);
         if (!answer) throw new VaultSignal(key, "host", "host", request);
-        if (answer.ok) return fromHex((answer.value as { signature: string }).signature);
+        if (answer.ok) {
+            const signature = fromHex((answer.value as { signature: string }).signature);
+            // A CLIENT PLUGIN'S TRANSACTION (hostSubmit): every signature of
+            // the legacy path is made here (host:crypto's `sign` is this
+            // function), so the frame KNOWS the key the key store signed with
+            // and the signature it made. Both are kept (copies) for the door,
+            // which requires the leading claim to be that key and the first
+            // proof to be that signature (consent.ts `whyNotSigned`). Kept
+            // where the signature is HANDED to the plugin: in the round in
+            // which the vault is asked nothing is handed over, and the list
+            // is emptied where a round begins, so what the door reads is
+            // what the round that pushes was given. With no such transaction
+            // open (always, for a legacy page) this is one comparison and
+            // nothing else.
+            const guard = this.hostTx;
+            if (guard) guard.made.push({ key: der.slice(), signature: signature.slice() });
+            return signature;
+        }
         if (answer.code === "locked") {
             // The account's vault locked itself (twelve hours after its
             // passkey was last used). The visitor is sent to the vault's
@@ -838,7 +860,18 @@ export class Supervisor implements AppInterface {
     // `seen`: pushes that reached the door; `passed`: those let through.
     // `block`: the block the node said the pushed transaction is in (0: it did not say).
     // `floor`: the block below which the session then reads nothing (`block`, or the reply's stamp where no block is named).
-    private hostTx: { same(packedSigned: Uint8Array): boolean; seen: number; passed: number; block: number; floor: number } | undefined;
+    private hostTx:
+        | {
+              /** Why what is about to be pushed is not what was checked; undefined: it is. */
+              why(packedSigned: Uint8Array, made: readonly KeyStoreSignature[]): string | undefined;
+              /** The signatures the key store made since this transaction was started (`sign`). */
+              made: KeyStoreSignature[];
+              seen: number;
+              passed: number;
+              block: number;
+              floor: number;
+          }
+        | undefined;
 
     // The node's answer to a request a plugin made (plugin/plugin-host.ts),
     // for one thing only: while a client plugin's transaction is being
@@ -886,8 +919,12 @@ export class Supervisor implements AppInterface {
     // Every request a plugin makes passes here before it is sent
     // (plugin/plugin-host.ts). While a client plugin's transaction is being
     // signed, a transaction that is pushed must have EXACTLY the actions
-    // that were checked (consent.ts `sameActions`: as many, in order, the
-    // same sender, service, method and bytes), and one is pushed, no more.
+    // that were checked (as many, in order, the same sender, service,
+    // method and bytes) and EXACTLY the checked evidence after the key
+    // store's own claim and proof (consent.ts `whyNotSigned`: claim for
+    // claim, proof for proof; none checked: none leaves), the key store's
+    // own claim must be THE KEY IT SIGNED WITH and its proof THE SIGNATURE IT
+    // MADE (both seen by this frame's own `sign`), and one is pushed, no more.
     // Otherwise nothing is sent and the call fails: a mismatch PREVENTS.
     //
     // WHERE the comparison is, and why it cannot be raced. The legacy
@@ -934,11 +971,11 @@ export class Supervisor implements AppInterface {
             path = req.uri;
         }
         if (!path.endsWith("/push_transaction")) return;
-        const val = req.body?.val;
-        const body =
-            val instanceof Uint8Array ? val : typeof val === "string" ? Uint8Array.from(val, (c) => c.charCodeAt(0) & 0xff) : new Uint8Array(0);
+        const body = bytesOf(req.body?.val);
         if (guard.seen++ > 0) throw new Error("host: one transaction is sent for a client plugin's request, not two");
-        if (!guard.same(body)) throw new Error("host: the transaction about to be sent is not the one that was checked");
+        // (The words say what differs: an account that signs with something other than one key is told so.)
+        const why = guard.why(body, guard.made);
+        if (why !== undefined) throw new Error(`host: ${why}`);
         // A CLIENT PLUGIN'S TRANSACTION WAITS FOR APPLICATION, NOT FINALITY:
         // the push is sent with `wait_for=applied` (the body is untouched;
         // only this one checked request's address gains the query). What
@@ -965,14 +1002,28 @@ export class Supervisor implements AppInterface {
     // what moves: the vault makes the same check on the bytes it signs.)
     // Rejects with why it is not signed; resolves to exactly what may be.
     private async checkHostSubmit(app: string, user: string, transaction: HostTransaction): Promise<Checked> {
-        const [{ checkSubmit, readAutoFill }, { idbVouches }, { readSession }, { browserEnv }] = await Promise.all([
+        const [{ checkSubmit, readAutoFill }, { idbVouches }, { readSession }, { browserEnv }, { readVerifiers }] = await Promise.all([
             import("./host/consent"),
             import("./host/vouches"),
             import("./host/session-reader"),
             import("./host/token-reader"),
+            import("./host/verifiers"),
         ]);
         const chain = await chainIdPromise;
+        /** One GraphQL query of a service, with the user's token; undefined: the node did not answer it. */
+        const ask = async (service: string, query: string) => {
+            const token = this.getActiveQueryToken();
+            const answer = await fetch(siblingUrl(null, service, "/graphql"), {
+                method: "POST",
+                headers: { "Content-Type": "application/graphql", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+                body: query,
+            });
+            return answer.ok ? answer.text() : undefined;
+        };
         return checkSubmit(transaction, app, user, chain, {
+            // Which verify services the page's app may name in evidence: the chain's word, read
+            // here again (host/verifiers.ts). Asked only for a transaction that carries evidence.
+            verifiers: (other) => readVerifiers(other, ask),
             enteredAs: async (other) => {
                 // The page's own app: the key store's own answer. Another app (the one that keeps a
                 // standing permission): its sealed record, read directly; unreadable is nobody.
@@ -982,17 +1033,7 @@ export class Supervisor implements AppInterface {
                 return read.ok ? (read.session.user ?? undefined) : undefined;
             },
             vouched: (c, u, service, other) => idbVouches(window.indexedDB).has(c, u, service, other),
-            autoFill: (u) => {
-                const token = this.getActiveQueryToken();
-                return readAutoFill(u, async (service, query) => {
-                    const answer = await fetch(siblingUrl(null, service, "/graphql"), {
-                        method: "POST",
-                        headers: { "Content-Type": "application/graphql", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-                        body: query,
-                    });
-                    return answer.ok ? answer.text() : undefined;
-                });
-            },
+            autoFill: (u) => readAutoFill(u, ask),
         });
     }
 
@@ -1011,8 +1052,9 @@ export class Supervisor implements AppInterface {
     // is the `event.origin` host/frame.ts recorded for the page's window);
     // then THE CHECK (`checkHostSubmit`) before `start-tx`; and when the
     // transaction is pushed, that it has exactly the checked actions
-    // (`checkOutgoing`): nothing is added after the check. The legacy
-    // refill of fuel is switched off for it (see `call`).
+    // (`checkOutgoing`) and exactly the checked evidence after the key
+    // store's own claim and proof: nothing is added after the check. The
+    // legacy refill of fuel is switched off for it (see `call`).
     //
     // THE SIGNATURE, AND ROUNDS. `transact` asks for the signature when the
     // transaction is complete and nothing has been sent; the vault can only
@@ -1045,6 +1087,13 @@ export class Supervisor implements AppInterface {
             actions: Object.freeze(
                 given.actions.map((action) => Object.freeze({ ...action, data: action.data.slice() })),
             ) as unknown as HostTransaction["actions"],
+            ...(given.evidence
+                ? {
+                      evidence: Object.freeze(
+                          given.evidence.map((piece) => Object.freeze({ ...piece, claim: piece.claim.slice(), proof: piece.proof.slice() })),
+                      ) as unknown as HostTransaction["evidence"],
+                  }
+                : {}),
         });
         const { actions } = transaction;
         const run = async () => {
@@ -1067,7 +1116,7 @@ export class Supervisor implements AppInterface {
                 // what needs the user's confirmation (nothing here asks).
                 if (actions.length === 0) throw new Error("host: a transaction with no action");
                 if (transaction.confirm) throw new Error("declined: this needs your confirmation, which this client cannot ask for yet");
-                const [{ sameActions }, { transactionOfSigned }] = await Promise.all([import("./host/consent"), import("./host/transaction")]);
+                const { whyNotSigned, signerOutOfBounds } = await import("./host/consent");
                 await this.preload([pluginId("transact", "plugin")]);
                 await this.plugins.instantiateAll();
                 // From here until this submit is over, every round of it
@@ -1082,11 +1131,15 @@ export class Supervisor implements AppInterface {
                     passed: 0,
                     block: 0,
                     floor: 0,
-                    same: (signed) => {
+                    made: [],
+                    why: (signed, made) => {
+                        const NOT_CHECKED = "the transaction about to be sent is not the one that was checked";
+                        // (Nothing passes before a round's check has answered.)
+                        if (checked === undefined) return NOT_CHECKED;
                         try {
-                            return checked !== undefined && sameActions(transactionOfSigned(signed), checked);
+                            return whyNotSigned(signed, checked, made);
                         } catch {
-                            return false;
+                            return NOT_CHECKED;
                         }
                     },
                 });
@@ -1111,7 +1164,9 @@ export class Supervisor implements AppInterface {
                             // reset here, where a round begins: `checked`
                             // (what the door compares the round's push
                             // with) and what is read of the push's reply
-                            // (`block`, `floor`: `pushAnswered`). So a
+                            // (`block`, `floor`: `pushAnswered`), and the
+                            // signatures the key store handed over
+                            // (`made`: `sign`). So a
                             // transaction made again after a slow
                             // signature carries nothing of the round
                             // before; and since only the last round
@@ -1121,7 +1176,16 @@ export class Supervisor implements AppInterface {
                             checked = undefined;
                             guard.block = 0;
                             guard.floor = 0;
+                            guard.made.length = 0;
                             checked = await this.checkHostSubmit(app, user, transaction);
+                            // EVIDENCE (the plugin's `submit_with`): the legacy `transact` plugin, which signs here, takes
+                            // less than the contract allows (one proof 262,144 bytes; claims and proofs together
+                            // 1,048,576: its `add-evidence`). More is refused HERE in the host's words, before the
+                            // transaction is started; and it is the CHECKED copies that are measured, as it is they
+                            // that are added below: nothing reads `transaction.evidence` after the check.
+                            const evidence = checked.evidence;
+                            const tooMuch = signerOutOfBounds(evidence);
+                            if (tooMuch) throw new Error(`host: evidence: ${tooMuch}`);
                             const startTx = () =>
                                 this.supervisorCall(getCallArgs("transact", "admin", "admin", "start-tx", []));
                             // What the plugins write to their storage in
@@ -1141,6 +1205,22 @@ export class Supervisor implements AppInterface {
                                             getCallArgs("transact", "plugin", "api", "add-action-to-transaction", [
                                                 action.method,
                                                 action.data,
+                                            ]),
+                                        );
+                                    } finally {
+                                        this.context.stack.pop();
+                                    }
+                                }
+                                // The CHECKED evidence, piece by piece in its order, under the page's app's name: the
+                                // legacy plugin puts each claim after the key's own and each proof after the signature
+                                // (`add-evidence`). What leaves is compared with the same list (`whyNotSigned`).
+                                for (const piece of evidence) {
+                                    this.context.stack.push(app, "client-plugin");
+                                    try {
+                                        this.call(
+                                            getCallArgs("transact", "plugin", "api", "add-evidence", [
+                                                { verifyService: piece.verifyService, rawData: piece.claim.data },
+                                                piece.proof,
                                             ]),
                                         );
                                     } finally {

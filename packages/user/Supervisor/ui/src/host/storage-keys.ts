@@ -15,10 +15,24 @@
 //   - `HOST_VOUCHES_DB` (IndexedDB): which service's plugin the host saw
 //     vouch for which app, by [chain id, user, service, app] (vouches.ts):
 //     the host's side of a standing permission. No credential.
+//   - `HOST_HABITS_DB` (IndexedDB): for [chain id, app], that the app's
+//     client plugin subscribed the last time it ran here (subscribed.ts):
+//     the host opens the event socket's connection ahead only then. A
+//     fact about an app's code: no credential, no user, no data.
+//   - `HOST_FLOOR_PREFIX`<chain id>:<user> (localStorage; floor-record.ts):
+//     the block of that user's last transaction through the host and the
+//     time its receipt passed, `{ floor, at }`: two numbers. A host started
+//     within a few seconds of it (the only tab reloaded: the host ended
+//     with it) is told that block and reads nothing below it. A block
+//     number and a time: NO credential, no token, no key, nothing of a
+//     page or of a transaction's content.
 //   - Nothing else. No token is kept at rest in any form: the host reads
 //     it from the legacy store each time it starts and holds it in memory.
 //     `HOST_IDENTITY_KEY` names a localStorage item an earlier form of the
 //     host wrote; it is removed here and when the host loads.
+// ON SAFARI (checked on Safari itself, 26.3.1: gofractally/psibase#2376) every item above is kept per
+// TOP-LEVEL origin: under one app's pages only. Cookies are the only thing
+// in that browser that is one for all apps' pages, and the host writes none.
 // The host writes no cookie, no sessionStorage and no cache entry. (A table
 // BOUND to another store, tables.ts, is that store's and is not touched.)
 
@@ -26,6 +40,10 @@ export const HOST_IDENTITY_KEY = "psibase.client-host.identity.v1";
 export const HOST_TABLES_DB = "psibase-client-plugin-tables";
 export const HOST_VOUCHES_DB = "psibase-client-host-vouches";
 export const HOST_VOUCHES_STORE = "vouches";
+export const HOST_HABITS_DB = "psibase-client-host-habits";
+export const HOST_HABITS_STORE = "subscribed";
+/** The start of the name of each user's floor record: `<this><chain id>:<user>` (floor-record.ts). */
+export const HOST_FLOOR_PREFIX = "psibase-client-host-floor:";
 
 const ROWS = "rows";
 /** How long the removal of the database is waited for after its rows are gone. */
@@ -151,17 +169,68 @@ const removeVouches = (idb: IDBFactory, app?: string) =>
  * Resolves when that is done; never rejects (what cannot be removed is
  * reported to the console).
  */
+/** Forgets which apps' plugins subscribed (subscribed.ts): one app's on every network, or all. Never rejects. */
+const removeHabits = (idb: IDBFactory, app?: string) =>
+    new Promise<void>((resolve) => {
+        const failed = (e: unknown) => {
+            console.error("client host: the record of which plugins subscribe could not be emptied:", e);
+            resolve();
+        };
+        try {
+            const open = idb.open(HOST_HABITS_DB, 1);
+            open.onupgradeneeded = () => open.result.createObjectStore(HOST_HABITS_STORE);
+            open.onerror = () => failed(open.error);
+            open.onblocked = () => failed("blocked");
+            open.onsuccess = () => {
+                const db = open.result;
+                db.onversionchange = () => db.close();
+                const tx = db.transaction(HOST_HABITS_STORE, "readwrite");
+                const store = tx.objectStore(HOST_HABITS_STORE);
+                if (app === undefined) store.clear();
+                else {
+                    const cursor = store.openKeyCursor();
+                    cursor.onsuccess = () => {
+                        const at = cursor.result;
+                        if (!at) return;
+                        // [chain id, app]
+                        if (Array.isArray(at.key) && at.key[1] === app) store.delete(at.key);
+                        at.continue();
+                    };
+                }
+                tx.oncomplete = () => (db.close(), resolve());
+                tx.onerror = tx.onabort = () => (db.close(), failed(tx.error));
+            };
+        } catch (e) {
+            failed(e);
+        }
+    });
+
 export const clearHostState = async (app?: string): Promise<void> => {
     try {
         globalThis.localStorage?.removeItem(HOST_IDENTITY_KEY);
     } catch (e) {
         console.error("client host: an old record could not be removed:", e);
     }
+    // The floor records (floor-record.ts), of every user and network: they are no app's, so they
+    // go only when everything goes. (One left behind is ignored ten seconds after it was written.)
+    if (app === undefined)
+        try {
+            const storage = globalThis.localStorage;
+            const names: string[] = [];
+            for (let i = 0; storage && i < storage.length; ++i) {
+                const name = storage.key(i);
+                if (name?.startsWith(HOST_FLOOR_PREFIX)) names.push(name);
+            }
+            for (const name of names) storage.removeItem(name);
+        } catch (e) {
+            console.error("client host: the record of the last transaction's block could not be removed:", e);
+        }
     const idb = globalThis.indexedDB;
     if (!idb) return;
     await removeRows(idb, app);
     // The host's record of standing permissions goes with the rows that hold their terms.
     await removeVouches(idb, app);
+    await removeHabits(idb, app);
     if (app !== undefined) return;
     await new Promise<void>((resolve) => {
         const timer = setTimeout(() => {

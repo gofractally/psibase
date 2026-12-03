@@ -1,4 +1,4 @@
-use psibase::services::tokens::{Decimal, Precision, Quantity};
+use psibase::services::token_types::{Decimal, Precision, Quantity};
 
 pub const PPM: u128 = 1_000_000;
 

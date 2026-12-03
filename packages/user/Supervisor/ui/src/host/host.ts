@@ -36,10 +36,12 @@
 //   - Nothing here blocks: a plugin never waits inside a call, the host
 //     never makes a synchronous request.
 import { Broker, type HostCall, type Outcome } from "./broker";
-import { type ConsentStores, FUEL_APP, WALLET_APP, checkSubmit, denied, readAutoFill } from "./consent";
-import { type EventSocket, type EventSocketDeps, type SocketState, createEventSocket, failure } from "./events";
+import { type ConsentStores, type Evidence, FUEL_APP, WALLET_APP, checkSubmit, denied, readAutoFill } from "./consent";
+import { readVerifiers } from "./verifiers";
+import { type EventSocket, type EventSocketDeps, PREPARED_MS, type SocketState, createEventSocket, failure } from "./events";
 import type { Page, TableStore, Write } from "./tables";
 import type { VouchStore } from "./vouches";
+import type { SubscribedStore } from "./subscribed";
 import { compilePlugin, startPlugin } from "./wasm-module";
 
 // What a page is told. (The same shapes as common-lib's client-plugin.ts.)
@@ -98,6 +100,12 @@ export type SubmitRequest = {
     /** How many leading actions the broker obtained from the fuel app's plugin (the broker's word). */
     fuel: number;
     /**
+     * The evidence the plugin's `submit_with` carries (the broker's
+     * `Submit.evidence`), in its order; absent: none. The plugin's bytes:
+     * nothing here reads a claim or a proof.
+     */
+    evidence?: Evidence[];
+    /**
      * The page whose call this transaction answers, as THE HOST knows it
      * (not the broker): the one channel of `origin`'s app with a call open.
      * Whoever signs, signs for this page and for no other.
@@ -114,7 +122,8 @@ export type HostDeps = {
     token(): string | undefined;
     /** Numbers this host among those a page may have talked to. */
     session: number;
-    broker: WebAssembly.Module;
+    /** `supervisor.wasm`, compiled. Asked for when the first plugin is (or before), so that both are on their way at once. */
+    broker(): Promise<WebAssembly.Module>;
     /** The app's `/client-plugin.wasm`; nothing if it has none. */
     loadPlugin(app: string): Promise<WebAssembly.Module | Response | undefined>;
     /** POSTs `body` to the app's query endpoint as the user: the answer's bytes. Rejects with a failure's text. */
@@ -128,12 +137,16 @@ export type HostDeps = {
     read(app: string, contentType: string, body: Uint8Array): Promise<Stamped>;
     /** The host's OWN question, stamped the same way; a refusal of it does not put the user's sign-in in doubt. */
     stamped(app: string, contentType: string, body: Uint8Array): Promise<Stamped>;
+    /** The block the node's head is at now: the stamp of the cheapest answer there is. 0: it could not be learned. */
+    headStamp(): Promise<number>;
     /** Signs and pushes; resolves when APPLIED, with the block it was applied in where the node said. Rejects with a failure's text. */
     submit(request: SubmitRequest): Promise<Submitted>;
     socket: Omit<EventSocketDeps, "token" | "setTimeout">;
     tables: TableStore;
     /** The host's record of standing permissions it saw the user give. */
     vouches: VouchStore;
+    /** Whether an app's plugin subscribed the last time it ran here (subscribed.ts). */
+    subscribed: SubscribedStore;
     /**
      * Who the key store has `app` entered as, as far as this context can
      * know; undefined: it cannot (a worker: only a document reads the key
@@ -146,6 +159,14 @@ export type HostDeps = {
     log(line: string): void;
 };
 
+/** How a failure begins when the node refused the user's token (deps.ts: `failure("not-signed-in", ...)`). */
+const REFUSED_SIGN_IN = "not-signed-in: ";
+/**
+ * How long a page whose plugin's file was refused for the token stays "starting" before it is told so,
+ * if the token was neither renewed nor the session ended by then: a little more than the frames are
+ * given to state a token (remote.ts, TOKEN_WAIT_MS 3000).
+ */
+export const TOKEN_ASKED_MS = 4000;
 /** The service that keeps the network's name, and its query for it. */
 const BRANDING = "branding";
 const NETWORK_NAME_QUERY = "{ networkName }";
@@ -213,6 +234,10 @@ export class ClientHost {
     private timer: unknown;
     private timerAt = 0;
     private ended = false;
+    /** The apps whose list of verify services is being read for the broker now (the host call `verifiers`). */
+    private listing = new Set<string>();
+    /** The apps whose plugin has subscribed to its service in this host. */
+    private subscribers = new Set<string>();
     /** Subscriptions that came to nothing, by app: how many, and when last. */
     private failedSubs = new Map<string, { count: number; at: number }>();
     /** The network's name and the block it is as of: asked once, and again after the socket is made again. */
@@ -228,9 +253,20 @@ export class ClientHost {
     /** A page of `channel.app` is there: its plugin is started if it is not. */
     attach(channel: Channel) {
         this.channels.add(channel);
+        this.serve(channel);
+    }
+
+    /** How often each attached page has been served: what an earlier serving of a page finds out is not told after a later one began. */
+    private served = new Map<Channel, number>();
+
+    /** Starts the plugin of an attached page's app, if it is not started, and tells the page what came of it. */
+    private serve(channel: Channel) {
+        const turn = (this.served.get(channel) ?? 0) + 1;
+        this.served.set(channel, turn);
+        const mine = () => this.channels.has(channel) && this.served.get(channel) === turn;
         channel.send({ kind: "state", state: this.stateFor(channel.app, false) });
         void this.plugin(channel.app).then((there) => {
-            if (!this.channels.has(channel)) return;
+            if (!mine()) return;
             if (!there)
                 return channel.send({
                     kind: "state",
@@ -242,16 +278,25 @@ export class ClientHost {
             // The plugin could not be started (its file could not be had, or it
             // was refused: not a client plugin, or of a contract this host does
             // not run). The page is told why; the next page that asks tries again.
-            if (!this.channels.has(channel)) return;
-            channel.send({
-                kind: "state",
-                state: { ...this.stateFor(channel.app, false), status: "stale", reason: String((e as Error)?.message ?? e) },
-            });
+            const reason = String((e as Error)?.message ?? e);
+            const tell = () => {
+                if (mine()) channel.send({ kind: "state", state: { ...this.stateFor(channel.app, false), status: "stale", reason } });
+            };
+            // THE NODE REFUSED THE TOKEN the file was asked for with (deps.ts `loadPlugin`, which has
+            // asked the frames for the token again): that is not yet something to tell a page. What
+            // follows is one of two things, and each tells the page itself: a frame states a token
+            // the node takes (`renewed`: the page is served again, and is "starting" until then, as
+            // it is now), or none does and the session is over (remote.ts: every page is told to
+            // sign in again). Only if neither has happened by then is the page told of this refusal
+            // (the frames were asked a moment ago and are not asked again so soon).
+            if (reason.startsWith(REFUSED_SIGN_IN)) this.deps.setTimeout(tell, TOKEN_ASKED_MS);
+            else tell();
         });
     }
 
     detach(channel: Channel) {
         this.channels.delete(channel);
+        this.served.delete(channel);
         for (const [request, open] of this.open) if (open.channel === channel) this.open.delete(request);
     }
 
@@ -304,7 +349,13 @@ export class ClientHost {
      * says. Every subscription ends as `lost` and its plugin asks again.
      */
     renewed() {
+        // (Not a loss: the socket tells "connecting", so a page is "starting" until the new connection speaks. events.ts.)
         this.socket?.reconnect("the sign-in was renewed");
+        // A page whose app's plugin could not be had while the node refused the old token (deps.ts,
+        // `loadPlugin`: that load failed, and a failed load is forgotten) is served again now, with
+        // the new one: it does not stay "stale" until somebody loads the page again. An app that HAS
+        // no plugin (the node said "not there") is not asked about again.
+        for (const channel of this.channels) if (!this.plugins.has(channel.app)) this.serve(channel);
     }
 
     /** The host is over (another account): what was open is answered so. */
@@ -316,18 +367,23 @@ export class ClientHost {
             channel.send({ kind: "reply", id, ok: false, source: "host", code: "session-ended", message: "the session ended" });
         this.open.clear();
         this.channels.clear();
+        this.served.clear();
     }
 
     // --------------------------------------------------------- plugins
 
     private start(): Promise<void> {
-        return (this.starting ??= Broker.start(this.deps.broker, this.deps.user, this.deps.chain, (line) =>
-            this.deps.log(`[broker] ${line}`),
-        ).then((broker) => {
-            this.broker = broker;
-            // A signed-in user's fuel is kept up by the resource app's plugin, asked by the broker itself.
-            if (this.deps.user) broker.setFuelApp(FUEL_APP);
-        }));
+        return (this.starting ??= this.deps
+            .broker()
+            .then((module) => Broker.start(module, this.deps.user, this.deps.chain, (line) => this.deps.log(`[broker] ${line}`)))
+            .then((broker) => {
+                this.broker = broker;
+                // A signed-in user's fuel is kept up by the resource app's plugin, asked by the broker itself.
+                if (this.deps.user) broker.setFuelApp(FUEL_APP);
+                // Which verify services an app's plugin may name in evidence is this host's to say, from
+                // the chain (`verifiers` below). Nobody signed in: no transaction, so nothing is listed.
+                if (this.deps.user) broker.listsVerifiers();
+            }));
     }
 
     /** Starts `app`'s client plugin once. False: the app has none. */
@@ -337,11 +393,27 @@ export class ClientHost {
         let started = this.plugins.get(app);
         if (!started) {
             started = (async () => {
-                const [, source] = await Promise.all([this.start(), this.deps.loadPlugin(app)]);
+                // What a plugin needs before it can answer is asked for AT ONCE, not one after the
+                // other: its file, the broker (deps.ts), and the connection its subscription will
+                // travel on. That last one only for a signed-in user (a guest is told of blocks
+                // only, when a plugin asks) and only for an app whose plugin subscribed the last
+                // time it ran here: no connection is opened for a plugin that will not use it.
+                const habit = this.deps.user ? this.deps.subscribed.get(app).catch(() => false) : Promise.resolve(false);
+                void habit.then((subscribed) => {
+                    if (subscribed && !this.ended) this.events().prepare();
+                });
+                const [source] = await Promise.all([this.deps.loadPlugin(app), this.start()]);
                 if (!source) return false;
                 const module = source instanceof WebAssembly.Module ? source : await compilePlugin(app, source);
                 const running = await startPlugin(app, module, (line) => this.deps.log(`[${app}] ${line}`), this.deps.now);
                 this.process(this.broker!.addPlugin(app, running, this.deps.now()));
+                // A plugin that subscribed last time and has not by now no longer does: forgotten.
+                void habit.then((subscribed) => {
+                    if (subscribed)
+                        this.deps.setTimeout(() => {
+                            if (!this.ended && !this.subscribers.has(app)) void this.deps.subscribed.set(app, false);
+                        }, PREPARED_MS);
+                });
                 return true;
             })();
             this.plugins.set(app, started);
@@ -486,6 +558,22 @@ export class ClientHost {
                     method: a.method,
                     data: typeof a.data === "string" ? fromHex(a.data) : Uint8Array.from(a.data),
                 }));
+                // The evidence, if the plugin's `submit_with` carries any: the broker's record again, in its order.
+                let evidence: Evidence[] | undefined;
+                if (args.evidence !== undefined && args.evidence !== null) {
+                    const bytes = (b: unknown) => (typeof b === "string" ? fromHex(b) : Array.isArray(b) ? Uint8Array.from(b as number[]) : undefined);
+                    const read = Array.isArray(args.evidence)
+                        ? (args.evidence as { verify_service: unknown; claim: unknown; proof: unknown }[]).map((piece) => ({
+                              verifyService: piece?.verify_service,
+                              claim: bytes(piece?.claim),
+                              proof: bytes(piece?.proof),
+                          }))
+                        : undefined;
+                    // What cannot be read is refused here, not signed without it.
+                    if (!read || read.some((piece) => typeof piece.verifyService !== "string" || !piece.claim || !piece.proof))
+                        return this.fail(id, failure("host", "evidence: the broker's evidence cannot be read"));
+                    if (read.length > 0) evidence = read as Evidence[];
+                }
                 const request: SubmitRequest = {
                     actions,
                     confirm: call.confirm,
@@ -493,19 +581,31 @@ export class ClientHost {
                     origin: call.origin,
                     under: call.under ?? undefined,
                     fuel: call.fuel ?? 0,
+                    ...(evidence ? { evidence } : {}),
                     channel,
                 };
                 // THE CHECK, on the bytes: consent.ts. It is made again by
                 // the frame that signs and by the key store's side.
                 return void settle(
-                    checkSubmit({ ...request, opener: call.app }, channel.app, this.deps.user, this.deps.chain, this.stores())
+                    // The floor holds for a WRITE as for a read: not sent while the node's head is below it.
+                    this.reachedFloor()
+                        .then(() => checkSubmit({ ...request, opener: call.app }, channel.app, this.deps.user, this.deps.chain, this.stores()))
                         .then(() => this.deps.submit(request))
                         .then(({ id, block, floor }) => {
                             // The session's floor: nothing is read below the block of its own last applied transaction.
+                            // THIS BLOCK IS OF A FIRST PUSH, ALWAYS: the node names a LATER block when a transaction
+                            // already applied is pushed again (gofractally/psibase#2368, item 2), and a receipt's
+                            // block must not be taken from such a reply. The browser host has no path that sends a
+                            // transaction twice: it re-sends no refusal, and the key store's side refuses a second
+                            // push for one request (supervisor.ts, hostSubmit's guard: "one transaction is sent for
+                            // a client plugin's request, not two"). Whoever adds a re-send must keep the block of
+                            // the first reply that named one.
                             const whole = (n: unknown) => (Number.isSafeInteger(n) && (n as number) > 0 ? (n as number) : 0);
                             const number = whole(block);
                             const from = number || whole(floor);
                             if (from > this.floor) this.floor = from;
+                            // (A reply that names no block gave its own stamp: the node's head was there.)
+                            if (!number) this.saw(from);
                             // `Applied { id, block }`: the block has no id yet (it is not finished when the node answers).
                             return { id, block: number ? { number, id: "" } : null };
                         }),
@@ -537,6 +637,27 @@ export class ClientHost {
                 const { chain, user, vouches } = this.deps;
                 const done = call.method === "vouch" ? vouches.put(chain, user, service, app) : vouches.remove(chain, user, service, app);
                 return void (call.notification ? done.catch((e) => this.deps.log(`${call.method}: ${e}`)) : settle(done.then(() => null)));
+            }
+            case "verifiers": {
+                // The broker asks which verify services an app's plugin may name in evidence; a
+                // transaction waits for the answer. It is read from the chain, with nothing of the
+                // plugin's in it (verifiers.ts); unreadable is said as that, and what waited is refused.
+                // WHOSE LIST: the app the BROKER stamped on the call (`call.app`), never a name in the
+                // call's arguments. The broker's own call is a notification from "host" for the app
+                // that needs its list. A PLUGIN can send a host call of this name too (the broker hands
+                // on what it does not keep for itself): it is then stamped with the plugin's own app,
+                // so all it obtains is a new read of ITS OWN app's list, which is the chain's word
+                // whoever asked; as a request it is refused (the answer is the broker's, not a plugin's);
+                // and while a read for an app is under way another is not started (`listing`).
+                if (!call.notification) return this.fail(id, failure("host", "verifiers: the host's list of verify services is not a plugin's to ask for"));
+                const app = call.app;
+                if (this.listing.has(app)) return;
+                this.listing.add(app);
+                return void this.verifiers(app).then((list) => {
+                    this.listing.delete(app);
+                    if (list === undefined) this.deps.log(`${app}: which verify services are its own could not be read: evidence is refused`);
+                    if (!this.ended) this.process(this.broker!.setVerifiers(app, list, this.deps.now()));
+                });
             }
             case "load_fuel": {
                 // The fuel app's plugin and the wallet's, which it calls for the transfer.
@@ -595,11 +716,59 @@ export class ClientHost {
     private floor = 0;
 
     /**
+     * The user's last transaction was applied in `block`, a moment before
+     * this host was told (remote.ts: a frame's hello states it from the
+     * record the signing frame wrote, floor-record.ts): the host that held
+     * that floor ended with its last tab, and this one takes it up. The
+     * floor only rises; anything but a block number is ignored.
+     */
+    notBelow(block: number) {
+        if (Number.isSafeInteger(block) && block > this.floor && block <= 0xffff_ffff) this.floor = block;
+    }
+
+    /**
      * A query's answer of block `atLeast` or later: an answer the node stamps
      * with an earlier block is asked for again, a bounded number of times
      * (`ASK_AGAIN`); then it is given as it is, and its stamp says so. An
      * answer with no stamp is taken as it is. (clpsi's `read_at_least`.)
      */
+    /** The highest block the node has been SEEN at: a read's stamp, a subscription's answer, the head on the event socket. */
+    private seen = 0;
+    private saw(block: number) {
+        if (Number.isSafeInteger(block) && block > this.seen) this.seen = block;
+    }
+
+    /**
+     * Resolves when the node's head has been seen at or above the session's
+     * floor, the block of its own last applied transaction. A receipt
+     * names the block its transaction is IN while that block is still being
+     * produced, and the node tries the next transaction against its last
+     * HEAD: sent at once, a transaction that depends on the one before is
+     * refused for a state that does not have it yet. So it is not sent
+     * until the head is there. Nothing is asked when a stamp at or above the
+     * floor has been seen already (a read, an event). Otherwise the head is
+     * awaited as `read_at` awaits a block (`ASK_AGAIN`): while the event
+     * socket is live its block events say it, with no request; without one
+     * (and when the socket has said nothing for four turns) the node is
+     * asked for a stamp (`deps.headStamp`: one small request of the
+     * supervisor's own origin). At the bound it REJECTS, with the kind
+     * `host`: the transaction was not tried, and nothing is re-sent blind.
+     */
+    private async reachedFloor(): Promise<void> {
+        for (let asked = 0; this.floor > this.seen; ++asked) {
+            if (this.ended) throw new Error(failure("host", "the session ended"));
+            if (asked >= ASK_AGAIN.times)
+                throw new Error(
+                    failure(
+                        "host",
+                        `the node has not reached block ${this.floor}, in which this session's last transaction was applied (it was last seen at block ${this.seen}): this transaction was not sent`,
+                    ),
+                );
+            if (this.head === 0 || asked >= 4) this.saw(await this.deps.headStamp().catch(() => 0));
+            if (this.floor > this.seen) await new Promise<void>((resolve) => this.deps.setTimeout(resolve, ASK_AGAIN.ms));
+        }
+    }
+
     private async readAtLeast(app: string, request: { content_type: string; body: string }, atLeast: number): Promise<Stamped> {
         const body = fromHex(request.body);
         let answer = await this.deps.read(app, request.content_type, body);
@@ -608,13 +777,21 @@ export class ClientHost {
             await new Promise<void>((resolve) => this.deps.setTimeout(resolve, ASK_AGAIN.ms));
             answer = await this.deps.read(app, request.content_type, body);
         }
+        this.saw(answer.block);
         return answer;
+    }
+
+    /** The verify services `app`'s plugin may name in evidence, as the chain says now; undefined: it could not be read. */
+    private verifiers(app: string): Promise<string[] | undefined> {
+        if (!validApp(app)) return Promise.resolve(undefined);
+        return readVerifiers(app, async (service, query) => new TextDecoder().decode(await this.deps.query(service, GRAPHQL, new TextEncoder().encode(query))));
     }
 
     /** The check's stores as this host has them. */
     private stores(): ConsentStores {
         const { deps } = this;
         return {
+            verifiers: (app) => this.verifiers(app),
             // Only a document reads the key store: where this host cannot, the user it was
             // started for stands (the frame said who that is), and the frame that signs reads it.
             enteredAs: (app) => (deps.enteredAs ? deps.enteredAs(app) : Promise.resolve(deps.user)),
@@ -639,6 +816,7 @@ export class ClientHost {
                 },
                 head: (block) => {
                     this.head = block;
+                    this.saw(block);
                     // The block moved on for everybody, also for those it held nothing for.
                     for (const sub of [...this.subs.values()])
                         if (sub.answered !== undefined && block > sub.answered)
@@ -655,6 +833,7 @@ export class ClientHost {
                         return this.fail(sub.call, failure("refused", `the node refused the query (${status}): ${text}`));
                     }
                     sub.answered = block;
+                    this.saw(block);
                     this.failedSubs.delete(sub.app);
                     this.reply(sub.call, "next", { block, answer: toHex(body), events: [] });
                 },
@@ -705,13 +884,27 @@ export class ClientHost {
         if (request.content_type !== GRAPHQL)
             return this.fail(call.id, failure("host", `the event socket does not carry ${request.content_type} yet`));
         const query = new TextDecoder().decode(fromHex(request.body));
+        // Remembered for the next time this app's plugin is started (see `plugin`).
+        if (this.deps.user && !this.subscribers.has(call.app)) {
+            this.subscribers.add(call.app);
+            void this.deps.subscribed.set(call.app, true);
+        }
         const send = () => {
             if (this.ended) return;
             this.subs.set(sub, { call: call.id, app: call.app, answered: undefined, head: false });
             this.events().subscribe(sub, call.app, query);
         };
-        const wait = this.retryAfter(call.app);
-        if (wait) this.deps.setTimeout(send, wait);
-        else send();
+        const begin = () => {
+            const wait = this.retryAfter(call.app);
+            if (wait) this.deps.setTimeout(send, wait);
+            else send();
+        };
+        // The floor holds for a subscription as for a read: its first answer is the state as of the node's
+        // head, so it is not asked for while the head is below the block of the user's last transaction
+        // (a host started right after one: the answer would be the state before the user's own write, and
+        // a plugin that fills what it shows from it would show that). At most about a block, once; nothing
+        // is waited for when the head was already seen there. At the bound it is asked for as it is.
+        if (this.floor > this.seen) void this.reachedFloor().then(begin, begin);
+        else begin();
     }
 }

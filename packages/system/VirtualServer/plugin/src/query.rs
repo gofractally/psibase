@@ -1,7 +1,7 @@
 use crate::Error;
 use crate::bindings::tokens2::plugin as TokensPlugin;
 use crate::errors::ErrorType;
-use psibase::services::tokens::Decimal;
+use psibase::services::token_types::Decimal;
 use psibase_plugin::host::server;
 use serde::Deserialize;
 use std::str::FromStr;

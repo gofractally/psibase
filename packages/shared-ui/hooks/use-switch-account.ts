@@ -1,7 +1,11 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 
+import { clientPlugin } from "@psibase/common-lib";
+
 import { switchToAccountUrl } from "../components/account-menu/links";
+import { hostOnlyPage } from "../lib/host-only";
+import { hostSession } from "../lib/host-session";
 import { supervisor } from "../lib/supervisor";
 import { fetchCurrentUser, useCurrentUser } from "./use-current-user";
 
@@ -41,6 +45,62 @@ export const useOneAccountInEveryTab = () => {
         return () => window.removeEventListener("storage", changed);
     }, [user, isSuccess]);
     useHostAgrees(isSuccess ? (user ?? null) : undefined);
+    useHostSessionFollowed(isSuccess ? (user ?? null) : undefined);
+};
+
+const CONNECTED_ACCOUNTS = ["connectedAccounts"] as const;
+
+/**
+ * In a page that uses only the host (../lib/host-only.ts): the page
+ * follows what the host tells it about who is signed in. A legacy page is
+ * told nothing here and does nothing.
+ *
+ *  - The host the page is attached to runs as somebody else than the page
+ *    shows, or its session is another (an account was switched to, signed
+ *    in or logged out in any tab; `onState`, `onSession`). The page asks
+ *    who is signed in now, and if that is not the account it shows, it
+ *    loads again: it would otherwise show one account's screen attached to
+ *    another's host. This does not wait for another tab to say so in this
+ *    app's storage (above), which a tab that never came back to the app
+ *    does not do. (`onSession` is told of every such change from the
+ *    moment this listens. `onState` is told the state as it is at that
+ *    moment too, so a change that came between this page learning who is
+ *    signed in and this hook listening is not missed.)
+ *  - The accounts connected to this app changed while the user did not
+ *    (`onSessionChanged`), or the session is another for the same user:
+ *    the list of accounts to switch to is asked for again.
+ *
+ * `shown` is the account on the page, `null` for nobody, `undefined` while
+ * that is not known yet.
+ */
+const useHostSessionFollowed = (shown: string | null | undefined) => {
+    const client = useQueryClient();
+    useEffect(() => {
+        if (shown === undefined || !hostOnlyPage()) return;
+        let stopped = false;
+        const again = () =>
+            void client.invalidateQueries({ queryKey: CONNECTED_ACCOUNTS });
+        const follow = async () => {
+            const now = await currentUserNow();
+            if (stopped || now === undefined) return;
+            if (now !== shown) window.location.reload();
+        };
+        const plugin = clientPlugin();
+        const stops = [
+            plugin.onState((state) => {
+                if ((state.user || null) !== shown) void follow();
+            }),
+            plugin.onSession(() => {
+                void follow();
+                again();
+            }),
+            plugin.onSessionChanged(again),
+        ];
+        return () => {
+            stopped = true;
+            stops.forEach((stop) => stop());
+        };
+    }, [shown, client]);
 };
 
 /**
@@ -102,7 +162,7 @@ const mayReenter = (account: string): boolean => {
     }
 };
 
-/** What the supervisor says now, not what this page was told a while ago. */
+/** Who is signed in now, not what this page was told a while ago. */
 const currentUserNow = async (): Promise<string | null | undefined> => {
     try {
         return await fetchCurrentUser();
@@ -178,8 +238,12 @@ const useHostAgrees = (shown: string | null | undefined) => {
  */
 export const useConnectedAccounts = (enabled = true) =>
     useQuery({
-        queryKey: ["connectedAccounts"] as const,
+        queryKey: CONNECTED_ACCOUNTS,
         queryFn: async (): Promise<string[]> => {
+            // From the host in a page that uses only the host; from the
+            // legacy supervisor otherwise (../lib/host-session.ts).
+            const session = await hostSession();
+            if (session) return session.accounts;
             const res = await supervisor.functionCall({
                 service: "host",
                 plugin: "accounts",

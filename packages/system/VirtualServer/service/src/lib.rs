@@ -153,7 +153,7 @@ mod service {
         accounts::Wrapper as Accounts,
         cpu_limit::Wrapper as CpuLimit,
         nft::Wrapper as Nft,
-        tokens::Quantity,
+        token_types::Quantity,
         tokens2::Wrapper as Tokens2,
         transact::Wrapper as Transact,
     };
@@ -317,8 +317,10 @@ mod service {
     }
 
     /// The fees collected for `receiver` and not yet paid into its escrow.
+    /// Told to `receiver` alone: what an account is owed is its own.
     #[action]
     fn get_fees_owed(receiver: AccountNumber) -> Quantity {
+        assert_eq!(get_sender(), receiver, "Unauthorized: an account's fees owed are told to that account");
         Quantity::new(FeesOwed::owed(receiver))
     }
 
@@ -805,8 +807,13 @@ mod service {
         tx_cache::disk::add_disk_usage(user, amount_bytes, cost);
     }
 
+    /// The fuel `user` has. Told to `user` alone, as the query's
+    /// `userResources` is: an account's balance is its own
+    /// (gofractally/psibase#2113). Nothing on chain needs another
+    /// account's: billing reads the table inside this service.
     #[action]
     fn get_resources(user: AccountNumber) -> Quantity {
+        assert_eq!(get_sender(), user, "Unauthorized: an account's fuel is told to that account");
         UserSettings::get_resource_balance(user, None)
     }
 

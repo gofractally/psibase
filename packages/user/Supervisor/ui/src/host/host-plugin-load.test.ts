@@ -1,0 +1,96 @@
+// @vitest-environment node
+// A page whose app's plugin could not be HAD (host.ts `attach`, `renewed`):
+// "the node refused the token" is not "the app has no client plugin".
+import { describe, expect, it } from "vitest";
+
+import { type Channel, ClientHost, type HostDeps, type Payload, TOKEN_ASKED_MS } from "./host";
+
+const turns = () => new Promise((r) => setTimeout(r, 5));
+const made = (answers: ("refused" | "none")[]) => {
+    let loads = 0;
+    const timers: { run: () => void; ms: number }[] = [];
+    const host = new ClientHost({
+        user: "alice",
+        chain: "c0ffee",
+        session: 1,
+        loadPlugin: async () => {
+            const answer = answers[Math.min(loads++, answers.length - 1)];
+            if (answer === "refused") throw new Error("not-signed-in: the network no longer takes this sign-in");
+            return undefined;
+        },
+        subscribed: { get: async () => false, set: async () => undefined },
+        now: () => 0,
+        setTimeout: (run: () => void, ms: number) => void timers.push({ run, ms }),
+        clearTimeout: () => undefined,
+        log: () => undefined,
+    } as unknown as HostDeps);
+    // (No broker in this test: nothing gets as far as starting a plugin.)
+    (host as unknown as { start(): Promise<void> }).start = () => Promise.resolve();
+    const page = (app: string) => {
+        const said: Payload[] = [];
+        const channel: Channel = { app, send: (payload) => void said.push(payload) };
+        const states = () => said.flatMap((p) => (p.kind === "state" ? [`${p.state.status}${p.state.reason ? `: ${p.state.reason}` : ""}`] : []));
+        return { channel, states };
+    };
+    return { host, page, loads: () => loads, timers };
+};
+
+describe("a page whose app's client plugin could not be had", () => {
+    it("because the node refused the token: the page stays `starting` while the frames are asked for the token, and is served again when it is renewed; it is never told `stale` for a sign-in that was only renewed", async () => {
+        const h = made(["refused", "none"]);
+        const shop = h.page("shop");
+        h.host.attach(shop.channel);
+        await turns();
+        // (Nothing is told of the refusal yet: the frames have been asked for the token.)
+        expect(shop.states()).toEqual(["starting"]);
+        expect(h.timers.map((t) => t.ms)).toEqual([TOKEN_ASKED_MS]);
+        expect(h.loads()).toBe(1);
+        h.host.renewed();
+        await turns();
+        expect(h.loads()).toBe(2);
+        // (Here the node then says the app has none; with a plugin there the page would be live.)
+        expect(shop.states().slice(1)).toEqual(["starting", "stale: shop has no client plugin"]);
+        // What the first serving would have said, had nothing followed, is not said after the second began.
+        h.timers[0].run();
+        expect(shop.states().length).toBe(3);
+    });
+    it("because the node refused the token and NOTHING followed (no token renewed, the session not ended): the page is told of the refusal then, not left `starting` for ever", async () => {
+        const h = made(["refused"]);
+        const shop = h.page("shop");
+        h.host.attach(shop.channel);
+        await turns();
+        expect(shop.states()).toEqual(["starting"]);
+        h.timers[0].run();
+        expect(shop.states()).toEqual(["starting", "stale: not-signed-in: the network no longer takes this sign-in"]);
+    });
+    it("because the node refused the token and the session ENDED: the host tells the page nothing more (whoever ended it tells every page to sign in again)", async () => {
+        const h = made(["refused"]);
+        const shop = h.page("shop");
+        h.host.attach(shop.channel);
+        await turns();
+        h.host.end();
+        h.timers[0].run();
+        expect(shop.states()).toEqual(["starting"]);
+    });
+    it("because the app HAS none (the node said `not there`): that is kept, and a renewed token asks nothing again", async () => {
+        const h = made(["none"]);
+        const shop = h.page("shop");
+        h.host.attach(shop.channel);
+        await turns();
+        expect(shop.states()).toEqual(["starting", "stale: shop has no client plugin"]);
+        h.host.renewed();
+        h.host.attach(h.page("shop").channel);
+        await turns();
+        expect(h.loads()).toBe(1);
+    });
+    it("a page that is gone is not served again", async () => {
+        const h = made(["refused"]);
+        const shop = h.page("shop");
+        h.host.attach(shop.channel);
+        await turns();
+        h.host.detach(shop.channel);
+        h.host.renewed();
+        await turns();
+        expect(h.loads()).toBe(1);
+    });
+});

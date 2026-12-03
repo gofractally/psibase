@@ -1,6 +1,12 @@
 import { type ReactNode, useState } from "react";
 
-import { formatAmount, isZero, normalizeAmount, toUnits } from "@/lib/decimal";
+import {
+    formatAmount,
+    isZero,
+    normalizeAmount,
+    notAnAmount,
+    toUnits,
+} from "@/lib/decimal";
 import { ACCOUNT_PATTERN } from "@/lib/wallet";
 
 import { Button } from "@shared/shadcn/ui/button";
@@ -61,10 +67,7 @@ const Form = ({
     let amountError: string | null = null;
     if (amount.trim() !== "") {
         if (normalized === null) {
-            amountError =
-                precision === 0
-                    ? "Enter a whole number."
-                    : `Enter a number with at most ${precision} decimal places.`;
+            amountError = notAnAmount(amount, precision);
         } else if (isZero(normalized)) {
             amountError = "Enter more than zero.";
         } else if (

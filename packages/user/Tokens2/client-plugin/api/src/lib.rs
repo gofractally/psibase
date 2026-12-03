@@ -398,6 +398,27 @@ pub struct OneBalance {
     pub text: String,
 }
 
+/// What the wallet says before the user deposits with a custodian or takes
+/// back from it: of the escrow without a tag that the custodian holds, or
+/// would hold, for the user under one of its types. The terms are that
+/// escrow's own where there is one, and otherwise those the custodian
+/// offers now (the service's rule).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct CustodyTerms {
+    /// A deposit by the user would be taken there.
+    pub takes_deposits: bool,
+    /// The user may take back what is held there themselves.
+    pub withdrawable: bool,
+    /// What is held there leaves only all at once.
+    pub whole_only: bool,
+    /// There is an escrow there already (it may hold nothing).
+    pub opened: bool,
+    /// What is held for the user there now, as the token writes amounts.
+    pub held: String,
+    /// The block this was read at (0: the client gave no stamp).
+    pub block: u32,
+}
+
 /// What an account says of itself, as the wallet shows it beside the
 /// account's name. Profiles' data, read through profiles' plugin.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -534,6 +555,15 @@ interface! {
         /// What the user, as a trustee, offers for escrows of a type of
         /// their own (tokens2's `setOffer`; `settings` none: no offer).
         fn set_offer(token: u32, kind: u8, settings: Option<u8>) -> Receipt;
+        /// Whether `custodian` would take a deposit of `token` from the
+        /// signed-in user in its holding of type `kind` (16 and up), on
+        /// what terms, and what it holds for them there now: one read at
+        /// the node, of three keys (the offer, the escrow, the token),
+        /// stamped with its block. For the wallet's own view, which says
+        /// it before anything is moved. A type below 16 (the service's
+        /// own) and the user as their own custodian are refused in words
+        /// before anything is asked.
+        fn custody(token: u32, custodian: String, kind: u8) -> CustodyTerms;
 
         /// Shows a token though none is held (or stops showing it).
         fn watch(token: u32, on: bool);

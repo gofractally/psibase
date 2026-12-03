@@ -66,9 +66,27 @@ namespace UserService
 
       /// Requests an index. Indexes can improve the performance of queries involving
       /// the column. The indexes are subjective and MAY be adjusted by individual nodes.
-      /// Indexes increase the CPU cost of transactions that create events.
-      /// Block producers SHOULD use exactly the indexes requested by services
-      /// to ensure consistent billing.
+      ///
+      /// What an index costs, and who pays for it TODAY: nobody. Every
+      /// index of an event is one more key written for each such event.
+      /// By the design of the event pipeline the cost of indexing a kind
+      /// of event is to be priced objectively into publishing that kind
+      /// (by its size and the number of its indexes), and when the
+      /// indexer cannot keep up the chain waits and the price of that
+      /// kind rises (gofractally/psibase#2223, #2218). None of that is
+      /// built. As it is, history events are indexed by the node's
+      /// indexer (`x-index`, which calls `deliver` below) on a thread of
+      /// its own, in a call that belongs to the block and to no
+      /// transaction (native EventIndexer::run,
+      /// BlockContext::execIndexerAction): the transaction that emitted
+      /// the event is charged for emitting it and nothing for any index,
+      /// and the work is every node's, in every block that has such
+      /// events. So an index is not free because no one is billed for
+      /// it. Measured (roughly, on a loaded machine, in the tester): the
+      /// two indexes of a group over tokens2's activity (addGroupIndex:
+      /// two tuples of four columns and the token) are about 10 us and
+      /// 118 to 182 bytes of keys for each movement, on top of the eight
+      /// indexes that event had.
       void addIndex(EventDb                db,
                     psibase::AccountNumber service,
                     psibase::MethodNumber  event,
@@ -98,6 +116,67 @@ namespace UserService
                              psibase::MethodNumber  event,
                              std::uint8_t           column,
                              std::uint8_t           second);
+
+      /// Declares a column group: a name for "any of these tuples of
+      /// columns". `members` are tuples of the event's columns, all of
+      /// one length k and alike in type position by position; `second`
+      /// is one more column. For each member the reader keeps an index
+      /// whose keys are the values of the member's columns, then
+      /// `second`'s value, then the row. The query
+      ///
+      ///   <name>_0 = ? AND ... AND <name>_{k-1} = ? AND <second> = ?
+      ///
+      /// (`<name>_i` is a hidden column of the event's table that stands
+      /// for component i of any member; a text parameter that is a number
+      /// is that number where the component is an integer) holds for a
+      /// row in which the columns of ANY member have those values and
+      /// `second` has its value. It is answered by reading the members'
+      /// indexes side by side in row order, as `any_account` reads its
+      /// columns': a row that matches in several members is returned
+      /// once, bounds on ROWID and `ORDER BY ROWID` either way are taken
+      /// from the indexes, and the query comes to the rows it returns.
+      /// Every component and `second` are asked with `=`; asked any other
+      /// way the query is refused and says so.
+      ///
+      /// - A member is a list of column NUMBERS (the first column is 0),
+      ///   and so it is written in a package's install script:
+      ///   `"members": [[2, 3, 6, 8], [4, 5, 7, 9]]`. A number that is not
+      ///   a column of the event is refused.
+      /// - Limits: at most 4 members of at most 6 columns each, any of
+      ///   the event's columns; at most 15 members in all the groups of
+      ///   one event. The columns, and `second`, are integers of at most
+      ///   64 bits, accounts, strings or bytes, and not optional.
+      /// - The key: the values of a member's columns and of `second` are
+      ///   at most 88 bytes in a key (an integer its size, an account 8,
+      ///   a string or bytes its length and 2, and one more for each zero
+      ///   byte in it). A row whose values are more is NOT in that
+      ///   member's index, and a query whose values are more is refused
+      ///   and says so: so no query that is answered misses a row.
+      /// - A group asked for when the table has rows is built from them,
+      ///   a bounded number of rows in each block that has history events
+      ///   (as addCompositeIndex's is). Until every member's index is
+      ///   built the query is refused with a message that says the index
+      ///   is being built; it is never answered by reading other rows.
+      ///   STATED LIMIT: only a block in which some service emits a
+      ///   history event moves the building on. On a chain where nothing
+      ///   happens the index is not built, and the query goes on being
+      ///   refused until blocks with history events have come. The
+      ///   request itself is taken up by such a block too: a group
+      ///   declared while the table has no rows is ready from the first
+      ///   later block that has a history event (of any service), and is
+      ///   refused as being built until then.
+      /// - A group is declared once: the same declaration again does
+      ///   nothing, another under the same name is refused. `name` is a
+      ///   lower-case letter and then letters, digits and `_`, at most 32
+      ///   characters; no column of the event may be named `<name>_...`.
+      /// - Cost: one more key for each member for each such event (see
+      ///   addIndex for who bears it).
+      void addGroupIndex(EventDb                                db,
+                         psibase::AccountNumber                 service,
+                         psibase::MethodNumber                  event,
+                         std::string                            name,
+                         std::vector<std::vector<std::uint16_t>> members,
+                         std::uint8_t                            second);
 
       /// Writes an event to the event log
       psibase::EventNumber event(EventDb db, psibase::MethodNumber type, std::vector<char> rawData);
@@ -145,6 +224,7 @@ namespace UserService
                 method(init),
                 method(addIndex, db, service, event, column),
                 method(addCompositeIndex, db, service, event, column, second),
+                method(addGroupIndex, db, service, event, attr(name, utf8), members, second),
                 method(event, db, type, rawData),
                 method(saveMerkle),
                 method(startBlock),

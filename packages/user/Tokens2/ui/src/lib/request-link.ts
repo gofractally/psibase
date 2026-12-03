@@ -16,7 +16,14 @@ export type PaymentRequest = {
 };
 
 const ACCOUNT = /^[a-z0-9][a-z0-9-]{0,17}$/;
-const DECIMAL = /^\d{1,20}(\.\d{1,18})?$/;
+// An amount as a person writes one. The digits before the point may be
+// left out (".1"); those after it may not ("1.").
+const DECIMAL = /^(?:\d{1,20}(?:\.\d{1,18})?|\.\d{1,18})$/;
+/** A link's amount as it is kept: with the zero that may be left out. */
+const decimal = (text: string | null): string | undefined => {
+    if (!text || !DECIMAL.test(text)) return undefined;
+    return text.startsWith(".") ? `0${text}` : text;
+};
 const SYMBOL = /^[A-Za-z]{3,7}$/;
 
 export function buildRequestLink(origin: string, request: PaymentRequest) {
@@ -44,7 +51,8 @@ export function parseRequest(params: URLSearchParams): PaymentRequest {
         request.symbol = token.toLowerCase();
     }
     const amount = params.get("amount");
-    if (amount && DECIMAL.test(amount)) request.amount = amount;
+    const written = decimal(amount);
+    if (written) request.amount = written;
     const memo = params.get("memo");
     if (memo && byteLength(memo) <= MAX_MEMO_BYTES) request.memo = memo;
     return request;
@@ -127,7 +135,13 @@ function returnOf(
 /** The address to go back to, saying what the user did. */
 export function invoiceReturn(
     returnTo: string,
-    status: "paid" | "declined" | "allowed",
+    status:
+        | "paid"
+        | "declined"
+        | "allowed"
+        | "deposited"
+        | "withdrawn"
+        | "cancelled",
 ) {
     const url = new URL(returnTo);
     url.searchParams.set("status", status);
@@ -178,10 +192,8 @@ export function parsePermissionRequest(
     if (named.token === undefined && bySymbol === undefined)
         return { problem: "It does not say which token." };
     const amount = (name: string) => {
-        const text = params.get(name);
-        return text && DECIMAL.test(text) && /[1-9]/.test(text)
-            ? text
-            : undefined;
+        const text = decimal(params.get(name));
+        return text && /[1-9]/.test(text) ? text : undefined;
     };
     const each = amount("each");
     const total = amount("total");
@@ -214,3 +226,86 @@ export function parsePermissionRequest(
 /** "30 days", "1 day". */
 export const daysText = (days: number) =>
     days === 1 ? "1 day" : `${days} days`;
+
+// A deposit puts some of the user's balance into what a custodian (an
+// exchange, a bridge) holds for them; a withdrawal takes it back. The
+// custodian's own app sends the user here for it, and so does the
+// wallet's list of what is held:
+//   /deposit?custodian=<account>&kind=<16 to 255>&token=<id or symbol>
+//       &amount=<decimal>&return=<address>
+//   /withdraw?  the same parts
+// `amount` and `return` may be left out. Nothing else is read: no memo,
+// no tag, nobody else to hold it for.
+//
+// Somebody else wrote the address, so it says only WHICH holding and a
+// suggested amount. Everything the page tells the user about that holding
+// (whether the custodian takes deposits, whether they can be taken back,
+// what is held now) is read from the chain; nothing moves until the user
+// presses the wallet's own button; and the amount is theirs to change.
+// The way back follows the invoice's rule: a page of the custodian's own
+// site on this network, or it is not followed.
+export type CustodyRequest = {
+    custodian: string;
+    /** Which of the custodian's holdings: a type it gave a meaning. */
+    kind: number;
+    token?: number;
+    /** The token by symbol, where the address gave no number. */
+    symbol?: string;
+    /** A suggested amount, for the user to see and change. */
+    amount?: string;
+    returnTo?: string;
+    refusedReturn?: string;
+};
+
+/** From here up a custodian gives the types of its holdings their meaning. */
+export const FIRST_CUSTODIAN_KIND = 16;
+
+export function parseCustody(
+    params: URLSearchParams,
+    root: string,
+): { request: CustodyRequest } | { problem: string } {
+    const custodian = params.get("custodian");
+    if (!custodian || !ACCOUNT.test(custodian))
+        return { problem: "It does not say who holds it." };
+    const kind = params.get("kind") ?? "";
+    if (!/^(0|[1-9]\d{0,2})$/.test(kind) || Number(kind) > 255)
+        return { problem: "It does not say in which of its holdings." };
+    // The types below are the network's own (a transfer that waits, fuel):
+    // nobody deposits into them or takes from them by hand.
+    if (Number(kind) < FIRST_CUSTODIAN_KIND)
+        return {
+            problem:
+                "It names a holding that is not a custodian's: nothing is deposited there or taken from it here.",
+        };
+    const asked = parseRequest(
+        new URLSearchParams({
+            token: params.get("token") ?? "",
+            amount: params.get("amount") ?? "",
+        }),
+    );
+    if (asked.token === undefined && asked.symbol === undefined)
+        return { problem: "It does not say which token." };
+    return {
+        request: {
+            custodian,
+            kind: Number(kind),
+            token: asked.token,
+            symbol: asked.symbol,
+            amount: asked.amount,
+            ...returnOf(params, custodian, root),
+        },
+    };
+}
+
+/** The address of the wallet's page for a holding, as the wallet itself links to it. */
+export function custodyLink(
+    page: "deposit" | "withdraw",
+    held: { custodian: string; kind: number; tokenId: number },
+) {
+    const params = new URLSearchParams({
+        custodian: held.custodian,
+        kind: String(held.kind),
+        token: String(held.tokenId),
+    });
+    return `/${page}?${params}`;
+}

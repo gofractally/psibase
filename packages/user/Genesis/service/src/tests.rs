@@ -2,7 +2,7 @@ use crate::{Wrapper, ACCOUNTS_FUEL, MAX_ISSUED, PRODUCER_FUEL, PSI, ROOT_FUEL, S
 use psibase::services::accounts::{NewAccountMode, Wrapper as Accounts};
 use psibase::services::producers;
 use psibase::services::symbol::Wrapper as Symbol;
-use psibase::services::tokens::Quantity;
+use psibase::services::token_types::Quantity;
 use psibase::services::tokens2::{Address, Wrapper as Tokens2};
 use psibase::services::virtual_server::{fuel_address, Wrapper as VirtualServer};
 use psibase::tester::PRODUCER_ACCOUNT;

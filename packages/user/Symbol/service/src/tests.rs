@@ -98,7 +98,7 @@ fn a_symbol_goes_on_a_token_and_comes_off(chain: psibase::Chain) -> Result<(), p
     let tea_nft = own_symbol(&chain, tea, bob)?;
 
     let tokens = ::tokens2::Wrapper::push_from(&chain, alice);
-    let token = tokens.create(psibase::services::tokens::Precision::new(4).unwrap(), 1_000_000.into()).get()?;
+    let token = tokens.create(psibase::services::token_types::Precision::new(4).unwrap(), 1_000_000.into()).get()?;
     let read = Wrapper::push(&chain);
     assert_eq!(read.getAssigned(token).get()?, None);
 
@@ -136,7 +136,7 @@ fn a_symbol_goes_on_a_token_and_comes_off(chain: psibase::Chain) -> Result<(), p
     assert_eq!(symbol_on(token), cfe);
 
     // One symbol per token, one token per symbol.
-    let second = tokens.create(psibase::services::tokens::Precision::new(0).unwrap(), 10.into()).get()?;
+    let second = tokens.create(psibase::services::token_types::Precision::new(0).unwrap(), 10.into()).get()?;
     assert!(refusal(a.assign(second, cfe)).contains("symbol is already in use"));
 
     // Off again: the NFT is offered back, and is alice's once she accepts.
@@ -169,7 +169,7 @@ fn a_token_and_its_symbol_in_one_action(chain: psibase::Chain) -> Result<(), psi
     // One action: the token is created for alice, its ownership accepted,
     // the symbol's NFT offered and taken, and the symbol put on the token.
     // Without alice's say-so the symbol service may not act as her.
-    let refused = Wrapper::push_from(&chain, alice).newToken(cfe, psibase::services::tokens::Precision::new(2).unwrap(), 5000.into());
+    let refused = Wrapper::push_from(&chain, alice).newToken(cfe, psibase::services::token_types::Precision::new(2).unwrap(), 5000.into());
     assert!(refused.trace.error_text().unwrap_or_default().contains("not authorized"));
 
     // With it: alice sends the action through transact.runAs and lists
@@ -179,7 +179,7 @@ fn a_token_and_its_symbol_in_one_action(chain: psibase::Chain) -> Result<(), psi
         service,
         method: MethodNumber::from(method),
     };
-    let action = Wrapper::pack_from_to(alice, Wrapper::SERVICE).newToken(cfe, psibase::services::tokens::Precision::new(2).unwrap(), 5000.into());
+    let action = Wrapper::pack_from_to(alice, Wrapper::SERVICE).newToken(cfe, psibase::services::token_types::Precision::new(2).unwrap(), 5000.into());
     Transact::push_from(&chain, alice)
         .runAs(
             action,
@@ -214,7 +214,7 @@ fn a_symbol_is_bought_in_the_networks_token_and_put_on_a_token(chain: psibase::C
     // The token symbols are sold for: alice makes one, and the symbol
     // service names it below.
     let tokens = ::tokens2::Wrapper::push_from(&chain, alice);
-    let places = |n: u8| psibase::services::tokens::Precision::new(n).unwrap();
+    let places = |n: u8| psibase::services::token_types::Precision::new(n).unwrap();
     let net = tokens.create(places(2), 1_000_000_000.into()).get()?;
     tokens.mint(net, 100_000.into(), "".into()).get()?;
     let read_tokens = ::tokens2::Wrapper::push(&chain);
@@ -285,13 +285,15 @@ fn a_symbol_is_bought_in_the_networks_token_and_put_on_a_token(chain: psibase::C
     // The symbol service holds the NFT, as for every symbol on a token.
     assert_eq!(owner_of(&chain, nft), Wrapper::SERVICE);
     // The price went to the symbol service; the rest is still alice's.
-    assert_eq!(read_tokens.getBalance(net, Wrapper::SERVICE).get()?.value, 5000);
-    assert_eq!(read_tokens.getBalance(net, alice).get()?.value, 94_000);
+    // (A balance is read by its own account: the ledger tells nobody else.)
+    let symbol_reads = ::tokens2::Wrapper::push_from(&chain, Wrapper::SERVICE);
+    assert_eq!(symbol_reads.getBalance(net, Wrapper::SERVICE).get()?.value, 5000);
+    assert_eq!(tokens.getBalance(net, alice).get()?.value, 94_000);
     tokens.transfer(net, paid_in, Address::own(alice), 1000.into(), "".into(), vec![], false).get()?;
-    assert_eq!(read_tokens.getBalance(net, alice).get()?.value, 95_000);
+    assert_eq!(tokens.getBalance(net, alice).get()?.value, 95_000);
 
     // It is taken: not bought again, for this token or another.
-    let second = tokens.create(psibase::services::tokens::Precision::new(0).unwrap(), 10.into()).get()?;
+    let second = tokens.create(psibase::services::token_types::Precision::new(0).unwrap(), 10.into()).get()?;
     assert!(refusal(a.buyFor(second, cfe, 5000.into())).contains("Symbol already exists"));
     assert!(refusal(a.buyFor(mine, account!("tea"), 9000.into())).contains("token already has a symbol"));
 
@@ -304,5 +306,73 @@ fn a_symbol_is_bought_in_the_networks_token_and_put_on_a_token(chain: psibase::C
     nft::Wrapper::push_from(&chain, alice).credit(nft, Wrapper::SERVICE, "".into()).get()?;
     a.assign(second, cfe).get()?;
     assert_eq!(read.getTokenOf(cfe).get()?, Some(second));
+    Ok(())
+}
+
+// A symbol offered to an account and not accepted yet is listed for that
+// account in a request that carries its own session, and for nobody else.
+// Once it is accepted the account owns it, and who owns a symbol is public.
+#[psibase::test_case(packages("Symbol"))]
+fn a_symbol_on_offer_is_listed_for_the_account_it_is_offered_to(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (alice, bob, abc) = (account!("alice"), account!("bob"), account!("abc"));
+    chain.new_account(alice)?;
+    chain.new_account(bob)?;
+    // The symbol service makes one for alice: its NFT is offered to her.
+    Wrapper::push_from(&chain, Wrapper::SERVICE).admin_create(abc, alice).get()?;
+    let nft_id = Wrapper::push(&chain).getSymbol(abc).get()?.ownerNft;
+    assert_eq!(owner_of(&chain, nft_id), Wrapper::SERVICE);
+    chain.finish_block();
+
+    // What the query service lists as alice's, asked with the session of
+    // `asker` (nobody for `None`) that was opened at the app `at`.
+    let listed = |asker: Option<AccountNumber>, at: AccountNumber| -> Result<Vec<(String, bool)>, psibase::Error> {
+        let token = match asker {
+            Some(account) => chain.login(account, at)?,
+            None => String::new(),
+        };
+        let query = format!(r#"{{ freeSymbols(user: "{alice}") {{ symbol nft offered }} }}"#);
+        let reply: serde_json::Value = chain.graphql_auth(Wrapper::SERVICE, &query, &token)?;
+        Ok(reply["data"]["freeSymbols"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{asker:?} was not answered: {reply}"))
+            .iter()
+            .map(|held| (held["symbol"].as_str().unwrap().to_string(), held["offered"].as_bool().unwrap()))
+            .collect())
+    };
+    let on_offer = vec![("abc".to_string(), true)];
+    assert_eq!(listed(Some(alice), Wrapper::SERVICE)?, on_offer);
+    // A session is the account's wherever on this network it was opened: a
+    // plugin asks with the session of the app whose page the user is on
+    // (the wallet's, when the wallet lists the symbols to choose from).
+    assert_eq!(listed(Some(alice), ::tokens2::Wrapper::SERVICE)?, on_offer);
+    // Nobody else is shown it: not somebody signed in as another account,
+    // and not somebody who is not signed in.
+    assert_eq!(listed(Some(bob), Wrapper::SERVICE)?, vec![]);
+    assert_eq!(listed(None, Wrapper::SERVICE)?, vec![]);
+
+    // The action the query service asks through answers the query service
+    // and nobody else: not alice, whose offer it is, either.
+    for asker in [alice, bob, Wrapper::SERVICE] {
+        let refused = Wrapper::push_from(&chain, asker).offeredTo(abc).trace.error_text().unwrap_or_default();
+        assert!(refused.contains("not authorized"), "{asker} was answered: {refused:?}");
+    }
+    assert_eq!(Wrapper::push_from(&chain, crate::QUERY_SERVICE).offeredTo(abc).get()?, Some(alice));
+    assert_eq!(Wrapper::push_from(&chain, crate::QUERY_SERVICE).offeredTo(account!("nosuch")).get()?, None);
+    // And the nft service tells the offer to its two accounts (the symbol
+    // service, which is the issuer too, and alice), and refuses bob.
+    for asker in [alice, Wrapper::SERVICE] {
+        let offer = nft::Wrapper::push_from(&chain, asker).getCredRecord(nft_id).get()?;
+        assert_eq!(offer.map(|offer| offer.debitor), Some(alice), "{asker}");
+    }
+    assert!(nft::Wrapper::push_from(&chain, bob).getCredRecord(nft_id).trace.error_text().is_some_and(|e| e.contains("not authorized")));
+
+    // Alice accepts it. She owns the symbol, and anybody is told so.
+    nft::Wrapper::push_from(&chain, alice).debit(nft_id, "".into()).get()?;
+    chain.finish_block();
+    let owned = vec![("abc".to_string(), false)];
+    assert_eq!(listed(Some(alice), Wrapper::SERVICE)?, owned);
+    assert_eq!(listed(Some(bob), Wrapper::SERVICE)?, owned);
+    assert_eq!(listed(None, Wrapper::SERVICE)?, owned);
+    assert_eq!(Wrapper::push_from(&chain, crate::QUERY_SERVICE).offeredTo(abc).get()?, None);
     Ok(())
 }

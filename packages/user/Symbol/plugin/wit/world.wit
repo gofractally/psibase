@@ -33,8 +33,10 @@ interface api {
     /// * `symbol` - The symbol to map
     map-symbol: func(token-id: u32, symbol: string) -> result<_, error>;
 
-    /// The symbols `user` could put on a token of the `tokens2` service:
-    /// those it holds, or has been offered, that are on no token.
+    /// The symbols `user` could put on a token of the `tokens2` service,
+    /// that are on no token: those it owns, which anybody is told, and, for
+    /// the token wallet's own page asking for the user signed in there,
+    /// those it has been offered and has not accepted yet.
     free-symbols: func(user: string) -> result<list<string>, error>;
 
     /// Puts a symbol the user holds on a `tokens2` token the user owns.
