@@ -5,23 +5,32 @@
 //! client written here frame by frame.
 //!
 //! Without the package (`<prefix>/test-packages/WSEcho.psi`) the tests
-//! print SKIPPED.
+//! print SKIPPED; under `PSINODE_REQUIRE=1` they fail.
 
 mod support;
 use psibase::{SocketInfo, SocketRow};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
-use support::{post, prefix, read_reply, Setup, TestNode, ROOT};
+use support::{missing, post, prefix, read_reply, Setup, TestNode, ROOT};
 
 const KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
 /// RFC 6455's own example: the accept value of `KEY`.
 const ACCEPT: &str = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=";
 
 fn echo_node(name: &str) -> Option<TestNode> {
-    let package = prefix()?.join("test-packages/WSEcho.psi");
+    let Some(prefix) = prefix() else {
+        missing(&format!(
+            "{name}: no share/psibase/packages/index.json; PSINODE_CPP_BUILD (or PSINODE_HTTP_PREFIX) must name the C++ build directory"
+        ));
+        return None;
+    };
+    let package = prefix.join("test-packages/WSEcho.psi");
     if !package.exists() {
-        eprintln!("SKIPPED {name}: {} not found", package.display());
+        missing(&format!(
+            "{name}: {} not found; PSINODE_CPP_BUILD (or PSINODE_HTTP_PREFIX) must name a C++ build directory with test-packages/",
+            package.display()
+        ));
         return None;
     }
     let node = TestNode::start(name, Setup::default())?;

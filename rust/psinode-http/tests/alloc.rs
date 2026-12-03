@@ -260,7 +260,9 @@ fn an_idle_websocket_holds_a_small_fixed_amount() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     NOT_TRACED.with(|n| n.set(true));
     let Some(package) = support::prefix().map(|p| p.join("test-packages/WSEcho.psi")).filter(|p| p.exists()) else {
-        eprintln!("SKIPPED: no test-packages/WSEcho.psi");
+        support::missing(
+            "no test-packages/WSEcho.psi; PSINODE_CPP_BUILD (or PSINODE_HTTP_PREFIX) must name a C++ build directory with test-packages/",
+        );
         return;
     };
     let Some(node) = TestNode::start("idle-ws", Setup { service_threads: Some(1), ..Setup::default() }) else {

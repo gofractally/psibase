@@ -2,7 +2,8 @@
 //! Rust node through a link that is a queue (plan T14 and T16 acceptance).
 //!
 //! Needs a full capture: `PSINODE_DIFFTEST_CORPUS=<dir>` (see
-//! `../psinode-difftest/NOTES.md`). Without it the tests print SKIPPED.
+//! `../psinode-difftest/NOTES.md`). Without it the tests print SKIPPED;
+//! with `PSINODE_REQUIRE=1` they fail.
 //!
 //! What is compared with the C++ node that received the same frames:
 //! the head after the last frame, every "Committing block N" it logged, in
@@ -20,6 +21,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 fn corpus() -> Option<PathBuf> {
+    // Panics under PSINODE_REQUIRE=1 when there is no capture.
     let corpus = psinode_difftest::corpus::full_corpus();
     if corpus.is_none() {
         eprintln!("SKIPPED: PSINODE_DIFFTEST_CORPUS is not set");

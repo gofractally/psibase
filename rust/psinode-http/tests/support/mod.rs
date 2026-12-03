@@ -4,9 +4,10 @@
 //! loopback TCP port) from a thread of its own.
 //!
 //! The local services are the C++ build's packages
-//! (`<prefix>/share/psibase/packages`, `PSINODE_HTTP_PREFIX` or the
-//! reference build of the plan). Without them a test prints SKIPPED and
-//! passes: the crate has no services of its own to serve.
+//! (`<prefix>/share/psibase/packages`, where the prefix is
+//! `PSINODE_HTTP_PREFIX` or else `PSINODE_CPP_BUILD`, the C++ build
+//! directory). Without them a test prints SKIPPED and passes: the crate has
+//! no services of its own to serve. Under `PSINODE_REQUIRE=1` it fails.
 //!
 //! Every wait has a timeout, and a node is stopped when its handle is
 //! dropped.
@@ -27,10 +28,21 @@ use std::time::{Duration, Instant};
 
 pub const ROOT: &str = "psibase.localhost";
 
+/// An input a test needs is not there. The test passes without it, except
+/// under `PSINODE_REQUIRE=1` (CI), where it fails.
+pub fn missing(what: &str) {
+    if std::env::var_os("PSINODE_REQUIRE").is_some_and(|v| v == "1") {
+        panic!("PSINODE_REQUIRE=1: {what}");
+    }
+    eprintln!("SKIPPED: {what}");
+}
+
+/// The C++ build directory the packages are taken from:
+/// `PSINODE_HTTP_PREFIX`, or else `PSINODE_CPP_BUILD`. There is no default.
 pub fn prefix() -> Option<PathBuf> {
     let prefix = std::env::var_os("PSINODE_HTTP_PREFIX")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/Users/dlarimer/psibase-cpp-reference"));
+        .or_else(|| std::env::var_os("PSINODE_CPP_BUILD"))
+        .map(PathBuf::from)?;
     prefix
         .join("share/psibase/packages/index.json")
         .exists()
@@ -130,7 +142,9 @@ impl TestNode {
     /// `None`: the packages of the local services are not on this machine.
     pub fn start(name: &str, setup: Setup) -> Option<TestNode> {
         let Some(prefix) = prefix() else {
-            eprintln!("SKIPPED {name}: no share/psibase/packages (set PSINODE_HTTP_PREFIX)");
+            missing(&format!(
+                "{name}: no share/psibase/packages/index.json; PSINODE_CPP_BUILD (or PSINODE_HTTP_PREFIX) must name the C++ build directory"
+            ));
             return None;
         };
         // A short path: a unix socket's path is limited to about 100 bytes.

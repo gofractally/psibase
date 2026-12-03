@@ -6,6 +6,9 @@
 //!   cargo test -p psinode-prover --features pkcs11 --test softhsm
 //! ```
 //!
+//! Without the variable it prints "skipped" and passes, also under
+//! `PSINODE_REQUIRE=1`: SoftHSM is optional, not every machine has it.
+//!
 //! It makes a token in a new temporary directory (`softhsm2-util` must be
 //! on the path) and removes it. The same prover is checked against a C++
 //! node by `capture/prover_check.py`.

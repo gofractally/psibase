@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! PSINODE_STORAGE_CPP_CAPTURE=/tmp/psinode-rs-storage-cap1 \
-//! PSINODE_CPP_BUILD=/Users/dlarimer/psibase-cpp-reference \
+//! PSINODE_CPP_BUILD=<the C++ build directory> \
 //!   cargo test -p psinode-native --test cpp_database -- --nocapture
 //! ```
 //!
@@ -17,7 +17,7 @@
 //! reads what the Rust wrote (it is only run, under a time limit, on
 //! directories of this test's own). NOTES.md of `psinode-storage` has the
 //! commands that make the capture. Without the variables the tests print
-//! SKIPPED and pass.
+//! SKIPPED and pass; under `PSINODE_REQUIRE=1` they fail.
 
 mod common;
 use common::*;
@@ -43,10 +43,19 @@ fn config() -> DatabaseConfig {
     DatabaseConfig::with_sizes(1 << 27)
 }
 
+/// An input this test needs is not there. The test passes without it,
+/// except under `PSINODE_REQUIRE=1` (CI), where it fails.
+fn missing(what: &str) {
+    if std::env::var_os("PSINODE_REQUIRE").is_some_and(|v| v == "1") {
+        panic!("PSINODE_REQUIRE=1: {what}");
+    }
+    eprintln!("SKIPPED: {what}");
+}
+
 fn capture() -> Option<PathBuf> {
     let found = std::env::var_os("PSINODE_STORAGE_CPP_CAPTURE").map(PathBuf::from);
     if found.is_none() {
-        eprintln!("SKIPPED: PSINODE_STORAGE_CPP_CAPTURE is not set (see tests/cpp_database.rs)");
+        missing("PSINODE_STORAGE_CPP_CAPTURE is not set: it names a capture that kept its C++ node directories (see tests/cpp_database.rs)");
     }
     found
 }
@@ -212,7 +221,7 @@ struct Cpp {
 
 fn cpp() -> Option<Cpp> {
     let Some(build) = std::env::var_os("PSINODE_CPP_BUILD") else {
-        eprintln!("SKIPPED: PSINODE_CPP_BUILD is not set (see tests/cpp_database.rs)");
+        missing("PSINODE_CPP_BUILD is not set: it names the C++ build directory, whose psitest reads what the Rust wrote (see tests/cpp_database.rs)");
         return None;
     };
     let state_dump = std::env::var_os("PSINODE_STATE_DUMP_WASM").map_or_else(

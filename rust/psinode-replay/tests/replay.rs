@@ -3,7 +3,7 @@
 //!
 //! These need a full capture, which is too large to store (the genesis
 //! block alone is 11 MB of service code), so each test prints SKIPPED
-//! without its variable:
+//! without its variable (and fails without it under `PSINODE_REQUIRE=1`):
 //!
 //! ```text
 //! # the two scenarios of capture_chain.py (blocks, signed checksums, state)
@@ -40,7 +40,10 @@ impl Drop for Scratch {
 fn dir(variable: &str) -> Option<PathBuf> {
     match std::env::var_os(variable).map(PathBuf::from) {
         Some(path) if path.is_dir() => Some(path),
-        _ => {
+        other => {
+            if psinode_difftest::corpus::required() {
+                panic!("PSINODE_REQUIRE=1: {variable} must name a capture directory (it is {other:?})");
+            }
             println!("SKIPPED: {variable} does not name a capture");
             None
         }

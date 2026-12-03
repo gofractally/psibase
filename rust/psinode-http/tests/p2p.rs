@@ -7,7 +7,7 @@
 //! of type 62 with one of type 61.
 //!
 //! Without the packages of the node-local services the tests print
-//! SKIPPED.
+//! SKIPPED; under `PSINODE_REQUIRE=1` they fail.
 
 mod support;
 use support::{post, Setup, TestNode, CONNECTIONS, ROOT};
