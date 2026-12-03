@@ -328,3 +328,16 @@ others left out (pages can be sparse), and one sub-account is found by its
 address with a one-row read (`sub_kind`); both are to be replaced by the
 service's `heldForMe(user, tokenId, trustee, ...)` and `escrow(...)` when
 they are on head.
+
+**What a form's refusal on a balance rests on, and its limit.** A form refuses
+on a balance only when the plugin has a BASIS (`state::basis`): its
+subscription is live and was heard recently, its tables hold all that the
+subscription brought, and that block is at or past the block of the user's own
+last applied command; the sentence then names the block ("You have 1,204.5000
+as of block 120."). With no basis there is no refusal and no sentence: the
+command goes to the chain, whose refusal is the truth. The limit: that floor
+knows only the commands that went through THIS instance of the plugin. What
+the same user spent through another host (a terminal, another app's page where
+each page has a host of its own) is covered only by its events arriving, which
+"live and heard recently" makes likely and not certain. A form can therefore
+let through a send the chain refuses; it cannot make the chain accept one.
