@@ -580,7 +580,7 @@ await step(a, `SIGNED IN, AND THE COPY UNDER THE WALLET'S PAGES IS GONE (deleted
     return `by way of ${route(a) || "the wallet's page alone, the second time"}`;
 });
 
-await step(a, `THE ENTERING PAGE'S RETRY: the frame cannot take the sealed key in either round; the entering page says so and offers to try again; tried again, the visitor is in ${app} as ${A}`, async (page) => {
+await step(a, `THE ENTERING PAGE'S RETRY: the frame cannot take the sealed key in either round; the entering page says the visitor is signed in without a key there and offers to try again or to go on without; tried again, the keys are placed`, async (page) => {
     await sessionGone(a, app);
     let stealing = true;
     const back = (url) => url.host === `${app}.${root}` && url.pathname === "/common/enter";
@@ -593,20 +593,25 @@ await step(a, `THE ENTERING PAGE'S RETRY: the frame cannot take the sealed key i
     let said = "";
     try {
         await page.goto(`${APP}/`);
-        await page.waitForSelector("#retry:not([hidden]) a", { timeout: 90000 });
+        await page.waitForSelector("#ways:not([hidden]) #again", { timeout: 90000 });
         said = ((await page.textContent("#status")) ?? "").trim();
         check(said.length > 20 && /key/.test(said), `the entering page says "${said}"`);
         check(posted(a, app).length === 2, `the session came back ${posted(a, app).length} time(s) before the page gave up`);
         stealing = false;
         await page.waitForTimeout(8500);
-        await page.click("#retry a");
+        // The other way on is to the page that was wanted, signed in and with no key (the session was set
+        // when the sign-in page came back here): a transaction there then starts the way round again.
+        check(new URL(await page.getAttribute("#on", "href"), page.url()).pathname === "/", `"Go on without it" leads to ${await page.getAttribute("#on", "href")}`);
+        check((await sessionSub(a, app)) === A, "the visitor is not signed in while the page offers to go on");
+        await page.click("#again");
         await arrived(page, app);
     } finally {
         stop();
         await a.context.unroute(back);
     }
     check((await sessionSub(a, app)) === A, `${app}'s session is ${await sessionSub(a, app)}`);
-    return `"${said}"; tried again: in`;
+    check(grantsIn(await vaultKeeps(a), APP).length === 1, "tried again, nothing was placed under the app's pages");
+    return `"${said}"; tried again: in, with the keys placed`;
 });
 
 await step(a, `LOCKED BY ITS HOLDER on the vault's own page: the copy under the wallet's pages no longer stands; a transaction there sends nothing and leads the visitor round by the entering page; the passkey unlocks the vault, the vault's page asks, and the keys are placed again`, async (page) => {
