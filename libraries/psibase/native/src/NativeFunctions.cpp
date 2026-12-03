@@ -551,6 +551,9 @@ namespace psibase
             verifyTimerRow(context.blockContext.db, key, value);
          else if (table == socketIdentityTable)
          {
+            // Whose a socket's requests are: taken from x-http's code only
+            checkSocketIdentityWriter(self.code.codeNum,
+                                      (self.code.flags & ExecutionContext::isLocal) != 0);
             applySocketIdentity(context, key, value);
             return false;
          }
