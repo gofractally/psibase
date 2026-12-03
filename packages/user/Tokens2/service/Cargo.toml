@@ -18,6 +18,13 @@ data = [
 postinstall = [
     { sender = "tokens2", service = "tokens2", method = "init", data = {} },
     { sender = "tokens2", service = "sites", method = "enablespa", data = { enable = true } },
+    # The wallet's pages may hold the key vault's frame (`frame-src`: the
+    # supervisor, as every app, and `vault.{{root}}`), which gives a round
+    # of signing in begun from the wallet's menu the request it needs
+    # before the visitor leaves (common-lib, account.ts;
+    # gofractally/psibase#2390). Every other line is the default policy
+    # (Sites), word for word: a policy is set whole.
+    { sender = "tokens2", service = "sites", method = "setcsp", data = { path = "*", csp = "default-src 'self';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data: profiles.{{root}}/avatar/ tokens.{{root}}/icon/ branding.{{root}};font-src 'self';connect-src 'self' profiles.{{root}} tokens.{{root}};frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'self';base-uri 'none';form-action 'self';object-src 'none';" } },
     # One address's activity is read from an index (the query service's
     # `history` with a trustee, a type or a tag): the stored `activity`
     # event's from-side (columns 2, 3, 6, 8: trustee, beneficiary, type,

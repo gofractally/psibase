@@ -11,16 +11,15 @@ import {
     Users,
 } from "lucide-react";
 
+import { account } from "@psibase/common-lib";
+
 import { Avatar } from "@shared/components/avatar";
 import { useTheme } from "@shared/components/theme-provider";
 import { useConnectAccount } from "@shared/hooks/use-connect-account";
 import { useCurrentUser } from "@shared/hooks/use-current-user";
 import { useLogout } from "@shared/hooks/use-logout";
 import { useProfile } from "@shared/hooks/use-profile";
-import {
-    switchAccount,
-    useConnectedAccounts,
-} from "@shared/hooks/use-switch-account";
+import { useConnectedAccounts } from "@shared/hooks/use-switch-account";
 import {
     DropdownMenuGroup,
     DropdownMenuItem,
@@ -33,13 +32,6 @@ import {
     DropdownMenuSubTrigger,
 } from "@shared/shadcn/ui/dropdown-menu";
 import { toast } from "@shared/shadcn/ui/sonner";
-
-import {
-    accountsAndKeysUrl,
-    logOutUrl,
-    profileUrl,
-    switchAccountUrl,
-} from "./links";
 
 interface Props {
     /**
@@ -64,6 +56,10 @@ interface Props {
  * on this browser, each one click away (by way of the sign-in app, which
  * does not ask again for those), and "Another account", which is the
  * sign-in app's chooser; with no other account it goes there directly.
+ *
+ * What each item does once pressed (where it goes, and what the round is
+ * given on its way) is common-lib's `account`, as in every app: the menu
+ * has no copy of it.
  *
  * Render it inside a DropdownMenuContent. `AccountMenu` (top bar) and
  * `UserSidebarNavFooter` (sidebar) are the two triggers that do.
@@ -121,16 +117,16 @@ export const AccountMenuItems = ({ onProfile, children }: Props) => {
                             onClick={() =>
                                 onProfile
                                     ? onProfile()
-                                    : window.location.assign(profileUrl())
+                                    : window.location.assign(
+                                          account.links.profile(),
+                                      )
                             }
                         >
                             <UserRound />
                             Profile
                         </DropdownMenuItem>
                         <DropdownMenuItem
-                            onClick={() =>
-                                window.location.assign(accountsAndKeysUrl())
-                            }
+                            onClick={() => void account.manage()}
                         >
                             <KeyRound />
                             Accounts & keys
@@ -149,9 +145,7 @@ export const AccountMenuItems = ({ onProfile, children }: Props) => {
                 <>
                     {others.length === 0 ? (
                         <DropdownMenuItem
-                            onClick={() =>
-                                window.location.assign(switchAccountUrl())
-                            }
+                            onClick={() => void account.switchTo()}
                         >
                             <Users />
                             Switch account
@@ -163,26 +157,24 @@ export const AccountMenuItems = ({ onProfile, children }: Props) => {
                                 Switch account
                             </DropdownMenuSubTrigger>
                             <DropdownMenuSubContent data-testid="switch-account">
-                                {others.map((account) => (
+                                {others.map((other) => (
                                     <DropdownMenuItem
-                                        key={account}
-                                        onClick={() => switchAccount(account)}
+                                        key={other}
+                                        onClick={() =>
+                                            void account.switchTo(other)
+                                        }
                                     >
                                         <Avatar
-                                            account={account}
+                                            account={other}
                                             className="size-5 border-0 shadow-none"
                                             alt=""
                                         />
-                                        {account}
+                                        {other}
                                     </DropdownMenuItem>
                                 ))}
                                 <DropdownMenuSeparator />
                                 <DropdownMenuItem
-                                    onClick={() =>
-                                        window.location.assign(
-                                            switchAccountUrl(),
-                                        )
-                                    }
+                                    onClick={() => void account.switchTo()}
                                 >
                                     <UserRound />
                                     Another account
@@ -197,7 +189,7 @@ export const AccountMenuItems = ({ onProfile, children }: Props) => {
                             // useLogout); the sign-in app then brings the
                             // visitor back as a guest.
                             await logout().catch(() => undefined);
-                            window.location.assign(logOutUrl());
+                            void account.signOut();
                         }}
                     >
                         <LogOut />

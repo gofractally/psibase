@@ -73,6 +73,7 @@ const DEEP = "/issuer";
 //         f  a page inside the app (the path has to survive the round)
 //         g  the home page, opened by a browser that is signed in elsewhere
 //         m  the app's menu: Accounts & keys
+//         x  a second tab of the app, left open while the first one switches account
 // state   1  the browser knows nothing
 //         2  signed in on this browser; this app was never entered
 //         3  signed in; the app was entered before and its session is gone
@@ -114,11 +115,12 @@ const FLOWS = [
     { id: "b2-signin-button", start: "b", state: 2, only: "safari", choice: "\"Sign in\" on the public home page", end: "the home page, as the account", max: 5, why: "S G S R A, and the vault's page asks", passkey: 0, presses: 1, asked: 1 },
     // ---- from the app's menu
     { id: "d4-chooser-back", start: "d", state: 4, choice: "none: the browser's Back from the accounts", end: "the wallet, as before", max: 2, why: "S, and the wallet again", passkey: 0, presses: 0, asked: 0 },
-    { id: "d4-continue-same", start: "d", state: 4, choice: "\"Continue as\" the account the app already has", end: "the wallet, as the same account", max: [4, 6], why: ["S L R A", "S E S L R A: the request is fetched after the press; the wallet's pages hold the account's keys, so the vault's page is not visited"], passkey: 0, presses: 1, asked: 0 },
-    { id: "d4-new-provider", start: "d", state: 4, choice: "\"New account: Continue with <provider>\"", end: "the wallet, as the new account", max: [8, 10], why: ["S P S K S L R A", "S, E for the request, S P S K S L R A"], passkey: 1, presses: 3, asked: 0 },
-    { id: "d4-switch-listed", start: "d", state: 4, choice: "another account, from the menu's own list", end: "the wallet, as that account", max: [4, 6], why: ["S L R A", "S E S L R A: the wallet's pages hold that account's keys from when it was entered before (they stay when another account is entered), so nothing is fetched and nothing asked"], passkey: 0, presses: 0, asked: 0 },
-    { id: "d4-switch-back", start: "d", state: 4, choice: "back again: \"Continue as\" the other account on the sign-in page", end: "the wallet, as the other account", max: [4, 6], why: ["S L R A", "S E S L R A: as d4-switch-listed"], passkey: 0, presses: 1, asked: 0 },
-    { id: "d4-create-another", start: "d", state: 4, choice: "\"Create another account from one of yours\"", end: "the wallet, as the further account", max: [8, 11], why: ["S S K S S L R A (the name; its passkey; which account creates it)", "the same, and E S G S before R A"], passkey: 1, presses: 3, asked: 0 },
+    { id: "d4-continue-same", start: "d", state: 4, choice: "\"Continue as\" the account the app already has", end: "the wallet, as the same account", max: 4, why: ["S L R A", "S L R A: the wallet's page asks the vault's frame for the request as the menu's item is pressed (common-lib `account`), so the round does not go by the entering page for it; the wallet's pages hold the account's keys, so the vault's page is not visited"], passkey: 0, presses: 1, asked: 0 },
+    { id: "d4-new-provider", start: "d", state: 4, choice: "\"New account: Continue with <provider>\"", end: "the wallet, as the new account", max: 8, why: ["S P S K S L R A", "S P S K S L R A: the request came with the visitor from the wallet's page"], passkey: 1, presses: 3, asked: 0 },
+    { id: "d4-switch-listed", start: "d", state: 4, choice: "another account, from the menu's own list", end: "the wallet, as that account", max: 4, why: ["S L R A", "S L R A: the request came with the visitor from the wallet's page, and the wallet's pages hold that account's keys from when it was entered before (they stay when another account is entered), so nothing is fetched and nothing asked"], passkey: 0, presses: 0, asked: 0 },
+    { id: "d4-switch-back", start: "d", state: 4, choice: "back again: \"Continue as\" the other account on the sign-in page", end: "the wallet, as the other account", max: 4, why: ["S L R A", "S L R A: as d4-switch-listed"], passkey: 0, presses: 1, asked: 0 },
+    { id: "x4-stale-tab-call", start: "x", state: 4, choice: "the tab left open calls the app's plugin as the account it was shown (`account.call`)", end: "refused, and nothing done: the tab is told who is signed in now", max: 0, why: "no load: the call is refused where it is made, by the supervisor's frame", passkey: 0, presses: 0, asked: 0 },
+    { id: "d4-create-another", start: "d", state: 4, choice: "\"Create another account from one of yours\"", end: "the wallet, as the further account", max: [8, 9], why: ["S S K S S L R A (the name; its passkey; which account creates it)", "S S K S S G S R A: the request came with the visitor from the wallet's page, so only the vault's page is left before R A"], passkey: 1, presses: 3, asked: 0 },
     { id: "m4-accounts-and-keys", start: "m", state: 4, choice: "\"Return to\" the app", end: "the wallet, as before", max: 2, why: "S A", passkey: 0, presses: 1, asked: 0 },
     { id: "f3-open-deep", start: "f", state: 3, choice: "none", end: "the page that was asked for, as the account", max: 5, why: "E S L R A (as Safari too: the wallet's pages hold the account's keys, and the vault's page is not visited)", passkey: 0, presses: 0, asked: 0 },
     { id: "e4-logout", start: "e", state: 4, choice: "none", end: "the accounts, to choose again; nobody is signed in to the wallet", max: 3, why: "S, the wallet's own answer (E), S", passkey: 0, presses: 0, asked: 0 },
@@ -906,6 +908,63 @@ await flow("d4-switch-back", async (r) => {
         end: { host: wallet, as: p.second },
         back: { names: [p.second] },
     });
+});
+
+// A TAB THAT STILL SHOWS THE ACCOUNT FROM BEFORE (gofractally/psibase#2390): the wallet is switched
+// to the other account in the visitor's tab, and a second tab, which was told the first account
+// and has not loaded again, calls the wallet's plugin through `account.call`. The call names the
+// account that tab was shown, and is refused; the tab's listeners are told who it is now. (The
+// second tab is the wallet's approval page, a view of the plugin that does not load itself again
+// when the account changes, as the wallet's own pages do: so the call is really made by a page
+// that is behind.)
+await flow("x4-stale-tab-call", async (r) => {
+    const p = await pairMember("two");
+    r.p = p;
+    const stale = await p.context.newPage();
+    try {
+        await stale.goto(`${WALLET}/approve.html`);
+        const shown = await stale.evaluate(async () => {
+            window.lib = await import("/common/common-lib.js");
+            window.told = [];
+            window.lib.account.on("change", (who) => window.told.push(who));
+            return window.lib.account.ready;
+        });
+        if (shown !== p.name && shown !== p.second) throw new Error(`the second tab was told ${shown}, which is neither of the wallet's two accounts`);
+        const other = shown === p.name ? p.second : p.name;
+        // The first tab switches, by the round's own address (the menu's item goes there).
+        await p.page.goto(await stale.evaluate((to) => window.lib.account.links.switchTo(to, "/"), other));
+        await arrived(p, wallet);
+        const at = await showsAccount(p, other);
+        if (at.who !== other) throw new Error(`the first tab did not switch: it shows ${at.says}`);
+        // The supervisor's frame under the second tab has heard of it (or, kept apart, has not: said below).
+        const heard = await stale
+            .waitForFunction((to) => window.lib.clientPlugin().state().user === to, other, { timeout: 15000 })
+            .then(() => true, () => false);
+        const got = await stale.evaluate(async () => {
+            const before = window.lib.account.current;
+            try {
+                const value = await window.lib.account.call("tokens2", "session_info", {});
+                return { before, made: true, value: JSON.stringify(value).slice(0, 80) };
+            } catch (e) {
+                return { before, name: e.name, code: e.code ?? e.cause?.code, why: e.cause?.message, expected: e.expected, current: e.current, message: e.message, now: window.lib.account.current, told: window.told };
+            }
+        });
+        r.loads = 0;
+        r.passkey = 0;
+        r.presses = 0;
+        r.route = `second tab shown ${shown === p.name ? "the first account" : "the second"}; its frame ${heard ? "heard of the switch" : "did not hear of the switch"}; the call: ${got.made ? `MADE (${got.value})` : `${got.name}${got.code ? ` (${got.code}${got.why ? `: ${got.why}` : ""})` : ""}: "${got.message}"`}`;
+        expect(r, got.before === shown, `before the call the second tab's account.current was ${got.before}, and it was shown ${shown}`);
+        expect(r, !got.made, `the call was made, as a tab that shows ${shown} while the wallet is ${other}'s`);
+        if (!got.made) {
+            expect(r, got.name === "AccountChangedError", `the call failed as ${got.name} (${got.message}), not as an account's change`);
+            expect(r, got.expected === shown && got.current === other, `the error names ${got.expected} > ${got.current}, not ${shown} > ${other}`);
+            expect(r, got.message === `You are now signed in as ${other}. Nothing was done.`, `the error says "${got.message}"`);
+            expect(r, got.now === other && got.told?.at(-1) === other, `the tab was not told of the change: account.current ${got.now}, listeners ${JSON.stringify(got.told)}`);
+        }
+        r.end = r.fails.length ? "FAIL" : "ok";
+    } finally {
+        await stale.close().catch(() => undefined);
+    }
 });
 
 await flow("d4-create-another", async (r) => {

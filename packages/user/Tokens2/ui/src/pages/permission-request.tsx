@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 
+import { account } from "@psibase/common-lib";
+
 import { FormScreen } from "@/components/screen";
 import { TokenIcon } from "@/components/token-icon";
 
@@ -15,7 +17,6 @@ import {
 } from "@/lib/request-link";
 import { balanceOf, tokenName, tokenOf } from "@/lib/wallet";
 
-import { switchAccount } from "@shared/hooks/use-switch-account";
 import { Button } from "@shared/shadcn/ui/button";
 
 /** The network's host, which this app's host is a subdomain of. */
@@ -203,7 +204,7 @@ export const PermissionRequestPage = () => {
                     <Button
                         variant="secondary"
                         className="rounded-xl"
-                        onClick={() => switchAccount(request.user!)}
+                        onClick={() => void account.switchTo(request.user!)}
                     >
                         Switch this wallet to {request.user}
                     </Button>

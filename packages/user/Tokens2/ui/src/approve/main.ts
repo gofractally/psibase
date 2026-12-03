@@ -6,8 +6,8 @@
 // The words and the rules are in ./ask.ts (pure, tested); this file draws.
 import {
     type ClientPluginState,
+    account,
     clientPlugin,
-    signInUrls,
 } from "@psibase/common-lib";
 
 import {
@@ -299,7 +299,7 @@ const draw = (screen: Screen) => {
                     ],
                     {
                         label: "Choose the account",
-                        run: () => window.location.assign(signInUrls.connect()),
+                        run: () => void account.switchTo(),
                     },
                     undefined,
                     [
@@ -313,8 +313,7 @@ const draw = (screen: Screen) => {
                     label: openAs
                         ? `Switch the wallet to @${askedOf}`
                         : `Open the wallet as @${askedOf}`,
-                    run: () =>
-                        window.location.assign(signInUrls.switchTo(askedOf)),
+                    run: () => void account.switchTo(askedOf),
                 },
                 undefined,
                 [

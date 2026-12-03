@@ -1022,9 +1022,9 @@ const receipt = await tokens.call("send", { token: 1, to: "bob", amount: "1.5000
   origin. `onSessionChanged` says the list may have changed; a change of the USER moves the
   page to that user's host and is `onSession` (the frame hears of both by the `storage`
   event of the two records). `networkName()` is the host's own stamped query of the branding
-  service. `signInUrls` (common-lib) are the five addresses of the sign-in pages, spelled
-  once, always for the page's own app: signing in, switching, connecting and logging out are
-  visits there, never calls.
+  service. `account` (common-lib) holds the rounds of the sign-in pages and their addresses,
+  spelled once, always for the page's own app: signing in, switching, connecting and logging
+  out are visits there, never calls.
 - **A request about this app's data that this app's own page started** (through another
   app's plugin and back) arrives as `onPresent`: only this app's page can explain it, so the
   page shows it from what its plugin recorded and tells the plugin the decision. A request

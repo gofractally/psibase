@@ -5,7 +5,7 @@
 // e2e/client-host.mjs, in a browser.)
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { signInUrls } from "@psibase/common-lib/sign-in-urls";
+import { account } from "@psibase/common-lib/account";
 
 import { type Channel, ClientHost, type HostDeps, type Payload } from "./host";
 
@@ -68,32 +68,33 @@ describe("the addresses of the sign-in pages", () => {
     afterEach(() => vi.unstubAllGlobals());
     const SIGN_IN = "https://supervisor.psibase.example:8443/sign-in.html";
 
-    it("are these five, each spelled once", () => {
+    it("are these six, each spelled once", () => {
         at("https://tokens2.psibase.example:8443/history?tab=2#row-5");
         const back = encodeURIComponent("/history?tab=2#row-5");
-        expect(signInUrls.switchTo("bob")).toBe(`${SIGN_IN}?step=account&switch=bob&app=tokens2&path=${back}`);
-        expect(signInUrls.connect()).toBe(`${SIGN_IN}?step=account&app=tokens2&path=${back}`);
-        expect(signInUrls.logOut()).toBe(`${SIGN_IN}?step=account&intent=guest&app=tokens2&path=%2F`);
-        expect(signInUrls.manage()).toBe(`${SIGN_IN}?step=manage&app=tokens2&path=${back}`);
-        expect(signInUrls.profile()).toBe("https://homepage.psibase.example:8443/?account=profile");
-        expect(Object.keys(signInUrls).sort()).toEqual(["connect", "logOut", "manage", "profile", "switchTo"]);
+        expect(account.links.switchTo("bob")).toBe(`${SIGN_IN}?step=account&switch=bob&app=tokens2&path=${back}`);
+        expect(account.links.switchTo()).toBe(`${SIGN_IN}?step=account&app=tokens2&path=${back}`);
+        expect(account.links.signIn()).toBe(`${SIGN_IN}?app=tokens2&path=${back}`);
+        expect(account.links.signOut()).toBe(`${SIGN_IN}?step=account&intent=guest&app=tokens2&path=%2F`);
+        expect(account.links.manage()).toBe(`${SIGN_IN}?step=manage&app=tokens2&path=${back}`);
+        expect(account.links.profile()).toBe("https://homepage.psibase.example:8443/?account=profile");
+        expect(Object.keys(account.links).sort()).toEqual(["manage", "profile", "signIn", "signOut", "switchTo"]);
     });
     it("come back to the path given, and logging out always to the app's first page", () => {
         at("https://tokens2.psibase.example:8443/history");
-        expect(new URL(signInUrls.switchTo("bob", "/")).searchParams.get("path")).toBe("/");
-        expect(new URL(signInUrls.connect("/a?b=c")).searchParams.get("path")).toBe("/a?b=c");
-        expect(new URL(signInUrls.manage("/keys")).searchParams.get("path")).toBe("/keys");
-        expect(signInUrls.logOut.length).toBe(0);
-        expect(new URL(signInUrls.logOut()).searchParams.get("path")).toBe("/");
+        expect(new URL(account.links.switchTo("bob", "/")).searchParams.get("path")).toBe("/");
+        expect(new URL(account.links.switchTo(undefined, "/a?b=c")).searchParams.get("path")).toBe("/a?b=c");
+        expect(new URL(account.links.manage("/keys")).searchParams.get("path")).toBe("/keys");
+        expect(account.links.signOut.length).toBe(0);
+        expect(new URL(account.links.signOut()).searchParams.get("path")).toBe("/");
     });
     it("name THIS page's app and no other: nothing a caller passes becomes the app", () => {
         at("https://symbol.psibase.example:8443/");
-        for (const url of [signInUrls.switchTo("bob&app=tokens2"), signInUrls.connect("/?app=tokens2"), signInUrls.manage("/&app=tokens2"), signInUrls.logOut()]) {
+        for (const url of [account.links.switchTo("bob&app=tokens2"), account.links.switchTo(undefined, "/?app=tokens2"), account.links.signIn("/?app=tokens2"), account.links.manage("/&app=tokens2"), account.links.signOut()]) {
             const params = new URL(url).searchParams;
             expect(params.getAll("app")).toEqual(["symbol"]);
             expect(new URL(url).origin + new URL(url).pathname).toBe(SIGN_IN);
         }
         // An account's name is a value, whatever is in it.
-        expect(new URL(signInUrls.switchTo("bob&app=tokens2")).searchParams.get("switch")).toBe("bob&app=tokens2");
+        expect(new URL(account.links.switchTo("bob&app=tokens2")).searchParams.get("switch")).toBe("bob&app=tokens2");
     });
 });

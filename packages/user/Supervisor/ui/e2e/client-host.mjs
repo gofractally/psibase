@@ -1774,7 +1774,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
 
 // ---------------------------------------------------------------------
 // WHO IS SIGNED IN, for a page's own chrome: `session()`, `networkName()`,
-// `signInUrls`, and the frame hearing of a change made in another tab.
+// `account.links`, and the frame hearing of a change made in another tab.
 const B = `hosb${rand()}`;
 const SIGN_IN = `https://supervisor.${root}/sign-in.html`;
 const sessionOf = (p = page) => p.evaluate(() => window.plugin.session());
@@ -1822,10 +1822,10 @@ await step("networkName(): the host's one stamped query of the branding service;
     return `${JSON.stringify(first)}${first.block ? "" : " (this node does not stamp its answers: block 0)"}`;
 });
 
-await step("signInUrls: the five addresses, for this page's own app", async () => {
+await step("account.links: the addresses of the rounds, for this page's own app", async () => {
     const urls = await page.evaluate((b) => {
-        const u = window.lib.signInUrls;
-        return { switchTo: u.switchTo(b, "/"), connect: u.connect("/"), logOut: u.logOut(), manage: u.manage("/"), profile: u.profile() };
+        const u = window.lib.account.links;
+        return { switchTo: u.switchTo(b, "/"), connect: u.switchTo(undefined, "/"), logOut: u.signOut(), manage: u.manage("/"), profile: u.profile() };
     }, B);
     const want = {
         switchTo: `${SIGN_IN}?step=account&switch=${B}&app=tokens2&path=%2F`,
@@ -1872,9 +1872,9 @@ await step(`another account (${B}) is made and entered in ANOTHER tab: this tab'
     return `state ${state.status} as ${state.user}; onSession fired ${told.sessions} time(s)`;
 });
 
-await step(`switched back to ${A} in the other tab, by signInUrls.switchTo: the page follows, and session() says so`, async () => {
+await step(`switched back to ${A} in the other tab, by account.links.switchTo: the page follows, and session() says so`, async () => {
     await other.evaluate(() => (window.sessions.length = 0));
-    await page.goto(await other.evaluate((a) => window.lib.signInUrls.switchTo(a, "/"), A));
+    await page.goto(await other.evaluate((a) => window.lib.account.links.switchTo(a, "/"), A));
     await onTokens2(page);
     await enteredAs(A, other);
     const session = await sessionOf(other);
@@ -1898,8 +1898,8 @@ await step(`${B} is disconnected from the app in the other tab (the user stays $
     return `session-changed ${now.changes} time(s)`;
 });
 
-await step("logged out of the app in the other tab, by signInUrls.logOut: the page is nobody's, session() says nobody and keeps the connected account", async () => {
-    await page.goto(await other.evaluate(() => window.lib.signInUrls.logOut()));
+await step("logged out of the app in the other tab, by account.links.signOut: the page is nobody's, session() says nobody and keeps the connected account", async () => {
+    await page.goto(await other.evaluate(() => window.lib.account.links.signOut()));
     await loggedOutSettled();
     await other.waitForFunction(() => window.plugin.state().user === "" && window.plugin.state().session !== 0, null, { timeout: 30000 });
     const session = await sessionOf(other);

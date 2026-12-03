@@ -6,7 +6,7 @@ import { supervisor } from "@shared/lib/supervisor";
 
 /**
  * The page's own part of logging out of this app; the visit to the sign-in
- * page (`logOutUrl`) follows it.
+ * page (common-lib's `account.signOut()`) follows it.
  *
  * A legacy page has its plugin forget the account first. A page that uses
  * only the host (@shared/lib/host-only) calls nothing: the sign-in page

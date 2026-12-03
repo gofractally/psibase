@@ -1,9 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 
-import { clientPlugin } from "@psibase/common-lib";
+import { account, clientPlugin } from "@psibase/common-lib";
 
-import { switchToAccountUrl } from "../components/account-menu/links";
 import { hostOnlyPage } from "../lib/host-only";
 import { hostSession } from "../lib/host-session";
 import { supervisor } from "../lib/supervisor";
@@ -103,27 +102,6 @@ const useHostSessionFollowed = (shown: string | null | undefined) => {
     }, [shown, client]);
 };
 
-/**
- * The account the node takes this app's host for
- * (gofractally/psibase#2328): the one its session cookie names, which the
- * page cannot read. `null` is nobody. `undefined`: the node could not be
- * asked, or does not answer this (an older node serves the app's own page
- * here), and nothing is concluded from that.
- */
-export const hostAccount = async (): Promise<string | null | undefined> => {
-    try {
-        const reply = await fetch("/common/whoami", { cache: "no-store" });
-        if (!reply.ok) return undefined;
-        const body: unknown = await reply.json();
-        if (typeof body !== "object" || body === null) return undefined;
-        const account = (body as { account?: unknown }).account;
-        if (typeof account === "string") return account;
-        return account === null ? null : undefined;
-    } catch {
-        return undefined;
-    }
-};
-
 // When this app last sent the visitor to the sign-in app to be entered
 // again, and as whom: `{account, at}`. Kept so that a browser that will
 // not keep the host's cookie is sent once and not round and round.
@@ -133,11 +111,11 @@ const ASK_AGAIN_MS = 30 * 1000;
 const SETTLE_MS = 1500;
 
 /**
- * Notes that the visitor is being sent to be entered as `account` again.
+ * Notes that the visitor is being sent to be entered as `who` again.
  * False when they were sent for it a short while ago, or when there is no
  * storage to remember it in: then they are not sent.
  */
-const mayReenter = (account: string): boolean => {
+const mayReenter = (who: string): boolean => {
     try {
         const kept = window.localStorage.getItem(REENTERED_KEY);
         let last: { account?: unknown; at?: unknown } | null = null;
@@ -147,14 +125,14 @@ const mayReenter = (account: string): boolean => {
             // Not what this wrote: as if nothing were kept.
         }
         if (
-            last?.account === account &&
+            last?.account === who &&
             typeof last.at === "number" &&
             Math.abs(Date.now() - last.at) < REENTER_AGAIN_MS
         )
             return false;
         window.localStorage.setItem(
             REENTERED_KEY,
-            JSON.stringify({ account, at: Date.now() }),
+            JSON.stringify({ account: who, at: Date.now() }),
         );
         return true;
     } catch {
@@ -200,7 +178,11 @@ const useHostAgrees = (shown: string | null | undefined) => {
         let stopped = false;
         let asked = 0;
         const disagrees = async (): Promise<"behind" | "apart" | undefined> => {
-            const host = await hostAccount();
+            // The account the node takes this app's host for
+            // (gofractally/psibase#2328), asked now: the one its session
+            // cookie names, which the page cannot read. `undefined`: the
+            // node could not be asked, and nothing is concluded from that.
+            const host = await account.refresh();
             if (host === undefined || host === shown) return undefined;
             const now = await currentUserNow();
             if (now === undefined) return undefined;
@@ -216,8 +198,10 @@ const useHostAgrees = (shown: string | null | undefined) => {
             }
             if (stopped || !found) return;
             if (found === "behind") return window.location.reload();
+            // (Nobody pressed for this, and it is no switch: the address
+            // of the round, gone to as it is.)
             if (mayReenter(shown))
-                window.location.assign(switchToAccountUrl(shown));
+                window.location.assign(account.links.switchTo(shown));
         };
         const seen = () => {
             if (document.visibilityState === "visible") void check();
@@ -258,27 +242,3 @@ export const useConnectedAccounts = (enabled = true) =>
         enabled,
         staleTime: 30000,
     });
-
-/**
- * Switches this app to another of the accounts made available to it, by
- * way of the sign-in app (see `switchToAccountUrl`). The page comes back
- * as that account, and every other tab of the app follows
- * (useOneAccountInEveryTab).
- */
-export const switchAccount = (account: string) => {
-    // A switch needs a click (the owner's rule, 2026-11-30: "a switch
-    // requires a click... still gameable, but better than nothing"). This
-    // is the gameable kind: the page's own library refuses to switch
-    // unless the browser says the user has just acted on this page. An
-    // app that wants to cheat can go to the sign-in app's address itself;
-    // nothing on that side can tell a click from a script, since the
-    // sign-in app is reached by a navigation. A browser that does not
-    // report activation is taken at its word.
-    const activation = (
-        navigator as Navigator & { userActivation?: { isActive: boolean } }
-    ).userActivation;
-    if (activation && !activation.isActive) {
-        throw new Error("An account is switched by its user, with a click.");
-    }
-    window.location.assign(switchToAccountUrl(account));
-};
