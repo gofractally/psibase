@@ -10,10 +10,18 @@
 // learn even that. On a yes the front page sends the browser through the
 // sign-in page, which enters it with no prompt.
 import { loadGuestSession, rootHost } from "../guest-session";
+import { signedButApart } from "../signed-mark";
 
 const FRONT_PAGE = "www"; // live/home-page.ts HOME_PAGE_APP
 
 const signedIn = (): boolean => {
+    // Framed here in a browser that keeps this page's storage apart under the
+    // front page (Safari, gofractally/psibase#2376), none of what is read
+    // below can be seen. The sign-in pages' mark can (signed-mark.ts): it
+    // says this browser knows an account. The sign-in page, which the front
+    // page then goes through quietly, reads the records themselves and
+    // sends a visitor it would have to ask straight back.
+    if (signedButApart()) return true;
     if (!loadGuestSession()) return false;
     try {
         const device = JSON.parse(
