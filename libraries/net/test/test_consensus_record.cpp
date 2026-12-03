@@ -1875,8 +1875,11 @@ TEST_CASE("bft: the view of an own view change is not taken, its prepared block 
       // and one that names no block at all
       node.send(makeViewChange("a", 2'000'000));
       CHECK(node.a().current_term == 5);
-      CHECK(node.a().best_prepared == node_type::BlockOrder{});
-      CHECK(node.a().best_confirm == node_type::BlockOrder{});
+      // (In brackets: a tuple on the right of a Catch comparison does not
+      // compile with libstdc++ 15, whose tuple comparison is asked whether the
+      // decomposer is tuple-like.)
+      CHECK((node.a().best_prepared == node_type::BlockOrder{}));
+      CHECK((node.a().best_confirm == node_type::BlockOrder{}));
    }
    // (still nothing signed, nothing written)
    CHECK(!node.a()._saved_record);
@@ -2035,8 +2038,8 @@ TEST_CASE("bft: only messages under the producer's current key are its own",
    node.a().recall_own_confirm(state, AccountNumber{"b"}, Claim{});
    node.send(makePrepare(block1, "b"));
    node.send(makeViewChange("b", 7, block1.info(), {"b"}));
-   CHECK(node.a().best_confirm == before.confirm);
-   CHECK(node.a().best_prepared == before.prepared);
+   CHECK((node.a().best_confirm == before.confirm));
+   CHECK((node.a().best_prepared == before.prepared));
    // A wrong key under its name
    node.a().recall_own_confirm(state, AccountNumber{"a"}, otherKey());
    {
@@ -2044,8 +2047,8 @@ TEST_CASE("bft: only messages under the producer's current key are its own",
       wrong.signer = otherKey();
       node.send(wrong);
    }
-   CHECK(node.a().best_confirm == before.confirm);
-   CHECK(node.a().best_prepared == before.prepared);
+   CHECK((node.a().best_confirm == before.confirm));
+   CHECK((node.a().best_prepared == before.prepared));
 
    // The key was rotated, or the name was registered again under another
    // key: the chain has another key for "a" now. The prepare was signed
@@ -2612,7 +2615,7 @@ TEST_CASE("bft: a commit beside a prepared block that the node does not have is 
    // quorum of prepares
    auto* outside = node.a().chain().get_state(node.beside.id());
    REQUIRE(!node.a().chain().in_best_chain(outside->xid()));
-   REQUIRE(outside->order() < node.a().best_prepared);
+   REQUIRE((outside->order() < node.a().best_prepared));
    CHECK_THROWS_AS(node.a().verify_commit(outside), consensus_failure);
 
    // The same through the messages: the commits of a quorum (on_commit)
@@ -2648,11 +2651,11 @@ TEST_CASE("bft: a commit of a block the node cannot place under its prepared blo
    auto* outside = node.a().chain().get_state(node.parent.id());
    auto* inside  = node.a().chain().get_state(node.beside.id());
    REQUIRE(!node.a().chain().in_best_chain(outside->xid()));
-   REQUIRE(outside->order() < node.a().best_prepared);
+   REQUIRE((outside->order() < node.a().best_prepared));
    CHECK_THROWS_AS(node.a().verify_commit(outside), consensus_failure);
    // With the prepared block at hand the check is what it always was
    node.a().best_prepared = inside->order();
-   REQUIRE(outside->order() < node.a().best_prepared);
+   REQUIRE((outside->order() < node.a().best_prepared));
    CHECK_THROWS_AS(node.a().verify_commit(outside), consensus_failure);
    CHECK_NOTHROW(node.a().verify_commit(inside));
 }
@@ -3009,7 +3012,7 @@ TEST_CASE("bft: the view changes kept for a block that is not here are few",
    CHECK(node.a()._recall_pending.at(foreign[3].id()).data->term() == 2'000'000);
    // None of them moved the node
    CHECK(node.a().current_term < 1000);
-   CHECK(node.a().best_prepared == node_type::BlockOrder{});
+   CHECK((node.a().best_prepared == node_type::BlockOrder{}));
 
    // The block arrives: nothing is taken (its view change had no place)
    node.send(block1);
