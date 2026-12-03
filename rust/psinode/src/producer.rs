@@ -231,6 +231,9 @@ impl Node {
         if self.self_ != prod {
             self.self_ = prod;
             self.chain.set_me(prod);
+            // The wait of a name without a record counts from here
+            // (consensus_record.rs, `RecordState`).
+            self.take_producer_name();
             // If set_producer_id is called before load_producers,
             // active_producers may not be initialized yet.
             if let Some(p0) = self.active_producers[0].clone() {
@@ -387,6 +390,13 @@ impl Node {
         if self.state != ProducerState::Leader {
             return Ok(());
         }
+        // A block is a signed consensus message like the others (in BFT a
+        // second block of a view at one height is what a prepare must
+        // never be given for). Nothing is produced by a producer that may
+        // not sign.
+        if !self.save_consensus_record() {
+            return self.stand_down();
+        }
         if !self.chain.is_producing() {
             // The last start_leader failed.
             return self.start_leader();
@@ -425,6 +435,11 @@ impl Node {
                 // on_fork_switch is responsible for cleaning up any
                 // pointers that will become dangling.
                 self.do_gc()?;
+                // (What the block made this producer promise, its own
+                // prepare in BFT, could not be recorded: no further block.)
+                if !self.save_consensus_record() {
+                    self.stand_down()?;
+                }
             }
             None => self.start_leader()?,
         }
@@ -520,6 +535,16 @@ impl Node {
                 let result = (|| -> ForkResult<()> {
                     let data = self.make_block_data(&b)?;
                     self.chain.set_produced_block_data(b.block_id(), data);
+                    // This process has made the chain: its first block was
+                    // produced here, on an empty database, a moment ago.
+                    // Nothing was signed on this chain before, by this name
+                    // or any other, so the record of the producer starts
+                    // now, with no wait. This is the only place that says
+                    // so.
+                    self.cft.record.booting_chain = true;
+                    let loaded = self.load_consensus_record();
+                    self.cft.record.booting_chain = false;
+                    loaded?;
                     self.set_producers((b.producers.clone(), b.next_producers.clone()))?;
                     self.consensus_on_accept_block(&b)?;
                     self.consensus_on_fork_switch(&b.info.header)?;
@@ -735,6 +760,7 @@ impl Node {
         }));
         take(self.cft.election_timer.deadline());
         take(self.bft_next_deadline());
+        take(self.record_next_deadline());
         next
     }
 
@@ -750,6 +776,7 @@ impl Node {
         if self.cft.election_timer.take_expired(Instant::now()) {
             self.on_election_timer()?;
         }
+        self.record_on_deadline()?;
         self.bft_on_deadline()
     }
 

@@ -571,9 +571,24 @@ class Live(cc.Capture):
         return out
 
     def cpp_complaints(self, node, since=0):
-        """Lines above info in a C++ node's log."""
+        """Lines above info in a C++ node's log.
+
+        Without one that is the harness's own doing: the first start of a
+        producer in a new directory is given --skip-consensus-record-wait
+        (programs/psinode/tests/psinode.py, new_producer), and a node that
+        has the option says at warning level that it was used. One such
+        line for each node is not a complaint (it is noted); a second one
+        is returned like any other line."""
         text = self.cpp_log(node)[since:]
-        return [line for line in text.splitlines() if re.search(r'\] \[(warning|error|critical|fatal)\]', line)]
+        lines = [line for line in text.splitlines() if re.search(r'\] \[(warning|error|critical|fatal)\]', line)]
+        override = [line for line in lines if '--skip-consensus-record-wait was given: it signs without waiting' in line]
+        if len(override) == 1:
+            lines.remove(override[0])
+            noted = self.__dict__.setdefault('override_noted', set())
+            if node.hostname not in noted:
+                noted.add(node.hostname)
+                self.note('%s (C++) reported the --skip-consensus-record-wait of its first start' % node.hostname)
+        return lines
 
     def cpp_statedump(self, directory, path, dbs=('0', '2')):
         tool = self.args.state_dump
@@ -2795,7 +2810,17 @@ class Live(cc.Capture):
         os.makedirs(rb_dir, exist_ok=True)
         code, lines = self.rs_load(rb_dir, snap)
         self.check(code == 0, 'c: a Rust database loaded from a snapshot file whose checkpoint the Rust producer ra signed (%s)' % ' / '.join(lines)[-160:])
-        rb = self.rs_producer(cluster, 'rb', peers=[ra.socketpath])
+        # rb is a name this test has just made up, on a database that was
+        # loaded from a snapshot a moment ago: no node has ever signed as
+        # rb. A producer without a consensus record on a chain it did not
+        # boot waits 5 to 10 minutes; the harness gives the first start of
+        # a node in an empty directory --skip-consensus-record-wait
+        # (psinode.py, new_producer), and this directory is not empty. So
+        # it is said here, for this one start, as an operator who had
+        # loaded a snapshot for a new producer would say it.
+        rb = self.rs_producer(cluster, 'rb', peers=[ra.socketpath], start=False)
+        rb.skip_record_wait_once = True
+        rb.start()
         activity(4)
         h = wait(rb, self.head(ra)['blockNum'])
         self.check(h is not None, 'c: rb (-p rb, on the loaded database) dialled ra and follows (block %s)' % (h and h['blockNum']))

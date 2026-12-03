@@ -549,40 +549,6 @@ impl ForkDb {
         self.get_block_id(2)
     }
 
-    /// C++ `ForkDb::in_irreversible_chain`: whether `t` is a block behind
-    /// the last irreversible block, on that block's own chain: an ancestor
-    /// of it. Every block this node can still switch to descends from the
-    /// last irreversible block, so every such block descends from `t` too.
-    ///
-    /// It is read from the block log as of the irreversible block's own
-    /// state, not as of the head's: the log is part of a block's state, and
-    /// the head can for a moment be on another fork than the one the
-    /// irreversible block was just moved along. A node that started from a
-    /// snapshot has no log behind the snapshot; the answer is then no.
-    pub fn in_irreversible_chain(&self, t: &Xid) -> Result<bool> {
-        if t.num >= self.commit_index {
-            return Ok(false);
-        }
-        let Some(root) = self
-            .by_blocknum_index
-            .get(&self.commit_index)
-            .and_then(|id| self.states.get(id))
-        else {
-            return Ok(false);
-        };
-        let Some(revision) = root.revision.clone() else {
-            return Ok(false);
-        };
-        if t.num + 1 == self.commit_index {
-            return Ok(root.info.header.previous == t.id);
-        }
-        let db = Database::new(self.system_context.shared_database.clone(), revision);
-        let _session = db.start_read()?;
-        Ok(db
-            .kv_get::<Block, _>(DbId::BlockLog, &(t.num + 1))?
-            .is_some_and(|next| next.header.previous == t.id))
-    }
-
     /// C++ `ForkDb::verifySnapshotSignatures`: the signatures that come
     /// with a snapshot, each one valid and by a producer of `producers`,
     /// and together from at least the weak threshold of them.

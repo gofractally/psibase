@@ -1,3 +1,4 @@
+import shutil
 import socket
 import urllib3
 import requests
@@ -645,11 +646,42 @@ def _init_softhsm(dir, pin, module):
     subprocess.run(['softhsm2-util', '--module', module, '--init-token', '--slot', '0', '--label', 'psibase', '--pin', pin, '--so-pin', pin], env=full_env, check=True)
     return env
 
+_SKIP_RECORD_WAIT = {}
+def _has_skip_record_wait(executable):
+    '''Whether the node program has --skip-consensus-record-wait. Its name
+    is looked for in the program file: a build without the option does
+    not refuse it at once (x-admin does, when the node is up), and not
+    every build lists it in --help.'''
+    if executable not in _SKIP_RECORD_WAIT:
+        found = False
+        try:
+            path = shutil.which(executable) or executable
+            with open(path, 'rb') as f:
+                found = b'skip-consensus-record-wait' in f.read()
+        except Exception:
+            pass
+        _SKIP_RECORD_WAIT[executable] = found
+    return _SKIP_RECORD_WAIT[executable]
+
 class Node(API):
-    def __init__(self, executable='psinode', dir=None, hostname=None, producer=None, p2p=True, listen=[], log_filter=None, log_format=None, database_cache_policy=None, start=True, softhsm=None, trustfile=None, env={}, extra_args=[]):
+    def __init__(self, executable='psinode', dir=None, hostname=None, producer=None, p2p=True, listen=[], log_filter=None, log_format=None, database_cache_policy=None, start=True, softhsm=None, trustfile=None, env={}, extra_args=[], new_producer=True):
         '''
         Create a new psinode server
         If dir is not specified, the server will reside in a temporary directory
+
+        new_producer: a producer that has no consensus record on its chain
+        signs nothing for 5 to 10 minutes after it starts, unless it boots
+        the chain itself (libraries/net: blocknet.hpp, "the wait"). A node
+        of a test is made in an empty directory under a name that the test
+        has just invented, for a chain that the test boots: its producer
+        has signed nothing before, and the test knows that. So the first
+        start of such a node, and only the first, is given
+        --skip-consensus-record-wait, as an operator who knew the same
+        would give it. Every later start finds the record the first one
+        made, or waits. Pass new_producer=False for a node whose name has
+        signed before (a test of the wait itself, a directory that stands
+        for a lost disk). (An executable that does not have the option, an
+        older build that keeps no record, is not given it.)
         '''
         if dir is None:
             self.tempdir = tempfile.TemporaryDirectory()
@@ -675,6 +707,10 @@ class Node(API):
         self.listen = listen
         self.p2p = p2p
         self.extra_args = list(extra_args)
+        # (only a directory that has neither a database nor a record)
+        self.skip_record_wait_once = (new_producer and producer is not None
+                                      and not os.path.exists(os.path.join(self.dir, 'state'))
+                                      and not os.path.exists(os.path.join(self.dir, 'consensus-record')))
         if start:
             self.start(database_cache_policy=database_cache_policy)
     def node_args(self):
@@ -693,6 +729,11 @@ class Node(API):
         if database_cache_policy is not None:
             args.extend(['--database-cache-policy', str(database_cache_policy)])
         args.extend(self.extra_args)
+        if self.skip_record_wait_once:
+            # See new_producer
+            self.skip_record_wait_once = False
+            if '--skip-consensus-record-wait' not in args and _has_skip_record_wait(self.executable):
+                args.append('--skip-consensus-record-wait')
         env = dict(os.environ)
         # Each test node has a new database directory, and with it a new, empty
         # cache of compiled services. Share the user's cache so a service is
