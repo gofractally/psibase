@@ -685,6 +685,20 @@ def c4_issuer(alice, bob):
           'another app\'s plugin (shop) asking symbol\'s to assign a symbol she was offered is refused in words: %s' % hers[1])
     check(not_hers == hers and 'gift' not in hers[1] and 'do not hold' not in hers[1],
           'and in the same words for a name she never had: no answer says which symbols are hers')
+    # The wallet itself puts a symbol that was only OFFERED on a token:
+    # accepting it is alice's own act, done in the same transaction.
+    a.call('unname_token', {'token': token})
+    a.call('name_token', {'token': token, 'symbol': 'gift'})
+    check('nft.debit + nft.credit + symbol.assign' in log_of(alice),
+          'name_token with a symbol alice was only offered: nft.debit (accepted) + nft.credit + symbol.assign, one transaction')
+    check(a.call('token', {'id': token})['symbol'] == 'gift'
+          and [(e['node']['symbol'], e['node']['offered']) for e in a.call('symbols', PAGE)['edges']] == [('cat', False)],
+          'the token is GIFT, and what is left on no token is cat')
+    a.call('unname_token', {'token': token})
+    a.call('name_token', {'token': token, 'symbol': 'cat'})
+    check(a.call('token', {'id': token})['symbol'] == 'cat'
+          and [(e['node']['symbol'], e['node']['offered']) for e in a.call('symbols', PAGE)['edges']] == [('gift', False)],
+          'taken off again: the token is CAT, and gift is hers now (held, no longer on offer)')
     peeked = alice.call('shop', 'peek', {'to': 'nft', 'method': 'offers'})
     check(peeked[0] is False and 'may not read the NFTs offered to you or by you' in peeked[1],
           'and nft\'s plugin refuses it the NFTs on offer to her: %s' % peeked[1])
@@ -1908,6 +1922,11 @@ def c19_broker_process(bob):
     # The next terminal, within the grace, finds it warm: no second process.
     again = bob.headless('until:PSI dump', size='110x24')
     check('PSI' in again and log().count('the broker process of bob runs') == started + 1, 'the next terminal attaches to the same process: none was started')
+    # A terminal's views are run by the process, outside the broker (which has room for one view per app): the
+    # second terminal of this process (the first showed the home screen) got the wallet's view as its own.
+    ran = [line for line in log().splitlines() if 'tokens2: its view for terminal' in line]
+    check(ran and ran[-1].endswith('tokens2: its view for terminal 2 is run by the broker process, outside the broker'),
+          'the wallet\'s view of that terminal was started by the process for terminal 2, not in the broker: %s' % (ran[-1:] or 'no such line'))
     # A terminal that comes with other settings while nobody is attached: that process ends, and one with the newcomer's settings starts.
     env = bob.env
     bob.env = dict(env, CLPSI_MODULE_CHECK_MS='59000')

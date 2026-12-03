@@ -28,6 +28,7 @@ mod screen;
 mod signin;
 mod tui;
 mod vaultd;
+mod views;
 mod wasm;
 
 use anyhow::{anyhow, bail, Context, Result};

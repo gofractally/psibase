@@ -10,6 +10,7 @@ use crate::config::{write_private, Home};
 use crate::events::{self, Connection, Head};
 use crate::node::Node;
 use crate::vaultd::VaultClient;
+use crate::views::{SeatId, Views};
 use anyhow::{anyhow, Result};
 use psibase::{AccountNumber, MethodNumber, Tapos, TimePointSec, Transaction};
 use psibase_client_plugin::envelope::{NEXT, OK};
@@ -611,6 +612,18 @@ pub struct Driver {
     /// Whether the last transaction's tapos came from the socket (true) or
     /// was fetched (false): for the curious, and for tests.
     pub tapos_from_socket: Option<bool>,
+    /// A broker process: the views are run by this process OUTSIDE the
+    /// broker, an instance per terminal ([`crate::views`]). None: a clpsi
+    /// with a broker of its own, whose one terminal's views are the
+    /// broker's members (`add_view`).
+    views: Option<Views>,
+    /// The terminal that is served (0: this process's own).
+    pub seat: SeatId,
+    /// What came out of the broker for nobody's request while views run
+    /// outside it: the plugins' events, for the terminal to hear.
+    heard: Vec<psibase_broker::Outside>,
+    /// The apps whose plugin's events are also handed outside the broker.
+    listened: std::collections::HashSet<String>,
 }
 
 impl Driver {
@@ -661,6 +674,11 @@ impl Driver {
             self.broker.end_presentation(&presentation.app, &presentation.request);
         }
         self.dismissed.clear();
+        // Its views, where this process runs them, are over with it.
+        if let Some(views) = self.views.as_mut() {
+            views.end_seat(self.seat);
+        }
+        self.heard.clear();
         self.frames.clear();
         self.hints.clear();
         self.view_done = None;
@@ -783,7 +801,90 @@ impl Driver {
             sign_in_request: None,
             switch: None,
             tapos_from_socket: None,
+            views: None,
+            seat: 0,
+            heard: Vec::new(),
+            listened: std::collections::HashSet::new(),
         }
+    }
+
+    // -----------------------------------------------------------------
+    // Views: the broker's members (a clpsi of its own), or run by this
+    // process outside the broker, a set per terminal (a broker process).
+
+    /// From now on views are run by this process outside the broker: for
+    /// a broker process, before any view is started. Never together with
+    /// `add_view`: a reply for a requester whose address is a member of
+    /// the broker goes to the member.
+    pub fn run_views_outside(&mut self) {
+        if self.views.is_none() {
+            self.views = Some(Views::default());
+        }
+    }
+
+    /// Starts `app`'s view for the terminal that is served (again: a new
+    /// instance in place of the one that ran). What the app's plugin
+    /// tells its views is also the terminal's to hear ([`Driver::heard`]).
+    pub fn open_view(&mut self, app: &str, module: Box<dyn psibase_broker::ModuleIo>) {
+        if !psibase_broker::valid_app(app) {
+            return crate::dev_log(&format!("{app:?} is not an account's name: no view is started under it"));
+        }
+        match self.views.as_mut() {
+            Some(views) => {
+                crate::dev_log(&format!("{app}: its view for terminal {} is run by the broker process, outside the broker", self.seat));
+                views.start(self.seat, app, module, &self.user, &self.chain)
+            }
+            None => {
+                self.broker.add_view(app, module);
+            }
+        }
+        if self.listened.insert(app.to_string()) {
+            self.broker.listen(app);
+        }
+    }
+
+    /// A message to `app`'s view on the terminal that is served, from the
+    /// host itself: a key, a press, its size, what to present.
+    pub fn tell_view(&mut self, app: &str, method: &str, body: Vec<u8>) {
+        match self.views.as_mut() {
+            Some(views) => views.notify(self.seat, app, method, body),
+            None => self.broker.notify(&psibase_client_plugin::envelope::view_address(app), method, body),
+        }
+    }
+
+    /// What came out of the broker for somebody outside it since this was
+    /// last asked: the plugins' events (a terminal shows a notice of an
+    /// app in the background).
+    pub fn heard(&mut self) -> Vec<psibase_broker::Outside> {
+        match self.views {
+            Some(_) => std::mem::take(&mut self.heard),
+            None => self.broker.take_outside(),
+        }
+    }
+
+    /// Carries between the broker and the views this process runs outside
+    /// it: replies and events out of the broker to the views, the views'
+    /// requests into the broker, their calls about the screen answered
+    /// here. Whether anything moved.
+    fn carry_views(&mut self) -> bool {
+        let Some(mut views) = self.views.take() else { return false };
+        let (rest, delivered) = views.take(self.broker.take_outside());
+        // (Nobody's replies are dropped; events are the terminal's to hear.)
+        self.heard.extend(rest.into_iter().filter(|message| message.in_reply_to.is_none()));
+        let (calls, routed) = views.route(&mut self.broker);
+        for (call, local) in calls {
+            // One terminal is served: its screen is the driver's.
+            let from = psibase_client_plugin::envelope::view_address(&call.app);
+            let result = self.screen(&call.app, &from, &call.method, &call.body);
+            if local != 0 {
+                views.answer(call.seat, &call.app, local, result);
+            }
+        }
+        for line in std::mem::take(&mut views.log) {
+            crate::dev_log(&line);
+        }
+        self.views = Some(views);
+        delivered || routed
     }
 
     /// Whether `account` can sign in with the key `key` of the vault: the
@@ -864,11 +965,13 @@ impl Driver {
         loop {
             self.broker.set_now(now_ms());
             let calls = self.broker.pump();
-            if calls.is_empty() {
-                break;
-            }
+            let mut moved = !calls.is_empty();
             for call in calls {
                 self.host_call(call);
+            }
+            moved |= self.carry_views();
+            if !moved {
+                break;
             }
         }
         for line in std::mem::take(&mut self.broker.log) {
@@ -1108,31 +1211,38 @@ impl Driver {
         }
     }
 
-    /// A view's only calls to the host: what it shows.
+    /// A view's only calls to the host: what it shows. (A view that is a
+    /// member of the broker; one run outside it never asks the broker.)
     fn screen_call(&mut self, call: HostCall) {
+        let result = self.screen(&call.app, &call.from, &call.method, &call.body);
+        if !call.notification {
+            match result {
+                Ok(bytes) => self.broker.host_reply(call.id, OK, bytes),
+                Err(why) => self.broker.host_fail(call.id, &why),
+            }
+        }
+    }
+
+    /// What `app`'s view (`from`) says to its screen or asks about it:
+    /// the answer, or the refusal in words. Wherever the view runs.
+    fn screen(&mut self, app: &str, from: &str, method: &str, body: &[u8]) -> std::result::Result<Vec<u8>, String> {
         use term::screen::api::args as screen;
-        let result = match call.method.as_str() {
-            "frame" => psio::from_pssz::<screen::frame>(&call.body).map(|a| {
-                self.frames.insert(call.app.clone(), a.frame);
+        let result = match method {
+            "frame" => psio::from_pssz::<screen::frame>(body).map(|a| {
+                self.frames.insert(app.to_string(), a.frame);
             }),
-            "hint" => psio::from_pssz::<screen::hint>(&call.body).map(|a| {
-                self.hints.insert(call.app.clone(), a.text);
+            "hint" => psio::from_pssz::<screen::hint>(body).map(|a| {
+                self.hints.insert(app.to_string(), a.text);
             }),
             "quit" => {
-                self.view_done = Some(call.app.clone());
+                self.view_done = Some(app.to_string());
                 Ok(())
             }
             // The bytes of a file the user named, for a view (which has
             // no file system): a plain file of bounded size, nothing else.
             "file" => {
-                let read = psio::from_pssz::<screen::file>(&call.body).map_err(|e| anyhow!("{e}")).and_then(|a| read_user_file(&a.path));
-                if !call.notification {
-                    match read {
-                        Ok(bytes) => self.broker.host_reply(call.id, OK, psio::to_pssz(&bytes)),
-                        Err(error) => self.broker.host_fail(call.id, &format!("{error:#}")),
-                    }
-                }
-                return;
+                let read = psio::from_pssz::<screen::file>(body).map_err(|e| anyhow!("{e}")).and_then(|a| read_user_file(&a.path));
+                return read.map(|bytes| psio::to_pssz(&bytes)).map_err(|error| format!("{error:#}"));
             }
             "identity" => {
                 let identity = term::Identity {
@@ -1140,67 +1250,42 @@ impl Driver {
                     network: self.node.root_host().to_string(),
                     accounts: self.accounts(),
                 };
-                if !call.notification {
-                    self.broker.host_reply(call.id, OK, psio::to_pssz(&identity));
-                }
-                return;
+                return Ok(psio::to_pssz(&identity));
             }
             "apps" => {
                 let entries: Vec<term::AppEntry> =
                     self.listed.iter().map(|name| term::AppEntry { name: name.clone(), open: self.open_apps.contains(name) }).collect();
-                if !call.notification {
-                    self.broker.host_reply(call.id, OK, psio::to_pssz(&entries));
-                }
-                return;
+                return Ok(psio::to_pssz(&entries));
             }
             "open" => {
-                if let Ok(a) = psio::from_pssz::<screen::open>(&call.body) {
+                if let Ok(a) = psio::from_pssz::<screen::open>(body) {
                     self.open_request = Some(a.app);
                 }
-                if !call.notification {
-                    self.broker.host_reply(call.id, OK, vec![]);
-                }
-                return;
+                return Ok(vec![]);
             }
             "sign_in" => {
-                let then = psio::from_pssz::<screen::sign_in>(&call.body).map(|a| a.then).unwrap_or_default();
+                let then = psio::from_pssz::<screen::sign_in>(body).map(|a| a.then).unwrap_or_default();
                 self.sign_in_request = Some(then);
-                if !call.notification {
-                    self.broker.host_reply(call.id, OK, vec![]);
-                }
-                return;
+                return Ok(vec![]);
             }
             "switch_to" | "sign_out" => {
-                let to = match call.method.as_str() {
-                    "switch_to" => psio::from_pssz::<screen::switch_to>(&call.body).ok().map(|a| a.account),
+                let to = match method {
+                    "switch_to" => psio::from_pssz::<screen::switch_to>(body).ok().map(|a| a.account),
                     _ => None,
                 };
-                if call.method == "switch_to" && to.as_ref().map_or(true, |a| !self.accounts().contains(a)) {
-                    if !call.notification {
-                        self.broker.host_fail(call.id, "the vault has no key for that account");
-                    }
-                    return;
+                if method == "switch_to" && to.as_ref().map_or(true, |a| !self.accounts().contains(a)) {
+                    return Err("the vault has no key for that account".to_string());
                 }
                 self.switch = Some(to);
                 self.quit = true;
-                if !call.notification {
-                    self.broker.host_reply(call.id, OK, vec![]);
-                }
-                return;
+                return Ok(vec![]);
             }
-            _ => {
-                if !call.notification {
-                    self.broker.host_fail(call.id, "a view asks the host for nothing but its screen");
-                }
-                return;
-            }
+            _ => return Err("a view asks the host for nothing but its screen".to_string()),
         };
         if let Err(error) = result {
-            crate::dev_log(&format!("{}: {}: {error}", call.from, call.method));
+            crate::dev_log(&format!("{from}: {method}: {error}"));
         }
-        if !call.notification {
-            self.broker.host_reply(call.id, OK, vec![]);
-        }
+        Ok(vec![])
     }
 
     fn plugin_call(&mut self, call: HostCall) -> Result<()> {
@@ -1330,6 +1415,13 @@ impl Driver {
                     ));
                 }
                 self.presentations.push_back(presentation);
+                // The request of a view at the root of this waits for the
+                // user now. The broker tells its members (`held`) and
+                // nobody outside it: a view this process runs is told
+                // here, so that its own clock for that request stops.
+                if let Some(views) = self.views.as_mut() {
+                    views.held(call.root);
+                }
                 self.broker.host_reply(id, OK, vec![]);
             }
             DISMISS => {
