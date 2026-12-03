@@ -31,5 +31,5 @@ world = "impl"
 "host:http" = { path = "../../Host/plugin/http/wit/world.wit" }
 "transact:plugin" = { path = "../../../system/Transact/plugin/transact/wit/world.wit" }
 "permissions:plugin" = { path = "../../Permissions/plugin/wit/world.wit" }
-"tokens:plugin" = { path = "../../Tokens/plugin/wit/world.wit" }
+"tokens2:plugin" = { path = "../../Tokens2/plugin/wit/world.wit" }
 "nft:plugin" = { path = "../../Nft/plugin/wit/world.wit" }

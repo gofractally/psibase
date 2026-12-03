@@ -1360,3 +1360,81 @@ fn an_accounts_tokens_follow_the_nft_as_it_moves(chain: psibase::Chain) -> Resul
     assert_eq!(nfts(alice).getNft(hers).get()?.unwrap().owner, bob);
     Ok(())
 }
+
+// One account's activity: the movements in and out of ONE address of a
+// token, read from the index of addresses the package declares at install.
+// It is told to the address's trustee and its beneficiary, and to nobody
+// else; and it is never the account's other movements gone through.
+#[psibase::test_case(packages("Tokens2"))]
+fn one_accounts_activity_is_read_by_its_address(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (alice, bob, carol) = (account!("alice"), account!("bob"), account!("carol"));
+    for account in [alice, bob, carol] {
+        chain.new_account(account)?;
+    }
+    let a = Wrapper::push_from(&chain, alice);
+    let token = a.create(Precision::new(2).unwrap(), 100_000_000.into()).get()?;
+    let nft_id = Wrapper::push(&chain).getToken(token).get()?.unwrap().nft;
+    own(&chain, alice, nft_id)?;
+    a.mint(token, 1_000_000.into(), "".into()).get()?;
+    Wrapper::push_from(&chain, bob).setState(token, State::Accept as u8).get()?;
+    let memo = |text: &str| Memo::new(text.into()).unwrap();
+
+    // An account alice names herself: "savings", kept in the tag as text.
+    let tag: String = "savings".bytes().map(|b| format!("{b:02x}")).collect::<String>() + &"0".repeat(32 - 14);
+    let savings = Address { trustee: alice, beneficiary: alice, kind: kind::FIRST_FREE, tag: tag.clone() };
+    // An account bob keeps for alice (bob is its trustee): bob puts funds
+    // there himself, which lands whatever alice has said.
+    let kept = Address { trustee: bob, beneficiary: alice, kind: kind::FIRST_FREE, tag: String::new() };
+    let b = Wrapper::push_from(&chain, bob);
+
+    a.transfer(token, Address::own(alice), Address::own(bob), 5_000.into(), memo("to bob"), vec![], false).get()?;
+    a.transfer(token, Address::own(alice), savings.clone(), 300.into(), memo("save"), vec![], false).get()?;
+    b.transfer(token, Address::own(bob), kept.clone(), 70.into(), memo("kept for alice"), vec![], false).get()?;
+    a.transfer(token, Address::own(alice), savings.clone(), 200.into(), memo("save more"), vec![], false).get()?;
+    // All of it: an account made by putting funds into it gives them back
+    // only in full unless its holder offered it otherwise.
+    a.transfer(token, savings.clone(), Address::own(alice), 500.into(), memo("take out"), vec![], false).get()?;
+    chain.finish_block();
+
+    let ask = |asker: AccountNumber, args: &str| -> serde_json::Value {
+        let login = chain.login(asker, Wrapper::SERVICE).unwrap();
+        let query = format!("query {{ history({args}) {{ edges {{ node {{ memo }} }} }} }}");
+        chain.graphql_auth(Wrapper::SERVICE, &query, &login).unwrap()
+    };
+    let memos = |reply: &serde_json::Value| -> Vec<String> {
+        assert!(reply.get("errors").is_none(), "refused: {reply}");
+        reply["data"]["history"]["edges"].as_array().unwrap().iter().map(|e| e["node"]["memo"].as_str().unwrap().to_string()).collect()
+    };
+    let refused = |reply: &serde_json::Value| reply["errors"][0]["message"].as_str().unwrap_or_default().to_string();
+
+    // The account she named: its three movements and no other of hers.
+    let hers = format!(r#"user: "alice", tokenId: {token}, kind: {}, tag: "{tag}", last: 25"#, kind::FIRST_FREE);
+    assert_eq!(memos(&ask(alice, &hers)), ["save", "save more", "take out"]);
+    // A tag asked in capitals is the same tag.
+    let upper = format!(r#"user: "alice", tokenId: {token}, kind: {}, tag: "{}", last: 25"#, kind::FIRST_FREE, tag.to_uppercase());
+    assert_eq!(memos(&ask(alice, &upper)), ["save", "save more", "take out"]);
+    // Her own balance: what left it and what came to it, the mint among them.
+    let own_balance = format!(r#"user: "alice", tokenId: {token}, kind: 0, last: 25"#);
+    assert_eq!(memos(&ask(alice, &own_balance)), ["", "to bob", "save", "save more", "take out"]);
+    // What bob keeps for her: asked by her, and asked by bob as its trustee.
+    let for_her = format!(r#"user: "alice", tokenId: {token}, trustee: "bob", kind: {}, last: 25"#, kind::FIRST_FREE);
+    assert_eq!(memos(&ask(alice, &for_her)), ["kept for alice"]);
+    let by_trustee = format!(r#"user: "bob", tokenId: {token}, beneficiary: "alice", kind: {}, last: 25"#, kind::FIRST_FREE);
+    assert_eq!(memos(&ask(bob, &by_trustee)), ["kept for alice"]);
+    // A page of one is the newest, as for the whole history.
+    assert_eq!(memos(&ask(alice, &hers.replace("last: 25", "last: 1"))), ["take out"]);
+
+    // Nobody else: carol is neither of the address's two accounts, whether
+    // she asks as herself or names another user.
+    let as_carol = format!(r#"user: "carol", tokenId: {token}, trustee: "bob", beneficiary: "alice", kind: {}, last: 25"#, kind::FIRST_FREE);
+    assert!(refused(&ask(carol, &as_carol)).starts_with("permission denied"), "{}", ask(carol, &as_carol));
+    assert!(refused(&ask(carol, &hers)).starts_with("permission denied"), "{}", ask(carol, &hers));
+    // An address is of one token.
+    let no_token = format!(r#"user: "alice", kind: {}, tag: "{tag}", last: 25"#, kind::FIRST_FREE);
+    assert!(refused(&ask(alice, &no_token)).contains("give `tokenId`"));
+    // A tag is 32 hex digits, not a word.
+    let word = format!(r#"user: "alice", tokenId: {token}, kind: {}, tag: "savings", last: 25"#, kind::FIRST_FREE);
+    assert!(refused(&ask(alice, &word)).contains("32 hex digits"));
+    Ok(())
+}
+

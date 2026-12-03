@@ -62,6 +62,18 @@ interface! {
         fn shop_give_up(token: u32);
         /// The user's balances, as the wallet lets this app see them.
         fn shop_balances() -> Vec<String>;
+        /// As an app that sells: ONE transaction of two apps' actions.
+        /// This plugin opens it, asks the WALLET's plugin to add the
+        /// payment of `amount` of `token` from the user to `to` (an
+        /// account: its balance; or `trustee.beneficiary.type`: what the
+        /// trustee holds for the beneficiary) if the user lets it
+        /// (`request_payment`: the wallet builds its own action, this
+        /// plugin never does), adds `method` of its OWN service with
+        /// `data`, and submits. `standing`: it also asks to do the like in
+        /// future without asking (2 a payment, 5 in any 30 days). `back`:
+        /// where a page would have the user return (a terminal view gives
+        /// none). "paid <transaction>", or "declined": nothing was sent.
+        fn shop_buy(token: u32, amount: String, to: String, memo: String, method: String, data: Vec<u8>, standing: bool, back: String) -> String;
         /// Emits `echoed(text, times)` to this app's views.
         fn shout(text: String, times: u32);
         /// Tries to reach the vault, which no module may: what came back.
@@ -187,6 +199,33 @@ impl ApiHandler for Echo {
     async fn shop_balances(&self) -> Result<Vec<String>> {
         let page = wallet().balances_of_user(pcp::Page::first(20)).await?;
         Ok(page.nodes().map(|b| format!("{} {}", b.balance, if b.symbol.is_empty() { format!("#{}", b.token_id) } else { b.symbol.to_uppercase() })).collect())
+    }
+    async fn shop_buy(&self, token: u32, amount: String, to: String, memo: String, method: String, data: Vec<u8>, standing: bool, back: String) -> Result<String> {
+        use tokens2_client_api::{Address, Limits};
+        let to = match to.split('.').collect::<Vec<_>>().as_slice() {
+            [account] => Address::own(*account),
+            [trustee, beneficiary, kind] => Address::held(*trustee, *beneficiary, kind.parse().map_err(|_| pcp::Error::new("a type is a number"))?),
+            _ => return Err(pcp::Error::new("to: an account, or trustee.beneficiary.type")),
+        };
+        let standing = standing.then(|| Limits { each: "2".to_string(), total: "5".to_string(), days: 30 });
+        let tx = host::open_transaction().await?;
+        // The wallet's answer: it added its action (true), the user said no
+        // (false), or the user has to decide first (`needs-user`: where a
+        // view can be shown the client holds this call meanwhile and the
+        // answer that comes is the one after the decision).
+        match wallet().request_payment(tx.handle(), token, amount, Address::default(), to, memo, standing, back).await {
+            Ok(true) => {}
+            Ok(false) => {
+                tx.drop().await?;
+                return Ok("declined".to_string());
+            }
+            Err(error) => {
+                let _ = tx.drop().await;
+                return Err(error);
+            }
+        }
+        tx.add(method, data).await?;
+        Ok(format!("paid {}", tx.submit().await?.id))
     }
     async fn poke_vault(&self) -> Result<String> {
         match Remote::to("vault").call_raw("sign", vec![0; 32]).await {

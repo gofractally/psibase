@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <deque>
@@ -20,8 +21,14 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <string>
+#include <utility>
 #include <variant>
 #include <vector>
+
+#include <limits.h>
+#include <poll.h>
+#include <unistd.h>
 
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/post.hpp>
@@ -271,6 +278,16 @@ namespace psibase::net
                 [this, data = std::vector(data.begin(), data.end())]
                 {
                    auto state = self->_state;
+                   // Not held back while this producer may not sign
+                   // (may_sign_now): what goes out here is a service's
+                   // data for the other producers (a transaction that is
+                   // forwarded to them), signed so that they know which
+                   // producer's node sent it. It is no statement about
+                   // the chain: nothing a producer signed before can
+                   // contradict it, no threshold counts it, and the
+                   // record holds nothing about it. Holding it back
+                   // would only lose the transactions this node was
+                   // given during the wait.
                    if (state == producer_state::leader || state == producer_state::follower ||
                        state == producer_state::candidate)
                    {
@@ -363,8 +380,19 @@ namespace psibase::net
       // Wakes the node when the wait is over. Only that: the time is
       // _record_now's (on_record_timer).
       Timer _record_timer;
-      static constexpr std::chrono::seconds missing_record_wait_min{300};
-      static constexpr std::chrono::seconds missing_record_wait_max{600};
+      // The bounds of the draw. These are the defaults; psinode sets the
+      // members below from its options consensus-record-wait-min and
+      // consensus-record-wait-max (config file or command line), and warns
+      // when the maximum is set below the default minimum: a wait that
+      // short, or none (0), lets a producer that lost its record sign
+      // before what it signed earlier is decided, at every start, which
+      // is what the override is kept out of the config file to prevent.
+      static constexpr std::chrono::seconds missing_record_wait_min =
+          default_missing_record_wait_min;
+      static constexpr std::chrono::seconds missing_record_wait_max =
+          default_missing_record_wait_max;
+      static constexpr const char* record_wait_min_option = "consensus-record-wait-min";
+      static constexpr const char* record_wait_max_option = "consensus-record-wait-max";
       std::chrono::milliseconds             _missing_record_wait_min = missing_record_wait_min;
       std::chrono::milliseconds             _missing_record_wait_max = missing_record_wait_max;
       // (a member so that a test can choose the draw)
@@ -389,9 +417,90 @@ namespace psibase::net
       // the record of `self` read back. It cannot be while the node has no
       // chain (resolve_record_chain).
       bool _record_applied = false;
-      // Set by push_boot while it hands the chain it has just made to the
-      // record: the one case without a wait.
+      // Set by push_boot when it hands the chain it has just made to the
+      // record: the one case without a wait. It stays set until the record
+      // of the name that booted the chain has been applied (or the node is
+      // given another name): if the file could not be matched to the new
+      // chain at that moment (resolve_record_chain), the next attempt is
+      // still that of the node that made the chain, see push_boot.
       bool _booting_chain = false;
+      // ---- The wait is visible ----
+      //
+      // A producer that waits looks hung: it is up, it syncs, and it
+      // signs nothing for minutes. So the operator is told, three ways:
+      // - When the wait starts: the warning in the log (how long, until
+      //   when, why, and the option that ends it), and the same text once
+      //   on standard error, written directly and not through the logger
+      //   (_record_notice). A logger configuration that has no console
+      //   sink, or one that passes errors only, must not hide the one
+      //   message whose absence looks like a hang. That write is made on
+      //   the node's thread and must never hold it: standard error can be
+      //   a pipe that nobody reads. So it is written only as far as it
+      //   can be without blocking (poll with no timeout before each
+      //   piece, and no piece larger than PIPE_BUF, which a pipe that
+      //   poll calls writable takes whole); what does not fit is dropped,
+      //   and the log has the message in any case. The descriptor is not
+      //   made non-blocking: that flag belongs to the open file, which
+      //   other writers and other processes share.
+      // - About once a minute while it waits: a short line in the log
+      //   with the seconds left (wait_for_record, which the timer runs:
+      //   nothing of this is on the path of a signature).
+      // - When it ends: one line (save_consensus_record).
+      // The node's status says so too (_on_record_waiting; in psinode the
+      // "consensus-record-wait" condition of /native/admin/status).
+      // All of it stops when the node no longer waits: the wait ended,
+      // the node was given another name, or it is shutting down.
+      std::function<void(const std::string&)> _record_notice = [](const std::string& text)
+      { write_record_notice(STDERR_FILENO, text); };
+      static void write_record_notice(int out, const std::string& text)
+      {
+         std::string line = "psinode: " + text + "\n";
+         std::size_t done = 0;
+         while (done < line.size())
+         {
+            struct pollfd fd = {.fd = out, .events = POLLOUT, .revents = 0};
+            auto          ready = ::poll(&fd, 1, 0);
+            if (ready < 0 && errno == EINTR)
+               continue;
+            // (not writable now, or closed: the rest is dropped)
+            if (ready <= 0 || (fd.revents & (POLLOUT | POLLERR | POLLHUP | POLLNVAL)) != POLLOUT)
+               break;
+            auto n = ::write(out, line.data() + done,
+                             std::min<std::size_t>(line.size() - done, PIPE_BUF));
+            if (n < 0 && errno == EINTR)
+               continue;
+            if (n <= 0)
+               break;
+            done += n;
+         }
+      }
+      // (a test can listen to the reminders)
+      std::function<void(const std::string&)> _record_reminder;
+      // Told when the node starts and stops waiting
+      std::function<void(bool)> _on_record_waiting;
+      bool                      _record_waiting_told = false;
+      // When the wait was last mentioned
+      record_clock::time_point              _record_reminded = {};
+      static constexpr std::chrono::seconds record_reminder_interval{60};
+      void tell_record_waiting(bool waiting)
+      {
+         if (waiting != _record_waiting_told)
+         {
+            _record_waiting_told = waiting;
+            if (_on_record_waiting)
+               _on_record_waiting(waiting);
+         }
+      }
+      bool record_waiting() const { return !!_abstain_until; }
+      // Whether the last attempt to write the record failed. Nothing is
+      // signed then (save_consensus_record tries again each time).
+      bool _record_failed = false;
+      // A store that keeps failing is reported once, and then once a
+      // minute: every message that asks for a signature tries again, and
+      // a line for each would bury the log.
+      std::optional<record_clock::time_point> _record_error_at;
+      std::size_t                             _record_errors_held = 0;
+      static constexpr std::chrono::seconds   record_error_interval{60};
 
       producer_state _state = producer_state::unknown;
       // Counts the total number of times block production has been stopped.
@@ -717,7 +826,28 @@ namespace psibase::net
                 {
                    auto fn       = chain().snapshot_builder(state);
                    auto checksum = fn();
-                   if (auto sig = chain().on_state_checksum(state->blockId(), checksum, self))
+                   // The signature of a state checksum is not a consensus
+                   // promise and the record holds nothing about it: it
+                   // says "the state of this irreversible block has this
+                   // hash", which is computed, not chosen. A producer
+                   // that forgot everything signs the same hash again.
+                   // Two different hashes for one block from one honest
+                   // producer take a database that computed a wrong state
+                   // in one of its lives (a disk that was failing before
+                   // it was lost is such a case) or a chain that already
+                   // has two irreversible blocks at one height. A snapshot
+                   // is accepted on the signatures of f+1 producers
+                   // (ForkDb::verifySnapshotSignatures), so one such
+                   // signature beside f Byzantine ones verifies a false
+                   // state for a node that loads it. That is conceivable,
+                   // so the rule is kept whole: a producer that may not
+                   // sign now (it waits to start its record, or cannot
+                   // write it) does not sign this either. The checksum is
+                   // still computed and kept, and the others' signatures
+                   // are still collected; only this node's is missing for
+                   // the snapshots that fall into the wait.
+                   if (auto sig = chain().on_state_checksum(state->blockId(), checksum,
+                                                            state_checksum_signer()))
                    {
                       network().multicast(
                           state->blockId(),
@@ -790,11 +920,53 @@ namespace psibase::net
          }
          catch (std::exception& e)
          {
-            PSIBASE_LOG(logger, error)
-                << "Cannot match the consensus record to the chain, nothing is signed: "
-                << e.what();
+            _record_failed = true;
+            if (record_error_due())
+            {
+               PSIBASE_LOG(logger, error)
+                   << "Cannot match the consensus record to the chain, nothing is signed: "
+                   << e.what() << record_errors_held();
+            }
             return false;
          }
+      }
+
+      // Whether a failure of the record is to be reported now: the first
+      // one, and then one a minute (on the clock of the wait).
+      bool record_error_due()
+      {
+         auto now = _record_now();
+         if (_record_error_at && now - *_record_error_at < record_error_interval)
+         {
+            ++_record_errors_held;
+            return false;
+         }
+         _record_error_at = now;
+         return true;
+      }
+      // What a report says about the failures since the last one
+      std::string record_errors_held()
+      {
+         auto held           = _record_errors_held;
+         _record_errors_held = 0;
+         return held == 0 ? std::string()
+                          : " (failed " + std::to_string(held) +
+                                " more time(s) since this was last reported)";
+      }
+      void record_works()
+      {
+         if (_record_failed)
+         {
+            PSIBASE_LOG(logger, info)
+                << "The consensus record can be written again"
+                << (_record_errors_held == 0
+                        ? std::string()
+                        : " (" + std::to_string(_record_errors_held) +
+                              " failure(s) were not reported)");
+         }
+         _record_failed      = false;
+         _record_errors_held = 0;
+         _record_error_at.reset();
       }
 
       void restore_record_of_self(const ConsensusRecord& record)
@@ -820,6 +992,8 @@ namespace psibase::net
       {
          _record_applied = true;
          bool at_start   = _skip_record_wait && _name_from_start;
+         // (the word of push_boot is used once, here)
+         bool booted    = std::exchange(_booting_chain, false);
          if (auto* record = _consensus_record->find(self))
          {
             restore_record_of_self(*record);
@@ -830,7 +1004,7 @@ namespace psibase::net
                    << " has a consensus record: there is no wait to skip, and the record holds";
             }
          }
-         else if (_booting_chain)
+         else if (booted)
          {
             PSIBASE_LOG(logger, info)
                 << "New consensus record for " << self.str()
@@ -877,17 +1051,34 @@ namespace psibase::net
                auto end       = std::chrono::floor<std::chrono::seconds>(
                    std::chrono::system_clock::now() +
                    std::chrono::duration_cast<std::chrono::system_clock::duration>(left));
-               PSIBASE_LOG(logger, warning)
-                   << "No consensus record for " << self.str()
-                   << " on this chain: what it signed before, if anything, is not known. It "
-                      "signs nothing for another "
-                   << std::chrono::duration_cast<std::chrono::seconds>(left).count()
-                   << " s, until about " << std::format("{:%FT%TZ}", end) << " ("
-                   << std::chrono::duration_cast<std::chrono::seconds>(*_record_wait).count()
-                   << " s after it took the name), and then starts a record. If this producer "
-                      "has signed nothing that is still undecided and the node was started "
-                      "with this name, restart it with "
-                   << skip_record_wait_option << " to end the wait";
+               std::string text =
+                   "No consensus record for " + self.str() +
+                   " on this chain: what it signed before, if anything, is not known. It "
+                   "signs nothing for another " +
+                   std::to_string(
+                       std::chrono::duration_cast<std::chrono::seconds>(left).count()) +
+                   " s, until about " + std::format("{:%FT%TZ}", end) + " (" +
+                   std::to_string(
+                       std::chrono::duration_cast<std::chrono::seconds>(*_record_wait).count()) +
+                   " s after it took the name), and then starts a record. If this producer "
+                   "has signed nothing that is still undecided and the node was started "
+                   "with this name, restart it with " +
+                   skip_record_wait_option +
+                   " to end the wait. (The wait is drawn between " +
+                   std::to_string(std::chrono::duration_cast<std::chrono::seconds>(
+                                      _missing_record_wait_min)
+                                      .count()) +
+                   " and " +
+                   std::to_string(std::chrono::duration_cast<std::chrono::seconds>(
+                                      _missing_record_wait_max)
+                                      .count()) +
+                   " s: " + record_wait_min_option + ", " + record_wait_max_option + ")";
+               PSIBASE_LOG(logger, warning) << text;
+               // (see "The wait is visible")
+               if (_record_notice)
+                  _record_notice(text);
+               _record_reminded = now;
+               tell_record_waiting(true);
                wait_for_record();
             }
          }
@@ -905,13 +1096,33 @@ namespace psibase::net
          _record_timer.async_wait(
              [this](const std::error_code& ec)
              {
-                if (ec)
+                if (ec || _state == producer_state::shutdown)
                    return;
                 // (The wait can also have been found over by something
                 // that wanted to sign, save_consensus_record: what follows
                 // the wait is done here in both cases.)
                 if (_abstain_until && _record_now() < *_abstain_until)
+                {
+                   // About once a minute: it still waits, and for how long
+                   auto now = _record_now();
+                   if (now - _record_reminded >= record_reminder_interval)
+                   {
+                      _record_reminded = now;
+                      std::string text =
+                          "Still waiting to start the consensus record of " + self.str() +
+                          ": it signs nothing for another " +
+                          std::to_string(std::chrono::duration_cast<std::chrono::seconds>(
+                                             *_abstain_until - now)
+                                             .count()) +
+                          " s. Restarting the node with " + skip_record_wait_option +
+                          " ends the wait (only if this producer has signed nothing that is "
+                          "still undecided)";
+                      PSIBASE_LOG(logger, warning) << text;
+                      if (_record_reminder)
+                         _record_reminder(text);
+                   }
                    wait_for_record();
+                }
                 else
                    consensus().on_record_wait_over();
              });
@@ -934,6 +1145,8 @@ namespace psibase::net
          _abstain_until.reset();
          _record_timer.cancel();
          _record_applied = false;
+         // (a name that waits says so again, apply_consensus_record)
+         tell_record_waiting(false);
          if (!_consensus_record || self == null_producer)
             return;
          if (!match_consensus_record() && _consensus_record->chainId() != Checksum256{})
@@ -989,8 +1202,10 @@ namespace psibase::net
             if (_record_now() < *_abstain_until)
                return false;
             _abstain_until.reset();
-            PSIBASE_LOG(logger, info)
-                << "The wait is over: starting a consensus record for " << self.str();
+            tell_record_waiting(false);
+            PSIBASE_LOG(logger, warning)
+                << "The wait is over: starting a consensus record for " << self.str()
+                << ", which signs as " << self.str() << " from now on";
          }
          ConsensusRecord record{.producer = self, .term = current_term};
          consensus().fill_consensus_record(record);
@@ -999,20 +1214,51 @@ namespace psibase::net
             // Nothing recorded is ever taken back
             record.term = std::max(record.term, _saved_record->term);
             if (*_saved_record == record)
+            {
+               // (After a failure this is reached when the file could
+               // not be matched to the chain and now could, and the
+               // record read back is the state: nothing to write.)
+               record_works();
                return true;
+            }
          }
          try
          {
             _consensus_record->store(record);
             _saved_record = std::move(record);
+            record_works();
             return true;
          }
          catch (std::exception& e)
          {
-            PSIBASE_LOG(logger, error)
-                << "Cannot record consensus state, nothing is signed: " << e.what();
+            _record_failed = true;
+            if (record_error_due())
+            {
+               PSIBASE_LOG(logger, error)
+                   << "Cannot record consensus state, nothing is signed: " << e.what()
+                   << record_errors_held();
+            }
             return false;
          }
+      }
+
+      // Whether this producer may sign now, without trying to write
+      // anything: not while it waits to start its record, and not after a
+      // write of the record that failed (until one works again). For what
+      // is signed outside the consensus messages and changes nothing in
+      // the record (the state checksum of a snapshot, load_producers);
+      // everything else asks save_consensus_record, which also writes.
+      bool may_sign_now() const
+      {
+         if (!_consensus_record || self == null_producer)
+            return true;
+         return _record_applied && !_abstain_until && !_record_failed;
+      }
+      // The producer that state checksums are signed as: none while this
+      // one may not sign (the commit callback in load_producers says why)
+      producer_id state_checksum_signer() const
+      {
+         return may_sign_now() ? self : null_producer;
       }
 
       // A leader that may not sign (save_consensus_record) stops leading:
@@ -1067,6 +1313,8 @@ namespace psibase::net
             _name_taken      = _record_now();
             _name_from_start = !active_producers[0];
             _record_wait.reset();
+            // (another name did not boot the chain)
+            _booting_chain = false;
             // If set_producer_id is called before load_producers, active_producers
             // may not be initialized yet.
             if (active_producers[0])
@@ -1185,6 +1433,25 @@ namespace psibase::net
                    // (in BFT a second block of a view at one height is what
                    // a prepare must never be given for). Nothing is produced
                    // by a producer that may not sign.
+                   //
+                   // The gap that remains. This save, before finish_block,
+                   // records the state from before the block: usually
+                   // there is nothing new in it and it writes nothing. So
+                   // a store that has begun to fail is first discovered
+                   // by the save after block B exists (below, and in
+                   // do_prepare): B goes out (on_fork_switch) without this
+                   // producer's prepare, and then the leader stands down.
+                   // The record does not say that B was produced. A second
+                   // BLOCK of this view at B's height (not a second
+                   // prepare: none was signed for B) then takes all of:
+                   // that failed store, which only a sync that fails
+                   // (database-sync flush or full) or a record that no
+                   // longer fits its file can cause once the file exists;
+                   // a restart with a database that has lost B; and the
+                   // view still being this producer's. Recording "about to
+                   // produce at this height" before finish_block would
+                   // close it, at the price of one more update of the
+                   // record for every block.
                    if (!save_consensus_record())
                    {
                       stand_down();
@@ -1339,9 +1606,26 @@ namespace psibase::net
                   // Nothing was signed on this chain before, by this name
                   // or any other, so the record of `self` starts now, with
                   // no wait. This is the only place that says so.
-                  _booting_chain = true;
-                  match_consensus_record();
-                  _booting_chain = false;
+                  //
+                  // match_consensus_record can fail here, in one way: the
+                  // directory holds a record file of another chain and it
+                  // cannot be renamed (resolve_record_chain; a file that
+                  // names no chain, or no file, cannot fail). Then nothing
+                  // is signed until that is put right, and it is said
+                  // loudly: the node has a chain that only it can extend.
+                  // _booting_chain stays set for that later attempt, so
+                  // the node does not then wait on its own new chain as if
+                  // it had learned it. (apply_consensus_record clears it.)
+                  _booting_chain = !!_consensus_record;
+                  if (!match_consensus_record())
+                  {
+                     PSIBASE_LOG(logger, error)
+                         << "This node has booted the chain, but its consensus record file "
+                         << _consensus_record->path().string()
+                         << " could not be made this chain's (see the error above): " << self.str()
+                         << " signs nothing and produces no block until the file can be "
+                            "renamed or is moved away";
+                  }
                   consensus().set_producers({b->producers, b->nextProducers});
                   consensus().on_accept_block(b);
                   consensus().on_fork_switch(&b->info.header);

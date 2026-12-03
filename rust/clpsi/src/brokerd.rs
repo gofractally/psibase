@@ -21,10 +21,23 @@
 //! sends only input (`key`, `mouse`, `resize`, `bye`): never an envelope,
 //! and who sent a record is the connection it came on, never a field.
 //!
-//! STAGE 1 (this file as it is): the process hosts ONE terminal at a time,
-//! with today's `tui::App` moved here whole. A second terminal while one
-//! is attached is told `busy` and runs as it did before this file (a
-//! broker of its own: step A's "second view").
+//! STAGE 2b (this file as it is): the process hosts EVERY terminal of its
+//! user at once. There is one driver (one broker, one instance of each
+//! plugin, one event socket, one vault client) and, per attached
+//! terminal, a `tui::App` (what is in front, its sign-in screen, its
+//! notice) and that terminal's own part of the driver
+//! ([`crate::driver::Terminal`]: its screen, its questions, its `--yes`,
+//! passphrase and `--at-least-block`). A terminal's VIEWS are run by this
+//! process outside the broker ([`crate::views`]: a set per terminal). The
+//! loop steps the driver ONCE and then lets each terminal act.
+//!
+//! Whose a question, a passphrase prompt or a presented view is: the
+//! terminal whose view made the request that led to it, and nobody
+//! else's (`Driver::whose`). What no terminal's view asked for is
+//! declined; it is never put before whoever happens to be attached.
+//!
+//! Nobody is told `busy` any more. (An older broker process says it; a
+//! terminal that hears it runs in its own process, as before.)
 
 use crate::driver::{Driver, Unattended};
 use crate::screen::{Cell, Grid};
@@ -408,8 +421,9 @@ enum In {
     Gone,
 }
 
-/// The terminal that is attached: today's `App` (which owns the driver
-/// while it lasts), and the way back to its process.
+/// A terminal that is attached: its session (`App`, which is lent the
+/// process's one driver for each thing it does), and the way back to its
+/// process.
 struct Seat {
     app: App,
     connection: u64,
@@ -455,6 +469,9 @@ pub async fn serve(driver: Driver, dir: PathBuf, settings: Vec<Setting>, network
     if driver.user.is_empty() {
         bail!("a broker process is a user's: nobody is signed in on this home");
     }
+    // A terminal's views are this process's to run, never the broker's.
+    let mut driver = driver;
+    driver.run_views_outside();
     std::fs::create_dir_all(&dir)?;
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
     // The user's lock: one broker process, whoever else was started too.
@@ -504,10 +521,15 @@ pub async fn serve(driver: Driver, dir: PathBuf, settings: Vec<Setting>, network
     }
 
     let (inbox, mut records) = mpsc::unbounded_channel::<(u64, In)>();
-    let mut waiting: Option<Driver> = Some(driver);
-    let mut seat: Option<Seat> = None;
+    // The terminals that are attached, by their connection's number (which
+    // is also their number in the driver: `Driver::attach`).
+    let mut seats: std::collections::BTreeMap<u64, Seat> = std::collections::BTreeMap::new();
     let mut alone_since = Instant::now();
     let mut connections = 0u64;
+    // A terminal of this process ended the home's session (it signed in
+    // as another, or out, or followed such a change): the process was
+    // that session's, and ends with its last terminal, with no grace.
+    let mut session_over = false;
     let tick = Duration::from_millis(250);
 
     enum Event {
@@ -516,24 +538,22 @@ pub async fn serve(driver: Driver, dir: PathBuf, settings: Vec<Setting>, network
         From(u64, In),
     }
     'serve: loop {
-        let event = match (seat.as_mut(), waiting.as_mut()) {
-            (Some(seat), _) => tokio::select! {
-                _ = seat.app.step(tick) => Event::Tick,
-                accepted = listener.accept() => match accepted { Ok((stream, _)) => Event::Accepted(stream), Err(_) => Event::Tick },
-                Some((connection, record)) = records.recv() => Event::From(connection, record),
-            },
-            (None, Some(driver)) => {
+        let limit = match seats.is_empty() {
+            false => tick,
+            true => {
                 let left = grace.saturating_sub(alone_since.elapsed());
-                if left.is_zero() {
+                if left.is_zero() || session_over {
                     break 'serve;
                 }
-                tokio::select! {
-                    _ = driver.step(tick.min(left)) => Event::Tick,
-                    accepted = listener.accept() => match accepted { Ok((stream, _)) => Event::Accepted(stream), Err(_) => Event::Tick },
-                    Some((connection, record)) = records.recv() => Event::From(connection, record),
-                }
+                tick.min(left)
             }
-            (None, None) => break 'serve,
+        };
+        // The driver is stepped ONCE, whoever is attached; then each
+        // terminal acts on what came up for it (below).
+        let event = tokio::select! {
+            _ = driver.step(limit) => Event::Tick,
+            accepted = listener.accept() => match accepted { Ok((stream, _)) => Event::Accepted(stream), Err(_) => Event::Tick },
+            Some((connection, record)) = records.recv() => Event::From(connection, record),
         };
         match event {
             Event::Tick => {}
@@ -556,8 +576,10 @@ pub async fn serve(driver: Driver, dir: PathBuf, settings: Vec<Setting>, network
                     continue;
                 }
                 if first.kind == kind::STOP {
-                    if let Some(seat) = seat.take() {
+                    for seat in seats.values() {
                         let _ = seat.out.send(refuse(ended::FAILED, "the broker process was stopped (`clpsi broker stop`)".to_string()));
+                    }
+                    if !seats.is_empty() {
                         tokio::time::sleep(Duration::from_millis(50)).await;
                     }
                     let _ = write.write_all(&bare(kind::ENDED)).await;
@@ -576,7 +598,7 @@ pub async fn serve(driver: Driver, dir: PathBuf, settings: Vec<Setting>, network
                     continue;
                 }
                 if let Some(name) = differing(&settings, &hello.settings) {
-                    if seat.is_some() {
+                    if !seats.is_empty() {
                         let why = format!("the broker process of this user runs with another `{name}`, and a terminal is attached to it: leave that terminal, or use --private");
                         let _ = write.write_all(&refuse(ended::REFUSED, why)).await;
                         continue;
@@ -587,45 +609,32 @@ pub async fn serve(driver: Driver, dir: PathBuf, settings: Vec<Setting>, network
                     let _ = write.write_all(&refuse(ended::RESTART, name)).await;
                     break 'serve;
                 }
-                if seat.is_some() {
-                    let _ = write.write_all(&refuse(ended::BUSY, String::new())).await;
-                    continue;
-                }
-                let Some(mut driver) = waiting.take() else { continue };
-                driver.unattended = hello.yes.then_some(Unattended { approve: true });
-                driver.passphrase = hello.passphrase.clone();
-                driver.kept = hello.lent();
-                driver.at_least = hello.at_least;
-                // (One terminal: what is the process's is this terminal's.)
-                match hello.headless {
-                    true => std::env::set_var("CLPSI_NO_BROWSER", "1"),
-                    false => std::env::remove_var("CLPSI_NO_BROWSER"),
-                }
-                let available: Vec<String> = match &hello.app {
-                    Some(_) => Vec::new(),
-                    None => driver.apps.candidates().into_iter().filter(|app| driver.apps.has_view(app)).collect(),
-                };
                 connections += 1;
-                let mut app = App::new(driver, hello.app.is_some(), available, &network, (hello.cols, hello.rows));
-                match app.first(hello.app.as_deref()) {
+                let number = connections;
+                let mut app = terminal_of(&mut driver, number, &hello, &network);
+                match app.first(&mut driver, hello.app.as_deref()) {
                     Ok(()) => {
-                        let out = serve_connection(connections, read, write, inbox.clone());
-                        seat = Some(Seat { app, connection: connections, out, shown: None, input: 0, answered: None });
+                        crate::dev_log(&format!("the broker process: terminal {number} attached ({} now)", seats.len() + 1));
+                        let out = serve_connection(number, read, write, inbox.clone());
+                        seats.insert(number, Seat { app, connection: number, out, shown: None, input: 0, answered: None });
                     }
                     Err(error) => {
                         // The app this terminal asked for does not open:
                         // the terminal is told why, in words, and has gone.
-                        // The process and its plugins stay for the next one
-                        // (the grace counts from here).
+                        // The process, its plugins and its other terminals
+                        // stay (alone, the grace counts from here).
                         crate::dev_log(&format!("the broker process: a terminal's first app did not open: {error:#}"));
                         let _ = write.write_all(&refuse(ended::FAILED, format!("{error:#}"))).await;
-                        waiting = Some(app.leave());
-                        alone_since = Instant::now();
+                        app.leave(&mut driver);
+                        if seats.is_empty() {
+                            alone_since = Instant::now();
+                        }
                     }
                 }
             }
             Event::From(connection, record) => {
-                let Some(current) = seat.as_mut().filter(|seat| seat.connection == connection) else { continue };
+                // Who sent a record is the connection it came on.
+                let Some(current) = seats.get_mut(&connection) else { continue };
                 let mut gone = false;
                 match record {
                     In::Gone => gone = true,
@@ -633,17 +642,17 @@ pub async fn serve(driver: Driver, dir: PathBuf, settings: Vec<Setting>, network
                         match record.kind.as_str() {
                             kind::KEY => {
                                 if let Ok(key) = psio::from_pssz::<Key>(&record.body) {
-                                    current.app.key(key);
+                                    current.app.key(&mut driver, key);
                                 }
                             }
                             kind::MOUSE => {
                                 if let Ok(mouse) = psio::from_pssz::<MouseIn>(&record.body) {
-                                    current.app.mouse(&mouse.kind, mouse.x, mouse.y);
+                                    current.app.mouse(&mut driver, &mouse.kind, mouse.x, mouse.y);
                                 }
                             }
                             kind::RESIZE => {
                                 if let Ok(size) = psio::from_pssz::<Size>(&record.body) {
-                                    current.app.resize((size.cols, size.rows));
+                                    current.app.resize(&mut driver, (size.cols, size.rows));
                                 }
                             }
                             // What the terminal keeps for the key this
@@ -651,7 +660,7 @@ pub async fn serve(driver: Driver, dir: PathBuf, settings: Vec<Setting>, network
                             // once, and dropped (it is held nowhere).
                             kind::LEND => {
                                 if let Ok(loan) = psio::from_pssz::<Loan>(&record.body) {
-                                    current.app.lent(&loan.name, &loan.passphrases);
+                                    current.app.lent(&driver, &loan.name, &loan.passphrases);
                                 }
                             }
                             kind::BYE => gone = true,
@@ -662,55 +671,103 @@ pub async fn serve(driver: Driver, dir: PathBuf, settings: Vec<Setting>, network
                     }
                 }
                 if gone {
-                    let seat = seat.take().unwrap();
-                    waiting = Some(seat.app.leave());
-                    alone_since = Instant::now();
+                    let seat = seats.remove(&connection).unwrap();
+                    seat.app.leave(&mut driver);
+                    crate::dev_log(&format!("the broker process: terminal {connection} left ({} now)", seats.len()));
+                    if seats.is_empty() {
+                        alone_since = Instant::now();
+                    }
                 }
             }
         }
-        // What the attached terminal is shown, or how its time here ended.
-        let Some(current) = seat.as_mut() else { continue };
-        if current.app.driver.quit {
-            let seat = seat.take().unwrap();
-            let mut app = seat.app;
-            let outcome = match (app.driver.followed.take(), app.driver.switch.take()) {
-                (Some(why), _) => Ended { outcome: ended::FOLLOW.to_string(), why, ..Ended::default() },
-                (None, Some(account)) => Ended {
-                    outcome: ended::SWITCH.to_string(),
-                    account,
-                    then: crate::signin::take_then(),
-                    kept: crate::signin::take_lent_used().then_some(true),
-                    ..Ended::default()
-                },
-                (None, None) => Ended { outcome: ended::QUIT.to_string(), ..Ended::default() },
-            };
-            let _ = seat.out.send(packed(kind::FRAME, &frame_of(&app.grid(), seat.input)));
-            let _ = seat.out.send(packed(kind::ENDED, &outcome));
-            if outcome.outcome != ended::QUIT {
-                // The home's session is another now: this process was its.
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                break 'serve;
+        // Another process changed the home's session: every terminal says
+        // so (the driver says it once), and each goes on when its person does.
+        if !seats.is_empty() {
+            if let Some((what, how)) = driver.session_moved() {
+                for seat in seats.values_mut() {
+                    seat.app.moved(what.clone(), how.clone());
+                }
             }
-            waiting = Some(app.leave());
-            alone_since = Instant::now();
-            continue;
         }
-        // The user chose another account of the vault, and its key is
-        // locked: the terminal is asked for what it keeps for that key.
-        if let Some(name) = current.app.wants_key() {
-            let _ = current.out.send(packed(kind::WANT, &name));
+        // Each terminal acts on what came up for it: one's key may have
+        // changed what another shows (a plugin's event goes to every
+        // terminal's view of the app).
+        for number in seats.keys().copied().collect::<Vec<_>>() {
+            if let Some(seat) = seats.get_mut(&number) {
+                seat.app.after(&mut driver).await;
+            }
         }
-        let grid = current.app.grid();
-        if current.shown.as_ref() != Some(&grid) || current.answered != Some(current.input) {
-            let _ = current.out.send(packed(kind::FRAME, &frame_of(&grid, current.input)));
-            current.shown = Some(grid);
-            current.answered = Some(current.input);
+        // What each terminal is shown, or how its time here ended.
+        for number in seats.keys().copied().collect::<Vec<_>>() {
+            let Some(current) = seats.get_mut(&number) else { continue };
+            // Its person chose another account of the vault, and its key
+            // is locked: THIS terminal is asked for what it keeps for that
+            // key (its answer goes to its own sign-in screen: `lend`).
+            if let Some(name) = current.app.wants_key() {
+                let _ = current.out.send(packed(kind::WANT, &name));
+            }
+            if current.app.over(&driver) {
+                let mut seat = seats.remove(&number).unwrap();
+                let terminal = driver.terminal(number);
+                let outcome = match (terminal.followed.take(), terminal.switch.take()) {
+                    (Some(why), _) => Ended { outcome: ended::FOLLOW.to_string(), why, ..Ended::default() },
+                    (None, Some(account)) => {
+                        // What THIS terminal's sign-in screen came to.
+                        let signed = seat.app.signed.take().unwrap_or_default();
+                        Ended { outcome: ended::SWITCH.to_string(), account, then: signed.then, kept: signed.lent_used.then_some(true), ..Ended::default() }
+                    }
+                    (None, None) => Ended { outcome: ended::QUIT.to_string(), ..Ended::default() },
+                };
+                let _ = seat.out.send(packed(kind::FRAME, &frame_of(&seat.app.grid(&driver), seat.input)));
+                let _ = seat.out.send(packed(kind::ENDED, &outcome));
+                if outcome.outcome != ended::QUIT {
+                    // The home's session is another now, or is about to
+                    // be: this process was its. The terminals that are
+                    // still attached are told by the home (the notice
+                    // above, within a second) and leave when their person
+                    // says; the process ends with the last of them.
+                    session_over = true;
+                    if seats.is_empty() {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                }
+                seat.app.leave(&mut driver);
+                crate::dev_log(&format!("the broker process: terminal {number} ended ({}; {} now)", outcome.outcome, seats.len()));
+                if seats.is_empty() {
+                    alone_since = Instant::now();
+                }
+                continue;
+            }
+            let grid = current.app.grid(&driver);
+            if current.shown.as_ref() != Some(&grid) || current.answered != Some(current.input) {
+                let _ = current.out.send(packed(kind::FRAME, &frame_of(&grid, current.input)));
+                current.shown = Some(grid);
+                current.answered = Some(current.input);
+            }
         }
     }
     let _ = std::fs::remove_file(&path);
     crate::dev_log("the broker process ended");
     drop(lock);
     Ok(())
+}
+
+/// A terminal attaches as the driver's terminal `number`: what its hello
+/// says is ITS OWN, kept with its number and used for nothing of
+/// another's. What its person gave beforehand (`--yes`, the passphrase,
+/// `--at-least-block`) and what it lent of the passphrases clpsi keeps are
+/// that terminal's in the driver; its word on a browser (`headless`) is
+/// its session's, and goes from there to its sign-in screen. Nothing of a
+/// terminal is a variable of this process, which all its terminals share.
+fn terminal_of(driver: &mut Driver, number: u64, hello: &Hello, network: &str) -> App {
+    driver.attach(number, hello.yes.then_some(Unattended { approve: true }), hello.passphrase.clone(), hello.lent(), hello.at_least);
+    let available: Vec<String> = match &hello.app {
+        Some(_) => Vec::new(),
+        None => driver.apps.candidates().into_iter().filter(|app| driver.apps.has_view(app)).collect(),
+    };
+    let mut app = App::new(driver, number, hello.app.is_some(), available, network, (hello.cols, hello.rows));
+    app.headless = Some(hello.headless);
+    app
 }
 
 /// `clpsi broker stop`. True if a process was there to be told.
@@ -1385,6 +1442,87 @@ mod tests {
         for bytes in [&hello, &answer] {
             assert!(KEPT.iter().all(|(_, secret)| !has(bytes, secret)), "no passphrase over a channel others can reach");
         }
+    }
+
+    /// The hello of a terminal that asks for the app `shop` by name.
+    fn hello_for_shop() -> Hello {
+        Hello { version: VERSION, cols: 80, rows: 24, app: Some("shop".to_string()), ..Hello::default() }
+    }
+
+    #[test]
+    fn whether_a_browser_is_opened_is_each_terminals_own_from_its_hello_to_its_sign_in() {
+        let (mut driver, _plugin, _home) = crate::driver::tests::a_driver("browser", true);
+        // Two terminals of one broker process: nobody is at the first
+        // one's screen (`--no-browser`, or a script); somebody is at the
+        // second's. Each lent a passphrase for a key to come.
+        let hello = |headless: bool| Hello { headless, fresh: Some("made-for-a-key-to-come".to_string()), fresh_in_file: Some(false), ..hello_for_shop() };
+        let mut quiet = terminal_of(&mut driver, 1, &hello(true), "net");
+        let mut opens = terminal_of(&mut driver, 2, &hello(false), "net");
+        let key = |code: &str| Key { code: code.to_string(), ..Key::default() };
+        let opened = || crate::signin::OPENED.with(|opened| opened.borrow().len());
+        // Each chooses "Sign in with your browser" on its sign-in screen.
+        quiet.show_sign_in(&driver);
+        quiet.key(&mut driver, key("Enter"));
+        assert!(quiet.waits_for_the_browser(), "the link is shown");
+        assert_eq!(opened(), 0, "no browser is opened for the terminal nobody sits at");
+        opens.show_sign_in(&driver);
+        opens.key(&mut driver, key("Enter"));
+        assert!(opens.waits_for_the_browser());
+        assert_eq!(opened(), 1, "one is opened for the other");
+        // The first again, AFTER the second ran: its own word still holds
+        // (a variable of the process would be the second's by now).
+        quiet.key(&mut driver, key("Esc"));
+        assert!(!quiet.waits_for_the_browser());
+        quiet.key(&mut driver, key("Enter"));
+        assert!(quiet.waits_for_the_browser());
+        assert_eq!(opened(), 1, "still none for the first");
+        // And the second again, after the first.
+        opens.key(&mut driver, key("Esc"));
+        opens.key(&mut driver, key("Enter"));
+        assert_eq!(opened(), 2);
+        quiet.leave(&mut driver);
+        opens.leave(&mut driver);
+    }
+
+    #[test]
+    fn what_a_terminal_lent_goes_with_it_when_it_really_detaches_from_a_live_driver() {
+        use crate::keep::Kept;
+        let (mut driver, _plugin, _home) = crate::driver::tests::a_driver("lent", true);
+        // A terminal attaches with a passphrase given beforehand, what it
+        // keeps for the session's key, and a new one for a key to come.
+        let lending = Hello {
+            passphrase: Some("given-beforehand".to_string()),
+            stored: Some(Loan { name: "alice".to_string(), passphrases: vec!["kept-for-alices-key".to_string()] }),
+            fresh: Some("for-a-key-to-come".to_string()),
+            fresh_in_file: Some(false),
+            ..hello_for_shop()
+        };
+        let leaving = terminal_of(&mut driver, 1, &lending, "net");
+        let staying = terminal_of(&mut driver, 2, &Hello { passphrase: Some("the-other-terminals".to_string()), ..hello_for_shop() }, "net");
+        assert_eq!(driver.term(1).passphrase.as_deref(), Some("given-beforehand"));
+        assert_eq!(driver.term(1).kept.of("alice"), ["kept-for-alices-key"]);
+        assert!(driver.term(1).kept.fresh().unwrap().is_some());
+        // While both are attached, what one lent is not the other's.
+        assert!(driver.term(2).kept.of("alice").is_empty() && driver.term(2).kept.fresh().unwrap().is_none());
+        // Its connection ends: what `serve` does then (`In::Gone`, `bye`).
+        leaving.leave(&mut driver);
+        assert_eq!(driver.seats(), [2], "the terminal is gone from the driver");
+        // Nothing of what it gave is anybody's in the driver any more:
+        // not under its number, and not under any terminal's that is there.
+        assert!(driver.term(1).passphrase.is_none() && matches!(driver.term(1).kept, Kept::Nothing));
+        for seat in driver.seats() {
+            let terminal = driver.term(seat);
+            assert_ne!(terminal.passphrase.as_deref(), Some("given-beforehand"));
+            assert!(terminal.kept.of("alice").is_empty() && terminal.kept.fresh().unwrap().is_none());
+        }
+        // The terminal that stays has its own, as before.
+        assert_eq!(driver.term(2).passphrase.as_deref(), Some("the-other-terminals"));
+        // And the next one that comes has only what IT gives: nothing.
+        let later = terminal_of(&mut driver, 3, &hello_for_shop(), "net");
+        assert!(driver.term(3).passphrase.is_none() && matches!(driver.term(3).kept, Kept::Nothing));
+        later.leave(&mut driver);
+        staying.leave(&mut driver);
+        assert!(driver.seats().is_empty());
     }
 
     #[test]

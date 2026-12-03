@@ -42,7 +42,7 @@ A symbol is a short lowercase name (stored as an account-shaped number) that can
 
 | Feature | Action | Notes |
 |---|---|---|
-| Buy a symbol | `create(symbol)` | Lowercase letters only. The length must be for sale. The price is taken in the system token from what the buyer has credited to `symbol`, and the rest is sent back. The buyer is offered an NFT that carries ownership of the symbol. |
+| Buy a symbol | `create(symbol)` | Lowercase letters only. The length must be for sale. The price is taken from what the buyer has paid in to `symbol` (their escrow there of type `PAYMENT`, in the `tokens2` token that `symbol` sells for); what is not spent stays theirs to withdraw. (It was billed in the old `tokens` service's system token until gofractally/psibase#2375.) The buyer is offered an NFT that carries ownership of the symbol. |
 | Create one without paying | `admin_create(symbol, recipient)` | The symbol service itself only. |
 | Attach to a token of the old `tokens` service | `mapSymbol(token_id, symbol)` | The sender must own both the token's NFT and the symbol's NFT. The symbol's NFT is burned: the mapping is permanent, one symbol per token, one token per symbol. |
 | Put on a `tokens2` token | `assign(token_id, symbol)` | The sender owns the token and has offered the symbol's NFT to `symbol` (`nft.credit`) in the same transaction. `symbol` holds the NFT while the symbol is in use. One symbol per token, one token per symbol. |
@@ -53,7 +53,7 @@ A symbol is a short lowercase name (stored as an account-shaped number) that can
 | Withdraw a length | `delLength(length)` | The symbol service only. |
 | Reads for services | `getPrice`, `getSymbolType`, `getSymbol`, `getTokenSym`, `getByToken`, `getMapBySym`, `exists` | |
 
-**Tables:** symbol lengths (length, its pricing NFT); symbols (name, owner NFT); mappings by token, also by symbol.
+**Tables:** symbol lengths (length, its pricing NFT); symbols (name, owner NFT), also by owner NFT; mappings by token, also by symbol; symbols on `tokens2` tokens by token, also by symbol; who holds which symbol (account, owned or offered, symbol), kept as the NFTs move: by `symbol` where it moves one and from `nft`'s `nftMoved` where somebody else does.
 
 **Events:** one stored history event, `symEvent(symbol, actor, action)`, where `action` is created or mapped. It does not say which token a symbol was mapped to.
 

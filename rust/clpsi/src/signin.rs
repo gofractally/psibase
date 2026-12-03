@@ -66,12 +66,16 @@ fn now_seconds() -> u64 {
 }
 
 /// Has the system open the link in the user's browser, if it can: the
-/// link is on the screen either way. Not where nobody is at the screen
-/// (`--no-browser`, the headless mode).
+/// link is on the screen either way. (Whether it is called at all is the
+/// terminal's: `SignIn::opens_browser`.)
 fn open_in_browser(link: &str) {
-    if std::env::var_os("CLPSI_NO_BROWSER").is_some() {
+    #[cfg(test)]
+    {
+        // (No test opens a browser: what would have been opened is kept.)
+        OPENED.with(|opened| opened.borrow_mut().push(link.to_string()));
         return;
     }
+    #[cfg_attr(test, allow(unreachable_code))]
     let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
     let _ = std::process::Command::new(opener)
         .arg(link)
@@ -79,6 +83,43 @@ fn open_in_browser(link: &str) {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn();
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What this test's sign-in screens would have opened in a browser.
+    pub static OPENED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// What a sign-in came to, for the process that sits at the terminal it
+/// was made on. ONE terminal's: a broker process sends it to that
+/// terminal with the end of its session (`brokerd::Ended`), and keeps it
+/// in no variable of its own, which every terminal would share.
+#[derive(Default)]
+pub struct Signed {
+    /// The app to open in the session that follows.
+    pub then: Option<String>,
+    /// The key was put under the passphrase the terminal LENT its broker
+    /// process: the terminal keeps that passphrase now, for that key.
+    pub lent_used: bool,
+    /// The passphrase of the key rests in a file.
+    pub in_file: bool,
+}
+
+impl Signed {
+    /// This process sits at the terminal: it acts on it itself, once the
+    /// session is over (`take_then`, `take_lent_used`, `take_in_file`).
+    pub fn for_this_process(self) {
+        if let Some(then) = self.then {
+            set_then(then);
+        }
+        if self.lent_used {
+            set_lent_used();
+        }
+        if self.in_file {
+            set_in_file();
+        }
+    }
 }
 
 /// The app to open in the session that follows a sign-in.
@@ -183,6 +224,11 @@ pub struct SignIn {
     chain: String,
     /// The browser's tab that waits to be told how its delivery went.
     verdict: Option<mpsc::Sender<std::result::Result<(String, String), String>>>,
+    /// Whether the link is also opened in a browser from here. THIS
+    /// terminal's own word (in a broker process: its hello's). None: what
+    /// this process's environment says (`$CLPSI_NO_BROWSER`), for a
+    /// session in the process that sits at the terminal.
+    opens: Option<bool>,
 }
 
 /// What a key came to.
@@ -219,7 +265,26 @@ impl SignIn {
             root: String::new(),
             chain: String::new(),
             verdict: None,
+            opens: None,
         }
+    }
+
+    /// Whether this terminal's sign-in opens a browser (see `opens`).
+    pub fn opening(mut self, opens: Option<bool>) -> SignIn {
+        self.opens = opens;
+        self
+    }
+
+    /// Whether the link is opened in a browser from here: not where
+    /// nobody is at the screen (`--no-browser`, the headless mode).
+    fn opens_browser(&self) -> bool {
+        self.opens.unwrap_or_else(|| std::env::var_os("CLPSI_NO_BROWSER").is_none())
+    }
+
+    /// The link is shown and the browser is waited for.
+    #[cfg(test)]
+    pub fn waits_for_the_browser(&self) -> bool {
+        matches!(self.stage, Stage::Waiting(_))
     }
 
     /// Which network this terminal is connected to: its name, and its id.
@@ -317,7 +382,9 @@ impl SignIn {
         }
         match listener {
             Ok(listener) => {
-                open_in_browser(&link);
+                if self.opens_browser() {
+                    open_in_browser(&link);
+                }
                 self.stage = Stage::Waiting(Box::new(Handoff { offer, listener: Some(listener), link, started, deadline, passphrase, made: clpsi_made, in_file }));
             }
             Err(error) => {
@@ -475,21 +542,18 @@ impl SignIn {
     }
 
     /// The node took the sign-in: the session ends and the next is that
-    /// account's.
-    pub fn succeeded(&mut self) {
+    /// account's. What it came to, for the terminal's own process.
+    pub fn succeeded(&mut self) -> Signed {
         if let (Some(verdict), Stage::Working(attempt)) = (self.verdict.take(), &self.stage) {
             let _ = verdict.send(Ok((attempt.account.clone(), self.network.clone())));
             // The tab is answered before this session ends.
             std::thread::sleep(Duration::from_millis(150));
         }
-        if !self.then.is_empty() {
-            *THEN.lock().unwrap() = Some(self.then.clone());
-        }
-        // For the terminal's process, once this session is over.
-        match self.wrote.take() {
-            Some(Wrote::Terminal) => set_lent_used(),
-            Some(Wrote::Here(Place::File)) => set_in_file(),
-            Some(Wrote::Here(Place::System)) | None => {}
+        let wrote = self.wrote.take();
+        Signed {
+            then: (!self.then.is_empty()).then(|| self.then.clone()),
+            lent_used: matches!(wrote, Some(Wrote::Terminal)),
+            in_file: matches!(wrote, Some(Wrote::Here(Place::File))),
         }
     }
 

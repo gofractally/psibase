@@ -6,16 +6,16 @@ pub mod events;
 /// `tokens2` service: the first of the types a trustee names itself.
 pub const PAYMENT: u8 = 16;
 
-/// This service's query service, the one account `offeredTo` answers.
-pub const QUERY_SERVICE: psibase::AccountNumber = psibase::account!("symbol+1");
-
 #[psibase::service_tables]
 pub mod tables {
     use async_graphql::{ComplexObject, SimpleObject};
     use psibase::services::diff_adjust::Wrapper as DiffAdjust;
-    use psibase::services::nft::{Nft as NftRecord, Wrapper as Nft, NID};
+    use psibase::services::nft::{notify, Nft as NftRecord, Wrapper as Nft, NID};
     use psibase::services::tokens::Wrapper as Tokens;
-    use psibase::services::tokens::{Decimal, Quantity, TokenRecord, TID};
+    use psibase::services::token_types::{Decimal, Quantity, TID};
+    // The old ledger's record of a token: only the old permanent mapping
+    // (`mapSymbol`) reads it, and it leaves with it.
+    use psibase::services::tokens::TokenRecord;
     use psibase::{
         get_sender, get_service, AccountNumber, ServiceWrapper, Table, };
 
@@ -56,26 +56,6 @@ pub mod tables {
         pub fn get_assert(symbol_length: u8) -> Self {
             Self::get(symbol_length)
                 .expect(format!("symbol length of {} not supported", symbol_length).as_str())
-        }
-
-        pub fn bill_sender(&self) {
-            let sender = get_sender();
-            let billing_token = Tokens::call()
-                .getSysToken()
-                .expect("system token must be defined")
-                .id;
-
-            let price = Quantity::from(DiffAdjust::call().increment(self.nftId, 1));
-
-            if price.value > 0 {
-                Tokens::call().debit(
-                    billing_token,
-                    sender,
-                    price,
-                    "symbol purchase".to_string().try_into().unwrap(),
-                );
-                Tokens::call().reject(billing_token, sender, "Dust return".try_into().unwrap())
-            }
         }
 
         /// Takes the price of one symbol of this length from what `buyer`
@@ -158,20 +138,22 @@ pub mod tables {
 
     #[ComplexObject]
     impl SymbolLength {
+        /// The price of the moment, written with the decimal places of the
+        /// token symbols are sold for (`billingToken`).
         pub async fn current_price(&self) -> Decimal {
+            let places = tokens2::Wrapper::call()
+                .getToken(SaleRow::token())
+                .map_or(0, |token| token.precision);
             Decimal::new(
                 self.price(),
-                Tokens::call()
-                    .getSysToken()
-                    .expect("system token must be defined")
-                    .precision,
+                psibase::services::token_types::Precision::new(places).expect("a token's decimal places"),
             )
         }
 
-        pub async fn billing_token(&self) -> TokenRecord {
-            Tokens::call()
-                .getSysToken()
-                .expect("system token must be defined")
+        /// The token of the `tokens2` service that symbols are sold for,
+        /// which the price is in; 0 if this service has named none.
+        pub async fn billing_token(&self) -> u32 {
+            SaleRow::token()
         }
     }
 
@@ -194,6 +176,16 @@ pub mod tables {
             SymbolTable::read().get_index_pk().get(&symbol)
         }
 
+        /// By the NFT that carries it: `nft` names an NFT by its number.
+        #[secondary_key(1)]
+        fn by_nft(&self) -> NID {
+            self.ownerNft
+        }
+
+        pub fn of_nft(nft: NID) -> Option<Self> {
+            SymbolTable::read().get_index_by_nft().get(&nft)
+        }
+
         pub fn get_assert(symbol: AccountNumber) -> Self {
             Self::get(symbol).expect("Symbol does not exist")
         }
@@ -206,11 +198,15 @@ pub mod tables {
             );
             let sender = get_sender();
 
+            // Bought, not made by this service: the price comes out of what
+            // the buyer has paid in to this service (`charge`), as for a
+            // symbol bought for a token. How much they paid in is the most
+            // they pay; what is not spent stays theirs to withdraw.
             let is_billable = sender != get_service();
             if is_billable {
                 SymbolLength::get(symbol.to_string().len() as u8)
                     .expect("Symbol length is not for sale")
-                    .bill_sender();
+                    .charge(sender, u64::MAX);
             }
 
             crate::Wrapper::emit()
@@ -232,6 +228,7 @@ pub mod tables {
                     .as_str()
                     .into(),
             );
+            Held::moved(&new_instance, notify::OFFERED, get_service(), recipient);
 
             new_instance
         }
@@ -253,6 +250,7 @@ pub mod tables {
             Self::check_is_owner_of_nft(symbol_owner_nft, sender);
 
             Nft::call().debit(symbol_owner_nft, "mapping symbol to token".into());
+            Held::moved(self, notify::TAKEN, sender, get_service());
             Nft::call().burn(symbol_owner_nft);
             Mapping::add(token_id, self.symbolId);
             crate::events::emit(&crate::events::Event::Mapped {
@@ -353,6 +351,96 @@ pub mod tables {
         }
     }
 
+    /// The symbols an account could put on a token: one row for an account
+    /// and a symbol whose NFT the account owns, or has been offered and has
+    /// not taken yet. A symbol that is on a token has no row (this service
+    /// holds its NFT, and keeps no row for itself), nor has a symbol whose
+    /// NFT was burned.
+    ///
+    /// Kept as the NFTs move: by this service where it moves one itself,
+    /// and from what `nft` tells it (`nftMoved`) where somebody else does.
+    /// `freeSymbols` reads an account's rows as one range of this table, in
+    /// place of asking `nft` about every symbol there is. The rows of an
+    /// account are in the order owned, then offered, so that what anybody
+    /// is told (owned) and what the account alone is told (offered too)
+    /// are each one range.
+    #[table(name = "HeldTable", index = 6)]
+    #[derive(Debug, Clone, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Held {
+        #[graphql(skip)]
+        pub account: AccountNumber,
+        /// Offered to the account and not accepted yet: it is theirs to
+        /// accept. Otherwise the account owns it.
+        pub offered: bool,
+        #[graphql(name = "symbol")]
+        pub symbolId: AccountNumber,
+        /// The NFT that carries the symbol.
+        pub nft: NID,
+    }
+
+    impl Held {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, bool, AccountNumber) {
+            (self.account, self.offered, self.symbolId)
+        }
+
+        /// Whether the record is whole: this service has been told of every
+        /// movement since it was first started. A service started by an
+        /// earlier version was not (it never asked `nft` to be told), so
+        /// its record lacks the symbols that moved before; what reads the
+        /// record says so instead of answering with what it has.
+        pub fn is_whole() -> bool {
+            HeldSinceTable::read().get_index_pk().get(&()).is_some()
+        }
+
+        /// Applies one movement of a symbol's NFT, as `nft` describes
+        /// movements: `what` is one bit of its `notify`, `from` and `to`
+        /// the two accounts as that bit names them.
+        pub fn moved(symbol: &Symbol, what: u8, from: AccountNumber, to: AccountNumber) {
+            match what {
+                // Offered: it is still `from`'s, and `to` may take it.
+                notify::OFFERED => Self::set(to, symbol, Some(true)),
+                notify::TAKEN_BACK => Self::set(to, symbol, None),
+                notify::TAKEN => {
+                    Self::set(from, symbol, None);
+                    Self::set(to, symbol, Some(false));
+                }
+                notify::BURNED => Self::set(from, symbol, None),
+                _ => {}
+            }
+        }
+
+        /// `account` has been offered the symbol (`Some(true)`), owns it
+        /// (`Some(false)`), or neither (`None`).
+        fn set(account: AccountNumber, symbol: &Symbol, held: Option<bool>) {
+            // What this service holds is on a token or on its way to one.
+            if account == crate::Wrapper::SERVICE {
+                return;
+            }
+            let table = HeldTable::read_write();
+            for offered in [false, true] {
+                if held != Some(offered) {
+                    table.erase(&(account, offered, symbol.symbolId));
+                }
+            }
+            if let Some(offered) = held {
+                table
+                    .put(&Self { account, offered, symbolId: symbol.symbolId, nft: symbol.ownerNft })
+                    .unwrap();
+            }
+        }
+    }
+
+    /// Present when `HeldTable` has been kept since this service was first
+    /// started: written by `init` where it asks `nft` to be told.
+    #[table(name = "HeldSinceTable", index = 7)]
+    #[derive(Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct HeldSince {}
+    impl HeldSince {
+        #[primary_key]
+        fn pk(&self) {}
+    }
+
     /// A symbol in use by a token of the `tokens2` service. While it is,
     /// this service holds the symbol's NFT; taking the symbol off the
     /// token offers the NFT back. One symbol per token, one token per
@@ -401,6 +489,7 @@ pub mod tables {
                 "the symbol's NFT is not on offer from the token's owner",
             );
             Nft::call().debit(sym.ownerNft, "symbol in use".into());
+            Held::moved(&sym, notify::TAKEN, owner, get_service());
             AssignedTable::read_write().put(&Self { tokenId: token_id, symbolId: symbol }).unwrap();
             // The token service keeps a token's symbol with the token, so
             // that it is read and reported with it: it is told.
@@ -463,6 +552,7 @@ pub mod tables {
             tokens2::Wrapper::call().setSymbol(token_id, None);
             let sym = Symbol::get_assert(row.symbolId);
             Nft::call().credit(sym.ownerNft, owner, "symbol no longer in use".into());
+            Held::moved(&sym, notify::OFFERED, get_service(), owner);
             crate::events::emit(&crate::events::Event::Unassigned {
                 symbol: row.symbolId.value,
                 token: token_id,
@@ -472,19 +562,26 @@ pub mod tables {
     }
 }
 
-#[psibase::service(name = "symbol", tables = "tables")]
+// Entered again while it runs, in one place: `newToken` offers the symbol's
+// NFT to this service AS THE SENDER, so `nft` tells this service (the
+// NFT's issuer) of the offer while `newToken` is still running. An offer to
+// this service writes nothing (`Held` keeps no row for it), and `newToken`
+// has written nothing of its own by then. No other call this service makes
+// comes back to it: `nft` tells an issuer only of what somebody else does,
+// and the token service calls nothing of this one.
+#[psibase::service(name = "symbol", tables = "tables", recursive = true)]
 pub mod service {
     use crate::tables::{
-        Assigned, InitRow, InitTable, Mapping, SaleRow, SaleTable, Symbol, SymbolLength, SymbolLengthTable,
+        Assigned, Held, HeldSince, HeldSinceTable, InitRow, InitTable, Mapping, SaleRow, SaleTable, Symbol, SymbolLength,
+        SymbolLengthTable,
     };
     use psibase::services::symbol::SID;
-    use psibase::services::tokens::{BalanceFlags, Precision, Quantity, TID};
+    use psibase::services::token_types::{Precision, Quantity, TID};
     use psibase::*;
 
     use psibase::services::events;
 
     use psibase::services::nft::Wrapper as Nft;
-    use psibase::services::tokens::Wrapper as Tokens;
 
     #[action]
     fn init() {
@@ -493,8 +590,11 @@ pub mod service {
         if InitTable::read().get_index_pk().get(&()).is_none() {
             table.put(&InitRow {}).unwrap();
 
-            Tokens::call().setUserConf(BalanceFlags::AUTO_DEBIT.index(), false);
             Nft::call().setAutoDebit(Some(false));
+            // To be told when a symbol's NFT moves by somebody else's act:
+            // the record of who holds which symbol is kept from it.
+            Nft::call().setNotify(psibase::services::nft::notify::ALL);
+            HeldSinceTable::read_write().put(&HeldSince {}).unwrap();
 
             let add_index = |method: &str, column: u8| {
                 events::Wrapper::call().addIndex(
@@ -512,14 +612,10 @@ pub mod service {
 
     #[action]
     fn sellLength(length: u8, initial_price: Quantity, target: u32, floor_price: Quantity) {
-        // A price is in a token: for `buyFor`, the token of the `tokens2`
-        // service that this service has named (`setSaleToken`); for
-        // `create`, the system token of the old `tokens` service. One of
-        // them has to exist for a price to mean anything.
-        assert!(
-            SaleRow::token() != 0 || Tokens::call().getSysToken().is_some(),
-            "name the token symbols are sold in first",
-        );
+        // A price is in a token: the token of the `tokens2` service that
+        // this service has named (`setSaleToken`). It has to exist for a
+        // price to mean anything.
+        assert!(SaleRow::token() != 0, "name the token symbols are sold in first");
         assert!(
             get_sender() == get_service(),
             "only symbols account can sell lengths",
@@ -605,6 +701,15 @@ pub mod service {
         SymbolLength::get_assert(length).delete();
     }
 
+    /// Buys `symbol` for the sender, with no token to put it on yet: its
+    /// NFT is offered to the sender, who accepts it to hold the symbol and
+    /// can put it on a token later (`assign`).
+    ///
+    /// The price of the moment is taken from what the sender has paid in to
+    /// this service: its escrow of type `PAYMENT` here, in the token this
+    /// service sells for (`setSaleToken`), of the `tokens2` service. It
+    /// fails if that is less than the price. What is not spent stays the
+    /// sender's, to withdraw or to spend on the next one.
     #[action]
     fn create(symbol: AccountNumber) {
         Symbol::add(symbol, get_sender());
@@ -723,20 +828,19 @@ pub mod service {
         Assigned::of_symbol(symbol).map(|row| row.tokenId)
     }
 
-    /// The account a symbol's NFT is on offer to, if it is on offer. For
-    /// this service's own query service and nobody else: it shows a user
-    /// the symbols offered to them, and shows them to that user alone.
-    ///
-    /// The `nft` service tells an offer to its two accounts and to the
-    /// NFT's issuer. The query service is none of them; this service is the
-    /// issuer of every symbol's NFT, so the question goes through here.
+    /// From the `nft` service and nobody else: an NFT this service issued,
+    /// which carries a symbol, moved by somebody else's act (`what` is one
+    /// bit of `nft`'s `notify`: offered, an offer taken back, taken,
+    /// burned). Keeps the record of who holds which symbol, which
+    /// `freeSymbols` reads. It refuses no movement.
     #[action]
-    fn offeredTo(symbol: AccountNumber) -> Option<AccountNumber> {
-        if get_sender() != crate::QUERY_SERVICE {
-            abort_message("not authorized: a symbol's offer is told through the symbol service's queries, to the account it is made to");
+    fn nftMoved(nft_id: u32, what: u8, from: AccountNumber, to: AccountNumber) {
+        if get_sender() != psibase::services::nft::SERVICE {
+            abort_message("not authorized: only the nft service says that an NFT moved");
         }
-        let nft = Symbol::get(symbol)?.ownerNft;
-        Nft::call().getCredRecord(nft).map(|offer| offer.debitor)
+        if let Some(symbol) = Symbol::of_nft(nft_id) {
+            Held::moved(&symbol, what, from, to);
+        }
     }
 
     #[pre_action(exclude(init, getByToken))]

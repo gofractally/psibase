@@ -63,6 +63,30 @@ export type Payload =
     | { kind: "network-name"; id: number; ok: true; name: string; block: number }
     | { kind: "network-name"; id: number; ok: false; message: string };
 
+/**
+ * The names of the host's OWN events to a page begin with this. A plugin's
+ * event of such a name is not passed on (`process`): what a page hears
+ * under one is the host's word.
+ */
+export const HOST_EVENT = "host:";
+/**
+ * The event a page of an app is told (`plugin.on(REQUEST_WAITING, ...)`)
+ * when that app's plugin recorded a request made for ANOTHER app's page:
+ * the user is in that other app and will be sent here by it; nothing waits
+ * on this page. A HINT: a page may say that a request waits ("a request
+ * from shop is waiting") and must NOT navigate on it.
+ */
+export const REQUEST_WAITING = "host:request-waiting";
+/** What `REQUEST_WAITING` carries: the asked plugin's own route and id, and who asked as the broker stamped it. Nothing of the asker's own words. */
+export type RequestWaiting = {
+    route: string;
+    request: string;
+    /** The plugin that sent the request to this app's plugin (the broker's record). */
+    asker: string;
+    /** The app whose page started the chain of requests (the broker's stamp). */
+    origin: string;
+};
+
 /** One page (or anything that stands for one) of `app`. */
 export type Channel = { app: string; send(payload: Payload): void };
 
@@ -459,6 +483,9 @@ export class ClientHost {
                         message: text,
                     });
                 } else asked.channel.send({ kind: "reply", id: asked.id, ok: true, json: message.json });
+            } else if (message.method.startsWith(HOST_EVENT)) {
+                // A name of the HOST's own events (`REQUEST_WAITING`): not a plugin's to emit.
+                this.deps.log(`${app}: its plugin emitted ${JSON.stringify(message.method.slice(0, 40))}, a name of the host's own events: not passed on`);
             } else
                 for (const channel of this.channels)
                     if (channel.app === app)
@@ -679,10 +706,35 @@ export class ClientHost {
             case "table_apply":
                 return void settle(this.deps.tables.apply(call.app, args.writes as Write[]));
             case "present": {
-                // Only the app's own view can show its request: it is told,
-                // if a page of the app is open. (Bringing it to the front
-                // from another app's page is a navigation: not built.)
-                const pages = [...this.channels].filter((c) => c.app === args.app);
+                // WHOSE CHAIN: the broker's stamps on the call itself, never a word of the
+                // plugin's. `call.app` is the app whose plugin asks for its view; `call.origin`
+                // is the app whose PAGE made the call at the root of this chain of requests.
+                const pages = [...this.channels].filter((c) => c.app === call.app);
+                if (call.origin !== call.app) {
+                    // ANOTHER APP'S PAGE STARTED THIS, and the user is looking at that page:
+                    // NOT PRESENTED, always, whether or not a page of the asked app is open.
+                    // The plugin's `present` fails, its `needs-user` with the request's id is
+                    // the asking page's answer at once, and that page sends the user to the
+                    // asked app's own page. Nothing waits on a tab nobody is looking at.
+                    // (This tree's broker never hands such a call out to be answered, by any
+                    // answer: it is a notification, `Broker::set_presents_own_only`. An older
+                    // broker's is answered here in the same sense.)
+                    // Open pages of the asked app are TOLD that a request waits: A HINT, and
+                    // the HOST's: where the app's own plugin said to show it (`route`), its id,
+                    // and who asked AS THE BROKER STAMPED IT; no text, title or address of the
+                    // asker's. It is an EVENT a page may show, under a name no plugin can emit
+                    // (`process` drops a plugin's event of a `host:` name), and NOT `present`:
+                    // a page that navigated on it would let another app steer the user's view.
+                    const hint: RequestWaiting = { route: String(args.route), request: String(args.request), asker: String(args.asker), origin: call.origin };
+                    for (const channel of pages)
+                        channel.send({ kind: "event", session: this.deps.session, name: REQUEST_WAITING, json: JSON.stringify(hint) });
+                    return (
+                        call.notification ||
+                        this.fail(id, failure("host", `${call.app}'s page is not brought to the front from a page of ${call.origin}: the request waits in ${call.app}`))
+                    );
+                }
+                // THE APP'S OWN PAGE started it: a real presentation. Only the app's own view
+                // can show its request: it is told, if a page of the app is open.
                 for (const channel of pages)
                     channel.send({
                         kind: "present",

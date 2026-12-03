@@ -31,6 +31,11 @@ accounts whose keys are in clpsi's vault, and checks, through `clpsi call`,
       VIEW (presented in a terminal; on record and decided in another run
       where no view can be presented): allowed, declined, left undecided,
       taken back
+  C4b more of a user's free symbols than one page of the symbol service's
+      list (100): the pages forward and backward, the service's order (what
+      the user owns first, then what they were offered), a symbol of the
+      last page put on a token through the wallet (asked for by its key,
+      not looked for in a list), and the symbol app's terminal view of them
   C5  the terminal wallet: the Waiting screen's keys, the Issuer and
       Permissions screens, a symbol bought with its price shown first and
       clpsi's question with the DECODED arguments, an icon from a file
@@ -64,6 +69,7 @@ the unix socket.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -288,6 +294,10 @@ class Session:
 
 
 PAGE = {'page': {'first': 10}}
+
+
+# Every clpsi of this run has a broker of its own ($CLPSI_PRIVATE): no broker process.
+PRIVATE = bool(os.environ.get('CLPSI_PRIVATE'))
 
 
 def balance_of(session, token=1):
@@ -602,6 +612,103 @@ def until_token(session, token, wanted, what, seconds=30):
             pass
 
 
+def c4b_symbol_pages():
+    """More symbols than one page of the symbol service's list (100): the
+    list is the service's connection, passed through page by page and in
+    the service's order; a symbol is put on a token by its KEY, so one
+    that only a later page shows is as assignable as the first."""
+    print('C4b: more of a user\'s symbols than one page: the pages, their order, and a symbol of the last page put on a token')
+    paige = User('paige')
+    paige.create()
+    p = paige.session(yes=True)
+    p.call('create', {'precision': 0, 'max_issued': '10'})
+    p.wait('owned_changed', 20)
+    token = p.call('owned_tokens', PAGE)['edges'][0]['node']['token']['id']
+    # 103 symbols made by the symbol service and OFFERED to paige.
+    names = ['pg' + x + y for x in 'abcd' for y in 'abcdefghijklmnopqrstuvwxyz'][:103]
+    push([{'sender': 'prod', 'service': 'tokens2', 'method': 'transfer',
+           'data': {'token_id': 1, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': ''},
+                    'to': {'trustee': 'vserver', 'beneficiary': 'symbol', 'kind': 2, 'tag': ''},
+                    'amount': {'value': 100000000}, 'memo': 'fuel', 'data': '', 'requireAck': False}}])
+    for i in range(0, len(names), 10):
+        push([{'sender': 'symbol', 'service': 'symbol', 'method': 'admin_create', 'data': {'symbol': name, 'recipient': 'paige'}}
+              for name in names[i:i + 10]])
+
+    def read(page, wallet=None):
+        """A page as symbol's own plugin gives it to a command of the
+        user's; or, with `wallet` (the wallet's session), as the wallet's
+        `symbols` passes it on: the session that sent a transaction reads
+        no earlier than the block it was applied in."""
+        got = wallet.call('symbols', {'page': page}) if wallet else paige.call('symbol', 'free_symbols', {'page': page})
+        return [(e['node']['symbol'], e['node']['offered']) for e in got['edges']], got['pageInfo']
+
+    def whole(wallet=None):
+        rows, pages, page = [], 0, {'first': 100}
+        while pages < 5:
+            got, info = read(page, wallet)
+            rows, pages = rows + got, pages + 1
+            if not info['hasNextPage']:
+                break
+            page = {'first': 100, 'after': info['endCursor']}
+        return rows, pages
+    (rows, pages), tries = whole(), 0
+    while len(rows) != len(names) and tries < 5:   # a read may be of a block before the last push: bounded, never a loop
+        time.sleep(1)
+        (rows, pages), tries = whole(), tries + 1
+    check(len(rows) == 103 and pages == 2 and sorted(n for n, _ in rows) == sorted(names) and all(o for _, o in rows),
+          '103 symbols offered to paige: `free_symbols` is two pages (100, then the 3 after its end cursor), each symbol once, all offered: %d in %d pages'
+          % (len(rows), pages))
+    first, info1 = read({'first': 500})
+    check(len(first) == 100 and first == rows[:100] and info1['hasNextPage'] and not info1['hasPreviousPage'],
+          'a page is at most 100 whatever is asked for (first: 500), and says there is more')
+    rest, info2 = read({'first': 100, 'after': info1['endCursor']})
+    check(rest == rows[100:] and len(rest) == 3 and not info2['hasNextPage'] and info2['hasPreviousPage'],
+          'paging forward shows the rest: 3, nothing after them, a page before them')
+    back, _ = read({'last': 100, 'before': info2['startCursor']})
+    tail, info3 = read({'last': 3})
+    check(back == first and tail == rest and info3['hasPreviousPage'], 'and backward: the 100 before the second page; `last: 3` is the same 3')
+    through, _ = read({'first': 100, 'after': info1['endCursor']}, p)
+    check(through == rest, 'the wallet\'s own `symbols` passes the page through too: the same 3 after the same cursor')
+    print('  (the service\'s order of the offered ones is %s the alphabet\'s here)'
+          % ('not' if [n for n, _ in rows] != sorted(n for n, _ in rows) else 'also'))
+
+    # A symbol only the LAST page shows, and only offered: put on a token
+    # through the wallet. `assign` asks for that one symbol by its key.
+    late = rows[-1][0]
+    check(late not in [n for n, _ in first], 'the symbol %s is on no first page' % late)
+    p.call('name_token', {'token': token, 'symbol': late})
+    check('nft.debit + nft.credit + symbol.assign' in log_of(paige),
+          'name_token with it: nft.debit (accepted) + nft.credit + symbol.assign, one transaction')
+    check(p.call('token', {'id': token})['symbol'] == late, 'the token is %s' % late.upper())
+    after, _ = whole(p)
+    check(after == rows[:-1], 'and it is on the list no more: the 102 others, in the order they had')
+    # Taken off the token it is paige's OWN: owned comes first, before
+    # every offered one, though by its number it was the last of them.
+    p.call('unname_token', {'token': token})
+    now, pages = whole(p)
+    check(now == [(late, False)] + rows[:-1] and pages == 2,
+          'taken off again %s is hers (owned): the list has it FIRST, then the 102 offered in their order (the service\'s: owned, then offered): %d rows in %d pages, the first %s'
+          % (late, len(now), pages, now[:2]))
+    two, info = read({'first': 2})
+    check(two == [(late, False), rows[0]] and info['hasNextPage'], 'a page of 2 crosses from the owned to the offered')
+
+    # The symbol app's own terminal view: a page of 20 at a time, in that
+    # order, and it says so.
+    p.close()
+    def shown(part):
+        text = ' '.join(part.split())
+        listed = text.split('Yours, on no token: ', 1)[1].split(' In the symbol service', 1)[0]
+        return text, [(w.replace(' (offered)', '').lower(), w.endswith('(offered)')) for w in listed.split(', ')]
+    screen = paige.headless('until:PageDown dump PageDown until:PageUp dump', size='150x30', app='symbol')
+    parts = screen.split('----\n')
+    text, page1 = shown(parts[0])
+    check(page1 == now[:20] and 'In the symbol service\'s order: what you own first, then what you were offered.' in text and 'The first 20: PageDown shows more' in text,
+          'symbol\'s terminal view lists the first 20 in the service\'s order (her own first, the others marked offered) and says what the order is')
+    text, page2 = shown(parts[1])
+    check(page2 == now[20:40] and 'PageDown shows more, PageUp the ones before' in text, 'PageDown there shows the next 20')
+    return paige
+
+
 def c4_issuer(alice, bob):
     print('C4: the issuer; symbols, icons and ownership through the other apps\' plugins')
     # Commands that cross apps are approved beforehand here (--yes): the
@@ -685,6 +792,20 @@ def c4_issuer(alice, bob):
           'another app\'s plugin (shop) asking symbol\'s to assign a symbol she was offered is refused in words: %s' % hers[1])
     check(not_hers == hers and 'gift' not in hers[1] and 'do not hold' not in hers[1],
           'and in the same words for a name she never had: no answer says which symbols are hers')
+    # The wallet itself puts a symbol that was only OFFERED on a token:
+    # accepting it is alice's own act, done in the same transaction.
+    a.call('unname_token', {'token': token})
+    a.call('name_token', {'token': token, 'symbol': 'gift'})
+    check('nft.debit + nft.credit + symbol.assign' in log_of(alice),
+          'name_token with a symbol alice was only offered: nft.debit (accepted) + nft.credit + symbol.assign, one transaction')
+    check(a.call('token', {'id': token})['symbol'] == 'gift'
+          and [(e['node']['symbol'], e['node']['offered']) for e in a.call('symbols', PAGE)['edges']] == [('cat', False)],
+          'the token is GIFT, and what is left on no token is cat')
+    a.call('unname_token', {'token': token})
+    a.call('name_token', {'token': token, 'symbol': 'cat'})
+    check(a.call('token', {'id': token})['symbol'] == 'cat'
+          and [(e['node']['symbol'], e['node']['offered']) for e in a.call('symbols', PAGE)['edges']] == [('gift', False)],
+          'taken off again: the token is CAT, and gift is hers now (held, no longer on offer)')
     peeked = alice.call('shop', 'peek', {'to': 'nft', 'method': 'offers'})
     check(peeked[0] is False and 'may not read the NFTs offered to you or by you' in peeked[1],
           'and nft\'s plugin refuses it the NFTs on offer to her: %s' % peeked[1])
@@ -770,10 +891,10 @@ def c4_permissions(alice):
     # the request is on the wallet's record (a persistent table).
     asked = {'token': 1, 'each': '2', 'total': '5', 'days': 30}
     error = shop.fails('shop_ask', asked)
-    check(error and error.startswith('needs-user: tokens2 shop-') and 'yours to decide, in tokens2' in error,
+    check(error and re.match(r'needs-user: tokens2 [0-9a-f]{32}: ', error) and 'shop-' not in error and 'yours to decide, in tokens2' in error,
           'request_permission with no view to present: needs-user, the app and the request: ' + error[:60])
     error = shop.fails('shop_balances')
-    check(error and error.startswith('needs-user: tokens2 shop-'), 'balances_of_user the same: nothing is read before the user decided')
+    check(error and re.match(r'needs-user: tokens2 [0-9a-f]{32}: ', error), 'balances_of_user the same: nothing is read before the user decided')
     check('tokens2 asks:' not in log_of(alice), 'the wallet puts no question through the client (host.ask is the host\'s own)')
     waiting = {e['node']['what']: e['node'] for e in wallet.call('decisions', PAGE)['edges']}
     permission = waiting.get('permission', {})
@@ -791,12 +912,12 @@ def c4_permissions(alice):
     parts = screen.split('----\n')
     show('P1. the wallet\'s Permissions screen: what waits for a decision', parts[0])
     show('P2. the wallet explains the request', parts[1])
-    check('shop asks to take payments in PSI   (r: decide)' in parts[0] and 'shop asks to see your balances   (r: decide)' in parts[0],
+    check('@shop asks to take payments in PSI   (r: decide)' in parts[0] and '@shop asks to see your balances   (r: decide)' in parts[0],
           'the wallet lists what waits for the user')
-    check('at most 2 PSI a payment' in parts[1] and 'at most 5 PSI in any 30 days' in parts[1] and 'Payments go to the account shop only' in parts[1]
-          and 'It asked while you were in the app shop' in parts[1] and 'a   Allow shop these payments' in parts[1] and 'd   Decline' in parts[1],
+    check('at most 2 PSI a payment' in parts[1] and 'at most 5 PSI in any 30 days' in parts[1] and 'Payments go to the account @shop only' in parts[1]
+          and 'It asked while you were in the app @shop' in parts[1] and 'a   Allow @shop these payments' in parts[1] and 'd   Decline' in parts[1],
           'the limits are explained by THE WALLET\'S OWN VIEW, with who asked and from where')
-    check('shop may take payments' in parts[2], 'the decision is taken there')
+    check('@shop may take payments' in parts[2], 'the decision is taken there')
     # The caller asks again (a process that was running all along; nothing
     # was kept in memory): it hears the decision, once.
     check(shop.call('shop_ask', asked) is True, 'the caller, asking again, is answered: allowed')
@@ -813,7 +934,7 @@ def c4_permissions(alice):
     show('P4. allowed: back in the shop, which has its answer', parts[2])
     check('shop is asking tokens2 for something of yours. You are now in tokens2' in parts[0].splitlines()[0],
           'clpsi\'s frame says who asked and where the user now is')
-    check('shop asks to see your balances' in parts[0] and 'it cannot move anything' in parts[0] and 'a   Let shop see your balances' in parts[0]
+    check('@shop asks to see your balances' in parts[0] and 'it cannot move anything' in parts[0] and 'a   Let @shop see your balances' in parts[0]
           and 'clpsi asks' not in parts[0], 'the request is explained and decided in the wallet\'s view (clpsi asks nothing itself)')
     colours = parts[1].splitlines()
     check(colours[0].startswith('####') and not any('#' in line for line in colours[1:]), 'the frame is in the reserved colour; nothing the view drew is')
@@ -839,7 +960,7 @@ def c4_permissions(alice):
     wallet.call('revoke', {'app': 'shop', 'token': 1})
     check(shop.call('shop_permission', {'token': 1}) is None, 'revoke: taken back, with no transaction')
     shown = alice.headless('until:The_shop p until:asks_to_take_payments F1 until:PERMISSION: dump', app='shop', size='110x30')
-    check('PERMISSION: [needs-user] tokens2 shop-' in shown and 'shop │ alice' in shown.splitlines()[0],
+    check(re.search(r'PERMISSION: \[needs-user\] tokens2 [0-9a-f]{32}', shown) and 'shop │ alice' in shown.splitlines()[0],
           'F1 leaves the presented view undecided: back in the shop, which is told needs-user')
     check(['waiting'] == [e['node']['status'] for e in wallet.call('decisions', PAGE)['edges'] if e['node']['what'] == 'permission'],
           'the request still waits in the wallet')
@@ -1412,6 +1533,11 @@ def c13_sub_accounts(alice):
     import hashlib
 
     def tag_of(name):
+        """The name IS the tag: its bytes, zero padded to 16."""
+        return name.encode().ljust(16, b'\0').hex()
+
+    def hashed(name):
+        """What an older wallet made of a name."""
         return hashlib.sha256(b'psibase sub-account' + name.encode()).digest()[:16].hex()
 
     def own(kind=0, tag=''):
@@ -1459,7 +1585,7 @@ def c13_sub_accounts(alice):
           'of two actions: what alice offers for the type, then the transfer that opens it')
     rent = until_sub('rent', '10.0000', 'sub_accounts lists rent with 10.0000')
     check(rent['named'] and rent['keep_when_empty'] and rent['tag'] == tag_of('rent') and rent['token'] == 'PSI',
-          'by its name; its tag is derived from the name, so another device finds it by name')
+          'by its name; its tag IS the name (%s): no hash' % rent['tag'])
     until(w, '%.4f' % (spendable - 10), 'what is in it is out of the spendable balance')
     line = [e['node'] for e in w.call('balances', PAGE)['edges'] if e['node']['token']['id'] == 1][0]
     check(line['held_for_me'] == '10.0000', 'and counted as held for alice: %s (the service counts it as held for others too: %s; the wallet shows it once)'
@@ -1495,16 +1621,31 @@ def c13_sub_accounts(alice):
     until_sub('rent', '0.0000', 'emptied, the kept one stays at 0.0000 (no action of the service removes it)')
     w.call('sub_deposit', {'token': 1, 'name': 'trip', 'amount': '2'})
     until_sub('trip', '2.0000', 'the one that was gone is made again by putting in (this device remembers its type)')
-    # One made elsewhere (another device): listed without a name until it is said.
+    # A name that does not fit in 16 bytes is refused in words, and nothing is sent.
+    for name, why in (('seventeen bytes!!', '17 bytes long'), ('ééééééééé', '18 bytes long'), (' rent', 'no space at its beginning or end')):
+        error = w.fails('create_sub_account', {'token': 1, 'name': name, 'amount': '1', 'keep_when_empty': False})
+        check(error and "a sub-account's name" in error and why in error, 'the name %r is refused in words: %s' % (name, (error or '')[:70]))
+    # One made elsewhere (another device, which this one never heard of):
+    # its name is read back from the ledger, with nothing kept here.
     check(raw(own(), own(16, tag_of('gift')), 30000).returncode == 0, 'a sub-account made elsewhere, by its tag')
+    gift = until_sub('gift', '3.0000', 'made elsewhere, it is listed here BY ITS NAME, read from the chain')
+    check(gift and gift['named'] and gift['tag'] == tag_of('gift'), 'named, with no word of this device')
+    w.call('sub_withdraw', {'token': 1, 'name': 'gift', 'amount': '1'})
+    until_sub('gift', '2.0000', 'and used by that name')
+    # One an OLDER wallet made (the tag a hash of the name) is listed by its
+    # tag's digits until its name is said; then by the name, kept here.
+    check(raw(own(), own(16, hashed('old')), 20000).returncode == 0, 'a sub-account an older wallet made, under a hash of its name')
     deadline = time.time() + 30
     while time.time() < deadline and not any(not n['named'] for n in subs().values()):
         time.sleep(0.4)
     unnamed = [n for n in subs().values() if not n['named']]
-    check(len(unnamed) == 1 and unnamed[0]['amount'] == '3.0000' and unnamed[0]['tag'] == tag_of('gift'), 'is listed here without a name')
-    check(w.call('name_sub_account', {'token': 1, 'name': 'other'}) is False and w.call('name_sub_account', {'token': 1, 'name': 'gift'}) is True,
+    check(len(unnamed) == 1 and unnamed[0]['amount'] == '2.0000' and unnamed[0]['tag'] == hashed('old') and unnamed[0]['name'] == hashed('old')[:8] + '…',
+          'is listed by the first digits of its tag, which is not a name')
+    check(w.call('name_sub_account', {'token': 1, 'name': 'other'}) is False and w.call('name_sub_account', {'token': 1, 'name': 'old'}) is True,
           'name_sub_account: the wrong name is not it; the right one is')
-    check(subs()['gift']['named'], 'and it is listed by its name from then on')
+    check(subs()['old']['named'], 'and it is listed by its name from then on')
+    w.call('sub_withdraw', {'token': 1, 'name': 'old', 'amount': '2'})
+    until_sub('old', '0.0000', 'and emptied by that name (its type is the one that stays at 0)')
     # The offer itself, for a type of the user's own.
     check(len(w.call('set_offer', {'token': 1, 'kind': 40, 'settings': 24})['transaction']) == 64, 'set_offer: what the user offers for a type of their own')
     error = w.fails('set_offer', {'token': 1, 'kind': 2, 'settings': 24})
@@ -1518,6 +1659,163 @@ def c13_sub_accounts(alice):
     check('7 Sub-accounts' in parts[0] and 'rent' in parts[0] and 'stays when empty' in parts[0] and 'gift' in parts[0],
           'the Sub-accounts screen lists them, and which stay when empty')
     check('The sub-account spare holds 1.5 PSI' in parts[1], 'n makes one (a form)')
+
+
+def c21_payment_requests(alice, bob):
+    print('C21: an app asks the wallet to move the user\'s tokens into ITS transaction; the wallet\'s own view takes the decision')
+    # The asking app is the echo test plugin and its view served as the app
+    # `nft`: an app whose service has an action anybody may send (`mint`),
+    # so that the ONE transaction (the wallet's transfer, the asker's own
+    # action) is applied by the chain and not only signed.
+    saved = [(user, user.dev) for user in (alice, bob)]
+    for user in (alice, bob):
+        user.new_session()
+        user.dev = asker_dev(user)
+    try:
+        payment_requests(alice, bob)
+    finally:
+        for user, dev in saved:
+            user.new_session()
+            user.dev = dev
+
+
+def asker_dev(user):
+    """The user's `--dev` words with the app `nft` served by the echo test
+    plugin and its view (made once, beside the chain)."""
+    asker = CHAIN + '-asker/nft'
+    if not os.path.exists(asker + '/cli.view.wasm'):
+        os.makedirs(asker, exist_ok=True)
+        for module in ('client-plugin.wasm', 'cli.view.wasm'):
+            shutil.copy(APPS + '/shop/' + module, asker)
+    return ['nft=' + asker if word.startswith('nft=') else word for word in user.dev]
+
+
+NO_REQUEST = 'no-request: there is no such request to decide here'
+
+
+def payment_requests(alice, bob):
+    buy = {'token': 1, 'amount': '1.5', 'to': 'prod', 'memo': 'tea', 'method': 'mint', 'data': '00', 'standing': False, 'back': ''}
+    own = lambda account: {'trustee': account, 'beneficiary': account, 'kind': 0, 'tag': '', 'name': ''}
+    one_transaction = 'tokens2.transfer + nft.mint'
+    sent = lambda: log_of(alice).count(one_transaction)
+    shopper = alice.session('nft')                 # no view can be presented here
+    wallet = alice.session('tokens2')
+    start, sent_before = float(balance_of(wallet)), sent()
+
+    # With no view to present the asker is told needs-user and the id, at
+    # once; nothing is added to its transaction and nothing is sent.
+    error = shopper.fails('shop_buy', buy)
+    found = re.match(r'needs-user: tokens2 ([0-9a-f]{32}): nft asks to move 1\.5000 PSI: that is yours to decide, in tokens2$', error or '')
+    check(found, 'request_payment with no permission: needs-user and an id of 128 random bits: ' + (error or '')[:50])
+    rid = found.group(1)
+    check('nft' not in rid and sent() == sent_before, 'the id says nothing of who asked, and no transaction was made')
+    again = shopper.fails('shop_buy', buy)
+    check(again == error, 'asked again while it waits: the same request, not another')
+    r = wallet.call('request', {'id': rid})
+    check((r['asker'], r['sender'], r['user'], r['what'], r['token'], r['amount'], r['units']) == ('nft', 'nft', 'alice', 'payment', 1, '1.5000', '15000'),
+          'request(id), for the wallet\'s own view: who asked (the broker\'s stamps), the user, the amount as the action carries it and in units')
+    check(r['from'] == own('alice') and r['to'] == own('prod') and r['memo'] == 'tea' and r['standing'] is None,
+          'from where, to where, the memo, and that no standing permission was asked for')
+    check(r['state'] == 'pending' and r['first_time'] is True and r['first_approved'] is None and r['back'] is None and r['expires'] - r['made'] == 900,
+          'pending, never approved for this asker and destination, no address before the decision, 15 minutes to decide')
+    listed = [e['node'] for e in wallet.call('decisions', PAGE)['edges'] if e['node']['what'] == 'payment']
+    check(len(listed) == 1 and listed[0]['id'] == rid and listed[0]['origin'] == 'nft' and listed[0]['amount'] == '1.5000', 'it is among what waits for alice in the wallet')
+
+    # A guessed id, and another user's: refused in the same words, by the
+    # read and by the decision.
+    check(wallet.fails('request', {'id': '0' * 32}) == NO_REQUEST and wallet.fails('decide', {'id': '0' * 32, 'allow': True}) == NO_REQUEST,
+          'a guessed id: ' + NO_REQUEST)
+    theirs = bob.session('tokens2')
+    check(theirs.fails('request', {'id': rid}) == NO_REQUEST and theirs.fails('decide', {'id': rid, 'allow': True}) == NO_REQUEST
+          and theirs.fails('decide_standing', {'id': rid, 'each': '1', 'total': '1', 'days': 30}) == NO_REQUEST,
+          'another user\'s id (bob, with alice\'s): the same words, and nothing decided')
+    check(all(e['node']['what'] != 'payment' for e in theirs.call('decisions', PAGE)['edges']), 'nothing of it is listed for bob')
+    theirs.close()
+    check(wallet.call('request', {'id': rid})['state'] == 'pending', 'it still waits for alice')
+
+    # Declined (in the wallet, in another moment): the asker, asking again,
+    # hears no; nothing is sent; the request is used up.
+    check(wallet.call('decide', {'id': rid, 'allow': False}) == {'back': ''}, 'decide(id, no): where to go back (a terminal has no address)')
+    check(wallet.call('request', {'id': rid})['state'] == 'declined', 'decided, it still answers until its asker has heard')
+    check(shopper.call('shop_buy', buy) == 'declined' and sent() == sent_before, 'the asker hears "declined"; no transaction')
+    check(wallet.fails('request', {'id': rid}) == NO_REQUEST, 'a used id: the same words as a guessed one')
+
+    # IN A TERMINAL: the asker's view is in front; its plugin asks; the
+    # wallet's approval screen comes to the front by itself; one key
+    # approves; the asker's screen is back and its call is answered.
+    shown = alice.headless('until:The_shop y until:asks_the_wallet_to_move_your_tokens dump colours a until:Sign_this_transaction dump Enter until:BOUGHT: dump',
+                           app='nft', size='110x34')
+    parts = shown.split('----\n')
+    asked = parts[0]
+    show('PAY1. the asker asked: the wallet\'s approval screen is on top; clpsi\'s frame names the asker', asked)
+    rows = asked.splitlines()
+    check('nft is asking tokens2 for something of yours. You are now in tokens2' in rows[0], 'clpsi\'s frame says who asked and where the user now is')
+    check('┌' in rows[1] and '@nft' in rows[2] and '└' in rows[3], 'the asking app\'s name is the first and largest thing on the screen: a box of its own')
+    check('@nft asks the wallet to move your tokens' in asked and 'Pay     1.5000 PSI' in asked and 'From    your balance (@alice)' in asked
+          and 'To      @prod' in asked and 'Memo    tea' in asked, 'exactly what is asked, from the record: amount, from, to, memo')
+    check('You have not approved anything for @nft on this device before.' in asked and 'Anyone can make an account' not in asked,
+          'the first-approval line (a decline noted nothing); no caution for a request on record')
+    check('a   Approve 1.5000 PSI for @nft' in asked and 'f   Approve, and let @nft do the like in future (you set the limits)' in asked and 'd   Decline' in asked,
+          'the keys: approve once (the name is on the key), approve and allow in future, decline')
+    check(not re.search(r'[0-9a-f]{32}', asked) and 'clpsi asks' not in asked, 'no id to read or type, and clpsi asks nothing itself here')
+    colours = parts[1].splitlines()
+    check(colours[0].startswith('####') and not any('#' in line for line in colours[1:]), 'the frame is in the reserved colour; nothing the view drew is')
+    signing = parts[2]
+    show('PAY2. approved once: back at the asker; TODAY clpsi still asks about a transaction that crosses apps', signing)
+    check('clpsi asks, for the app nft' in signing and 'Sign this transaction?' in signing and 'tokens2.transfer' in signing and 'nft.mint' in signing
+          and 'nft │ alice' in signing.splitlines()[0],
+          'back at the asker by itself; the host\'s own question for a transaction two apps added to (today\'s signing rule), with both actions')
+    done = parts[3]
+    show('PAY3. signed: the asker has its answer', done)
+    check(re.search(r'BOUGHT: paid [0-9a-f]{64}', done) and 'nft │ alice' in done.splitlines()[0], 'the asker\'s screen is back, with the transaction')
+    check(sent() == sent_before + 1, 'ONE transaction, with both actions: ' + one_transaction)
+    until(wallet, '%.4f' % (start - 1.5), 'it was applied: alice paid 1.5000 PSI')
+    check(all(e['node']['what'] != 'payment' for e in wallet.call('decisions', PAGE)['edges']), 'the approval was used up: nothing of it is left')
+
+    # Declined in the terminal: back at the asker, which is told no; the
+    # wallet is not brought up again, nothing is signed, nothing applied.
+    shown = alice.headless('until:The_shop y until:asks_the_wallet_to_move_your_tokens dump d until:BUY_DECLINED dump wait:1500 dump', app='nft', size='110x34')
+    parts = shown.split('----\n')
+    check(re.search(r'You first approved @nft here on \d{4}-\d\d-\d\d\.', parts[0]) and 'You have not approved' not in parts[0],
+          'a later request for the same asker and destination says when the first approval was')
+    check('BUY DECLINED' in parts[1] and 'nft │ alice' in parts[1].splitlines()[0], 'declined: back at the asker, which is told so')
+    check(parts[2].count('BUY DECLINED') == 1 and 'asks the wallet' not in parts[2] and 'Sign this transaction' not in parts[2], 'and nothing more happens: no loop')
+    check(sent() == sent_before + 1 and balance_of(wallet) == '%.4f' % (start - 1.5), 'no transaction, nothing applied')
+
+    # "And in future": the limits are the user's to set; then the next
+    # request needs no screen of the wallet's.
+    shown = alice.headless('until:The_shop Y until:asks_the_wallet_to_move_your_tokens dump f until:from_now_on dump Backspace text:3 Enter Enter Enter '
+                           'until:Sign_this_transaction Enter until:BOUGHT: dump', app='nft', size='110x34')
+    parts = shown.split('----\n')
+    show('PAY4. the limits of "in future", the user\'s to set', parts[1])
+    check('@nft also asks to do the like in future without asking: 2 PSI a payment, 5 PSI in any 30 days.' in parts[0], 'what the asker proposed is said')
+    check('What @nft may pay there without asking, from now on:' in parts[1] and 'At most, a payment (PSI)' in parts[1]
+          and 'Enter   Approve 1.5000 PSI and these limits for @nft' in parts[1], 'f: the limits, filled with what was proposed, the user\'s to change')
+    check(re.search(r'BOUGHT: paid [0-9a-f]{64}', parts[2]) and sent() == sent_before + 2, 'approved with limits: this payment is made as asked')
+    given = [e['node'] for e in wallet.call('payment_permissions', PAGE)['edges']]
+    check(len(given) == 1 and (given[0]['app'], given[0]['token'], given[0]['each'], given[0]['total'], given[0]['days'], given[0]['taken']) ==
+          ('nft', 'PSI', '3.0000', '5.0000', 30, '0.0000') and given[0]['to'] == own('prod'),
+          'the permission is written with the USER\'s limits (3 a payment, not the 2 proposed), for that app, token and destination')
+    shown = alice.headless('until:The_shop y until:Sign_this_transaction dump Enter until:BOUGHT: dump', app='nft', size='110x34')
+    parts = shown.split('----\n')
+    check('asks the wallet to move' not in shown and 'nft │ alice' in parts[0].splitlines()[0] and re.search(r'BOUGHT: paid [0-9a-f]{64}', parts[1]),
+          'the next request needs no screen of the wallet\'s: the asker stays in front')
+    check(sent() == sent_before + 3, 'and is one transaction with both actions again')
+    until(wallet, '%.4f' % (start - 4.5), 'alice paid 4.5000 PSI in all')
+    given = [e['node'] for e in wallet.call('payment_permissions', PAGE)['edges']]
+    check(given[0]['taken'] == '1.5000' and given[0]['left'] == '3.5000' and len(given[0]['payments']) == 1, 'counted against the permission: 1.5000 taken, 3.5000 left')
+    screen = alice.headless('until:PSI 6 until:EACH_PAYMENT dump')
+    check('@nft → @prod' in screen, 'the wallet\'s Permissions screen lists it, with where it pays')
+    # Another destination is outside it: the wallet's screen comes.
+    elsewhere = shopper.fails('shop_buy', dict(buy, to='alice.alice.40'))
+    check(elsewhere and elsewhere.startswith('needs-user: tokens2 '), 'another destination is not covered: the user is asked')
+    # Taken back in the wallet: asked again.
+    wallet.call('revoke_payment', {'app': 'nft', 'token': 1, 'to': own('prod')})
+    check(wallet.call('payment_permissions', PAGE)['edges'] == [], 'revoke_payment: taken back, with no transaction')
+    shown = alice.headless('until:The_shop y until:asks_the_wallet_to_move_your_tokens d until:BUY_DECLINED dump', app='nft', size='110x34')
+    check('BUY DECLINED' in shown and sent() == sent_before + 3, 'taken back: the wallet\'s screen comes again; declined, nothing is sent')
+    shopper.close()
+    wallet.close()
 
 
 def c13b_custody(alice, bob):
@@ -1908,6 +2206,11 @@ def c19_broker_process(bob):
     # The next terminal, within the grace, finds it warm: no second process.
     again = bob.headless('until:PSI dump', size='110x24')
     check('PSI' in again and log().count('the broker process of bob runs') == started + 1, 'the next terminal attaches to the same process: none was started')
+    # A terminal's views are run by the process, outside the broker (which has room for one view per app): the
+    # second terminal of this process (the first showed the home screen) got the wallet's view as its own.
+    ran = [line for line in log().splitlines() if 'tokens2: its view for terminal' in line]
+    check(ran and ran[-1].endswith('tokens2: its view for terminal 2 is run by the broker process, outside the broker'),
+          'the wallet\'s view of that terminal was started by the process for terminal 2, not in the broker: %s' % (ran[-1:] or 'no such line'))
     # A terminal that comes with other settings while nobody is attached: that process ends, and one with the newcomer's settings starts.
     env = bob.env
     bob.env = dict(env, CLPSI_MODULE_CHECK_MS='59000')
@@ -2003,6 +2306,48 @@ def tcp(alice_name):
     s.close()
 
 
+def two_terminals_of_one_process(bob, terminal):
+    # Two terminals attached to ONE broker process (one plugin instance, one
+    # vault client). What one person is asked is asked at THAT terminal;
+    # the passphrase the other terminal gave beforehand is the other's, and
+    # does not sign this one's transaction.
+    def ended(process):
+        try:
+            return process.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            return process.communicate()
+
+    w = bob.session('tokens2')
+    before = balance_of(w)
+    w.close()
+    bob.clpsi('vault', 'stop')
+    log = lambda: open(bob.home + '/dev.log').read()
+    runs = log().count('the broker process of bob runs')
+    env = bob.env
+    try:
+        # (This one has $CLPSI_PASSPHRASE: it came with its hello.)
+        gave = terminal('until:PSI dump wait:16000 dump', app='tokens2')
+        time.sleep(4)
+        bob.env = {k: v for k, v in env.items() if k != 'CLPSI_PASSPHRASE'}
+        asked = terminal('until:PSI s text:alice Tab text:0.01 Tab Tab Enter until:Passphrase_of_your_key dump wait:12000 dump Esc wait:1500 dump', app='tokens2')
+        other, _ = ended(gave)
+        out, _ = ended(asked)
+    finally:
+        bob.env = env
+    mine, others = out.split('\n----\n'), other.split('\n----\n')
+    check(len(mine) >= 3 and 'Passphrase of your key' in mine[0] and 'Passphrase of your key' in mine[1],
+          'two terminals, one broker process: the terminal that sent is asked the passphrase of the key, and the question stays open there')
+    check(len(others) >= 2 and 'PSI' in others[0] and 'Passphrase' not in other and 'Sign this' not in other,
+          'the other terminal, attached all the while, is asked nothing and shows its own screen')
+    check(log().count('the broker process of bob runs') <= runs + 1 and 'second view' not in out + other,
+          'both were terminals of one broker process (none is a second view)')
+    w = bob.session('tokens2')
+    check(balance_of(w) == before and 'Sent' not in out,
+          'the passphrase the other terminal gave beforehand did not sign this terminal\'s transaction: nothing was sent (%s)' % before)
+    w.close()
+
+
 def c18_two_terminals(bob):
     print('C18: two clpsi of one user on one home: the user\'s lock, the second view says it is one, and a sign-out in one ends the other\'s session')
 
@@ -2018,11 +2363,19 @@ def c18_two_terminals(bob):
     second = bob.headless('until:Your_apps dump', size='110x24', app=None)
     out, _ = first.communicate(timeout=60)
     check('second view' not in out and 'Your apps' in out, 'the first clpsi of a user has the lock and says nothing of it')
-    check('bob (second view: separate from the first)' in second.splitlines()[0], 'a second one says on its title bar that it is a second, separate view: ' + second.splitlines()[0].strip()[:70])
+    if PRIVATE:
+        check('bob (second view: separate from the first)' in second.splitlines()[0], 'a second one says on its title bar that it is a second, separate view: ' + second.splitlines()[0].strip()[:70])
+    else:
+        # One broker process for every terminal of the user: nobody is a second view.
+        attached = [line for line in open(bob.home + '/dev.log').read().splitlines() if 'the broker process: terminal' in line and 'attached' in line]
+        check('second view' not in second and 'Your apps' in second and attached and attached[-1].endswith('attached (2 now)'),
+              'a second terminal while one is attached is a terminal of the same broker process (no second view): ' + (attached[-1][-40:] if attached else 'no line'))
     lock = [os.path.join(d, 'broker.lock') for d, _, files in os.walk(bob.home) if 'broker.lock' in files]
     check(len(lock) == 1 and lock[0].endswith('/bob/broker.lock'), 'the lock is one file of the user\'s on this home: %s' % [l[len(bob.home):] for l in lock])
     again = bob.headless('until:Your_apps dump', size='110x24', app=None)
     check('second view' not in again, 'with the first gone the next is the first: the lock went with the process')
+    if not PRIVATE:
+        two_terminals_of_one_process(bob, terminal)
     check(json.loads(bob.clpsi('call', 'tokens2', 'summary', '{}')) is not None, '`clpsi call` takes no lock and is not told of one')
 
     # OBSERVED (the report's item 2): what one process's plugin wrote to a
@@ -2129,6 +2482,14 @@ def main():
         if phase == 'c9':
             c9_landing(alice, bob)
             return
+        if phase == 'pay':
+            c21_payment_requests(alice, bob)
+            print('\n%d checks passed (pay only)' % checks)
+            return
+        if phase == 'c13':
+            c13_sub_accounts(alice)
+            print('\n%d checks passed (c13 only)' % checks)
+            return
         if phase == 'c10':
             c10_browser_sign_in(alice)
             return
@@ -2201,6 +2562,7 @@ def main():
         v2_key_types(alice)
         c3b_profiles(alice, bob)
         token = c4_issuer(alice, bob)
+        c4b_symbol_pages()
         c4_permissions(alice)
         c5_terminal(alice, bob, token)
         c6_shell(alice)
@@ -2212,6 +2574,7 @@ def main():
         c12_navigation(alice)
         c13_sub_accounts(alice)
         c13b_custody(alice, bob)
+        c21_payment_requests(alice, bob)
         c14_contract(alice)
         c15_resources(alice)
         c16_block_tags(alice)

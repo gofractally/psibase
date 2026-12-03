@@ -18,6 +18,13 @@ data = [
 postinstall = [
     { sender = "tokens2", service = "tokens2", method = "init", data = {} },
     { sender = "tokens2", service = "sites", method = "enablespa", data = { enable = true } },
+    # One address's activity is read from an index (the query service's
+    # `history` with a trustee, a type or a tag): the stored `activity`
+    # event's from-side (columns 2, 3, 6, 8: trustee, beneficiary, type,
+    # tag) or its to-side (4, 5, 7, 9), with the token (column 0). Declared
+    # here, at install, and not in `init`: it costs the action service no
+    # code. (`db = 0` is the history events.)
+    { sender = "tokens2", service = "events", method = "addGroupIndex", data = { db = 0, service = "tokens2", event = "activity", name = "any_address", members = [[2, 3, 6, 8], [4, 5, 7, 9]], second = 0 } },
 ]
 
 [dependencies]

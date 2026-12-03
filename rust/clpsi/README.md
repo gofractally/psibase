@@ -63,6 +63,12 @@ the code are also written there), and, only with `CLPSI_TEST_SIGN_IN=1`,
 `$CLPSI_SIGNIN_TEST_KEY` / `$CLPSI_SIGNIN_TEST_NONCE` (a given one-time key and nonce) and the
 command `clpsi sign-in --test-key <file> --port <n> --json` (the real listener and unsealing
 for the sign-in page's own tests: it prints what arrived and signs nothing in).
+(A value a program made may begin with "-": a nonce is base64url, so one in 64 does. `--nonce`,
+`--chain`, `--key`, `--name` and `--keys` take such a value in either form, `--nonce -Nc…` or
+`--nonce=-Nc…`; a script does well to write the second, and it is the form clpsi writes when
+it shows a command. A value given WITHOUT an option's name, such as a key's name in
+`clpsi key export <name>` or the JSON of `clpsi call`, still needs `--` before it when it begins
+with "-", as with any command.)
 `tests/cli_login_page.py` plays the page with Python's standard library only;
 `tests/cli-login-vector.txt` is the test vector. The sealing is HPKE (RFC 9180) base mode,
 DHKEM(P-256, HKDF-SHA256) / HKDF-SHA256 / AES-128-GCM, written out in `src/handoff.rs` and held
@@ -294,7 +300,10 @@ protects the key at rest, not a session that is open.
   with, and for no other key of the vault (a broker process acts for one account), with one
   new passphrase for a key that may arrive from the browser during the connection; exactly
   as `$CLPSI_PASSPHRASE` goes there: only over a channel that is the user's alone, held in
-  the broker process's memory for that connection, gone with it (`Driver::detach`). Another
+  the broker process's memory for that connection AS THAT TERMINAL'S OWN (several terminals
+  attach to one process: what one lent is tried for its own transactions and on its own
+  sign-in screen only), gone with it (`Driver::detach`). Every terminal of the user lends
+  from the same store, so a passphrase clpsi keeps is available to each of them. Another
   key's passphrase leaves the terminal's process only when the user chooses that account on
   the sign-in screen and its key is locked: the broker process then asks its terminal for
   that key by name (a `want` record), the terminal answers with what it keeps for that one
@@ -354,7 +363,10 @@ begins with it (`psibase_client_plugin::kind`, `Error::kind()`,
 `Error::text()`): `declined` (the user said no), `chain` (the chain refused
 the transaction: the service's sentence), `unknown-outcome` (no word came
 back: it may still happen; the Request and the next reads say),
-`instance-ended`, `not-signed-in`, `host`. A subscription's end has one too:
+`instance-ended`, `not-signed-in`, `host`, `needs-user` (the user has to decide
+first: in an app's own view, which the text names; or, as `needs-user:
+no-terminal: …`, nobody is at a terminal to be asked: not a "no", and the
+same call is asked when a terminal is there). A subscription's end has one too:
 `no-place` (the node answered and sends no events: it is at its limit),
 `lost`, `too-slow`, `reset`. After `no-place` the wait before the node is
 asked again (30 to 60 s, spread) is clpsi's, for every plugin; a plugin
@@ -498,7 +510,10 @@ warm: the same plugin instances, the same subscription at the node.
   from its own uid, and a terminal attaches only to a process of its own uid. Another
   PROCESS OF THE SAME USER can: it can attach as a terminal and use the session (see what
   the user's apps show, and act where no question is asked), as a process of the same
-  user can use an ssh-agent. The uid check is no more than that. While a terminal is
+  user can use an ssh-agent. The uid check is no more than that. The socket's directory
+  (the user's, 0700) and the comparison of uids are the WHOLE of the boundary on who may
+  attach: there is no other check, no secret a terminal must show, and nothing that tells
+  one process of the user from another. While a terminal is
   attached, the broker process holds in memory the passphrase that terminal's process was
   given (`$CLPSI_PASSPHRASE`, if any) for that connection, and the digest of the session's
   token it was started with (and, as every clpsi of the session, the token itself, read
@@ -506,8 +521,46 @@ warm: the same plugin instances, the same subscription at the node.
   (itself, never a link to one), the user's, 0700, and the socket the user's, 0600; the
   process looks at its directory the same way before it makes its socket there, and does
   not serve from a link or from somebody else's directory.
-- STAGE 1 hosts one terminal at a time: a second one while it is attached runs a broker of
-  its own (below), as before.
+- EVERY TERMINAL OF THE USER is a terminal of the one process (stage 2b): a second, third
+  `clpsi open` attaches to it, and there is one instance of each plugin for all of them.
+  What is ONE terminal's own, and never another's: its screen, its questions (a question
+  is put before the terminal whose view's request led to it, and answered only there), and
+  what it gave with its hello: `--yes`, `--at-least-block`, whether a browser may be opened
+  for its sign-in (`--no-browser`, `--headless`; it is carried with the terminal to its
+  sign-in screen, never in a variable of the process), the passphrase given beforehand
+  (`$CLPSI_PASSPHRASE`), and what it LENT of the passphrases clpsi keeps. A terminal's
+  passphrase, given or lent, is tried only for that terminal's own transaction and on its
+  own sign-in screen, and is dropped when the terminal detaches.
+- WHAT IS THE USER'S, NOT A TERMINAL'S: the vault's unlocked key. Once any terminal's
+  passphrase has opened the key, it is open for the user (as with one terminal), and a
+  transaction of another terminal that needs no question is signed. And A PASSPHRASE CLPSI
+  MADE AND KEEPS IS AVAILABLE TO EVERY TERMINAL OF THIS USER on this home: every terminal
+  reads the same store and lends from it, so each opens the key unasked for its own
+  transaction. "The key is locked: the OTHER terminal is asked, and this one's passphrase
+  signs nothing for it" therefore holds only for passphrases that are TYPED or given
+  (`$CLPSI_PASSPHRASE`); for a key under a passphrase clpsi keeps, no terminal of this user
+  is asked.
+- NOBODY TO ASK is not "no". What no terminal's view asked for (a plugin acting on an
+  event or a timer), or what was asked for by a terminal that has left, is never put
+  before another terminal. The plugin gets the host's OWN refusal, `needs-user:
+  no-terminal: <sentence>` (kind `needs-user`; `Error::needed()` is none for it, which
+  tells it from a decision that waits in an app's view), never `declined`: nobody was
+  asked, so nobody said no. It consumes nothing (no question was shown, nothing was
+  approved or signed, the transaction is forgotten as if never submitted), and the same
+  call made again for a terminal that is there is asked there. A terminal that leaves
+  with a question open is answered the same way. The word is ONE constant, the library's
+  `psibase_client_plugin::NO_TERMINAL`: clpsi builds the refusal with
+  `psibase_client_plugin::no_terminal(..)` and a plugin reads it with
+  `Error::is_no_terminal()`; neither spells it. It is a prefix of the text today and
+  becomes a kind of its own when the contract next changes (gofractally/psibase#2382).
+  (A script's `clpsi call` without `--yes`
+  is as before: `declined: … run with --yes to give it`.)
+- WAITS AND EXPIRIES. While a question is open on ANY terminal, the time a module has to
+  answer another (120 s) and the fuel app's (8 s) do not run, for every terminal: a
+  person's time is not a module's. What EXPIRES is never paused by a question, on any
+  terminal: a request that waits for a decision in an app's presented view (30 minutes),
+  an app's own request lifetimes (the plugin's clock), a sign-in link's countdown, a
+  transaction's expiration. Each ends on real time whatever any terminal shows.
 
 ## Two clpsi of one user on one home
 

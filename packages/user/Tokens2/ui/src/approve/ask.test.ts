@@ -1,0 +1,523 @@
+import { describe, expect, it } from "vitest";
+
+import {
+    type Asking,
+    type Words,
+    approveLabel,
+    askWords,
+    asker,
+    backAddress,
+    balanceText,
+    historyWords,
+    isNoRequest,
+    labelOf,
+    mayApprove,
+    meaningWords,
+    minutesLeft,
+    placeWords,
+    plain,
+    requestId,
+    requestUser,
+    screenFor,
+    sender,
+    settleLeft,
+    standingLabel,
+    standingOffer,
+    standingWords,
+    switchFirst,
+} from "./ask";
+
+const HOST = "tokens2.psibase.localhost:8080";
+/** A sentence's words as the text a person reads, each account name with its mark. */
+const said = <A extends unknown[]>(words: (...args: A) => Words, ...args: A) =>
+    plain(words(...args));
+const hex = (text: string) =>
+    [...text]
+        .map((c) => c.charCodeAt(0).toString(16).padStart(2, "0"))
+        .join("")
+        .padEnd(32, "0");
+
+/** The exchange asks alice to deposit 5.0000 PSI into her account there. */
+const deposit = (over: Partial<Asking> = {}): Asking => ({
+    id: "5f2c9a1e0b7d4c3a8e6f1d2b9c0a7e54",
+    asker: "exchange",
+    sender: "exchange",
+    user: "alice",
+    what: "payment",
+    token: 1,
+    label: "PSI",
+    amount: "5.0000",
+    units: "50000",
+    from: {
+        trustee: "alice",
+        beneficiary: "alice",
+        kind: 0,
+        tag: "",
+        name: "",
+    },
+    to: {
+        trustee: "exchange",
+        beneficiary: "alice",
+        kind: 16,
+        tag: "",
+        name: "",
+    },
+    memo: "",
+    standing: null,
+    made: 1_800_000_000,
+    expires: 1_800_000_600,
+    state: "pending",
+    first_time: true,
+    first_approved: null,
+    back: null,
+    ...over,
+});
+const NOW = 1_800_000_000;
+
+describe("the request the address names", () => {
+    it("is the id and nothing else", () => {
+        expect(requestId("?request=5f2c9a1e0b7d4c3a8e6f1d2b9c0a7e54")).toBe(
+            "5f2c9a1e0b7d4c3a8e6f1d2b9c0a7e54",
+        );
+        expect(
+            requestId(
+                "?request=5f2c9a1e0b7d4c3a8e6f1d2b9c0a7e54&amount=9&to=mallory",
+            ),
+        ).toBe("5f2c9a1e0b7d4c3a8e6f1d2b9c0a7e54");
+    });
+
+    it("is nothing when there is none, or what could not be one", () => {
+        expect(requestId("")).toBeUndefined();
+        expect(requestId("?request=")).toBeUndefined();
+        expect(requestId("?request=short")).toBeUndefined();
+        expect(requestId("?request=<script>alert(1)</script>")).toBeUndefined();
+        expect(
+            requestId("?id=5f2c9a1e0b7d4c3a8e6f1d2b9c0a7e54"),
+        ).toBeUndefined();
+    });
+});
+
+describe("the account the asking app ran as", () => {
+    it("is read from the address as a name, or not at all", () => {
+        expect(
+            requestUser("?request=5f2c9a1e0b7d4c3a8e6f1d2b9c0a7e54&user=alice"),
+        ).toBe("alice");
+        expect(
+            requestUser("?request=5f2c9a1e0b7d4c3a8e6f1d2b9c0a7e54"),
+        ).toBeUndefined();
+        expect(requestUser("?user=Not%20A%20Name")).toBeUndefined();
+        expect(requestUser("?user=<b>alice</b>")).toBeUndefined();
+        expect(requestUser("?user=")).toBeUndefined();
+    });
+
+    it("asks for a switch before anything is read, and names only an account this device knows", () => {
+        // Open as that account, or no hint: nothing to do first.
+        expect(switchFirst("alice", "alice", ["alice", "bob"])).toBeUndefined();
+        expect(switchFirst(undefined, "bob", ["alice", "bob"])).toBeUndefined();
+        // Another account that is connected to the wallet here: named.
+        expect(switchFirst("alice", "bob", ["alice", "bob"])).toEqual({
+            kind: "another-user",
+            askedOf: "alice",
+            openAs: "bob",
+        });
+        expect(switchFirst("alice", null, ["alice"])).toEqual({
+            kind: "another-user",
+            askedOf: "alice",
+            openAs: null,
+        });
+        // One the device does not know: a link's word is not repeated.
+        expect(switchFirst("mallory", "bob", ["alice", "bob"])).toEqual({
+            kind: "another-user",
+            askedOf: null,
+            openAs: "bob",
+        });
+        expect(switchFirst("alice", "bob", [])).toEqual({
+            kind: "another-user",
+            askedOf: null,
+            openAs: "bob",
+        });
+    });
+});
+
+describe("which screen", () => {
+    it("is the decision for a payment that waits, made as the account the wallet is open as", () => {
+        expect(screenFor(deposit(), "alice", NOW)).toEqual({
+            kind: "decide",
+            ask: deposit(),
+        });
+    });
+
+    it("is 'not known' for no answer", () => {
+        expect(screenFor(null, "alice", NOW)).toEqual({ kind: "unknown" });
+        expect(screenFor(undefined, null, NOW)).toEqual({ kind: "unknown" });
+    });
+
+    it("shows nothing of a request made as another account, or with nobody signed in", () => {
+        // The plugin does not answer these; if a record came all the same, nothing of it is shown.
+        expect(screenFor(deposit(), "bob", NOW)).toEqual({ kind: "unknown" });
+        expect(screenFor(deposit(), null, NOW)).toEqual({ kind: "unknown" });
+    });
+
+    it("says how a request ended", () => {
+        for (const how of ["approved", "declined"] as const) {
+            expect(screenFor(deposit({ state: how }), "alice", NOW)).toEqual({
+                kind: "over",
+                ask: deposit({ state: how }),
+                how,
+            });
+        }
+    });
+
+    it("says that a request ran out while the page had it", () => {
+        expect(screenFor(deposit(), "alice", 1_800_000_599).kind).toBe(
+            "decide",
+        );
+        expect(screenFor(deposit(), "alice", 1_800_000_600)).toEqual({
+            kind: "over",
+            ask: deposit(),
+            how: "expired",
+        });
+        // A decision that was given stands, whatever the hour.
+        expect(
+            screenFor(deposit({ state: "approved" }), "alice", 1_900_000_000),
+        ).toMatchObject({ kind: "over", how: "approved" });
+    });
+
+    it("never shows a kind it does not know as a payment", () => {
+        expect(
+            screenFor(deposit({ what: "permission" }), "alice", NOW),
+        ).toEqual({
+            kind: "unsupported",
+            app: "exchange",
+        });
+        expect(screenFor(deposit({ amount: "" }), "alice", NOW)).toEqual({
+            kind: "unsupported",
+            app: "exchange",
+        });
+        expect(
+            screenFor(deposit({ state: "something-new" }), "alice", NOW),
+        ).toEqual({ kind: "unknown" });
+    });
+
+    it("tells the plugin's 'no such request here' from no answer at all", () => {
+        expect(
+            isNoRequest("no-request: there is no such request to decide here"),
+        ).toBe(true);
+        expect(isNoRequest("the host did not answer")).toBe(false);
+        expect(isNoRequest("no-request")).toBe(false);
+        expect(isNoRequest("decided: no-request: it was decided")).toBe(false);
+    });
+});
+
+describe("who is asking", () => {
+    it("is the app whose view started it; another app's plugin is named beside it", () => {
+        expect(asker(deposit())).toBe("exchange");
+        expect(sender(deposit())).toBeUndefined();
+        const through = deposit({ sender: "bridge", asker: "exchange" });
+        expect(asker(through)).toBe("exchange");
+        expect(sender(through)).toBe("bridge");
+    });
+
+    it("is on the button with the amount", () => {
+        expect(approveLabel(deposit())).toBe(
+            "Approve 5.0000 PSI for @exchange",
+        );
+    });
+
+    it("calls a token by its symbol, or by its number when it has none", () => {
+        expect(labelOf({ symbol: "psi" }, 1)).toBe("PSI");
+        expect(labelOf({ symbol: "" }, 7)).toBe("#7");
+        expect(labelOf(null, 7)).toBe("#7");
+    });
+});
+
+describe("what is asked, in words", () => {
+    it("says where the funds are and where they go, for the user", () => {
+        expect(said(askWords, deposit(), "alice")).toBe(
+            "Move 5.0000 PSI from your balance to your account at @exchange.",
+        );
+        expect(said(meaningWords, deposit(), "alice")).toBe(
+            "It stays yours: @exchange holds it for you and gives it back under its own rules.",
+        );
+        // The names are marked as names, for the page to show them as such.
+        expect(askWords(deposit(), "alice")).toEqual([
+            "Move 5.0000 PSI from ",
+            "your balance",
+            " to ",
+            "your account at ",
+            { account: "exchange" },
+            ".",
+        ]);
+    });
+
+    it("says when the funds become somebody else's", () => {
+        const pay = deposit({
+            to: {
+                trustee: "shop",
+                beneficiary: "shop",
+                kind: 0,
+                tag: "",
+                name: "",
+            },
+        });
+        expect(said(askWords, pay, "alice")).toBe(
+            "Move 5.0000 PSI from your balance to @shop.",
+        );
+        // Never a name in the possessive: the sentence is turned.
+        expect(said(meaningWords, pay, "alice")).toBe("@shop will own it.");
+        const held = deposit({
+            to: {
+                trustee: "exchange",
+                beneficiary: "bob",
+                kind: 16,
+                tag: "",
+                name: "",
+            },
+        });
+        expect(said(placeWords, held.to, "alice")).toBe(
+            "the account @exchange holds for @bob",
+        );
+        expect(said(meaningWords, held, "alice")).toBe("@bob will own it.");
+    });
+
+    it("names an account by the name the plugin read from its tag", () => {
+        const savings = {
+            trustee: "alice",
+            beneficiary: "alice",
+            kind: 16,
+            tag: hex("savings"),
+            name: "savings",
+        };
+        expect(said(placeWords, savings, "alice")).toBe(
+            "your account “savings”",
+        );
+        const move = deposit({ to: savings });
+        expect(said(askWords, move, "alice")).toBe(
+            "Move 5.0000 PSI from your balance to your account “savings”.",
+        );
+        expect(said(meaningWords, move, "alice")).toBe("It stays yours.");
+        // A tag the plugin does not call a name is told apart by its first digits,
+        // and never read as text here: which tags are names is the plugin's rule.
+        const unnamed = { ...savings, name: "" };
+        expect(said(placeWords, unnamed, "alice")).toBe(
+            "your account 73617669…",
+        );
+        // The same for an account an app keeps for the user, and for another's.
+        const trading = {
+            trustee: "exchange",
+            beneficiary: "alice",
+            kind: 16,
+            tag: hex("trading"),
+            name: "trading",
+        };
+        expect(said(placeWords, trading, "alice")).toBe(
+            "your account “trading” at @exchange",
+        );
+        expect(
+            said(
+                placeWords,
+                { ...savings, trustee: "bob", beneficiary: "bob" },
+                "alice",
+            ),
+        ).toBe("the account “savings” of @bob");
+    });
+});
+
+describe("what the user approved before", () => {
+    it("is said from the plugin's record alone", () => {
+        expect(plain(historyWords(deposit()))).toBe(
+            "You have not approved anything for @exchange on this device before.",
+        );
+        // Midday UTC: the same day in whichever time zone the test runs.
+        const before = deposit({
+            first_time: false,
+            first_approved: Date.UTC(2026, 11, 2, 12) / 1000,
+        });
+        expect(plain(historyWords(before, "en-GB"))).toBe(
+            "You first approved @exchange here on 2 December 2026.",
+        );
+        // No date is no claim.
+        expect(
+            plain(
+                historyWords(
+                    deposit({ first_time: false, first_approved: null }),
+                ),
+            ),
+        ).toBe(
+            "You have not approved anything for @exchange on this device before.",
+        );
+    });
+});
+
+describe("what else was asked", () => {
+    it("is said and not given: a permission for the future", () => {
+        expect(standingWords(deposit())).toEqual([]);
+        expect(
+            plain(
+                standingWords(
+                    deposit({
+                        standing: {
+                            each: "5.0000",
+                            total: "50.0000",
+                            days: 30,
+                        },
+                    }),
+                ),
+            ),
+        ).toBe(
+            "@exchange also asked to make payments like this one without asking again. That is not given here: you approve this one payment.",
+        );
+    });
+});
+
+describe("what else was asked, where the page may give it", () => {
+    it("is the app's proposal in words, and a button of its own", () => {
+        expect(standingOffer(deposit())).toEqual([]);
+        const asked = deposit({
+            standing: { each: "5.0000", total: "50.0000", days: 30 },
+        });
+        expect(plain(standingOffer(asked))).toBe(
+            "@exchange also asks to make payments like this one without asking again: up to 5.0000 PSI each, and 50.0000 PSI in any 30 days.",
+        );
+        expect(
+            plain(
+                standingOffer(
+                    deposit({
+                        standing: { each: "1.0000", total: "2.0000", days: 1 },
+                    }),
+                ),
+            ),
+        ).toContain("2.0000 PSI in any one day.");
+        expect(standingLabel(asked)).toBe(
+            "Approve, and allow @exchange this in future",
+        );
+    });
+
+    it("is said only while the request waits: once decided, the record's limits are what the user gave", () => {
+        const given = deposit({
+            state: "approved",
+            standing: { each: "1.0000", total: "3.0000", days: 7 },
+        });
+        expect(standingWords(given)).toEqual([]);
+        expect(standingOffer(given)).toEqual([]);
+    });
+});
+
+describe("when Approve is live", () => {
+    // Readings of one clock, in milliseconds.
+    const SHOWN = 5_000;
+    const LOADED = 4_200; // the page had focus from its load
+
+    it("is not for the first second the request is on screen, and is after it", () => {
+        expect(mayApprove(SHOWN, SHOWN, LOADED, true)).toBe(false);
+        expect(mayApprove(SHOWN + 400, SHOWN, LOADED, true)).toBe(false);
+        expect(mayApprove(SHOWN + 999, SHOWN, LOADED, true)).toBe(false);
+        expect(mayApprove(SHOWN + 1_000, SHOWN, LOADED, true)).toBe(true);
+        expect(mayApprove(SHOWN + 60_000, SHOWN, LOADED, true)).toBe(true);
+        expect(settleLeft(SHOWN + 400, SHOWN, LOADED)).toBe(600);
+        expect(settleLeft(SHOWN + 5_000, SHOWN, LOADED)).toBe(0);
+    });
+
+    it("starts its second again when the page comes back into view or regains focus", () => {
+        const back = SHOWN + 30_000;
+        expect(mayApprove(back - 1, SHOWN, LOADED, true)).toBe(true);
+        expect(mayApprove(back, SHOWN, back, true)).toBe(false);
+        expect(mayApprove(back + 999, SHOWN, back, true)).toBe(false);
+        expect(mayApprove(back + 1_000, SHOWN, back, true)).toBe(true);
+        expect(settleLeft(back + 250, SHOWN, back)).toBe(750);
+    });
+
+    it("is never while the page is not visible, nor with no request on screen", () => {
+        expect(mayApprove(SHOWN + 60_000, SHOWN, LOADED, false)).toBe(false);
+        expect(mayApprove(SHOWN + 60_000, null, LOADED, true)).toBe(false);
+        expect(settleLeft(SHOWN + 60_000, null, LOADED)).toBe(1_000);
+    });
+});
+
+describe("time left", () => {
+    it("is whole minutes, zero when it is over", () => {
+        expect(minutesLeft(deposit(), 1_800_000_000)).toBe(10);
+        expect(minutesLeft(deposit(), 1_800_000_541)).toBe(1);
+        expect(minutesLeft(deposit(), 1_800_000_600)).toBe(0);
+        expect(minutesLeft(deposit(), 1_800_009_999)).toBe(0);
+    });
+});
+
+describe("where the user is sent back", () => {
+    const back = (path: string | null, app = "exchange") =>
+        backAddress(path, app, HOST);
+
+    it("is the path the plugin kept, on the asking app's own site", () => {
+        expect(back("/trade?draft=7")).toBe(
+            "https://exchange.psibase.localhost:8080/trade?draft=7",
+        );
+        expect(back("/")).toBe("https://exchange.psibase.localhost:8080/");
+        expect(back("/a/../b#c")).toBe(
+            "https://exchange.psibase.localhost:8080/b#c",
+        );
+    });
+
+    it("is nowhere else, whatever the record says", () => {
+        expect(back(null)).toBeUndefined();
+        expect(back("")).toBeUndefined();
+        expect(back("trade")).toBeUndefined();
+        // Anything that names a site is not a path.
+        expect(back("//evil.example/")).toBeUndefined();
+        expect(back("/\\evil.example/")).toBeUndefined();
+        expect(back("\\\\evil.example/")).toBeUndefined();
+        expect(back("https://evil.example/")).toBeUndefined();
+        expect(
+            back("https://exchange.psibase.localhost:8080/"),
+        ).toBeUndefined();
+        expect(back("javascript:alert(1)")).toBeUndefined();
+        expect(back(" /trade")).toBeUndefined();
+        // No app, no site.
+        expect(back("/trade", "")).toBeUndefined();
+        // A page that is not on a subdomain has no sibling sites.
+        expect(backAddress("/trade", "exchange", "localhost")).toBeUndefined();
+    });
+});
+
+describe("what is left", () => {
+    it("is said when the payment comes out of the user's own balance", () => {
+        expect(balanceText(deposit(), "alice", "12.0000", 4)).toEqual({
+            text: "You have 12.0000 PSI. After this: 7.0000 PSI.",
+            enough: true,
+        });
+        expect(balanceText(deposit(), "alice", "5.0000", 4)?.text).toBe(
+            "You have 5.0000 PSI. After this: 0.0000 PSI.",
+        );
+    });
+
+    it("says when there is not enough", () => {
+        expect(balanceText(deposit(), "alice", "3.0000", 4)).toEqual({
+            text: "You have 3.0000 PSI: not enough for this.",
+            enough: false,
+        });
+    });
+
+    it("says nothing when it does not know", () => {
+        expect(balanceText(deposit(), "alice", undefined, 4)).toBeUndefined();
+        expect(
+            balanceText(deposit(), "alice", "12.0000", undefined),
+        ).toBeUndefined();
+        const fromEscrow = deposit({
+            from: {
+                trustee: "exchange",
+                beneficiary: "alice",
+                kind: 16,
+                tag: "",
+                name: "",
+            },
+        });
+        // The count that moves is the record's, never a reading of the decimal.
+        expect(
+            balanceText(deposit({ units: "" }), "alice", "12.0000", 4),
+        ).toBeUndefined();
+        expect(
+            balanceText(deposit({ units: "130000" }), "alice", "12.0000", 4)
+                ?.enough,
+        ).toBe(false);
+        expect(balanceText(fromEscrow, "alice", "12.0000", 4)).toBeUndefined();
+    });
+});
