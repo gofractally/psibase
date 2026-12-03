@@ -478,7 +478,11 @@ fn an_id_nothing_is_under_shows_nothing_of_a_request() {
 // The cases every view is held to: client-plugin/tests/view-cases.json,
 // made by the plugin's own tests from the plugin's own functions. This
 // view draws each and must show every text of its `says`; the page's
-// tests are held to the same file.
+// tests are held to the same file. EVERY LIST OF THIS VIEW'S IS OF SEVERAL
+// TOKENS (balances, what waits, the activity of every token), so it must
+// show the token's name too (`says_among_tokens`). What a case lists as
+// `not_held_yet` is drawn here and held by nobody: its words are not
+// chosen yet.
 
 fn cases() -> serde_json::Value {
     serde_json::from_str(include_str!("../../client-plugin/tests/view-cases.json")).unwrap()
@@ -497,7 +501,8 @@ fn words(text: &str) -> String {
 
 fn shows(screen: &str, case: &serde_json::Value) {
     let screen = words(screen);
-    for text in case["says"].as_array().unwrap() {
+    let among = case["says_among_tokens"].as_array().cloned().unwrap_or_default();
+    for text in case["says"].as_array().unwrap().iter().chain(&among) {
         let text = words(text.as_str().unwrap());
         assert!(screen.contains(&text), "{}: the screen does not say {text:?}\n{screen}", case);
     }
@@ -652,7 +657,16 @@ fn one_link(case: &serde_json::Value) {
         let asked_for = psio::from_pssz::<args::link>(&asked[0].body).unwrap();
         assert_eq!((asked_for.route.as_str(), asked_for.query.as_str(), asked_for.root.as_str()), (case["route"].as_str().unwrap(), case["query"].as_str().unwrap(), ""));
         let (frame, asked) = reply(&asked[0], &linked);
-        let screen = if linked.problem.is_empty() {
+        let screen = if linked.problem.is_empty() && linked.draft.kind.is_empty() {
+            // A page that is no form: no form is asked for. A token's
+            // screen is asked of the plugin by the token's number.
+            assert!(asked.iter().all(|e| e.method != "form"), "{case}");
+            if linked.what == api::link::TOKEN {
+                assert_eq!(asked[0].method, "token", "{case}");
+                assert_eq!(psio::from_pssz::<args::token>(&asked[0].body).unwrap().id, linked.draft.token);
+            }
+            frame.unwrap_or_default()
+        } else if linked.problem.is_empty() {
             // What it asks for is a form: the link's draft, as it was read.
             assert_eq!(asked[0].method, "form", "{case}");
             assert_eq!(draft_of(&asked[0]), linked.draft);
@@ -729,4 +743,116 @@ fn a_rows_actions_are_done_by_the_keys_the_screen_says() {
     let (_, asked) = key("i");
     assert_eq!(asked[0].method, "form");
     assert_eq!(draft_of(&asked[0]), row.shown.actions[2].draft);
+}
+
+/// An invoice's form, as the plugin answers one for a link's draft (its
+/// words are made up here: the plugin's own are the cases').
+fn asked_form(draft: &api::Draft) -> api::Form {
+    let mut form = send_form(draft, true);
+    for field in &mut form.fields {
+        field.fixed = draft.is_fixed(&field.name).then_some(true);
+    }
+    form.title = "Payment request".into();
+    form.asks = Some("@storeapp asks you to pay. Nothing is sent until you press Pay.".into());
+    form.action = "Pay 12.5000 PSI".into();
+    form.decline = Some("Decline".into());
+    form.names = vec!["storeapp".into()];
+    form
+}
+
+fn open_address(address: &str, linked: &api::Linked) -> (Option<String>, Vec<Envelope>) {
+    open_with(WIDE, &home(), vec![], false);
+    key(":");
+    for ch in format!("open {address}").chars() {
+        key(&ch.to_string());
+    }
+    let (_, asked) = key("Enter");
+    assert_eq!(asked[0].method, "link");
+    reply(&asked[0], linked)
+}
+
+#[test]
+fn what_a_link_asks_for_is_shown_and_is_not_typed_over() {
+    let fixed = Some(["account", "amount", "token", "memo"].map(String::from).to_vec());
+    let draft = api::Draft { account: "storeapp".into(), amount: "12.50".into(), token: 1, token_text: "1".into(), memo: "order 17".into(), fixed, ..api::Draft::of(api::draft::SEND) };
+    let linked = api::Linked {
+        what: api::link::INVOICE.into(),
+        draft: draft.clone(),
+        back_note: "Afterwards you stay in your wallet.".into(),
+        names: vec!["storeapp".into()],
+        ..api::Linked::default()
+    };
+    let (_, asked) = open_address("/invoice?to=storeapp&token=1&amount=12.50&memo=order+17", &linked);
+    assert_eq!(asked[0].method, "form");
+    assert_eq!(draft_of(&asked[0]), draft, "the link's draft as it was read, with what it fixes");
+    let (frame, _) = reply(&asked[0], &asked_form(&draft));
+    let screen = words(&frame.unwrap());
+    for text in ["Payment request", "@storeapp asks you to pay. Nothing is sent until you press Pay.", "To storeapp", "Amount 12.50", "Memo (optional) order 17", "Enter Pay 12.5000 PSI Esc Decline", "Afterwards you stay in your wallet."] {
+        assert!(screen.contains(text), "{text:?}\n{screen}");
+    }
+    // Keys change nothing of it: no field takes them, and none is asked again.
+    for code in ["9", "x", "Backspace", "Tab", "Up", "Down"] {
+        let (_, asked) = key(code);
+        assert!(asked.is_empty(), "{code}: {asked:?}");
+    }
+    // Enter pays exactly what was asked.
+    let (_, asked) = key("Enter");
+    let asked: Vec<Envelope> = asked.into_iter().filter(|e| e.method == "form").collect();
+    assert_eq!(draft_of(&asked[0]), draft);
+    let (_, asked) = reply(&asked[0], &asked_form(&draft));
+    assert_eq!(asked[0].method, "place");
+    assert_eq!(draft_of(&asked[0]), draft);
+
+    // Esc: nothing is paid.
+    fresh(|| {
+        let (_, asked) = open_address("/invoice?to=storeapp&token=1&amount=12.50", &linked);
+        reply(&asked[0], &asked_form(&draft));
+        let (frame, asked) = key("Esc");
+        assert!(asked.is_empty());
+        assert!(!frame.unwrap().contains("Payment request"));
+    });
+
+    // A keeper's link: the amount is the user's, and only that is typed.
+    fresh(|| {
+        let fixed = Some(["token", "account", "type", "memo"].map(String::from).to_vec());
+        let draft = api::Draft { account: "exchange".into(), type_text: "16".into(), token: 1, token_text: "1".into(), fixed, ..api::Draft::of(api::draft::DEPOSIT) };
+        let field = |name: &str, label: &str| api::Field { name: name.into(), label: label.into(), value: draft.get(name).to_string(), fixed: draft.is_fixed(name).then_some(true), ..api::Field::default() };
+        let form = api::Form {
+            kind: api::draft::DEPOSIT.into(),
+            title: "Deposit".into(),
+            fields: vec![field("amount", "Amount"), field("token", "Token"), field("account", "With"), field("type", "Type"), field("memo", "Memo (optional)")],
+            action: "Deposit".into(),
+            decline: Some("Cancel".into()),
+            draft: draft.clone(),
+            ..api::Form::default()
+        };
+        let linked = api::Linked { what: api::link::DEPOSIT.into(), draft: draft.clone(), ..api::Linked::default() };
+        let (_, asked) = open_address("/deposit?custodian=exchange&kind=16&token=1", &linked);
+        let (frame, _) = reply(&asked[0], &form);
+        assert!(words(&frame.unwrap()).contains("Enter Deposit Esc Cancel"));
+        for code in ["2", "Tab", "7", "Up", "x"] {
+            for request in key(code).1.iter().filter(|e| e.method == "form") {
+                reply(request, &form);
+            }
+        }
+        let (_, asked) = key("Enter");
+        let typed = draft_of(asked.iter().find(|e| e.method == "form").unwrap());
+        assert_eq!(typed, api::Draft { amount: "27x".into(), ..draft.clone() }, "the keys went to the amount, the one field that is the user's");
+    });
+}
+
+#[test]
+fn a_permission_asked_about_another_account_opens_no_form() {
+    let note = "@storeapp asked as @bob, and this wallet is @alice. A permission given here would be @alice's, which is not who @storeapp would take payments from.";
+    let linked = api::Linked {
+        what: api::link::PERMISSION.into(),
+        draft: api::Draft { account: "storeapp".into(), ..api::Draft::of(api::draft::ALLOW) },
+        user: "bob".into(),
+        user_note: note.into(),
+        names: vec!["storeapp".into(), "bob".into(), "alice".into()],
+        ..api::Linked::default()
+    };
+    let (frame, asked) = open_address("/permission-request?app=storeapp", &linked);
+    assert!(asked.is_empty(), "nothing is allowed from here: {asked:?}");
+    assert!(words(&frame.unwrap()).contains(note));
 }

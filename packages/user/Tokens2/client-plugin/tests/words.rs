@@ -160,10 +160,10 @@ fn the_way_back_is_followed_only_to_the_site_of_the_account_that_is_paid() {
     let back = |address: &str| {
         let got = show::link("/invoice", &format!("to=storeapp&token=3&amount=1&return={}", show::percent_encode(address)), ROOT);
         assert_eq!(got.problem, "", "{address}");
-        (got.back, got.refused_back)
+        (got.back, got.back_refused)
     };
     let ok = format!("https://storeapp.{ROOT}/thanks?order=17");
-    assert_eq!(back(&ok), (ok, String::new()));
+    assert_eq!(back(&ok), (ok, false));
     for elsewhere in [
         format!("https://otherapp.{ROOT}/thanks"),               // another app of this network
         format!("https://storeapp.{ROOT}.evil.example/thanks"),  // the name inside another site's
@@ -177,7 +177,7 @@ fn the_way_back_is_followed_only_to_the_site_of_the_account_that_is_paid() {
         "/thanks".to_string(),
         "not an address".to_string(),
     ] {
-        assert_eq!(back(&elsewhere), (String::new(), elsewhere.clone()), "{elsewhere}");
+        assert_eq!(back(&elsewhere), (String::new(), true), "{elsewhere}");
     }
     // With no root (a view that has no address) nothing is followed.
     assert_eq!(show::return_of(&format!("https://storeapp.{ROOT}/thanks"), "storeapp", "").0, "");
@@ -223,7 +223,7 @@ fn a_permission_request_says_everything_or_is_not_one() {
     assert_eq!(back(&format!("https://storeapp.{ROOT}/account")).back, format!("https://storeapp.{ROOT}/account"));
     for elsewhere in [format!("https://otherapp.{ROOT}/account"), format!("https://storeapp.{ROOT}.evil.example/"), format!("http://storeapp.{ROOT}/account"), "javascript:alert(1)".to_string()] {
         let got = back(&elsewhere);
-        assert_eq!((got.back.as_str(), got.refused_back.as_str()), ("", elsewhere.as_str()));
+        assert_eq!((got.back.as_str(), got.back_refused), ("", true), "{elsewhere}");
     }
 }
 
@@ -240,7 +240,8 @@ fn a_deposit_or_withdrawal_link_says_which_holding_and_nothing_else_is_read() {
     assert_eq!(read("custodian=exchange&kind=16&token=3&amount=1e9").draft.amount, "");
     // No memo, no tag, nobody else to hold it for.
     let got = read("custodian=exchange&kind=16&token=3&memo=hello&tag=000000000000000000000000000000a7&beneficiary=mallory&to=mallory");
-    assert_eq!(got.draft, Draft { account: "exchange".into(), type_text: "16".into(), token: 3, token_text: "3".into(), ..Draft::of(kind::DEPOSIT) });
+    let fixed = Some(["token", "account", "type", "memo"].map(String::from).to_vec());
+    assert_eq!(got.draft, Draft { account: "exchange".into(), type_text: "16".into(), token: 3, token_text: "3".into(), fixed, ..Draft::of(kind::DEPOSIT) });
     assert_eq!(read("kind=16&token=3").problem, "It does not say who holds it.");
     assert_eq!(read("custodian=NOT+AN+ACCOUNT&kind=16&token=3").problem, "It does not say who holds it.");
     for kind_ in ["", "x", "016", "256", "1000", "-1", "16.0"] {
@@ -262,7 +263,7 @@ fn a_deposit_or_withdrawal_link_says_which_holding_and_nothing_else_is_read() {
     assert_eq!(back(&format!("https://exchange.{ROOT}/market/7")).back, format!("https://exchange.{ROOT}/market/7"));
     for elsewhere in [format!("https://otherapp.{ROOT}/market/7"), format!("https://exchange.{ROOT}.evil.example/"), format!("http://exchange.{ROOT}/"), "javascript:alert(1)".to_string(), "/market/7".to_string()] {
         let got = back(&elsewhere);
-        assert_eq!((got.back.as_str(), got.refused_back.as_str()), ("", elsewhere.as_str()));
+        assert_eq!((got.back.as_str(), got.back_refused), ("", true), "{elsewhere}");
     }
 }
 
@@ -297,8 +298,197 @@ fn liveness_is_said_from_what_was_heard_and_when() {
     assert_eq!(show::receipt_text("Saved", None), "Saved: applied");
     assert_eq!(show::receipt_text("Saved", Some(0)), "Saved: applied");
     // Not known to be applied is never "applied".
-    let not_known = show::not_known_text("Sent 5.0000 PSI to @bob");
+    // A send's ending is its own; every other verb's is "trying again".
+    let not_known = show::not_known_text("Sent 5.0000 PSI to @bob", true);
     assert_eq!(not_known, "Sent 5.0000 PSI to @bob; it is not known whether it was applied. Look at the token's activity before sending it again.");
+    assert_eq!(
+        show::not_known_text("Deposited 5.0000 PSI with @exchange", false),
+        "Deposited 5.0000 PSI with @exchange; it is not known whether it was applied. Look at the token's activity before trying again."
+    );
     assert!(not_known.contains(tokens2_client_plugin::api::NOT_KNOWN));
     assert_eq!(show::waiting_text("Sent 5.0000 PSI to @bob"), "Sent 5.0000 PSI to @bob; waiting to hear that it was applied");
+}
+
+/// Everything a view may draw of a link: the record `link` answers, and
+/// the form of its draft.
+fn drawn(linked: &api::Linked) -> String {
+    use tokens2_client_plugin::ticket::{self, Context};
+    let psi = api::TokenInfo { id: 3, symbol: "cfe".into(), precision: 2, ..Default::default() };
+    let ctx = Context { user: "alice".into(), token: Some(psi), balance: Some("100.00".into()), basis: Some(120), ..Context::default() };
+    format!("{}\n{}", psio::to_json(linked), psio::to_json(&ticket::form(&linked.draft, &ctx)))
+}
+
+#[test]
+fn nothing_of_a_return_address_that_is_refused_reaches_what_a_view_draws() {
+    // Text chosen by whoever wrote the link: an address made to read as a
+    // sentence, markup, a script. Each is refused; none of it is in the
+    // record a view shows, in what the record says, or in the form.
+    const MARK: &str = "zq9731";
+    let hostile = [
+        format!("https://evil.example/{MARK}/Your+wallet+is+locked.+Call+555-0100"),
+        format!("javascript:alert('{MARK}')"),
+        format!("<script>{MARK}</script>"),
+        format!("{MARK} is where you go next, press Pay to continue"),
+        format!("https://storeapp.{ROOT}.{MARK}.example/thanks"),
+        format!("https://storeapp.{ROOT}@{MARK}.example/"),
+        format!("http://storeapp.{ROOT}/{MARK}"),
+        format!("https://storeapp.{ROOT} /{MARK}"),
+        format!("https://otherapp.{ROOT}/{MARK}"),
+        "x".repeat(150) + MARK,
+    ];
+    let links = [
+        ("/invoice", "to=storeapp&token=3&amount=1", "storeapp"),
+        ("/permission-request", "app=storeapp&token=3&each=5.00&total=50&days=30", "storeapp"),
+        ("/deposit", "custodian=exchange&kind=16&token=3", "exchange"),
+        ("/withdraw", "custodian=exchange&kind=16&token=3", "exchange"),
+    ];
+    for address in &hostile {
+        for (route, query, of) in links {
+            let got = show::link(route, &format!("{query}&return={}", show::percent_encode(address)), ROOT);
+            assert_eq!((got.problem.as_str(), got.back.as_str(), got.back_refused), ("", "", true), "{route} {address}");
+            assert_eq!(
+                got.back_note,
+                format!("It asked to send you on to another address afterwards. That address is not the site of @{of}, so you will stay in your wallet."),
+                "the sentence names the app the link is of, and nothing else"
+            );
+            assert_eq!(got.names, [of]);
+            let all = drawn(&got);
+            assert!(!all.contains(MARK) && !all.contains("evil") && !all.contains("script"), "{route} {address}: {all}");
+            // The same with the sentence about whose account is asked about.
+            let all = drawn(&show::asked_as(got, "alice"));
+            assert!(!all.contains(MARK), "{route} {address}: {all}");
+        }
+    }
+    // A return that is followed is the app's own site; none: said too.
+    let followed = show::link("/invoice", &format!("to=storeapp&token=3&amount=1&return={}", show::percent_encode(&format!("https://storeapp.{ROOT}/thanks"))), ROOT);
+    assert_eq!((followed.back_note.as_str(), followed.back_refused), ("Afterwards you go back to @storeapp.", false));
+    assert_eq!(show::link("/invoice", "to=storeapp&token=3&amount=1", ROOT).back_note, "Afterwards you stay in your wallet.");
+    // A plain /send link asks to go nowhere and says nothing of it; nor does a link with a problem.
+    assert_eq!(show::link("/send", &format!("to=bob&return={MARK}"), ROOT).back_note, "");
+    assert_eq!(show::link("/invoice", &format!("to=storeapp&return={MARK}"), ROOT).back_note, "");
+}
+
+#[test]
+fn every_page_of_the_wallets_is_an_address_it_reads() {
+    // ui/src/router.tsx, route by route.
+    let what = |route: &str| {
+        let got = show::link(route, "", ROOT);
+        (got.what, got.problem)
+    };
+    for (route, is) in [
+        ("/", api::link::HOME),
+        ("", api::link::HOME),
+        ("/send", api::link::SEND),
+        ("/receive", api::link::RECEIVE),
+        ("/receive/", api::link::RECEIVE),
+        ("/request", api::link::REQUEST),
+        ("/history", api::link::HISTORY),
+        ("/settings", api::link::SETTINGS),
+        ("/issuer", api::link::ISSUER),
+        ("/token/3", api::link::TOKEN),
+    ] {
+        assert_eq!(what(route), (is.to_string(), String::new()), "{route}");
+    }
+    // Those that ask for something say what is missing.
+    for (route, is) in [("/invoice", api::link::INVOICE), ("/deposit", api::link::DEPOSIT), ("/withdraw", api::link::WITHDRAW), ("/permission-request", api::link::PERMISSION)] {
+        let (kind_, problem) = what(route);
+        assert!(kind_ == is && !problem.is_empty(), "{route}");
+    }
+    // A token's screen, by its number; an account's own route (what
+    // `accounts` answers as `route`) is its token's screen.
+    assert_eq!(show::link("/token/3", "", ROOT).draft.token, 3);
+    assert_eq!(show::link("/token/3/exchange/16", "", ROOT).draft.token, 3);
+    assert_eq!(what("/token/cfe"), (api::link::TOKEN.to_string(), "It does not say which token.".to_string()));
+    assert_eq!(what("/token"), (String::new(), show::NOT_A_LINK.to_string()));
+    // Not a page (the page's router shows its first screen for these).
+    for route in ["/nowhere", "/sendx", "/receive/more", "send"] {
+        assert_eq!(what(route), (String::new(), show::NOT_A_LINK.to_string()), "{route}");
+    }
+}
+
+#[test]
+fn a_link_that_asks_for_a_payment_fixes_what_it_asks() {
+    use tokens2_client_plugin::ticket::{self, Context};
+    let token = api::TokenInfo { id: 3, symbol: "cfe".into(), precision: 2, ..Default::default() };
+    let ctx = Context { user: "alice".into(), token: Some(token), balance: Some("100.00".into()), basis: Some(120), ..Context::default() };
+    let fixed = |form: &api::Form| form.fields.iter().filter(|f| f.fixed == Some(true)).map(|f| f.name.clone()).collect::<Vec<_>>();
+    // An invoice: who, how much, of what and what for are the asker's.
+    let invoice = show::link("/invoice", "to=storeapp&token=3&amount=12.5&memo=order+17", ROOT);
+    let form = ticket::form(&invoice.draft, &ctx);
+    assert_eq!(fixed(&form), ["account", "amount", "token", "memo"]);
+    assert_eq!(form.fields.len(), 4, "nothing of it is left to type");
+    assert_eq!(
+        (form.title.as_str(), form.asks.as_deref(), form.action.as_str(), form.decline.as_deref(), form.ready),
+        ("Payment request", Some("@storeapp asks you to pay. Nothing is sent until you press Pay."), "Pay 12.50 CFE", Some("Decline"), true)
+    );
+    assert_eq!((form.doing.as_str(), form.done.as_str(), form.failed.as_str()), ("Paying", "Paid", "Could not pay"));
+    assert_eq!(form.names, ["storeapp"]);
+    // What cannot be paid as asked is said of the request: the user cannot type it right.
+    let problem = |query: &str, ctx: &Context| ticket::refusal(&ticket::form(&show::link("/invoice", query, ROOT).draft, ctx)).unwrap_or_default();
+    assert_eq!(problem("to=alice&token=3&amount=1", &ctx), "To: It asks you to pay yourself.");
+    assert_eq!(problem("to=storeapp&token=3&amount=1.234", &ctx), "Amount: CFE has 2 decimal places, and the amount asked has more.");
+    assert_eq!(problem("to=storeapp&token=3&amount=100.01", &ctx), "Amount: You have 100.00 CFE as of block 120, which is less than it asks.");
+    assert_eq!(problem("to=storeapp&token=3&amount=1", &Context { balance: Some("0.00".into()), ..ctx.clone() }), "Token: You have no CFE as of block 120.");
+    assert_eq!(problem("to=storeapp&token=3&amount=100.01", &Context { basis: None, ..ctx.clone() }), "", "without a basis the chain decides");
+    // A permission request: the app, the token and the three limits.
+    let asked = show::link("/permission-request", "app=storeapp&token=3&each=5.00&total=50&days=30", ROOT);
+    let form = ticket::form(&asked.draft, &ctx);
+    assert_eq!(fixed(&form), ["account", "token", "each", "total", "days"]);
+    assert_eq!(form.fields.len(), 5);
+    assert_eq!(
+        (form.title.as_str(), form.asks.as_deref(), form.action.as_str(), form.decline.as_deref(), form.ready),
+        (
+            "Payments without asking",
+            Some("@storeapp asks to take payments from your balance without asking you each time. Nothing is allowed until you press Allow."),
+            "Allow",
+            Some("Decline"),
+            true
+        )
+    );
+    let problem = |query: &str| ticket::refusal(&ticket::form(&show::link("/permission-request", query, ROOT).draft, &ctx)).unwrap_or_default();
+    assert_eq!(problem("app=alice&token=3&each=5.00&total=50&days=30"), "App: It asks for payments to your own account.");
+    assert_eq!(problem("app=storeapp&token=3&each=5.00&total=4&days=30"), "It asks for less in all than for one payment.");
+    assert_eq!(problem("app=storeapp&token=3&each=5.001&total=50&days=30"), "Each: CFE has 2 decimal places, and an amount asked has more.");
+    // About another account than the one signed in: said, with the names.
+    let other = show::asked_as(show::link("/permission-request", "app=storeapp&token=3&each=5.00&total=50&days=30&user=bob", ROOT), "alice");
+    assert_eq!(other.user_note, "@storeapp asked as @bob, and this wallet is @alice. A permission given here would be @alice's, which is not who @storeapp would take payments from.");
+    assert_eq!(other.names, ["storeapp", "bob", "alice"]);
+    assert_eq!(show::asked_as(show::link("/permission-request", "app=storeapp&token=3&each=5.00&total=50&days=30&user=alice", ROOT), "alice").user_note, "");
+    // A keeper's link: who holds it, in which holding and which token are
+    // fixed, and there is no memo or tag to add; how much is the user's.
+    let terms = |held: &str| Some(Ok(api::CustodyTerms { takes_deposits: true, withdrawable: true, whole_only: false, opened: true, held: held.into(), block: 120 }));
+    let ctx = Context { custody: terms("12.50"), ..ctx };
+    for (route, names, asks, action) in [
+        ("/deposit", ["token", "account", "type", "memo"], "Move some of your balance into what @exchange holds for you. Check who will hold it and how much: nothing moves until you press Deposit.", "Deposit"),
+        ("/withdraw", ["token", "account", "type", "tag"], "Take back into your balance what @exchange holds for you. Nothing moves until you press Withdraw.", "Withdraw"),
+    ] {
+        let asked = show::link(route, "custodian=exchange&kind=16&token=3&amount=2.5", ROOT);
+        let form = ticket::form(&asked.draft, &ctx);
+        assert_eq!(fixed(&form), names, "{route}");
+        let amount = form.fields.iter().find(|f| f.name == "amount").unwrap();
+        assert_eq!((amount.fixed, amount.value.as_str()), (None, "2.5"), "the amount a link names fills the field in, and stays the user's");
+        assert_eq!((form.asks.as_deref(), form.action.as_str(), form.decline.as_deref(), form.ready), (Some(asks), action, Some("Cancel"), true), "{route}");
+    }
+    // An ordinary form fixes nothing and has no such words.
+    let plain = ticket::form(&Draft { account: "bob".into(), amount: "1".into(), token: 3, ..Draft::of(kind::SEND) }, &ctx);
+    assert!(plain.fields.iter().all(|f| f.fixed.is_none()) && plain.asks.is_none() && plain.decline.is_none() && plain.title == "Send" && plain.action == "Send");
+    // A plain /send link fills an ordinary form in.
+    assert_eq!(show::link("/send", "to=bob&token=3&amount=1", ROOT).draft.fixed, None);
+}
+
+#[test]
+fn a_send_that_names_no_token_is_of_the_one_held_or_of_none() {
+    use tokens2_client_plugin::ticket;
+    let token = |id: u32, symbol: &str| api::TokenInfo { id, symbol: symbol.into(), precision: 4, ..Default::default() };
+    let (one, two) = (vec![(token(7, "cat"), "1.0000".to_string())], vec![(token(1, "psi"), "1.0000".to_string()), (token(7, "cat"), "1.0000".to_string())]);
+    let send = Draft::of(kind::SEND);
+    assert_eq!(ticket::token_chosen(&send, &one), "7");
+    assert_eq!(ticket::token_chosen(&send, &two), "", "several held: the user says which (never token 1 unasked)");
+    assert_eq!(ticket::token_chosen(&send, &[]), "");
+    // One that is named is the one named; no other form has a token of its own.
+    assert_eq!(ticket::token_chosen(&Draft { token_text: "psi".into(), ..send.clone() }, &one), "psi");
+    assert_eq!(ticket::token_chosen(&Draft { token: 1, ..send }, &one), "1");
+    for kind_ in ticket::KINDS.iter().filter(|k| **k != kind::SEND) {
+        assert_eq!(ticket::token_chosen(&Draft::of(kind_), &one), "", "{kind_}");
+    }
 }

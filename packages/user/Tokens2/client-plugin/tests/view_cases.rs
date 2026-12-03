@@ -7,6 +7,16 @@
 //! look for every text of its `says`; the page's tests are held to the
 //! same file, so the two views show the same words for the same state.
 //!
+//! THREE LISTS OF TEXTS A CASE MAY HAVE, and how a view's test reads them:
+//! - `says`: every view shows every one of these, wherever it draws the case.
+//! - `says_among_tokens`: the token's name. Required ONLY where rows of
+//!   several tokens are listed together (the every-token list of balances
+//!   or of activity, the list of transfers that wait); a screen of ONE
+//!   token shows the figure alone and need not repeat the name.
+//! - `not_held_yet`: texts the plugin answers (they are in the record)
+//!   whose WORDS ARE STILL THE PROJECT OWNER'S TO CHOOSE: no view's test
+//!   requires them, and they move into `says` when he has chosen.
+//!
 //! The cases of the page's own unit tests (ui/src/lib/lib.test.ts:
 //! amounts, links, movements, what is listed) are carried here and in
 //! tests/words.rs: the logic they tested is the plugin's now.
@@ -32,11 +42,26 @@ fn psi() -> api::TokenInfo {
     token(1, "psi", 4)
 }
 
-/// What every view shows of a row: its words, and each action's label.
-fn row_says(shown: &api::Shown) -> Vec<String> {
-    let mut says = texts(&[&shown.what, &shown.detail, &shown.amount, &shown.status]);
+/// What every view shows of a row: its words, the figure, and each
+/// action's label. The token's name is not among them: it is required
+/// where several tokens are listed (`says_among_tokens`), and a row that
+/// IS a token's (`what` is its name) is called by it only there.
+/// `open`: the row's second line is not held yet (`not_held_yet`).
+fn row_says(shown: &api::Shown, token_name: &str, open: bool) -> Value {
+    let empty = String::new();
+    let what = if shown.what == token_name { &empty } else { &shown.what };
+    let mut says = texts(&[what, if open { &empty } else { &shown.detail }, &shown.figure, &shown.status]);
     says.extend(shown.actions.iter().map(|a| a.label.clone()));
-    says
+    assert_eq!(shown.amount, format!("{} {token_name}", shown.figure), "the one text is the two");
+    json!({ "says": says, "says_among_tokens": [token_name], "not_held_yet": if open { texts(&[&shown.detail]) } else { vec![] } })
+}
+
+/// A case with its lists of texts ([`row_says`]).
+fn with(mut case: Value, lists: Value) -> Value {
+    for (name, list) in lists.as_object().unwrap() {
+        case[name] = list.clone();
+    }
+    case
 }
 
 /// What every view shows of a form. (A placeholder and a field's choices
@@ -50,7 +75,9 @@ fn form_says(form: &api::Form) -> Vec<String> {
     for field in &form.fields {
         says.extend(texts(&[&field.label, &field.value, &field.problem]));
     }
-    says.extend(texts(&[&form.note, &form.caution, &form.action]));
+    // A link's request: what is asked, and the two buttons' words.
+    let (asks, decline) = (form.asks.clone().unwrap_or_default(), form.decline.clone().unwrap_or_default());
+    says.extend(texts(&[&asks, &form.note, &form.caution, &form.action, &decline]));
     says.extend(form.confirm.iter().filter(|line| !line.is_empty()).cloned());
     says.extend(form.offers.iter().map(|o| o.label.clone()));
     says
@@ -92,7 +119,12 @@ fn sub(name: &str, kind_: u8) -> Address {
 fn rows() -> Vec<Value> {
     let mut rows = Vec::new();
     let mut add = |name: &str, row: api::AccountRow| {
-        rows.push(json!({ "name": name, "list": "accounts", "row": record(&row), "says": row_says(&row.shown), "group": row.group, "route": row.route }));
+        // NOT HELD YET (the project owner's words to choose): a balance's
+        // second line ("Arrives after you accept") and what stands under
+        // "Kept by @x" ("account type 16").
+        let open = row.address.is_own() || !row.keeper.is_empty();
+        let lists = row_says(&row.shown, &row.token_name, open);
+        rows.push(with(json!({ "name": name, "list": "accounts", "row": record(&row), "group": row.group, "route": row.route }), lists));
     };
     let own = Address::own("alice");
     add("a balance", show::account_row(account(own.clone(), &psi(), "1204.5000")));
@@ -146,10 +178,10 @@ fn waiting() -> Vec<Value> {
     ] {
         let t = transfer(incoming);
         let row = api::WaitingRow { shown: show::waiting_shown(&t, "PSI", first, from_now_on), transfer: t };
-        let mut says = row_says(&row.shown);
+        let mut lists = row_says(&row.shown, "PSI", false);
         // The memo as it was written: shown, and never a name.
-        says.push(row.transfer.memo.clone());
-        out.push(json!({ "name": name, "list": "waiting", "row": record(&row), "says": says }));
+        lists["says"].as_array_mut().unwrap().push(json!(row.transfer.memo));
+        out.push(with(json!({ "name": name, "list": "waiting", "row": record(&row) }), lists));
     }
     out
 }
@@ -248,18 +280,19 @@ fn activity() -> Vec<Value> {
         .map(|(kind_, from, to, effect, me, sentence)| {
             let row = movement(kind_, *from, *to, effect, me);
             assert_eq!(&row.title, sentence, "{kind_} {from:?} {to:?} as {me}");
-            json!({ "name": format!("{kind_}: {sentence}"), "me": me, "row": record(&row), "says": [row.title, format!("{}{}", row.sign, row.amount)] })
+            assert_eq!((row.figure.clone(), row.amount.clone()), (format!("{}5.0000", row.sign), "5.0000 PSI".to_string()));
+            json!({ "name": format!("{kind_}: {sentence}"), "me": me, "row": record(&row), "says": [row.title, row.figure], "says_among_tokens": [row.token_name] })
         })
         .collect();
     // A memo is shown as written and is not a place where a name is marked.
     let mut row = movement("transferred", own("bob"), own("alice"), "incoming", "alice");
     row.memo = "thanks @alice, say hi to @mallory".into();
     row.activity.memo = row.memo.clone();
-    out.push(json!({ "name": "a memo that looks like names", "me": "alice", "row": record(&row), "says": [row.title, format!("{}{}", row.sign, row.amount), row.memo] }));
+    out.push(json!({ "name": "a memo that looks like names", "me": "alice", "row": record(&row), "says": [row.title, row.figure, row.memo], "says_among_tokens": [row.token_name] }));
     // A large amount is grouped; a token without a symbol is named by its number.
     let big = api::Activity { amount: "1234567".into(), token_id: 3, token: "#3".into(), ..movement("minted", NOWHERE, own("alice"), "incoming", "alice").activity };
     let row = show::activity_row(big, &token(3, "", 0), "alice");
-    out.push(json!({ "name": "a large amount of a token without a symbol", "me": "alice", "row": record(&row), "says": [row.title, format!("{}{}", row.sign, row.amount)] }));
+    out.push(json!({ "name": "a large amount of a token without a symbol", "me": "alice", "row": record(&row), "says": [row.title, row.figure], "says_among_tokens": [row.token_name] }));
     out
 }
 
@@ -327,7 +360,17 @@ fn forms() -> Vec<Value> {
     };
     let a = alice();
     let send = |to: &str, amount: &str, token: &str, memo: &str| Draft { account: to.into(), amount: amount.into(), token_text: token.into(), memo: memo.into(), ..Draft::of(kind::SEND) };
-    add("an empty send", Draft::of(kind::SEND), &a);
+    // A send that names no token is of NONE, unless the user holds
+    // exactly one (the plugin's `context` looks the token up by
+    // `ticket::token_chosen`, as these contexts do).
+    let chosen = |spendable: Vec<(api::TokenInfo, String)>| {
+        let asked = ticket::token_chosen(&Draft::of(kind::SEND), &spendable);
+        let token = spendable.iter().find(|(t, _)| t.id.to_string() == asked).map(|(t, _)| t.clone());
+        Context { balance: token.as_ref().and_then(|t| spendable.iter().find(|(s, _)| s.id == t.id).map(|(_, amount)| amount.clone())), token, spendable, ..a.clone() }
+    };
+    add("an empty send", Draft::of(kind::SEND), &chosen(a.spendable.clone()));
+    add("an empty send where exactly one token is held: that one", Draft::of(kind::SEND), &chosen(vec![(token(3, "", 0), "7".into())]));
+    add("an empty send where no token is held", Draft::of(kind::SEND), &chosen(vec![]));
     add("a send ready to go", send("bob", "5", "psi", "lunch"), &a);
     add("a send of .1", send("bob", ".1", "psi", ""), &a);
     add("a send of 0.1", send("bob", "0.1", "psi", ""), &a);
@@ -336,6 +379,11 @@ fn forms() -> Vec<Value> {
     add("a send to the user's own account", send("alice", "5", "psi", ""), &a);
     add("a send of more than there is", send("bob", "5000", "psi", ""), &a);
     add("a send of zero", send("bob", "0.0000", "psi", ""), &a);
+    // A token the user has none of: said ONCE, by the token's field.
+    let empty = Context { balance: Some("0.0000".into()), ..a.clone() };
+    add("a send of a token the user has none of", send("bob", "5", "psi", ""), &empty);
+    add("a burn of a token the user has none of", Draft { amount: "1".into(), token_text: "psi".into(), ..Draft::of(kind::BURN) }, &empty);
+    add("a send of a token none was last heard of, while the wallet is not live: not refused", send("bob", "5", "psi", ""), &Context { basis: None, ..empty.clone() });
     // What the plugin holds is only what it has HEARD: while it is not
     // live, or is behind its own last command, nothing is refused on it
     // and nothing is said of it. The chain's refusal is the truth.
@@ -411,6 +459,10 @@ fn forms() -> Vec<Value> {
     add("a new token with too many decimals", Draft { option: "9".into(), second: "1".into(), ..Draft::of(kind::CREATE) }, &none);
     add("a new token of which none could exist", Draft { option: "2".into(), second: "0".into(), ..Draft::of(kind::CREATE) }, &none);
     add("a mint", Draft { amount: "100".into(), token_text: "psi".into(), ..Draft::of(kind::MINT) }, &a);
+    let mintable = Context { mintable: Some("250.0000".into()), ..a.clone() };
+    add("a mint of what can still be minted", Draft { amount: "250".into(), token_text: "psi".into(), ..Draft::of(kind::MINT) }, &mintable);
+    add("a mint of more than can still be minted", Draft { amount: "250.0001".into(), token_text: "psi".into(), ..Draft::of(kind::MINT) }, &mintable);
+    add("a mint of more than could be minted when last heard of, while the wallet is not live: not refused", Draft { amount: "251".into(), token_text: "psi".into(), ..Draft::of(kind::MINT) }, &Context { basis: None, ..mintable.clone() });
     add("a recall", Draft { amount: "1".into(), token_text: "psi".into(), account: "bob".into(), ..Draft::of(kind::RECALL) }, &a);
     add("giving up recalling", Draft { token_text: "psi".into(), option: api::flag::UNRECALLABLE.into(), second: "on".into(), ..Draft::of(kind::FLAG) }, &a);
     add("an icon", Draft { token_text: "psi".into(), second: "/tmp/icon.png".into(), ..Draft::of(kind::ICON) }, &a);
@@ -438,6 +490,28 @@ fn forms() -> Vec<Value> {
         Draft { account: "shop".into(), token_text: "psi".into(), to: Address::held("exchange", "alice", 16), ..Draft::of(kind::REVOKE_PAYMENT) },
         &a,
     );
+    // WHAT ANOTHER APP'S LINK ASKS FOR: the draft `link` answers, whose
+    // members are fixed. A view shows what is asked and the two buttons
+    // (`action`, `decline`); none of it is typed over.
+    let asked = |route: &str, query: &str| {
+        let linked = show::link(route, query, ROOT);
+        assert!(linked.problem.is_empty() && linked.draft.fixed.is_some(), "{route}?{query}");
+        linked.draft
+    };
+    add("an invoice", asked("/invoice", "to=storeapp&token=1&amount=12.50&memo=order+17"), &a);
+    add("an invoice that asks the user to pay themselves", asked("/invoice", "to=alice&token=1&amount=1"), &a);
+    add("an invoice for an amount with more places than the token has", asked("/invoice", "to=storeapp&token=1&amount=1.23456"), &a);
+    add("an invoice for more than there is", asked("/invoice", "to=storeapp&token=1&amount=5000"), &a);
+    add("an invoice for a token the user has none of", asked("/invoice", "to=storeapp&token=1&amount=1"), &empty);
+    add("an invoice for more than was last heard of, while the wallet is not live: not refused", asked("/invoice", "to=storeapp&token=1&amount=5000"), &behind);
+    add("an invoice for a token that does not exist", asked("/invoice", "to=storeapp&token=nope&amount=1"), &none);
+    add("a permission request", asked("/permission-request", "app=storeapp&token=1&each=5.00&total=50&days=30"), &a);
+    add("a permission request for payments to the user's own account", asked("/permission-request", "app=alice&token=1&each=5.00&total=50&days=30"), &a);
+    add("a permission request for less in all than for one payment", asked("/permission-request", "app=storeapp&token=1&each=5.00&total=4&days=30"), &a);
+    add("a permission request for an amount with more places than the token has", asked("/permission-request", "app=storeapp&token=1&each=0.00001&total=4&days=30"), &a);
+    add("a keeper's link to deposit", asked("/deposit", "custodian=exchange&kind=16&token=1&amount=10"), &Context { custody: terms(true, true, false, "12.5000"), ..a.clone() });
+    add("a keeper's link to deposit, the amount left to the user", asked("/deposit", "custodian=exchange&kind=16&token=1"), &Context { custody: terms(true, true, false, "12.5000"), ..a.clone() });
+    add("a keeper's link to withdraw", asked("/withdraw", "custodian=exchange&kind=16&token=1&amount=2.5"), &Context { custody: terms(true, true, false, "12.5000"), ..a.clone() });
     add("a form that does not exist", Draft::of("teleport"), &a);
     forms
 }
@@ -483,7 +557,18 @@ fn links() -> Vec<Value> {
         ("/permission-request".into(), "app=storeapp&token=3&each=5.00&days=30".into()),
         ("/permission-request".into(), "app=storeapp&token=3&each=5.00&total=50&days=366".into()),
         ("/permission-request".into(), "app=storeapp&token=3&each=5.00&total=50&days=30&user=NOT+ONE".into()),
+        // Every page of the wallet's (ui/src/router.tsx) is an address it
+        // reads; one that is no page's is not.
+        ("/".into(), String::new()),
         ("/receive".into(), String::new()),
+        ("/request".into(), String::new()),
+        ("/history".into(), String::new()),
+        ("/settings".into(), String::new()),
+        ("/issuer".into(), String::new()),
+        ("/token/3".into(), String::new()),
+        ("/token/3/exchange/16".into(), String::new()),
+        ("/token/CFE".into(), String::new()),
+        ("/nowhere".into(), String::new()),
     ];
     for kind_ in ["", "x", "016", "256", "1000", "-1", "16.0", "0", "1", "2", "15"] {
         cases.push(("/deposit".into(), format!("custodian=exchange&kind={kind_}&token=3")));
@@ -518,7 +603,8 @@ fn links() -> Vec<Value> {
         .map(|(route, query)| {
             let linked = show::link(&route, &query, ROOT);
             // What a view shows of an address that is not what it claims
-            // to be; and the way back it will not follow, said as such.
+            // to be; and where the user is afterwards (a way back that is
+            // not followed is said as such, WITHOUT its address).
             let says = texts(&[&linked.problem, &linked.back_note]);
             json!({ "route": route, "query": query, "root": ROOT, "linked": record(&linked), "says": says })
         })
@@ -537,7 +623,7 @@ fn said() -> Vec<Value> {
         (api::sync::FAILED, "the query is not one of the service's", 0, 0, 0, 36_002_000),
     ] {
         let l = show::liveness(status, reason, head, block, heard, now);
-        say("liveness", json!({ "status": status, "reason": reason, "head": head, "block": block, "heard_ms": heard, "now_ms": now }), record(&l), vec![l.text.clone()]);
+        say("liveness", json!({ "status": status, "reason": reason, "head": head, "block": block, "heard_ms": heard, "now_ms": now }), record(&l), vec![l.label.clone()]);
     }
     let live = show::liveness(api::sync::LIVE, "", 120, 120, 36_001_000, 36_002_000);
     let newest = || show::Newest { creditor: "bob", amount: "1250.0000", token: 1, token_name: "PSI", memo: "for the bike, @carol says hi" };
@@ -549,7 +635,7 @@ fn said() -> Vec<Value> {
         ("more than the plugin holds", show::home("alice", 100, true, 100, true, Some(newest()), live.clone())),
         ("two waiting", show::home("alice", 2, false, 2, false, Some(newest()), live.clone())),
     ] {
-        let says = texts(&[&home.title, &home.waiting, &home.banner, &home.banner_memo, &home.banner_hint, &home.empty, &home.liveness.text]);
+        let says = texts(&[&home.title, &home.waiting, &home.banner, &home.banner_memo, &home.banner_hint, &home.empty, &home.liveness.label]);
         say("home", json!(name), record(&home), says);
     }
     for (done, block) in [("Sent 5.0000 PSI to @bob", Some(12)), ("It is in your balance, 12.5000 PSI from @exchange", Some(40)), ("Token created with 4 decimals, at most 1,000,000.0000", None)] {
@@ -559,16 +645,17 @@ fn said() -> Vec<Value> {
     }
     // A command the host gave up hearing of: a FAILURE of the kind
     // `unknown-outcome` whose sentence is the plugin's (never a receipt).
-    for done in ["Sent 5.0000 PSI to @bob", "Accepted 1.0000 PSI from @carol"] {
-        let text = show::not_known_text(done);
-        say("not-known", json!({ "done": done }), json!({ "kind": psibase_client_plugin::kind::UNKNOWN_OUTCOME, "error": text }), vec![text.clone()]);
+    // Its ending is the verb's: a send's own, every other's "trying again".
+    for (done, send) in [("Sent 5.0000 PSI to @bob", true), ("Accepted 1.0000 PSI from @carol", false)] {
+        let text = show::not_known_text(done, send);
+        say("not-known", json!({ "done": done, "send": send }), json!({ "kind": psibase_client_plugin::kind::UNKNOWN_OUTCOME, "error": text }), vec![text.clone()]);
     }
     said
 }
 
 fn cases() -> Value {
     json!({
-        "about": "Made by client-plugin/tests/view_cases.rs from the plugin's own functions; never edited by hand. Every view draws every case of `rows`, `waiting`, `activity`, `forms`, `links` and `said` and must show every text of its `says`. `typed` is the table of amounts as typed (what `amount_typed` answers): each of its refusals is also said by a form.",
+        "about": "Made by client-plugin/tests/view_cases.rs from the plugin's own functions; never edited by hand. Every view draws every case of `rows`, `waiting`, `activity`, `forms`, `links` and `said` and must show every text of its `says`. `says_among_tokens` (the token's name) is required only where rows of several tokens are listed together; a screen of one token shows the figure alone. `not_held_yet` lists texts the plugin answers whose words are still to be chosen: no view is held to them yet. `typed` is the table of amounts as typed (what `amount_typed` answers): each of its refusals is also said by a form.",
         "rows": rows(),
         "waiting": waiting(),
         "activity": activity(),

@@ -38,7 +38,17 @@ the approval of another app's request, a token's facts).
 
 `tests/screen.rs` draws every case of
 `../client-plugin/tests/view-cases.json` and looks for every text of its
-`says`.
+`says`, and of its `says_among_tokens` (every list here is of several
+tokens, so the token's name stands beside each figure). The status line
+shows the liveness's whole `text`, by this view's choice: what it is held
+to is the label the line begins with.
+
+What a link asks for (`open /invoice?…`, a permission request, a keeper's
+link) is shown as the plugin's form says it, its `fixed` fields not typed
+over: Enter does it, Esc does not, and the keys go only to a field that
+is the user's (a deposit's amount). `open` of a page that is no form goes
+to this view's screen for it (`/`, `/history`, `/settings`, `/issuer`,
+`/token/<id>`); it has none for `/receive` and `/request` and says so.
 
 ## Build
 

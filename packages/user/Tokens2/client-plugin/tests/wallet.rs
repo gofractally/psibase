@@ -1315,6 +1315,9 @@ fn what_is_listed_and_what_can_be_sent_is_the_plugins_to_say() {
     let form = form_of(&api::Draft::of(api::draft::SEND));
     let token = form.fields.iter().find(|f| f.name == "token").unwrap();
     assert_eq!(token.choices.iter().map(|c| (c.value.as_str(), c.label.as_str())).collect::<Vec<_>>(), [("cfe", "CFE · 5.0000")]);
+    // A send that names no token: of the ONE token the user has some of
+    // (never of token 1 because it is token 1).
+    assert_eq!((token.value.as_str(), token.optional, form.draft.token), ("cfe", false, 1));
     // One token asked for by its number is shown whatever it holds.
     let rows: Connection<api::AccountRow> = call("accounts", psio::to_pssz(&(4u32, Page::first(10)))).unwrap();
     assert_eq!((rows.edges.len(), rows.edges[0].node.shown.detail.as_str()), (1, "Refused: a transfer to you fails"));
@@ -1474,7 +1477,7 @@ fn an_outcome_that_is_not_applied_never_reaches_a_receipt_and_is_never_said_to_b
     broker::reply(plugin, submit.request, ERROR, psio::to_pssz(&"unknown-outcome: the connection was lost".to_string()));
     let failure = psibase_client_plugin::Error::new(failure_of(&sent(), 80));
     assert_eq!(failure.kind(), "unknown-outcome");
-    assert_eq!(failure.text(), "The token has its symbol, #1 is now CAT; it is not known whether it was applied. Look at the token's activity before sending it again.");
+    assert_eq!(failure.text(), "The token has its symbol, Token #1 is now CAT; it is not known whether it was applied. Look at the token's activity before trying again.");
 
     // APPLIED, the only way to a receipt: with the block the node named, or with none.
     let submit = one(place(90, &draft), "submit");
@@ -1513,7 +1516,7 @@ fn two_commands_in_flight_each_keep_their_own_words() {
     broker::reply(plugin, first.request, OK, applied_in(41));
     assert_eq!(text(&sent(), 71), "Sent 5.0000 PSI to @bob: applied in block 41");
     broker::reply(plugin, second.request, OK, applied_in(42));
-    assert_eq!(text(&sent(), 72), "The token has its symbol, #1 is now CAT: applied in block 42");
+    assert_eq!(text(&sent(), 72), "The token has its symbol, Token #1 is now CAT: applied in block 42");
 }
 
 #[test]

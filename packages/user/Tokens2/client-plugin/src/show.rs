@@ -18,11 +18,17 @@ use crate::api;
 pub struct Said {
     pub text: String,
     pub names: Vec<String>,
+    /// What a command did is a SEND: what is said when its outcome is not
+    /// known ends "before sending it again" ([`not_known_text`]).
+    pub send: bool,
 }
 
 impl Said {
     pub fn plain(text: impl Into<String>) -> Said {
-        Said { text: text.into(), names: Vec::new() }
+        Said { text: text.into(), ..Said::default() }
+    }
+    pub fn of_a_send(self) -> Said {
+        Said { send: true, ..self }
     }
 }
 
@@ -43,7 +49,7 @@ impl Names {
         format!("@{account}")
     }
     pub fn said(self, text: impl Into<String>) -> Said {
-        Said { text: text.into(), names: self.0.into_inner() }
+        Said { text: text.into(), names: self.0.into_inner(), send: false }
     }
     pub fn list(self) -> Vec<String> {
         self.0.into_inner()
@@ -512,6 +518,7 @@ pub fn activity_row(activity: api::Activity, token: &api::TokenInfo, me: &str) -
         names: said.names,
         memo: activity.memo.clone(),
         amount: format!("{figure} {name}"),
+        figure: format!("{sign}{figure}"),
         sign: sign.to_string(),
         effect: effect.to_string(),
         kind: activity.kind.clone(),
@@ -542,8 +549,11 @@ pub fn receipt_text(done: &str, block: Option<u32>) -> String {
 
 /// What is said of a command the host gave up hearing of (the failure
 /// kind `unknown-outcome`): it may have been applied. Never "applied".
-pub fn not_known_text(done: &str) -> String {
-    format!("{done}; {}. Look at the token's activity before sending it again.", api::NOT_KNOWN)
+/// `send`: the command was a Send, whose ending is its own; every other
+/// verb's is "before trying again".
+pub fn not_known_text(done: &str, send: bool) -> String {
+    let again = if send { "sending it again" } else { "trying again" };
+    format!("{done}; {}. Look at the token's activity before {again}.", api::NOT_KNOWN)
 }
 
 /// What is said of a command that was handed over and is not yet heard
@@ -739,6 +749,7 @@ pub fn account_row(f: AccountFacts) -> api::AccountRow {
     let names = Names::default();
     let token_name = name_of(f.token);
     let amount = amount_text(f.amount, &token_name);
+    let figure = grouped(f.amount);
     let mine = f.address.trustee == f.me;
     let token_text = f.token.id.to_string();
     let of = |kind: &str| api::Draft { token: f.token.id, token_text: token_text.clone(), ..api::Draft::of(kind) };
@@ -818,7 +829,7 @@ pub fn account_row(f: AccountFacts) -> api::AccountRow {
         group,
         amount: f.amount.to_string(),
         spendable,
-        shown: api::Shown { what, detail, amount, status, actions, names: names.list() },
+        shown: api::Shown { what, detail, amount, figure, status, actions, names: names.list() },
     }
 }
 
@@ -828,6 +839,7 @@ pub fn account_row(f: AccountFacts) -> api::AccountRow {
 pub fn waiting_shown(t: &api::PendingTransfer, token_name: &str, first: bool, from_now_on: bool) -> api::Shown {
     let names = Names::default();
     let amount = amount_text(&t.amount, token_name);
+    let figure = grouped(&t.amount);
     let row = |kind: &str, other: &str| api::Draft {
         token: t.token_id,
         token_text: t.token_id.to_string(),
@@ -849,6 +861,7 @@ pub fn waiting_shown(t: &api::PendingTransfer, token_name: &str, first: bool, fr
             what: format!("{} sent you", names.at(&t.creditor)),
             detail: if first { "You hold none of this token: accepting it is agreeing to its terms.".to_string() } else { String::new() },
             amount,
+            figure,
             status: String::new(),
             actions,
             names: names.list(),
@@ -858,6 +871,7 @@ pub fn waiting_shown(t: &api::PendingTransfer, token_name: &str, first: bool, fr
             what: format!("You sent {}", names.at(&t.debitor)),
             detail: String::new(),
             amount,
+            figure,
             status: format!("Waiting for {} to accept. Until they do, you can take it back.", names.at(&t.debitor)),
             actions: vec![action("Take back", true, row(api::draft::CANCEL, &t.debitor))],
             names: names.list(),
@@ -986,12 +1000,14 @@ fn send_parts(params: &Params) -> api::Draft {
 /// follows: an `https` page of `account`'s own site on this network
 /// (`<account>.<root>`, exactly). Otherwise an app could use the wallet to
 /// send a visitor anywhere with "paid" attached. Returns (followed,
-/// refused): at most one is not empty.
-pub fn return_of(given: &str, account: &str, root: &str) -> (String, String) {
+/// refused): the address that is followed (empty: none), and whether one
+/// was named that is not. WHAT WAS NAMED AND REFUSED IS NOT RETURNED: its
+/// text is the link's author's, and nothing a view shows is made of it.
+pub fn return_of(given: &str, account: &str, root: &str) -> (String, bool) {
     if given.is_empty() {
-        return (String::new(), String::new());
+        return (String::new(), false);
     }
-    let refused = || (String::new(), given.chars().take(200).collect::<String>());
+    let refused = || (String::new(), true);
     if root.is_empty() || account.is_empty() {
         return refused();
     }
@@ -1009,7 +1025,7 @@ pub fn return_of(given: &str, account: &str, root: &str) -> (String, String) {
         return refused();
     }
     let after = if after.is_empty() { "/" } else { after };
-    (format!("https://{}{after}", host.to_ascii_lowercase()), String::new())
+    (format!("https://{}{after}", host.to_ascii_lowercase()), false)
 }
 
 /// `back` with `status=<status>` written into its query (replacing one
@@ -1060,12 +1076,40 @@ pub fn link_to(draft: &api::Draft) -> Result<String, String> {
     Ok(format!("{path}?{}", parts.join("&")))
 }
 
-/// Reads an address of the wallet's.
+/// What a link that asks for a payment fixes: the members the user does
+/// not edit ([`api::Draft::fixed`]).
+fn fixed(names: &[&str]) -> Option<Vec<String>> {
+    Some(names.iter().map(|n| n.to_string()).collect())
+}
+
+/// Reads an address of the wallet's. THE ROUTES ARE THE PAGE'S
+/// (ui/src/router.tsx): `/`, `/send`, `/receive`, `/request`, `/invoice`,
+/// `/deposit`, `/withdraw`, `/permission-request`, `/history`,
+/// `/token/<id>`, `/settings`, `/issuer`. Anything else is not an address
+/// the wallet reads (the page's router shows its first screen for one; a
+/// view that was GIVEN an address says that it is none).
 fn read_link(route: &str, query: &str, root: &str) -> api::Linked {
     let params = Params::parse(query);
     let problem = |what: &str, problem: &str| api::Linked { what: what.to_string(), problem: problem.to_string(), ..api::Linked::default() };
+    let page = |what: &str| api::Linked { what: what.to_string(), ..api::Linked::default() };
     let route = route.trim_end_matches('/');
+    if let Some(id) = route.strip_prefix("/token/") {
+        // One token's own screen, by its number. (An account's own route,
+        // `/token/<id>/<trustee>/<type>[/<tag>]`, which the page has no
+        // screen for yet, is its token's.)
+        let (token, token_text) = link_token(id.split('/').next().unwrap_or_default());
+        if token == 0 {
+            return problem(api::link::TOKEN, "It does not say which token.");
+        }
+        return api::Linked { draft: api::Draft { token, token_text, ..api::Draft::default() }, ..page(api::link::TOKEN) };
+    }
     match route {
+        "" => page(api::link::HOME),
+        "/receive" => page(api::link::RECEIVE),
+        "/request" => page(api::link::REQUEST),
+        "/history" => page(api::link::HISTORY),
+        "/settings" => page(api::link::SETTINGS),
+        "/issuer" => page(api::link::ISSUER),
         "/send" => api::Linked { what: api::link::SEND.to_string(), draft: send_parts(&params), ..api::Linked::default() },
         "/invoice" => {
             let what = api::link::INVOICE;
@@ -1079,8 +1123,11 @@ fn read_link(route: &str, query: &str, root: &str) -> api::Linked {
             if asked.amount.is_empty() || is_zero(&asked.amount) {
                 return problem(what, "It does not say how much.");
             }
-            let (back, refused_back) = return_of(params.get("return"), &asked.account, root);
-            api::Linked { what: what.to_string(), draft: asked, back, refused_back, ..api::Linked::default() }
+            // What is asked is what is paid: none of it is the payer's to
+            // edit here (somebody who wants to send something else uses Send).
+            let asked = api::Draft { fixed: fixed(&["account", "amount", "token", "memo"]), ..asked };
+            let (back, back_refused) = return_of(params.get("return"), &asked.account, root);
+            api::Linked { what: what.to_string(), draft: asked, back, back_refused, ..api::Linked::default() }
         }
         "/deposit" | "/withdraw" => {
             let what = if route == "/deposit" { api::link::DEPOSIT } else { api::link::WITHDRAW };
@@ -1110,10 +1157,16 @@ fn read_link(route: &str, query: &str, root: &str) -> api::Linked {
                 token,
                 token_text,
                 amount: link_amount(params.get("amount")).unwrap_or_default(),
+                // Who holds it, in which holding and which token are the
+                // link's; so is that there is no memo and no tag. HOW MUCH
+                // is the user's to say, as on the page (ui/src/pages/
+                // custody.tsx: the amount a link names only fills the
+                // field in; a link need name none).
+                fixed: fixed(&["token", "account", "type", if route == "/deposit" { "memo" } else { "tag" }]),
                 ..api::Draft::of(what)
             };
-            let (back, refused_back) = return_of(params.get("return"), keeper, root);
-            api::Linked { what: what.to_string(), draft, back, refused_back, ..api::Linked::default() }
+            let (back, back_refused) = return_of(params.get("return"), keeper, root);
+            api::Linked { what: what.to_string(), draft, back, back_refused, ..api::Linked::default() }
         }
         "/permission-request" => {
             let what = api::link::PERMISSION;
@@ -1144,9 +1197,18 @@ fn read_link(route: &str, query: &str, root: &str) -> api::Linked {
             if !user.is_empty() && !is_account(user) {
                 return problem(what, "It does not say whose account it asks about.");
             }
-            let draft = api::Draft { account: app.to_string(), token, token_text, each, total, days: days.to_string(), ..api::Draft::of(api::draft::ALLOW) };
-            let (back, refused_back) = return_of(params.get("return"), app, root);
-            api::Linked { what: what.to_string(), draft, user: user.to_string(), back, refused_back, ..api::Linked::default() }
+            let draft = api::Draft {
+                account: app.to_string(),
+                token,
+                token_text,
+                each,
+                total,
+                days: days.to_string(),
+                fixed: fixed(&["account", "token", "each", "total", "days"]),
+                ..api::Draft::of(api::draft::ALLOW)
+            };
+            let (back, back_refused) = return_of(params.get("return"), app, root);
+            api::Linked { what: what.to_string(), draft, user: user.to_string(), back, back_refused, ..api::Linked::default() }
         }
         _ => problem("", NOT_A_LINK),
     }
@@ -1154,14 +1216,42 @@ fn read_link(route: &str, query: &str, root: &str) -> api::Linked {
 
 pub const NOT_A_LINK: &str = "That is not an address the wallet reads.";
 
-/// A link as it is answered: with what is said of a return not followed.
+/// Whether a link asks for a payment: then what it asks is fixed, and
+/// where the user is afterwards is said.
+pub fn asks_for_payment(what: &str) -> bool {
+    matches!(what, api::link::INVOICE | api::link::DEPOSIT | api::link::WITHDRAW | api::link::PERMISSION)
+}
+
+/// A link as it is answered: with what is said of where the user is
+/// afterwards. The sentence names the account the link is of (who is
+/// paid, the keeper, the app: a name the form shows anyway, checked to be
+/// an account name) and NOTHING of the address the link asked to go to.
 pub fn link(route: &str, query: &str, root: &str) -> api::Linked {
     let mut linked = read_link(route, query, root);
-    if !linked.refused_back.is_empty() {
-        linked.back_note = format!(
-            "It asks to go back to {} afterwards. That is not a page of the site it should be: the wallet will not go there.",
-            linked.refused_back
-        );
+    if linked.problem.is_empty() && asks_for_payment(&linked.what) {
+        let names = Names::default();
+        let of = names.at(&linked.draft.account);
+        linked.back_note = if linked.back_refused {
+            format!("It asked to send you on to another address afterwards. That address is not the site of {of}, so you will stay in your wallet.")
+        } else if !linked.back.is_empty() {
+            format!("Afterwards you go back to {of}.")
+        } else {
+            "Afterwards you stay in your wallet.".to_string()
+        };
+        linked.names = names.list();
+    }
+    linked
+}
+
+/// For a permission request about another account than the one signed
+/// in: the sentence that says so (the page's, ui/src/pages/
+/// permission-request.tsx). `me`: the signed-in account; empty: nobody.
+pub fn asked_as(mut linked: api::Linked, me: &str) -> api::Linked {
+    if linked.what == api::link::PERMISSION && linked.problem.is_empty() && !linked.user.is_empty() && !me.is_empty() && linked.user != me {
+        let names = Names(std::cell::RefCell::new(std::mem::take(&mut linked.names)));
+        let (app, asked, mine) = (names.at(&linked.draft.account), names.at(&linked.user), names.at(me));
+        linked.user_note = format!("{app} asked as {asked}, and this wallet is {mine}. A permission given here would be {mine}'s, which is not who {app} would take payments from.");
+        linked.names = names.list();
     }
     linked
 }
