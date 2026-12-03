@@ -4,13 +4,21 @@
 //! user owns. It asks its own app's plugin and nothing else; the payment
 //! is the wallet's plugin's to add, which symbol's plugin asks for, and
 //! the question before anything is signed is the client's.
+//!
+//! Below it, the user's symbols that are on no token, a page at a time,
+//! in the ORDER THE SYMBOL SERVICE KEEPS THEM: what the user owns first,
+//! then what they were offered, each by the symbol's number (the number
+//! the chain keeps a name as: its order need not be the alphabet's).
+//! Nothing is sorted here: a sorted page would look like a sorted list
+//! and is not one. If they cannot be listed the screen says
+//! so, in the service's own sentence; it never shows that as "none".
 
 use psibase_client_plugin::term::{self, view::ApiHandler as ViewHandler, Key, Mouse, Screen};
-use psibase_client_plugin::{self as pcp, host, Page, Remote, Result};
+use psibase_client_plugin::{self as pcp, host, Page, PageInfo, Remote, Result};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Paragraph, Wrap};
 use std::cell::RefCell;
 use symbol_client_api as api;
 
@@ -21,8 +29,15 @@ struct Market {
     fields: [String; 2],
     focus: usize,
     quote: Option<api::Quote>,
-    /// The user's symbols that are on no token.
-    free: Vec<String>,
+    /// The user's symbols that are on no token: the page on screen, in
+    /// the service's order.
+    free: Vec<api::FreeSymbol>,
+    /// Whether that page has one after it and one before it, and where
+    /// it begins and ends.
+    free_page: PageInfo,
+    /// Why they could not be listed, in the words the plugin gave (the
+    /// symbol service's own, where it refused).
+    free_failed: Option<String>,
     message: String,
     failed: bool,
 }
@@ -38,6 +53,9 @@ fn with<R>(f: impl FnOnce(&mut Market) -> R) -> R {
 fn plugin() -> api::api::Proxy<Remote> {
     api::api::Proxy(Remote::to(host::service()))
 }
+
+/// How many of the user's free symbols one page of this screen shows.
+pub const FREE_PAGE: u32 = 20;
 
 const HINT: &str = "type a name, Enter: its price   Tab: the token   Enter there: buy   Esc: leave";
 
@@ -72,8 +90,28 @@ fn redraw() {
                 }
             }
             lines.push(Line::from(""));
-            if !m.free.is_empty() {
-                lines.push(Line::styled(format!("  Yours, on no token: {}", m.free.join(", ").to_uppercase()), dim));
+            if let Some(why) = &m.free_failed {
+                // Not "none": the list is not known.
+                lines.push(Line::styled(format!("  Your symbols on no token could not be listed: {why}"), Style::new().fg(Color::LightRed)));
+            } else if !m.free.is_empty() {
+                let names: Vec<String> = m
+                    .free
+                    .iter()
+                    .map(|s| if s.offered { format!("{} (offered)", s.symbol.to_uppercase()) } else { s.symbol.to_uppercase() })
+                    .collect();
+                lines.push(Line::styled(format!("  Yours, on no token: {}", names.join(", ")), dim));
+                // Where a user would wonder: with more than one, why
+                // these and why in this order.
+                if m.free.len() > 1 || m.free_page.has_next_page || m.free_page.has_previous_page {
+                    let mut order = "  In the symbol service's order: what you own first, then what you were offered.".to_string();
+                    match (m.free_page.has_previous_page, m.free_page.has_next_page) {
+                        (false, false) => {}
+                        (false, true) => order.push_str(&format!(" The first {}: PageDown shows more.", m.free.len())),
+                        (true, true) => order.push_str(" A page of them: PageDown shows more, PageUp the ones before."),
+                        (true, false) => order.push_str(" The last of them: PageUp shows the ones before."),
+                    }
+                    lines.push(Line::styled(order, dim));
+                }
             }
             let colour = if m.failed { Color::LightRed } else { Color::Green };
             lines.push(Line::styled(format!("  {}", m.message), Style::new().fg(colour)));
@@ -83,7 +121,9 @@ fn redraw() {
                     term::hit(Rect::new(area.x, area.y + 2 + field, area.width, 1), format!("field:{field}"));
                 }
             }
-            frame.render_widget(Paragraph::new(lines), area);
+            // The lines above the list are short; the list and a failure
+            // are as long as they are, and are shown whole.
+            frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
             let x = 10 + m.fields[m.focus].chars().count() as u16;
             if area.height > 3 {
                 frame.set_cursor_position((Rect::from(area).x + x, area.y + 2 + m.focus as u16));
@@ -107,9 +147,34 @@ fn say(result: Result<String>) {
     redraw();
 }
 
-async fn load_free() {
-    if let Ok(page) = plugin().free_symbols(Page::first(20)).await {
-        with(|m| m.free = page.edges.into_iter().map(|e| e.node.symbol).collect());
+/// Reads a page of the user's free symbols. A failure is kept and shown
+/// (the service's sentence, e.g. on a chain whose symbol service does not
+/// keep who holds which symbol): the names of an earlier answer are not
+/// left on the screen as if they were the answer.
+async fn load_free(page: Page) {
+    match plugin().free_symbols(page).await {
+        Ok(page) => with(|m| {
+            m.free_failed = None;
+            m.free_page = page.page_info;
+            m.free = page.edges.into_iter().map(|e| e.node).collect();
+        }),
+        Err(error) => with(|m| {
+            m.free_failed = Some(error.text().to_string());
+            m.free_page = PageInfo::default();
+            m.free.clear();
+        }),
+    }
+}
+
+/// The page after the one on screen (`forward`), or the one before it.
+async fn turn_free(forward: bool) {
+    let page = with(|m| match forward {
+        true if m.free_page.has_next_page => Some(Page::after(FREE_PAGE, m.free_page.end_cursor.clone())),
+        false if m.free_page.has_previous_page => Some(Page::before(FREE_PAGE, m.free_page.start_cursor.clone())),
+        _ => None,
+    });
+    if let Some(page) = page {
+        load_free(page).await;
     }
 }
 
@@ -139,7 +204,7 @@ async fn buy() {
     let result = plugin().buy(token, name.clone(), most).await;
     say(result.map(|id| format!("Bought {} for token #{token}  ·  transaction {}…", name.to_uppercase(), id.chars().take(12).collect::<String>())));
     with(|m| m.quote = None);
-    load_free().await;
+    load_free(Page::first(FREE_PAGE)).await;
     redraw();
 }
 
@@ -160,7 +225,7 @@ impl ViewHandler for View {
         redraw();
         if first {
             term::client().hint(HINT.to_string());
-            load_free().await;
+            load_free(Page::first(FREE_PAGE)).await;
             redraw();
         }
         Ok(())
@@ -181,6 +246,8 @@ impl ViewHandler for View {
             "Tab" | "Down" | "Up" | "BackTab" => with(|m| m.focus = 1 - m.focus),
             "Enter" if focus == 0 => price().await,
             "Enter" => buy().await,
+            "PageDown" => turn_free(true).await,
+            "PageUp" => turn_free(false).await,
             "Backspace" => with(|m| {
                 let focus = m.focus;
                 m.fields[focus].pop();

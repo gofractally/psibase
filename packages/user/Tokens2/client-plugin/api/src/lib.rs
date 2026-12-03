@@ -469,7 +469,12 @@ interface! {
         fn permissions(page: Page) -> Connection<StandingPermission>;
         /// Commands, newest first.
         fn requests(page: Page) -> Connection<Request>;
-        /// The user's symbols that are on no token (from symbol's plugin).
+        /// The user's symbols that are on no token (from symbol's plugin):
+        /// the symbol service's own connection, a page of at most 100, in
+        /// ITS order: what the user owns first, then what they were
+        /// offered, each by the symbol's number (its order
+        /// need not be the alphabet's). Fails with the symbol service's
+        /// sentence where that cannot list them.
         fn symbols(page: Page) -> Connection<HeldSymbol>;
         /// What a symbol costs now (from symbol's plugin), as an amount.
         fn symbol_price(name: String) -> Price;

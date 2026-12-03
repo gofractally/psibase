@@ -9,6 +9,10 @@
 //! - reads: a price and the symbol on a token are public, for anybody;
 //!   what the user holds free or was OFFERED (`free_symbols`) is the
 //!   user's alone: for this app's own view and the wallet's plugin only;
+//!   it is the symbol service's list page by page and in the SERVICE'S
+//!   ORDER (owned first, then offered, each by the symbol's number,
+//!   which need not be the alphabet's order), and a failure of the
+//!   service's is a failure here, in its own sentence;
 //! - `buy_for`, `assign`, `unassign`: these ADD this service's actions to
 //!   a transaction another plugin opened and handed over by its handle
 //!   (`host::open_transaction`). They submit nothing: the opener does, and
@@ -66,7 +70,16 @@ interface! {
         /// What `name` would cost now, and whether it can be bought.
         fn quote(name: String) -> Quote;
         /// The signed-in user's symbols that are on no token: held, or
-        /// offered and not yet accepted. NOT for anybody: answered to
+        /// offered and not yet accepted. A connection: the page asked
+        /// for is the page the symbol service is asked for (at most 100),
+        /// in the SERVICE'S order: what the user owns first, then what
+        /// they were offered, each by the symbol's number (the number
+        /// the chain keeps a name as: its order need not be the
+        /// alphabet's). Nothing is sorted here; a view may sort the
+        /// page it holds, and no page is the whole list. On a chain
+        /// whose symbol service was started before it kept who holds
+        /// which symbol this FAILS with the service's sentence; it is
+        /// never an empty list then. NOT for anybody: answered to
         /// this app's own view, and to the wallet's plugin (`tokens2`)
         /// on a request the wallet's own view started; any other caller
         /// is refused.
@@ -81,7 +94,9 @@ interface! {
         /// the same transaction first.
         fn buy_for(tx: u64, token: u32, name: String, max_price: String);
         /// Puts a symbol the user holds (or was offered: it is accepted
-        /// in the same transaction) on a token the user owns. NOT for
+        /// in the same transaction) on a token the user owns. The symbol
+        /// is asked of the service by its key, never looked for in a page
+        /// of `free_symbols`: one that only a later page lists is found. NOT for
         /// anybody: for the wallet's plugin (`tokens2`) on a request the
         /// wallet's own view started. Any other caller is refused before
         /// anything is read, in the same words whatever the name, so the
