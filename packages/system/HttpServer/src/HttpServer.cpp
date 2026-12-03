@@ -432,6 +432,7 @@ namespace SystemService
       constexpr auto             vaultService = AccountNumber{"vault"};
       constexpr std::string_view enteringPath = "/common/enter";
       constexpr std::string_view vaultFrame   = "/enter.html";
+      constexpr std::string_view vaultOwnFrame = "/frame.html";
 
       // True for a top-level page load, where a redirect is the right answer.
       bool isNavigation(const HttpRequest& req)
@@ -635,9 +636,19 @@ namespace SystemService
             // entering frame, as the document of a frame (the entering page
             // on an app's host holds it, gofractally/psibase#2380). That one
             // path of the vault's site and nothing else of it.
+            //
+            // And the vault's own frame (`/frame.html`), which the supervisor's
+            // frame holds under every app's page. It is the supervisor's
+            // request, but Safari sends no Referer with it where the
+            // supervisor's frame is itself under an app's page (seen on
+            // Safari 26: 403, the vault unreachable, the visitor left as a
+            // guest), so the source cannot be told there. The document
+            // answers only messages from the supervisor's origin, whoever
+            // frames it.
             bool enterFrame = *service_opt == vaultService &&
                               (req.method == "GET" || req.method == "HEAD") &&
-                              req.path() == vaultFrame && dest && *dest == "iframe";
+                              (req.path() == vaultFrame || req.path() == vaultOwnFrame) && dest &&
+                              *dest == "iframe";
             if (!topLevel && !enterFrame)
             {
                std::string_view msg =

@@ -81,6 +81,7 @@ import {
     warmForLogIn,
     warmSupervisor,
     readPasskey,
+    tellVaultChosen,
 } from "./passkey";
 
 // ---------------------------------------------------------------- helpers
@@ -362,7 +363,12 @@ const signupEnv = (): SignupEnv => ({
     },
     rememberedPasskey: () => window.localStorage.getItem(HAS_PASSKEY_KEY) ?? undefined,
     forgetPasskey: forgetPasskeyHint,
-    enterApp: (session, name) => enterApp(session, name, true),
+    // The end of a sign-up: the visitor made this account, on their way to this app, just now.
+    // The vault's own page takes that as their choice and does not ask again (`tellVaultChosen`).
+    enterApp: async (session, name) => {
+        await tellVaultChosen(destination.app, name);
+        await enterApp(session, name, true);
+    },
     firstScreen: (notice) => {
         if (notice) window.sessionStorage.setItem(SAY_ONCE_KEY, notice);
         window.location.replace(firstScreenUrl());
@@ -1210,6 +1216,9 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }) => {
                 await goToDestination(session, false);
                 return;
             }
+            // The visitor typed this name and pressed Log in on the way to this app: where the
+            // app is entered as that account, the vault's own page is told it was their choice.
+            if (accountFor(destination.app) === name) await tellVaultChosen(destination.app, name);
             await goToDestination(session, true);
             return;
         }
@@ -1458,7 +1467,12 @@ const pageContext = (session: GuestSession): PageContext => ({
         }
         return unlocked;
     },
-    enterApp: (account, signedIn) => enterApp(session, account, signedIn),
+    // `signedIn`: the account step has just signed the visitor in as the account they made,
+    // recovered or brought in there (account.ts): their act, which the vault's page is told of.
+    enterApp: async (account, signedIn) => {
+        if (signedIn && account) await tellVaultChosen(destination.app, account);
+        await enterApp(session, account, signedIn);
+    },
     isCancelled: (e) => e instanceof Cancelled,
     go,
 });

@@ -207,7 +207,7 @@ const posted = (p, host) => p.requests.filter((r) => r.method === "POST" && r.ur
 
 const a = await visitor("A");
 
-await step(a, `FIRST ENTRY, end to end: ${A} signs up on the way to the wallet; the vault's own page names the app and the account and takes a press; the wallet's pages have the account's keys when the visitor arrives; the passkey was used once`, async (page) => {
+await step(a, `FIRST ENTRY, end to end: ${A} signs up on the way to the wallet; the vault's own page shows which app can now use the account and asks nothing (the visitor made the account on the way to this app, just now); the wallet's pages have the account's keys when the visitor arrives; the passkey was used once`, async (page) => {
     const stop = atGrantPage(a);
     try {
         await page.goto(`${WALLET}/`);
@@ -218,10 +218,8 @@ await step(a, `FIRST ENTRY, end to end: ${A} signs up on the way to the wallet; 
         stop();
     }
     check((await sessionSub(a, wallet)) === A, `the wallet's session is ${await sessionSub(a, wallet)}`);
-    check(a.grants.length === 1 && a.grants[0].kind === "asked", `the vault's page: ${JSON.stringify(a.grants)}`);
-    check(a.grants[0].title === `Let ${wallet}.${rootName} use ${A}?`, `it asked: "${a.grants[0].title}"`);
-    check(a.grants[0].inactiveAtFirst === true, "the control was active as soon as the page was shown");
-    check(/has not been given this on this device before/.test(a.grants[0].lede), `the first time is not said: "${a.grants[0].lede}"`);
+    check(a.grants.length === 1 && a.grants[0].kind === "shown", `the vault's page: ${JSON.stringify(a.grants)}`);
+    check(a.grants[0].title === `${wallet}.${rootName} can now use ${A}`, `it showed: "${a.grants[0].title}"`);
     check(prompts(a).create === 1 && prompts(a).get === 0, `the passkey: ${JSON.stringify(prompts(a))}`);
     const keeps = await vaultKeeps(a);
     const own = (keeps["psibase-vault"] ?? []).map((r) => r.id);
@@ -231,7 +229,7 @@ await step(a, `FIRST ENTRY, end to end: ${A} signs up on the way to the wallet; 
     // The partition holds a grant and nothing of the vault's own: no vault, no key of the key store, no mark.
     check(!partitionOf(keeps, WALLET).some((r) => r.id.startsWith("key:") || r.id.endsWith(`:${A}`) && !r.id.startsWith("grant:") || r.id === "own-page" || r.id === "enter-key"), `under the wallet's pages: ${JSON.stringify(partitionOf(keeps, WALLET))}`);
     a.sealedAtFirst = sealedSeen(a);
-    return `asked "${a.grants[0].title}"; by way of ${route(a)}`;
+    return `showed "${a.grants[0].title}"; by way of ${route(a)}`;
 });
 
 await step(a, "WHAT THE NODE WAS SENT: never the sealed grant (it travels in address fragments only), and of the one-time key only its sealed form, once, to the vault's own host; the frame took it once", async () => {
