@@ -14,7 +14,7 @@
 //! * Fees not yet paid into that escrow (`pay_fees`) rest in this service's
 //!   own balance too, counted per receiver.
 
-use psibase::services::tokens::Quantity;
+use psibase::services::token_types::Quantity;
 use psibase::services::tokens2::{
     Address, Wrapper as Tokens2, AUTO_DEPOSIT, KEEP_ZERO, ONE_WAY, PARTIAL,
     THIRD_PARTY,

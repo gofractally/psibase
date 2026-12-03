@@ -1,7 +1,7 @@
 use crate::bindings;
 use crate::errors::ErrorType;
 use crate::logic;
-use psibase::services::tokens::{Precision, Quantity};
+use psibase::services::token_types::{Precision, Quantity};
 use psibase::Memo;
 
 use bindings::exports::tokens2::plugin as exports;

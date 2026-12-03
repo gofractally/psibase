@@ -57,7 +57,7 @@ use crate::math_utils::PPM;
 use crate::resource_type::ResourceType;
 use crate::tables::tables::*;
 use async_graphql::ComplexObject;
-use psibase::services::tokens::{Decimal, Precision, Quantity};
+use psibase::services::token_types::{Decimal, Precision, Quantity};
 use psibase::*;
 
 /// This is a constant product curve, where the fundamental equation is XY = k. In this case,

@@ -98,7 +98,7 @@ fn a_symbol_goes_on_a_token_and_comes_off(chain: psibase::Chain) -> Result<(), p
     let tea_nft = own_symbol(&chain, tea, bob)?;
 
     let tokens = ::tokens2::Wrapper::push_from(&chain, alice);
-    let token = tokens.create(psibase::services::tokens::Precision::new(4).unwrap(), 1_000_000.into()).get()?;
+    let token = tokens.create(psibase::services::token_types::Precision::new(4).unwrap(), 1_000_000.into()).get()?;
     let read = Wrapper::push(&chain);
     assert_eq!(read.getAssigned(token).get()?, None);
 
@@ -136,7 +136,7 @@ fn a_symbol_goes_on_a_token_and_comes_off(chain: psibase::Chain) -> Result<(), p
     assert_eq!(symbol_on(token), cfe);
 
     // One symbol per token, one token per symbol.
-    let second = tokens.create(psibase::services::tokens::Precision::new(0).unwrap(), 10.into()).get()?;
+    let second = tokens.create(psibase::services::token_types::Precision::new(0).unwrap(), 10.into()).get()?;
     assert!(refusal(a.assign(second, cfe)).contains("symbol is already in use"));
 
     // Off again: the NFT is offered back, and is alice's once she accepts.
@@ -169,7 +169,7 @@ fn a_token_and_its_symbol_in_one_action(chain: psibase::Chain) -> Result<(), psi
     // One action: the token is created for alice, its ownership accepted,
     // the symbol's NFT offered and taken, and the symbol put on the token.
     // Without alice's say-so the symbol service may not act as her.
-    let refused = Wrapper::push_from(&chain, alice).newToken(cfe, psibase::services::tokens::Precision::new(2).unwrap(), 5000.into());
+    let refused = Wrapper::push_from(&chain, alice).newToken(cfe, psibase::services::token_types::Precision::new(2).unwrap(), 5000.into());
     assert!(refused.trace.error_text().unwrap_or_default().contains("not authorized"));
 
     // With it: alice sends the action through transact.runAs and lists
@@ -179,7 +179,7 @@ fn a_token_and_its_symbol_in_one_action(chain: psibase::Chain) -> Result<(), psi
         service,
         method: MethodNumber::from(method),
     };
-    let action = Wrapper::pack_from_to(alice, Wrapper::SERVICE).newToken(cfe, psibase::services::tokens::Precision::new(2).unwrap(), 5000.into());
+    let action = Wrapper::pack_from_to(alice, Wrapper::SERVICE).newToken(cfe, psibase::services::token_types::Precision::new(2).unwrap(), 5000.into());
     Transact::push_from(&chain, alice)
         .runAs(
             action,
@@ -214,7 +214,7 @@ fn a_symbol_is_bought_in_the_networks_token_and_put_on_a_token(chain: psibase::C
     // The token symbols are sold for: alice makes one, and the symbol
     // service names it below.
     let tokens = ::tokens2::Wrapper::push_from(&chain, alice);
-    let places = |n: u8| psibase::services::tokens::Precision::new(n).unwrap();
+    let places = |n: u8| psibase::services::token_types::Precision::new(n).unwrap();
     let net = tokens.create(places(2), 1_000_000_000.into()).get()?;
     tokens.mint(net, 100_000.into(), "".into()).get()?;
     let read_tokens = ::tokens2::Wrapper::push(&chain);
@@ -293,7 +293,7 @@ fn a_symbol_is_bought_in_the_networks_token_and_put_on_a_token(chain: psibase::C
     assert_eq!(tokens.getBalance(net, alice).get()?.value, 95_000);
 
     // It is taken: not bought again, for this token or another.
-    let second = tokens.create(psibase::services::tokens::Precision::new(0).unwrap(), 10.into()).get()?;
+    let second = tokens.create(psibase::services::token_types::Precision::new(0).unwrap(), 10.into()).get()?;
     assert!(refusal(a.buyFor(second, cfe, 5000.into())).contains("Symbol already exists"));
     assert!(refusal(a.buyFor(mine, account!("tea"), 9000.into())).contains("token already has a symbol"));
 

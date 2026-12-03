@@ -1,5 +1,15 @@
 #pragma once
 
+// The types every token ledger and everything that counts tokens share
+// (Quantity, Precision and the rest), as psibase::services::token_types is
+// for Rust. They belong to no one service.
+//
+// Where this file is: it was in the OLD tokens package's include directory,
+// which leaves the build; it is in this package's since step 1 of
+// gofractally/psibase#2375, under the same include spelling
+// (<services/user/tokenTypes.hpp>). At step 4 this package takes the name
+// Tokens and its directory is renamed with it; the include spelling stays.
+
 #include <algorithm>
 #include <charconv>
 #include <compare>

@@ -1,6 +1,6 @@
 use std::str::FromStr;
 
-use crate::services::tokens::{Precision, Quantity, TokensError};
+use crate::services::token_types::{Precision, Quantity, TokensError};
 
 /// Fixed-point decimal value stored as `quantity / 10^precision`.
 ///
@@ -103,7 +103,7 @@ impl FromStr for Decimal {
 mod tests {
 
     use super::Decimal;
-    use crate::services::tokens::{Precision, TokensError};
+    use crate::services::token_types::{Precision, TokensError};
 
     fn create_decimal(quantity: u64, precision: u8) -> Decimal {
         Decimal::new(quantity.into(), precision.try_into().unwrap())
