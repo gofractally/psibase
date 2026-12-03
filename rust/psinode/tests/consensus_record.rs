@@ -31,7 +31,7 @@ use psinode::consensus_record::{ConsensusRecord, ConsensusRecordStore, FILE_NAME
 use psinode::node::Node;
 use psinode_native::fork_db::ForkDb;
 use psinode_net::{
-    BlockMessage, CommitMessage, Message, PrepareMessage, ProducerConfirm, RequestVoteRequest,
+    BlockConfirm, BlockMessage, CommitMessage, Message, PrepareMessage, ProducerConfirm, RequestVoteRequest,
     RequestVoteResponse, SignedMessage, ViewChangeMessage,
 };
 use psinode_storage::OpenMode;
@@ -1106,20 +1106,27 @@ fn a_name_that_is_not_a_producer_at_the_head_waits_like_any_other() {
     assert!(script.waiting());
     assert!(script.node().cft.record.saved.is_none());
     assert!(peek(&script.record_file()).find(account("x")).is_none());
-    // When the wait is over the record is started, producer or not, so
-    // that the next start finds it: a node that has synced for that long
-    // and is made a producer afterwards signs at once
+    // When the wait is over this process has waited: if the chain makes
+    // the name a producer now, it starts its record and signs. Nothing is
+    // stored before that: a record that is found says that the producer
+    // has signed under it, and this name has not
+    // (`RecordState::recall_open`).
     pass(secs(19));
     script.deadline();
     assert!(script.waiting());
     pass(secs(2));
     script.deadline();
     assert!(!script.waiting());
-    assert!(script.node().cft.record.saved.is_some());
-    assert!(peek(&script.record_file()).find(account("x")).is_some());
+    assert!(script.node().cft.record.recall_open);
+    assert!(script.node().cft.record.saved.is_none());
+    assert!(peek(&script.record_file()).find(account("x")).is_none());
+    // So a node that is restarted before the name is a producer waits again
+    // (a name that never is one waits at every start, and signs nothing
+    // either way)
     script.restart_as("x");
-    assert!(!script.waiting());
-    assert!(script.node().cft.record.saved.is_some());
+    assert!(script.waiting());
+    assert!(script.node().cft.record.recall_open);
+    assert!(script.node().cft.record.saved.is_none());
 }
 
 fn warnings() -> Vec<String> {
@@ -1884,12 +1891,13 @@ fn bft_the_first_signature_of_a_producer_without_a_record_waits_for_its_peers_an
     // and its peer sends what it holds, its own view change among it
     script.recv(Message::ViewChange(announced.clone()));
     assert_eq!(script.node().bft.best_prepared.2, Checksum256::default());
-    // The wait ends while it is still no producer: its record starts, as
-    // for any name, and says nothing
+    // The wait ends while it is still no producer: nothing is stored for a
+    // name that is none, and what it signed before stays a question
     pass(secs(9));
     script.deadline();
     assert!(!script.waiting());
-    assert_eq!(script.node().cft.record.saved.as_ref().unwrap().best_prepared.2, Checksum256::default());
+    assert!(script.node().cft.record.saved.is_none());
+    assert!(!script.record_file().exists());
     assert!(script.node().cft.record.recall_open);
     let written = script.writes();
     pass(secs(30));
@@ -2102,55 +2110,609 @@ fn cft_an_answer_from_another_term_is_no_vote_of_the_producers_own() {
     assert_eq!(script.node().cft.voted_for, account("c"));
 }
 
-/// L3. A producer whose database is older than its record has a best
-/// prepared block that it does not have. A commit of a block outside its
-/// best chain cannot be compared with it, and that is not a failure of
-/// consensus.
+/// "b" has prepared `tip` (view 3), a child of `parent` (view 2), has lost
+/// its database and kept its record, and has both `parent` and a block
+/// beside it again from its peer.
+struct PreparedBlockLost {
+    script: Script,
+    parent: SignedBlock,
+    beside: SignedBlock,
+    tip: Checksum256,
+}
+
+impl PreparedBlockLost {
+    /// `parent_preferred`: fork choice prefers `parent` of the two blocks
+    /// at its height, so that the one outside the best chain is the block
+    /// that conflicts with `tip`.
+    fn new(parent_preferred: bool) -> PreparedBlockLost {
+        let mut script = Script::new(bft_genesis());
+        let root = id_of(&script.genesis.clone());
+        let (first, second) = siblings(&root);
+        let (parent, beside) = if parent_preferred { (second, first) } else { (first, second) };
+        script.enter_view(2);
+        let parent_id = script.block(&parent);
+        script.prepare("a", &parent_id);
+        script.prepare("c", &parent_id);
+        assert!(script.committed_by_me(&parent_id));
+        // view 3 (`d` leads it) extends it: what the record names
+        let next = block(&parent_id, 4, 3, "d", 0);
+        script.enter_view(3);
+        let tip = script.block(&next);
+        script.prepare("a", &tip);
+        script.prepare("d", &tip);
+        assert_eq!(script.node().bft.best_prepared.2, tip);
+        let mut lost = PreparedBlockLost { script, parent, beside, tip };
+        lost.lose();
+        lost
+    }
+
+    /// The database is lost, the record is not: it knows `tip` by name.
+    fn lose(&mut self) {
+        self.script.restart();
+        assert_eq!(self.script.node().bft.best_prepared.2, self.tip);
+        assert!(self.script.node().chain.get_state(&self.tip).is_none());
+        let (beside, parent) = (self.beside.clone(), self.parent.clone());
+        self.script.block(&beside);
+        self.script.block(&parent);
+    }
+
+    fn state(&mut self, block: &SignedBlock) -> psinode_native::fork_db::BlockHeaderState {
+        self.script.node().chain.get_state(&id_of(block)).cloned().unwrap()
+    }
+}
+
+fn consensus_failure(result: psinode_native::fork_db::ForkResult<()>) -> bool {
+    matches!(result, Err(psinode_native::fork_db::ForkError::ConsensusFailure))
+}
+
+/// A producer whose database is older than its record has a best prepared
+/// block that it does not have, and a commit of a block outside its best
+/// chain cannot be compared with it by walking back. That is still the
+/// failure of consensus: the block that conflicts with the prepared one
+/// looks exactly like this. (A commit of an ancestor of the prepared block
+/// looks like it too, and is a false alarm: telling the two apart takes a
+/// deferred check, `verify_commit`.)
 #[test]
-fn bft_a_prepared_block_that_the_node_does_not_have_raises_no_consensus_failure() {
+fn bft_a_commit_beside_a_prepared_block_that_the_node_does_not_have_is_a_consensus_failure() {
+    let mut lost = PreparedBlockLost::new(true);
+    let beside = lost.beside.clone();
+    let beside_id = id_of(&beside);
+    // `beside` is outside the best chain, and it conflicts with the
+    // prepared block: a quorum that commits it has committed against a
+    // quorum of prepares
+    let outside = lost.state(&beside);
+    assert!(!lost.script.node().chain.in_best_chain(&outside.xid()));
+    assert!(outside.order() < lost.script.node().bft.best_prepared);
+    assert!(consensus_failure(lost.script.node().verify_commit(&outside)));
+
+    // The same through the messages: the commits of a quorum (`on_commit`)
+    lost.script.commit("a", &beside_id);
+    lost.script.commit("c", &beside_id);
+    let last = CommitMessage {
+        block_id: beside_id,
+        producer: account("d"),
+        signer: Claim::default(),
+    };
+    let result = lost.script.node().recv(PEER, Message::Commit(SignedMessage::new(&last, Vec::new())));
+    assert!(consensus_failure(result));
+
+    // and through a later block that carries the proof of the commit
+    // (`validate_aux_consensus_data`)
+    lost.lose();
+    let mut carrier = block(&beside_id, 4, 2, "c", 0);
+    carrier.auxConsensusData = Some(psio::to_pssz(&BlockConfirm {
+        blockNum: 3,
+        commits: ["a", "c", "d"]
+            .iter()
+            .map(|p| ProducerConfirm {
+                producer: account(p),
+                signature: Vec::new(),
+            })
+            .collect(),
+        nextCommits: None,
+    }));
+    let result = lost.script.node().recv(
+        PEER,
+        Message::Block(BlockMessage {
+            block: psio::pssz::Nested::unchecked(psio::to_pssz(&carrier)),
+        }),
+    );
+    assert!(consensus_failure(result));
+    // (the block that brought it is not kept)
+    assert!(lost.script.node().chain.get_state(&id_of(&carrier)).is_none());
+}
+
+/// The other way round: the block outside the best chain is the parent of
+/// the prepared block. Nothing is wrong on this chain, and the node cannot
+/// tell: it raises the failure all the same. This is the false alarm that a
+/// deferred check would remove (`verify_commit`); it is kept because the
+/// alternative, saying nothing, also says nothing in the case above.
+#[test]
+fn bft_a_commit_of_a_block_the_node_cannot_place_under_its_prepared_block_is_a_failure_too() {
+    let mut lost = PreparedBlockLost::new(false);
+    let (parent, beside) = (lost.parent.clone(), lost.beside.clone());
+    let outside = lost.state(&parent);
+    let inside = lost.state(&beside);
+    assert!(!lost.script.node().chain.in_best_chain(&outside.xid()));
+    assert!(outside.order() < lost.script.node().bft.best_prepared);
+    assert!(consensus_failure(lost.script.node().verify_commit(&outside)));
+    // With the prepared block at hand the check is what it always was
+    lost.script.node().bft.best_prepared = inside.order();
+    assert!(outside.order() < lost.script.node().bft.best_prepared);
+    assert!(consensus_failure(lost.script.node().verify_commit(&outside)));
+    assert!(lost.script.node().verify_commit(&inside).is_ok());
+}
+
+fn set_producers(script: &mut Script, first: &std::rc::Rc<psinode_native::fork_db::ProducerSet>, second: Option<&std::rc::Rc<psinode_native::fork_db::ProducerSet>>) {
+    script.node().set_producers((first.clone(), second.cloned())).unwrap();
+    script.node().actions.clear();
+}
+
+/// F1. The wait of a name that is no producer ends, and the process is
+/// restarted before the chain makes it one. The record on disk cannot say
+/// "written while the question was open", so there is none yet: the next
+/// life waits again, asks again, and gives its peers their time.
+#[test]
+fn bft_a_restart_before_the_name_is_a_producer_leaves_the_question_open() {
+    let mut script = Script::new(bft_genesis());
+    let stored = |script: &Script| script.record_file().exists() && peek(&script.record_file()).find(account("b")).is_some();
+    let not_yet = producer_set(&["a", "c", "d", "e"], Claim::default());
+    std::fs::remove_file(script.record_file()).unwrap();
+    WAIT.with(|w| w.set(Some(secs(8))));
+    ANSWER.with(|a| a.set(secs(6)));
+    // It syncs from a state in which its name is no producer
+    script.restart();
+    let chain_producers = script.node().chain.get_producers();
+    set_producers(&mut script, &not_yet, None);
+    assert!(!script.node().is_producer(account("b")));
+    assert!(script.waiting());
+    pass(secs(9));
+    script.deadline();
+    assert!(!script.waiting());
+    assert!(script.node().cft.record.recall_open);
+    assert!(script.node().cft.record.saved.is_none());
+    assert!(!stored(&script));
+
+    // The process is restarted here. No record: it waits, and what it
+    // signed before is a question again
+    script.restart();
+    set_producers(&mut script, &not_yet, None);
+    assert!(script.waiting());
+    assert!(script.node().cft.record.recall_open);
+    assert!(script.node().cft.record.saved.is_none());
+    pass(secs(9));
+    script.deadline();
+    assert!(!script.waiting());
+    assert!(!stored(&script));
+
+    // The chain makes it a producer: it asks, and does not sign before the
+    // answers have had their time
+    script.node().set_producers(chain_producers).unwrap();
+    script.node().actions.clear();
+    assert!(script.node().is_producer(account("b")));
+    assert!(script.node().cft.record.recall_open);
+    assert!(script.node().record_held());
+    assert!(!script.node().may_sign_now());
+    pass(secs(4));
+    script.deadline();
+    assert!(script.node().record_held());
+    assert!(!stored(&script));
+    pass(secs(3));
+    script.deadline();
+    assert!(!script.node().record_held());
+    assert!(!script.node().cft.record.recall_open);
+    assert!(script.node().may_sign_now());
+    assert!(stored(&script));
+
+    // It has signed as a producer: this record says so, and the next start
+    // neither waits nor asks
+    script.restart();
+    assert!(!script.waiting());
+    assert!(!script.node().cft.record.recall_open);
+    assert!(!script.node().record_held());
+    assert!(script.node().cft.record.saved.is_some());
+}
+
+/// F4. The question is closed by the record that was stored, not by the
+/// attempt: after a write that failed nothing is signed, and what the peers
+/// send is still taken.
+#[test]
+fn bft_a_record_that_cannot_be_written_does_not_close_the_question() {
+    let mut script = Script::new_waiting(bft_genesis(), secs(2));
+    assert!(script.waiting());
+    assert!(script.node().cft.record.recall_open);
+    // (the directory of this file does not exist: every write fails)
+    let missing = script.dir.path().join("missing");
+    script.node().cft.record.store = Some(ConsensusRecordStore::peek(&missing.join(FILE_NAME)).unwrap());
+    pass(secs(3));
+    script.deadline();
+    // The wait is over, and the save failed
+    assert!(script.node().cft.record.failed);
+    assert!(script.node().cft.record.recall_open);
+    assert!(!script.node().may_sign_now());
+    // The file can be written again
+    std::fs::create_dir(&missing).unwrap();
+    script.node().on_record_wait_over().unwrap();
+    script.node().actions.clear();
+    assert!(!script.node().cft.record.failed);
+    assert!(!script.node().cft.record.recall_open);
+    assert!(script.node().cft.record.saved.is_some());
+    assert!(script.node().may_sign_now());
+}
+
+/// F3. The time for the answers starts again only when the node becomes a
+/// producer of a set it was not a producer of. `set_producers` is also
+/// called when nothing of the kind happened (a fork switch to a head with
+/// the same producers, and every call during joint consensus asks for the
+/// views again): the question is put again, the time that runs is not
+/// touched.
+#[test]
+fn bft_asking_again_does_not_start_the_time_for_the_answers_again() {
+    ANSWER.with(|a| a.set(secs(6)));
+    SYNC.with(|s| s.set(secs(4)));
+    let mut script = Script::new_waiting(bft_genesis(), secs(2));
+    assert!(script.node().cft.record.recall_open);
+    let asked = script.node().cft.record.recall_asked.unwrap();
+    pass(secs(3));
+    script.deadline();
+    assert!(script.node().record_held());
+
+    // Another head with the same producers (another object, the same names
+    // and keys)
+    let same = producer_set(&["a", "b", "c", "d"], Claim::default());
+    set_producers(&mut script, &same, None);
+    assert!(script.node().is_producer(account("b")));
+    assert_eq!(script.node().cft.record.recall_asked, Some(asked));
+    assert_eq!(script.node().cft.record.recall_spent, secs(0));
+
+    // Joint consensus begins, and the node is a producer of the next set:
+    // that is a set it was not in, and its peers get their time
+    let next = producer_set(&["a", "b", "c", "e"], Claim::default());
+    set_producers(&mut script, &same, Some(&next));
+    let asked_again = script.node().cft.record.recall_asked.unwrap();
+    assert_eq!(asked_again, asked + secs(3));
+    assert_eq!(script.node().cft.record.recall_spent, secs(3));
+    // While it lasts, every call asks again (`set_producers`, the condition
+    // on the second set), and none of them moves the time
+    for _ in 0..5 {
+        pass(secs(1));
+        script.deadline();
+        script.node().set_producers((same.clone(), Some(next.clone()))).unwrap();
+        // (the question is put again)
+        assert!(!script.node().actions.is_empty());
+        script.node().actions.clear();
+        assert_eq!(script.node().cft.record.recall_asked, Some(asked_again));
+        assert!(script.node().record_held());
+    }
+    // (8 s after the start; the answers' time ends at 9 s)
+    assert!(script.node().cft.record.saved.is_none());
+    // The end of joint consensus leaves it in a set it was in already
+    set_producers(&mut script, &next, None);
+    assert_eq!(script.node().cft.record.recall_asked, Some(asked_again));
+    pass(secs(2));
+    script.deadline();
+    assert!(!script.node().record_held());
+    assert!(!script.node().cft.record.recall_open);
+    assert!(script.node().cft.record.saved.is_some());
+    assert!(script.node().may_sign_now());
+}
+
+/// F3, the bound. Each change of the set starts the time again, and a
+/// change is a block: forks with different sets can alternate for as long
+/// as somebody signs them. All the holds together last no longer than
+/// `recall_hold_limit`; then the producer signs.
+#[test]
+fn bft_the_first_signature_is_held_for_a_bounded_time_in_all() {
+    ANSWER.with(|a| a.set(secs(6)));
+    SYNC.with(|s| s.set(secs(4)));
+    let mut script = Script::new_waiting(bft_genesis(), secs(2));
+    assert!(script.node().cft.record.recall_open);
+    assert_eq!(script.node().cft.record.recall_hold_limit(), secs(10));
+    let one = producer_set(&["a", "b", "c", "d"], Claim::default());
+    let other = producer_set(&["a", "b", "c", "e"], Claim::default());
+    // Every two seconds the head is on a fork with the other set: each time
+    // within the time for the answers, which would start again
+    for i in 1..=4u64 {
+        pass(secs(2));
+        script.deadline();
+        set_producers(&mut script, if i % 2 == 1 { &other } else { &one }, None);
+        assert!(script.node().is_producer(account("b")));
+        assert_eq!(script.node().cft.record.recall_spent, secs(2 * i));
+        assert!(script.node().record_held());
+        assert!(script.node().cft.record.saved.is_none());
+    }
+    pass(secs(1));
+    script.deadline();
+    assert!(script.node().record_held());
+    // Ten seconds after it first asked, it signs
+    pass(secs(2));
+    script.deadline();
+    assert!(!script.node().record_held());
+    assert!(!script.node().cft.record.recall_open);
+    assert!(script.node().cft.record.saved.is_some());
+    assert!(script.node().may_sign_now());
+    // and nothing holds it after that
+    set_producers(&mut script, &other, None);
+    assert!(!script.node().record_held());
+    assert!(script.node().may_sign_now());
+}
+
+/// The bound covers the wait for a block that never comes as well: the
+/// time for the answers and the time for the block are one budget.
+#[test]
+fn bft_the_wait_for_a_named_block_counts_toward_the_same_bound() {
+    ANSWER.with(|a| a.set(secs(2)));
+    SYNC.with(|s| s.set(secs(6)));
+    let mut script = Script::new_waiting(bft_genesis(), secs(1));
+    let root = id_of(&script.genesis.clone());
+    assert!(script.node().cft.record.recall_open);
+    let foreign = id_of(&block(&root, 3, 1_000_002, "c", 77));
+    send_view_change(&mut script, &view_change_of("b", 1_000_000, Some((foreign, 1_000_002)), &["a", "c", "d"]));
+    assert!(script.node().bft.recall_pending.contains_key(&foreign));
+    // 5 s held (the answers' time, and three seconds for the block), then
+    // the set changes: the time for the answers starts again, and what is
+    // left for all of it is 3 s, not 8
+    pass(secs(5));
+    script.deadline();
+    assert!(script.node().record_held());
+    set_producers(&mut script, &producer_set(&["a", "b", "c", "e"], Claim::default()), None);
+    assert_eq!(script.node().cft.record.recall_spent, secs(5));
+    pass(secs(2));
+    script.deadline();
+    assert!(script.node().record_held());
+    pass(secs(2));
+    script.deadline();
+    assert!(!script.node().record_held());
+    assert!(script.node().cft.record.saved.is_some());
+}
+
+/// F5. Taking something back must never cost the block that brought it. A
+/// view change of the producer's own that waits for a block is looked at
+/// when the block arrives, inside the acceptance of the block; whatever
+/// error that look ends in is its own.
+#[test]
+fn bft_a_view_change_that_cannot_be_validated_does_not_cost_the_block_it_names() {
     let mut script = Script::new(bft_genesis());
     let root = id_of(&script.genesis.clone());
-    let (b1, b2) = siblings(&root);
+    let (b1, _) = siblings(&root);
     script.enter_view(2);
     let id1 = script.block(&b1);
     script.prepare("a", &id1);
     script.prepare("c", &id1);
     assert!(script.committed_by_me(&id1));
-    // b1 is prepared, and view 3 (`d` leads it) extends it: what the record
-    // names
-    let next = block(&id1, 4, 3, "d", 0);
     script.enter_view(3);
-    let next_id = script.block(&next);
-    script.prepare("a", &next_id);
-    script.prepare("d", &next_id);
-    assert_eq!(script.node().bft.best_prepared.2, next_id);
+    let announced = my_signed_view_change(&script);
+    assert_eq!(script.my_view_change().best_prepared, id1);
+    let b2 = block(&id1, 4, 2, "c", 0);
+    let id2 = id_of(&b2);
 
-    // The database is lost, the record is not: it knows the block by name
+    std::fs::remove_file(script.record_file()).unwrap();
+    WAIT.with(|w| w.set(Some(secs(60))));
     script.restart();
-    assert_eq!(script.node().bft.best_prepared.2, next_id);
-    assert!(script.node().chain.get_state(&next_id).is_none());
-    // It gets two blocks at the height below, and one of them is outside
-    // its best chain. A commit of that one is compared with a prepared
-    // block the node cannot walk back from.
-    let id2 = script.block(&b2);
+    assert!(script.node().cft.record.recall_open);
+    script.recv(Message::ViewChange(announced));
+    send_view_change(&mut script, &view_change_of("b", 9, Some((id2, 2)), &["a", "c", "d"]));
+    assert!(script.node().bft.recall_pending.contains_key(&id1));
+    assert!(script.node().bft.recall_pending.contains_key(&id2));
+
+    // An error that `validate_view_change` does not turn into "no". (A
+    // block that is refused disconnects the peer that sent it, and
+    // `Script::recv` fails the test.)
+    script.node().bft.recall_probe = Some(|| {
+        Err(psinode_native::fork_db::ForkError::Other(psinode_native::Error::msg("the verify service failed")))
+    });
     script.block(&b1);
-    let first = script.node().chain.get_state(&id1).cloned().unwrap();
-    let second = script.node().chain.get_state(&id2).cloned().unwrap();
-    let (inside, outside) = if script.node().chain.in_best_chain(&first.xid()) {
-        (first, second)
-    } else {
-        (second, first)
+    assert!(script.node().chain.get_state(&id1).is_some());
+    // The entry is gone, and nothing was taken from it
+    assert!(!script.node().bft.recall_pending.contains_key(&id1));
+    assert_eq!(script.node().bft.best_prepared.2, Checksum256::default());
+    script.block(&b2);
+    assert!(script.node().chain.get_state(&id2).is_some());
+    assert!(!script.node().bft.recall_pending.contains_key(&id2));
+    assert_eq!(script.node().bft.best_prepared.2, Checksum256::default());
+
+    // The same when the view change arrives after the block: the message is
+    // still noted as a view change of that producer
+    send_view_change(&mut script, &view_change_of("b", 11, Some((id1, 2)), &["a", "c", "d"]));
+    assert_eq!(script.node().bft.best_prepared.2, Checksum256::default());
+    {
+        let node = script.node();
+        let idx = node.active_producers[0].as_ref().unwrap().get_index(node.self_).unwrap();
+        assert_eq!(node.bft.producer_views[0][idx].term, 11);
+    }
+    // Without the fault it is taken
+    script.node().bft.recall_probe = None;
+    send_view_change(&mut script, &view_change_of("b", 12, Some((id1, 2)), &["a", "c", "d"]));
+    assert_eq!(script.node().bft.best_prepared.2, id1);
+}
+
+/// The view changes that wait for their block are few (16), kept by the
+/// block they name, first come. A peer that holds that many of this
+/// producer's view changes from elsewhere can fill the places before the
+/// right one comes: then nothing is taken, which is where the node would be
+/// without any of this.
+#[test]
+fn bft_the_view_changes_kept_for_a_block_that_is_not_here_are_few() {
+    let mut script = Script::new(bft_genesis());
+    let root = id_of(&script.genesis.clone());
+    let (b1, _) = siblings(&root);
+    script.enter_view(2);
+    let id1 = script.block(&b1);
+    script.prepare("a", &id1);
+    script.prepare("c", &id1);
+    assert!(script.committed_by_me(&id1));
+    script.enter_view(3);
+    let announced = my_signed_view_change(&script);
+    assert_eq!(script.my_view_change().best_prepared, id1);
+
+    std::fs::remove_file(script.record_file()).unwrap();
+    WAIT.with(|w| w.set(Some(secs(4))));
+    ANSWER.with(|a| a.set(secs(1)));
+    SYNC.with(|s| s.set(secs(5)));
+    script.restart();
+    assert!(script.node().cft.record.recall_open);
+    let limit = psinode::bft::RECALL_PENDING_LIMIT;
+    assert_eq!(limit, 16);
+    // A view change that names a block at or below the irreversible one is
+    // not kept: that block will not arrive
+    {
+        let irreversible = script.node().chain.commit_index();
+        let old = id_of(&block(&Checksum256::default(), irreversible, 9, "a", 5));
+        assert_eq!(psibase::get_block_num(&old), irreversible);
+        assert!(script.node().chain.get_state(&old).is_none());
+        send_view_change(&mut script, &view_change_of("b", 3, Some((old, 9)), &["a", "c", "d"]));
+        assert!(script.node().bft.recall_pending.is_empty());
+    }
+    let foreign: Vec<Checksum256> = (0..limit as u32)
+        .map(|i| id_of(&block(&root, 3, 1_000_002 + 4 * i, "c", 77)))
+        .collect();
+    for (i, id) in foreign.iter().enumerate() {
+        let i = i as u32;
+        send_view_change(&mut script, &view_change_of("b", 1_000_000 + i, Some((*id, 1_000_002 + 4 * i)), &["a", "c", "d"]));
+    }
+    assert_eq!(script.node().bft.recall_pending.len(), limit);
+    // The places are taken: the one that names a block of this chain is
+    // not kept
+    script.recv(Message::ViewChange(announced));
+    assert_eq!(script.node().bft.recall_pending.len(), limit);
+    assert!(!script.node().bft.recall_pending.contains_key(&id1));
+    // One that names a block that has a place replaces the one there
+    send_view_change(&mut script, &view_change_of("b", 2_000_000, Some((foreign[3], 1_000_014)), &["a", "c", "d"]));
+    assert_eq!(script.node().bft.recall_pending.len(), limit);
+    assert_eq!(script.node().bft.recall_pending[&foreign[3]].term, 2_000_000);
+    // None of them moved the node
+    assert!(script.node().current_term < 1000);
+    assert_eq!(script.node().bft.best_prepared, Default::default());
+
+    // The block arrives: nothing is taken (its view change had no place)
+    script.enter_view(2);
+    script.block(&b1);
+    assert_eq!(script.node().chain.get_head().blockNum, 3);
+    assert_eq!(script.node().bft.best_prepared.2, Checksum256::default());
+    assert_eq!(script.node().bft.recall_pending.len(), limit);
+    assert!(script.node().cft.record.recall_open);
+    // The head is at the height of the blocks that were named: none of
+    // them holds the first signature beyond the wait
+    pass(secs(5));
+    script.deadline();
+    assert!(!script.node().record_held());
+    assert!(script.node().cft.record.saved.is_some());
+    assert!(!script.node().cft.record.recall_open);
+    // and the table is dropped once the producer has signed
+    script.block(&block(&id1, 4, 2, "c", 0));
+    assert!(script.node().bft.recall_pending.is_empty());
+}
+
+/// A block that begins a change of the producers is prepared by a quorum
+/// of the producers it has and a quorum of those it will have
+/// (`nextPrepares`). A view change of the producer's own that names such a
+/// block is taken only with both.
+#[test]
+fn bft_an_own_view_change_for_a_block_of_joint_consensus_needs_both_quorums() {
+    let mut script = Script::new(bft_genesis());
+    let root = id_of(&script.genesis.clone());
+    let mut joint = block(&root, 3, 2, "c", 0);
+    joint.block.header.newConsensus = Some(Consensus {
+        data: ConsensusData::BftConsensus(BftConsensus {
+            producers: producers(&["a", "b", "c", "e"]),
+        }),
+        services: Vec::new(),
+        wasmConfig: Default::default(),
+    });
+    script.enter_view(2);
+    let id = script.block(&joint);
+    assert!(script.node().chain.get_state(&id).is_some());
+
+    std::fs::remove_file(script.record_file()).unwrap();
+    WAIT.with(|w| w.set(Some(secs(60))));
+    script.restart();
+    assert!(script.waiting());
+    assert!(script.node().cft.record.recall_open);
+    script.block(&joint);
+    assert!(script.node().chain.get_state(&id).unwrap().next_producers.is_some());
+    let before = promises(&script);
+    let named = |next_preparers: Option<&[&str]>| {
+        let mut msg = view_change_of("b", 7, Some((id, 2)), &["a", "c", "d"]);
+        msg.nextPrepares = next_preparers.map(|names| {
+            names
+                .iter()
+                .map(|p| ProducerConfirm {
+                    producer: account(p),
+                    signature: Vec::new(),
+                })
+                .collect()
+        });
+        msg
     };
-    assert!(!script.node().chain.in_best_chain(&outside.xid()));
-    assert!(outside.order() < script.node().bft.best_prepared);
-    assert!(script.node().verify_commit(&outside).is_ok());
-    // With the prepared block at hand the check is what it was
-    script.node().bft.best_prepared = inside.order();
-    assert!(outside.order() < script.node().bft.best_prepared);
-    assert!(matches!(
-        script.node().verify_commit(&outside),
-        Err(psinode_native::fork_db::ForkError::ConsensusFailure)
-    ));
+    // the quorum of the present producers only
+    send_view_change(&mut script, &named(None));
+    assert_eq!(promises(&script), before);
+    // two of the four producers to come
+    send_view_change(&mut script, &named(Some(&["a", "c"])));
+    assert_eq!(promises(&script), before);
+    // three names, one of them not among the producers to come
+    send_view_change(&mut script, &named(Some(&["a", "c", "d"])));
+    assert_eq!(promises(&script), before);
+    // both quorums
+    send_view_change(&mut script, &named(Some(&["a", "c", "e"])));
+    assert_eq!(script.node().bft.best_prepared.2, id);
+    assert_eq!(script.node().current_term, 2);
+    assert!(script.node().cft.record.saved.is_none());
+    // Its first record names the block with both proofs
+    pass(secs(61));
+    script.deadline();
+    assert!(!script.waiting());
+    let store = peek(&script.record_file());
+    let record = store.find(account("b")).unwrap();
+    assert_eq!(record.best_prepared.2, id);
+    assert!(record.prepares.len() >= 3);
+    assert!(record.next_prepares.as_ref().is_some_and(|next| next.len() >= 3));
+}
+
+/// CFT has nothing to take back, and the case that shows it: the producer
+/// asked for votes in a term, was killed, and lost its record. The answers
+/// to that request arrive in its next life. They are votes for a candidate
+/// that this process never was: nobody is elected by them, and the node
+/// holds no vote in that term. (That it did vote in that term, for itself,
+/// it cannot learn from anything: the wait is what stands against a second
+/// vote.)
+#[test]
+fn cft_the_answers_to_a_request_of_a_lost_life_elect_nobody() {
+    let mut script = Script::new(cft_genesis());
+    // Nobody answers, so the node asks for votes when its timer expires
+    script.node().request_vote().unwrap();
+    let asked = script.node().current_term;
+    assert_eq!(script.node().state, ProducerState::Candidate);
+    assert_eq!(script.node().cft.voted_for, account("b"));
+    {
+        let store = peek(&script.record_file());
+        let record = store.find(account("b")).unwrap();
+        assert_eq!((record.term, record.voted_for), (asked, account("b")));
+    }
+
+    std::fs::remove_file(script.record_file()).unwrap();
+    WAIT.with(|w| w.set(Some(secs(600))));
+    script.restart();
+    assert!(script.waiting());
+    assert_eq!(script.node().cft.voted_for, AccountNumber::default());
+    script.vote_response("a", asked);
+    script.vote_response("c", asked);
+    assert_eq!(script.node().current_term, asked);
+    assert_eq!(script.node().cft.voted_for, AccountNumber::default());
+    assert_eq!(script.node().state, ProducerState::Follower);
+    assert!(script.node().cft.votes_for_me[0].is_empty());
+    assert!(script.node().cft.record.saved.is_none());
+    assert!(!script.record_file().exists());
+    // While it waits no vote of its own leaves it, and nothing is written
+    script.request_vote("c", asked);
+    assert_eq!(script.node().state, ProducerState::Follower);
+    assert!(script.node().cft.record.saved.is_none());
+    assert!(!script.record_file().exists());
+    // After the wait the answers still elect nobody
+    script.end_wait();
+    script.vote_response("a", asked);
+    script.vote_response("c", asked);
+    assert_ne!(script.node().state, ProducerState::Leader);
 }
 
 /// The text on standard error is written by the node's thread. Standard

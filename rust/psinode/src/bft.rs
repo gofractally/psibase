@@ -199,6 +199,9 @@ pub struct BftState {
     /// C++ `_recall_pending`: the view changes of this producer that named
     /// a block the node did not have, by that block (`recall_own_view_change`).
     pub recall_pending: BTreeMap<Checksum256, ViewChangeMessage>,
+    /// C++ `_recall_probe`: a test makes the look at an own view change
+    /// fail.
+    pub recall_probe: Option<fn() -> ForkResult<()>>,
 }
 
 /// C++ `recall_pending_limit`.
@@ -218,6 +221,7 @@ impl Default for BftState {
             sync_term_timer: None,
             accepted: Vec::new(),
             recall_pending: BTreeMap::new(),
+            recall_probe: None,
         }
     }
 }
@@ -278,6 +282,8 @@ impl Node {
             self.bft.new_term_timer = None;
             self.bft.producer_views[0].clear();
             self.bft.producer_views[1].clear();
+            // (no BFT set: nothing is held for its peers' answers)
+            self.cft.record.recall_hold_over();
             return self.cft_set_producers(prods);
         }
         let start_bft = self.active_producers[0]
@@ -295,6 +301,27 @@ impl Node {
             .as_ref()
             .is_none_or(|p| !producer_set_eq(p, &prods.0));
         let mut need_view_sync = false;
+        // Whether this call makes the node a producer of a set that it was
+        // not a producer of before the call. The sets are compared by what
+        // they say (the algorithm, the names and their keys), not as
+        // objects: two heads with the same producers have two objects.
+        // Only that starts the time for its peers' answers again: see
+        // `recall_holds`.
+        let recall_new_set = self.cft.record.recall_open && {
+            let me = self.self_;
+            let was_member_of = |set: &ProducerSet| {
+                (0..2).any(|group| {
+                    !self.bft.producer_views[group].is_empty()
+                        && self.active_producers[group].as_ref().is_some_and(|p| {
+                            p.is_producer(me) && p.algorithm == set.algorithm && p.active_producers == set.active_producers
+                        })
+                })
+            };
+            [Some(&prods.0), prods.1.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|set| set.is_producer(me) && !was_member_of(set))
+        };
         if start_bft || new_producers {
             self.bft.producer_views[0] = vec![ViewInfo::default(); prods.0.size()];
             need_view_sync = true;
@@ -339,20 +366,36 @@ impl Node {
             self.state = ProducerState::Nonvoting;
         }
         // (A producer without a record that has not asked under this name
-        // yet asks now: see `recall_holds`.)
-        if self.cft.record.recall_open && self.cft.record.recall_asked.is_none() && self.is_producer(self.self_) {
+        // yet, or that is a producer of a set it was not in before, asks
+        // now: see `recall_holds`.)
+        let recall_starts = self.cft.record.recall_open
+            && self.is_producer(self.self_)
+            && (self.cft.record.recall_asked.is_none() || recall_new_set);
+        if recall_starts {
             need_view_sync = true;
+        } else if !(self.cft.record.recall_open && self.is_producer(self.self_)) {
+            // (no producer: nothing is held, and the time of a hold that
+            // was running is counted)
+            self.cft.record.recall_hold_over();
         }
         if need_view_sync {
-            // A producer without a record asks first, and the time its
-            // peers have to answer counts from here: its first signature
-            // waits for it ("What this producer signed before", WHEN), so
-            // `sync_current_term` below signs nothing yet. For every other
-            // node the order is what it was.
+            // A producer without a record asks first: its first signature
+            // waits for the answers ("What this producer signed before",
+            // WHEN), so `sync_current_term` below signs nothing yet. For
+            // every other node the order is what it was. The time for the
+            // answers counts from here only if the node has become a
+            // producer of a set it was not in (`recall_new_set`), or has
+            // not asked yet. This is also reached when nothing of that
+            // kind happened: a fork switch between heads with equal sets,
+            // and every call during joint consensus (the condition on the
+            // second set above). Then the question is put again and the
+            // time that runs is left as it is.
             let asks_first = self.cft.record.recall_open;
             if asks_first {
                 self.multicast(&Message::RequestView(RequestViewMessage {}));
-                self.recall_was_asked();
+                if recall_starts {
+                    self.recall_was_asked();
+                }
             }
             self.sync_current_term()?;
             if !asks_first {
@@ -1025,13 +1068,23 @@ impl Node {
     // becomes a producer or the set changes, and the peers answer with
     // all they hold; recall_holds). That is a fixed time after an
     // event of this chain, ten seconds: peers that do not answer do
-    // not make it longer, and nothing a peer sends starts it again. A
-    // change of the producer set while it runs asks again and counts
-    // again (each is a block made irreversible, not a message). It is
-    // not an option: it is not a judgement about the operator's
-    // network like the wait, only the time for a round trip, and a
-    // producer that is slower than that is told by its peers' later
-    // messages no more than it would be in any case.
+    // not make it longer, and nothing a peer sends starts it again. It
+    // counts again only when the node becomes a producer of a set it
+    // was not a producer of (set_producers, recall_new_set: the
+    // producers or the keys differ), not each time the sets are set:
+    // that happens at a fork switch between heads with equal sets,
+    // and every time they are set during joint consensus. A change of the set
+    // is in a block, which the leader of a view signs: no bare
+    // message of a peer does it, but a leader can, and forks with
+    // different sets can alternate. So all of it is bounded together:
+    // the time held since this producer was found without a record,
+    // over all the times it was asked, is no more than
+    // `RecordState::recall_hold_limit` (`recall_answer_time` +
+    // `recall_sync_time`); after that it signs.
+    // The time is not an option: it is not a judgement about the
+    // operator's network like the wait, only the time for a round
+    // trip, and a producer that is slower than that is told by its
+    // peers' later messages no more than it would be in any case.
     // The answer can name a block that the node does not have yet: it
     // is still syncing (the state in which it became a producer can be
     // far behind the head). Then the first signature waits for that
@@ -1083,6 +1136,11 @@ impl Node {
         if state.order() <= self.bft.best_prepared {
             return Ok(());
         }
+        // (a test makes the validation fail in a way that
+        // `validate_view_change` does not turn into "no")
+        if let Some(probe) = self.bft.recall_probe {
+            probe()?;
+        }
         if !self.validate_view_change(&state, data) {
             return Ok(());
         }
@@ -1102,9 +1160,38 @@ impl Node {
             self.bft.recall_pending.clear();
             return Ok(());
         }
+        // The caller is accepting a block (`on_accept_block_header`), and
+        // what is tried here must never cost that block. The look at the
+        // view change verifies signatures (which runs a service) and counts
+        // the prepares; whatever error comes out of it is the attempt's
+        // own: the entry is gone (`remove`), and nothing was taken from it.
         match self.bft.recall_pending.remove(arrived) {
-            Some(data) => self.recall_own_view_change(&data),
+            Some(data) => {
+                let attempt = self.recall_own_view_change(&data);
+                self.recall_guarded(attempt)
+            }
             None => Ok(()),
+        }
+    }
+
+    /// C++ `recall_guarded`: an attempt to take something back fails for
+    /// itself only, not for the block or the message that it was made for.
+    /// One thing passes: a consensus failure, which is the node's halt and
+    /// no failure of the attempt (the prepares that are taken are counted
+    /// like prepares that arrive, and what follows from a quorum is the
+    /// same).
+    fn recall_guarded(&self, attempt: ForkResult<()>) -> ForkResult<()> {
+        match attempt {
+            Ok(()) => Ok(()),
+            Err(ForkError::ConsensusFailure) => Err(ForkError::ConsensusFailure),
+            Err(e) => {
+                log::warn!(
+                    target: "consensus",
+                    "A view change of {} that a peer holds could not be looked at, and nothing is taken from it: {e}",
+                    self.self_
+                );
+                Ok(())
+            }
         }
     }
 
@@ -1254,30 +1341,27 @@ impl Node {
     pub fn verify_commit(&self, state: &BlockHeaderState) -> ForkResult<()> {
         // The test is "the committed block is not an ancestor of the best
         // prepared block", and `is_ancestor` answers no when it cannot walk
-        // back from the prepared block because this node does not have it.
-        // A producer that read `best_prepared` back from its record can be
-        // without the block (its database is older than its record:
-        // `restored_prepared`). For it every commit of a lower block that
-        // is not in its best chain (its database also kept blocks of a
-        // fork the chain left) would be a "consensus failure", at each
-        // start, on a chain where nothing is wrong. What cannot be told is
-        // not a failure: the alarm is raised only when the node has the
-        // prepared block and the committed one is not behind it.
+        // back from the prepared block because this node does not have it
+        // (a producer that read `best_prepared` back from its record, with
+        // a database older than the record: `restored_prepared`). That
+        // case raises the failure too. It can be a false alarm (the
+        // committed block may be behind the prepared one), but the other
+        // possibility is the real one: a quorum committed B while this
+        // producer holds a quorum of prepares, possibly its own commit, for
+        // a block that does not descend from B, which is the evidence that
+        // the fault threshold was exceeded, and a node that went on would
+        // follow B without a word.
+        // A check that tells the two apart would be deferred: remember the
+        // commit that cannot be verified, and raise the failure when it can
+        // be decided (the commit index reaches the prepared block's height
+        // with another id there, or the prepared block arrives and does
+        // not link to the committed one). That is a change of its own and
+        // is not made here.
         if state.order() < self.bft.best_prepared
             && !self
                 .chain
                 .is_ancestor(&state.xid(), &order_to_xid(&self.bft.best_prepared))?
         {
-            let prepared = order_to_xid(&self.bft.best_prepared).id;
-            if self.chain.get(&prepared)?.is_none() {
-                log::warn!(
-                    target: "consensus",
-                    "Block {} is committed outside the best chain, and the best prepared block {} is known from the consensus record only: whether the two are on one chain cannot be checked here",
-                    crate::node::hex(state.block_id()),
-                    crate::node::hex(&prepared)
-                );
-                return Ok(());
-            }
             log::error!(target: "consensus", "Consensus failure: committing a block that that is not in the best chain. This means that either there is a severe bug in the software, or the maximum number of byzantine faults was exceeded.");
             return Err(ForkError::ConsensusFailure);
         }
@@ -1445,7 +1529,10 @@ impl Node {
         data: &ViewChangeMessage,
     ) -> ForkResult<()> {
         let saved_term = self.current_term;
-        self.recall_own_view_change(data)?;
+        // (if this fails, the message is still a view change like any
+        // other)
+        let attempt = self.recall_own_view_change(data);
+        self.recall_guarded(attempt)?;
         if self.set_producer_view(data.term, data.producer, &data.signer, Some((msg, data)))? {
             self.check_view_change_threshold()?;
             self.set_root()?;

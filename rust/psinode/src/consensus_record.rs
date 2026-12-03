@@ -926,16 +926,40 @@ pub struct RecordState {
     /// messages. A producer that read its record back never does (the
     /// record holds what it signed), nor one that has signed in this life
     /// (its record holds it from then on). The flag is dropped by the save
-    /// that lets the producer sign for the first time
-    /// ([`Node::save_consensus_record`]). A name that is no producer of
-    /// the chain when its wait ends gets its record then, as before, and
-    /// the flag stays: its record says nothing yet, and what follows holds
-    /// when the chain makes it a producer.
+    /// that lets the producer sign for the first time, once that save has
+    /// stored the record ([`Node::save_consensus_record`]).
+    ///
+    /// The record on disk cannot say "written while the question was
+    /// open": a record that is found means "this producer has signed under
+    /// it", and the next start takes nothing back and holds nothing. So no
+    /// record is stored while the question is open: a name that is no
+    /// producer of the chain when its wait ends has waited (in this
+    /// process the wait is over) and has no record yet. Its record starts
+    /// with the first save it makes as a producer, which is the save that
+    /// closes the question. A process that is restarted before that finds
+    /// no record and waits again from the start, with the question open
+    /// again: the conservative side. (An earlier version stored the record
+    /// when the wait ended, producer or not, so that a later start would
+    /// not wait again. A node restarted between that and becoming a
+    /// producer then found a record, and signed at once as a producer: no
+    /// question, no time for the answers. A name that is never a producer
+    /// now waits at every start, and signs nothing either way.)
+    ///
+    /// What "as a producer" does not look at is the key: a name that is a
+    /// producer at this node's head under an older key than the one the
+    /// node holds (it is syncing through a key change) is a producer here,
+    /// its save stores the record and closes the question, and nothing is
+    /// taken when the head reaches the current key (before that,
+    /// `is_own_key` in `bft.rs` refuses the answers, which claim the
+    /// current key). That errs toward taking less. Telling the two apart
+    /// needs "does this node hold the key of this claim" from the prover,
+    /// which nothing here asks today.
     pub recall_open: bool,
     /// C++ `_recall_asked`, `_recall_answer_time`: the first signature
     /// also waits until the peers have had that long to send back what
     /// they hold, counted from the last time this node asked them for it
-    /// as a producer of a BFT set ([`Node::recall_holds`]). That is a
+    /// because it had become a producer of a BFT set it was not a producer
+    /// of before ([`Node::recall_holds`], `set_producers`). That is a
     /// bound, not a condition on the peers: nothing they do or leave
     /// undone makes it longer.
     pub recall_asked: Option<std::time::Instant>,
@@ -948,6 +972,47 @@ pub struct RecordState {
     /// never comes (the view change was of another chain) costs this time
     /// once, and no more.
     pub recall_sync_time: std::time::Duration,
+    /// C++ `_recall_spent`, `recall_hold_limit`: the bound on all of it.
+    /// The time can start again (the node becomes a producer of another
+    /// set: a change of producers or keys, or a switch to a fork with
+    /// other sets), and each start could hold for the whole of the two
+    /// times above. All holds since the question was opened, together,
+    /// last no longer than `recall_answer_time + recall_sync_time` (the
+    /// most a single one can take); after that the producer signs. A hold
+    /// that is replaced or dropped is counted from when it was asked until
+    /// then, as if it had held all that time: that can count too much (a
+    /// hold that had ended already), never too little.
+    pub recall_spent: std::time::Duration,
+}
+
+impl RecordState {
+    /// C++ `recall_hold_limit`.
+    pub fn recall_hold_limit(&self) -> std::time::Duration {
+        self.recall_answer_time + self.recall_sync_time
+    }
+
+    /// C++ `recall_hold_end`: when the current hold is over whatever else
+    /// is true.
+    pub fn recall_hold_end(&self) -> Option<std::time::Instant> {
+        Some(self.recall_asked? + self.recall_hold_limit().saturating_sub(self.recall_spent))
+    }
+
+    /// C++ `recall_hold_over`: the hold that was running, if any, is over:
+    /// another starts, or the name is no producer of a BFT set any more.
+    /// Its time is counted.
+    pub(crate) fn recall_hold_over(&mut self) {
+        if let Some(asked) = self.recall_asked.take() {
+            let held = (self.now)().saturating_duration_since(asked);
+            self.recall_spent += held.min(self.recall_hold_limit());
+        }
+    }
+
+    /// C++ `recall_reset`: the question is closed (or put anew).
+    fn recall_reset(&mut self, open: bool) {
+        self.recall_open = open;
+        self.recall_asked = None;
+        self.recall_spent = std::time::Duration::ZERO;
+    }
 }
 
 /// How much longer the first signature waits for a block that the
@@ -1048,11 +1113,14 @@ pub const RECORD_ERROR_INTERVAL: std::time::Duration = std::time::Duration::from
 ///   the name is a producer at this node's head, which can be an old head
 ///   (a restored backup, a sync from genesis) that says nothing about what
 ///   the name is now. A node that syncs for ten minutes and is then made a
-///   producer has its record by then and signs at once (in a BFT set:
-///   once its peers have had [`RECALL_ANSWER_TIME`] to send back what they
-///   hold of it, [`RecordState::recall_open`]).
+///   producer has waited by then: it starts its record and signs at once
+///   (in a BFT set: once its peers have had [`RECALL_ANSWER_TIME`] to send
+///   back what they hold of it). That is so within one process. The record
+///   is not stored before the name is a producer
+///   ([`RecordState::recall_open`] says why), so a node that is restarted
+///   before that waits again.
 /// * It does not look at whether the node is caught up either, on purpose:
-///   a node that is still syncing when the wait ends starts its record
+///   a producer that is still syncing when the wait ends starts its record
 ///   then, and signs when it reaches the head. That is right because the
 ///   time has passed either way.
 /// * No wait in one case only: this process itself booted the chain
@@ -1188,6 +1256,7 @@ impl Default for RecordState {
             recall_asked: None,
             recall_answer_time: RECALL_ANSWER_TIME,
             recall_sync_time: RECALL_SYNC_TIME,
+            recall_spent: std::time::Duration::ZERO,
         }
     }
 }
@@ -1336,12 +1405,17 @@ impl Node {
     /// second.)
     fn recall_hold_until(&self, now: std::time::Instant) -> Option<std::time::Instant> {
         let record = &self.cft.record;
+        // (the bound on all of it together: `RecordState::recall_spent`)
+        let bound = record.recall_hold_end()?;
+        if now >= bound {
+            return None;
+        }
         let answered = record.recall_asked? + record.recall_answer_time;
         if now < answered {
-            return Some(answered);
+            return Some(answered.min(bound));
         }
         // (still syncing toward a block its own view change named)
-        let end = answered + record.recall_sync_time;
+        let end = (answered + record.recall_sync_time).min(bound);
         if now < end {
             let head = self.chain.get_head().blockNum;
             if self.bft.recall_pending.keys().any(|id| psibase::get_block_num(id) > head) {
@@ -1363,10 +1437,12 @@ impl Node {
     }
 
     /// C++ `recall_asked`: the peers have just been asked for what they
-    /// hold (`set_producers`).
+    /// hold, by a node that has become a producer of a set
+    /// (`set_producers`): the time for their answers counts from here.
     pub(crate) fn recall_was_asked(&mut self) {
         let record = &mut self.cft.record;
         if record.recall_open {
+            record.recall_hold_over();
             record.recall_asked = Some((record.now)());
             record.wait_over_pending = true;
         }
@@ -1458,8 +1534,7 @@ impl Node {
         self.cft.record.loaded_for = self.self_;
         self.cft.record.saved = None;
         self.cft.record.abstain_until = None;
-        self.cft.record.recall_open = false;
-        self.cft.record.recall_asked = None;
+        self.cft.record.recall_reset(false);
         self.cft.record.wait_over_pending = false;
         self.cft.record.applied = false;
         let file_chain = *self.cft.record.store.as_ref().expect("opened").chain_id();
@@ -1602,12 +1677,11 @@ impl Node {
                 let until = record.name_taken + wait;
                 let now = (record.now)();
                 // (what it signed before is not known: see `recall_open`)
-                record.recall_open = true;
-                record.recall_asked = None;
+                record.recall_reset(true);
                 if now >= until {
                     log::info!(
                         target: "consensus",
-                        "No consensus record for {} on this chain. This node has had the name for {} s, longer than the wait of a producer without a record ({} s): it starts a record now",
+                        "No consensus record for {} on this chain. This node has had the name for {} s, longer than the wait of a producer without a record ({} s): the wait is over, and its record starts as soon as it is a producer of the chain",
                         self.self_,
                         now.duration_since(record.name_taken).as_secs(),
                         wait.as_secs()
@@ -1707,15 +1781,16 @@ impl Node {
         self.on_record_wait_over()
     }
 
-    /// C++ `on_record_wait_over` (blocknet and bft): the wait is over. The
-    /// record is started now, whether or not the name is a producer, so
-    /// that a later start finds it. A producer then takes part as one that
-    /// had been away: a BFT producer announces the view it is in (if the
-    /// view is ready and it is the leader, receiving its own view change is
-    /// what makes it lead); a CFT producer waits for its election timer
-    /// like any follower. (A producer of a BFT set whose peers have not
-    /// had their time to answer yet is not through: the save refuses, and
-    /// the deadline comes back here. `recall_open`)
+    /// C++ `on_record_wait_over` (blocknet and bft): the wait is over. A
+    /// producer's record is started now (that of a name that is no
+    /// producer starts when it is one: [`RecordState::recall_open`]), and
+    /// it takes part as one that had been away: a BFT producer announces
+    /// the view it is in (if the view is ready and it is the leader,
+    /// receiving its own view change is what makes it lead); a CFT
+    /// producer waits for its election timer like any follower. (A
+    /// producer of a BFT set whose peers have not had their time to answer
+    /// yet is not through: the save refuses, and the deadline comes back
+    /// here. `recall_open`)
     pub fn on_record_wait_over(&mut self) -> ForkResult<()> {
         self.save_consensus_record();
         let bft = self.active_producers[0]
@@ -1808,20 +1883,28 @@ impl Node {
         if self.record_held() {
             return false;
         }
+        let member = self.is_producer(self.self_);
         if self.cft.record.abstain_until.take().is_some() {
-            log::warn!(
-                target: "consensus",
-                "The wait is over: starting a consensus record for {0}, which signs as {0} from now on",
-                self.self_
-            );
+            if member || !self.cft.record.recall_open {
+                log::warn!(
+                    target: "consensus",
+                    "The wait is over: starting a consensus record for {0}, which signs as {0} from now on",
+                    self.self_
+                );
+            } else {
+                log::warn!(
+                    target: "consensus",
+                    "The wait of {} is over. It is no producer of the chain as this node has it: its consensus record starts when it is one. (If the node is restarted before that, it waits again.)",
+                    self.self_
+                );
+            }
         }
-        // From here this producer signs, and its record has what it signs:
-        // it takes nothing from its earlier messages any more. (A name
-        // that is no producer signs nothing: for it the question stays
-        // open.)
-        if self.cft.record.recall_open && self.is_producer(self.self_) {
-            self.cft.record.recall_open = false;
-            self.cft.record.recall_asked = None;
+        // A name that is no producer signs nothing, and while what it
+        // signed before is an open question nothing is stored for it: a
+        // record that is found says that the question is closed
+        // (`RecordState::recall_open`).
+        if self.cft.record.recall_open && !member {
+            return true;
         }
         let mut record = ConsensusRecord {
             producer: self.self_,
@@ -1841,6 +1924,7 @@ impl Node {
                 // not be matched to the chain and now could, and the
                 // record read back is the state: nothing to write.)
                 self.cft.record.works();
+                self.cft.record.recall_reset(false);
                 return true;
             }
         }
@@ -1852,6 +1936,12 @@ impl Node {
             Ok(()) => {
                 self.cft.record.saved = Some(record);
                 self.cft.record.works();
+                // From here this producer signs, and its record has what
+                // it signs: it takes nothing from its earlier messages any
+                // more. (Only now that the record is stored: after a write
+                // that failed nothing is signed, and the question is as
+                // open as it was.)
+                self.cft.record.recall_reset(false);
                 true
             }
             Err(e) => {
