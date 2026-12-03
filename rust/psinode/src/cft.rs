@@ -704,24 +704,22 @@ impl Node {
             return Ok(());
         }
         self.update_term(response.term)?;
-        // What a producer that lost its record can still learn of what it
-        // signed (`bft.rs` has the larger case, "What this producer signed
-        // before"). Nobody keeps a vote or a request for a vote and sends
-        // it again: a vote goes to the candidate only, a request is not
-        // stored. The one message that tells this node of a term it was in
-        // is a late answer to a request it made itself, and `update_term`
-        // above has put it in that term like any message of a higher term
-        // does. In that term it asked for votes, so it voted for itself:
-        // it votes for nobody else in it. (It is no candidate now and the
-        // answer elects nobody. Its vote for itself counted for itself
-        // only, so a second vote in that term could not have elected two
-        // leaders; this keeps the record exact all the same.)
-        if response.candidate_id == self.self_
-            && response.term == self.current_term
-            && self.cft.voted_for == AccountNumber::default()
-        {
-            self.cft.voted_for = self.self_;
-        }
+        // Nothing is taken from an answer about what this producer signed
+        // before (`bft.rs` has the BFT case, "What this producer signed
+        // before"). An answer carries the VOTER's term, not the term of
+        // the request it answers (`recv_request_vote_request` sends
+        // `current_term`, also when it refuses): an answer with a term
+        // above this node's says that the voter is in that term, not that
+        // this producer ever asked for votes in it. A version of this code
+        // set `voted_for` to itself there; a producer that had asked in
+        // term 5 and was answered from term 6 then held a vote for itself
+        // in term 6 that it never cast, refused the candidate of term 6,
+        // and recorded it. In the term it did ask in during this life,
+        // `voted_for` is itself already (`request_vote`), and
+        // `update_term` to the same term does not clear it. What it asked
+        // in an earlier life it cannot learn from this message (nobody
+        // keeps a request or a vote and sends it again): for that there is
+        // the wait, and nothing else.
         if response.candidate_id == self.self_
             && response.term == self.current_term
             && response.vote_granted

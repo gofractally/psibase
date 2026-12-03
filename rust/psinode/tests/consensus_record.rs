@@ -45,6 +45,11 @@ thread_local! {
     static AHEAD: Cell<Duration> = const { Cell::new(Duration::ZERO) };
     /// The wait that the node of this test draws, if the test chooses it.
     static WAIT: Cell<Option<Duration>> = const { Cell::new(None) };
+    /// How long the first signature of a producer without a record waits
+    /// for what its peers hold (`RecordState::recall_answer_time`; ten
+    /// seconds in a node). None unless the test is about it: the tests of
+    /// the wait count its seconds.
+    static ANSWER: Cell<Duration> = const { Cell::new(Duration::ZERO) };
     /// What the node of this test wrote to standard error about its wait
     /// (`RecordState::notice`): kept here instead.
     static NOTICES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -151,6 +156,7 @@ struct Script {
 fn configure(node: &mut Node, skip_wait: bool) {
     node.cft.record.skip_wait = skip_wait;
     node.cft.record.now = test_now;
+    node.cft.record.recall_answer_time = ANSWER.with(Cell::get);
     node.cft.record.notice = |text| NOTICES.with(|n| n.borrow_mut().push(text.to_string()));
     if WAIT.with(Cell::get).is_some() {
         node.cft.record.draw_wait = |_, _| WAIT.with(Cell::get).unwrap();
@@ -1132,6 +1138,7 @@ fn the_wait_of_a_producer_without_a_record() {
         let dir = tempfile::tempdir().unwrap();
         let mut node = Node::new_as(new_chain(dir.path(), OpenMode::CreateNew), account("b"), |node| {
             node.cft.record.now = test_now;
+            node.cft.record.recall_answer_time = Duration::ZERO;
         })
         .unwrap();
         node.connect(PEER).unwrap();
@@ -1155,6 +1162,7 @@ fn the_wait_of_a_producer_without_a_record() {
     let dir = tempfile::tempdir().unwrap();
     let mut node = Node::new_as(new_chain(dir.path(), OpenMode::CreateNew), account("b"), |node| {
         node.cft.record.now = test_now;
+        node.cft.record.recall_answer_time = Duration::ZERO;
         node.cft.record.wait_min = secs(5);
         node.cft.record.wait_max = secs(10);
         node.cft.record.draw_wait = |min, max| {
@@ -1343,6 +1351,13 @@ fn a_name_taken_while_the_node_runs_waits_from_then() {
 }
 
 // ---- What a producer signed before, as its peers hold it (bft.rs, cft.rs) ----
+//
+// The script does not sign and the test chain does not verify (every claim
+// is `Claim::default()` and every signature is empty), so what these tests
+// can say about "whose message is it" is what the node itself decides: the
+// name, the key the message claims against the key the name has now
+// (`is_own_key`), and whether the block is one the node has. A signature
+// that does not verify never reaches the node.
 
 /// The node's own signed view change as it holds it (and as its peers do).
 fn my_signed_view_change(script: &Script) -> SignedMessage<ViewChangeMessage> {
@@ -1351,16 +1366,97 @@ fn my_signed_view_change(script: &Script) -> SignedMessage<ViewChangeMessage> {
     node.bft.producer_views[0][idx].best_message.clone().unwrap().0
 }
 
-/// The producer announced view 3 and then lost its record. Its head and the
-/// others put it in view 2 again (they stayed there, or so they say now).
-/// The others still hold its view change for view 3 and send it back; it
-/// counts toward view 3 whatever the producer does now. It must not sign in
-/// view 2, which it has left.
+/// A view change of `producer` for `term` that names `prepared` (a block
+/// and its view) with the prepares of `preparers`.
+fn view_change_of(producer: &str, term: u32, prepared: Option<(Checksum256, u32)>, preparers: &[&str]) -> ViewChangeMessage {
+    let (best_prepared, best_prepared_term) = prepared.unwrap_or_default();
+    ViewChangeMessage {
+        term,
+        producer: account(producer),
+        signer: Claim::default(),
+        best_prepared,
+        best_prepared_term,
+        prepares: preparers
+            .iter()
+            .map(|p| ProducerConfirm {
+                producer: account(p),
+                signature: Vec::new(),
+            })
+            .collect(),
+        nextPrepares: None,
+    }
+}
+
+fn send_view_change(script: &mut Script, msg: &ViewChangeMessage) {
+    script.recv(Message::ViewChange(SignedMessage::new(msg, Vec::new())));
+}
+
+fn other_key() -> Claim {
+    Claim {
+        service: account("verify-sig"),
+        rawData: vec![1, 2, 3],
+    }
+}
+
+/// The producers of the chain with another key for `b`, or without `b`.
+fn producer_set(names: &[&str], key_of_b: Claim) -> std::rc::Rc<psinode_native::fork_db::ProducerSet> {
+    let producers = names
+        .iter()
+        .map(|name| Producer {
+            name: account(name),
+            auth: if *name == "b" { key_of_b.clone() } else { Claim::default() },
+        })
+        .collect();
+    std::rc::Rc::new(psinode_native::fork_db::ProducerSet::new(&ConsensusData::BftConsensus(BftConsensus { producers })))
+}
+
+/// Everything of the node that a message could have moved.
+type Promises = (
+    u32,
+    psinode_native::fork_db::BlockOrder,
+    psinode_native::fork_db::BlockOrder,
+    Option<ConsensusRecord>,
+    u64,
+);
+
+fn promises(script: &Script) -> Promises {
+    let node = script.node.as_ref().unwrap();
+    (
+        node.current_term,
+        node.bft.best_confirm,
+        node.bft.best_prepared,
+        node.cft.record.saved.clone(),
+        script.writes(),
+    )
+}
+
+/// The node's own prepare and commit of a block, as its peers hold them.
+fn my_confirms(script: &Script, id: &Checksum256) -> (Option<SignedMessage<PrepareMessage>>, Option<SignedMessage<CommitMessage>>) {
+    let node = script.node.as_ref().unwrap();
+    let info = node.bft.confirmations.get(id).unwrap();
+    (
+        info.prepares
+            .iter()
+            .find(|m| m.unpack().is_ok_and(|p| p.producer == node.self_))
+            .cloned(),
+        info.commits
+            .iter()
+            .find(|m| m.unpack().is_ok_and(|p| p.producer == node.self_))
+            .cloned(),
+    )
+}
+
+/// S1. A view change is signed over its fields, and none of them names a
+/// chain. The producer announced view 3 while the others stayed in view 2,
+/// and then lost its disk. Its peers send its view change back. The view
+/// in it is not taken: the same message could come from another chain
+/// where the producer uses the same key. The block it names is taken when
+/// the node has the block and the prepares are a quorum for it.
 #[test]
-fn bft_a_producer_without_a_record_is_in_the_view_it_announced() {
+fn bft_the_view_of_an_own_view_change_is_not_taken_its_prepared_block_is() {
     let mut script = Script::new(bft_genesis());
     let root = id_of(&script.genesis.clone());
-    let (b1, b2) = siblings(&root);
+    let (b1, _) = siblings(&root);
     script.enter_view(2);
     let id1 = script.block(&b1);
     script.prepare("a", &id1);
@@ -1378,54 +1474,226 @@ fn bft_a_producer_without_a_record_is_in_the_view_it_announced() {
     WAIT.with(|w| w.set(Some(secs(60))));
     script.restart();
     assert!(script.waiting());
+    assert!(script.node().cft.record.recall_open);
     script.enter_view(2);
     assert_eq!(script.node().current_term, 2);
     assert_eq!(script.node().bft.best_prepared.2, Checksum256::default());
     let signed = script.signed();
 
-    // What its peers send it when it connects
+    // What its peers send it when it connects. The view is not entered,
+    // and the block is not one it has.
     script.recv(Message::ViewChange(announced));
-    assert_eq!(script.node().current_term, 3);
-    assert_eq!(script.node().bft.best_prepared.2, id1);
-    assert_eq!(script.node().bft.best_prepared.0, 2);
+    assert_eq!(script.node().current_term, 2);
+    assert_eq!(script.node().bft.best_prepared.2, Checksum256::default());
+
+    // The same key on another chain: a view far away, a prepared block
+    // that this chain does not have, "prepares" for it
+    let foreign = id_of(&block(&root, 3, 1_000_002, "c", 77));
+    send_view_change(&mut script, &view_change_of("b", 1_000_000, Some((foreign, 1_000_002)), &["a", "c", "d"]));
+    assert_eq!(script.node().current_term, 2);
+    assert_eq!(script.node().bft.best_prepared.2, Checksum256::default());
+    // and one that names no block at all
+    script.view_change("b", 2_000_000);
+    assert_eq!(script.node().current_term, 2);
+    assert_eq!(script.node().bft.best_prepared, Default::default());
+    assert_eq!(script.node().bft.best_confirm, Default::default());
     // (still nothing signed, nothing written)
     assert_eq!(script.signed(), signed);
     assert!(!script.record_file().exists());
-    // A replay of an older view change of its own takes nothing back
-    script.view_change("b", 1);
-    assert_eq!(script.node().current_term, 3);
+
+    // The block arrives. The view change that named it was kept (the ones
+    // from elsewhere did not push it out), and its prepares are a quorum of
+    // the block's producers: the block is prepared, as if the prepares had
+    // arrived one by one.
+    assert_eq!(script.node().bft.recall_pending.len(), 2);
+    script.block(&b1);
+    assert_eq!(script.node().bft.recall_pending.len(), 1);
     assert_eq!(script.node().bft.best_prepared.2, id1);
+    assert_eq!(script.node().bft.best_prepared.0, 2);
+    assert_eq!(script.node().current_term, 2);
+    assert_eq!(script.signed(), signed);
 
     pass(secs(61));
     script.deadline();
     assert!(!script.waiting());
-    // The first record names the view it announced
+    assert!(!script.node().cft.record.recall_open);
+    // The first record: the view the node is in, and the prepared block
+    // with its proof
     {
+        let term = script.node().current_term;
         let store = peek(&script.record_file());
         let record = store.find(account("b")).unwrap();
-        assert_eq!(record.term, 3);
+        assert_eq!(record.term, term);
+        assert!(record.term < 1000);
         assert_eq!(record.best_prepared.2, id1);
         assert_eq!(record.prepares.len(), 3);
     }
-    // and the view change it signs for that view says no less than the one
-    // the others hold
-    let again = script.my_view_change();
-    assert_eq!((again.term, again.best_prepared, again.best_prepared_term), (3, id1, 2));
-    // In view 2, where the others still are, it signs nothing: a block of
-    // view 2 at the height of the block it committed
+    // and the view change it signs says no less than the one the others
+    // hold. (Its own place in `producer_views` holds the view change from
+    // "elsewhere" with the higher number, as at every node: what it signed
+    // is in the log.)
+    let signed = common::logged()
+        .into_iter()
+        .rfind(|(_, _, text)| text.starts_with("Signed view change:"))
+        .unwrap()
+        .2;
+    assert!(signed.contains(" in term 2 with 3 prepares"), "{signed}");
+    assert!(signed.starts_with("Signed view change: term=2 "), "{signed}");
+}
+
+/// S1. What the node does not have is not taken, however it is signed: a
+/// view change whose block is here but whose prepares are no quorum of
+/// that block's producers.
+#[test]
+fn bft_an_own_view_change_without_a_quorum_of_prepares_gives_nothing() {
+    let mut script = Script::new(bft_genesis());
+    let root = id_of(&script.genesis.clone());
+    let (b1, _) = siblings(&root);
+    script.enter_view(2);
+    let id1 = script.block(&b1);
+
+    std::fs::remove_file(script.record_file()).unwrap();
+    WAIT.with(|w| w.set(Some(secs(60))));
+    script.restart();
+    assert!(script.waiting());
+    script.block(&b1);
+    let before = promises(&script);
+    // two prepares of four producers
+    send_view_change(&mut script, &view_change_of("b", 7, Some((id1, 2)), &["a", "c"]));
+    assert_eq!(promises(&script), before);
+    // three, one of them of a name that is no producer
+    send_view_change(&mut script, &view_change_of("b", 7, Some((id1, 2)), &["a", "c", "x"]));
+    assert_eq!(promises(&script), before);
+    // the block's view misnamed
+    send_view_change(&mut script, &view_change_of("b", 7, Some((id1, 3)), &["a", "c", "d"]));
+    assert_eq!(promises(&script), before);
+    // a quorum
+    send_view_change(&mut script, &view_change_of("b", 7, Some((id1, 2)), &["a", "c", "d"]));
+    assert_eq!(script.node().bft.best_prepared.2, id1);
+    // (a quorum of prepares for a block of view 2 is what puts any node in
+    // view 2, `on_prepare`; the 7 of the message is not used)
+    assert_eq!(script.node().current_term, 2);
+}
+
+/// S1 (a). A producer that has its record is told nothing by its own old
+/// messages: nothing moves and nothing is written, whatever they say.
+#[test]
+fn bft_a_producer_that_has_its_record_takes_nothing_from_its_own_old_messages() {
+    let mut script = Script::new(bft_genesis());
+    let root = id_of(&script.genesis.clone());
+    let (b1, b2) = siblings(&root);
+    script.enter_view(2);
+    let id1 = script.block(&b1);
+    assert!(script.prepared_by_me(&id1));
+    // A block of a later view (6: `c` leads it), and one beside b1
+    let later = block(&root, 3, 6, "c", 0);
+    let later_id = script.block(&later);
     let id2 = script.block(&b2);
-    for producer in ["a", "c", "d"] {
-        script.prepare(producer, &id2);
-    }
-    assert_eq!(script.node().current_term, 3);
-    assert!(!script.prepared_by_me(&id2));
-    assert!(!script.committed_by_me(&id2));
+    let replay = |script: &mut Script| {
+        let before = promises(script);
+        // a view change of its own, of "another chain"
+        script.view_change("b", 1_000_000);
+        // one that names a block with a quorum of prepares
+        send_view_change(script, &view_change_of("b", 1_000_000, Some((id2, 2)), &["a", "c", "d"]));
+        // a prepare and a commit of its own for a block of a later view
+        script.prepare("b", &later_id);
+        script.commit("b", &later_id);
+        assert_eq!(promises(script), before);
+        assert!(!script.node().cft.record.recall_open);
+    };
+    // while it runs
+    replay(&mut script);
+    // and after a restart with its record
+    script.restart();
+    assert!(!script.waiting());
+    assert!(script.node().cft.record.saved.is_some());
+    script.block(&b1);
+    script.block(&later);
+    script.block(&b2);
+    replay(&mut script);
+}
+
+/// The key. A message under this producer's name is its own only if it
+/// claims the key the name has now.
+#[test]
+fn bft_only_messages_under_the_producers_current_key_are_its_own() {
+    let mut script = Script::new(bft_genesis());
+    let root = id_of(&script.genesis.clone());
+    let (b1, _) = siblings(&root);
+    script.enter_view(2);
+    let id1 = script.block(&b1);
+    script.prepare("a", &id1);
+    script.prepare("c", &id1);
+    assert!(script.committed_by_me(&id1));
+    let view_change = view_change_of("b", 7, Some((id1, 2)), &["a", "b", "c"]);
+
+    std::fs::remove_file(script.record_file()).unwrap();
+    WAIT.with(|w| w.set(Some(secs(600))));
+    script.restart();
+    assert!(script.waiting());
+    assert!(script.node().cft.record.recall_open);
+    script.block(&b1);
+    let state = script.node().chain.get_state(&id1).cloned().unwrap();
+    let chain_producers = script.node().chain.get_producers();
+    let before = promises(&script);
+
+    assert!(script.node().is_own_key(&Claim::default()));
+    assert!(!script.node().is_own_key(&other_key()));
+
+    // A message it never signed: another producer's
+    script.node().recall_own_confirm(&state, account("a"), &Claim::default()).unwrap();
+    script.prepare("a", &id1);
+    send_view_change(&mut script, &view_change_of("a", 7, Some((id1, 2)), &["a"]));
+    // (the view is not compared here: a leader that is ahead moves every
+    // node past its view, `skip_advanced_leaders`)
+    assert_eq!((promises(&script).1, promises(&script).2), (before.1, before.2));
+    // A wrong key under its name
+    let before = promises(&script);
+    script.node().recall_own_confirm(&state, account("b"), &other_key()).unwrap();
+    let mut wrong = view_change.clone();
+    wrong.signer = other_key();
+    send_view_change(&mut script, &wrong);
+    assert_eq!(promises(&script), before);
+
+    // The key was rotated, or the name was registered again under another
+    // key: the chain has another key for `b` now. The prepare was signed
+    // with the key the name had at the block (`validate_producer` accepts
+    // it), which is not this producer's key.
+    script.node().set_producers((producer_set(&["a", "b", "c", "d"], other_key()), None)).unwrap();
+    script.node().actions.clear();
+    assert!(script.node().is_producer(account("b")));
+    assert!(!script.node().is_own_key(&Claim::default()));
+    assert!(script.node().is_own_key(&other_key()));
+    let before = promises(&script);
+    script.prepare("b", &id1);
+    script.commit("b", &id1);
+    send_view_change(&mut script, &view_change);
+    assert_eq!(promises(&script), before);
+
+    // The name is no producer (yet): the head is an old one
+    script.node().set_producers((producer_set(&["a", "c", "d", "e"], Claim::default()), None)).unwrap();
+    script.node().actions.clear();
+    assert!(!script.node().is_producer(account("b")));
+    assert!(!script.node().is_own_key(&Claim::default()));
+    let before = promises(&script);
+    script.prepare("b", &id1);
+    script.commit("b", &id1);
+    send_view_change(&mut script, &view_change);
+    assert_eq!(promises(&script), before);
+
+    // With the key the name has, they are its own
+    script.node().set_producers(chain_producers).unwrap();
+    script.node().actions.clear();
+    assert!(script.node().is_own_key(&Claim::default()));
+    script.prepare("b", &id1);
+    assert_eq!(script.node().bft.best_confirm.2, id1);
+    assert!(script.node().cft.record.saved.is_none());
 }
 
 /// Its own prepares and commits come back with the blocks. A prepare of its
 /// own for a block of a view above the one it is in puts it in that view,
 /// and the block is one it confirmed: it prepares no other block at that
-/// height in that view.
+/// height in that view. (The block is this chain's: the node has it.)
 #[test]
 fn bft_a_producer_without_a_record_is_bound_by_its_own_prepare_and_commit() {
     let mut script = Script::new(bft_genesis());
@@ -1436,21 +1704,18 @@ fn bft_a_producer_without_a_record_is_bound_by_its_own_prepare_and_commit() {
     script.prepare("a", &id1);
     script.prepare("c", &id1);
     assert!(script.committed_by_me(&id1));
-    let (own_prepare, own_commit) = {
-        let node = script.node.as_ref().unwrap();
-        let info = node.bft.confirmations.get(&id1).unwrap();
-        let mine = |producer: AccountNumber| producer == node.self_;
-        (
-            info.prepares.iter().find(|m| m.unpack().is_ok_and(|p| mine(p.producer))).unwrap().clone(),
-            info.commits.iter().find(|m| m.unpack().is_ok_and(|p| mine(p.producer))).unwrap().clone(),
-        )
-    };
+    let (own_prepare, own_commit) = my_confirms(&script, &id1);
+    let (own_prepare, own_commit) = (own_prepare.unwrap(), own_commit.unwrap());
 
     std::fs::remove_file(script.record_file()).unwrap();
     WAIT.with(|w| w.set(Some(secs(60))));
     script.restart();
     assert!(script.waiting());
     assert!(script.node().current_term < 2);
+    // A prepare for a block the node does not have is not looked at
+    script.recv(Message::Prepare(own_prepare.clone()));
+    assert!(script.node().current_term < 2);
+    assert_eq!(script.node().bft.best_confirm.2, Checksum256::default());
     // The block, and with it what was signed for it (post_send_block). The
     // node is not in view 2: it does not come to prepare the block itself.
     script.block(&b1);
@@ -1459,8 +1724,12 @@ fn bft_a_producer_without_a_record_is_bound_by_its_own_prepare_and_commit() {
     assert_eq!(script.node().current_term, 2);
     assert_eq!(script.node().bft.best_confirm.2, id1);
     assert_eq!(script.node().bft.best_prepared.2, Checksum256::default());
+    // L2. A commit of its own says that it had seen the block prepared, but
+    // the node has no prepares to show for it: best_prepared is not raised
+    // from the commit
     script.recv(Message::Commit(own_commit));
-    assert_eq!(script.node().bft.best_prepared.2, id1);
+    assert_eq!(script.node().bft.best_prepared.2, Checksum256::default());
+    assert!(script.node().cft.record.saved.is_none());
 
     script.enter_view(2);
     pass(secs(61));
@@ -1472,7 +1741,6 @@ fn bft_a_producer_without_a_record_is_bound_by_its_own_prepare_and_commit() {
         let record = store.find(account("b")).unwrap();
         assert_eq!(record.term, 2);
         assert_eq!(record.best_confirm.2, id1);
-        assert_eq!(record.best_prepared.2, id1);
     }
     // The leader's other block at that height in view 2
     let id2 = script.block(&b2);
@@ -1481,29 +1749,373 @@ fn bft_a_producer_without_a_record_is_bound_by_its_own_prepare_and_commit() {
     }
     assert!(!script.prepared_by_me(&id2));
     assert!(!script.committed_by_me(&id2));
+
+    // After the wait it has signed and has its record: its old messages
+    // tell it nothing more
+    let later = block(&root, 3, 6, "c", 0);
+    let later_id = script.block(&later);
+    let before = promises(&script);
+    script.prepare("b", &later_id);
+    script.view_change("b", 1_000_000);
+    assert_eq!(promises(&script), before);
 }
 
-/// CFT has no such store of old messages: the one thing that tells a
-/// producer of a term it was in is a late answer to its own request for
-/// votes. It is in that term then, and has voted in it: for itself.
+/// L2. Only its commit came back, and then it leads a view. Its view
+/// change must be one the others accept: it names a block only with a
+/// quorum of prepares.
 #[test]
-fn cft_a_producer_without_a_record_has_voted_for_itself_in_the_term_it_asked_in() {
+fn bft_a_producer_told_of_its_commit_only_can_lead_the_next_view() {
+    let mut script = Script::new(bft_genesis());
+    let root = id_of(&script.genesis.clone());
+    let (b1, _) = siblings(&root);
+    script.enter_view(2);
+    let id1 = script.block(&b1);
+    script.prepare("a", &id1);
+    script.prepare("c", &id1);
+    assert!(script.committed_by_me(&id1));
+    let own_commit = my_confirms(&script, &id1).1.unwrap();
+
+    std::fs::remove_file(script.record_file()).unwrap();
+    WAIT.with(|w| w.set(Some(secs(60))));
+    script.restart();
+    assert!(script.waiting());
+    script.block(&b1);
+    script.recv(Message::Commit(own_commit));
+    assert_eq!(script.node().bft.best_confirm.2, id1);
+    assert_eq!(script.node().current_term, 2);
+
+    // View 5 is its own (5 % 4 == 1)
+    script.enter_view(5);
+    assert_eq!(script.node().current_term, 5);
+    pass(secs(61));
+    // (Leading needs services to start a block, which this test chain does
+    // not have; what is tested is the decision.)
+    let _ = script.node().on_deadline();
+    assert!(!script.waiting());
+    assert_eq!(script.node().current_term, 5);
+    let mine = script.my_view_change();
+    assert_eq!(mine.term, 5);
+    // What it names, the others can check
+    assert!(mine.best_prepared == Checksum256::default() || mine.prepares.len() >= 3, "{mine:?}");
+    assert_eq!(script.node().state, ProducerState::Leader);
+}
+
+/// A prepare of its own for a block of a fork that the chain left is
+/// replayed. It binds the producer in that view, as its record would have;
+/// the chain goes on in the next view, and so does the producer.
+#[test]
+fn bft_an_own_prepare_for_an_abandoned_fork_does_not_stop_the_producer() {
+    let mut script = Script::new(bft_genesis());
+    let root = id_of(&script.genesis.clone());
+    let (b1, b2) = siblings(&root);
+    script.enter_view(2);
+    let id1 = script.block(&b1);
+    assert!(script.prepared_by_me(&id1));
+    let own_prepare = my_confirms(&script, &id1).0.unwrap();
+    // The chain left b1: view 3 (`d` leads it) starts from the block before
+    let b3 = block(&root, 3, 3, "d", 0);
+
+    std::fs::remove_file(script.record_file()).unwrap();
+    WAIT.with(|w| w.set(Some(secs(60))));
+    script.restart();
+    assert!(script.waiting());
+    script.block(&b1);
+    script.recv(Message::Prepare(own_prepare));
+    assert_eq!(script.node().bft.best_confirm.2, id1);
+    assert_eq!(script.node().current_term, 2);
+    script.enter_view(2);
+    pass(secs(61));
+    script.deadline();
+    assert!(!script.waiting());
+    // In view 2 it prepares nothing beside b1
+    let id2 = script.block(&b2);
+    for producer in ["a", "c", "d"] {
+        script.prepare(producer, &id2);
+    }
+    assert!(!script.prepared_by_me(&id2));
+    assert!(!script.committed_by_me(&id2));
+    // In view 3 the chain goes on from the block before, and it takes part
+    script.enter_view(3);
+    assert_eq!(script.node().current_term, 3);
+    let id3 = script.block(&b3);
+    assert!(script.prepared_by_me(&id3));
+    script.prepare("a", &id3);
+    script.prepare("d", &id3);
+    assert!(script.committed_by_me(&id3));
+}
+
+/// S2. The wait counts from when the name was taken. A node that syncs from
+/// an old state can be past it before it knows that it is a producer with
+/// the key it holds, and what its peers sent it when it connected was not
+/// its own to it then. Its first signature waits for the answers to the
+/// question it puts when it becomes a producer; without that it would sign
+/// a view change that names a worse block than the one its peers hold, and
+/// theirs would be replaced by it.
+#[test]
+fn bft_the_first_signature_of_a_producer_without_a_record_waits_for_its_peers_answers() {
+    let mut script = Script::new(bft_genesis());
+    let root = id_of(&script.genesis.clone());
+    let (b1, _) = siblings(&root);
+    script.enter_view(2);
+    let id1 = script.block(&b1);
+    script.prepare("a", &id1);
+    script.prepare("c", &id1);
+    assert!(script.committed_by_me(&id1));
+    script.enter_view(3);
+    let announced = my_signed_view_change(&script);
+    assert_eq!(script.my_view_change().best_prepared, id1);
+
+    std::fs::remove_file(script.record_file()).unwrap();
+    WAIT.with(|w| w.set(Some(secs(8))));
+    ANSWER.with(|a| a.set(secs(6)));
+    script.restart();
+    assert!(script.waiting());
+    // It is on a state in which its name is no producer
+    let chain_producers = script.node().chain.get_producers();
+    script.node().set_producers((producer_set(&["a", "c", "d", "e"], Claim::default()), None)).unwrap();
+    script.node().actions.clear();
+    assert!(!script.node().is_producer(account("b")));
+    // and its peer sends what it holds, its own view change among it
+    script.recv(Message::ViewChange(announced.clone()));
+    assert_eq!(script.node().bft.best_prepared.2, Checksum256::default());
+    // The wait ends while it is still no producer: its record starts, as
+    // for any name, and says nothing
+    pass(secs(9));
+    script.deadline();
+    assert!(!script.waiting());
+    assert_eq!(script.node().cft.record.saved.as_ref().unwrap().best_prepared.2, Checksum256::default());
+    assert!(script.node().cft.record.recall_open);
+    let written = script.writes();
+    pass(secs(30));
+    script.deadline();
+    let signed = script.signed();
+
+    // It reaches the state in which it is a producer, with its key. It
+    // asks, and does not sign before the answers have had their time.
+    script.node().set_producers(chain_producers).unwrap();
+    // (the question is sent, and the time counts from now)
+    assert!(!script.node().actions.is_empty());
+    assert_eq!(script.node().cft.record.recall_asked, Some(test_now()));
+    script.node().actions.clear();
+    assert!(script.node().is_producer(account("b")));
+    assert!(script.node().cft.record.recall_open);
+    assert!(script.node().record_held());
+    assert!(!script.node().may_sign_now());
+    assert_eq!(script.node().chain.me(), AccountNumber::default());
+    // The chain as it is now, and the answer: its own view change, with the
+    // block it had named
+    script.block(&b1);
+    script.recv(Message::ViewChange(announced));
+    assert_eq!(script.node().bft.best_prepared.2, id1);
+    assert_eq!(script.writes(), written);
+    script.enter_view(3);
+    assert_eq!(script.node().current_term, 3);
+    pass(secs(4));
+    script.deadline();
+    assert!(script.node().record_held());
+    assert_eq!(script.writes(), written);
+    assert_eq!(script.signed(), signed);
+
+    // The time is a bound, whoever answered
+    pass(secs(3));
+    script.deadline();
+    assert!(!script.node().record_held());
+    assert!(!script.node().cft.record.recall_open);
+    assert!(script.node().may_sign_now());
+    assert_eq!(script.node().chain.me(), account("b"));
+    assert_eq!(script.node().current_term, 3);
+    // What it signed names the block
+    let mine = script.my_view_change();
+    assert_eq!((mine.term, mine.best_prepared, mine.best_prepared_term), (3, id1, 2));
+    assert!(script.signed() > signed);
+    assert_eq!(script.node().cft.record.saved.as_ref().unwrap().best_prepared.2, id1);
+}
+
+/// S2, the bound. Nobody answers: the producer signs when the time is over,
+/// and not before.
+#[test]
+fn bft_peers_that_do_not_answer_do_not_silence_a_producer_without_a_record() {
+    ANSWER.with(|a| a.set(secs(10)));
+    let mut script = Script::new_waiting(bft_genesis(), secs(2));
+    assert!(script.waiting());
+    pass(secs(3));
+    script.deadline();
+    // the wait is over, the answers are not
+    assert!(script.node().record_held());
+    assert!(script.node().cft.record.saved.is_none());
+    assert!(!script.node().may_sign_now());
+    assert!(script.node().next_deadline().is_some());
+    pass(secs(6));
+    script.deadline();
+    assert!(script.node().record_held());
+    assert!(script.node().cft.record.saved.is_none());
+    pass(secs(2));
+    script.deadline();
+    assert!(!script.node().record_held());
+    assert!(!script.waiting());
+    assert!(script.node().cft.record.saved.is_some());
+    assert!(!script.node().cft.record.recall_open);
+    assert!(script.node().may_sign_now());
+    // The operator's word ends both
+    std::fs::remove_file(script.record_file()).unwrap();
+    script.skip_wait = true;
+    script.restart();
+    assert!(!script.waiting());
+    assert!(!script.node().cft.record.recall_open);
+    assert!(!script.node().record_held());
+    assert!(script.node().cft.record.saved.is_some());
+}
+
+/// L1. An answer to a request for votes carries the voter's term, not the
+/// term of the request. The producer asked in one term and is answered
+/// from the next, where the voter has voted for another candidate. It has
+/// not voted in that term: the other candidate gets its vote.
+#[test]
+fn cft_an_answer_from_another_term_is_no_vote_of_the_producers_own() {
+    let mut script = Script::new(cft_genesis());
+    // Nobody answers, so the node asks for votes when its timer expires
+    script.node().request_vote().unwrap();
+    let asked = script.node().current_term;
+    assert_eq!(script.node().state, ProducerState::Candidate);
+    assert_eq!(script.node().cft.voted_for, account("b"));
+
+    // a is in the next term, has voted for c there, and refuses
+    let refusal = RequestVoteResponse {
+        term: asked + 1,
+        candidate_id: account("b"),
+        voter_id: account("a"),
+        vote_granted: false,
+        signer: Claim::default(),
+    };
+    script.recv(Message::RequestVoteResponse(SignedMessage::new(&refusal, Vec::new())));
+    assert_eq!(script.node().current_term, asked + 1);
+    assert_eq!(script.node().cft.voted_for, AccountNumber::default());
+    assert_eq!(script.node().state, ProducerState::Follower);
+    // c asks in that term
+    script.request_vote("c", asked + 1);
+    assert_eq!(script.node().current_term, asked + 1);
+    assert_eq!(script.node().cft.voted_for, account("c"));
+    {
+        let store = peek(&script.record_file());
+        let record = store.find(account("b")).unwrap();
+        assert_eq!((record.term, record.voted_for), (asked + 1, account("c")));
+    }
+
+    // A producer without a record learns nothing from such an answer
+    // either: it is in the term, and has not voted in it
     let mut script = Script::new_waiting(cft_genesis(), secs(600));
     assert!(script.waiting());
     let term = script.node().current_term + 3;
     script.vote_response("a", term);
     assert_eq!(script.node().current_term, term);
-    assert_eq!(script.node().cft.voted_for, account("b"));
+    assert_eq!(script.node().cft.voted_for, AccountNumber::default());
     assert_eq!(script.node().state, ProducerState::Follower);
-    // The wait is over, and another candidate asks for its vote in that
-    // term: it has none to give
-    script.node().cft.record.abstain_until = Some(test_now());
+    script.end_wait();
     script.request_vote("c", term);
-    assert_eq!(script.node().current_term, term);
-    assert_eq!(script.node().cft.voted_for, account("b"));
-    let store = peek(&script.record_file());
-    let record = store.find(account("b")).unwrap();
-    assert_eq!((record.term, record.voted_for), (term, account("b")));
+    assert_eq!(script.node().cft.voted_for, account("c"));
+}
+
+/// L3. A producer whose database is older than its record has a best
+/// prepared block that it does not have. A commit of a block outside its
+/// best chain cannot be compared with it, and that is not a failure of
+/// consensus.
+#[test]
+fn bft_a_prepared_block_that_the_node_does_not_have_raises_no_consensus_failure() {
+    let mut script = Script::new(bft_genesis());
+    let root = id_of(&script.genesis.clone());
+    let (b1, b2) = siblings(&root);
+    script.enter_view(2);
+    let id1 = script.block(&b1);
+    script.prepare("a", &id1);
+    script.prepare("c", &id1);
+    assert!(script.committed_by_me(&id1));
+    // b1 is prepared, and view 3 (`d` leads it) extends it: what the record
+    // names
+    let next = block(&id1, 4, 3, "d", 0);
+    script.enter_view(3);
+    let next_id = script.block(&next);
+    script.prepare("a", &next_id);
+    script.prepare("d", &next_id);
+    assert_eq!(script.node().bft.best_prepared.2, next_id);
+
+    // The database is lost, the record is not: it knows the block by name
+    script.restart();
+    assert_eq!(script.node().bft.best_prepared.2, next_id);
+    assert!(script.node().chain.get_state(&next_id).is_none());
+    // It gets two blocks at the height below, and one of them is outside
+    // its best chain. A commit of that one is compared with a prepared
+    // block the node cannot walk back from.
+    let id2 = script.block(&b2);
+    script.block(&b1);
+    let first = script.node().chain.get_state(&id1).cloned().unwrap();
+    let second = script.node().chain.get_state(&id2).cloned().unwrap();
+    let (inside, outside) = if script.node().chain.in_best_chain(&first.xid()) {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    assert!(!script.node().chain.in_best_chain(&outside.xid()));
+    assert!(outside.order() < script.node().bft.best_prepared);
+    assert!(script.node().verify_commit(&outside).is_ok());
+    // With the prepared block at hand the check is what it was
+    script.node().bft.best_prepared = inside.order();
+    assert!(outside.order() < script.node().bft.best_prepared);
+    assert!(matches!(
+        script.node().verify_commit(&outside),
+        Err(psinode_native::fork_db::ForkError::ConsensusFailure)
+    ));
+}
+
+/// The text on standard error is written by the node's thread. Standard
+/// error can be a pipe that nobody reads: the write must not wait for it.
+#[test]
+fn the_notice_of_the_wait_does_not_block_on_a_full_pipe() {
+    use std::io::{Read, Write};
+    use std::os::fd::AsRawFd;
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    // Fill the pipe to the last byte: a thread writes, through another
+    // descriptor of the same pipe, until it blocks
+    let mut filler = writer.try_clone().unwrap();
+    let filled = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = filled.clone();
+    std::thread::spawn(move || {
+        while let Ok(n) = filler.write(b"x") {
+            count.fetch_add(n, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    let mut last = usize::MAX;
+    loop {
+        std::thread::sleep(Duration::from_millis(200));
+        let now = filled.load(std::sync::atomic::Ordering::SeqCst);
+        if now == last && now > 0 {
+            break;
+        }
+        last = now;
+    }
+    // A blocking write would never return: nobody reads.
+    let text = "n".repeat(700);
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let fd = writer.as_raw_fd();
+    let line = text.clone();
+    std::thread::spawn(move || {
+        psinode::consensus_record::write_notice(fd, &line);
+        let _ = done_tx.send(());
+    });
+    done_rx
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the notice waited for a pipe that nobody reads");
+    // Nothing was added: what was in the pipe is the filling
+    let mut drained = vec![0u8; last];
+    reader.read_exact(&mut drained).unwrap();
+    assert!(drained.iter().all(|c| *c == b'x'), "the notice was written to a full pipe");
+
+    // With room, the whole line arrives (it is longer than PIPE_BUF here)
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    psinode::consensus_record::write_notice(writer.as_raw_fd(), &text);
+    drop(writer);
+    let mut got = String::new();
+    reader.read_to_string(&mut got).unwrap();
+    assert_eq!(got, format!("psinode: {text}\n"));
 }
 
 // ---- A leader that may not sign stands down ----

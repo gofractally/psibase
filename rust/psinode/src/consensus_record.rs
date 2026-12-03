@@ -916,15 +916,106 @@ pub struct RecordState {
     /// bury the log.
     pub error_at: Option<std::time::Instant>,
     pub errors_held: usize,
+    /// **What a producer without a record may still be told** (C++
+    /// `blocknet.hpp` `_recall_open`; `bft.rs`, "What this producer signed
+    /// before, as its peers hold it", has the rule and its limits).
+    ///
+    /// This producer was found without a record on a chain it did not
+    /// boot, its operator did not vouch for it, and it has not signed
+    /// since. Only then does the node take anything from its own earlier
+    /// messages. A producer that read its record back never does (the
+    /// record holds what it signed), nor one that has signed in this life
+    /// (its record holds it from then on). The flag is dropped by the save
+    /// that lets the producer sign for the first time
+    /// ([`Node::save_consensus_record`]). A name that is no producer of
+    /// the chain when its wait ends gets its record then, as before, and
+    /// the flag stays: its record says nothing yet, and what follows holds
+    /// when the chain makes it a producer.
+    pub recall_open: bool,
+    /// C++ `_recall_asked`, `_recall_answer_time`: the first signature
+    /// also waits until the peers have had that long to send back what
+    /// they hold, counted from the last time this node asked them for it
+    /// as a producer of a BFT set ([`Node::recall_holds`]). That is a
+    /// bound, not a condition on the peers: nothing they do or leave
+    /// undone makes it longer.
+    pub recall_asked: Option<std::time::Instant>,
+    pub recall_answer_time: std::time::Duration,
 }
+
+/// How long the first signature of a BFT producer without a record waits
+/// for what its peers hold of it (C++ `record_recall_answer_time`).
+pub const RECALL_ANSWER_TIME: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How often a producer that waits says so again.
 pub const RECORD_REMINDER_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// C++ `_record_notice`: one line on standard error, not through the logger.
 fn notice_on_stderr(text: &str) {
-    use std::io::Write;
-    let _ = writeln!(std::io::stderr().lock(), "psinode: {text}");
+    write_notice(2, text);
+}
+
+/// C++ `write_record_notice`. The write is made on the node's thread and
+/// must never hold it: standard error can be a pipe that nobody reads. So
+/// it is written only as far as it can be without blocking (`poll` with no
+/// timeout before each piece, and no piece larger than `PIPE_BUF`, which a
+/// pipe that `poll` calls writable takes whole); what does not fit is
+/// dropped, and the log has the message in any case. The descriptor is not
+/// made non-blocking: that flag belongs to the open file, which other
+/// writers and other processes share.
+pub fn write_notice(fd: std::ffi::c_int, text: &str) {
+    let line = format!("psinode: {text}\n");
+    let bytes = line.as_bytes();
+    let mut done = 0;
+    while done < bytes.len() {
+        let mut pfd = notice_sys::PollFd {
+            fd,
+            events: notice_sys::POLLOUT,
+            revents: 0,
+        };
+        // SAFETY: one valid pollfd; a zero timeout does not block.
+        let ready = unsafe { notice_sys::poll(&mut pfd, 1, 0) };
+        if ready < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+            continue;
+        }
+        // (not writable now, or closed: the rest is dropped)
+        let bad = notice_sys::POLLERR | notice_sys::POLLHUP | notice_sys::POLLNVAL;
+        if ready <= 0 || pfd.revents & (notice_sys::POLLOUT | bad) != notice_sys::POLLOUT {
+            break;
+        }
+        let piece = (bytes.len() - done).min(notice_sys::PIPE_BUF);
+        // SAFETY: `piece` bytes of `bytes` from `done` are initialized.
+        let n = unsafe { notice_sys::write(fd, bytes[done..].as_ptr().cast(), piece) };
+        if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+            continue;
+        }
+        if n <= 0 {
+            break;
+        }
+        done += n as usize;
+    }
+}
+
+mod notice_sys {
+    use std::ffi::{c_int, c_short, c_void};
+    #[repr(C)]
+    pub struct PollFd {
+        pub fd: c_int,
+        pub events: c_short,
+        pub revents: c_short,
+    }
+    pub const POLLOUT: c_short = 0x4;
+    pub const POLLERR: c_short = 0x8;
+    pub const POLLHUP: c_short = 0x10;
+    pub const POLLNVAL: c_short = 0x20;
+    /// The least `PIPE_BUF` of the systems the node runs on (macOS: 512;
+    /// Linux: 4096).
+    pub const PIPE_BUF: usize = 512;
+    extern "C" {
+        // (`nfds_t` is `unsigned int` on macOS and `unsigned long` on
+        // Linux; one descriptor is passed, in a register either way)
+        pub fn poll(fds: *mut PollFd, nfds: std::ffi::c_ulong, timeout: c_int) -> c_int;
+        pub fn write(fd: c_int, buf: *const c_void, count: usize) -> isize;
+    }
 }
 
 /// How often a store that keeps failing is reported.
@@ -945,7 +1036,9 @@ pub const RECORD_ERROR_INTERVAL: std::time::Duration = std::time::Duration::from
 ///   the name is a producer at this node's head, which can be an old head
 ///   (a restored backup, a sync from genesis) that says nothing about what
 ///   the name is now. A node that syncs for ten minutes and is then made a
-///   producer has its record by then and signs at once.
+///   producer has its record by then and signs at once (in a BFT set:
+///   once its peers have had [`RECALL_ANSWER_TIME`] to send back what they
+///   hold of it, [`RecordState::recall_open`]).
 /// * It does not look at whether the node is caught up either, on purpose:
 ///   a node that is still syncing when the wait ends starts its record
 ///   then, and signs when it reaches the head. That is right because the
@@ -1079,6 +1172,9 @@ impl Default for RecordState {
             failed: false,
             error_at: None,
             errors_held: 0,
+            recall_open: false,
+            recall_asked: None,
+            recall_answer_time: RECALL_ANSWER_TIME,
         }
     }
 }
@@ -1200,7 +1296,57 @@ impl Node {
         if record.store.is_none() || self.self_ == AccountNumber::default() {
             return true;
         }
-        record.applied && record.abstain_until.is_none() && !record.failed
+        // (`recall_open`: a producer that has not been let through
+        // `save_consensus_record` yet)
+        record.applied && record.abstain_until.is_none() && !record.failed && !(record.recall_open && self.is_producer(self.self_))
+    }
+
+    /// C++ `bft::recall_holds`: whether the first signature of this
+    /// producer still waits for its peers' answers (`bft.rs`, "What this
+    /// producer signed before", WHEN). Only for a producer of a BFT set.
+    /// (If it was never asked, it is asked now: nothing leaves a producer
+    /// waiting for an answer to a question it did not put.)
+    pub fn recall_holds(&mut self, now: std::time::Instant) -> bool {
+        if !self.recall_member() {
+            return false;
+        }
+        if self.cft.record.recall_asked.is_none() {
+            self.cft.record.recall_asked = Some(now);
+            self.multicast(&psinode_net::Message::RequestView(psinode_net::RequestViewMessage {}));
+        }
+        let record = &self.cft.record;
+        record.recall_asked.is_some_and(|asked| now < asked + record.recall_answer_time)
+    }
+
+    /// Whether this node's name is a producer of a set that keeps views
+    /// (a BFT set).
+    fn recall_member(&self) -> bool {
+        (0..2).any(|group| {
+            !self.bft.producer_views[group].is_empty()
+                && self.active_producers[group]
+                    .as_ref()
+                    .is_some_and(|p| p.is_producer(self.self_))
+        })
+    }
+
+    /// C++ `recall_asked`: the peers have just been asked for what they
+    /// hold (`set_producers`).
+    pub(crate) fn recall_was_asked(&mut self) {
+        let record = &mut self.cft.record;
+        if record.recall_open {
+            record.recall_asked = Some((record.now)());
+            record.wait_over_pending = true;
+        }
+    }
+
+    /// C++ `record_held`: whether this producer's first signature is still
+    /// held back: by the wait, or by the answers of its peers.
+    pub fn record_held(&mut self) -> bool {
+        let now = (self.cft.record.now)();
+        if self.cft.record.abstain_until.is_some_and(|until| now < until) {
+            return true;
+        }
+        self.cft.record.recall_open && self.recall_holds(now)
     }
 
     /// C++ `state_checksum_signer`: the producer that state checksums are
@@ -1279,6 +1425,8 @@ impl Node {
         self.cft.record.loaded_for = self.self_;
         self.cft.record.saved = None;
         self.cft.record.abstain_until = None;
+        self.cft.record.recall_open = false;
+        self.cft.record.recall_asked = None;
         self.cft.record.wait_over_pending = false;
         self.cft.record.applied = false;
         let file_chain = *self.cft.record.store.as_ref().expect("opened").chain_id();
@@ -1420,6 +1568,9 @@ impl Node {
                 let wait = *record.wait.get_or_insert_with(|| (record.draw_wait)(record.wait_min, record.wait_max));
                 let until = record.name_taken + wait;
                 let now = (record.now)();
+                // (what it signed before is not known: see `recall_open`)
+                record.recall_open = true;
+                record.recall_asked = None;
                 if now >= until {
                     log::info!(
                         target: "consensus",
@@ -1428,7 +1579,11 @@ impl Node {
                         now.duration_since(record.name_taken).as_secs(),
                         wait.as_secs()
                     );
-                    self.save_consensus_record();
+                    // (a producer of a BFT set is still held until its
+                    // peers have had the time to answer: `recall_holds`)
+                    if !self.save_consensus_record() {
+                        self.cft.record.wait_over_pending = true;
+                    }
                 } else {
                     record.abstain_until = Some(until);
                     record.wait_over_pending = true;
@@ -1462,7 +1617,15 @@ impl Node {
             return None;
         }
         let now = (record.now)();
-        Some(match record.abstain_until {
+        // (the wait is over and only the peers' answers are awaited: when
+        // their time is over; if they were not asked yet, at once, which
+        // asks them)
+        let answers = if record.recall_open && self.recall_member() {
+            Some(record.recall_asked.map_or(now, |asked| asked + record.recall_answer_time))
+        } else {
+            None
+        };
+        Some(match record.abstain_until.filter(|until| now < *until) {
             // (in the time of `Instant::now`, which the loop sleeps by; the
             // clock of the record is that one unless a test chose another)
             // The end of the wait, or the next reminder if that is sooner
@@ -1470,7 +1633,10 @@ impl Node {
                 let next = until.min(record.reminded + RECORD_REMINDER_INTERVAL);
                 std::time::Instant::now() + next.saturating_duration_since(now)
             }
-            None => std::time::Instant::now(),
+            None => match answers {
+                Some(at) => std::time::Instant::now() + at.saturating_duration_since(now),
+                None => std::time::Instant::now(),
+            },
         })
     }
 
@@ -1496,7 +1662,11 @@ impl Node {
             }
             return Ok(());
         }
-        record.wait_over_pending = false;
+        // (the answers of its peers: `recall_holds`)
+        if self.record_held() {
+            return Ok(());
+        }
+        self.cft.record.wait_over_pending = false;
         self.on_record_wait_over()
     }
 
@@ -1506,7 +1676,9 @@ impl Node {
     /// had been away: a BFT producer announces the view it is in (if the
     /// view is ready and it is the leader, receiving its own view change is
     /// what makes it lead); a CFT producer waits for its election timer
-    /// like any follower.
+    /// like any follower. (A producer of a BFT set whose peers have not
+    /// had their time to answer yet is not through: the save refuses, and
+    /// the deadline comes back here. `recall_open`)
     pub fn on_record_wait_over(&mut self) -> ForkResult<()> {
         self.save_consensus_record();
         let bft = self.active_producers[0]
@@ -1594,16 +1766,25 @@ impl Node {
         if !self.match_consensus_record() {
             return false;
         }
-        if let Some(until) = self.cft.record.abstain_until {
-            if (self.cft.record.now)() < until {
-                return false;
-            }
-            self.cft.record.abstain_until = None;
+        // (the wait, and for a producer of a BFT set the time its peers
+        // have to send back what it signed: `recall_open`)
+        if self.record_held() {
+            return false;
+        }
+        if self.cft.record.abstain_until.take().is_some() {
             log::warn!(
                 target: "consensus",
                 "The wait is over: starting a consensus record for {0}, which signs as {0} from now on",
                 self.self_
             );
+        }
+        // From here this producer signs, and its record has what it signs:
+        // it takes nothing from its earlier messages any more. (A name
+        // that is no producer signs nothing: for it the question stays
+        // open.)
+        if self.cft.record.recall_open && self.is_producer(self.self_) {
+            self.cft.record.recall_open = false;
+            self.cft.record.recall_asked = None;
         }
         let mut record = ConsensusRecord {
             producer: self.self_,
