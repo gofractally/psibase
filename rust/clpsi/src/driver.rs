@@ -491,6 +491,8 @@ struct Sub {
     /// The block its query was answered at, once it was.
     answered: Option<u32>,
     answered_at: Option<Instant>,
+    /// `--at-least-block` of the terminal whose request led to it.
+    at_least: u32,
 }
 
 struct Tables {
@@ -503,6 +505,66 @@ struct Tables {
 pub struct Unattended {
     /// Sign what plugins submit without asking (`--yes`).
     pub approve: bool,
+}
+
+/// What is ONE terminal's in a driver: its screen (what its views drew),
+/// what its views asked the client for, the questions asked of the person
+/// at it, and what that person gave beforehand (`--yes`, the passphrase,
+/// `--at-least-block`). Everything else in a [`Driver`] (the broker, the
+/// plugins, their subscriptions and tables, the vault's client) is the
+/// user's, whichever terminal is used.
+#[derive(Default)]
+pub struct Terminal {
+    /// What views said to the screen.
+    pub frames: HashMap<String, Frame>,
+    pub hints: HashMap<String, String>,
+    /// The view that said it is done, until the terminal acts on it.
+    pub view_done: Option<String>,
+    /// A view asked for an app to be opened, or for the client's sign-in
+    /// screen (with the app to open afterwards): until the terminal acts.
+    pub open_request: Option<String>,
+    pub sign_in_request: Option<String>,
+    /// The apps the terminal can open, and those it has opened: what a
+    /// view is told when it asks (`apps`). The terminal keeps them.
+    pub listed: Vec<String>,
+    pub open_apps: Vec<String>,
+    /// The questions asked of whoever sits here, the open one first.
+    pub questions: VecDeque<Question>,
+    /// Views to bring to the front for a decision, and decisions made,
+    /// until the terminal acts on them.
+    pub presentations: VecDeque<Presentation>,
+    pub dismissed: VecDeque<Presentation>,
+    /// Apps whose client plugin was started again because it changed
+    /// (`true`), or whose view is to be (`false`): until the terminal
+    /// acts on it (each terminal starts its own view again).
+    pub restarted: VecDeque<(String, bool)>,
+    /// The network no longer takes this client's key for the signed-in
+    /// account (it was replaced): until the terminal acts on it.
+    pub key_replaced: bool,
+    /// The plugins' events since this terminal last asked: for its notice.
+    heard: Vec<psibase_broker::Outside>,
+    pub quit: bool,
+    /// The user asked to be somebody else (`Some(None)`: nobody): the
+    /// session ends and another begins. One user per broker.
+    pub switch: Option<Option<String>>,
+    /// The home's session was changed by another process: what happened,
+    /// in words. This terminal's session ends; the next is what the home says.
+    pub followed: Option<String>,
+    /// How this terminal's questions are answered when nobody is asked.
+    pub unattended: Option<Unattended>,
+    /// The passphrase given beforehand for this terminal's questions about
+    /// a locked key: `$CLPSI_PASSPHRASE` of the process that sits at the
+    /// terminal. In a broker process it came with the terminal's hello and
+    /// is kept for as long as that connection lasts; it is never written,
+    /// never logged, and never used for another terminal's transaction.
+    pub passphrase: Option<String>,
+    /// Read no earlier than this block (`--at-least-block`): an answer of
+    /// an earlier block is asked for again, a bounded number of times.
+    /// The client asks again; the node holds nothing.
+    pub at_least: u32,
+    /// Whether a view can be brought to the front here (a screen is
+    /// open): otherwise a plugin's `present` is answered "not now".
+    pub can_present: bool,
 }
 
 pub struct Driver {
@@ -528,13 +590,10 @@ pub struct Driver {
     module_check: Duration,
     last_module_check: Instant,
     checking_modules: bool,
-    /// Apps whose client plugin was started again because it changed
-    /// (`true`), or whose view is to be (`false`): until the terminal
-    /// acts on it.
-    pub restarted: VecDeque<(String, bool)>,
     /// The network no longer takes this client's key for the signed-in
-    /// account (it was replaced): until the terminal acts on it.
-    pub key_replaced: bool,
+    /// account (it was replaced): every terminal there is was told
+    /// (`Terminal::key_replaced`), and one that comes later is.
+    key_was_replaced: bool,
     /// Another interactive clpsi of this user on this home has the
     /// user's lock: this one is a second, separate view (a broker and
     /// plugin instances of its own), and its title bar says so.
@@ -545,19 +604,12 @@ pub struct Driver {
     /// it was when this session began, and when it was last looked at.
     session_seen: Option<(Option<String>, Option<String>, Option<String>)>,
     session_looked: Instant,
-    /// The home's session was changed by another process: what happened,
-    /// in words. This session ends; the next is what the home says.
-    pub followed: Option<String>,
     /// The last transaction of this session that was applied: its block
     /// where the node named it, and what this session reads from since.
     pub last_applied: Option<LastApplied>,
     /// The highest block the node told this client of on the event
     /// socket: see `push_after`.
     told_of: u32,
-    /// Read no earlier than this block (`--at-least-block`): an answer of
-    /// an earlier block is asked for again, a bounded number of times.
-    /// The client asks again; the node holds nothing.
-    pub at_least: u32,
     /// For tests (`CLPSI_BREAK_QUERY=<service>:<n>`): the next `n`
     /// subscriptions of that service are sent with a query its service
     /// does not answer.
@@ -566,41 +618,22 @@ pub struct Driver {
     pub head: Option<Head>,
     tables: HashMap<String, Tables>,
     /// Transactions that wait for the user, the passphrase or the tapos.
-    waiting: HashMap<u64, (String, Vec<psibase::Action>, Vec<Evidence>)>,
-    pub questions: VecDeque<Question>,
+    /// Each with the terminal it is asked of (none: nobody's, see
+    /// [`Driver::whose`]).
+    waiting: HashMap<u64, (Option<SeatId>, String, Vec<psibase::Action>, Vec<Evidence>)>,
+    /// Since when a question is open on ANY terminal, and the time spent
+    /// on questions that the broker's clock has not been told of yet. The
+    /// pause is the process's: one terminal's open question stops every
+    /// request's deadline (a pause per request would be the broker's).
     question_since: Option<Instant>,
     paused_ms: u64,
-    pub unattended: Option<Unattended>,
-    /// The passphrase given beforehand for this session's questions about
-    /// a locked key: `$CLPSI_PASSPHRASE` of the process that sits at the
-    /// terminal. In a broker process it is the attached terminal's, from
-    /// its hello, for as long as that connection lasts; it is never
-    /// written and never logged.
-    pub passphrase: Option<String>,
-    /// What views said to the screen.
-    pub frames: HashMap<String, Frame>,
-    pub hints: HashMap<String, String>,
-    pub quit: bool,
-    /// Whether a view can be brought to the front here (a terminal is
-    /// open): otherwise a plugin's `present` is answered "not now".
-    pub can_present: bool,
-    /// Views to bring to the front for a decision, and decisions made,
-    /// until the terminal acts on them.
-    pub presentations: VecDeque<Presentation>,
-    pub dismissed: VecDeque<Presentation>,
-    /// The view that said it is done, until the terminal acts on it.
-    pub view_done: Option<String>,
-    /// The apps the terminal can open, and those it has opened: what a
-    /// view is told when it asks (`apps`). The terminal keeps them.
-    pub listed: Vec<String>,
-    pub open_apps: Vec<String>,
-    /// A view asked for an app to be opened, or for the client's sign-in
-    /// screen (with the app to open afterwards): until the terminal acts.
-    pub open_request: Option<String>,
-    pub sign_in_request: Option<String>,
-    /// The user asked to be somebody else (`Some(None)`: nobody): the
-    /// session ends and another begins. One user per broker.
-    pub switch: Option<Option<String>>,
+    /// The terminals this driver serves, and what is each one's own. A
+    /// clpsi with a broker of its own has one, 0, from the start (also
+    /// `clpsi call`, which has no screen: its settings are kept there); a
+    /// broker process has one per attached terminal and none between.
+    terminals: HashMap<SeatId, Terminal>,
+    /// What is read for a terminal that is not there: nothing.
+    nobody: Terminal,
     /// Whether the last transaction's tapos came from the socket (true) or
     /// was fetched (false): for the curious, and for tests.
     pub tapos_from_socket: Option<bool>,
@@ -609,11 +642,6 @@ pub struct Driver {
     /// with a broker of its own, whose one terminal's views are the
     /// broker's members (`add_view`).
     views: Option<Views>,
-    /// The terminal that is served (0: this process's own).
-    pub seat: SeatId,
-    /// What came out of the broker for nobody's request while views run
-    /// outside it: the plugins' events, for the terminal to hear.
-    heard: Vec<psibase_broker::Outside>,
     /// The apps whose plugin's events are also handed outside the broker.
     listened: std::collections::HashSet<String>,
 }
@@ -653,38 +681,88 @@ impl Driver {
         self.session_seen = Some((session.user, session.token, session.key));
     }
 
-    /// The terminal this driver served has gone (the broker process goes
-    /// on without it): what was the terminal's is over. Its open questions
-    /// are refused, what waited for it to act is dropped, and the driver
-    /// is as before a terminal came. The plugins, their subscriptions and
-    /// their tables stay.
-    pub fn detach(&mut self) {
-        while self.question().is_some() {
-            self.answer(Answer::Dismiss);
+    /// A terminal attaches (a broker process): from now on `seat` is one
+    /// of this driver's terminals, with what its person gave beforehand.
+    pub fn attach(&mut self, seat: SeatId, unattended: Option<Unattended>, passphrase: Option<String>, at_least: u32) {
+        let terminal = Terminal { unattended, passphrase, at_least, key_replaced: self.key_was_replaced, ..Terminal::default() };
+        self.terminals.insert(seat, terminal);
+    }
+
+    /// What is `seat`'s own. (A terminal that is not there: an empty one,
+    /// which nobody reads.)
+    pub fn terminal(&mut self, seat: SeatId) -> &mut Terminal {
+        if !self.terminals.contains_key(&seat) {
+            self.nobody = Terminal::default();
+            return &mut self.nobody;
         }
-        for presentation in std::mem::take(&mut self.presentations) {
-            self.broker.end_presentation(&presentation.app, &presentation.request);
+        self.terminals.get_mut(&seat).unwrap()
+    }
+
+    pub fn term(&self, seat: SeatId) -> &Terminal {
+        self.terminals.get(&seat).unwrap_or(&self.nobody)
+    }
+
+    /// The terminals there are, in the order they came.
+    pub fn seats(&self) -> Vec<SeatId> {
+        let mut seats: Vec<SeatId> = self.terminals.keys().copied().collect();
+        seats.sort_unstable();
+        seats
+    }
+
+    /// WHOSE a host call is: the terminal whose view made the request at
+    /// the root of it. In a broker process that is what [`Views`] kept for
+    /// the broker's number of that request; with a broker of its own the
+    /// one terminal, 0. None: nobody's (a plugin acted of its own accord,
+    /// on an event or a timer; or the terminal has left). What is nobody's
+    /// is never another terminal's: a question is declined, a view is not
+    /// brought to anybody's front, a locked key stays locked.
+    fn whose(&self, root: u64) -> Option<SeatId> {
+        match &self.views {
+            Some(views) => views.seat_of(root).filter(|seat| self.terminals.contains_key(seat)),
+            None => self.terminals.contains_key(&0).then_some(0),
         }
-        self.dismissed.clear();
+    }
+
+    /// How a question of `seat`'s is answered without asking. None: it is
+    /// asked. Nobody's terminal: nobody is there, and nothing is approved.
+    fn unattended_of(&self, seat: Option<SeatId>) -> Option<Unattended> {
+        match seat.and_then(|seat| self.terminals.get(&seat)) {
+            Some(terminal) => terminal.unattended.clone(),
+            None => Some(Unattended { approve: false }),
+        }
+    }
+
+    fn at_least_of(&self, seat: Option<SeatId>) -> u32 {
+        seat.and_then(|seat| self.terminals.get(&seat)).map_or(0, |terminal| terminal.at_least)
+    }
+
+    /// The network no longer takes this client's key: said to every
+    /// terminal, and to those that come.
+    fn key_replaced(&mut self) {
+        self.key_was_replaced = true;
+        for terminal in self.terminals.values_mut() {
+            terminal.key_replaced = true;
+        }
+    }
+
+    /// The terminal `seat` has gone (the broker process goes on without
+    /// it): what was the terminal's is over. Its open questions are
+    /// refused, the presentations it had not acted on are ended, its views
+    /// are dropped. The other terminals, the plugins, their subscriptions
+    /// and their tables stay.
+    pub fn detach(&mut self, seat: SeatId) {
+        while self.question(seat).is_some() {
+            self.answer(seat, Answer::Dismiss);
+        }
+        if let Some(terminal) = self.terminals.remove(&seat) {
+            for presentation in terminal.presentations {
+                self.broker.end_presentation(&presentation.app, &presentation.request);
+            }
+        }
         // Its views, where this process runs them, are over with it.
         if let Some(views) = self.views.as_mut() {
-            views.end_seat(self.seat);
+            views.end_seat(seat);
         }
-        self.heard.clear();
-        self.frames.clear();
-        self.hints.clear();
-        self.view_done = None;
-        self.open_request = None;
-        self.sign_in_request = None;
-        self.open_apps.clear();
-        self.quit = false;
-        self.switch = None;
-        self.followed = None;
-        self.can_present = false;
-        self.unattended = None;
-        // The terminal's passphrase was its connection's: gone with it.
-        self.passphrase = None;
-        self.at_least = 0;
         self.settle();
     }
 
@@ -694,7 +772,7 @@ impl Driver {
     /// the terminal shows it and the user says when to go on.
     pub fn session_moved(&mut self) -> Option<(String, String)> {
         let seen = self.session_seen.as_ref()?;
-        if self.quit || self.session_looked.elapsed() < Duration::from_secs(1) {
+        if self.session_looked.elapsed() < Duration::from_secs(1) {
             return None;
         }
         self.session_looked = Instant::now();
@@ -754,16 +832,13 @@ impl Driver {
             ),
             last_module_check: Instant::now(),
             checking_modules: false,
-            restarted: VecDeque::new(),
-            key_replaced: false,
+            key_was_replaced: false,
             second_view: false,
             broker_lock: None,
             session_seen: None,
             session_looked: Instant::now(),
-            followed: None,
             last_applied: None,
             told_of: 0,
-            at_least: 0,
             break_queries: std::env::var("CLPSI_BREAK_QUERY")
                 .ok()
                 .and_then(|text| text.split_once(':').and_then(|(app, n)| Some((app.to_string(), n.parse().ok()?))))
@@ -775,27 +850,14 @@ impl Driver {
             head: None,
             tables: HashMap::new(),
             waiting: HashMap::new(),
-            questions: VecDeque::new(),
             question_since: None,
             paused_ms: 0,
-            unattended: None,
-            passphrase: std::env::var("CLPSI_PASSPHRASE").ok(),
-            frames: HashMap::new(),
-            hints: HashMap::new(),
-            quit: false,
-            can_present: false,
-            presentations: VecDeque::new(),
-            dismissed: VecDeque::new(),
-            view_done: None,
-            listed: Vec::new(),
-            open_apps: Vec::new(),
-            open_request: None,
-            sign_in_request: None,
-            switch: None,
+            // This process's own terminal (or, for `clpsi call`, what its
+            // command line gave): a broker process has none until one attaches.
+            terminals: HashMap::from([(0, Terminal { passphrase: std::env::var("CLPSI_PASSPHRASE").ok(), ..Terminal::default() })]),
+            nobody: Terminal::default(),
             tapos_from_socket: None,
             views: None,
-            seat: 0,
-            heard: Vec::new(),
             listened: std::collections::HashSet::new(),
         }
     }
@@ -811,20 +873,22 @@ impl Driver {
     pub fn run_views_outside(&mut self) {
         if self.views.is_none() {
             self.views = Some(Views::default());
+            // No terminal of this process's own: each one attaches.
+            self.terminals.clear();
         }
     }
 
-    /// Starts `app`'s view for the terminal that is served (again: a new
+    /// Starts `app`'s view for the terminal `seat` (again: a new
     /// instance in place of the one that ran). What the app's plugin
     /// tells its views is also the terminal's to hear ([`Driver::heard`]).
-    pub fn open_view(&mut self, app: &str, module: Box<dyn psibase_broker::ModuleIo>) {
+    pub fn open_view(&mut self, seat: SeatId, app: &str, module: Box<dyn psibase_broker::ModuleIo>) {
         if !psibase_broker::valid_app(app) {
             return crate::dev_log(&format!("{app:?} is not an account's name: no view is started under it"));
         }
         match self.views.as_mut() {
             Some(views) => {
-                crate::dev_log(&format!("{app}: its view for terminal {} is run by the broker process, outside the broker", self.seat));
-                views.start(self.seat, app, module, &self.user, &self.chain)
+                crate::dev_log(&format!("{app}: its view for terminal {seat} is run by the broker process, outside the broker"));
+                views.start(seat, app, module, &self.user, &self.chain)
             }
             None => {
                 self.broker.add_view(app, module);
@@ -835,21 +899,21 @@ impl Driver {
         }
     }
 
-    /// A message to `app`'s view on the terminal that is served, from the
-    /// host itself: a key, a press, its size, what to present.
-    pub fn tell_view(&mut self, app: &str, method: &str, body: Vec<u8>) {
+    /// A message to `app`'s view on the terminal `seat`, from the host
+    /// itself: a key, a press, its size, what to present.
+    pub fn tell_view(&mut self, seat: SeatId, app: &str, method: &str, body: Vec<u8>) {
         match self.views.as_mut() {
-            Some(views) => views.notify(self.seat, app, method, body),
+            Some(views) => views.notify(seat, app, method, body),
             None => self.broker.notify(&psibase_client_plugin::envelope::view_address(app), method, body),
         }
     }
 
-    /// What came out of the broker for somebody outside it since this was
+    /// What came out of the broker for somebody outside it since `seat`
     /// last asked: the plugins' events (a terminal shows a notice of an
-    /// app in the background).
-    pub fn heard(&mut self) -> Vec<psibase_broker::Outside> {
+    /// app in the background). Every terminal hears every event.
+    pub fn heard(&mut self, seat: SeatId) -> Vec<psibase_broker::Outside> {
         match self.views {
-            Some(_) => std::mem::take(&mut self.heard),
+            Some(_) => self.terminals.get_mut(&seat).map(|terminal| std::mem::take(&mut terminal.heard)).unwrap_or_default(),
             None => self.broker.take_outside(),
         }
     }
@@ -861,13 +925,17 @@ impl Driver {
     fn carry_views(&mut self) -> bool {
         let Some(mut views) = self.views.take() else { return false };
         let (rest, delivered) = views.take(self.broker.take_outside());
-        // (Nobody's replies are dropped; events are the terminal's to hear.)
-        self.heard.extend(rest.into_iter().filter(|message| message.in_reply_to.is_none()));
+        // (Nobody's replies are dropped; events are every terminal's to hear.)
+        for message in rest.into_iter().filter(|message| message.in_reply_to.is_none()) {
+            for terminal in self.terminals.values_mut() {
+                terminal.heard.push(message.clone());
+            }
+        }
         let (calls, routed) = views.route(&mut self.broker);
         for (call, local) in calls {
-            // One terminal is served: its screen is the driver's.
+            // The screen of the terminal that view is on, and no other.
             let from = psibase_client_plugin::envelope::view_address(&call.app);
-            let result = self.screen(&call.app, &from, &call.method, &call.body);
+            let result = self.screen(call.seat, &call.app, &from, &call.method, &call.body);
             if local != 0 {
                 views.answer(call.seat, &call.app, local, result);
             }
@@ -992,7 +1060,7 @@ impl Driver {
         let until_deadline = self
             .broker
             .next_deadline()
-            .filter(|_| self.questions.is_empty())
+            .filter(|_| !self.questions_open())
             .map(|deadline| Duration::from_millis(deadline.saturating_sub(now) + 1));
         let wait = until_deadline.map_or(limit, |d| d.min(limit));
         let got = tokio::time::timeout(wait, self.rx.recv()).await;
@@ -1009,7 +1077,7 @@ impl Driver {
         };
         // Time a person spends on a question is not a module's.
         let paused = std::mem::take(&mut self.paused_ms);
-        if self.questions.is_empty() {
+        if !self.questions_open() {
             self.broker.expire(now_ms(), paused);
         } else {
             self.paused_ms = paused;
@@ -1028,7 +1096,7 @@ impl Driver {
                     // act any more. The terminal says so and leads to
                     // signing in again (see `key_replaced`).
                     if psibase_client_plugin::failure_parts(&text).0 == kind::KEY_REPLACED {
-                        self.key_replaced = true;
+                        self.key_replaced();
                     }
                     self.broker.host_fail(id, &text)
                 }
@@ -1036,7 +1104,7 @@ impl Driver {
             Msg::AppliedAt(applied) => self.last_applied = Some(applied),
             Msg::KeyChecked(still_this_accounts) => {
                 if !still_this_accounts {
-                    self.key_replaced = true;
+                    self.key_replaced();
                 }
             }
             Msg::Verifiers { app, list } => match list {
@@ -1060,8 +1128,9 @@ impl Driver {
                 }
             },
             Msg::Described { id, app, lines } => {
-                if self.waiting.contains_key(&id) {
-                    self.ask(Question {
+                if let Some(seat) = self.waiting.get(&id).map(|waiting| waiting.0) {
+                    // (Its terminal left meanwhile: declined, in `ask`.)
+                    self.ask(seat, Question {
                         app,
                         title: "Sign this transaction?".to_string(),
                         lines,
@@ -1133,8 +1202,9 @@ impl Driver {
                 if status == 200 {
                     self.told_of = self.told_of.max(block);
                 }
-                let floor = self.floor();
+                let applied = self.floor(None);
                 let Some(entry) = self.subs.get_mut(&sub) else { return };
+                let floor = applied.max(entry.at_least);
                 let call = entry.call;
                 if status != 200 {
                     let app = entry.app.clone();
@@ -1206,7 +1276,7 @@ impl Driver {
     /// A view's only calls to the host: what it shows. (A view that is a
     /// member of the broker; one run outside it never asks the broker.)
     fn screen_call(&mut self, call: HostCall) {
-        let result = self.screen(&call.app, &call.from, &call.method, &call.body);
+        let result = self.screen(0, &call.app, &call.from, &call.method, &call.body);
         if !call.notification {
             match result {
                 Ok(bytes) => self.broker.host_reply(call.id, OK, bytes),
@@ -1215,19 +1285,30 @@ impl Driver {
         }
     }
 
-    /// What `app`'s view (`from`) says to its screen or asks about it:
-    /// the answer, or the refusal in words. Wherever the view runs.
-    fn screen(&mut self, app: &str, from: &str, method: &str, body: &[u8]) -> std::result::Result<Vec<u8>, String> {
+    /// What `app`'s view (`from`) on the terminal `seat` says to its
+    /// screen or asks about it: the answer, or the refusal in words.
+    /// Wherever the view runs. It is THAT terminal's screen, list of apps
+    /// and way out: no view draws on, opens an app on, or ends another
+    /// terminal's session.
+    fn screen(&mut self, seat: SeatId, app: &str, from: &str, method: &str, body: &[u8]) -> std::result::Result<Vec<u8>, String> {
         use term::screen::api::args as screen;
+        if !self.terminals.contains_key(&seat) {
+            return Err("the terminal this view was on has gone".to_string());
+        }
+        let accounts = match method {
+            "identity" | "switch_to" => self.accounts(),
+            _ => Vec::new(),
+        };
+        let terminal = self.terminals.get_mut(&seat).unwrap();
         let result = match method {
             "frame" => psio::from_pssz::<screen::frame>(body).map(|a| {
-                self.frames.insert(app.to_string(), a.frame);
+                terminal.frames.insert(app.to_string(), a.frame);
             }),
             "hint" => psio::from_pssz::<screen::hint>(body).map(|a| {
-                self.hints.insert(app.to_string(), a.text);
+                terminal.hints.insert(app.to_string(), a.text);
             }),
             "quit" => {
-                self.view_done = Some(app.to_string());
+                terminal.view_done = Some(app.to_string());
                 Ok(())
             }
             // The bytes of a file the user named, for a view (which has
@@ -1240,24 +1321,24 @@ impl Driver {
                 let identity = term::Identity {
                     user: self.user.clone(),
                     network: self.node.root_host().to_string(),
-                    accounts: self.accounts(),
+                    accounts,
                 };
                 return Ok(psio::to_pssz(&identity));
             }
             "apps" => {
                 let entries: Vec<term::AppEntry> =
-                    self.listed.iter().map(|name| term::AppEntry { name: name.clone(), open: self.open_apps.contains(name) }).collect();
+                    terminal.listed.iter().map(|name| term::AppEntry { name: name.clone(), open: terminal.open_apps.contains(name) }).collect();
                 return Ok(psio::to_pssz(&entries));
             }
             "open" => {
                 if let Ok(a) = psio::from_pssz::<screen::open>(body) {
-                    self.open_request = Some(a.app);
+                    terminal.open_request = Some(a.app);
                 }
                 return Ok(vec![]);
             }
             "sign_in" => {
                 let then = psio::from_pssz::<screen::sign_in>(body).map(|a| a.then).unwrap_or_default();
-                self.sign_in_request = Some(then);
+                terminal.sign_in_request = Some(then);
                 return Ok(vec![]);
             }
             "switch_to" | "sign_out" => {
@@ -1265,11 +1346,11 @@ impl Driver {
                     "switch_to" => psio::from_pssz::<screen::switch_to>(body).ok().map(|a| a.account),
                     _ => None,
                 };
-                if method == "switch_to" && to.as_ref().map_or(true, |a| !self.accounts().contains(a)) {
+                if method == "switch_to" && to.as_ref().map_or(true, |a| !accounts.contains(a)) {
                     return Err("the vault has no key for that account".to_string());
                 }
-                self.switch = Some(to);
-                self.quit = true;
+                terminal.switch = Some(to);
+                terminal.quit = true;
                 return Ok(vec![]);
             }
             _ => return Err("a view asks the host for nothing but its screen".to_string()),
@@ -1286,7 +1367,7 @@ impl Driver {
         match call.method.as_str() {
             "query" => {
                 let a: args::query = psio::from_pssz(&call.body).map_err(bad)?;
-                let (node, tx, service, at_least) = (self.node.clone(), self.tx.clone(), call.app.clone(), self.floor());
+                let (node, tx, service, at_least) = (self.node.clone(), self.tx.clone(), call.app.clone(), self.floor(self.whose(call.root)));
                 tokio::spawn(async move {
                     let result = read_at_least(&node, &service, &a.request, at_least, "the session's own last transaction, or --at-least-block").await.map(|answer| psio::to_pssz(&answer.body));
                     let _ = tx.send(Msg::Done { id, result });
@@ -1295,7 +1376,7 @@ impl Driver {
             // The same with the block the answer was read at.
             "read" => {
                 let a: args::read = psio::from_pssz(&call.body).map_err(bad)?;
-                let (node, tx, service, at_least) = (self.node.clone(), self.tx.clone(), call.app.clone(), self.floor());
+                let (node, tx, service, at_least) = (self.node.clone(), self.tx.clone(), call.app.clone(), self.floor(self.whose(call.root)));
                 tokio::spawn(async move {
                     let result = read_at_least(&node, &service, &a.request, at_least, "the session's own last transaction, or --at-least-block").await.map(|answer| psio::to_pssz(&answer));
                     let _ = tx.send(Msg::Done { id, result });
@@ -1305,10 +1386,11 @@ impl Driver {
             // answer is of an earlier one.
             "read_at" => {
                 let a: args::read_at = psio::from_pssz(&call.body).map_err(bad)?;
-                let (node, tx, service, at_least) = (self.node.clone(), self.tx.clone(), call.app.clone(), a.at_least.max(self.floor()));
+                let floor = self.floor(self.whose(call.root));
+                let (node, tx, service, at_least) = (self.node.clone(), self.tx.clone(), call.app.clone(), a.at_least.max(floor));
                 // Which asked for the block: the plugin (an event or a
                 // write of that block), or this session's own floor.
-                let why = if a.at_least >= self.floor() { "the plugin asked: an event or a write of that block" } else { "the session's own last transaction" };
+                let why = if a.at_least >= floor { "the plugin asked: an event or a write of that block" } else { "the session's own last transaction" };
                 tokio::spawn(async move {
                     let result = read_at_least(&node, &service, &a.request, at_least, why).await.map(|answer| psio::to_pssz(&answer));
                     let _ = tx.send(Msg::Done { id, result });
@@ -1323,7 +1405,7 @@ impl Driver {
                     // everybody: nothing is asked of the node for it.
                     self.events_socket();
                     let block = self.head.map_or(0, |head| head.block);
-                    self.subs.insert(sub, Sub { call: id, app: call.app.clone(), answered: Some(block), answered_at: Some(Instant::now()), command: None, asked_again: 0 });
+                    self.subs.insert(sub, Sub { call: id, app: call.app.clone(), answered: Some(block), answered_at: Some(Instant::now()), command: None, asked_again: 0, at_least: 0 });
                     let update = host::Update { block, answer: Some(Vec::new()), events: vec![] };
                     self.broker.host_reply(id, NEXT, psio::to_pssz(&update));
                     return Ok(());
@@ -1346,7 +1428,7 @@ impl Driver {
                     });
                     return Ok(());
                 }
-                self.subs.insert(sub, Sub { call: id, app: call.app.clone(), answered: None, answered_at: None, command: None, asked_again: 0 });
+                self.subs.insert(sub, Sub { call: id, app: call.app.clone(), answered: None, answered_at: None, command: None, asked_again: 0, at_least: self.at_least_of(self.whose(call.root)) });
                 // The event socket takes a query's body as text, with its
                 // content type; the node's default is GraphQL.
                 let mut query = String::from_utf8(a.request.body).map_err(|_| anyhow!("the event socket carries a query as text"))?;
@@ -1396,7 +1478,11 @@ impl Driver {
             // account are the broker's word.
             PRESENT => {
                 let presentation: Presentation = psio::from_pssz(&call.body).map_err(bad)?;
-                if !self.can_present {
+                // On the terminal whose view's request needs the decision,
+                // and on no other: the person at another terminal did not
+                // ask for anything.
+                let seat = self.whose(call.root).filter(|seat| self.terminals.get(seat).map_or(false, |terminal| terminal.can_present));
+                let Some(seat) = seat else {
                     // Nobody is there to be shown it. The request is on
                     // the plugin's record; the user decides it in that app
                     // whenever they open it.
@@ -1405,8 +1491,8 @@ impl Driver {
                         "{}",
                         psibase_client_plugin::Error::needs_user(&presentation.app, &presentation.request, "no view can be shown now")
                     ));
-                }
-                self.presentations.push_back(presentation);
+                };
+                self.terminal(seat).presentations.push_back(presentation);
                 // The request of a view at the root of this waits for the
                 // user now. The broker tells its members (`held`) and
                 // nobody outside it: a view this process runs is told
@@ -1418,7 +1504,10 @@ impl Driver {
             }
             DISMISS => {
                 let presentation: Presentation = psio::from_pssz(&call.body).map_err(bad)?;
-                self.dismissed.push_back(presentation);
+                // Every terminal looks whether it is the one it shows.
+                for terminal in self.terminals.values_mut() {
+                    terminal.dismissed.push_back(presentation.clone());
+                }
             }
             // From the broker: one transaction, its actions stamped with
             // the service of the plugin that added each.
@@ -1441,7 +1530,8 @@ impl Driver {
                 if a.question.choices.is_empty() {
                     return Err(anyhow!("a question has choices"));
                 }
-                match &self.unattended {
+                let seat = self.whose(call.root);
+                match &self.unattended_of(seat) {
                     // `--yes` is the user's word given beforehand: the
                     // first choice of a question is the one that agrees.
                     Some(unattended) if unattended.approve => {
@@ -1457,7 +1547,7 @@ impl Driver {
                     // Whose view started what led to the question.
                     lines.push(format!("(asked while you are in the app {})", call.origin));
                 }
-                self.ask(Question {
+                self.ask(seat, Question {
                     app: call.app.clone(),
                     title: a.question.title,
                     lines,
@@ -1517,7 +1607,9 @@ impl Driver {
     fn module_changed(&mut self, app: &str, file: &str) {
         if file != crate::apps::PLUGIN_FILE {
             crate::dev_log(&format!("{app}: its view changed on the network: it is started again"));
-            self.restarted.push_back((app.to_string(), false));
+            for terminal in self.terminals.values_mut() {
+                terminal.restarted.push_back((app.to_string(), false));
+            }
             return;
         }
         if !self.broker.has(app) {
@@ -1537,7 +1629,9 @@ impl Driver {
                         let _ = socket.send(events::Command::Unsubscribe { sub });
                     }
                 }
-                self.restarted.push_back((app.to_string(), true));
+                for terminal in self.terminals.values_mut() {
+                    terminal.restarted.push_back((app.to_string(), true));
+                }
             }
             // What runs keeps running; asked again at the next check.
             Err(error) => crate::dev_log(&format!("{app}: its client plugin changed, and the new one does not start: {error:#}")),
@@ -1550,8 +1644,9 @@ impl Driver {
     /// reply was of). A client reads its own writes: an answer
     /// the node gives as of an earlier block (which a read made right
     /// after "applied" can be) is asked for again, whichever plugin reads.
-    fn floor(&self) -> u32 {
-        self.at_least.max(self.last_applied.and_then(|applied| applied.floor).unwrap_or(0))
+    /// `seat`: whose read it is (`--at-least-block` is a terminal's).
+    fn floor(&self, seat: Option<SeatId>) -> u32 {
+        self.at_least_of(seat).max(self.last_applied.and_then(|applied| applied.floor).unwrap_or(0))
     }
 
     /// The block a transaction of this session is to be tried at or after
@@ -1563,17 +1658,18 @@ impl Driver {
     /// be trial-run against block N - 1. NOTHING a view or a plugin
     /// supplies is part of it: `floor()` is the node's reply to this
     /// session's own push and the command line (`--at-least-block`, in a
-    /// broker process the terminal's hello), `told_of` is written only
+    /// broker process the hello of the terminal whose transaction it
+    /// is: `seat`), `told_of` is written only
     /// from the event socket's messages, and the block a plugin names for
     /// a read (`read_at`) is used for that read alone and kept nowhere.
     /// None: nothing is known yet, or
     /// there is no account's session at the node (a node holds a
     /// transaction only for one, and refuses `after` without it).
-    fn push_after(&self) -> Option<u32> {
+    fn push_after(&self, seat: Option<SeatId>) -> Option<u32> {
         // (An account's session: a token of the node's AND somebody signed
         // in. A guest's token is no account's, and a node refuses `after`
         // from one, 401.)
-        push_after(self.floor(), self.told_of, self.node.has_session() && !self.user.is_empty())
+        push_after(self.floor(seat), self.told_of, self.node.has_session() && !self.user.is_empty())
     }
 
     /// A subscription of `app`'s came to nothing: the next is held back.
@@ -1618,25 +1714,46 @@ impl Driver {
     // -----------------------------------------------------------------
     // Questions
 
-    fn ask(&mut self, question: Question) {
-        if self.questions.is_empty() {
-            self.question_since = Some(Instant::now());
+    /// Whether a question is open on any terminal.
+    fn questions_open(&self) -> bool {
+        self.terminals.values().any(|terminal| !terminal.questions.is_empty())
+    }
+
+    /// Asks the person at `seat`. Nobody's, or a terminal that has left:
+    /// the question is refused as if dismissed, and no other terminal
+    /// is asked in its place.
+    fn ask(&mut self, seat: Option<SeatId>, question: Question) {
+        let open = self.questions_open();
+        match seat.and_then(|seat| self.terminals.get_mut(&seat)) {
+            Some(terminal) => {
+                terminal.questions.push_back(question);
+                if !open {
+                    self.question_since = Some(Instant::now());
+                }
+            }
+            None => self.decide(seat, question, Answer::Dismiss),
         }
-        self.questions.push_back(question);
     }
 
-    /// The question that is open, if one is: input goes to it and nowhere else.
-    pub fn question(&self) -> Option<&Question> {
-        self.questions.front()
+    /// The question that is open on `seat`, if one is: that terminal's
+    /// input goes to it and nowhere else.
+    pub fn question(&self, seat: SeatId) -> Option<&Question> {
+        self.terminals.get(&seat).and_then(|terminal| terminal.questions.front())
     }
 
-    pub fn answer(&mut self, answer: Answer) {
-        let Some(question) = self.questions.pop_front() else { return };
-        if self.questions.is_empty() {
+    /// The person at `seat` answers the question open THERE.
+    pub fn answer(&mut self, seat: SeatId, answer: Answer) {
+        let Some(question) = self.terminals.get_mut(&seat).and_then(|terminal| terminal.questions.pop_front()) else { return };
+        if !self.questions_open() {
             if let Some(since) = self.question_since.take() {
                 self.paused_ms += since.elapsed().as_millis() as u64;
             }
         }
+        self.decide(Some(seat), question, answer);
+        self.settle();
+    }
+
+    fn decide(&mut self, seat: Option<SeatId>, question: Question, answer: Answer) {
         match (question.kind, answer) {
             (QuestionKind::Ask { call, .. }, Answer::Choice(index)) => {
                 self.broker.host_reply(call, OK, psio::to_pssz(&(index as u32)));
@@ -1655,7 +1772,7 @@ impl Driver {
                     Ok(()) => self.approved(call),
                     Err(error) => {
                         // Asked again, saying why.
-                        self.ask(Question {
+                        self.ask(seat, Question {
                             app: question.app,
                             title: question.title,
                             lines: vec![format!("{error:#}. Try again, or Esc to give up.")],
@@ -1669,7 +1786,6 @@ impl Driver {
                 self.broker.host_fail(call, &failure(kind::DECLINED, "the key stayed locked"));
             }
         }
-        self.settle();
     }
 
     // -----------------------------------------------------------------
@@ -1703,7 +1819,7 @@ impl Driver {
                     .join(", ")
             );
             crate::dev_log(&said);
-            if self.unattended.is_some() {
+            if self.unattended_of(self.whose(call.root)).is_some() {
                 eprintln!("clpsi: {said}");
             }
         }
@@ -1725,7 +1841,10 @@ impl Driver {
             if call.confirm { ", the user is asked" } else { "" },
             packed.iter().map(|a| format!("{}.{}", a.service, a.method)).collect::<Vec<_>>().join(" + ")
         ));
-        self.waiting.insert(id, (call.app.clone(), packed.clone(), evidence));
+        // Whose transaction it is: the terminal whose view's request led
+        // to it. Its `--yes`, its passphrase, its question; nobody else's.
+        let seat = self.whose(call.root);
+        self.waiting.insert(id, (seat, call.app.clone(), packed.clone(), evidence));
         // The signed-in user's own view asked its own app's plugin to act
         // on its own service: nothing is asked (the vault is unlocked once
         // per run). What crosses apps is asked.
@@ -1733,8 +1852,12 @@ impl Driver {
             self.approved(id);
             return Ok(());
         }
-        match &self.unattended {
+        match &self.unattended_of(seat) {
             Some(unattended) if unattended.approve => self.approved(id),
+            Some(_) if seat.is_none() => {
+                self.waiting.remove(&id);
+                return Err(anyhow!("declined: a transaction that crosses apps needs your approval, and nobody is here to be asked"));
+            }
             Some(_) => {
                 self.waiting.remove(&id);
                 return Err(anyhow!(
@@ -1762,23 +1885,28 @@ impl Driver {
 
     /// The user said yes: the key, then the tapos, then the push.
     fn approved(&mut self, id: u64) {
-        let Some((app, _, _)) = self.waiting.get(&id) else { return };
-        let app = app.clone();
+        let Some((seat, app, _, _)) = self.waiting.get(&id) else { return };
+        let (seat, app) = (*seat, app.clone());
         let Some(key) = self.key.clone() else {
             self.waiting.remove(&id);
             return self.broker.host_fail(id, &failure(kind::HOST, "no key for this account: `clpsi key import`, then `clpsi login`"));
         };
         if !self.vault.is_unlocked(&key) {
-            if let Some(passphrase) = self.passphrase.clone() {
+            // The passphrase THIS terminal's person gave beforehand: one
+            // terminal's never unlocks the key for another's transaction.
+            if let Some(passphrase) = seat.and_then(|seat| self.terminals.get(&seat)).and_then(|terminal| terminal.passphrase.clone()) {
                 if let Err(error) = self.vault.unlock(&key, &passphrase) {
                     self.waiting.remove(&id);
                     return self.broker.host_fail(id, &format!("{error:#}"));
                 }
-            } else if self.unattended.is_some() {
+            } else if seat.is_none() {
+                self.waiting.remove(&id);
+                return self.broker.host_fail(id, &failure(kind::HOST, "the key is locked, and nobody is here to be asked its passphrase"));
+            } else if self.unattended_of(seat).is_some() {
                 self.waiting.remove(&id);
                 return self.broker.host_fail(id, &failure(kind::HOST, "the key is locked: set CLPSI_PASSPHRASE"));
             } else {
-                return self.ask(Question {
+                return self.ask(seat, Question {
                     app,
                     title: "Passphrase of your key".to_string(),
                     lines: vec![format!("The key `{key}` in clpsi's vault signs this transaction.")],
@@ -1806,7 +1934,7 @@ impl Driver {
     }
 
     fn push(&mut self, id: u64, (suffix, index): (u32, u8)) {
-        let Some((_, actions, evidence)) = self.waiting.remove(&id) else { return };
+        let Some((seat, _, actions, evidence)) = self.waiting.remove(&id) else { return };
         let signed = (|| -> Result<(Vec<u8>, String)> {
             let expiration = TimePointSec::from_chrono_floor(chrono::Utc::now() + chrono::Duration::seconds(30))
                 .ok_or_else(|| anyhow!("the clock is out of range"))?;
@@ -1848,7 +1976,7 @@ impl Driver {
         let refused_key = format!("Authorization for {} -> ", self.user);
         // The block this client's state is of: the node tries the
         // transaction at that block or later, and not before.
-        let after = self.push_after();
+        let after = self.push_after(seat);
         crate::dev_log(&match after {
             Some(block) => format!("transaction {txid}: pushed once, to be tried at or after block {block}"),
             None => format!("transaction {txid}: pushed once"),
@@ -2005,6 +2133,201 @@ mod tests {
         }
         // (`verify-sig` stays in the list though no such service is installed on head today.)
         assert!(psibase_client_plugin::host::KEY_VERIFIERS.contains(&"verify-sig"));
+    }
+
+    // -----------------------------------------------------------------
+    // Several terminals on one driver (a broker process)
+
+    use crate::views::tests::Fake;
+    use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, VIEWS};
+
+    /// A home in a directory of this test's own, removed with it.
+    struct OwnHome(PathBuf);
+    impl Drop for OwnHome {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The driver of alice's broker process with the plugin of `shop`,
+    /// and its views. Nothing here reaches a node or a vault.
+    fn a_driver(name: &str, outside: bool) -> (Driver, Fake, OwnHome) {
+        let dir = std::env::temp_dir().join(format!("clpsi-driver-test-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let home = Home(dir.clone());
+        let api = "http://psibase.localhost:1/";
+        let apps = Apps {
+            engine: crate::wasm::engine().unwrap(),
+            dev: HashMap::new(),
+            node: crate::apps::NodeArgs { api: api.to_string(), proxy: None, cacert: None, local: false, token: None },
+            home: home.clone(),
+            running: Default::default(),
+        };
+        let mut driver = Driver::new(apps, Node::new(api, None, None, false).unwrap(), home, "alice", "c0ffee", None);
+        if outside {
+            driver.run_views_outside();
+        }
+        let plugin = Fake::default();
+        assert!(driver.broker.add_plugin("shop", Box::new(plugin.clone())));
+        driver.settle();
+        (driver, plugin, OwnHome(dir))
+    }
+
+    /// The same with two terminals attached (1 and 2), each with `shop`'s view.
+    fn two_terminals(name: &str) -> (Driver, Fake, Fake, Fake, OwnHome) {
+        let (mut driver, plugin, home) = a_driver(name, true);
+        let (one, two) = (Fake::default(), Fake::default());
+        driver.attach(1, None, None, 0);
+        driver.attach(2, None, None, 0);
+        driver.open_view(1, "shop", Box::new(one.clone()));
+        driver.open_view(2, "shop", Box::new(two.clone()));
+        driver.settle();
+        (driver, plugin, one, two, home)
+    }
+
+    /// `seat`'s view asks its plugin something (the view's number 7);
+    /// the plugin's number for that request.
+    fn the_view_asks(driver: &mut Driver, plugin: &Fake, view: &Fake, seat: SeatId) -> u64 {
+        view.will_send("shop", 7, "buy", b"");
+        driver.tell_view(seat, "shop", "poke", vec![]);
+        driver.settle();
+        plugin.got().last().unwrap().request
+    }
+
+    /// The plugin asks the user a question while it serves `serving`
+    /// (None: of its own accord), as its request `number`.
+    fn the_plugin_asks(driver: &mut Driver, plugin: &Fake, serving: Option<u64>, number: u64) {
+        let question = host::Question { title: "Really?".to_string(), text: "buy it".to_string(), choices: vec!["Yes".to_string(), "No".to_string()] };
+        plugin.will_say(Envelope {
+            instance: plugin.instance(),
+            request: number,
+            to: HOST.to_string(),
+            method: "ask".to_string(),
+            body: psio::to_pssz(&(question,)),
+            on_behalf_of: serving,
+            ..Envelope::default()
+        });
+        driver.broker.notify("shop", "poke", vec![]);
+        driver.settle();
+    }
+
+    fn refusal(plugin: &Fake, number: u64) -> String {
+        let replies = plugin.replies(number);
+        assert_eq!(replies.len(), 1, "answered once");
+        assert_eq!(replies[0].0, ERROR);
+        psio::from_pssz::<String>(&replies[0].1).unwrap()
+    }
+
+    #[test]
+    fn a_question_is_asked_of_the_terminal_whose_view_asked_and_answered_only_there() {
+        let (mut driver, plugin, _one, two, _home) = two_terminals("asked");
+        let serving = the_view_asks(&mut driver, &plugin, &two, 2);
+        the_plugin_asks(&mut driver, &plugin, Some(serving), 31);
+        assert!(driver.question(1).is_none(), "the other terminal is asked nothing");
+        assert_eq!(driver.question(2).map(|q| q.title.as_str()), Some("Really?"));
+        // What the other terminal's person presses answers nothing.
+        driver.answer(1, Answer::Choice(0));
+        assert!(driver.question(2).is_some() && plugin.replies(31).is_empty());
+        driver.answer(2, Answer::Choice(1));
+        assert_eq!(plugin.replies(31), [(OK.to_string(), psio::to_pssz(&1u32))]);
+        assert!(driver.question(2).is_none());
+    }
+
+    #[test]
+    fn what_no_terminals_view_asked_for_is_declined_and_put_before_nobody() {
+        let (mut driver, plugin, _one, _two, _home) = two_terminals("nobody");
+        // The plugin of its own accord (an event, a timer): two terminals are attached, and neither is asked.
+        the_plugin_asks(&mut driver, &plugin, None, 41);
+        assert!(driver.question(1).is_none() && driver.question(2).is_none());
+        let why = refusal(&plugin, 41);
+        assert!(why.contains("declined") && why.contains("nobody is here"), "{why}");
+    }
+
+    #[test]
+    fn a_terminal_that_leaves_takes_its_questions_with_it_and_they_never_become_anothers() {
+        let (mut driver, plugin, one, _two, _home) = two_terminals("left");
+        let serving = the_view_asks(&mut driver, &plugin, &one, 1);
+        the_plugin_asks(&mut driver, &plugin, Some(serving), 51);
+        assert!(driver.question(1).is_some());
+        driver.detach(1);
+        assert!(refusal(&plugin, 51).contains("declined"), "its open question is refused");
+        assert!(driver.question(2).is_none());
+        assert_eq!(driver.seats(), [2]);
+        // What the plugin still asks for that request is nobody's now.
+        the_plugin_asks(&mut driver, &plugin, Some(serving), 52);
+        assert!(driver.question(2).is_none(), "never the terminal that is still there");
+        assert!(refusal(&plugin, 52).contains("nobody is here"));
+    }
+
+    #[test]
+    fn yes_given_beforehand_is_one_terminals_and_not_the_others() {
+        let (mut driver, plugin, one, two, _home) = two_terminals("yes");
+        driver.terminal(2).unattended = Some(Unattended { approve: true });
+        let serving = the_view_asks(&mut driver, &plugin, &two, 2);
+        the_plugin_asks(&mut driver, &plugin, Some(serving), 61);
+        assert_eq!(plugin.replies(61), [(OK.to_string(), psio::to_pssz(&0u32))], "terminal 2 said yes beforehand");
+        let serving = the_view_asks(&mut driver, &plugin, &one, 1);
+        the_plugin_asks(&mut driver, &plugin, Some(serving), 62);
+        assert!(plugin.replies(62).is_empty() && driver.question(1).is_some(), "terminal 1 did not: its person is asked");
+    }
+
+    #[test]
+    fn a_views_screen_calls_are_its_own_terminals() {
+        let (mut driver, _plugin, _one, two, _home) = two_terminals("screen");
+        two.will_send(HOST, 0, "hint", &psio::to_pssz(&("two's hint".to_string(),)));
+        two.will_send(HOST, 0, "quit", b"");
+        driver.tell_view(2, "shop", "poke", vec![]);
+        driver.settle();
+        assert_eq!(driver.term(2).hints.get("shop").map(String::as_str), Some("two's hint"));
+        assert_eq!(driver.term(2).view_done.as_deref(), Some("shop"));
+        assert!(driver.term(1).hints.is_empty() && driver.term(1).view_done.is_none());
+        // Signing out ends the session of the terminal it was asked on.
+        two.will_send(HOST, 0, "sign_out", b"");
+        driver.tell_view(2, "shop", "poke", vec![]);
+        driver.settle();
+        assert!(driver.term(2).quit && driver.term(2).switch == Some(None));
+        assert!(!driver.term(1).quit && driver.term(1).switch.is_none());
+    }
+
+    #[test]
+    fn a_plugins_event_is_every_terminals_to_hear_once() {
+        let (mut driver, plugin, _one, _two, _home) = two_terminals("heard");
+        plugin.will_send(VIEWS, 0, "notice", &psio::to_pssz(&("paid".to_string(),)));
+        driver.broker.notify("shop", "poke", vec![]);
+        driver.settle();
+        assert_eq!((driver.heard(1).len(), driver.heard(2).len()), (1, 1));
+        assert_eq!((driver.heard(1).len(), driver.heard(2).len()), (0, 0));
+    }
+
+    #[test]
+    fn the_block_to_read_from_and_to_push_after_is_the_asking_terminals() {
+        let (mut driver, _plugin, _one, _two, _home) = two_terminals("floor");
+        driver.terminal(2).at_least = 50;
+        assert_eq!((driver.floor(Some(1)), driver.floor(Some(2)), driver.floor(None)), (0, 50, 0));
+        // The session's own last transaction is everybody's floor.
+        driver.last_applied = Some(applied_at(Some(40), None));
+        assert_eq!((driver.floor(Some(1)), driver.floor(Some(2)), driver.floor(None)), (40, 50, 40));
+    }
+
+    #[test]
+    fn a_question_open_on_any_terminal_is_seen_by_the_drivers_clock() {
+        let (mut driver, plugin, one, _two, _home) = two_terminals("clock");
+        assert!(!driver.questions_open());
+        let serving = the_view_asks(&mut driver, &plugin, &one, 1);
+        the_plugin_asks(&mut driver, &plugin, Some(serving), 71);
+        assert!(driver.questions_open() && driver.question_since.is_some());
+        driver.answer(1, Answer::Dismiss);
+        assert!(!driver.questions_open() && driver.question_since.is_none());
+    }
+
+    #[test]
+    fn a_clpsi_with_a_broker_of_its_own_has_one_terminal_and_everything_is_its() {
+        let (mut driver, plugin, _home) = a_driver("own", false);
+        assert_eq!(driver.seats(), [0]);
+        // Whatever the root (a member view's request, or none): terminal 0.
+        assert_eq!((driver.whose(0), driver.whose(17)), (Some(0), Some(0)));
+        the_plugin_asks(&mut driver, &plugin, None, 81);
+        assert!(driver.question(0).is_some(), "asked on its one terminal, as before");
     }
 
     #[test]

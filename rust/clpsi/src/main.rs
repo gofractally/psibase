@@ -326,7 +326,7 @@ async fn driver(context: &mut Context_) -> Result<Driver> {
     };
     let user = context.session.user.clone().unwrap_or_default();
     let mut driver = Driver::new(apps, node, context.home.clone(), &user, &chain, context.session.key.clone());
-    driver.at_least = context.at_least;
+    driver.terminal(0).at_least = context.at_least;
     Ok(driver)
 }
 
@@ -408,7 +408,7 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Call { service, method, json, yes } => {
             let mut context = context(&cli.node)?;
             let mut driver = driver(&mut context).await?;
-            driver.unattended = Some(Unattended { approve: yes });
+            driver.terminal(0).unattended = Some(Unattended { approve: yes });
             let plugin = reflect::Plugin::start(&mut driver, &service)?;
             let result = plugin.call(&mut driver, &method, json.as_deref().unwrap_or(""), &mut VecDeque::new()).await?;
             // A transaction of this call was applied: in which block (on
@@ -423,7 +423,7 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Session { service, yes } => {
             let mut context = context(&cli.node)?;
             let mut driver = driver(&mut context).await?;
-            driver.unattended = Some(Unattended { approve: yes });
+            driver.terminal(0).unattended = Some(Unattended { approve: yes });
             let plugin = reflect::Plugin::start(&mut driver, &service)?;
             reflect::session(&mut driver, &plugin).await
         }
@@ -439,9 +439,10 @@ async fn run(cli: Cli) -> Result<()> {
                     let settings = settings(&cli.node, &context);
                     let network = context.args.node()?.root_host().to_string();
                     let mut driver = driver(&mut context).await?;
-                    // No terminal is attached yet: a passphrase is a
-                    // terminal's, given with its hello.
-                    driver.passphrase = None;
+                    // (No terminal is attached yet, and nothing of this
+                    // process's own environment is a terminal's: a
+                    // passphrase comes with a terminal's hello. `serve`
+                    // drops the driver's own terminal.)
                     driver.note_session();
                     brokerd::serve(driver, dir, settings, network).await
                 }
@@ -653,7 +654,7 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
             None => {
                 let mut driver = driver(&mut context).await?;
                 if args.yes {
-                    driver.unattended = Some(Unattended { approve: true });
+                    driver.terminal(0).unattended = Some(Unattended { approve: true });
                 }
                 driver.attend();
                 // The apps the home screen lists: those with a terminal view.
@@ -665,7 +666,7 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
                     // Nobody is at this screen: no browser is opened for a sign-in.
                     std::env::set_var("CLPSI_NO_BROWSER", "1");
                 }
-                tui::Seat::Local(tui::App::start(driver, first.as_deref(), available, &network, size)?)
+                tui::Seat::local(driver, first.as_deref(), available, &network, size)?
             }
         };
         let outcome = if args.headless { tui::headless(seat, &args.keys).await? } else { tui::interactive(seat).await? };

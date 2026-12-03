@@ -14,7 +14,8 @@ window's size, and reads what clpsi writes back, through a small terminal
       Enter, Esc, F1, Ctrl-G; presses of the pointer; the window's size
       changed (TIOCSWINSZ, and the SIGWINCH it sends) redraws at the new size; a second
       `clpsi open` in another pty while the first is attached is a
-      private second view and says so; Ctrl-C leaves: the tty is as it
+      second terminal of the same broker process (its keys move nothing
+      on the first's screen); Ctrl-C leaves: the tty is as it
       was found (termios equal, the alternate screen left, the cursor
       shown, the mouse let go of); the broker process ends after its
       grace: no process, no socket, the lock free
@@ -593,16 +594,18 @@ def p1_attached(bob, broker, transcripts):
           'attached: it is a terminal of the broker process (pid %s), which it started; no second view' % pid)
     # A second `clpsi open`, in another pty, while the first is attached.
     second = Terminal(bob)
-    bar = landing(second, second_view=True)
-    check('%s (second view: separate from the first)' % bob.name in bar, 'a second terminal while one is attached is a private second view, and says so on its bar: `%s`' % bar[:70].strip())
+    bar = landing(second)
+    check('second view' not in bar, 'a second terminal while one is attached is a terminal of the same broker process, and no second view: `%s`' % bar[:70].strip())
     second.send(b'\x1b[B')
-    second.until(lambda s: '▸ 2  Profiles' in s.text(), 'the second view takes keys')
-    check(broker.pid() == pid and broker.started() == started + 1, 'the second view started no broker process and took nothing from the first\'s')
-    leaves(second, 'the second view')
+    second.until(lambda s: '▸ 2  Profiles' in s.text(), 'the second terminal takes keys')
+    first.pump(1)
+    check('▸ 2  Profiles' not in first.screen.text(), 'a key at the second terminal moved nothing on the first\'s screen')
+    check(broker.pid() == pid and broker.started() == started + 1, 'the second terminal started no broker process: it is attached to the first\'s')
+    leaves(second, 'the second terminal')
     second.close()
     first.send(b'\x1b[B')
     first.until(lambda s: '▸ 2  Profiles' in s.text(), 'the first terminal still takes keys')
-    check(broker.pid() == pid, 'the first terminal goes on with its broker process when the second view has left')
+    check(broker.pid() == pid, 'the first terminal goes on with its broker process when the second terminal has left')
     leaves(first, 'attached')
     broker.none_left(pid, 'after Ctrl-C')
     transcripts += [first.screen.transcript, second.screen.transcript]
