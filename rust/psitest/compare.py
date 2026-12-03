@@ -1,0 +1,359 @@
+#!/usr/bin/env python3
+"""Runs test modules under two testers and compares them per Catch2 test case.
+
+The differential acceptance test of plan T30: every `*-test.wasm` and
+`psibase-tests.wasm` of a C++ build directory is run under the C++ `psitest`
+of that build and under `psitest-rs`, with the same arguments, and the two
+runs are compared:
+
+* per test case: pass / fail must be equal, and the case's report equal up to
+  timings and addresses. The report is Catch2's XML (`-r xml -s`): every
+  assertion with its expansion, every section, every message.
+* per module: the exit status, and the tester's own log on standard error
+  (`-v`, as CTest runs the modules), up to time stamps and durations.
+
+A case that fails under both testers the same way is equal. Nothing is
+special-cased by name.
+
+Some tests are not deterministic themselves (they make keys from the
+system's random numbers, or put the wall clock into a transaction). So the
+C++ tester runs every module twice: a line of a case's report, or of the log,
+that differs between the two C++ runs is the test's own variation and is not
+compared (it is counted, `varying`). If the two C++ runs of a case do not
+even have the same number of lines, only the verdict of the case is compared.
+
+The build directory is never written to: each tester runs in a scratch
+directory that mirrors it with symbolic links, and the Rust tester is copied
+there next to a link to the build's `share` (a tester finds the packages a
+test chain boots from under its own executable's directory).
+
+    compare.py --build ~/psibase-cpp-reference \
+        --rs rust/psinode-vm/target/release/psitest-rs \
+        --out /tmp/psitest-rs-cmp [--time-limit 1200] [module.wasm ...]
+
+Exit status: 0 if every case of every module is equal, 1 otherwise.
+"""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+
+def mirror(build, where):
+    """A directory with a link to every entry of the build directory."""
+    os.makedirs(where, exist_ok=True)
+    for name in os.listdir(build):
+        link = os.path.join(where, name)
+        if not os.path.lexists(link):
+            os.symlink(os.path.join(build, name), link)
+    return where
+
+
+def run(command, cwd, out, err, limit, env):
+    """Runs one tester. Returns (exit status or 'timeout', seconds)."""
+    start = time.time()
+    with open(out, "wb") as o, open(err, "wb") as e:
+        child = subprocess.Popen(command, cwd=cwd, stdout=o, stderr=e, env=env,
+                                 stdin=subprocess.DEVNULL, start_new_session=True)
+        try:
+            status = child.wait(timeout=limit)
+        except subprocess.TimeoutExpired:
+            # Only this child and what it started (its own session).
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            child.wait()
+            status = "timeout"
+    return status, time.time() - start
+
+
+NORMALIZE = [
+    (re.compile(r'durationInSeconds="[^"]*"'), 'durationInSeconds="T"'),
+    (re.compile(r"\b0x[0-9a-fA-F]{6,}\b"), "0xADDR"),
+    (re.compile(r"\b\d+(\.\d+)? ?(µs|us|ms|ns)\b"), "N us"),
+    (re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z"), "TIME"),
+    # A temporary chain's directory
+    (re.compile(r"/(tmp|var/folders)/[^\s\"<]*"), "/TMP"),
+]
+
+
+def normalize(text):
+    for pattern, replacement in NORMALIZE:
+        text = pattern.sub(replacement, text)
+    return text
+
+
+CASE = re.compile(r'<TestCase name="([^"]*)"')
+RESULT = re.compile(r'<OverallResult success="(true|false)"')
+
+
+def cases(xml):
+    """[(name, 'pass' | 'fail' | 'cut', normalized lines)] in order.
+
+    Read by line, not with an XML parser: a run that ends in the middle of a
+    case (the tester stopped) leaves a document that is not well formed, and
+    the case it stopped in is what matters then."""
+    found = []
+    name, lines, result = None, [], None
+    for line in xml.splitlines():
+        start = CASE.search(line)
+        if start and name is None:
+            name, lines, result = start.group(1), [], None
+        if name is not None:
+            lines.append(normalize(line.strip()))
+            done = RESULT.search(line)
+            if done and line.strip().startswith("<OverallResult "):
+                result = "pass" if done.group(1) == "true" else "fail"
+            if "</TestCase>" in line:
+                found.append((name, result or "cut", lines))
+                name = None
+    if name is not None:
+        found.append((name, "cut", lines))
+    return found
+
+
+def first_difference(a, b):
+    for i, (x, y) in enumerate(zip(a, b)):
+        if x != y:
+            return i, x, y
+    if len(a) != len(b):
+        i = min(len(a), len(b))
+        return i, a[i] if i < len(a) else "<end>", b[i] if i < len(b) else "<end>"
+    return None
+
+
+def log_lines(text):
+    return [normalize(line) for line in text.splitlines()]
+
+
+HASH = re.compile(r"\b[0-9A-Fa-f]{64}\b")
+
+
+def compare_logs(cpp, cpp2, rs):
+    """The testers' own logs (standard error).
+
+    A block's id depends on what its producer measured (the CPU time of a
+    transaction is in the block), so from the first block a test makes, ids
+    differ between any two runs, of the same tester too. Two measures that
+    do not depend on that:
+
+    * `log_prefix`: how many leading lines are equal, ids included (the
+      blocks that boot a chain have nothing measured in them);
+    * `log_records`: the records as a multiset, with every hash replaced:
+      which record kinds one tester wrote and the other did not, and how
+      many of each. The same is computed between the two C++ runs: a kind
+      that varies there (a record of another thread, whose timing decides
+      whether it is written) is the C++ tool's own variation."""
+    def prefix(a, b):
+        n = 0
+        for x, y in zip(a, b):
+            if x != y:
+                break
+            n += 1
+        return n
+
+    def kinds(lines):
+        counts = {}
+        for line in lines:
+            kind = HASH.sub("HASH", line)
+            # What follows a block's id is its header: all hashes and times.
+            kind = re.sub(r"(Produced block HASH).*", r"\1", kind)
+            counts[kind] = counts.get(kind, 0) + 1
+        return counts
+
+    def multiset_difference(a, b):
+        only = []
+        for kind in sorted(set(a) | set(b)):
+            if a.get(kind, 0) != b.get(kind, 0):
+                only.append({"record": kind[:300], "cpp": a.get(kind, 0), "other": b.get(kind, 0)})
+        return only
+
+    k_cpp, k_cpp2, k_rs = kinds(cpp), kinds(cpp2), kinds(rs)
+    against_rs = multiset_difference(k_cpp, k_rs)
+    own = multiset_difference(k_cpp, k_cpp2)
+    own_kinds = {d["record"] for d in own}
+    return {
+        "log_lines": {"cpp": len(cpp), "cpp2": len(cpp2), "rs": len(rs)},
+        "log_prefix": {"cpp_rs": prefix(cpp, rs), "cpp_cpp2": prefix(cpp, cpp2)},
+        "log_equal": not against_rs,
+        "log_records_different": against_rs,
+        "log_records_cpp_varies": sorted(own_kinds),
+    }
+
+
+def compare_module(module, args, opts, env):
+    name = os.path.basename(module)
+    result = {"module": name, "runs": {}}
+    outputs = {}
+    for tester, binary, cwd in (("cpp", opts.cpp, opts.cpp_cwd), ("cpp2", opts.cpp, opts.cpp_cwd),
+                                ("rs", opts.rs_bin, opts.rs_cwd)):
+        out = os.path.join(opts.out, f"{name}.{tester}.out")
+        err = os.path.join(opts.out, f"{name}.{tester}.err")
+        if opts.reuse and tester != "rs" and os.path.exists(out + ".status"):
+            status, seconds = json.load(open(out + ".status"))
+        else:
+            command = [binary] + opts.tester_args + [name] + args
+            status, seconds = run(command, cwd, out, err, opts.time_limit, env)
+            json.dump([status, seconds], open(out + ".status", "w"))
+        result["runs"][tester] = {"status": status, "seconds": round(seconds, 1)}
+        with open(out, errors="replace") as f:
+            xml = f.read()
+        with open(err, errors="replace") as f:
+            log = f.read()
+        outputs[tester] = (cases(xml), log_lines(log), log)
+
+    cpp_cases, cpp_log, cpp_raw = outputs["cpp"]
+    cpp2_cases, cpp2_log, _ = outputs["cpp2"]
+    rs_cases, rs_log, rs_raw = outputs["rs"]
+    by_name = {}
+    order = []
+    for tester, found in (("cpp", cpp_cases), ("cpp2", cpp2_cases), ("rs", rs_cases)):
+        seen = {}
+        for case_name, verdict, lines in found:
+            # (Catch2 allows the same name once per tag set; number repeats.)
+            n = seen.get(case_name, 0)
+            seen[case_name] = n + 1
+            key = case_name if n == 0 else f"{case_name} #{n + 1}"
+            if key not in by_name:
+                by_name[key] = {}
+                order.append(key)
+            by_name[key][tester] = (verdict, lines)
+
+    equal, different, varying = 0, [], 0
+    for key in order:
+        cpp = by_name[key].get("cpp")
+        cpp2 = by_name[key].get("cpp2")
+        rs = by_name[key].get("rs")
+        if cpp is not None and rs is not None and cpp2 is not None and cpp[1] != cpp2[1]:
+            # The test varies by itself.
+            varying += 1
+            if cpp[0] != cpp2[0] or len(cpp[1]) != len(cpp2[1]):
+                if cpp[0] == cpp2[0] == rs[0]:
+                    equal += 1
+                else:
+                    different.append({"case": key, "cpp": f"{cpp[0]} / {cpp2[0]} (varies)", "rs": rs[0],
+                                      "first": "the C++ tester's two runs of this case differ in length or verdict"})
+                continue
+            masked = [i for i, (x, y) in enumerate(zip(cpp[1], cpp2[1])) if x != y]
+            a, b = list(cpp[1]), list(rs[1])
+            for i in masked:
+                a[i] = "<varies>"
+                if i < len(b):
+                    b[i] = "<varies>"
+            cpp, rs = (cpp[0], a), (rs[0], b)
+        if cpp is None or rs is None:
+            different.append({"case": key, "cpp": cpp[0] if cpp else "absent",
+                              "rs": rs[0] if rs else "absent",
+                              "first": "the case ran under one tester only"})
+            continue
+        if cpp[0] != rs[0]:
+            diff = first_difference(cpp[1], rs[1])
+            different.append({"case": key, "cpp": cpp[0], "rs": rs[0],
+                              "first": {"line": diff[0], "cpp": diff[1], "rs": diff[2]} if diff else None})
+        elif cpp[1] != rs[1]:
+            diff = first_difference(cpp[1], rs[1])
+            different.append({"case": key, "cpp": cpp[0], "rs": rs[0],
+                              "first": {"line": diff[0], "cpp": diff[1], "rs": diff[2]}})
+        else:
+            equal += 1
+    result["cases"] = len(order)
+    result["equal"] = equal
+    result["different"] = different
+    result["varying"] = varying
+    result["status_equal"] = result["runs"]["cpp"]["status"] == result["runs"]["rs"]["status"]
+    result.update(compare_logs(cpp_log, cpp2_log, rs_log))
+    # What a tester said last, if it did not end with status 0: the reason
+    # a run stopped is there.
+    for tester, raw in (("cpp", cpp_raw), ("rs", rs_raw)):
+        if result["runs"][tester]["status"] != 0:
+            tail = [line for line in raw.splitlines() if line.strip()][-3:]
+            result["runs"][tester]["last"] = [line[:300] for line in tail]
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--build", required=True, help="the C++ build directory (read only)")
+    parser.add_argument("--cpp", help="the C++ psitest (default: BUILD/psitest)")
+    parser.add_argument("--rs", required=True, help="psitest-rs")
+    parser.add_argument("--out", required=True, help="a scratch directory for outputs")
+    parser.add_argument("--time-limit", type=float, default=1200, help="seconds per run (default 1200)")
+    parser.add_argument("--tester-arg", action="append", default=None,
+                        help="an option of the tester itself (default: -v, as CTest)")
+    parser.add_argument("--reuse", action="store_true",
+                        help="keep the C++ runs already in --out")
+    parser.add_argument("--case", help="run only this Catch2 test specification")
+    parser.add_argument("modules", nargs="*", help="modules (default: every *-test.wasm and psibase-tests.wasm)")
+    opts = parser.parse_args()
+
+    opts.build = os.path.abspath(os.path.expanduser(opts.build))
+    opts.out = os.path.abspath(os.path.expanduser(opts.out))
+    opts.cpp = os.path.abspath(os.path.expanduser(opts.cpp)) if opts.cpp else os.path.join(opts.build, "psitest")
+    opts.tester_args = opts.tester_arg if opts.tester_arg is not None else ["-v"]
+    os.makedirs(opts.out, exist_ok=True)
+    opts.cpp_cwd = mirror(opts.build, os.path.join(opts.out, "cwd-cpp"))
+    opts.rs_cwd = mirror(opts.build, os.path.join(opts.out, "cwd-rs"))
+    # The Rust tester next to a link to the build's share/.
+    home = os.path.join(opts.out, "rs-home")
+    os.makedirs(home, exist_ok=True)
+    opts.rs_bin = os.path.join(home, "psitest-rs")
+    shutil.copy2(os.path.expanduser(opts.rs), opts.rs_bin)
+    share = os.path.join(home, "share")
+    if not os.path.lexists(share):
+        os.symlink(os.path.join(opts.build, "share"), share)
+
+    modules = opts.modules
+    if not modules:
+        modules = sorted(name for name in os.listdir(opts.build)
+                         if name.endswith("-test.wasm") or name == "psibase-tests.wasm")
+    # The same arguments for both: the XML report with every assertion, a
+    # fixed seed (Catch2 prints it and shuffles nothing by default).
+    args = ["-s", "-r", "xml", "--rng-seed", "1"]
+    if opts.case:
+        args = [opts.case] + args
+    env = dict(os.environ)
+
+    results = []
+    all_equal = True
+    print(f"{'module':28} {'cases':>5} {'equal':>5} {'diff':>4} {'vary':>4}  status cpp/rs    seconds cpp/rs  log")
+    for module in modules:
+        result = compare_module(module, args, opts, env)
+        results.append(result)
+        runs = result["runs"]
+        ok = not result["different"] and result["status_equal"]
+        all_equal = all_equal and ok
+        print(f"{result['module']:28} {result['cases']:5} {result['equal']:5} {len(result['different']):4} {result['varying']:4}  "
+              f"{str(runs['cpp']['status']):>7}/{str(runs['rs']['status']):<7} "
+              f"{runs['cpp']['seconds']:7}/{runs['rs']['seconds']:<7} "
+              f"{'equal' if result['log_equal'] else str(len(result['log_records_different'])) + ' kinds differ'}"
+              f" (prefix {result['log_prefix']['cpp_rs']}/{result['log_lines']['cpp']})", flush=True)
+        for d in result["log_records_different"][:6]:
+            varies = " (varies between C++ runs too)" if d["record"] in result["log_records_cpp_varies"] else ""
+            print(f"    log: cpp {d['cpp']} rs {d['other']}{varies}: {d['record'][:200]}")
+        for d in result["different"]:
+            print(f"    DIFFERENT {d['case']!r}: cpp {d['cpp']}, rs {d['rs']}")
+            first = d.get("first")
+            if isinstance(first, dict):
+                print(f"        line {first['line']}\n        cpp: {first['cpp'][:300]}\n        rs:  {first['rs'][:300]}")
+            elif first:
+                print(f"        {first}")
+        for tester in ("cpp", "rs"):
+            for line in runs[tester].get("last", []):
+                print(f"    {tester} last: {line}")
+    json.dump(results, open(os.path.join(opts.out, "results.json"), "w"), indent=1)
+    total = sum(r["cases"] for r in results)
+    equal = sum(r["equal"] for r in results)
+    print(f"\n{len(results)} modules, {total} cases, {equal} equal, {total - equal} different; "
+          f"details in {os.path.join(opts.out, 'results.json')}")
+    return 0 if all_equal else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

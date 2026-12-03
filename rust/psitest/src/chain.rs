@@ -501,7 +501,9 @@ impl TestChain {
             bc.write_revision(&FixedProver::new(Vec::new()), &Claim::default(), None)?;
         // The events of the block, as a subscriber of everything is given
         // them (the C++ taps the hub the block's events are streamed to).
-        let header = bc.current.borrow().header.clone();
+        let mut header = bc.current.borrow().header.clone();
+        // (`scopedBlockHeader`: the record's header is without the code.)
+        header.authCode = None;
         for event in bc.events.borrow_mut().drain(..) {
             if let Some(copy) = ui_event::checked_record(event.service, event.kind, &event.event) {
                 self.emitted_events.push(EmittedEvent {
