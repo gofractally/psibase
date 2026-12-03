@@ -46,7 +46,12 @@ export type Requested = {
     from: Address;
     to: Address;
     memo: string;
-    /** Whether the asker also asked to do the like in future, and the limits it proposed. */
+    /**
+     * While pending: whether the asker also asked to do the like in future,
+     * and the limits it proposed. Once decided it is no longer what was
+     * asked: it is the permission the USER gave with the decision, with the
+     * user's limits, or nothing when none was given.
+     */
     standing?: Limits | null;
     /** Seconds since 1970. */
     made: number;
@@ -287,7 +292,8 @@ export function historyWords(ask: Requested, locale?: string): Words {
  * the one payment as it was asked.
  */
 export function standingWords(ask: Requested): Words {
-    if (!ask.standing) return [];
+    // Only while it waits is `standing` what the app asked.
+    if (!ask.standing || ask.state !== "pending") return [];
     return [
         name(asker(ask)),
         " also asked to make payments like this one without asking again. That is not given here: you approve this one payment.",
@@ -300,7 +306,7 @@ export function standingWords(ask: Requested): Words {
  * token and this destination.
  */
 export function standingOffer(ask: Asking): Words {
-    if (!ask.standing) return [];
+    if (!ask.standing || ask.state !== "pending") return [];
     const { each, total, days } = ask.standing;
     return [
         name(asker(ask)),
