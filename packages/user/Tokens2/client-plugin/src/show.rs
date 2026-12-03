@@ -735,14 +735,19 @@ pub fn route(token: u32, address: &api::Address) -> String {
 /// The type the resource service holds fuel in.
 const FUEL: u8 = 2;
 
+/// What a balance's totals are totals of, in the order they are listed
+/// (the page's words and order: ui/src/components/token-figures.tsx).
+pub const WAITING_FOR_YOU: &str = "waiting for you";
 pub const SENT_WAITING: &str = "waiting for others to accept";
 pub const KEPT_BY_OTHERS: &str = "held for you by others";
 
 /// The words of one of the user's accounts.
 ///
 /// - Their balance: the token, what can be spent, what happens to what
-///   they are sent; with it what waits for them and what they hold for
-///   others, where there is any.
+///   they are sent; with it what waits for them, where there is any, and
+///   NOTHING ELSE: what the record counts as held for others (what the
+///   user sent that waits, their own sub-accounts, anything in trust) is
+///   not said on a row.
 /// - A sub-account: its name, and whether it stays when empty.
 /// - What a keeper holds: the token, and how it comes back.
 pub struct AccountFacts<'a> {
@@ -750,14 +755,14 @@ pub struct AccountFacts<'a> {
     pub token: &'a api::TokenInfo,
     pub address: api::Address,
     pub amount: &'a str,
-    /// The balance's: `state::*`, what waits for the user of this token
-    /// (summed; empty for none), what the user holds for others.
+    /// The balance's: `state::*`, and what waits for the user of this
+    /// token (summed; empty for none): the row's `status`, and the first
+    /// of its totals.
     pub state: &'a str,
     pub waiting: &'a str,
-    pub held_for_others: &'a str,
-    /// The balance's two totals (`api::AccountRow::totals`), each summed
-    /// and empty for none: what the user sent of this token that waits
-    /// for others to accept, and what others keep of it for the user.
+    /// The balance's two other totals (`api::AccountRow::totals`), each
+    /// summed and empty for none: what the user sent of this token that
+    /// waits for others to accept, and what others keep of it for the user.
     pub sent_waiting: &'a str,
     pub kept_by_others: &'a str,
     /// A sub-account's name, and whether its tag is one.
@@ -782,10 +787,7 @@ pub fn account_row(f: AccountFacts) -> api::AccountRow {
     let (what, detail, status, actions, group, keeper) = if f.address.is_own() {
         let mut notes = Vec::new();
         if !f.waiting.is_empty() && !is_zero(f.waiting) {
-            notes.push(format!("{} waiting for you", grouped(f.waiting)));
-        }
-        if !f.held_for_others.is_empty() && !is_zero(f.held_for_others) {
-            notes.push(format!("you hold {} for others", grouped(f.held_for_others)));
+            notes.push(format!("{} {WAITING_FOR_YOU}", grouped(f.waiting)));
         }
         let mut actions = Vec::new();
         if spendable {
@@ -844,7 +846,7 @@ pub fn account_row(f: AccountFacts) -> api::AccountRow {
         (token_name.clone(), detail, status, actions, format!("Kept by {k}"), keeper)
     };
     // (The page's words, ui/src/components/token-figures.tsx on head.)
-    let totals: Vec<api::Total> = [(f.sent_waiting, SENT_WAITING), (f.kept_by_others, KEPT_BY_OTHERS)]
+    let totals: Vec<api::Total> = [(f.waiting, WAITING_FOR_YOU), (f.sent_waiting, SENT_WAITING), (f.kept_by_others, KEPT_BY_OTHERS)]
         .into_iter()
         .filter(|(amount, _)| f.address.is_own() && !amount.is_empty() && !is_zero(amount))
         .map(|(amount, what)| api::Total { figure: grouped(amount), what: what.to_string() })

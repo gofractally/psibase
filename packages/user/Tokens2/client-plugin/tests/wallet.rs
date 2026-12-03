@@ -1369,11 +1369,18 @@ fn an_empty_holding_is_listed_only_where_it_is_the_users_own_kept_sub_account_an
     // The balance's totals: what she sent that waits, and what OTHERS
     // keep for her (her own sub-account is not somebody else's keeping).
     let totals = |row: &api::AccountRow| -> Vec<(String, String)> { row.totals.iter().flatten().map(|t| (t.figure.clone(), t.what.clone())).collect() };
-    assert_eq!(totals(&rows[0]), [("3.0000".to_string(), "waiting for others to accept".to_string()), ("5.0000".to_string(), "held for you by others".to_string())]);
-    // (`status` is as it was: what waits for her, and the record's own
-    // figure of what she holds as a trustee, which counts her sub-account
-    // and what she sent that waits.)
-    assert_eq!(rows[0].shown.status, "3.0000 waiting for you · you hold 23.0000 for others");
+    assert_eq!(
+        totals(&rows[0]),
+        [
+            ("3.0000".to_string(), "waiting for you".to_string()),
+            ("3.0000".to_string(), "waiting for others to accept".to_string()),
+            ("5.0000".to_string(), "held for you by others".to_string())
+        ]
+    );
+    // `status` is what waits for her and nothing else: the record's own
+    // figure of what she holds as a trustee (23.0000: her sub-account and
+    // what she sent that waits) is not said on a row.
+    assert_eq!(rows[0].shown.status, "3.0000 waiting for you");
     assert!(rows[1..].iter().all(|r| r.totals.is_none()), "only a balance has totals");
     // Two wait for her: the banner shows the newest and counts the other.
     let home: api::Home = call("home", psio::to_pssz(&())).unwrap();
@@ -1397,7 +1404,8 @@ fn an_empty_holding_is_listed_only_where_it_is_the_users_own_kept_sub_account_an
     assert!(empty.contains(&("exchange", 16, "0.0000")) && empty.contains(&("alice", 16, "0.0000")), "both are still held, empty: {empty:?}");
     let rows = accounts();
     assert_eq!(listed(&rows), [("/token/1/alice/0".to_string(), "99.0000".to_string()), ("/token/1/alice/16/savings".to_string(), "0.0000".to_string())]);
-    assert_eq!(rows[0].totals, None, "nothing sent waits and nobody keeps anything");
+    assert_eq!(totals(&rows[0]), [("1.0000".to_string(), "waiting for you".to_string())], "one still waits for her; nothing she sent waits and nobody keeps anything");
+    assert_eq!(rows[0].shown.status, "1.0000 waiting for you");
     assert_eq!(rows[1].shown.actions.iter().map(|a| a.label.as_str()).collect::<Vec<_>>(), ["Put in"], "it is hers to put into again");
     let home: api::Home = call("home", psio::to_pssz(&())).unwrap();
     assert_eq!((home.waiting.as_str(), home.banner_more.as_deref()), ("1 transfer waiting for you", None));

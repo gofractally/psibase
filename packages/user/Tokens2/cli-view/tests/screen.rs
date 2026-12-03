@@ -528,6 +528,16 @@ fn no_names(mut asked: Vec<Envelope>) -> Option<String> {
     last
 }
 
+fn row_status(case: &serde_json::Value) -> String {
+    case["row"]["shown"]["status"].as_str().unwrap_or_default().to_string()
+}
+
+/// A case's totals, each as the view writes it: "5.0000 waiting for you".
+fn row_totals(case: &serde_json::Value) -> Vec<String> {
+    let totals = case["row"]["totals"].as_array().cloned().unwrap_or_default();
+    totals.iter().map(|t| format!("{} {}", t["figure"].as_str().unwrap(), t["what"].as_str().unwrap())).collect()
+}
+
 #[test]
 fn every_account_row_of_the_cases_is_drawn_with_all_its_words() {
     let cases = cases();
@@ -536,6 +546,17 @@ fn every_account_row_of_the_cases_is_drawn_with_all_its_words() {
             let row: api::AccountRow = of(&case["row"]);
             let screen = open_with(WIDE, &home(), vec![row], false);
             shows(&screen, case);
+            // What waits for the user is the row's `status` AND the first
+            // of a balance's totals: the line about the row says it once.
+            let status = &row_status(case);
+            if status.contains("waiting for you") {
+                assert_eq!(row_totals(case).first(), Some(status), "{case}");
+                let about: Vec<&str> = screen.lines().filter(|line| line.contains("  ·  ") && line.contains(status.as_str())).collect();
+                assert!(!about.is_empty() && about.iter().all(|line| line.matches(status.as_str()).count() == 1), "said once on a line: {about:?}");
+            }
+            // What the record counts as held for others is not said on a row.
+            assert!(!words(&screen).contains("for others to") || !row_totals(case).is_empty(), "{case}");
+            assert!(!words(&screen).contains("you hold"), "{case}");
             // Its group's heading, as the plugin words it.
             assert!(words(&screen).contains(case["group"].as_str().unwrap()), "{case}");
         });

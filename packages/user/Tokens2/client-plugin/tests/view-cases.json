@@ -135,7 +135,7 @@
       ]
     },
     {
-      "name": "a balance with something waiting and something held for others",
+      "name": "a balance with something waiting for the user",
       "list": "accounts",
       "row": {
         "token": {
@@ -166,7 +166,7 @@
           "detail": "Arrives after you accept",
           "amount": "100.0000 PSI",
           "figure": "100.0000",
-          "status": "5.0000 waiting for you · you hold 2.5000 for others",
+          "status": "5.0000 waiting for you",
           "actions": [
             {
               "label": "Send",
@@ -251,15 +251,22 @@
           ],
           "names": []
         },
-        "totals": null
+        "totals": [
+          {
+            "figure": "5.0000",
+            "what": "waiting for you"
+          }
+        ]
       },
       "group": "Yours",
       "route": "/token/1/alice/0",
       "says": [
         "100.0000",
-        "5.0000 waiting for you · you hold 2.5000 for others",
+        "5.0000 waiting for you",
         "Send",
-        "New account"
+        "New account",
+        "5.0000",
+        "waiting for you"
       ],
       "says_among_tokens": [
         "PSI"
@@ -415,7 +422,7 @@
       ]
     },
     {
-      "name": "a balance with all of it: waiting for the user, held for others, sent and waiting, kept by others",
+      "name": "a balance with all of it: waiting for the user, sent and waiting, kept by others",
       "list": "accounts",
       "row": {
         "token": {
@@ -446,7 +453,7 @@
           "detail": "Arrives after you accept",
           "amount": "100.0000 PSI",
           "figure": "100.0000",
-          "status": "5.0000 waiting for you · you hold 2.5000 for others",
+          "status": "5.0000 waiting for you",
           "actions": [
             {
               "label": "Send",
@@ -533,6 +540,10 @@
         },
         "totals": [
           {
+            "figure": "5.0000",
+            "what": "waiting for you"
+          },
+          {
             "figure": "1,000.0000",
             "what": "waiting for others to accept"
           },
@@ -546,9 +557,11 @@
       "route": "/token/1/alice/0",
       "says": [
         "100.0000",
-        "5.0000 waiting for you · you hold 2.5000 for others",
+        "5.0000 waiting for you",
         "Send",
         "New account",
+        "5.0000",
+        "waiting for you",
         "1,000.0000",
         "waiting for others to accept",
         "0.3000",

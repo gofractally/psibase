@@ -109,7 +109,7 @@ fn account(address: Address, t: &api::TokenInfo, amount: &str) -> AccountFacts<'
     // (Leaked: a test's rows live as long as the test.)
     let t: &'static api::TokenInfo = Box::leak(Box::new(t.clone()));
     let amount: &'static str = Box::leak(amount.to_string().into_boxed_str());
-    AccountFacts { me: "alice", token: t, address, amount, state: api::state::ASK, waiting: "", held_for_others: "", sent_waiting: "", kept_by_others: "", name: "", named: false, withdrawable: false, whole_only: false }
+    AccountFacts { me: "alice", token: t, address, amount, state: api::state::ASK, waiting: "", sent_waiting: "", kept_by_others: "", name: "", named: false, withdrawable: false, whole_only: false }
 }
 
 fn sub(name: &str, kind_: u8) -> Address {
@@ -133,16 +133,16 @@ fn rows() -> Vec<Value> {
     let own = Address::own("alice");
     add("a balance", show::account_row(account(own.clone(), &psi(), "1204.5000")));
     add(
-        "a balance with something waiting and something held for others",
-        show::account_row(AccountFacts { waiting: "5.0000", held_for_others: "2.5000", ..account(own.clone(), &psi(), "100.0000") }),
+        "a balance with something waiting for the user",
+        show::account_row(AccountFacts { waiting: "5.0000", ..account(own.clone(), &psi(), "100.0000") }),
     );
     add(
         "a balance of which some was sent and waits to be accepted, and some is kept by others",
         show::account_row(AccountFacts { sent_waiting: "3.0000", kept_by_others: "12.8000", ..account(own.clone(), &psi(), "100.0000") }),
     );
     add(
-        "a balance with all of it: waiting for the user, held for others, sent and waiting, kept by others",
-        show::account_row(AccountFacts { waiting: "5.0000", held_for_others: "2.5000", sent_waiting: "1000.0000", kept_by_others: "0.3000", ..account(own.clone(), &psi(), "100.0000") }),
+        "a balance with all of it: waiting for the user, sent and waiting, kept by others",
+        show::account_row(AccountFacts { waiting: "5.0000", sent_waiting: "1000.0000", kept_by_others: "0.3000", ..account(own.clone(), &psi(), "100.0000") }),
     );
     add("a token chosen to accept, none held yet", show::account_row(AccountFacts { state: api::state::ACCEPT, ..account(own.clone(), &psi(), "0.0000") }));
     add("a token without a symbol", show::account_row(account(own.clone(), &token(3, "", 0), "7")));

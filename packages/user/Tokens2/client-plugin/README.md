@@ -279,12 +279,22 @@ SAYS is answered here, so that no view computes a word. Pure functions in
   is not listed, and a token of which that is all the user has is not
   one of their tokens (`held_is_listed`, src/plugin.rs).
 - A BALANCE'S TOTALS (`AccountRow.totals`, trailing; a balance's row
-  only): what of the token is the user's and is neither in the balance
-  nor in `shown.status`, each as a figure and what it is a total of, and
-  only where there is some: "3.0000" "waiting for others to accept" (what
-  the user sent that nobody accepted yet), "12.8000" "held for you by
-  others" (what OTHERS keep for them: the user's own sub-accounts are
-  listed under "Yours" and are not counted here).
+  only): what of the token is the user's and is not in the balance, each
+  as a figure and what it is a total of, only where there is some, in
+  this order (the page's three figures): "5.0000" "waiting for you" (the
+  figure `shown.status` says as one sentence, "5.0000 waiting for you": a
+  view that shows both says it once, as cli-view does), "3.0000" "waiting
+  for others to accept" (what the user sent that nobody accepted yet),
+  "12.8000" "held for you by others" (what OTHERS keep for them: the
+  user's own sub-accounts are listed under "Yours" and are not counted
+  here).
+- A BALANCE ROW'S `status` IS WHAT WAITS FOR THE USER AND NOTHING ELSE.
+  The record's own figure of what the account holds for others (what it
+  sent that waits, its sub-accounts, anything in trust; it overlaps the
+  totals) is not said on a row, here or in the terminal: "you hold X for
+  others" is gone. The figure itself is still answered (`balances`:
+  `held_for_others`), and the page says it in one place with its
+  explanation (a token's Details).
 - BESIDE THE BANNER (`Home.banner_more`, trailing): how many transfers
   wait for the user besides the one the banner shows: "1 more is
   waiting.", "3 more are waiting."; none where the banner's is the only

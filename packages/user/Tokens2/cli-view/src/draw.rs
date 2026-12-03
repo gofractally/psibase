@@ -183,9 +183,10 @@ fn account<'a>(w: &Wallet, row: &api::AccountRow, group: bool) -> Row<'a> {
 }
 
 /// A balance's totals, each as one text: "3.0000 waiting for others to
-/// accept". (Every word is the plugin's.)
+/// accept". (Every word is the plugin's.) What waits for the user is the
+/// row's `status` too, which stands before these: it is said once.
 fn totals(row: &api::AccountRow) -> Vec<String> {
-    row.totals.iter().flatten().map(|total| format!("{} {}", total.figure, total.what)).collect()
+    row.totals.iter().flatten().map(|total| format!("{} {}", total.figure, total.what)).filter(|said| *said != row.shown.status).collect()
 }
 
 const ACCOUNT_WIDTHS: [Constraint; 4] = [Constraint::Length(20), Constraint::Fill(3), Constraint::Length(24), Constraint::Fill(4)];

@@ -1258,8 +1258,8 @@ impl Tokens2 {
             let balance = shown.balances.iter().find(|b| b.token_id == id);
             let zero = show::from_units(0, info.precision);
             let waits = show::sum(shown.pending.iter().filter(|p| p.token_id == id && p.debitor == me).map(|p| p.amount.as_str()), info.precision);
-            // The balance's two totals: what the user sent that waits, and
-            // what OTHERS keep for them (their own sub-accounts are theirs,
+            // The balance's other two totals: what the user sent that waits,
+            // and what OTHERS keep for them (their own sub-accounts are theirs,
             // listed under "Yours", and are not somebody else's keeping).
             let sent = show::sum(shown.pending.iter().filter(|p| p.token_id == id && p.creditor == me).map(|p| p.amount.as_str()), info.precision);
             let kept = show::sum(shown.held_for_me.iter().filter(|h| h.token_id == id && h.custodian != me).map(|h| h.amount.as_str()), info.precision);
@@ -1271,7 +1271,6 @@ impl Tokens2 {
                 amount: balance.map_or(&zero, |b| &b.amount),
                 state: balance.map_or(api::state::ASK, |b| state::state_name(b.state)),
                 waiting: &waits,
-                held_for_others: balance.map_or("", |b| &b.held_for_others),
                 sent_waiting: &sent,
                 kept_by_others: &kept,
                 name: "",
@@ -1303,7 +1302,6 @@ impl Tokens2 {
                     amount: &h.amount,
                     state: "",
                     waiting: "",
-                    held_for_others: "",
                     sent_waiting: "",
                     kept_by_others: "",
                     name: &name,

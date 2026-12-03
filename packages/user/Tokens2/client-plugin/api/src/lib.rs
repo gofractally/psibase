@@ -934,7 +934,8 @@ pub struct Shown {
 
 /// A total beside a balance: its figure as the token writes it, grouped
 /// ("3.0000"), and what it is a total of, to be read after the figure
-/// ("waiting for others to accept", "held for you by others").
+/// ("waiting for you", "waiting for others to accept", "held for you by
+/// others").
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Total {
     pub figure: String,
@@ -964,10 +965,12 @@ pub struct AccountRow {
     pub spendable: bool,
     pub shown: Shown,
     /// Of a BALANCE's row (the head of a token's own screen): what of the
-    /// token is the user's and is neither in the balance nor said by
-    /// `shown.status`, each shown only where there is some: what the user
-    /// sent that nobody has accepted yet, and what others keep for the
-    /// user. `None` or empty: nothing of the kind (and every other row).
+    /// token is the user's and is not in the balance, each shown only
+    /// where there is some, in this order: what waits for the user (the
+    /// figure `shown.status` says in one sentence: a view that shows both
+    /// says it once), what the user sent that nobody has accepted yet, and
+    /// what others keep for the user. `None` or empty: nothing of the kind
+    /// (and every other row).
     pub totals: Option<Vec<Total>>,
 }
 
