@@ -147,6 +147,11 @@ struct TestNode
                     psibase::test::mock_clock::now().time_since_epoch())};
          };
          node.open_consensus_record(consensusRecord);
+         // (the tests of the wait count its seconds; the time a BFT
+         // producer without a record then gives its peers to answer,
+         // blocknet.hpp _recall_answer_time, is for the tests about it)
+         node._recall_answer_time = std::chrono::milliseconds{0};
+         node._recall_sync_time   = std::chrono::milliseconds{0};
       }
       // (what psinode does with its options before it names the producer)
       if (configure)

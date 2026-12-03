@@ -293,6 +293,56 @@ class TestConsensusRecord(unittest.TestCase):
         self.assertGreater(same_chain(self, prods), start)
 
     @testutil.psinode_test
+    def test_bft_first_signature_waits_for_answers(self, cluster):
+        # A BFT producer that lost its record. When its wait is over, its
+        # first signature also waits until its peers have had ten seconds
+        # to send back what they hold of it, counted from when it asked
+        # them (as a producer of the set: here, when it started). A wait
+        # of 3 seconds is over long before that.
+        prods = cluster.complete(*testutil.generate_names(4), log_filter=DEBUG)
+        a = testutil.boot_with_producers(prods, 'bft', packages=['Minimal', 'Explorer'])
+        a.wait(new_block())
+        a.wait(irreversible(a.get_block_header()['blockNum']))
+        head = prods[0].get_block_header()
+        victim = next(p for p in prods if p.producer != head['producer'])
+        others = [p for p in prods if p is not victim]
+        kill(victim)
+        os.remove(os.path.join(victim.dir, 'consensus-record'))
+        victim.extra_args += ['--consensus-record-wait-min', '3', '--consensus-record-wait-max', '3']
+        started = time.time()
+        offset = restart(victim, others)
+        (_, wait, _) = waiting(self, victim, offset)
+        self.assertEqual(wait, 3)
+        # The wait is over, and nothing is signed or recorded yet
+        time.sleep(max(0, started + 6 - time.time()))
+        record = read_record(victim)
+        self.assertTrue(record is None or record[1] is None, record)
+        self.assertNotIn('The wait is over', read_log(victim, offset))
+        # Ten seconds after it asked, it starts its record and signs
+        deadline = started + 60
+        while time.time() < deadline:
+            record = read_record(victim)
+            if record is not None and record[1] is not None:
+                break
+            time.sleep(0.2)
+        elapsed = time.time() - started
+        print('record after %.1f s' % elapsed)
+        self.assertIsNotNone(record)
+        self.assertIsNotNone(record[1])
+        self.assertGreaterEqual(elapsed, 9.5)
+        self.assertIn('The wait is over: starting a consensus record for %s' % victim.producer, read_log(victim, offset))
+        # and takes part again: the block it last confirmed moves on
+        others[0].wait(new_block(), timeout=90)
+        target = others[0].get_block_header()['blockNum']
+        for p in prods:
+            p.wait(irreversible(target), timeout=90)
+        deadline = time.time() + 60
+        while time.time() < deadline and read_record(victim)[1]['confirmed']['blockNum'] < target:
+            time.sleep(0.5)
+        self.assertGreaterEqual(read_record(victim)[1]['confirmed']['blockNum'], target)
+        self.assertGreater(same_chain(self, prods), 0)
+
+    @testutil.psinode_test
     def test_unreadable_record(self, cluster):
         # A record that cannot be read back: the node does not start, and
         # says what the operator can do and what it risks
