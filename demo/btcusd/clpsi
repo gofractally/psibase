@@ -1,0 +1,4 @@
+#!/bin/bash
+# clpsi for the Exchange demo: a home of its own (never ~/.clpsi, which is your other demo's), on this demo's chain.
+export CLPSI_HOME=${CLPSI_HOME:-$HOME/exchange-demo/clpsi-home}
+exec "$HOME/exchange-demo/bin/clpsi" -a https://psibase.localhost:8767 --cacert "$HOME/.psibase-dev-ca/ca.pem" "$@"
