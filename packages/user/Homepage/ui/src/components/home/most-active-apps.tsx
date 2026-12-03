@@ -41,8 +41,8 @@ export const MostActiveAppsSkeleton = () => (
 );
 
 /** Services ranked by actions received across the recent block window. */
-export const MostActiveApps = () => {
-    const { data, isPending, isError } = useServiceActivity();
+export const MostActiveApps = ({ enabled = true }: { enabled?: boolean }) => {
+    const { data, isPending, isError } = useServiceActivity(enabled);
     const top = data?.services.slice(0, TOP) ?? [];
     const max = top[0]?.count ?? 0;
 

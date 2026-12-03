@@ -9,6 +9,7 @@ import { OwnedOnNetwork } from "@/components/home/owned-on-network";
 import { PassportHero } from "@/components/home/passport-hero";
 
 import { useExplorerInstalled } from "@/hooks/use-explorer-chain";
+import { usePainted } from "@/hooks/use-painted";
 
 import { useCurrentUser } from "@shared/hooks/use-current-user";
 import { cn } from "@shared/lib/utils";
@@ -19,9 +20,16 @@ const Dashboard = () => {
     const explorerInstalled = useExplorerInstalled();
     const explorerPending = explorerInstalled === undefined;
     const showExplorer = explorerInstalled !== false;
+    // The leaderboard's query is large and, sent by a legacy plugin, holds
+    // the page's thread: it starts once the hero has been painted.
+    const heroPainted = usePainted(!isPending);
     const leaderboard =
         showExplorer &&
-        (explorerPending ? <MostActiveAppsSkeleton /> : <MostActiveApps />);
+        (explorerPending ? (
+            <MostActiveAppsSkeleton />
+        ) : (
+            <MostActiveApps enabled={heroPainted} />
+        ));
 
     return (
         <div className="flex flex-col gap-8">
