@@ -62,6 +62,28 @@ namespace SystemService
          return std::ranges::all_of(value, isCookieOctet);
       }
 
+      // The form of a login token: three parts of base64url, none empty. What
+      // is not of that form is never set as a session (it could only ever be
+      // read back as "no session").
+      bool isTokenForm(std::string_view token)
+      {
+         int parts = 0;
+         while (true)
+         {
+            auto part = token.substr(0, token.find('.'));
+            if (part.empty() || !std::ranges::all_of(part, [](unsigned char c) {
+                   return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                          (c >= '0' && c <= '9') || c == '-' || c == '_';
+                }))
+               return false;
+            ++parts;
+            if (part.size() == token.size())
+               break;
+            token.remove_prefix(part.size() + 1);
+         }
+         return parts == 3;
+      }
+
       HttpHeader setCookieHeader(const std::string& name,
                                  const std::string& value,
                                  int                maxAge,
@@ -302,7 +324,7 @@ namespace SystemService
                age = age * 10 + (c - '0');
             }
             // The destination stays on this host.
-            if (!token || !isValidCookieValue(*token) || path.empty() || path[0] != '/' ||
+            if (!token || !isTokenForm(*token) || path.empty() || path[0] != '/' ||
                 path.starts_with("//") || path.find('\\') != std::string::npos ||
                 path.find_first_of("\r\n") != std::string::npos)
                return plain(HttpStatus::badRequest, "Bad sign-in request");
