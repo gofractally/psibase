@@ -273,7 +273,7 @@ def c10_browser_sign_in(t, alice):
         check(sent.returncode == 0 and 'transaction' in sent.stdout, 'a second clpsi on that home, the key locked and no passphrase given: it signs, unasked ' + sent.stderr.strip()[-120:])
         subprocess.run([t.CLPSI, 'vault', 'stop'], env=dora.env, capture_output=True)
         screen = dora.headless('until:PSI s text:alice Tab text:0.01 Tab Tab Enter until:Sent_0.01', typed=True)
-        check('Sent 0.01 PSI to alice' in screen and 'Passphrase' not in screen,
+        check('Sent 0.0100 PSI to @alice' in screen and 'Passphrase' not in screen,
               'and a terminal opened on it (the key locked again) sends without the question for a passphrase')
         # Signing out removes it; the key nobody could open any more is DELETED (no file of it is left, put aside or not).
         before = set(os.listdir(dora.home + '/keys'))

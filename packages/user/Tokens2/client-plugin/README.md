@@ -225,6 +225,39 @@ host again if none remains for the app, and succeeds.
 `sync` is `starting`, `live`, `answered` (read at a block; the node sends
 no events now; still shown) or `stale`. A failed `Request` has its kind.
 
+## Display-ready answers: the same words in every view
+
+A view (the page, the terminal) draws and sends commands; what the wallet
+SAYS is answered here, so that no view computes a word. Pure functions in
+`src/show.rs` (amounts, sentences, rows, liveness, receipts, links) and
+`src/ticket.rs` (forms); `src/plugin.rs` gathers what they are said from.
+
+| Method | Answers |
+|---|---|
+| `home()` | the head of the first screen: "3 tokens", what waits, the newest transfer to decide, the liveness line |
+| `accounts(token, page)` | the user's accounts in groups (their own: each balance, then its sub-accounts; then keeper by keeper), each with `shown` (texts, actions) and its fixed route `/token/<id>/<trustee>/<type>[/<tag>]` |
+| `waiting_rows(page, from_now_on)` | the transfers that wait, with their words and actions |
+| `activity(token, address, fuel_use, page)` | movements as sentences, of every token or one, of everything or one account, with or without the user's own fuel use |
+| `form(draft)` | what a command asks: fields (label, unit, value, placeholder, problem, choices), note, caution, problem, the button's words, `ready` |
+| `place(draft)` | does it: the form's refusal, or the existing command of that kind; a `Receipt` with `text` |
+| `amount_typed(text, token)` | an amount as typed: ".1" is "0.1", a comma only groups thousands; THE one refusal |
+| `link(route, query, root)`, `link_to(draft)`, `link_back(back, status)` | the wallet's addresses: `/send`, `/invoice`, `/deposit`, `/withdraw`, `/permission-request`, and the return-address rule |
+| `liveness()`, event `liveness_changed` | head block, when heard, live / silent / ended / snapshot, in words |
+
+- An account inside a sentence is written `@name`, and the record lists
+  those names (`names`): a view marks exactly those. A memo is a member of
+  its own, shown as written, never searched for names.
+- Every command's `Receipt` has `text`: "Sent 5.0000 PSI to @bob: applied
+  in block 12".
+- Nothing new is remembered. `Draft.from_now_on` (off unless a view sets
+  it) is the one way a form or row offers "Always accept <token>"; the
+  standing-permission methods are as they were, and no form offers one
+  unasked.
+- `tests/view-cases.json` is MADE by `tests/view_cases.rs` from these
+  functions (`TOKENS2_WRITE_VIEW_CASES=1` writes it; every run holds it
+  byte for byte). Every view's tests draw every case and must show every
+  text of its `says`.
+
 ## Not built yet
 
 - Paging toward the node for balances and escrows (the service's root
