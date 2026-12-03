@@ -30,7 +30,10 @@ DIR=${3:-$(mktemp -d /tmp/pl-chain.XXXXXX)}
 # network (passkeys, cookies, storage) is never offered to another; any
 # name under .localhost resolves to this machine.
 HOST=${PSIBASE_HOST:-psibase.localhost}
-CA=$HOME/.psibase-dev-ca
+# PSIBASE_CA: another developer CA's directory (ca.pem, ca.key). The default one signs names under
+# .localhost only; a network under another name (Safari needs one under a real public suffix, such as
+# <name>.lvh.me, which resolves to this machine: gofractally/psibase#2376) has a CA of its own.
+CA=${PSIBASE_CA:-$HOME/.psibase-dev-ca}
 CERT=${PSIBASE_TLS_CERT:-$CA/$HOST.pem}
 KEY=${PSIBASE_TLS_KEY:-$CA/$HOST.key}
 if [ ! -f "$CERT" ] || [ ! -f "$KEY" ]; then

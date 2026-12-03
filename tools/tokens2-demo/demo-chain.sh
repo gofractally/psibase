@@ -43,7 +43,7 @@ P install --package-source share/psibase/packages -y Tokens2 Www BtcWallet 2>&1 
 # as on the other local chains; otherwise the development provider stays.
 STUB=${STUB:-http://127.0.0.1:9911}
 if curl -s -m 2 -o /dev/null "$STUB/authorize"; then
-    curl -sS --cacert "$HOME/.psibase-dev-ca/ca.pem" --resolve "x-signup.$HOST:$PORT:127.0.0.1" \
+    curl -sS --cacert "${PSIBASE_CA:-$HOME/.psibase-dev-ca}/ca.pem" --resolve "x-signup.$HOST:$PORT:127.0.0.1" \
         -X PUT "https://x-signup.$HOST:$PORT/config" -H "Content-Type: application/json" -o /dev/null \
         -w "sign-up through the stand-in at $STUB: %{http_code}\n" -d @- <<JSON
 {"open":true,"sponsor":"signupsvc","dev_provider":false,"providers":[{"name":"github","label":"GitHub (local stand-in)",
