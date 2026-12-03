@@ -107,6 +107,22 @@ def restored(node, offset):
         return None
     return {'term': int(m.group(2)), 'votedFor': m.group(3), 'confirmed': m.group(4), 'prepared': m.group(5)}
 
+WAITING = re.compile(r'No consensus record for (\S+) on this chain: what it signed before, if anything, is not known\. '
+                     r'It signs nothing for another (\d+) s, until about (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) \((\d+) s after it took the name\), '
+                     r'and then starts a record\. If this producer has signed nothing that is still undecided and the node was started with this name, '
+                     r'restart it with --skip-consensus-record-wait to end the wait')
+
+def waiting(test, node, offset):
+    '''What the node said about its wait when it was last started: (the
+    seconds left, the whole wait, when it ends)'''
+    m = None
+    for m in WAITING.finditer(read_log(node, offset)):
+        pass
+    test.assertIsNotNone(m, read_log(node, offset)[-2000:])
+    test.assertEqual(m.group(1), node.producer)
+    end = datetime.strptime(m.group(3), '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc)
+    return (int(m.group(2)), int(m.group(4)), end)
+
 def height(block_id):
     return int(block_id[:8], 16)
 
@@ -294,8 +310,10 @@ class TestConsensusRecord(unittest.TestCase):
         print(output[-2000:])
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('The consensus record %s cannot be read (' % path, output)
-        self.assertIn('Otherwise move the file away and start the node: it then signs nothing for its first 30 seconds on this chain and keeps a new record. '
-                      'That is safe only if nothing this producer signed in the current term (CFT) or view (BFT) is still undecided', output)
+        self.assertIn('Otherwise move the file away and start the node: its producer then signs nothing for a time between 5 and 10 minutes, '
+                      'drawn at random, counted from the start, and then keeps a new record. The wait is there so that whatever this producer '
+                      'signed before has been decided or has timed out. Only if you know that nothing it signed in the current term (CFT) or '
+                      'view (BFT) is still undecided, you can end the wait by starting the node with --skip-consensus-record-wait.', output)
 
         # The operator moves it away: the node starts, and signs nothing
         # for 5 to 10 minutes. The warning says how long, until when, and
@@ -303,19 +321,16 @@ class TestConsensusRecord(unittest.TestCase):
         os.rename(path, path + '.unreadable')
         offset = os.path.getsize(a.logpath)
         a.start()
-        m = re.search(r'No consensus record for %s on an existing chain: what it signed before, if anything, is not known\. '
-                      r'It signs nothing for (\d+) s, until (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ), and then starts a record\. '
-                      r'If this producer has signed nothing that is still undecided, restart the node with --skip-consensus-record-wait to end the wait now'
-                      % a.producer, read_log(a, offset))
-        self.assertIsNotNone(m, read_log(a, offset)[-2000:])
-        wait = int(m.group(1))
+        (left, wait, end) = waiting(self, a, offset)
         self.assertGreaterEqual(wait, 300)
         self.assertLessEqual(wait, 600)
-        end = datetime.strptime(m.group(2), '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc)
-        self.assertLess(abs((end - datetime.now(timezone.utc)).total_seconds() - wait), 30)
+        # (it has just started)
+        self.assertGreaterEqual(left, wait - 30)
+        self.assertLess(abs((end - datetime.now(timezone.utc)).total_seconds() - left), 30)
         with self.assertRaises(TimeoutError):
             a.wait(new_block(), timeout=10)
-        self.assertIsNone(read_record(a)[1])
+        # (no record, and no file: nothing is written before the wait is over)
+        self.assertIsNone(read_record(a))
         a.shutdown()
 
         # The option is the operator's word about one start, on the command
@@ -335,7 +350,7 @@ class TestConsensusRecord(unittest.TestCase):
             print('with the option in the config file the node did not start: %s' % e)
             started = False
         if started:
-            self.assertIn('No consensus record for %s on an existing chain: what it signed before' % a.producer, read_log(a, offset))
+            self.assertIn('No consensus record for %s on this chain: what it signed before' % a.producer, read_log(a, offset))
             self.assertNotIn('was given: it signs without waiting', read_log(a, offset))
             with self.assertRaises(TimeoutError):
                 a.wait(new_block(), timeout=5)
@@ -353,7 +368,7 @@ class TestConsensusRecord(unittest.TestCase):
         a.extra_args.append('--skip-consensus-record-wait')
         offset = os.path.getsize(a.logpath)
         a.start()
-        self.assertIn('No consensus record for %s on an existing chain. --skip-consensus-record-wait was given: it signs without waiting, '
+        self.assertIn('No consensus record for %s on this chain. --skip-consensus-record-wait was given: it signs without waiting, '
                       "on its operator's word that it has signed nothing that is still undecided" % a.producer, read_log(a, offset))
         a.wait(new_block(), timeout=30)
         self.assertIsNotNone(read_record(a)[1])
@@ -366,6 +381,188 @@ class TestConsensusRecord(unittest.TestCase):
         self.assertIn('--skip-consensus-record-wait was given, but %s has a consensus record: there is no wait to skip, and the record holds' % a.producer, log)
         self.assertIsNotNone(RESTORED.search(log))
         a.wait(new_block(), timeout=30)
+
+    @testutil.psinode_test
+    def test_learned_chain_waits(self, cluster):
+        # A producer that did not boot the chain and has no record waits,
+        # whatever its directory looks like: an empty one is what a lost
+        # disk looks like. (The other tests start their nodes with the
+        # operator's override, psinode.py new_producer; this one is the
+        # test of the wait, and its second node gets none.)
+        a = cluster.make_node('a')
+        a.boot(packages=['Minimal', 'Explorer'])
+        a.wait(new_block())
+        # The node that boots a chain has its record at once, with the
+        # chain's id
+        record = read_record(a)
+        self.assertIsNotNone(record)
+        self.assertIsNotNone(record[1])
+        self.assertNotEqual(record[0], '00' * 32)
+        self.assertNotIn('No consensus record', read_log(a))
+        self.assertIn('New consensus record for a: this node has booted the chain', read_log(a))
+
+        b = cluster.make_node('b', new_producer=False)
+        self.assertIsNone(read_record(b))
+        b.connect(a)
+        b.wait(new_block())
+        (left, wait, end) = waiting(self, b, 0)
+        self.assertGreaterEqual(wait, 300)
+        self.assertLessEqual(wait, 600)
+        self.assertLessEqual(left, wait)
+        # It is not a producer, and waits all the same: what its head says
+        # about the producers is not asked. No record is written
+        self.assertIsNone(read_record(b))
+
+        # Both are made producers. Irreversibility now needs b, and so does
+        # an election: b signs nothing, and the chain stands still
+        a.set_producers([a, b], 'cft')
+        time.sleep(10)
+        stuck = a.get_block_header()['commitNum']
+        time.sleep(10)
+        self.assertLessEqual(a.get_block_header()['commitNum'], stuck + 1)
+        self.assertIsNone(read_record(b))
+        self.assertNotIn('The wait is over', read_log(b))
+
+        # Started again without the override it waits again, a new draw
+        # from this start
+        b.shutdown()
+        offset = os.path.getsize(b.logpath)
+        b.start()
+        b.connect(a)
+        (left2, wait2, _) = waiting(self, b, offset)
+        self.assertGreaterEqual(wait2, 300)
+        self.assertGreaterEqual(left2, wait2 - 30)
+        b.shutdown()
+
+        # The operator's word ends it, and the chain goes on
+        b.extra_args.append('--skip-consensus-record-wait')
+        offset = os.path.getsize(b.logpath)
+        b.start()
+        b.connect(a)
+        self.assertIn('No consensus record for b on this chain. --skip-consensus-record-wait was given', read_log(b, offset))
+        target = a.get_block_header()['blockNum'] + 2
+        a.wait(irreversible(target), timeout=120)
+        b.wait(irreversible(target), timeout=120)
+        record = read_record(b)
+        self.assertIsNotNone(record)
+        self.assertIsNotNone(record[1])
+
+    @testutil.psinode_test
+    def test_bft_snapshot_beyond_confirmed_block(self, cluster):
+        # A producer that comes back with its record and a database loaded
+        # from a snapshot that is beyond the block it last confirmed. It
+        # has no block log behind the snapshot, so it cannot look the block
+        # up. The view has not changed (it was not the leader, and three of
+        # four went on): it must prepare and commit again in that view.
+        # (bft.hpp is_confirmed_in_chain: a confirmed block at or below the
+        # last irreversible block binds nothing.)
+        from psinode import verifier_for_key_type
+        import shutil
+        prods = cluster.complete(*testutil.generate_names(4), log_filter=DEBUG)
+        a = prods[0]
+        a.boot(packages=['Minimal', 'Explorer', 'AuthSig'])
+        a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'})
+        # (snapshots are signed: the producers need keys)
+        auth = []
+        for p in prods:
+            with p.post('/native/admin/keys', service='x-admin', json={"service": verifier_for_key_type("secp256k1")}) as reply:
+                reply.raise_for_status()
+                auth.append({"name": p.producer, "auth": reply.json()[0]})
+        a.set_producers(auth, algorithm='bft')
+        a.wait(producers_are(prods), timeout=60)
+        a.push_action('transact', 'transact', 'setSnapTime', {"seconds": 3})
+        # A node that only follows: the snapshot is taken from it, so that
+        # no producer has to stop
+        s = cluster.make_node()
+        s.connect(a)
+        s.connect(prods[1])
+        a.wait(new_block())
+        a.wait(irreversible(a.get_block_header()['blockNum']), timeout=60)
+
+        head = a.get_block_header()
+        victim = next(p for p in prods if p.producer != head['producer'])
+        others = [p for p in prods if p is not victim]
+        time.sleep(1.5)
+        victim.shutdown()
+        before = read_record(victim)
+        self.assertIsNotNone(before)
+        self.assertIsNotNone(before[1])
+        confirmed = before[1]['confirmed']
+        view = before[1]['term']
+        print('%s stopped: view %d, confirmed block %d of view %d' % (victim.producer, view, confirmed['blockNum'], confirmed['term']))
+        self.assertGreater(confirmed['blockNum'], 0)
+
+        # The chain goes on without it, in the same view
+        others[0].wait(irreversible(confirmed['blockNum'] + 6), timeout=120)
+        # A snapshot beyond the block (a snapshot file is of the last
+        # state that the producers have signed)
+        for attempt in range(12):
+            s.wait(irreversible(confirmed['blockNum'] + 6), timeout=60)
+            s.shutdown()
+            snapshot = os.path.join(s.dir, 'snapshot%d' % attempt)
+            s.run_psibase(['create-snapshot', s.dir, snapshot])
+            probe = os.path.join(cluster.dir, 'probe%d' % attempt)
+            loaded = s.run_psibase(['load-snapshot', probe, snapshot], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            m = re.search(r'Head: ([0-9A-F]{64})', loaded.stdout.decode(errors='replace'))
+            self.assertIsNotNone(m, loaded.stdout.decode(errors='replace')[-500:])
+            start = height(m.group(1))
+            print('snapshot of block %d' % start)
+            if start > confirmed['blockNum']:
+                break
+            s.start()
+            s.connect(others[0])
+            s.connect(others[1])
+            time.sleep(5)
+        else:
+            self.fail('no snapshot beyond block %d' % confirmed['blockNum'])
+        # Its database is lost; its record is not
+        shutil.rmtree(os.path.join(victim.dir, 'state'))
+        victim.run_psibase(['load-snapshot', victim.dir, snapshot])
+        self.assertEqual(read_record(victim), before)
+        offset = os.path.getsize(victim.logpath)
+        victim.start()
+        for other in others:
+            victim.connect(other)
+        record = restored(victim, offset)
+        self.assertIsNotNone(record)
+        self.assertEqual(record['confirmed'], confirmed['id'])
+
+        # It confirms blocks again, and the view is the one it left
+        deadline = time.time() + 60
+        after = None
+        while time.time() < deadline:
+            after = read_record(victim)[1]
+            if after['confirmed']['blockNum'] > start:
+                break
+            time.sleep(1)
+        print('record now: %s' % after)
+        now = others[0].get_block_header()
+        self.assertGreater(after['confirmed']['blockNum'], start,
+                           'the producer signed nothing after it loaded a snapshot beyond its confirmed block (view %d, now %d)' % (view, now['term']))
+        self.assertEqual(after['confirmed']['term'], view, 'the view changed: the run shows nothing')
+        # and its peers saw it sign
+        signed = []
+        for other in others:
+            signed += re.findall(r'Received message: (?:to \S+: )?(?:prepare|commit): id=([0-9A-F]{64}) producer=%s\b' % victim.producer, read_log(other))
+        self.assertTrue(any(height(i) > start for i in signed))
+        target = others[0].get_block_header()['blockNum']
+        victim.wait(irreversible(target), timeout=60)
+
+    @testutil.psinode_test
+    def test_one_process_for_a_record(self, cluster):
+        # A second node on the same directory does not start
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer'])
+        a.wait(new_block())
+        other = os.path.join(a.dir, 'socket2')
+        args = [a.executable, a.dir, '-l', other, '-p', a.producer, '--host', a.hostname, '--host', 'psibase.localhost', '--p2p']
+        result = subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=120)
+        output = result.stderr.decode(errors='replace')
+        print(output[-1500:])
+        self.assertNotEqual(result.returncode, 0)
+        # and the first is not disturbed
+        a.wait(new_block(), timeout=30)
+        self.assertTrue(os.path.exists(os.path.join(a.dir, 'consensus-record.lock')))
 
 if __name__ == '__main__':
     testutil.main()

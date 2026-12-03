@@ -2604,19 +2604,20 @@ int main(int argc, char* argv[])
    desc.add(common_opts);
    opt = desc.add_options();
    // These should be usable on the command line and shown in help
-   // (A producer that finds no record of what it signed on an existing
-   // chain signs nothing for 5 to 10 minutes. This ends that wait. It is
-   // not an option of the config file: it is the operator's word about
-   // one start, and left in a file it would skip the wait after a record
-   // that is lost later.)
+   // (A producer that finds no record of what it signed on its chain
+   // signs nothing for 5 to 10 minutes from the start, unless this node
+   // boots the chain itself. This ends that wait, for the producer the
+   // node is started as. It is not an option of the config file: it is
+   // the operator's word about one start, and left in a file it would
+   // skip the wait after a record that is lost later.)
    bool skip_consensus_record_wait = false;
    auto add_cmdonly = [&skip_consensus_record_wait](auto& opts)
    {
       opts.add_options()("help,h", "Show this message")("version,V", "Print version information")(
           "skip-consensus-record-wait", po::bool_switch(&skip_consensus_record_wait),
-          "A producer that finds no consensus record on an existing chain signs at once instead "
-          "of waiting 5 to 10 minutes. Only if it has signed nothing that is still undecided. "
-          "Command line only");
+          "The producer this node is started as signs at once if it has no consensus record on "
+          "its chain, instead of waiting 5 to 10 minutes. Only if it has signed nothing that is "
+          "still undecided. Command line only");
    };
    add_cmdonly(desc);
    po::options_description engine_opts("Execution engine");

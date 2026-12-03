@@ -1082,14 +1082,12 @@ namespace psibase::net
          // below tries again.
          if (is_producer() && !Base::save_consensus_record())
          {
-            if (is_view_outdated())
+            // (A producer that is waiting because it has no record
+            // announces its view when the wait is over:
+            // on_record_wait_over.)
+            if (is_view_outdated() && !this->_abstain_until)
             {
-               // (A producer that is waiting because it has no record
-               // announces its view when the wait is over.)
-               if (this->_abstain_until)
-                  _sync_term_timer.expires_at(*this->_abstain_until);
-               else
-                  _sync_term_timer.expires_after(std::chrono::seconds(30));
+               _sync_term_timer.expires_after(std::chrono::seconds(30));
                _sync_term_timer.async_wait(
                    [this](const std::error_code& ec)
                    {
@@ -1133,6 +1131,22 @@ namespace psibase::net
                       }
                    }
                 });
+         }
+      }
+
+      // The wait of a producer without a record is over
+      // (blocknet::on_record_wait_over): it joins as a producer that had
+      // been away does, by announcing the view it is in. If the view is
+      // ready and it is the leader, receiving its own view change is what
+      // makes it lead (set_producer_view).
+      void on_record_wait_over()
+      {
+         Base::on_record_wait_over();
+         if (active_producers[0] && active_producers[0]->algorithm == ConsensusAlgorithm::bft &&
+             is_producer() &&
+             (_state == producer_state::follower || _state == producer_state::leader))
+         {
+            sync_current_term();
          }
       }
 
@@ -1299,7 +1313,14 @@ namespace psibase::net
             {
                if (is_leader())
                {
-                  if (is_term_ready() && !leading_forks_confirmed())
+                  // (Leading is signing: not while this producer waits
+                  // to start its record, and not if the record cannot be
+                  // written. Peers send it the view changes they hold, its
+                  // own from before a restart among them, so the view can
+                  // be ready and its own without it having signed
+                  // anything in this life.)
+                  if (is_term_ready() && !leading_forks_confirmed() &&
+                      Base::save_consensus_record())
                   {
                      _state = producer_state::leader;
 
@@ -1381,31 +1402,45 @@ namespace psibase::net
          }
       }
 
-      // Whether the block this producer last confirmed (C) is in its chain:
-      // among the blocks from the last irreversible one to the head
-      // (in_best_chain), or an ancestor of the last irreversible block
-      // (in_irreversible_chain). The second case is what a producer needs
-      // that was restarted: the block of its record can have become
-      // irreversible while it was away, and is then behind the blocks that
-      // in_best_chain knows.
+      // Whether the block this producer last confirmed (C) cannot be in
+      // conflict with a block of its best chain: C is in the best chain
+      // (among the blocks from the last irreversible one, L, to the head),
+      // or C is not above L.
       //
-      // Why the second case admits nothing that the rule forbids. The rule
-      // (is_forbidden_fork) forbids signing for a block S that is not on
-      // one chain with C, unless S is of a later view than C. It lets S
-      // pass without looking at the view only if S is in the best chain
-      // and C is in this producer's chain. The best chain is one chain that
-      // starts at the last irreversible block L. If C is an ancestor of L,
-      // then L descends from C, S descends from L (or is L), so S descends
-      // from C: S and C are on one chain, which is the very thing the first
-      // case establishes. Nothing is assumed about C being irreversible
-      // "somewhere": the test is that C is the block at its height on L's
-      // own chain, read from L's own state. If that cannot be read (C is
-      // behind a snapshot, or on another fork), the answer is no and the
-      // view rule decides, as before.
+      // The rule (is_forbidden_fork) forbids signing for a block S that is
+      // not on one chain with C, unless S is of a later view than C: C may
+      // have been committed with this producer's signature, and S must not
+      // be committed beside it. It lets S pass without looking at the view
+      // only if S is in the best chain and this function says yes.
+      //
+      // The first case: S and C are both in the best chain, one chain.
+      //
+      // The second case, C at or below the height of L. S is in the best
+      // chain, so S descends from L (or is L). Either C is the block at
+      // its height on L's chain; then S descends from C and they are on
+      // one chain, as in the first case. Or C is not on L's chain; then C
+      // conflicts with L, which is irreversible: a threshold of producers
+      // has committed L, so no threshold has committed C or ever will,
+      // unless more than a third of them signed both, and then safety was
+      // lost before this producer signs anything here. Either way signing
+      // for S puts nothing beside C that was not there: the promise about
+      // C is void once the chain is irreversible at C's height.
+      //
+      // Which of the two holds is deliberately not looked up. It cannot
+      // always be: a producer that loaded a snapshot beyond C has no block
+      // log behind the snapshot, and one that was restored has none of
+      // another fork. An earlier version looked C up in the log of L's
+      // state and answered no when it could not; such a producer then
+      // signed nothing for any block of C's view, and in a network where
+      // nothing forces a view change that is for good.
+      //
+      // (A producer whose database is behind its record, with C above its
+      // L, is still held: that is what keeps a leader that lost its own
+      // block from producing a second one in the view.)
       bool is_confirmed_in_chain()
       {
          auto confirmed = orderToXid(best_confirm);
-         return chain().in_best_chain(confirmed) || chain().in_irreversible_chain(confirmed);
+         return chain().in_best_chain(confirmed) || confirmed.num() <= chain().commit_index();
       }
 
       bool is_forbidden_fork(const BlockHeaderState* state)
