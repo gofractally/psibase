@@ -595,7 +595,7 @@ pub fn thread_options() -> OptionsDescription {
     );
     add(
         "query-inline-budget",
-        with_default(value("microseconds", validate_u64), "2000", "2000"),
+        with_default(value("microseconds", validate_u64), "4000", "4000"),
         "How long a query may run on the thread that holds its connection (service-threads). A query that is cut off there runs again on a query thread; a request that says how long it may take (the header Psibase-Query-Budget, in milliseconds) goes to a query thread at once if that is longer, and is cut off at what it said (at most http-timeout)",
     );
     add(
@@ -800,7 +800,7 @@ impl Default for ThreadOptions {
     fn default() -> Self {
         ThreadOptions {
             query_threads: 2,
-            query_inline_budget_us: 2000,
+            query_inline_budget_us: 4000,
             query_queue_size: 64,
             node_queue_size: 1024,
             connection_idle_buffer: 0,
@@ -1402,7 +1402,7 @@ mod tests {
             o.rust.threads,
             ThreadOptions {
                 query_threads: 2,
-                query_inline_budget_us: 2000,
+                query_inline_budget_us: 4000,
                 query_queue_size: 64,
                 node_queue_size: 1024,
                 connection_idle_buffer: 0,

@@ -986,7 +986,8 @@ tail taken back after a failed one, the control records).
     who expects that many stalled sockets sets 8 kB: 0.8 GB, at the price
     of more frames per large block.) Phase 2 sets and reports the send and
     receive buffer sizes of every connection already (options
-    `http-send-buffer` / `http-recv-buffer`; "Phase 2 as built").
+    `connection-send-buffer` / `connection-recv-buffer`; "Phase 2 as
+    built").
   * **A write that cannot be completed** (the kernel buffer is full) means
     the reader is behind by its whole allowance: by the owner's rule
     ("dropping any socket that would cause our memory demands to grow") the
@@ -1286,4 +1287,218 @@ From the brief and the owner's additions during phase 0:
    shutdown; and the stand-in for event delay: the longest time a service
    thread is away from its loop, with and without the workers.
 
-None of this is built. `PROGRESS.md` has the order of work.
+Built in phase 2: next section. `PROGRESS.md` has the state.
+
+## Phase 2 as built (T32; branch `rust-node-threads2`, 2026-12-03)
+
+Files: `src/threads.rs` (the two kinds of thread, a thread's equipment
+`LocalExec`, the workers, the counters), `src/server.rs` (service threads,
+the acceptor, connections), `src/ring.rs` (the queue between two threads),
+`src/node.rs` (`Node::new_thread`, the replies of the node thread);
+`../psinode-native/src/budget.rs` (the time budget), `db.rs` and
+`socket.rs` (what a thread that is not the writer keeps to itself),
+`vm_engine.rs` (modules loaded once per process);
+`../psinode-vm/src/{runtime,cache}.rs` (one interrupt flag for all the
+instances of a thread; a tick of every engine);
+`../psinode-options/src/options.rs` (`thread_options`).
+
+### Where a request runs
+
+```
+            accept                               reply (ring)
+ acceptor ----ring----> service thread i <---------------------- query worker j
+ (or the thread's        |  one task per connection                ^
+  own listener,          |  inline run: budget = min(hint, inline) |
+  SO_REUSEPORT)          |-- hint > inline budget, or cut off -----+   (ring, 503 if full)
+                         |   without a hint, or a module to load
+                         |-- /native/, Upgrade, POST /push_transaction,
+                         |   or a run that ended "needs the node thread"
+                         v                       reply (ring)
+                    node thread (its job queue; at most node-queue-size per service thread, else 503)
+```
+
+1. **Inline** (`Svc::serve`, `LocalExec::run`): `handle_request` exactly as
+   the node thread runs it, on the thread's own node view
+   (`Node::new_thread`): the published head through the thread's reader,
+   a `SystemContext` and module cache of its own, a socket set of its own.
+   The reply is held back until the run has ended and the result is one of
+   `Reply`, `NeedsNode`, `TimedOut`, `Elsewhere`.
+2. **What stays in the thread.** `temporary` is a `storage::Delta` of the
+   `Database` with a mark per section level (the thread's session cannot
+   write a tree). The row of the request's socket is in a `Delta` of the
+   thread's database handle, merged under the thread's reads of
+   `nativeSession` and gone when the socket is removed. Socket numbers come
+   from the thread's block (`thread_socket_base`: thread *n* gives
+   `n << 20` upwards; the node's own set stays the lowest free number).
+   Socket flag changes of a section are applied to the thread's own socket
+   at the commit, without a publication. Changes of the chain's state are
+   kept aside as on any thread and dropped with the context.
+3. **What ends the local run** ("needs the node thread",
+   `SharedDatabase::set_needs_node`): a write of a node-local row (in a
+   section or direct), `socketSend` / `socketSetFlags` to a number that is
+   not in the thread's set, `socketOpen`, a peer connection, a reply that
+   upgrades to a WebSocket, making trees of chain changes. Each fails at
+   that point, before anything left the thread; the request then goes to
+   the node thread whole. A request that produced no reply and no failure
+   goes there too.
+4. **The budget** (`psinode_native::budget`): one clock thread looks at
+   every thread's deadline once a tick (an eighth of the inline budget,
+   between 50 microseconds and 1 ms) and cuts a run off by raising the
+   thread's flag, which is the interrupt flag of every instance the thread
+   makes, and ticking the engines. No registration per run, no list of
+   instances, no lock: two stores to a line of the thread's own per run.
+   Loading or compiling a module is taken off the clock, as the watchdog's
+   `BillingPause`.
+5. **The hint**: request header `Psibase-Query-Budget: <milliseconds>`
+   (decimal; a value that is not a positive number is no hint). **New with
+   this node; the C++ node enforces nothing and passes the header to the
+   service like any other, as this node does too.** At or under the inline
+   budget: inline, cut off at the hint, and the timeout is the answer.
+   Above it: straight to a worker, cut off at min(hint, `http-timeout`).
+   No hint: the inline budget; a run cut off there runs again on a worker
+   (a restart, counted) with `http-timeout` as its limit (no limit if the
+   node has none: `http-timeout` unset). **Over a WebSocket** nothing is
+   possible without changing services: a message is opaque bytes for
+   `x-http::recv`, which is the node thread's in this phase; a budget
+   would have to be a field of the services' own message format. (What
+   the node could do alone is give every `recv` run the inline budget and
+   restart it on a worker; that waits for WebSockets to leave the node
+   thread, phase 4.)
+6. **The timeout answer** is what a failed `serve` answers anywhere in this
+   node: `500`, `text/html`, body `transaction timed out` (the text of
+   `TimeoutException`). The connection stays usable; the thread serves the
+   next request.
+7. **Modules** are loaded once per process (`vm_engine::loaded`, a map
+   behind a mutex that a thread takes only when its own cache misses) and
+   never on a service thread when there are workers: a run that meets a
+   module nobody has loaded ends `Elsewhere` and runs on a worker, which
+   loads it for every thread. (Measured before this was added: the first
+   request on each service thread was away from its loop for 24 to 125 ms
+   loading `x-http` and the services behind it.)
+8. **Query workers** (`threads::worker`): plain threads, no runtime. Each
+   has one ring from every service thread and one back; it takes one query
+   from each ring in turn, runs it with `LocalExec::run` under the limit it
+   came with, pushes the result (with the request itself, which is the
+   owning thread's memory and, for "needs the node thread", goes on from
+   there) and wakes the service thread. With nothing to do it parks; a
+   service thread unparks it only if it is parked (one load).
+9. **The node thread** gets a request as a job, as before. The reply comes
+   back through a ring per service thread (`Node::thread_reply`); a reply
+   closure that is dropped without a call closes the connection.
+
+### Queues, and what happens when one is full
+
+| From, to | What | Bound | Full |
+|---|---|---|---|
+| acceptor to service thread | accepted descriptors | ring, 1,024 per thread | the next thread is tried; if none has room the connection is closed and counted |
+| service thread to worker | a query (`WorkItem`) | ring, `query-queue-size` per pair | the next worker is tried; if none has room: `503`, `Retry-After: 1` |
+| worker to service thread | the result (`WorkDone`) | ring, same size | the worker waits for the service thread (which never waits for a worker) |
+| service thread to node thread | a job | at most `node-queue-size` of a thread's requests unanswered | `503`, `Retry-After: 1` |
+| node thread to service thread | the reply | ring, `node-queue-size` | cannot be: the thread counts what it has there |
+
+`ring.rs`: single producer, single consumer, the slots one allocation made
+at start, each side's position alone in a 128-byte line, no allocation and
+no lock or system call per operation; `tests/ring.rs` is its stress test
+(20 million values through capacities 1 to 1,024 in a release build, each
+checked for order, content and exactly one drop). **Chosen over
+`std::sync::mpsc::sync_channel`** because the brief's condition for the
+latter (show from its implementation in this machine's toolchain that a
+send and a receive neither allocate nor lock) cannot be met here: stable
+1.100.0 is installed without the standard library's source.
+
+**Judgment call, recorded:** the direction service thread to node thread is
+not a ring. It is the node's existing job queue (`Executor::post`: a boxed
+closure into the loop's channel), bounded by the count above. A ring there
+needs the node loop to scan a ring per thread and replaces the `Executor`
+interface that WebSockets, outgoing connections and the HTTP crate's own
+test loop also use; phase 3 (pushed transactions through a ring, with the
+version they were read at) is where that pays. A request for the node
+thread therefore costs one allocation (the job) and whatever the channel
+does, as before phase 2; nothing can grow beyond the bound.
+
+**Wake-ups.** A service thread is woken through a
+`futures_util::task::AtomicWaker` registered by the thread's root future
+(the future of `block_on`): waking it is a flag and an unpark of the
+runtime's driver (one `kevent` when the thread sleeps), no mutex, no queue
+of tokio's. Workers and the budget clock park (`std::thread::park`: a
+dispatch semaphore on macOS) and are unparked only when they are parked.
+
+### A connection (`server.rs`)
+
+* One task of its thread, and an entry in the thread's table (`Conns`):
+  generation, waker, idle deadline, the delivery it waits for. A reply
+  from another thread names the connection by index and generation; one
+  for a connection that has gone is dropped.
+* **No timer per connection**: the thread's one timer looks at a dense
+  array of deadlines every 50 ms (`TICK`). (tokio's timer wheel takes its
+  driver's mutex for every `sleep` that is created or reset: two per
+  request before.) An idle timeout is therefore up to 50 ms late.
+* **No watch channel on the request path**: a connection reads its
+  thread's copy of the server's state (a `Cell`), which the thread's loop
+  refreshes when it is woken. (`watch::Receiver::borrow` takes a read lock;
+  it was taken twice per request before.) WebSockets and outgoing
+  connections still wait on the watch channel.
+* **No buffer while idle**: the read buffer is taken from the thread's pool
+  when the connection is polled for bytes and given back at once if none
+  came (`Svc::poll_fill`), and after a request unless the client pipelined
+  (`connection-idle-buffer` lets a connection keep a small one).
+* `SO_SNDBUF` / `SO_RCVBUF` are set on every accepted connection
+  (`connection-send-buffer`, default 65,536; `connection-recv-buffer`,
+  default 16,384; 0 leaves the system's). The kernel allocates buffer
+  memory for bytes in flight, so an idle connection costs none of it; the
+  sizes are the bound on what a stalled one can hold: at the defaults
+  about 82 kB, so **164 MB at 2,000 and 8.2 GB at 100,000 if every
+  connection stalls with both buffers full**. (Request bodies up to
+  `max_request_size` flow through the 16 kB window; replies larger than
+  the send buffer are written in several writes.) For the WebSockets of
+  phase 4 the send buffer becomes the per-socket allowance described
+  above, at 16 kB.
+* **A WebSocket** becomes a task of its own at the upgrade and the
+  request's task ends. The library's read buffer is `connection-idle-buffer`
+  (at least 256 bytes) instead of its default 128 KiB; the commands of the
+  node thread for the connection are a queue that holds nothing when empty
+  (`websocket::Commands`) instead of a tokio channel (2.3 kB at creation).
+  WebSocket messages stay jobs of the node thread through `Executor::post`
+  (one message per socket at a time, so at most a few jobs per socket).
+
+### Transport seam (QUIC later; not implemented)
+
+A connection is `BoxStream` (bytes both ways, in order) and a `Peer`;
+`session(svc, stream, peer)` is everything above the transport. A
+transport with several streams per connection gives each request stream to
+`session` as its own `BoxStream`; the thread table, the budget, the rings
+and the reply path do not know what carried the bytes. What QUIC adds
+below that line: the endpoint's UDP socket per service thread (the same
+ownership rule: a connection id routes to the thread that accepted it),
+its timers in the thread's timer, and flow-control credit in place of
+`SO_RCVBUF`.
+
+### Thread-shared types a request touches on the inline path
+
+| Type | What the request does | Lock |
+|---|---|---|
+| `Published<ConstRevisionPtr>`, `Published<IndependentRevision>` | one load of the version each time the head or the node-local databases are read; the thread's copy when it changed | none |
+| psitri trees of the revision | read through the thread's own handles and read session | none of ours; inside psitri: measured below |
+| `budget::ThreadBudget` (the thread's line) | two stores per run; the clock reads it once a tick | none |
+| `ThreadStats` (the thread's block, 128-byte aligned) | plain load and store by its owner | none |
+| `Limits` (`idle_timeout_us`, `shutdown`) | relaxed loads | none |
+| `Shared::stop_flag` | not read per request (the thread's `Cell` copy is) | none |
+| the engines, compiled modules (`Arc`) | instantiation from the thread's cache | the engine's own: measured below |
+| the logger | one record per request at `info` ("x-http::serve succeeded"), written after the run | the logger's mutex, once per record |
+| rings, `AtomicWaker` | not touched by an inline request | none |
+
+### False sharing
+
+Everything a thread writes per request is the thread's own heap (`Rc`,
+`Cell`, its `Vec`s: allocated by the thread, referenced by nobody else) or
+one of these, each alone in 128-byte-aligned memory: `ThreadStats` (inside
+`ThreadShared` / `WorkerShared`, after the fields other threads write),
+`budget::Line` (the deadline), a reader's slot of each published value
+(phase 1), each ring's `head` and `tail`. Counters are per thread and
+summed on read (`ServerStats` is now such a sum; it was five atomics every
+connection wrote). Two exceptions, both written only by their owner:
+the thread's interrupt flag is an `Arc<AtomicBool>` (the engine's type),
+whose reference count the owner changes at every instantiation and whose
+24-byte allocation is not aligned; and a ring's slots, which are the
+hand-over itself.
+

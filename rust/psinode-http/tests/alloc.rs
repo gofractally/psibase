@@ -52,6 +52,11 @@ static COUNTS: [Slot; SLOTS] = [EMPTY; SLOTS];
 static NEXT_SLOT: AtomicUsize = AtomicUsize::new(0);
 static TRACING: AtomicBool = AtomicBool::new(false);
 static SITES: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
+/// With `TRACING`: every allocation that has not been freed, by address:
+/// its site and size (what is still here at the end of a window is what
+/// the window's connections hold).
+static LIVE: Mutex<Option<HashMap<usize, (String, usize)>>> = Mutex::new(None);
+static TRACK_LIVE: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static SLOT: Cell<usize> = const { Cell::new(usize::MAX) };
@@ -70,7 +75,19 @@ fn slot() -> usize {
 
 struct Counting;
 
-fn site() {
+fn forget(ptr: *mut u8) {
+    if !TRACK_LIVE.load(Ordering::Relaxed) || IN_TRACE.with(|t| t.replace(true)) {
+        return;
+    }
+    if let Ok(mut live) = LIVE.lock() {
+        if let Some(live) = live.as_mut() {
+            live.remove(&(ptr as usize));
+        }
+    }
+    IN_TRACE.with(|t| t.set(false));
+}
+
+fn site(ptr: *mut u8, size: usize) {
     if !TRACING.load(Ordering::Relaxed) || NOT_TRACED.with(|n| n.get()) || IN_TRACE.with(|t| t.replace(true)) {
         return;
     }
@@ -96,7 +113,11 @@ fn site() {
         }
     }
     let key = found.unwrap_or_else(|| "(elsewhere)".to_string());
-    if let Ok(mut sites) = SITES.lock() {
+    if TRACK_LIVE.load(Ordering::Relaxed) {
+        if let Ok(mut live) = LIVE.lock() {
+            live.get_or_insert_with(HashMap::new).insert(ptr as usize, (key, size));
+        }
+    } else if let Ok(mut sites) = SITES.lock() {
         *sites.get_or_insert_with(HashMap::new).entry(key).or_insert(0) += 1;
     }
     IN_TRACE.with(|t| t.set(false));
@@ -109,12 +130,14 @@ unsafe impl GlobalAlloc for Counting {
         let s = &COUNTS[slot()];
         s.allocations.fetch_add(1, Ordering::Relaxed);
         s.live_bytes.fetch_add(layout.size() as i64, Ordering::Relaxed);
-        site();
         // SAFETY: the caller's contract is the system allocator's.
-        unsafe { System.alloc(layout) }
+        let ptr = unsafe { System.alloc(layout) };
+        site(ptr, layout.size());
+        ptr
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         COUNTS[slot()].live_bytes.fetch_sub(layout.size() as i64, Ordering::Relaxed);
+        forget(ptr);
         // SAFETY: as above.
         unsafe { System.dealloc(ptr, layout) }
     }
@@ -123,9 +146,11 @@ unsafe impl GlobalAlloc for Counting {
         s.allocations.fetch_add(1, Ordering::Relaxed);
         s.live_bytes
             .fetch_add(new_size as i64 - layout.size() as i64, Ordering::Relaxed);
-        site();
+        forget(ptr);
         // SAFETY: as above.
-        unsafe { System.realloc(ptr, layout, new_size) }
+        let ptr = unsafe { System.realloc(ptr, layout, new_size) };
+        site(ptr, new_size);
+        ptr
     }
 }
 
@@ -160,8 +185,197 @@ fn window(node: &TestNode, stream: &mut std::os::unix::net::UnixStream, count: u
         .collect()
 }
 
+/// The tests of this file count what other threads allocate: one at a time.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+/// Bytes allocated and not freed, by every thread but this one.
+fn held_by_others() -> i64 {
+    let mine = slot();
+    snapshot().iter().enumerate().filter(|(i, _)| *i != mine).map(|(_, s)| s.1).sum()
+}
+
+/// Plan T32, requirement 5: what a connection that is doing nothing holds
+/// in user space. (The kernel's socket buffers are not in this number;
+/// `NOTES.md` has the resident memory of the node at 2,000 and 100,000
+/// sockets.)
+#[test]
+fn an_idle_connection_holds_a_small_fixed_amount() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    NOT_TRACED.with(|n| n.set(true));
+    let Some(node) = TestNode::start(
+        "idle",
+        Setup {
+            args: &["--query-inline-budget", "30000000"],
+            service_threads: Some(1),
+            ..Setup::default()
+        },
+    ) else {
+        return;
+    };
+    const N: usize = 400;
+    let request = get("x-admin", "/common/rootdomain");
+    let settle = || std::thread::sleep(std::time::Duration::from_millis(400));
+    // Warm-up: the same number of connections once, so that the thread's
+    // table, its buffer pool and tokio's own slabs have their size.
+    let open = |count: usize| -> Vec<std::os::unix::net::UnixStream> {
+        (0..count)
+            .map(|_| {
+                let mut stream = node.connect();
+                stream.write_all(&request).unwrap();
+                assert_eq!(read_reply(&mut stream).unwrap().status, 200);
+                stream
+            })
+            .collect()
+    };
+    drop(open(N));
+    node.eventually("the warm-up connections are closed", || node.stats.open.load(Ordering::Relaxed) == 0);
+    settle();
+    let before = held_by_others();
+    let connections = open(N);
+    settle();
+    let held = held_by_others() - before;
+    let per_connection = held as f64 / N as f64;
+    println!("an idle keep-alive HTTP connection holds {per_connection:.0} bytes ({held} bytes for {N})");
+    drop(connections);
+    node.eventually("the connections are closed", || node.stats.open.load(Ordering::Relaxed) == 0);
+    settle();
+    let after = held_by_others() - before;
+    println!("after they closed: {after} bytes more than before they were opened");
+    // No read buffer (16 kB before phase 2), no timer entry: the task,
+    // the stream's registration and its entry in the thread's table.
+    assert!(per_connection < IDLE_HTTP_BYTES, "{per_connection} bytes per idle connection");
+    assert!(after < 16 * 1024, "{after} bytes kept after {N} connections closed");
+}
+
+/// The ceiling of the test above: the measured amount and a margin.
+const IDLE_HTTP_BYTES: f64 = 2048.0;
+
+/// The same for a WebSocket a service holds (the echo service of the C++
+/// test packages, installed as `tests/websocket.rs` installs it). Here
+/// the node thread holds part of it: the socket object, its place in the
+/// socket set, and the channel to the connection.
+#[test]
+fn an_idle_websocket_holds_a_small_fixed_amount() {
+    use std::io::Read;
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    NOT_TRACED.with(|n| n.set(true));
+    let Some(package) = support::prefix().map(|p| p.join("test-packages/WSEcho.psi")).filter(|p| p.exists()) else {
+        eprintln!("SKIPPED: no test-packages/WSEcho.psi");
+        return;
+    };
+    let Some(node) = TestNode::start("idle-ws", Setup { service_threads: Some(1), ..Setup::default() }) else {
+        return;
+    };
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(&package).unwrap()).unwrap();
+    let mut read = |name: &str| {
+        let mut out = Vec::new();
+        archive.by_name(name).unwrap().read_to_end(&mut out).unwrap();
+        out
+    };
+    let code = read("service/x-echo.wasm");
+    let info: serde_json::Value = serde_json::from_slice(&read("service/x-echo.json")).unwrap();
+    if let Some(server) = info["server"].as_str() {
+        let body = format!(r#"{{"service":"x-echo","server":"{server}"}}"#);
+        let reply = node
+            .exchange(&support::post("x-http", "/register_server", "application/json", body.as_bytes()))
+            .unwrap();
+        assert_eq!(reply.status, 200, "{}", reply.text());
+    }
+    let flags: Vec<String> = info["flags"]
+        .as_array()
+        .map(|f| f.iter().map(|f| format!("{}=1", f.as_str().unwrap())).collect())
+        .unwrap_or_default();
+    let query = if flags.is_empty() { String::new() } else { format!("?{}", flags.join("&")) };
+    let mut raw = format!(
+        "PUT /services/x-echo{query} HTTP/1.1\r\nHost: x-admin.{}\r\nContent-Type: application/wasm\r\nContent-Length: {}\r\n\r\n",
+        support::ROOT,
+        code.len()
+    )
+    .into_bytes();
+    raw.extend_from_slice(&code);
+    assert_eq!(node.exchange(&raw).unwrap().status, 200);
+
+    let open = |count: usize| -> Vec<std::os::unix::net::UnixStream> {
+        (0..count)
+            .map(|_| {
+                let mut stream = node.connect();
+                stream
+                    .write_all(
+                        format!(
+                            "GET /echo HTTP/1.1\r\nHost: x-echo.{}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+                             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+                            support::ROOT
+                        )
+                        .as_bytes(),
+                    )
+                    .unwrap();
+                // The handshake reply: to the empty line.
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    stream.read_exact(&mut byte).unwrap();
+                    head.push(byte[0]);
+                }
+                assert!(head.starts_with(b"HTTP/1.1 101"), "{}", String::from_utf8_lossy(&head));
+                // One masked text message, echoed: the socket has been
+                // through its whole path once.
+                stream.write_all(&[0x81, 0x82, 1, 2, 3, 4, b'h' ^ 1, b'i' ^ 2]).unwrap();
+                let mut echo = [0u8; 4];
+                stream.read_exact(&mut echo).unwrap();
+                assert_eq!(&echo, &[0x81, 2, b'h', b'i']);
+                stream
+            })
+            .collect()
+    };
+    const N: usize = 300;
+    let settle = || std::thread::sleep(std::time::Duration::from_millis(500));
+    drop(open(N));
+    node.eventually("the warm-up sockets are closed", || node.stats.open.load(Ordering::Relaxed) == 0);
+    node.eventually("and removed", || node.sockets() == (1, 1));
+    settle();
+    let before = held_by_others();
+    let sockets = open(N);
+    settle();
+    let held = held_by_others() - before;
+    let per_socket = held as f64 / N as f64;
+    println!("an idle WebSocket holds {per_socket:.0} bytes ({held} bytes for {N})");
+    drop(sockets);
+    node.eventually("the sockets are closed", || node.stats.open.load(Ordering::Relaxed) == 0);
+    node.eventually("and removed", || node.sockets() == (1, 1));
+    settle();
+    println!("after they closed: {} bytes more than before", held_by_others() - before);
+    // Where it is: every allocation of 20 more sockets that is still
+    // there while they are idle.
+    TRACK_LIVE.store(true, Ordering::SeqCst);
+    TRACING.store(true, Ordering::SeqCst);
+    let traced = open(20);
+    settle();
+    TRACING.store(false, Ordering::SeqCst);
+    let live = LIVE.lock().unwrap().take().unwrap_or_default();
+    TRACK_LIVE.store(false, Ordering::SeqCst);
+    let mut by_site: HashMap<String, (usize, usize)> = HashMap::new();
+    for (site, size) in live.into_values() {
+        let entry = by_site.entry(site).or_insert((0, 0));
+        entry.0 += 1;
+        entry.1 += size;
+    }
+    let mut by_site: Vec<_> = by_site.into_iter().collect();
+    by_site.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
+    println!("held per idle WebSocket, by the site that allocated it (bytes, allocations; over 20 sockets):");
+    for (site, (count, bytes)) in &by_site {
+        println!("  {:8.0} {:6.2}  {site}", *bytes as f64 / 20.0, *count as f64 / 20.0);
+    }
+    drop(traced);
+    assert!(per_socket < IDLE_WEBSOCKET_BYTES, "{per_socket} bytes per idle WebSocket");
+}
+
+/// Measured, with a margin. (Before phase 2: about 133,000, of which
+/// 131,072 were the library's read buffer.)
+const IDLE_WEBSOCKET_BYTES: f64 = 3072.0;
+
 #[test]
 fn an_inline_query_allocates_a_bounded_number_of_times_and_nothing_accumulates() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     NOT_TRACED.with(|n| n.set(true));
     let Some(node) = TestNode::start(
         "alloc",

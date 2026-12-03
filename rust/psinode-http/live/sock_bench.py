@@ -250,6 +250,21 @@ class SockBench(tps_bench.Bench):
             out['%s_executed_by_thread' % kind] = [t['executed'] - s['executed'] for t, s in zip(x, b)]
         return out
 
+    @staticmethod
+    def lock_counts():
+        """count_locks.c: {thread name: (locks, allocations)}, or None."""
+        path = os.environ.get('COUNT_LOCKS_FILE')
+        if not path or not os.path.exists(path):
+            return None
+        out = {}
+        with open(path) as f:
+            for line in f:
+                part = line.split()
+                if part and part[0] == 'thread' and len(part) == 6:
+                    locks, allocs = out.get(part[1], (0, 0))
+                    out[part[1]] = (locks + int(part[3]), allocs + int(part[5]))
+        return out
+
     def gets(self, node, kind, connections, header=None):
         a = self.args
         extra = ['--mode', 'get', '--connections', str(connections), '--seconds', str(a.get_seconds), '--warmup', '2']
@@ -261,8 +276,27 @@ class SockBench(tps_bench.Bench):
         if header:
             extra += ['--header', header]
         before = self.threads(node)
+        time.sleep(0.6 if self.lock_counts() else 0)
+        locks_before = self.lock_counts()
         result = self.windowed(node, lambda: self.sockload(node, extra, a.get_seconds + 2))
+        time.sleep(0.6 if locks_before else 0)
+        locks_after = self.lock_counts()
         result['threads'] = self.thread_delta(before, self.threads(node))
+        if locks_before and locks_after and result['threads']:
+            # Per request the service threads executed: mutex acquisitions
+            # and allocations of each kind of thread over the window (the
+            # warm-up's requests are in both numbers).
+            n = max(1, result['threads']['service_executed'])
+            groups = {}
+            for name, (locks, allocs) in locks_after.items():
+                b = locks_before.get(name, (0, 0))
+                group = name.rstrip('0123456789').rstrip('-') or name
+                g = groups.setdefault(group, [0, 0])
+                g[0] += locks - b[0]
+                g[1] += allocs - b[1]
+            result['locks'] = {g: {'locks': v[0], 'allocs': v[1], 'locks_per_request': round(v[0] / n, 3),
+                                   'allocs_per_request': round(v[1] / n, 2)} for g, v in groups.items() if v[0] or v[1]}
+            self.note('  per request executed (%d): %s' % (n, json.dumps(result['locks'])))
         if result['threads']:
             t = result['threads']
             self.note('  threads: service executed %s (by thread %s), to worker %d, to node %d, needs node %d, restarts %d, timeouts %d, busy %d; longest away %.0f us; worker executed %d; node thread: %d requests, %d locked sections, %d publications'

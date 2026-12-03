@@ -117,7 +117,7 @@ impl Default for ThreadsConfig {
         ThreadsConfig {
             service_threads: 1,
             query_workers: 2,
-            inline_budget: Duration::from_millis(2),
+            inline_budget: Duration::from_millis(4),
             worker_queue: 64,
             node_queue: 1024,
             idle_buffer: 0,

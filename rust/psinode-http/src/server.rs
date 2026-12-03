@@ -1448,13 +1448,21 @@ async fn session(svc: Rc<Svc>, mut stream: BoxStream, peer: Peer) {
                         .post(Box::new(move |node| websocket::on_closed(node, key)));
                     return;
                 }
-                // The WebSocket is a future of its own (its state is not
-                // part of every HTTP connection's task); the connection
-                // stays counted as open.
+                // The WebSocket is a task of its own, and this one ends:
+                // what a request's connection keeps (the reader, the
+                // handshake reply) is not kept by every idle WebSocket.
+                // The connection stays counted as open.
+                drop(bytes);
+                // (The entry's waker is this task's; kept, it would keep
+                // the task's memory after the task has ended.)
+                svc.conns.borrow_mut().entries[id as usize].waker = None;
                 let rest = reader.into_rest();
                 let shared = svc.shared.clone();
-                let _conn = conn;
-                return Box::pin(websocket_session(stream, rest, link, shared, Role::Server)).await;
+                tokio::task::spawn_local(async move {
+                    let _conn = conn;
+                    websocket_session(stream, rest, link, shared, Role::Server).await;
+                });
+                return;
             }
         }
     }
