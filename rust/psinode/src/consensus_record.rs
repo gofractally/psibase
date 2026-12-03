@@ -604,20 +604,45 @@ impl Node {
             .is_some_and(|store| *store.chain_id() == Checksum256::default())
     }
 
+    /// C++ `is_producer_of_chain`: whether this node's producer name is a
+    /// producer, or about to be one, as of the head block or as of the last
+    /// irreversible block.
+    fn is_producer_of_chain(&self) -> bool {
+        let me = self.self_;
+        let is_in = |state: &psinode_native::fork_db::BlockHeaderState| {
+            state.producers.is_producer(me) || state.next_producers.as_ref().is_some_and(|next| next.is_producer(me))
+        };
+        is_in(self.chain.get_head_state())
+            || self
+                .chain
+                .get_block_id(self.chain.commit_index())
+                .ok()
+                .and_then(|id| self.chain.get_state(&id))
+                .is_some_and(is_in)
+    }
+
     /// C++ `apply_consensus_record`: the record of this producer on this
     /// chain, now that the file is known to be this chain's.
     ///
-    /// A producer name without a record on a chain that exists is a node
-    /// that ran before records were kept, a node that was given its
-    /// producer name after it had synced, or a node whose record was lost
-    /// (a restored backup, a deleted file, a record of another chain).
-    /// They cannot be told apart, and the third may have signed things it
-    /// no longer knows. Nothing makes that safe; what is done is to sign
-    /// nothing for `missing_record_wait`, so that a vote or a prepare it
-    /// gave just before it stopped has been counted or has timed out
-    /// before it signs again. Whether such a producer should rather stay
-    /// silent until its operator says so is a decision for the operator of
-    /// the network.
+    /// A producer name without a record on a chain that exists:
+    ///
+    /// * The name is not a producer of the chain, neither at the head nor
+    ///   at the last irreversible block (a node that synced, or loaded a
+    ///   snapshot, and may be made a producer later). Whatever it signed
+    ///   when it was a producer before, if it ever was, it signed as a
+    ///   member of a producer set that the chain has irreversibly left; as
+    ///   a member of a set to come it has signed nothing. It gets its
+    ///   record at once.
+    /// * The name is a producer: this is a node that ran before records
+    ///   were kept, or a node whose record was lost (a restored backup, a
+    ///   deleted file, a record of another chain). They cannot be told
+    ///   apart, and the second may have signed things it no longer knows.
+    ///   Nothing makes that safe; what is done is to sign nothing for
+    ///   `missing_record_wait`, so that a vote or a prepare it gave just
+    ///   before it stopped has been counted or has timed out before it
+    ///   signs again. Whether such a producer should rather stay silent
+    ///   until its operator says so is a decision for the operator of the
+    ///   network.
     fn apply_consensus_record(&mut self) {
         self.cft.record.applied = true;
         let found = self
@@ -629,6 +654,10 @@ impl Node {
             .cloned();
         match found {
             Some(record) => self.restore_record_of_self(record),
+            None if !self.is_producer_of_chain() => {
+                log::info!(target: "consensus", "New consensus record for {}: it is not a producer now", self.self_);
+                self.save_consensus_record();
+            }
             None => {
                 let wait = self.cft.record.missing_record_wait;
                 self.cft.record.abstain_until = Some(std::time::Instant::now() + wait);

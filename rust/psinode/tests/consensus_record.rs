@@ -779,3 +779,19 @@ fn a_record_is_matched_to_the_chain_when_there_is_one() {
     send_genesis(&mut node);
     assert!(node.cft.record.applied);
 }
+
+/// A name that is not a producer of the chain has nothing to wait out: a
+/// node that synced or loaded a snapshot and is made a producer afterwards
+/// takes part at once.
+#[test]
+fn a_name_that_is_not_a_producer_gets_its_record_at_once() {
+    let mut script = Script::new(cft_genesis());
+    script.restart_as("x");
+    assert!(script.node().cft.record.abstain_until.is_none());
+    assert!(script.node().cft.record.saved.is_some());
+    let store = ConsensusRecordStore::open(&script.record_file()).unwrap();
+    assert!(store.find(account("x")).is_some());
+    // while a name that is one waits
+    script.restart_as("c");
+    assert!(script.node().cft.record.abstain_until.is_some());
+}
