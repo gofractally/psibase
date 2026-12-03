@@ -565,3 +565,582 @@ connection" and leave no socket).
 bound on the manager's unwritten messages; the C++ logs a failed write to a
 peer as a warning ("Broken pipe"), this node logs the connection's end at
 info.
+
+## Threads, sockets and what a service can observe (plan T32, phase 0)
+
+Written before any of T32 was built, from `packages/local/XHttp`, `XPeers`,
+`XAdmin`, `XUsage`, `XEvents`, `XProxy`, `libraries/psibase/native/src/Socket.cpp`
+and the socket functions of `NativeFunctions.cpp` (this tree, the source of
+the reference build), and from the Rust port of them (`psinode-native`,
+`socket.rs`). It decides how sockets can be given to threads (phase 4) and
+what "a request that only reads" means (phase 2).
+
+### What a service can observe about sockets
+
+1. **The number.** `x-http::serve(socket, request)`, `recv(socket, data,
+   flags)` and `close(socket)` are given it; `socketOpen` returns it. The
+   C++ and the Rust port give the **lowest free number from 2 up**
+   (`Sockets::add`: `available.find_next(unreservedStart - 1)`), under the
+   one mutex of the socket set, so a number is reused as soon as its socket
+   is removed. Numbers 0 (`producer_multicast`) and 1 (`log`) are reserved.
+2. **The row.** `SocketRow{fd, info}` in `nativeSession`, key
+   `(socketTable, fd)`, written by the node when the socket is added and
+   removed when it goes; `info` is `HttpSocketInfo{endpoint, tls}`,
+   `WebSocketInfo`, `HttpClientSocketInfo`, `P2PSocketInfo`,
+   `ProducerMulticastSocketInfo` or `LogSocketInfo`. Any local service may
+   read any row and may scan the table. A service may rewrite one row in one
+   way: `WebSocketInfo` to `P2PSocketInfo` (`verifySocketRow`), which hands
+   the socket to the peer manager (`socketEnableP2P`).
+3. **`socketSend(fd, data, flags)`**: any privileged local service, in a
+   subjective context whose mode has sockets, may send to *any* number; the
+   result is 0 or `EBADF`. Who owns a socket is not native: `x-http` keeps
+   it in its own tables (`TempPendingRequestTable` in `temporary`,
+   `PendingRequestTable` and `ResponseHandlerTable` in `session`) and
+   checks the sender there (`send`, `sendReply`, `accept`, `setCallback`,
+   `autoClose`, `asyncClose`, `giveSocket`, `takeSocket`, `isSecure`).
+4. **`socketSetFlags(fd, mask, value)`**: `notifyClose`, `autoClose`, `recv`
+   are the socket's; `lockClose` is the calling context's (its
+   `SocketAutoCloseSet`). Inside a section the change is kept with the
+   section and applied when it is published; if a socket began to close
+   meanwhile the commit answers `false` and the service runs the section
+   again. Errors: `EBADF`, `ENOTSUP` (a socket that cannot close itself),
+   `EACCES` (closing).
+5. **`autoClose`**: a request's socket is added with `autoClose` set and one
+   close lock held by the serving context; when the context ends the lock
+   goes and the socket closes unless the service cleared the flag
+   (`x-http::autoClose(socket, false)`: a deferred reply, which moves the
+   request's row from `temporary` to `session`).
+6. **Callbacks**: `recv` runs when the service has set the `recv` flag and a
+   message is there (the flag is cleared before the call and the connection
+   is not read until the service sets it again: `x-http::recv` does, after
+   the owner's callback returned). `close(socket)` runs once, if
+   `notifyClose` is set, before the row is removed. Both run in a context of
+   their own on the head state.
+7. **`SocketIdentityRow`** (`nativeSession`, written by `x-http::serve` for
+   every request with a session, a visitor cookie or an app host): native
+   takes it as a call (`applySocketIdentity`) and stores nothing.
+8. **`socketSubscribe`** (UI events), `socketOpen` (an outgoing request or
+   WebSocket; the socket is added to the caller's close set).
+
+### Who looks at what (all of the services of this tree)
+
+| Service | What it does with a socket number or row |
+|---|---|
+| `x-http` | reads the row of the request's own socket (`insecureTransport`, `getUrl`, `isSecure`); in `recv`, the row of the socket the message came on; its own tables are keyed by the number |
+| `x-admin` | `isAdmin` / `checkAuth`: the row of the request's own socket, for the endpoint (loopback, unix, an admin address) |
+| `x-usage` | the row of the request's own socket (`sessionDirect`, read) |
+| `x-peers` | its `PeerConnection` rows are keyed by the number; **sends the number to the peer** (`IdMessage{nodeId, socket}`, compared in `DuplicateConnectionMessage`); its GraphQL (`peers`) gives each connection's number and reads **the row of that connection's socket**, in whatever request asks; `asyncClose` by number |
+| `x-events`, `x-proxy`, `x-echo` (test) | tables keyed by the number; `send`, `asyncClose` by number |
+| `x-socklist` (test package `XSocketList.psi`, `test_websocket.py`) | **scans the whole table** and returns every row |
+
+### What would be visible if sockets were owned by different threads
+
+* **The allocation order is not relied on by any service.** Every use above
+  is a lookup by a number the service was given or stored. What a number has
+  to be: unique among the sockets that exist, at least 2, an `int32`, stable
+  for the life of the socket, and not reused while any table still holds it
+  (the C++ reuses at once, so services already remove their rows in
+  `close`). **Each thread taking numbers from a block of its own satisfies
+  all of it.** What changes for an observer: numbers are no longer the
+  smallest possible (a client sees them in `x-peers`'s GraphQL and in logs;
+  a peer sees them in `IdMessage`, as an opaque token), and two sockets
+  opened one after the other on different threads are not consecutive. The
+  recorded HTTP differentials compare some replies that contain socket
+  numbers (`peers`); they need the numbers normalised when sockets move.
+* **A row must be readable from another thread when another thread can know
+  the number.** That is every long-lived socket: a WebSocket (`x-peers`
+  reads its peers' rows in any request; `x-http::send` is called by
+  whatever context has something to say), an outgoing request, a request
+  whose reply is deferred (the reply is sent by a later run, on the node
+  thread, which reads `isSecure`). So **the socket table stays one table**,
+  written in one order (by the node thread, as the node-local databases
+  are), and such sockets are added and removed through it.
+  A request that is answered inside its own `serve` is different: nobody
+  outside the serving context ever learns its number (it is in no published
+  table, and its `temporary` rows die with the context). Its row can live
+  in the serving thread alone. The only thing that could tell is a scan of
+  the whole table from another thread while the request runs (`x-socklist`,
+  a test service), which would not list requests that other threads are
+  serving at that instant; in the C++ it lists them or not depending on
+  which thread got the mutex first.
+* **`socketSend` to another thread's socket** has to be handed over (a
+  message in that thread's ring). The C++ gives no order between two
+  contexts that send to one socket (whoever takes the socket set's mutex
+  first); per sender the order of its own sends must be kept, and a ring per
+  pair of threads keeps it.
+* **Flags and close locks** are the socket's and the context's. A context
+  that changes the flags of a socket another thread owns (`asyncClose` by
+  `x-peers` from a query; `setCallback` after `accept`) is the same
+  hand-over. `commitSubjective` answering `false` (the socket began to
+  close) already exists as the way to say "run the section again".
+* **`recv` and `close` callbacks** would run on the owning thread. They read
+  and write `session` tables (`x-http::recv` opens a section on
+  `ResponseHandlerTable` for every message; `accept` and `setCallback`
+  write it). A row another thread wrote must be there before the first
+  message is delivered: the node-local databases are published in one order
+  and a thread takes the newest before each context, so a socket whose
+  `accept` was published before its connection is read is seen with its
+  handler.
+* **What a service cannot see and may therefore change**: which thread owns
+  a socket; the order of numbers; the moment a row appears relative to
+  other threads' requests.
+
+### What every request does to the node-local databases (why "a request
+### that only reads" needs care)
+
+Read from `x-http::serve` and counted on the Rust node (phase 1,
+`SubjectiveStats`; the numbers are in "Threads (T32)" below): for one
+`GET` of a chain service's query, on the path `x-http` -> `http-server` ->
+the service -> `x-http::sendReply`:
+
+* the node **writes** `nativeSession` twice (the socket's row, added and
+  removed);
+* `x-http::serve` opens **sections that only read** (`TransportPolicyTable`,
+  the socket's row, `IdentityGateTable`), and `sendReply` opens one that
+  changes a socket flag (`lockClose`) and no row. In the C++ and in the Rust
+  node today each of them takes the write lock of the node-local databases
+  (`subjectiveMutex`), because a context that has a writer cannot say in
+  advance that it will not write;
+* `x-http` puts and removes rows of `temporary` (who owns the request),
+  which no other context sees;
+* `identifyUser` puts a `SocketIdentityRow`, which is a call, not a write.
+
+So in the C++ every request takes `subjectiveMutex` about five times and
+the socket set's mutex about as often. None of it is needed to answer a
+request that is answered inside its `serve`: the socket's row is the
+thread's own, a section that publishes nothing needs no lock (it reads one
+published snapshot), and `temporary` is the context's. The plan for phase 2
+follows from that ("Threads (T32)").
+
+### The traffic on sockets, and how each kind exists today (owner, 2026-12-03)
+
+The owner's description of the workload: every connected socket gets a
+message about once a second, on a block; passive sockets hold a set of
+subscriptions; some events happen every block (the block header) but most
+are tagged with an audience (a logged-in user); some sockets are active (a
+user navigates, GraphQL queries come in); and events may stream between
+blocks, as each transaction is applied. So three kinds of traffic:
+
+1. **request/response** (queries, over HTTP or over the socket);
+2. **an event for everyone, every block** (the block header);
+3. **events tagged with an audience**, delivered to the sockets subscribed
+   as one of the accounts named.
+
+How 2 and 3 exist in the reference build (`gofractally/psibase#2311`; read
+from `libraries/psibase/common/include/psibase/UiEvent.hpp`,
+`native/include/psibase/UiEvents.hpp`, `native/src/UiEvents.cpp`,
+`packages/local/XEvents`, `programs/psinode/main.cpp`,
+`programs/psinode/tests/test_ui_events.py`):
+
+* **It is native, not a loop in wasm.** No service calls `socketSend` per
+  subscriber. A service emits an event with the `emitEvent` host function
+  while a transaction executes; the node delivers it. The option is
+  `--ui-events` (default on; `--max-websockets`, default 4,096 subscribed
+  sockets; `--socket-lag-budget`, default 50 ms).
+* **What an event carries.** `UiEvent{audience, body}`; `body` is
+  `UiEventBody{service, type, data}` (`service` is overwritten by the node
+  with the caller of `emitEvent`; `type` is a 64-bit value, 8 bits of kind
+  (`ui`, `history`) and one of 56 event bits; `data` at most 2,048 bytes
+  that the node does not look at). `audience` is either `EventReaders{up to
+  64 accounts}` or `EventKey` (all zeros: public; any other key names a
+  group and is delivered to nobody yet). The default is no readers: nobody.
+  A subscriber is sent the `body` only; the audience is not sent. An event
+  has **no number and no status**; it is not stored (a `history` event is
+  also given to the indexer, `EventIndexer.cpp`, and is then found through
+  its service's queries).
+* **The node's own event**: `BlockEvent{blockNum, time, producer,
+  commitNum, blockId, previous, ...}`, public, in the name of `transact`
+  with event bit 55, added by the node as the last event of every block it
+  delivers. "Subscribing to it is how a connection is told of every block".
+  This is kind 2: the same bytes for every subscriber.
+* **How a socket subscribes.** `GET /subscribe` on `x-events` upgrades (one
+  socket per browser, for every app). The client sends binary messages,
+  each a packed `EventSocketRequest{token?, unsubscribe?, subscribe?,
+  query?}`. `x-events::recv` (wasm, once per client message, never per
+  event) keeps the socket's filters in its `EventSocketTable` (`session`)
+  and calls the host function `socketSubscribe(socket,
+  UiSubscription{filters})`; a filter is `{service, mask, user, sub,
+  from}`.
+* **How the user is bound to the socket.** By `token` in a message on the
+  socket (a browser cannot put a header on a WebSocket): `x-events` checks
+  it with `r-transact::getSession`, exactly as the same token in
+  `Authorization: Bearer` on a request to that host would be checked, and
+  from then on writes the account into the `user` of the filters it makes
+  ("the node-local service that calls socketSubscribe has verified it; the
+  node trusts it"). A token is made by `POST /login` on `transact` with a
+  signed `loginSys` transaction (`psibase login`). Being signed in is per
+  filter (per service), not per socket. On a node with the identity gate a
+  socket without an account is refused, and a guest gets block events only.
+* **Who writes, and when an event becomes visible: per transaction.** The
+  chain thread is the only writer of one ring (`EventStream`: one mapping,
+  records of 16-byte multiples, positions are 64-bit byte counts). An emit
+  that some socket could want is one copy from wasm memory to the ring's
+  tail; with no subscriber nothing is written. **A transaction that
+  succeeded** stores the tail in `published` and wakes the dispatch thread
+  if and only if it sleeps (no allocation, no mutex); a transaction that
+  failed takes the tail back. So a subscriber of a **producer** sees an
+  event when its transaction has been applied in the block being built, and
+  a subscriber of a **follower** when the transaction is applied in the
+  received block: between blocks, not at block boundaries. Beside events
+  the ring holds control records: `blockStart`, `transactionEnd`,
+  `blockEnd` (the block is the head), `blockAbandoned`, `headChanged`.
+* **What marks an event as not final; what happens when its block is
+  abandoned.** Nothing per event. A message to a client is
+  `EventsOfBlock{block, sub, events}`: the block number is all it says, and
+  a block can be delivered in several such messages (one per published
+  batch). A block that is given up after part of it was sent (it failed; a
+  fork switch replaced it) is **taken back**: exactly the connections that
+  were sent part of it get `EventsReset{block}` = "what you hold is to be
+  read again; your subscriptions continue with the blocks after `block`".
+  The same message tells a socket that subscribed in the middle of a block
+  whose earlier events were not written. There is **no retraction of single
+  events, no pending / in-block / irreversible status, and no cursor other
+  than the block number**: a filter's `from` (the block after the one a
+  query on the socket was answered at) lets the node replay the few blocks
+  it keeps, and `EventsGap{sub, oldest}` says it no longer has them (the
+  client asks again). `BlockEvent.commitNum` is how a client learns what is
+  irreversible. Whatever the reason a connection ends, the client reads its
+  state again and subscribes again.
+* **`takeEvents` of the tester** (`tester.hpp`, `psitest`) is the same
+  events read synchronously: "the events of the blocks finished since
+  `takeEvents` was last called", every event written whether or not anyone
+  subscribed, with no sockets. It corresponds to the ring's content up to
+  the last `blockEnd`, not to what a socket is sent mid-block.
+* **Delivery.** A dispatch thread of the hub's own reads from its cursor to
+  `published`, checks each event where it lies, and matches it through an
+  index `topics: {service, account or 0 for public} -> [(subscriber,
+  mask)]` (`UiEventDispatcher::deliver`, `match`): **the cost follows the
+  events of the batch and the subscribers of their topics, not the number
+  of sockets.** Each matched connection is given small entries that point
+  into the ring (no copy); the connection, on its HTTP thread, copies its
+  events out of the ring into its own buffer behind a header that makes
+  the whole a packed `EventsOfBlock`, and writes. So for kind 2 the bytes
+  are the same for everyone but are **copied once per socket**, and each
+  socket's message is framed separately.
+* **A socket that does not read.** Its queue of entries is bounded; when it
+  cannot take what it is given ("queue full"), or when the dispatch thread
+  is over its lag budget and this socket has the most waiting ("shed": the
+  hundredth with the most backlog), or when the ring came round to what it
+  has not copied out, it is unsubscribed and closed ("too slow"). The chain
+  thread waits for the dispatch thread at most the lag budget, once, after
+  a transaction, and then goes on: sockets cannot stop the chain.
+* **Queries on the socket** (kind 1): `EventSocketRequest.query{sub,
+  service, target, method, contentType, body}` is answered by `x-events`
+  with a `QueryResult` read at the head, and subscribes the socket to what
+  changes the answer from the next block on ("a query, and with it the
+  subscription"). The service does not evaluate anything per block per
+  socket: the page applies the events to what it holds.
+
+**What the Rust node has of it**: nothing in the node. `--ui-events` is
+reported as not implemented, `socketSubscribe` and `/subscribe` do not
+deliver, and `emitEvent` only counts the event against the block's limit.
+`psinode-native/src/event_indexer.rs` is the history indexer in the form
+`psitest` needs (ported by the psitest work, set by the tester only); the
+ring, the dispatcher, the sinks and the limits (`UiEvents.{hpp,cpp}`,
+1,817 + 839 lines, plan T27) are not ported.
+
+### The chain thread's wait in the C++ (confirmed from `UiEvents.cpp:1057-1092`)
+
+After a transaction is published, `UiEventHub` looks at the dispatch
+thread's cursor with one load. If the budget is 0 or the hub is not
+running it never waits. If the dispatcher has read up to the transaction
+before, nothing happens and `late` is cleared. Otherwise, **unless it is
+already `late`**, the chain thread waits on a condition variable for at most
+`lagBudgetMs` (50) for the dispatcher to get there; if it does not, `late`
+is set and the chain thread **does not wait again until the dispatcher has
+caught up once**. So: one wait of at most the budget per episode of
+lateness, not one per transaction. The dispatcher, for its part, measures
+how late it comes to each transaction (`eventClockMs() >= writtenMs +
+lagBudgetMs`) and then closes the hundredth (at least one) of the
+subscribers with the most waiting ("too slow (shed)"), before every
+transaction it comes to late.
+
+### Phase 4: the shape that was decided, and what it has to get right
+
+Decided by the owner (2026-12-03): **N service threads, each with its M
+sockets and a thread-local index from audience to its sockets; each thread
+scans the buffer the chain thread produces. No dispatch thread. Throughput
+is the guide: the chain thread never waits for anything on the event path.
+Memory is fixed: a socket that would make the node's memory grow is dropped
+at that moment.** (A dedicated dispatcher feeding per-thread rings was the
+alternative: it keeps one reader for the chain thread to look at, at the
+price of a second hop, a queue per thread and a thread that all deliveries
+go through. It was dropped because each thread has to resolve the audience
+against its own sockets anyway, and the ring already allows any number of
+readers.)
+
+The protocol a client sees stays exactly the C++'s (`EventSocketMessage`:
+`EventsSubscribed`, `EventsOfBlock`, `EventsReset`, `QueryResult`,
+`EventsGap`; filters, subscription numbers, "too slow"), and the ring is
+ported as it is (one mapping, the node thread its only writer, records
+never edited, `published` stored after each successful transaction, the
+tail taken back after a failed one, the control records).
+
+* **The chain thread, per event**: one copy from wasm memory into the ring.
+  **Per transaction that emitted**: one store of `published`, and the
+  wake-up below. It reads no reader's cursor and never waits. (Deliberate
+  difference from the C++, which waits up to 50 ms once per episode; a
+  node whose threads fall behind sheds sockets instead.)
+* **Each service thread** keeps a cursor, reads from it to `published`,
+  and for every record: a control record updates its own view of the block
+  (which block is being built, which of ITS sockets were sent part of it:
+  those get `EventsReset(block before)` on `blockAbandoned` /
+  `headChanged`); an event is checked where it lies and its audience looked
+  up in the thread's index `(service, account) -> its sockets with their
+  masks`, plus the list for public events of that service. After reading it
+  checks `intact(pos)` (the writer may have come round) as the C++
+  dispatcher does.
+* **Checking a record N times** (the C++ dispatcher's `wellFormed`: a
+  bounded PSSZ validation of at most about 2.6 KB): a few hundred
+  nanoseconds per event per thread, and only the audience part is needed
+  to decide that a thread has no recipient (the body is validated when
+  there is one). A shared "validated up to" mark written by the first
+  thread to get there would save that and cost a shared line written by
+  whichever thread is first, per batch: more than it saves. Not worth it.
+* **One fixed-up copy per thread per run that has a recipient there**, not
+  per socket: the ring cannot be sent verbatim (nobody edits a record, and
+  the service and kind are written into the copy: `copyRun`). Sockets on
+  one thread that match different subsets of a run are sent slices of that
+  one copy: the message is `[frame header][this socket's prefix: block,
+  sub, the offsets of its events][body slices]` as one vectored write, each
+  body an `iovec` into the thread's copy. No copy per socket unless the
+  write is partial. (With TLS every socket's bytes are encrypted
+  separately, from the shared copy: no extra copy, but no shared write
+  either.)
+* **Waking an idle thread.** A thread that goes to sleep with subscribers
+  sets its bit in one shared word (`sleepers`) and looks at `published`
+  once more before it sleeps; the chain thread, after storing `published`,
+  loads that word (one load per publication, not N) and, if it is not
+  zero, takes the bits and writes one byte to the pipe / `eventfd` of each
+  thread named: at most one system call per sleeping thread per sleep,
+  none for threads that are running. (Store then load on both sides,
+  `SeqCst`: the same argument as the head's.) A timer tick per thread
+  instead (wake every millisecond while subscribed) would avoid even that
+  load at the price of a thousand wake-ups a second per idle thread and up
+  to a millisecond of latency; the word costs the chain thread about a
+  nanosecond when nobody sleeps. A thread that was woken reads everything
+  published up to the moment it runs: n transactions that finish meanwhile
+  cost one wake-up, never one system call per event.
+* **A thread inside a long query** delays only its own sockets: it scans
+  when the query ends. The bound is the query time limit (`http-timeout`,
+  phase 2) and the ring's lifetime (5 s) and capacity: a thread that comes
+  back to find its cursor written over, or the records expired, cannot say
+  what its sockets missed and sends each subscribed socket `EventsReset`
+  (the C++: "a dispatch thread that the writer came round to tells its
+  subscribers to read again"). So the query limit should be set below the
+  ring's lifetime, and this is the one place a time bound is still needed.
+* **A subscription that starts in the middle of a block**, as the C++ does
+  it: a subscription without a query is in effect from the next block
+  (`EventsSubscribed{block}`: "the events of every block after `block`
+  follow"; events of the block being built are not sent to it,
+  `sub.from > dispatching`). With no subscriber at all the writer writes
+  no events; the block that was in progress when the first socket
+  subscribed is then incomplete, its `blockEnd` carries `eventsSkipped`,
+  and whoever subscribed meanwhile is told `EventsReset(that block)` and is
+  exact from the next block on. A subscription made by a query names
+  `from` = the block after the one the answer was read at, and the blocks
+  from there to the present are replayed from the few the node keeps (each
+  thread keeps the positions of the last few blocks as it scans; if they
+  are gone: `EventsGap`). "No subscriber at all" needs one shared count
+  (written on subscribe and unsubscribe, read by the writer per emit), and
+  `--max-websockets` is that same count.
+* **Fixed memory.** The ring (one mapping); per thread: its fixed-up
+  copies of the runs of the last 5 s that some socket of it has not
+  finished writing (bounded by the ring's own size), its index; **per
+  subscribed socket, proposed: 1 KB of node memory** = the connection's
+  state and task in the thread's slab (about 512 bytes), 16 pending
+  entries of 16 bytes inline (a run in the thread's copy and how much of
+  it is written), the WebSocket read state. Incoming frames are small and
+  rare (a subscription, a query): their buffer is lent from a per-thread
+  pool of 4 KB buffers while a frame is incomplete, not owned. A socket is
+  dropped ("too slow") at the moment it would need more: a 17th pending
+  entry, a pending entry whose run has expired, a partial write that is
+  still there when its run expires. Totals: **2,000 sockets: 2 MB;
+  100,000 sockets: 100 MB**, plus the kernel's socket buffers, which are
+  not the node's to bound. (Today: the Rust node about 110 kB per
+  WebSocket, the C++ about 7 to 10 kB idle and about 100 kB subscribed:
+  table below.)
+* **Does a client keep every guarantee it has today?** The messages and
+  their meaning: yes. What differs: (1) the chain never slows down for
+  sockets, so under overload more sockets are reset or closed where the C++
+  would first have held the chain for up to 50 ms; (2) a slow socket is
+  closed when its fixed share is used up, which is earlier than the C++,
+  which today keeps a subscriber that does not read at all until it reads
+  again (measured below); (3) when a thread is lapped, the sockets of that
+  thread are told to read again, not all sockets; (4) there is no order
+  between messages to sockets on different threads (there is none in the
+  C++ either: each connection writes on its own strand).
+
+Per delivered event message, per socket (a public event to S subscribers on
+N threads):
+
+| | C++ today | the Rust shape |
+|---|---|---|
+| heap allocations | **17 to 18 measured** (`count_calls.c`, 1,000 and 2,000 subscribers, one block event a second each, the idle node's rate subtracted). From reading: the outbox `deque`, the posted handler, `std::vector<QueueItem> mine`, Beast's write operation and its buffers; the rest was not attributed | 0 per socket; 0 per thread in steady state (the copy buffer is reused) |
+| mutex acquisitions | **21 to 22 measured**. From reading: the socket's mutex in `uiEvents`, again in the write (twice or more) and at its completion, the executor's queue; the rest not attributed (includes the allocator's and asio's own) | 0 |
+| copies of the event's bytes | 1 per socket (`copyRun` into `uiBodies`) | 1 per thread that has a recipient |
+| writes to a cache line another thread writes | several per socket: the `weak_ptr` lock (the control block's count, twice), the socket's mutex and outbox (dispatch thread, then an HTTP thread), the executor's queue | 0 per socket; per batch: the chain thread's store of `published`, at most one bit per sleeping thread |
+| CPU | **58 to 66 microseconds per socket per block** (node CPU over idle: 65 ms per block at 1,000, 115 ms at 2,000, 591 ms at 10,000) | to be measured in phase 4; the floor is one `writev` per socket |
+
+**What a measurement in phase 4 must show**: the same fan-out run
+(`sock_bench.py --do fanout`): CPU per socket per block, the last socket's
+delay after the block, at 1, 4, 16 threads; the same with a query load on
+the threads (delivery delay against query length); zero allocations and
+zero mutex acquisitions per delivered event with the counting allocator of
+phase 2; and the slow-reader run with resident memory flat.
+
+### Baseline (T32, phase 0), measured 2026-12-03
+
+One machine (Apple M5 Max, 18 cores, 128 GB, macOS 26.3.1), shared: **the
+1-minute load average was 60 to 180 during the request and idle-socket
+runs** (the nodes got a third of a core to one core; those numbers are
+lower bounds and the two nodes cannot be ranked by them) and 15 to 40
+during the fan-out runs. C++: the frozen reference build
+(`/Users/dlarimer/psibase-cpp-reference`, psinode 0.29.0). Rust:
+`psinode-rs` at `6269d0f27`, release. Both: single producer, a fresh dev
+chain (70 packages) booted as `tps_bench.py` does, `service-threads = 4`
+in the config, `--usage-metering off`. Client: `psibase-sockload`, 4
+threads, over the node's unix socket; it used 0.00 to 0.15 of a core in
+every run (the client was not the limit). Descriptors: the shell's soft
+limit is 1,048,576 and `kern.maxfilesperproc` is 245,760, which is what a
+process gets; `kern.ipc.somaxconn` is 128 (the tool retries a refused
+connect); the loopback port range is 49,152 to 65,535, which is why the
+tool uses the unix socket.
+
+Commands (from the repository root):
+
+```sh
+(cd rust && cargo build --release --offline -p psibase-load)        # psibase-sockload
+(cd rust/psinode-vm && cargo build --release --offline -p psinode)
+S="python3 rust/psinode-http/live/sock_bench.py --work /tmp/psinode-rs-threads-p0"
+perl -e 'alarm 1500; exec @ARGV' $S --impl rust --label r1 --idle-list 1000,2000,10000,30000,100000
+perl -e 'alarm 1500; exec @ARGV' $S --impl cpp  --label r1 --idle-list 1000,2000,10000,30000,100000
+# per-block events (C++ only: the Rust node has no UI events)
+perl -e 'alarm 1700; exec @ARGV' $S --impl cpp --label ev --ui-events --do fanout,stalled,mixture --fanout-list 1000,2000,10000,30000,100000 --seconds 20
+perl -e 'alarm 900; exec @ARGV' $S --impl cpp --label slow --ui-events --do slow --active-sockets 2000 --seconds 30
+cc -O2 -dynamiclib -o /tmp/count_calls.dylib rust/psinode-http/live/count_calls.c
+perl -e 'alarm 900; exec @ARGV' $S --impl cpp --label cnt --ui-events --count-calls /tmp/count_calls.dylib --do fanout --fanout-list 1000,2000,4000
+```
+
+**1. Request and response** (closed loop, 8 s per point, two runs each,
+alternating; requests per second, p50 / p99 in ms; blocks were produced
+every second throughout, worst interval in any run 1.25 s on the Rust
+node, 1.08 s on the C++):
+
+| | connections | Rust run 1 | Rust run 2 | C++ run 1 | C++ run 2 |
+|---|---|---|---|---|---|
+| `GET /common/tapos/head` (`transact`) | 1 | 501, 0.57 / 55 | 737, 0.54 / 27 | 816, 0.90 / 8.7 | 917, 0.80 / 6.7 |
+| | 4 | 1,490, 2.4 / 8.7 | 485, 2.2 / 164 | 864, 1.7 / 39 | 1,037, 1.5 / 41 |
+| | 16 | 882, 11 / 279 | 594, 8.7 / 221 | 1,026, 11 / 59 | 939, 8.7 / 111 |
+| | 64 | 801, 49 / 360 | 545, 102 / 426 | 944, 61 / 213 | 1,357, 39 / 164 |
+| GraphQL `POST` (`explorer`, the last block) | 1 | 345, 1.5 / 35 | 290, 1.2 / 70 | 302, 2.8 / 12 | 334, 2.7 / 10 |
+| | 4 | 808, 3.8 / 25 | 200, 4.6 / 205 | 291, 4.4 / 107 | 824, 4.0 / 25 |
+| | 16 | 1,008, 16 / 33 | 256, 41 / 246 | 414, 35 / 107 | 976, 16 / 31 |
+| | 64 | 205, 147 / 1,573 | 359, 180 / 377 | 385, 172 / 279 | 950, 70 / 94 |
+
+The node's own CPU in these points was 0.3 to 1.0 cores for the Rust node
+(it has one thread to give) and 0.8 to 3.2 for the C++; with a load
+average over 100 on 18 cores a thread gets a fraction of a core, which is
+most of what these numbers show. **The cost of one query** from the p50 at
+one connection, where nothing queues: `GET` about 0.55 ms on the Rust node
+and 0.85 ms on the C++; the GraphQL query about 1.2 to 1.5 ms and 2.7 ms.
+(`PERF.md` measured 2,800 and 3,800 `GET`s a second at 64 connections on a
+less loaded machine.) That is the number to size "content per subscriber"
+with: 2,000 sockets each re-evaluating one such query per block would be
+1.1 to 3 core-seconds per second.
+
+**2. WebSockets, request and response shape** (kept for comparison: 2,000
+sockets on `x-echo`, each sending one 32-byte message a second, 20 s; every
+message runs `x-http::recv`, `x-echo::recv` and `x-http::send` in wasm):
+
+| | Rust run 1 | Rust run 2 | C++ run 1 | C++ run 2 |
+|---|---|---|---|---|
+| echoes per second (of 2,000) | 1,999 | 1,982 | 2,000 | 2,000 |
+| latency p50 / p99 / max, ms | 0.64 / 148 / 304 | 78 / 311 / 355 | 0.46 / 59 / 128 | 0.30 / 3.1 / 14 |
+| node CPU, cores | 0.46 | 0.35 | 0.73 | 0.82 |
+| block interval, median (max), s | 1.000 (1.246) | 1.012 (1.091) | 1.001 (1.009) | 1.001 (1.007) |
+
+The Rust node keeps up with 2,000 messages a second on its one thread
+(about 0.2 ms of CPU each) but its tail is the block it is executing, and
+in run 2 it was at its limit under the machine's load (p50 78 ms: a
+queue).
+
+**3. Idle WebSockets held** (`x-echo`, opened at 2,000 a second, held 8 s;
+resident memory of the node; "per socket" is against the memory before the
+first socket of the run, because neither node gives memory back):
+
+| sockets | Rust: held, MB | Rust: kB per socket | C++: held, MB | C++: kB per socket | blocks on time |
+|---|---|---|---|---|---|
+| 1,000 | 748 (no growth: reused from the echo run) | | 891 (no growth) | | both |
+| 2,000 | 817 | 35 | 891 | 0.3 | both |
+| 10,000 | 1,831 | 111 (119 in run 2) | 896 (954 in run 2) | 0.5 (7.1 in run 2) | both |
+| 30,000 | 4,536 | 129 | 1,097 (29,930 connected, 70 refused) | 7.0 | both (max 1.05 s) |
+| 100,000 | **11,307, all connected, in 56 s** | 108 | not run (the run stops at the first size with refusals) | | Rust: yes, max 1.11 s |
+
+The Rust node holds 100,000 idle WebSockets and makes its blocks, at
+**about 110 kB per socket** (two tasks, the channel pair to the node thread
+and tungstenite's buffers per connection): 11 GB. The C++ node costs about
+7 to 10 kB per idle socket. The Rust figure is what phase 4 has to bring
+down by a factor of 100.
+
+**4. An event for everyone, every block** (C++ only: N sockets subscribed
+on `x-events` `/subscribe` to the node's `BlockEvent`; time from the node's
+"Produced block" log line (millisecond resolution) to the socket having the
+message, median over 23 blocks (worst block)):
+
+| subscribers | first socket, ms | median socket, ms | 99th percentile, ms | last socket, ms | node CPU per block over idle | block interval max, s |
+|---|---|---|---|---|---|---|
+| 1,000 | 2.8 (6.2) | 5.6 (9.2) | 6.8 (9.9) | 6.9 (10.3) | 65 ms | 1.006 |
+| 2,000 | 3.1 (11) | 6.3 (24) | 8.4 (25) | 10.2 (25) | 115 ms | 1.013 |
+| 10,000 | 3.7 (19) | 20 (58) | 34 (84) | 36 (84) | 591 ms | 1.011 |
+| 30,000 | **no block reached every socket**: the node closed 6,933 of them as "too slow (shed)" | | | | 1,416 ms | 1.011 |
+
+(`--max-websockets` was raised from its default 4,096 to 200,000 for
+these.) The C++ delivers a block's event to 10,000 sockets in 36 ms and
+spends 58 to 66 microseconds of CPU per socket per block doing it, with 17
+to 18 allocations and 21 to 22 mutex acquisitions per socket per block
+(measured, table above); block production is not disturbed. Between 10,000
+and 30,000 subscribers on this machine its dispatcher falls more than 50 ms
+behind and it starts closing sockets.
+
+**The Rust node has no per-block message at all** (no UI events; no
+service of the reference build pushes per block by calling `socketSend` in
+a loop). The closest thing that can be measured on it is the echo above.
+
+**5. The mixture** (C++: 2,000 subscribers of the block event; 200 of them
+signed in as one account (`psibase login`, the token in their first
+message) and subscribed to `ui-emitter` too, which was pushed one
+`priv{audience: [that account]}` transaction a second; 100 connections each
+sending one GraphQL query a second): every block reached all 2,000 sockets,
+the last one 10.9 ms (worst 16.8 ms) after the block; the 200 signed-in
+sockets received 7,200 event messages while they were connected: 36 each,
+which is about one per block (26 blocks in the window) plus one for each
+audience event applied in that time (12 were pushed): **an audience event
+arrives as a message of its own, when its transaction has been applied,
+not with the end of the block** (read from the count; the arrival times of
+those messages were not recorded); the queries were answered
+at 100 a second, p50 74 ms, p99 156 ms; node 0.44 cores; blocks on time
+(max 1.013 s). What this run does not have: a different account per socket
+(it has one account for the 200: creating hundreds of accounts was not
+done), and the latency of an audience event from its transaction (the
+pushes were made with the CLI, whose own time is larger than what would be
+measured).
+
+**6. A subscriber that does not read** (C++): with one small block event a
+second a socket that never reads is not noticed in 20 s (20 of 2,000 never
+read; none was closed; the kernel's buffer takes the bytes). With volume
+(2,000 subscribers of `ui-emitter`, 500 of which never read, and one
+transaction a second emitting 50 public events of 1,000 bytes, 30 s): the
+node's resident memory was 885 MB before, 1,081 MB once the 2,000 sockets
+were subscribed (**about 98 kB per subscribed socket**), and then grew by
+4 MB in 22 s (about 8 kB per stalled socket: their queues of entries; the
+events themselves stay in the ring). **None of the 500 was closed while it
+did not read**: the count of subscribers stayed 2,000 for the 30 s
+(`psinode_events_sockets_shed_total` 0, `dispatch_late_total` 0). All 500
+were closed "too slow (expired)" in the same 200 ms at the end, when the
+client began to read them: the node finds a run expired when it comes to
+write it, and a connection whose write does not complete never comes to
+the next. Block production was not affected (max interval 1.007 s). So the
+C++ bounds what a stalled subscriber costs (its entries) but keeps the
+socket, its 98 kB and its place among the subscribers for as long as it
+stays connected.
