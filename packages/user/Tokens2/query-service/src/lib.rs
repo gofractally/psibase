@@ -45,6 +45,44 @@ pub const NOT_OWN_FUEL_USE: &str = concat!(
     " AND NOT (to_kind = 2 AND d = ? AND from_kind = 0 AND a = c AND b = c)",
 );
 
+/// The condition for the activity of ONE address (trustee, beneficiary,
+/// type, tag) in one token. `any_address` is a column group the token
+/// service's package declares with the events service at install: the rows
+/// that have these four values on the side funds left OR on the side they
+/// are at now, read from an index of each side, merged in row order. The
+/// token is written into the text by the caller (a number).
+pub const ONE_ADDRESS: &str =
+    "any_address_0 = ? AND any_address_1 = ? AND any_address_2 = ? AND any_address_3 = ?";
+
+/// The one address whose activity is asked for, if one is: (trustee,
+/// beneficiary, type, tag). `user`, whose session asks, is one of the
+/// address's two accounts: the one that is not named. Nothing named is no
+/// address (the whole history of the account).
+///
+/// An address's activity is its trustee's and its beneficiary's to read,
+/// as its amount is: both are party to every movement of it.
+pub fn one_address(
+    user: psibase::AccountNumber,
+    trustee: Option<psibase::AccountNumber>,
+    beneficiary: Option<psibase::AccountNumber>,
+    kind: Option<u8>,
+    tag: Option<&str>,
+) -> Result<Option<(psibase::AccountNumber, psibase::AccountNumber, u8, String)>, &'static str> {
+    if trustee.is_none() && beneficiary.is_none() && kind.is_none() && tag.is_none() {
+        return Ok(None);
+    }
+    let trustee = trustee.unwrap_or(user);
+    let beneficiary = beneficiary.unwrap_or(user);
+    if trustee != user && beneficiary != user {
+        return Err("permission denied: an account's activity is told to its trustee and to its beneficiary; `user` has to be one of the two");
+    }
+    let tag = tag.unwrap_or("");
+    if !(tag.is_empty() || (tag.len() == 32 && tag.bytes().all(|b| b.is_ascii_hexdigit()))) {
+        return Err("a tag is empty or 32 hex digits");
+    }
+    Ok(Some((trustee, beneficiary, kind.unwrap_or(tokens2_core::kind::NONE), tag.to_ascii_lowercase())))
+}
+
 /// A page size as asked for, held to what one query may return.
 pub fn page_size(asked: Option<i32>) -> Option<i32> {
     asked.map(|n| n.clamp(0, MAX_IDS as i32))
@@ -396,12 +434,29 @@ mod service {
         /// and one more when the service gives part of a price back.
         /// (Fuel bought or given, and fuel the account takes out, are
         /// always there.)
+        ///
+        /// ONE ACCOUNT'S ACTIVITY. With any of `trustee`, `beneficiary`,
+        /// `kind`, `tag`, the answer is the movements in and out of that
+        /// one address of the token `tokenId` (which is then required):
+        /// what `trustee` holds for `beneficiary` under the type `kind`
+        /// and the tag `tag` (empty, or 32 hex digits). `user` is one of
+        /// the two accounts and need not be named again: for what an app
+        /// holds for the user, `trustee` and `kind`; for the user's own
+        /// balance, `kind: 0`; for an account the user named, `kind` and
+        /// `tag`; and a trustee asks with itself as `user` and the
+        /// `beneficiary`. It is read from an index of addresses, never by
+        /// going through the account's other movements; while that index
+        /// is being built the answer is a refusal that says so.
         #[pql(skip)]
         async fn history(
             &self,
             user: AccountNumber,
             tokenId: Option<u32>,
             fuelUse: Option<bool>,
+            trustee: Option<AccountNumber>,
+            beneficiary: Option<AccountNumber>,
+            kind: Option<u8>,
+            tag: Option<String>,
             first: Option<i32>,
             last: Option<i32>,
             before: Option<String>,
@@ -416,6 +471,24 @@ mod service {
                 (None, None) => Some(DEFAULT_PAGE),
                 (_, last) => last,
             };
+
+            if let Some((trustee, beneficiary, kind, tag)) =
+                crate::one_address(user, trustee, beneficiary, kind, tag.as_deref()).map_err(async_graphql::Error::new)?
+            {
+                let Some(token) = tokenId else {
+                    return Err(async_graphql::Error::new("an account's activity is of one token: give `tokenId`"));
+                };
+                return EventQuery::new("history.tokens2.activity")
+                    .condition_with_params(
+                        format!("{} AND token_id = {token}", crate::ONE_ADDRESS),
+                        vec![trustee.to_string(), beneficiary.to_string(), kind.to_string(), tag],
+                    )
+                    .first(first)
+                    .last(last)
+                    .before(before)
+                    .after(after)
+                    .query();
+            }
 
             // `any_account`: every row that names the user in one of its
             // account columns (a, b, c, d), which the events reader takes
@@ -506,6 +579,26 @@ mod tests {
         assert_eq!(tokens2_core::kind::FUEL, 2);
         assert_eq!(tokens2_core::kind::NONE, 0);
         assert!(NOT_OWN_FUEL_USE.contains("from_kind = 2") && NOT_OWN_FUEL_USE.contains("to_kind = 0"));
+    }
+
+    #[test]
+    fn one_address_is_the_users_own_or_one_it_is_party_to() {
+        let (alice, bob, exchange) = (psibase::account!("alice"), psibase::account!("bob"), psibase::account!("exchange"));
+        let tag = "736176696e6773000000000000000000";
+        // Nothing named: the whole history, no address.
+        assert_eq!(one_address(alice, None, None, None, None), Ok(None));
+        // Her own balance, an account she named, and what an app holds for her.
+        assert_eq!(one_address(alice, None, None, Some(0), None), Ok(Some((alice, alice, 0, String::new()))));
+        assert_eq!(one_address(alice, None, None, Some(16), Some(tag)), Ok(Some((alice, alice, 16, tag.to_string()))));
+        assert_eq!(one_address(alice, Some(exchange), None, Some(16), None), Ok(Some((exchange, alice, 16, String::new()))));
+        // A trustee asks about what it holds for one beneficiary.
+        assert_eq!(one_address(exchange, None, Some(alice), Some(16), None), Ok(Some((exchange, alice, 16, String::new()))));
+        // Not about an address the asker is no party to.
+        assert!(one_address(bob, Some(exchange), Some(alice), Some(16), None).unwrap_err().starts_with("permission denied"));
+        // A tag is written one way, whatever case it was asked in.
+        assert_eq!(one_address(alice, None, None, Some(16), Some(&tag.to_uppercase())).unwrap().unwrap().3, tag);
+        assert!(one_address(alice, None, None, Some(16), Some("savings")).is_err());
+        assert_eq!(ONE_ADDRESS.matches('?').count(), 4);
     }
 
     #[test]
