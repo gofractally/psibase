@@ -356,6 +356,31 @@ class TestSites(unittest.TestCase):
             with switch(data=bad) as reply:
                 self.assertEqual(reply.status_code, 400, bad)
                 self.assertNotIn('Set-Cookie', reply.headers)
+        # The supervisor's switching page is told, by the node, whether the visitor started the
+        # navigation that loaded it (Sec-Fetch-User, which no page can set); it is never kept
+        a.push_action('supervisor', 'sites', 'storeSys', {'path': '/switch.html', 'contentType': 'text/html',
+                                                           'contentEncoding': None, 'content': b'the switch page'.hex()})
+        a.push_action('foo', 'sites', 'storeSys', {'path': '/switch.html', 'contentType': 'text/html',
+                                                    'contentEncoding': None, 'content': b'an app page'.hex()})
+        a.wait(new_block())
+        pressed = {'Sec-Fetch-Dest': 'document', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Site': 'same-site', 'Sec-Fetch-User': '?1'}
+        with a.get('/switch.html?app=foo', 'supervisor', headers=pressed) as reply:
+            self.assertEqual(reply.status_code, 200, reply.text)
+            self.assertEqual(reply.headers['Server-Timing'], 'psibase-visitor')
+            self.assertEqual(reply.headers['Cache-Control'], 'no-store')
+        for headers in [{k: v for k, v in pressed.items() if k != 'Sec-Fetch-User'}, dict(pressed, **{'Sec-Fetch-User': '?0'}),
+                        dict(pressed, **{'Sec-Fetch-Dest': 'iframe'}), dict(pressed, **{'Sec-Fetch-Dest': 'empty'}), {}]:
+            with a.get('/switch.html?app=foo', 'supervisor', headers=headers) as reply:
+                self.assertEqual(reply.status_code, 200, headers)
+                self.assertNotIn('Server-Timing', reply.headers)
+                self.assertEqual(reply.headers['Cache-Control'], 'no-store')
+        # Only that page of the supervisor's: not another of its pages, not an app's page of that name
+        with a.get('/', 'supervisor', headers=pressed) as reply:
+            self.assertNotIn('Server-Timing', reply.headers)
+        with a.get('/switch.html', 'foo', headers=dict(pressed, Cookie='__Host-SESSION=' + alice)) as reply:
+            self.assertEqual(reply.text, 'an app page')
+            self.assertNotIn('Server-Timing', reply.headers)
+
         # Without the mode it is the entering page, as before
         with switch(data={k: v for k, v in form.items() if k != 'mode'}) as reply:
             self.assertEqual(reply.status_code, 200, reply.text)

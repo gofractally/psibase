@@ -141,10 +141,13 @@ namespace SystemService
          }
       }
 
-      void sendReplyImpl(AccountNumber  service,
-                         std::int32_t   socket,
-                         HttpReply&&    result,
-                         bool           proxied = false)
+      // `own`: headers of the node's own that no service may set, added
+      // after the service's have been checked.
+      void sendReplyImpl(AccountNumber           service,
+                         std::int32_t            socket,
+                         HttpReply&&             result,
+                         bool                    proxied = false,
+                         std::vector<HttpHeader> own     = {})
       {
          if (proxied)
             filterProxiedReply(result);
@@ -156,6 +159,8 @@ namespace SystemService
                             header.name);
             }
          }
+         for (auto& header : own)
+            result.headers.push_back(std::move(header));
 
          to<XHttp>().sendReply(socket, result);
       }
@@ -432,6 +437,11 @@ namespace SystemService
       constexpr auto             vaultService = AccountNumber{"vault"};
       constexpr std::string_view enteringPath = "/common/enter";
       constexpr std::string_view vaultFrame   = "/enter.html";
+      // The supervisor's page that switches an app to another account
+      // (gofractally/psibase#2390), and what it is told when the visitor
+      // started the navigation to it.
+      constexpr std::string_view switchPage     = "/switch.html";
+      constexpr std::string_view switchByVisitor = "psibase-visitor";
       constexpr std::string_view vaultOwnFrame = "/frame.html";
 
       // True for a top-level page load, where a redirect is the right answer.
@@ -924,7 +934,28 @@ namespace SystemService
             if (req.method == "OPTIONS" && static_cast<int>(result->status) / 100 == 2 &&
                 HttpHeader::get(result->headers, "Access-Control-Allow-Origin"))
                http_detail::setPreflightMaxAge(result->headers);
-            sendReplyImpl(server, sock, std::move(*result), proxied);
+            // The supervisor's switching page (gofractally/psibase#2390)
+            // switches at once only if the visitor started the navigation
+            // that loaded it; otherwise it shows a button. A browser says
+            // so in `Sec-Fetch-User: ?1`, which no page can set, and the
+            // page cannot see its own request: the node tells it, in a
+            // Server-Timing entry of this response, which only the
+            // document it loads can read (its navigation timing) and
+            // which is nowhere afterwards. The page is never kept, or a
+            // kept copy would say what an earlier visit's request said.
+            std::vector<HttpHeader> own;
+            if (service_opt && *service_opt == supervisorService && req.method == "GET" &&
+                req.path() == switchPage)
+            {
+               auto dest = req.getHeader("sec-fetch-dest");
+               auto user = req.getHeader("sec-fetch-user");
+               std::erase_if(result->headers,
+                             [](const auto& h) { return h.matches("Cache-Control"); });
+               result->headers.push_back({"Cache-Control", "no-store"});
+               if (dest && *dest == "document" && user && *user == "?1")
+                  own.push_back({"Server-Timing", std::string{switchByVisitor}});
+            }
+            sendReplyImpl(server, sock, std::move(*result), proxied, std::move(own));
          }
          else if (req.method == "OPTIONS")
          {
