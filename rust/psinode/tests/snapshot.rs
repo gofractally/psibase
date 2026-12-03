@@ -11,7 +11,8 @@
 //! * the same transfer with a part, a header or the signatures changed.
 //!
 //! Most tests need a full capture: `PSINODE_DIFFTEST_CORPUS=<dir>` (see
-//! `../psinode-difftest/NOTES.md`); without it they print SKIPPED. The
+//! `../psinode-difftest/NOTES.md`); without it they print SKIPPED (with
+//! `PSINODE_REQUIRE=1` they fail). The
 //! stored fixtures are reduced (no `service` rows), so with them only the
 //! refusal of a file whose rows do not match its checksum is tested.
 
@@ -37,6 +38,7 @@ const BLOCK_PROOF: u32 = DbId::BlockProof as u32;
 const FOOTER: u32 = 0xffff_ffff;
 
 fn corpus() -> Option<PathBuf> {
+    // Panics under PSINODE_REQUIRE=1 when there is no capture.
     let corpus = psinode_difftest::corpus::full_corpus();
     if corpus.is_none() {
         eprintln!("SKIPPED: PSINODE_DIFFTEST_CORPUS is not set");

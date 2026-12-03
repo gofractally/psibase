@@ -195,6 +195,8 @@ fn captured_state_reads_back_and_hashes_to_the_signed_checksum() {
         }
     }
     assert!(totals.files > 0, "no fixtures");
+    // Under PSINODE_REQUIRE=1 corpus::roots() above already failed without a
+    // full capture.
     if corpus::full_corpus().is_some() {
         assert!(
             complete_snapshots > 0,

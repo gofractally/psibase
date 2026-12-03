@@ -198,6 +198,14 @@ fn exports_are_enumerated() {
             }
         }
     }
+    // In CI the service modules of the C++ build are part of this test.
+    if std::env::var_os("PSINODE_REQUIRE").is_some_and(|v| v == "1") {
+        assert!(
+            modules.iter().any(|(_, _, scope)| matches!(scope, Scope::Chain)),
+            "PSINODE_REQUIRE=1: no service module; PSINODE_VM_MODULES must name the C++ build directory (its *.wasm): {:?}",
+            std::env::var_os("PSINODE_VM_MODULES")
+        );
+    }
     let options = VmOptions {
         max_table_elements: 100_000,
         ..VmOptions::default()

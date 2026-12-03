@@ -11,7 +11,7 @@
 //! with `<capture>/work/single/<node>/state` the store of a cleanly stopped
 //! node and `<capture>/out/single/<node>.db<N>.statedump` the rows of
 //! database `N` as the C++ read them. Without the variable the test prints
-//! SKIPPED and passes.
+//! SKIPPED and passes; under `PSINODE_REQUIRE=1` it fails.
 
 mod common;
 use common::{copy_tree, read_rows, Scratch};
@@ -114,7 +114,11 @@ fn check(capture: &Path, node: &str, mode: OpenMode) {
 #[test]
 fn a_store_written_by_cpp_psinode_reads_the_same() {
     let Some(capture) = std::env::var_os("PSINODE_STORAGE_CPP_CAPTURE") else {
-        eprintln!("SKIPPED: PSINODE_STORAGE_CPP_CAPTURE is not set (see tests/cpp_store.rs)");
+        let what = "PSINODE_STORAGE_CPP_CAPTURE is not set: it names a capture that kept its C++ node directories (see tests/cpp_store.rs)";
+        if std::env::var_os("PSINODE_REQUIRE").is_some_and(|v| v == "1") {
+            panic!("PSINODE_REQUIRE=1: {what}");
+        }
+        eprintln!("SKIPPED: {what}");
         return;
     };
     let capture = Path::new(&capture);

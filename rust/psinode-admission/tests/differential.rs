@@ -22,6 +22,8 @@
 //! from what the C++ tool said (and fail all the same if Rust disagrees).
 //! `PSINODE_ADMISSION_MODULES=dir:dir` adds every `.wasm` under those
 //! directories (service modules built on this machine) to `*_machine_modules`.
+//! Under `PSINODE_REQUIRE=1` (CI) `recorded_machine_modules` fails when the
+//! variable names no module.
 
 mod support;
 
@@ -323,6 +325,12 @@ fn recorded_mutations() {
 fn recorded_machine_modules() {
     let modules = machine_modules();
     if modules.is_empty() {
+        if std::env::var_os("PSINODE_REQUIRE").is_some_and(|v| v == "1") {
+            panic!(
+                "PSINODE_REQUIRE=1: no module; PSINODE_ADMISSION_MODULES must name the C++ build directory (its *.wasm): {:?}",
+                std::env::var_os("PSINODE_ADMISSION_MODULES")
+            );
+        }
         println!("machine modules: PSINODE_ADMISSION_MODULES is not set; nothing compared");
         return;
     }

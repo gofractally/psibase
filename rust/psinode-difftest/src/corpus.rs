@@ -20,11 +20,27 @@ pub fn stored_fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures")
 }
 
-/// The full capture, if the environment names one.
+/// `PSINODE_REQUIRE=1` (CI): a test whose input is missing fails instead
+/// of passing without it.
+pub fn required() -> bool {
+    std::env::var_os("PSINODE_REQUIRE").is_some_and(|v| v == "1")
+}
+
+/// The full capture, if the environment names one. Under
+/// `PSINODE_REQUIRE=1` there must be one: every test that would run on the
+/// stored fixtures alone panics here instead.
 pub fn full_corpus() -> Option<PathBuf> {
-    std::env::var_os("PSINODE_DIFFTEST_CORPUS")
+    let corpus = std::env::var_os("PSINODE_DIFFTEST_CORPUS")
         .map(PathBuf::from)
-        .filter(|p| p.is_dir())
+        .filter(|p| p.is_dir());
+    if corpus.is_none() && required() {
+        panic!(
+            "PSINODE_REQUIRE=1: the full capture is missing; PSINODE_DIFFTEST_CORPUS must name the directory \
+             capture_chain.py wrote (it is {:?})",
+            std::env::var_os("PSINODE_DIFFTEST_CORPUS")
+        );
+    }
+    corpus
 }
 
 /// The directories to test against: the stored fixtures, and the full

@@ -13,7 +13,8 @@
 //!
 //! The stored files are a sample of one capture (the same records in every
 //! file). With `PSINODE_LOG_CAPTURE` naming the directory of a full capture
-//! the tests run over that as well.
+//! the tests run over that as well; under `PSINODE_REQUIRE=1` (CI) they fail
+//! without it.
 
 use psibase::AccountNumber;
 use psinode_config::log::filter::Filter;
@@ -26,8 +27,14 @@ use std::sync::Arc;
 
 fn roots() -> Vec<PathBuf> {
     let mut roots = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join("log")];
-    if let Some(dir) = std::env::var_os("PSINODE_LOG_CAPTURE") {
-        roots.push(PathBuf::from(dir));
+    match std::env::var_os("PSINODE_LOG_CAPTURE").map(PathBuf::from) {
+        Some(dir) if dir.join("meta.json").exists() => roots.push(dir),
+        // In CI the full capture of this build's C++ node is required.
+        other if std::env::var_os("PSINODE_REQUIRE").is_some_and(|v| v == "1") => panic!(
+            "PSINODE_REQUIRE=1: PSINODE_LOG_CAPTURE must name the output directory of capture/log_capture.py (it is {other:?})"
+        ),
+        Some(dir) => roots.push(dir),
+        None => {}
     }
     roots
 }

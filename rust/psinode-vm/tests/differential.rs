@@ -17,6 +17,8 @@
 //! the reference says. `PSINODE_VM_MODULES=dir[:dir...]` adds the group
 //! `services`: every `.wasm` directly in those directories (a psibase build
 //! tree), admitted as a service, compiled and instantiated, never called.
+//! Under `PSINODE_REQUIRE=1` (CI) `recorded_services` fails when the variable
+//! names no module.
 
 use psinode_vm::testing::{fnv, run_scenario};
 use std::collections::BTreeMap;
@@ -371,6 +373,12 @@ fn recorded_services() {
     watchdog();
     let cases = service_cases();
     if cases.is_empty() {
+        if std::env::var_os("PSINODE_REQUIRE").is_some_and(|v| v == "1") {
+            panic!(
+                "PSINODE_REQUIRE=1: no service module; PSINODE_VM_MODULES must name the C++ build directory (its *.wasm): {:?}",
+                std::env::var_os("PSINODE_VM_MODULES")
+            );
+        }
         println!("services: skipped (PSINODE_VM_MODULES is not set)");
         return;
     }
