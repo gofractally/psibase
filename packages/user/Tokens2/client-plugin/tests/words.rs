@@ -459,8 +459,8 @@ fn a_link_that_asks_for_a_payment_fixes_what_it_asks() {
     let terms = |held: &str| Some(Ok(api::CustodyTerms { takes_deposits: true, withdrawable: true, whole_only: false, opened: true, held: held.into(), block: 120 }));
     let ctx = Context { custody: terms("12.50"), ..ctx };
     for (route, names, asks, action) in [
-        ("/deposit", ["token", "account", "type", "memo"], "Move some of your balance into what @exchange holds for you. Check who will hold it and how much: nothing moves until you press Deposit.", "Deposit"),
-        ("/withdraw", ["token", "account", "type", "tag"], "Take back into your balance what @exchange holds for you. Nothing moves until you press Withdraw.", "Withdraw"),
+        ("/deposit", ["token", "account", "type", "memo"], "Move some of your balance into what @exchange holds for you. Check who will hold it and how much: nothing moves until you press Deposit.", "Deposit 2.50 CFE with @exchange"),
+        ("/withdraw", ["token", "account", "type", "tag"], "Take back into your balance what @exchange holds for you. Nothing moves until you press Withdraw.", "Withdraw 2.50 CFE from @exchange"),
     ] {
         let asked = show::link(route, "custodian=exchange&kind=16&token=3&amount=2.5", ROOT);
         let form = ticket::form(&asked.draft, &ctx);
@@ -469,6 +469,19 @@ fn a_link_that_asks_for_a_payment_fixes_what_it_asks() {
         assert_eq!((amount.fixed, amount.value.as_str()), (None, "2.5"), "the amount a link names fills the field in, and stays the user's");
         assert_eq!((form.asks.as_deref(), form.action.as_str(), form.decline.as_deref(), form.ready), (Some(asks), action, Some("Cancel"), true), "{route}");
     }
+    // The button says how much and with whom: the keeper once it is
+    // named, the amount once it is one that can be placed; a bare verb
+    // only while no keeper is named.
+    let custody = |kind_: &str, account: &str, amount: &str| ticket::form(&Draft { account: account.into(), amount: amount.into(), token: 3, type_text: "16".into(), ..Draft::of(kind_) }, &ctx).action;
+    assert_eq!(custody(kind::DEPOSIT, "exchange", "10"), "Deposit 10.00 CFE with @exchange");
+    assert_eq!(custody(kind::WITHDRAW, "exchange", "2.5"), "Withdraw 2.50 CFE from @exchange");
+    assert_eq!(custody(kind::DEPOSIT, "exchange", ""), "Deposit with @exchange");
+    assert_eq!(custody(kind::DEPOSIT, "exchange", "1,5"), "Deposit with @exchange", "an amount that cannot be placed is not on the button");
+    assert_eq!(custody(kind::WITHDRAW, "exchange", "0"), "Withdraw from @exchange");
+    assert_eq!(custody(kind::WITHDRAW, "exchange", "99"), "Withdraw from @exchange", "more than it holds");
+    assert_eq!(custody(kind::DEPOSIT, "", "10"), "Deposit");
+    assert_eq!(custody(kind::DEPOSIT, "Not A Name", "10"), "Deposit");
+    assert_eq!(custody(kind::DEPOSIT_FOR, "exchange", "10"), "Deposit");
     // An ordinary form fixes nothing and has no such words.
     let plain = ticket::form(&Draft { account: "bob".into(), amount: "1".into(), token: 3, ..Draft::of(kind::SEND) }, &ctx);
     assert!(plain.fields.iter().all(|f| f.fixed.is_none()) && plain.asks.is_none() && plain.decline.is_none() && plain.title == "Send" && plain.action == "Send");

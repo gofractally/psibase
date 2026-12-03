@@ -182,6 +182,12 @@ fn account<'a>(w: &Wallet, row: &api::AccountRow, group: bool) -> Row<'a> {
     ])
 }
 
+/// A balance's totals, each as one text: "3.0000 waiting for others to
+/// accept". (Every word is the plugin's.)
+fn totals(row: &api::AccountRow) -> Vec<String> {
+    row.totals.iter().flatten().map(|total| format!("{} {}", total.figure, total.what)).collect()
+}
+
 const ACCOUNT_WIDTHS: [Constraint; 4] = [Constraint::Length(20), Constraint::Fill(3), Constraint::Length(24), Constraint::Fill(4)];
 
 fn balances(frame: &mut Frame, area: Rect, w: &Wallet) {
@@ -677,6 +683,9 @@ fn token(frame: &mut Frame, area: Rect, w: &Wallet, token: &api::TokenInfo) {
                 spans.extend(said(part, &shown.names, w));
             }
         }
+        for total in totals(row) {
+            spans.push(Span::raw(format!("  ·  {total}")));
+        }
         lines.push(Line::from(spans));
     }
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
@@ -757,6 +766,10 @@ pub fn wallet(frame: &mut Frame, w: &Wallet) {
                     spans.push(Span::raw(format!("  ·  “{}”", home.banner_memo)));
                 }
                 spans.push(Span::styled(format!("  ·  {}", home.banner_hint), DIM));
+                // How many others wait besides the banner's.
+                if let Some(more) = home.banner_more.as_ref().filter(|more| !more.is_empty()) {
+                    spans.push(Span::styled(format!("  ·  {more}"), DIM));
+                }
                 frame.render_widget(Paragraph::new(Line::from(spans)).style(Style::new().fg(Color::Yellow)), banner);
             }
         }
@@ -775,11 +788,11 @@ pub fn wallet(frame: &mut Frame, w: &Wallet) {
     // The row the selection is on, in full: a table's column cuts a
     // sentence, this line has the screen's width.
     let selected = match (&w.mode, w.tab) {
-        (Mode::Normal, Tab::Balances) => w.accounts.current().map(|r| &r.shown),
-        (Mode::Normal, Tab::Waiting) => w.waiting.current().map(|r| &r.shown),
+        (Mode::Normal, Tab::Balances) => w.accounts.current().map(|r| (&r.shown, totals(r))),
+        (Mode::Normal, Tab::Waiting) => w.waiting.current().map(|r| (&r.shown, Vec::new())),
         _ => None,
     };
-    if let Some(shown) = selected {
+    if let Some((shown, totals)) = selected {
         let mut spans = vec![Span::raw("  ")];
         for part in [&shown.detail, &shown.status] {
             if !part.is_empty() {
@@ -788,6 +801,12 @@ pub fn wallet(frame: &mut Frame, w: &Wallet) {
                 }
                 spans.extend(said(part, &shown.names, w));
             }
+        }
+        for total in totals {
+            if spans.len() > 1 {
+                spans.push(Span::styled("  ·  ", DIM));
+            }
+            spans.push(Span::raw(total));
         }
         frame.render_widget(Paragraph::new(Line::from(spans)), about);
     }

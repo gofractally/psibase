@@ -932,6 +932,15 @@ pub struct Shown {
     pub names: Vec<String>,
 }
 
+/// A total beside a balance: its figure as the token writes it, grouped
+/// ("3.0000"), and what it is a total of, to be read after the figure
+/// ("waiting for others to accept", "held for you by others").
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Total {
+    pub figure: String,
+    pub what: String,
+}
+
 /// One of the user's accounts of a token: their balance, a sub-account,
 /// or what a keeper (a trustee) holds for them. `accounts` lists them in
 /// groups: the user's own first (each balance, then that token's
@@ -954,6 +963,12 @@ pub struct AccountRow {
     /// The user can send from it now (their balance, and not zero).
     pub spendable: bool,
     pub shown: Shown,
+    /// Of a BALANCE's row (the head of a token's own screen): what of the
+    /// token is the user's and is neither in the balance nor said by
+    /// `shown.status`, each shown only where there is some: what the user
+    /// sent that nobody has accepted yet, and what others keep for the
+    /// user. `None` or empty: nothing of the kind (and every other row).
+    pub totals: Option<Vec<Total>>,
 }
 
 /// The head of the wallet's first screen.
@@ -976,6 +991,11 @@ pub struct Home {
     pub empty: String,
     pub liveness: Liveness,
     pub names: Vec<String>,
+    /// Beside the banner's sentence, where more transfers than the
+    /// banner's wait for the user: "1 more is waiting.", "3 more are
+    /// waiting." (the others, not counting the banner's). `None`: the
+    /// banner's is the only one, or there is no banner.
+    pub banner_more: Option<String>,
 }
 
 /// A transfer that waits, with its words and what can be done to it.

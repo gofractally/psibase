@@ -234,8 +234,8 @@ SAYS is answered here, so that no view computes a word. Pure functions in
 
 | Method | Answers |
 |---|---|
-| `home()` | the head of the first screen: "3 tokens", what waits, the newest transfer to decide, the liveness line |
-| `accounts(token, page)` | the user's accounts in groups (their own: each balance, then its sub-accounts; then keeper by keeper), each with `shown` (texts, actions) and its fixed route `/token/<id>/<trustee>/<type>[/<tag>]` |
+| `home()` | the head of the first screen: "3 tokens", what waits, the newest transfer to decide and how many others wait (`banner_more`), the liveness line |
+| `accounts(token, page)` | the user's accounts in groups (their own: each balance, then its sub-accounts; then keeper by keeper), each with `shown` (texts, actions), a balance with its `totals`, and its fixed route `/token/<id>/<trustee>/<type>[/<tag>]` |
 | `waiting_rows(page, from_now_on)` | the transfers that wait, with their words and actions |
 | `activity(token, address, fuel_use, page)` | movements as sentences, of every token or one, of everything or one account, with or without the user's own fuel use |
 | `form(draft)` | what a command asks: fields (label, unit, value, placeholder, problem, choices, `fixed`), note, caution, problem, the button's words, `ready`; for a draft a link fixed, what is asked (`asks`) and the word of the button that does not do it (`decline`) |
@@ -271,6 +271,31 @@ SAYS is answered here, so that no view computes a word. Pure functions in
   the link's author wrote); the address itself is in no record.
 - A `send` that names no token is of NONE, unless the user holds exactly
   one (`ticket::token_chosen`). No other form has a token of its own.
+- WHAT IS LISTED AMONG THE ACCOUNTS (`accounts`, `home`'s count). What
+  has something in it: always. EMPTY: only the user's OWN sub-account of
+  the kind that stays when emptied (type 16, with a name: they made it
+  and can put into it again). An empty holding somebody else keeps (an
+  exchange's, which stays on the ledger after everything was taken back)
+  is not listed, and a token of which that is all the user has is not
+  one of their tokens (`held_is_listed`, src/plugin.rs).
+- A BALANCE'S TOTALS (`AccountRow.totals`, trailing; a balance's row
+  only): what of the token is the user's and is neither in the balance
+  nor in `shown.status`, each as a figure and what it is a total of, and
+  only where there is some: "3.0000" "waiting for others to accept" (what
+  the user sent that nobody accepted yet), "12.8000" "held for you by
+  others" (what OTHERS keep for them: the user's own sub-accounts are
+  listed under "Yours" and are not counted here).
+- BESIDE THE BANNER (`Home.banner_more`, trailing): how many transfers
+  wait for the user besides the one the banner shows: "1 more is
+  waiting.", "3 more are waiting."; none where the banner's is the only
+  one. It counts what the plugin holds, as the page did.
+- A DEPOSIT'S AND A WITHDRAWAL'S BUTTON SAYS HOW MUCH AND WITH WHOM
+  (`Form.action`): "Deposit with @exchange" once the keeper is named,
+  "Deposit 10.0000 PSI with @exchange" / "Withdraw 2.5000 PSI from
+  @exchange" once the amount is one that can be placed; the bare verb
+  only while no keeper is named. (A link fills the amount in without the
+  user typing it: the button is where they read it.) `deposit-for` keeps
+  "Deposit".
 - `tests/view-cases.json` is MADE by `tests/view_cases.rs` from these
   functions (`TOKENS2_WRITE_VIEW_CASES=1` writes it; every run holds it
   byte for byte). Every view's tests draw every case and must show every

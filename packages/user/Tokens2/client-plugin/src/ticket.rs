@@ -521,6 +521,24 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
                     None => {}
                 }
             }
+            // THE BUTTON SAYS HOW MUCH AND WITH WHOM (the page's rule and
+            // words, ui/src/pages/custody.tsx on head): the keeper's name
+            // is the last thing read before pressing it, and the amount
+            // once it is one that can be placed. (An amount a link filled
+            // in was not typed by the user: the button is where they read
+            // it.) Not for a deposit for somebody else, which the page
+            // never had.
+            if draft.kind != kind::DEPOSIT_FOR {
+                let named = b.fields.iter().any(|f| f.name == "account" && f.problem.is_empty() && !f.value.trim().is_empty());
+                let amount = b.fields.iter().find(|f| f.name == "amount").filter(|f| f.problem.is_empty()).and_then(|_| ctx.token.as_ref()).and_then(|t| show::normalize(&form.draft.amount, t.precision));
+                if named {
+                    let (verb, way) = if deposit { ("Deposit", "with") } else { ("Withdraw", "from") };
+                    form.action = match amount.filter(|a| !show::is_zero(a)) {
+                        Some(amount) => format!("{verb} {} {way} {k}", show::amount_text(&amount, &token_name)),
+                        None => format!("{verb} {way} {k}"),
+                    };
+                }
+            }
             if asked && !keeper.is_empty() {
                 // A keeper's link: the page's words (ui/src/pages/custody.tsx).
                 form.asks = Some(if deposit {

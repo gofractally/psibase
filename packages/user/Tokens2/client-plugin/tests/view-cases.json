@@ -117,7 +117,8 @@
             }
           ],
           "names": []
-        }
+        },
+        "totals": null
       },
       "group": "Yours",
       "route": "/token/1/alice/0",
@@ -249,7 +250,8 @@
             }
           ],
           "names": []
-        }
+        },
+        "totals": null
       },
       "group": "Yours",
       "route": "/token/1/alice/0",
@@ -258,6 +260,299 @@
         "5.0000 waiting for you · you hold 2.5000 for others",
         "Send",
         "New account"
+      ],
+      "says_among_tokens": [
+        "PSI"
+      ],
+      "not_held_yet": [
+        "Arrives after you accept"
+      ]
+    },
+    {
+      "name": "a balance of which some was sent and waits to be accepted, and some is kept by others",
+      "list": "accounts",
+      "row": {
+        "token": {
+          "id": 1,
+          "precision": 4,
+          "symbol": "psi",
+          "unrecallable": false,
+          "issued": "1000000.0000",
+          "burned": "",
+          "max_issued": "1000000000.0000",
+          "icon_hash": ""
+        },
+        "token_name": "PSI",
+        "address": {
+          "trustee": "alice",
+          "beneficiary": "alice",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "keeper": "",
+        "group": "Yours",
+        "route": "/token/1/alice/0",
+        "amount": "100.0000",
+        "spendable": true,
+        "shown": {
+          "what": "PSI",
+          "detail": "Arrives after you accept",
+          "amount": "100.0000 PSI",
+          "figure": "100.0000",
+          "status": "",
+          "actions": [
+            {
+              "label": "Send",
+              "primary": true,
+              "form": true,
+              "draft": {
+                "kind": "send",
+                "token": 1,
+                "token_text": "1",
+                "account": "",
+                "beneficiary": "",
+                "amount": "",
+                "memo": "",
+                "name": "",
+                "other": "",
+                "type_text": "",
+                "tag": "",
+                "each": "",
+                "total": "",
+                "days": "",
+                "option": "",
+                "second": "",
+                "from": {
+                  "trustee": "",
+                  "beneficiary": "",
+                  "kind": 0,
+                  "tag": "",
+                  "name": ""
+                },
+                "to": {
+                  "trustee": "",
+                  "beneficiary": "",
+                  "kind": 0,
+                  "tag": "",
+                  "name": ""
+                },
+                "require_ack": false,
+                "from_now_on": false,
+                "fixed": null
+              }
+            },
+            {
+              "label": "New account",
+              "primary": false,
+              "form": true,
+              "draft": {
+                "kind": "new-account",
+                "token": 1,
+                "token_text": "1",
+                "account": "",
+                "beneficiary": "",
+                "amount": "",
+                "memo": "",
+                "name": "",
+                "other": "",
+                "type_text": "",
+                "tag": "",
+                "each": "",
+                "total": "",
+                "days": "",
+                "option": "",
+                "second": "",
+                "from": {
+                  "trustee": "",
+                  "beneficiary": "",
+                  "kind": 0,
+                  "tag": "",
+                  "name": ""
+                },
+                "to": {
+                  "trustee": "",
+                  "beneficiary": "",
+                  "kind": 0,
+                  "tag": "",
+                  "name": ""
+                },
+                "require_ack": false,
+                "from_now_on": false,
+                "fixed": null
+              }
+            }
+          ],
+          "names": []
+        },
+        "totals": [
+          {
+            "figure": "3.0000",
+            "what": "waiting for others to accept"
+          },
+          {
+            "figure": "12.8000",
+            "what": "held for you by others"
+          }
+        ]
+      },
+      "group": "Yours",
+      "route": "/token/1/alice/0",
+      "says": [
+        "100.0000",
+        "Send",
+        "New account",
+        "3.0000",
+        "waiting for others to accept",
+        "12.8000",
+        "held for you by others"
+      ],
+      "says_among_tokens": [
+        "PSI"
+      ],
+      "not_held_yet": [
+        "Arrives after you accept"
+      ]
+    },
+    {
+      "name": "a balance with all of it: waiting for the user, held for others, sent and waiting, kept by others",
+      "list": "accounts",
+      "row": {
+        "token": {
+          "id": 1,
+          "precision": 4,
+          "symbol": "psi",
+          "unrecallable": false,
+          "issued": "1000000.0000",
+          "burned": "",
+          "max_issued": "1000000000.0000",
+          "icon_hash": ""
+        },
+        "token_name": "PSI",
+        "address": {
+          "trustee": "alice",
+          "beneficiary": "alice",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "keeper": "",
+        "group": "Yours",
+        "route": "/token/1/alice/0",
+        "amount": "100.0000",
+        "spendable": true,
+        "shown": {
+          "what": "PSI",
+          "detail": "Arrives after you accept",
+          "amount": "100.0000 PSI",
+          "figure": "100.0000",
+          "status": "5.0000 waiting for you · you hold 2.5000 for others",
+          "actions": [
+            {
+              "label": "Send",
+              "primary": true,
+              "form": true,
+              "draft": {
+                "kind": "send",
+                "token": 1,
+                "token_text": "1",
+                "account": "",
+                "beneficiary": "",
+                "amount": "",
+                "memo": "",
+                "name": "",
+                "other": "",
+                "type_text": "",
+                "tag": "",
+                "each": "",
+                "total": "",
+                "days": "",
+                "option": "",
+                "second": "",
+                "from": {
+                  "trustee": "",
+                  "beneficiary": "",
+                  "kind": 0,
+                  "tag": "",
+                  "name": ""
+                },
+                "to": {
+                  "trustee": "",
+                  "beneficiary": "",
+                  "kind": 0,
+                  "tag": "",
+                  "name": ""
+                },
+                "require_ack": false,
+                "from_now_on": false,
+                "fixed": null
+              }
+            },
+            {
+              "label": "New account",
+              "primary": false,
+              "form": true,
+              "draft": {
+                "kind": "new-account",
+                "token": 1,
+                "token_text": "1",
+                "account": "",
+                "beneficiary": "",
+                "amount": "",
+                "memo": "",
+                "name": "",
+                "other": "",
+                "type_text": "",
+                "tag": "",
+                "each": "",
+                "total": "",
+                "days": "",
+                "option": "",
+                "second": "",
+                "from": {
+                  "trustee": "",
+                  "beneficiary": "",
+                  "kind": 0,
+                  "tag": "",
+                  "name": ""
+                },
+                "to": {
+                  "trustee": "",
+                  "beneficiary": "",
+                  "kind": 0,
+                  "tag": "",
+                  "name": ""
+                },
+                "require_ack": false,
+                "from_now_on": false,
+                "fixed": null
+              }
+            }
+          ],
+          "names": []
+        },
+        "totals": [
+          {
+            "figure": "1,000.0000",
+            "what": "waiting for others to accept"
+          },
+          {
+            "figure": "0.3000",
+            "what": "held for you by others"
+          }
+        ]
+      },
+      "group": "Yours",
+      "route": "/token/1/alice/0",
+      "says": [
+        "100.0000",
+        "5.0000 waiting for you · you hold 2.5000 for others",
+        "Send",
+        "New account",
+        "1,000.0000",
+        "waiting for others to accept",
+        "0.3000",
+        "held for you by others"
       ],
       "says_among_tokens": [
         "PSI"
@@ -301,7 +596,8 @@
           "status": "",
           "actions": [],
           "names": []
-        }
+        },
+        "totals": null
       },
       "group": "Yours",
       "route": "/token/1/alice/0",
@@ -431,7 +727,8 @@
             }
           ],
           "names": []
-        }
+        },
+        "totals": null
       },
       "group": "Yours",
       "route": "/token/3/alice/0",
@@ -563,7 +860,8 @@
             }
           ],
           "names": []
-        }
+        },
+        "totals": null
       },
       "group": "Yours",
       "route": "/token/1/alice/16/savings",
@@ -655,7 +953,8 @@
             }
           ],
           "names": []
-        }
+        },
+        "totals": null
       },
       "group": "Yours",
       "route": "/token/1/alice/16/spare",
@@ -746,7 +1045,8 @@
             }
           ],
           "names": []
-        }
+        },
+        "totals": null
       },
       "group": "Yours",
       "route": "/token/1/alice/17/9f86d081884c7d659a2feaa0c55ad015",
@@ -919,7 +1219,8 @@
           "names": [
             "exchange"
           ]
-        }
+        },
+        "totals": null
       },
       "group": "Kept by @exchange",
       "route": "/token/1/exchange/16",
@@ -1055,7 +1356,8 @@
           "names": [
             "bridge"
           ]
-        }
+        },
+        "totals": null
       },
       "group": "Kept by @bridge",
       "route": "/token/1/bridge/17",
@@ -1150,7 +1452,8 @@
           "names": [
             "escrowapp"
           ]
-        }
+        },
+        "totals": null
       },
       "group": "Kept by @escrowapp",
       "route": "/token/1/escrowapp/20",
@@ -1203,7 +1506,8 @@
           "names": [
             "vserver"
           ]
-        }
+        },
+        "totals": null
       },
       "group": "Kept by @vserver",
       "route": "/token/1/vserver/2",
@@ -9706,7 +10010,7 @@
         "caution": "Read the name before you deposit: @exchange. Anyone can make an account with a name close to one you know.",
         "problem": "",
         "confirm": [],
-        "action": "Deposit",
+        "action": "Deposit 10.0000 PSI with @exchange",
         "doing": "Depositing",
         "done": "Deposited",
         "failed": "Could not deposit",
@@ -9766,7 +10070,7 @@
         "Memo (optional)",
         "It stays yours while @exchange holds it, and @exchange can move it as its own rules say. What it still holds you can take back here, in part or in full.",
         "Read the name before you deposit: @exchange. Anyone can make an account with a name close to one you know.",
-        "Deposit"
+        "Deposit 10.0000 PSI with @exchange"
       ]
     },
     {
@@ -9879,7 +10183,7 @@
         "caution": "Read the name before you deposit: @exchange. Anyone can make an account with a name close to one you know.",
         "problem": "",
         "confirm": [],
-        "action": "Deposit",
+        "action": "Deposit 10.0000 PSI with @exchange",
         "doing": "Depositing",
         "done": "Deposited",
         "failed": "Could not deposit",
@@ -9939,7 +10243,7 @@
         "Memo (optional)",
         "It stays yours while @exchange holds it, and @exchange can move it as its own rules say. What it still holds you can take back here, all at once.",
         "Read the name before you deposit: @exchange. Anyone can make an account with a name close to one you know.",
-        "Deposit"
+        "Deposit 10.0000 PSI with @exchange"
       ]
     },
     {
@@ -10052,7 +10356,7 @@
         "caution": "Read the name before you deposit: @exchange. Anyone can make an account with a name close to one you know.",
         "problem": "",
         "confirm": [],
-        "action": "Deposit",
+        "action": "Deposit 10.0000 PSI with @exchange",
         "doing": "Depositing",
         "done": "Deposited",
         "failed": "Could not deposit",
@@ -10112,7 +10416,7 @@
         "Memo (optional)",
         "Once it is there, only @exchange can move it. You cannot take it back yourself.",
         "Read the name before you deposit: @exchange. Anyone can make an account with a name close to one you know.",
-        "Deposit"
+        "Deposit 10.0000 PSI with @exchange"
       ]
     },
     {
@@ -10225,7 +10529,7 @@
         "caution": "",
         "problem": "@exchange has not opened this holding to deposits of PSI as of block 120.",
         "confirm": [],
-        "action": "Deposit",
+        "action": "Deposit 10.0000 PSI with @exchange",
         "doing": "Depositing",
         "done": "Deposited",
         "failed": "Could not deposit",
@@ -10387,7 +10691,7 @@
         "caution": "",
         "problem": "",
         "confirm": [],
-        "action": "Deposit",
+        "action": "Deposit 10.0000 PSI with @exchange",
         "doing": "Depositing",
         "done": "Deposited",
         "failed": "Could not deposit",
@@ -10447,7 +10751,7 @@
         "16",
         "Memo (optional)",
         "It stays yours while @exchange holds it, and @exchange can move it as its own rules say. What it still holds you can take back here, in part or in full.",
-        "Deposit"
+        "Deposit 10.0000 PSI with @exchange"
       ]
     },
     {
@@ -10560,7 +10864,7 @@
         "caution": "Read the name before you deposit: @exchange. Anyone can make an account with a name close to one you know.",
         "problem": "",
         "confirm": [],
-        "action": "Deposit",
+        "action": "Deposit with @exchange",
         "doing": "Depositing",
         "done": "Deposited",
         "failed": "Could not deposit",
@@ -10621,7 +10925,7 @@
         "Memo (optional)",
         "It stays yours while @exchange holds it, and @exchange can move it as its own rules say. What it still holds you can take back here, in part or in full.",
         "Read the name before you deposit: @exchange. Anyone can make an account with a name close to one you know.",
-        "Deposit"
+        "Deposit with @exchange"
       ]
     },
     {
@@ -10734,7 +11038,7 @@
         "caution": "Read the name before you deposit: @exchange. Anyone can make an account with a name close to one you know.",
         "problem": "",
         "confirm": [],
-        "action": "Deposit",
+        "action": "Deposit 10.0000 PSI with @exchange",
         "doing": "Depositing",
         "done": "Deposited",
         "failed": "Could not deposit",
@@ -10794,7 +11098,7 @@
         "Memo (optional)",
         "It stays yours while @exchange holds it, and @exchange can move it as its own rules say. What it still holds you can take back here, in part or in full.",
         "Read the name before you deposit: @exchange. Anyone can make an account with a name close to one you know.",
-        "Deposit"
+        "Deposit 10.0000 PSI with @exchange"
       ]
     },
     {
@@ -10907,7 +11211,7 @@
         "caution": "Read the name before you deposit: @exchange. Anyone can make an account with a name close to one you know.",
         "problem": "",
         "confirm": [],
-        "action": "Deposit",
+        "action": "Deposit 10.0000 PSI with @exchange",
         "doing": "Depositing",
         "done": "Deposited",
         "failed": "Could not deposit",
@@ -10967,7 +11271,7 @@
         "Memo (optional)",
         "With: the account that will keep it for you. Type: the number of its kind of account.",
         "Read the name before you deposit: @exchange. Anyone can make an account with a name close to one you know.",
-        "Deposit"
+        "Deposit 10.0000 PSI with @exchange"
       ]
     },
     {
@@ -11253,7 +11557,7 @@
         "caution": "",
         "problem": "",
         "confirm": [],
-        "action": "Deposit",
+        "action": "Deposit 10.0000 PSI with @exchange",
         "doing": "Depositing",
         "done": "Deposited",
         "failed": "Could not deposit",
@@ -11313,7 +11617,7 @@
         "A type is a number from 16 to 255: the ones below are the network's own.",
         "Memo (optional)",
         "With: the account that will keep it for you. Type: the number of its kind of account.",
-        "Deposit"
+        "Deposit 10.0000 PSI with @exchange"
       ]
     },
     {
@@ -11426,7 +11730,7 @@
         "caution": "",
         "problem": "What @exchange holds for you could not be read: the node did not answer",
         "confirm": [],
-        "action": "Deposit",
+        "action": "Deposit 10.0000 PSI with @exchange",
         "doing": "Depositing",
         "done": "Deposited",
         "failed": "Could not deposit",
@@ -11764,7 +12068,7 @@
         "caution": "",
         "problem": "",
         "confirm": [],
-        "action": "Withdraw",
+        "action": "Withdraw 2.5000 PSI from @exchange",
         "doing": "Withdrawing",
         "done": "It is in your balance",
         "failed": "Could not withdraw",
@@ -11823,7 +12127,7 @@
         "16",
         "Tag",
         "From: the account that keeps it for you. It comes back into your balance.",
-        "Withdraw"
+        "Withdraw 2.5000 PSI from @exchange"
       ]
     },
     {
@@ -11927,7 +12231,7 @@
         "caution": "",
         "problem": "",
         "confirm": [],
-        "action": "Withdraw",
+        "action": "Withdraw from @exchange",
         "doing": "Withdrawing",
         "done": "It is in your balance",
         "failed": "Could not withdraw",
@@ -11987,7 +12291,7 @@
         "16",
         "Tag",
         "From: the account that keeps it for you. It comes back into your balance.",
-        "Withdraw"
+        "Withdraw from @exchange"
       ]
     },
     {
@@ -12091,7 +12395,7 @@
         "caution": "",
         "problem": "",
         "confirm": [],
-        "action": "Withdraw",
+        "action": "Withdraw 3.0000 PSI from @exchange",
         "doing": "Withdrawing",
         "done": "It is in your balance",
         "failed": "Could not withdraw",
@@ -12150,7 +12454,7 @@
         "16",
         "Tag",
         "What @exchange holds for you there leaves only all at once.",
-        "Withdraw"
+        "Withdraw 3.0000 PSI from @exchange"
       ]
     },
     {
@@ -12254,7 +12558,7 @@
         "caution": "",
         "problem": "@exchange holds no PSI for you there as of block 120.",
         "confirm": [],
-        "action": "Withdraw",
+        "action": "Withdraw 1.0000 PSI from @exchange",
         "doing": "Withdrawing",
         "done": "It is in your balance",
         "failed": "Could not withdraw",
@@ -12407,7 +12711,7 @@
         "caution": "",
         "problem": "As of block 120, only @exchange can move what it holds for you there. You cannot take it back yourself.",
         "confirm": [],
-        "action": "Withdraw",
+        "action": "Withdraw 1.0000 PSI from @exchange",
         "doing": "Withdrawing",
         "done": "It is in your balance",
         "failed": "Could not withdraw",
@@ -12560,7 +12864,7 @@
         "caution": "",
         "problem": "",
         "confirm": [],
-        "action": "Withdraw",
+        "action": "Withdraw 20.0000 PSI from @exchange",
         "doing": "Withdrawing",
         "done": "It is in your balance",
         "failed": "Could not withdraw",
@@ -12619,7 +12923,7 @@
         "16",
         "Tag",
         "From: the account that keeps it for you. It comes back into your balance.",
-        "Withdraw"
+        "Withdraw 20.0000 PSI from @exchange"
       ]
     },
     {
@@ -12723,7 +13027,7 @@
         "caution": "",
         "problem": "",
         "confirm": [],
-        "action": "Withdraw",
+        "action": "Withdraw 1.0000 PSI from @exchange",
         "doing": "Withdrawing",
         "done": "It is in your balance",
         "failed": "Could not withdraw",
@@ -12782,7 +13086,7 @@
         "16",
         "Tag",
         "From: the account that keeps it for you. It comes back into your balance.",
-        "Withdraw"
+        "Withdraw 1.0000 PSI from @exchange"
       ]
     },
     {
@@ -12886,7 +13190,7 @@
         "caution": "",
         "problem": "",
         "confirm": [],
-        "action": "Withdraw",
+        "action": "Withdraw 20.0000 PSI from @exchange",
         "doing": "Withdrawing",
         "done": "It is in your balance",
         "failed": "Could not withdraw",
@@ -12945,7 +13249,7 @@
         "16",
         "Tag",
         "From: the account that keeps it for you. It comes back into your balance.",
-        "Withdraw"
+        "Withdraw 20.0000 PSI from @exchange"
       ]
     },
     {
@@ -20956,7 +21260,7 @@
         "caution": "Read the name before you deposit: @exchange. Anyone can make an account with a name close to one you know.",
         "problem": "",
         "confirm": [],
-        "action": "Deposit",
+        "action": "Deposit 10.0000 PSI with @exchange",
         "doing": "Depositing",
         "done": "Deposited",
         "failed": "Could not deposit",
@@ -21022,7 +21326,7 @@
         "Move some of your balance into what @exchange holds for you. Check who will hold it and how much: nothing moves until you press Deposit.",
         "It stays yours while @exchange holds it, and @exchange can move it as its own rules say. What it still holds you can take back here, in part or in full.",
         "Read the name before you deposit: @exchange. Anyone can make an account with a name close to one you know.",
-        "Deposit",
+        "Deposit 10.0000 PSI with @exchange",
         "Cancel"
       ]
     },
@@ -21141,7 +21445,7 @@
         "caution": "Read the name before you deposit: @exchange. Anyone can make an account with a name close to one you know.",
         "problem": "",
         "confirm": [],
-        "action": "Deposit",
+        "action": "Deposit with @exchange",
         "doing": "Depositing",
         "done": "Deposited",
         "failed": "Could not deposit",
@@ -21206,7 +21510,7 @@
         "Move some of your balance into what @exchange holds for you. Check who will hold it and how much: nothing moves until you press Deposit.",
         "It stays yours while @exchange holds it, and @exchange can move it as its own rules say. What it still holds you can take back here, in part or in full.",
         "Read the name before you deposit: @exchange. Anyone can make an account with a name close to one you know.",
-        "Deposit",
+        "Deposit with @exchange",
         "Cancel"
       ]
     },
@@ -21316,7 +21620,7 @@
         "caution": "",
         "problem": "",
         "confirm": [],
-        "action": "Withdraw",
+        "action": "Withdraw 2.5000 PSI from @exchange",
         "doing": "Withdrawing",
         "done": "It is in your balance",
         "failed": "Could not withdraw",
@@ -21381,7 +21685,7 @@
         "Tag",
         "Take back into your balance what @exchange holds for you. Nothing moves until you press Withdraw.",
         "From: the account that keeps it for you. It comes back into your balance.",
-        "Withdraw",
+        "Withdraw 2.5000 PSI from @exchange",
         "Cancel"
       ]
     },
@@ -26140,7 +26444,8 @@
           "quiet_ms": 1000,
           "stall_ms": 5000
         },
-        "names": []
+        "names": [],
+        "banner_more": null
       },
       "says": [
         "Sign in to see what you hold.",
@@ -26170,7 +26475,8 @@
           "quiet_ms": 1000,
           "stall_ms": 5000
         },
-        "names": []
+        "names": [],
+        "banner_more": null
       },
       "says": [
         "0 tokens",
@@ -26202,7 +26508,8 @@
           "quiet_ms": 1000,
           "stall_ms": 5000
         },
-        "names": []
+        "names": [],
+        "banner_more": null
       },
       "says": [
         "1 token",
@@ -26235,7 +26542,8 @@
         },
         "names": [
           "bob"
-        ]
+        ],
+        "banner_more": null
       },
       "says": [
         "3 tokens",
@@ -26271,7 +26579,8 @@
         },
         "names": [
           "bob"
-        ]
+        ],
+        "banner_more": "99 more are waiting."
       },
       "says": [
         "100 tokens and more",
@@ -26279,6 +26588,7 @@
         "@bob sent you 1,250.0000 PSI",
         "for the bike, @carol says hi",
         "Open it to accept or decline",
+        "99 more are waiting.",
         "Live"
       ]
     },
@@ -26307,7 +26617,8 @@
         },
         "names": [
           "bob"
-        ]
+        ],
+        "banner_more": "1 more is waiting."
       },
       "says": [
         "2 tokens",
@@ -26315,6 +26626,45 @@
         "@bob sent you 1,250.0000 PSI",
         "for the bike, @carol says hi",
         "Open it to accept or decline",
+        "1 more is waiting.",
+        "Live"
+      ]
+    },
+    {
+      "what": "home",
+      "of": "four waiting",
+      "record": {
+        "user": "alice",
+        "title": "2 tokens",
+        "waiting": "4 transfers waiting for you",
+        "banner": "@bob sent you 1,250.0000 PSI",
+        "banner_memo": "for the bike, @carol says hi",
+        "banner_hint": "Open it to accept or decline",
+        "banner_token": 1,
+        "empty": "",
+        "liveness": {
+          "state": "live",
+          "label": "Live",
+          "title": "Your wallet updates by itself as things happen.",
+          "text": "Live · head block 120 · heard 10:00:01 UTC",
+          "head": 120,
+          "block": 120,
+          "heard": "10:00:01",
+          "quiet_ms": 1000,
+          "stall_ms": 5000
+        },
+        "names": [
+          "bob"
+        ],
+        "banner_more": "3 more are waiting."
+      },
+      "says": [
+        "2 tokens",
+        "4 transfers waiting for you",
+        "@bob sent you 1,250.0000 PSI",
+        "for the bike, @carol says hi",
+        "Open it to accept or decline",
+        "3 more are waiting.",
         "Live"
       ]
     },

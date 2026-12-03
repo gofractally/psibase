@@ -652,6 +652,20 @@ pub const NOT_SIGNED_IN: &str = "Sign in to see what you hold.";
 pub const NO_TOKENS: &str = "You hold no tokens yet.";
 pub const BANNER_HINT: &str = "Open it to accept or decline";
 
+/// Beside the banner: how many transfers wait BESIDES the one it shows,
+/// in the page's words and by its rule (ui/src/components/token-list.tsx
+/// on head): "1 more is waiting." / "3 more are waiting.". `incoming`:
+/// how many wait for the user in all, as far as the plugin holds them
+/// (where it holds only the first of them, `Home::waiting` says "and
+/// more"; this counts what is held, as the page did).
+pub fn banner_more(incoming: usize) -> Option<String> {
+    match incoming.saturating_sub(1) {
+        0 => None,
+        1 => Some("1 more is waiting.".to_string()),
+        n => Some(format!("{n} more are waiting.")),
+    }
+}
+
 /// The newest transfer that waits for the user, for the first screen.
 pub struct Newest<'a> {
     pub creditor: &'a str,
@@ -676,6 +690,7 @@ pub fn home(user: &str, tokens: usize, more_tokens: bool, incoming: usize, more_
         ..api::Home::default()
     };
     if let Some(newest) = newest {
+        home.banner_more = banner_more(incoming);
         home.banner = format!("@{} sent you {}", newest.creditor, amount_text(newest.amount, newest.token_name));
         home.banner_memo = newest.memo.to_string();
         home.banner_hint = BANNER_HINT.to_string();
@@ -720,6 +735,9 @@ pub fn route(token: u32, address: &api::Address) -> String {
 /// The type the resource service holds fuel in.
 const FUEL: u8 = 2;
 
+pub const SENT_WAITING: &str = "waiting for others to accept";
+pub const KEPT_BY_OTHERS: &str = "held for you by others";
+
 /// The words of one of the user's accounts.
 ///
 /// - Their balance: the token, what can be spent, what happens to what
@@ -737,6 +755,11 @@ pub struct AccountFacts<'a> {
     pub state: &'a str,
     pub waiting: &'a str,
     pub held_for_others: &'a str,
+    /// The balance's two totals (`api::AccountRow::totals`), each summed
+    /// and empty for none: what the user sent of this token that waits
+    /// for others to accept, and what others keep of it for the user.
+    pub sent_waiting: &'a str,
+    pub kept_by_others: &'a str,
     /// A sub-account's name, and whether its tag is one.
     pub name: &'a str,
     pub named: bool,
@@ -820,7 +843,14 @@ pub fn account_row(f: AccountFacts) -> api::AccountRow {
         }
         (token_name.clone(), detail, status, actions, format!("Kept by {k}"), keeper)
     };
+    // (The page's words, ui/src/components/token-figures.tsx on head.)
+    let totals: Vec<api::Total> = [(f.sent_waiting, SENT_WAITING), (f.kept_by_others, KEPT_BY_OTHERS)]
+        .into_iter()
+        .filter(|(amount, _)| f.address.is_own() && !amount.is_empty() && !is_zero(amount))
+        .map(|(amount, what)| api::Total { figure: grouped(amount), what: what.to_string() })
+        .collect();
     api::AccountRow {
+        totals: (!totals.is_empty()).then_some(totals),
         route: route(f.token.id, &f.address),
         token: f.token.clone(),
         token_name,

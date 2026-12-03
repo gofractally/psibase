@@ -109,7 +109,7 @@ fn account(address: Address, t: &api::TokenInfo, amount: &str) -> AccountFacts<'
     // (Leaked: a test's rows live as long as the test.)
     let t: &'static api::TokenInfo = Box::leak(Box::new(t.clone()));
     let amount: &'static str = Box::leak(amount.to_string().into_boxed_str());
-    AccountFacts { me: "alice", token: t, address, amount, state: api::state::ASK, waiting: "", held_for_others: "", name: "", named: false, withdrawable: false, whole_only: false }
+    AccountFacts { me: "alice", token: t, address, amount, state: api::state::ASK, waiting: "", held_for_others: "", sent_waiting: "", kept_by_others: "", name: "", named: false, withdrawable: false, whole_only: false }
 }
 
 fn sub(name: &str, kind_: u8) -> Address {
@@ -123,7 +123,11 @@ fn rows() -> Vec<Value> {
         // second line ("Arrives after you accept") and what stands under
         // "Kept by @x" ("account type 16").
         let open = row.address.is_own() || !row.keeper.is_empty();
-        let lists = row_says(&row.shown, &row.token_name, open);
+        let mut lists = row_says(&row.shown, &row.token_name, open);
+        // A balance's totals: each figure, and what it is a total of.
+        for total in row.totals.iter().flatten() {
+            lists["says"].as_array_mut().unwrap().extend([json!(total.figure), json!(total.what)]);
+        }
         rows.push(with(json!({ "name": name, "list": "accounts", "row": record(&row), "group": row.group, "route": row.route }), lists));
     };
     let own = Address::own("alice");
@@ -131,6 +135,14 @@ fn rows() -> Vec<Value> {
     add(
         "a balance with something waiting and something held for others",
         show::account_row(AccountFacts { waiting: "5.0000", held_for_others: "2.5000", ..account(own.clone(), &psi(), "100.0000") }),
+    );
+    add(
+        "a balance of which some was sent and waits to be accepted, and some is kept by others",
+        show::account_row(AccountFacts { sent_waiting: "3.0000", kept_by_others: "12.8000", ..account(own.clone(), &psi(), "100.0000") }),
+    );
+    add(
+        "a balance with all of it: waiting for the user, held for others, sent and waiting, kept by others",
+        show::account_row(AccountFacts { waiting: "5.0000", held_for_others: "2.5000", sent_waiting: "1000.0000", kept_by_others: "0.3000", ..account(own.clone(), &psi(), "100.0000") }),
     );
     add("a token chosen to accept, none held yet", show::account_row(AccountFacts { state: api::state::ACCEPT, ..account(own.clone(), &psi(), "0.0000") }));
     add("a token without a symbol", show::account_row(account(own.clone(), &token(3, "", 0), "7")));
@@ -634,8 +646,11 @@ fn said() -> Vec<Value> {
         ("three tokens, one transfer waiting", show::home("alice", 3, false, 1, false, Some(newest()), live.clone())),
         ("more than the plugin holds", show::home("alice", 100, true, 100, true, Some(newest()), live.clone())),
         ("two waiting", show::home("alice", 2, false, 2, false, Some(newest()), live.clone())),
+        ("four waiting", show::home("alice", 2, false, 4, false, Some(newest()), live.clone())),
     ] {
-        let says = texts(&[&home.title, &home.waiting, &home.banner, &home.banner_memo, &home.banner_hint, &home.empty, &home.liveness.label]);
+        // (Beside the banner: how many others wait.)
+        let more = home.banner_more.clone().unwrap_or_default();
+        let says = texts(&[&home.title, &home.waiting, &home.banner, &home.banner_memo, &home.banner_hint, &more, &home.empty, &home.liveness.label]);
         say("home", json!(name), record(&home), says);
     }
     for (done, block) in [("Sent 5.0000 PSI to @bob", Some(12)), ("It is in your balance, 12.5000 PSI from @exchange", Some(40)), ("Token created with 4 decimals, at most 1,000,000.0000", None)] {

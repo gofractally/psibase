@@ -1215,8 +1215,18 @@ fn listed(shown: &logic::WalletData, me: &str) -> std::collections::BTreeSet<u32
     let mut ids: std::collections::BTreeSet<u32> =
         shown.balances.iter().filter(|b| !show::is_zero(&b.amount) || b.state == tokens2_core::State::Accept).map(|b| b.token_id).collect();
     ids.extend(shown.pending.iter().filter(|p| p.debitor == me).map(|p| p.token_id));
-    ids.extend(shown.held_for_me.iter().filter(|h| !show::is_zero(&h.amount) || h.custodian == me).map(|h| h.token_id));
+    ids.extend(shown.held_for_me.iter().filter(|h| held_is_listed(&h.custodian, h.kind, &h.tag, &h.amount, me)).map(|h| h.token_id));
     ids
+}
+
+/// Whether something held for the user is listed among their accounts.
+/// What has something in it: always. EMPTY: only the user's OWN
+/// sub-account of the kind that stays when emptied (they made it and can
+/// put into it again); an empty holding that somebody else keeps (an
+/// exchange the user took everything back from) is not listed, and nor
+/// is anything else that is empty.
+fn held_is_listed(custodian: &str, kind: u8, tag: &str, amount: &str, me: &str) -> bool {
+    !show::is_zero(amount) || (custodian == me && !tag.is_empty() && kind == api::sub_account::KEPT)
 }
 
 impl Tokens2 {
@@ -1248,6 +1258,11 @@ impl Tokens2 {
             let balance = shown.balances.iter().find(|b| b.token_id == id);
             let zero = show::from_units(0, info.precision);
             let waits = show::sum(shown.pending.iter().filter(|p| p.token_id == id && p.debitor == me).map(|p| p.amount.as_str()), info.precision);
+            // The balance's two totals: what the user sent that waits, and
+            // what OTHERS keep for them (their own sub-accounts are theirs,
+            // listed under "Yours", and are not somebody else's keeping).
+            let sent = show::sum(shown.pending.iter().filter(|p| p.token_id == id && p.creditor == me).map(|p| p.amount.as_str()), info.precision);
+            let kept = show::sum(shown.held_for_me.iter().filter(|h| h.token_id == id && h.custodian != me).map(|h| h.amount.as_str()), info.precision);
             let own = api::Address::own(me.clone());
             let row = show::account_row(show::AccountFacts {
                 me: &me,
@@ -1257,6 +1272,8 @@ impl Tokens2 {
                 state: balance.map_or(api::state::ASK, |b| state::state_name(b.state)),
                 waiting: &waits,
                 held_for_others: balance.map_or("", |b| &b.held_for_others),
+                sent_waiting: &sent,
+                kept_by_others: &kept,
                 name: "",
                 named: false,
                 withdrawable: false,
@@ -1265,7 +1282,7 @@ impl Tokens2 {
             rows.insert(account_key(&me, id, &own), row);
             for h in shown.held_for_me.iter().filter(|h| h.token_id == id) {
                 let mine = h.custodian == me;
-                if !mine && show::is_zero(&h.amount) {
+                if !held_is_listed(&h.custodian, h.kind, &h.tag, &h.amount, &me) {
                     continue;
                 }
                 let address = api::Address {
@@ -1287,6 +1304,8 @@ impl Tokens2 {
                     state: "",
                     waiting: "",
                     held_for_others: "",
+                    sent_waiting: "",
+                    kept_by_others: "",
                     name: &name,
                     named,
                     withdrawable: h.withdrawable,

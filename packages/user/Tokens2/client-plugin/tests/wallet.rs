@@ -1323,6 +1323,90 @@ fn what_is_listed_and_what_can_be_sent_is_the_plugins_to_say() {
     assert_eq!((rows.edges.len(), rows.edges[0].node.shown.detail.as_str()), (1, "Refused: a transfer to you fails"));
 }
 
+#[test]
+fn an_empty_holding_is_listed_only_where_it_is_the_users_own_kept_sub_account_and_a_balance_says_its_totals() {
+    // (The page's rules on head: ui/src/components/held.tsx lists nothing
+    // that is empty; token-figures.tsx says what was sent and waits, and
+    // what others hold; token-list.tsx counts the others that wait.)
+    let subscription = start();
+    answer(subscription, 40);
+    let (alice, bob, carol, exchange) = (account("alice"), account("bob"), account("carol"), account("exchange"));
+    let savings = tokens2_client_plugin::logic::tag_value(&api::tag_of_name("savings").unwrap()).unwrap();
+    let at_exchange = Addr { trustee: exchange, beneficiary: alice, kind: 16, tag: 0 };
+    let in_savings = Addr { trustee: alice, beneficiary: alice, kind: api::sub_account::KEPT, tag: savings };
+    let moved = |from: Addr, to: Addr, amount: u64, settings: (u8, u8), rows: (bool, bool)| Event::Transferred {
+        token: 1,
+        from,
+        from_settings: settings.0,
+        from_has_row: rows.0,
+        to,
+        amount,
+        to_settings: settings.1,
+        to_has_row: rows.1,
+        memo: String::new(),
+        data: vec![],
+    };
+    let kept = tokens2_core::setting::EXCHANGE;
+    let waits = |from: u64, to: u64, tag: u128, amount: u64| moved(Addr::own(from), Addr { trustee: from, beneficiary: to, kind: 1, tag }, amount, (0, 0), (false, false));
+    block(
+        subscription,
+        41,
+        vec![
+            moved(Addr::own(alice), at_exchange, 50000, (0, kept), (false, true)),
+            moved(Addr::own(alice), in_savings, 200000, (0, api::sub_account::KEPT_SETTINGS), (false, true)),
+            waits(alice, bob, 0xb1, 30000),
+            waits(bob, alice, 0xb2, 10000),
+            waits(carol, alice, 0xb3, 20000),
+        ],
+    );
+    let accounts = || -> Vec<api::AccountRow> { call::<Connection<api::AccountRow>>("accounts", psio::to_pssz(&(0u32, Page::first(10)))).unwrap().edges.into_iter().map(|e| e.node).collect() };
+    let listed = |rows: &[api::AccountRow]| -> Vec<(String, String)> { rows.iter().map(|r| (r.route.clone(), r.shown.figure.clone())).collect() };
+    let rows = accounts();
+    assert_eq!(
+        listed(&rows),
+        [("/token/1/alice/0".to_string(), "72.0000".to_string()), ("/token/1/alice/16/savings".to_string(), "20.0000".to_string()), ("/token/1/exchange/16".to_string(), "5.0000".to_string())]
+    );
+    // The balance's totals: what she sent that waits, and what OTHERS
+    // keep for her (her own sub-account is not somebody else's keeping).
+    let totals = |row: &api::AccountRow| -> Vec<(String, String)> { row.totals.iter().flatten().map(|t| (t.figure.clone(), t.what.clone())).collect() };
+    assert_eq!(totals(&rows[0]), [("3.0000".to_string(), "waiting for others to accept".to_string()), ("5.0000".to_string(), "held for you by others".to_string())]);
+    // (`status` is as it was: what waits for her, and the record's own
+    // figure of what she holds as a trustee, which counts her sub-account
+    // and what she sent that waits.)
+    assert_eq!(rows[0].shown.status, "3.0000 waiting for you · you hold 23.0000 for others");
+    assert!(rows[1..].iter().all(|r| r.totals.is_none()), "only a balance has totals");
+    // Two wait for her: the banner shows the newest and counts the other.
+    let home: api::Home = call("home", psio::to_pssz(&())).unwrap();
+    assert_eq!((home.waiting.as_str(), home.banner_more.as_deref()), ("2 transfers waiting for you", Some("1 more is waiting.")));
+
+    // She takes everything back from the exchange and out of savings, and
+    // bob accepts. Both escrows stay on the ledger, empty: the exchange's
+    // is no longer listed; her own kept sub-account is.
+    block(
+        subscription,
+        42,
+        vec![
+            moved(at_exchange, Addr::own(alice), 50000, (kept, 0), (true, false)),
+            moved(in_savings, Addr::own(alice), 200000, (api::sub_account::KEPT_SETTINGS, 0), (true, false)),
+            moved(Addr { trustee: alice, beneficiary: bob, kind: 1, tag: 0xb1 }, Addr::own(bob), 30000, (0, 0), (false, false)),
+            moved(Addr { trustee: carol, beneficiary: alice, kind: 1, tag: 0xb3 }, Addr::own(alice), 20000, (0, 0), (false, false)),
+        ],
+    );
+    let held: Connection<api::Held> = call("held_for_me", psio::to_pssz(&(Page::first(10),))).unwrap();
+    let empty: Vec<(&str, u8, &str)> = held.edges.iter().map(|e| (e.node.custodian.as_str(), e.node.kind, e.node.amount.as_str())).collect();
+    assert!(empty.contains(&("exchange", 16, "0.0000")) && empty.contains(&("alice", 16, "0.0000")), "both are still held, empty: {empty:?}");
+    let rows = accounts();
+    assert_eq!(listed(&rows), [("/token/1/alice/0".to_string(), "99.0000".to_string()), ("/token/1/alice/16/savings".to_string(), "0.0000".to_string())]);
+    assert_eq!(rows[0].totals, None, "nothing sent waits and nobody keeps anything");
+    assert_eq!(rows[1].shown.actions.iter().map(|a| a.label.as_str()).collect::<Vec<_>>(), ["Put in"], "it is hers to put into again");
+    let home: api::Home = call("home", psio::to_pssz(&())).unwrap();
+    assert_eq!((home.waiting.as_str(), home.banner_more.as_deref()), ("1 transfer waiting for you", None));
+    // A token of which the only thing of hers is an empty holding kept by
+    // somebody else is not one of her tokens.
+    let one: Connection<api::AccountRow> = call("accounts", psio::to_pssz(&(1u32, Page::first(10)))).unwrap();
+    assert!(one.edges.iter().all(|e| e.node.keeper.is_empty()), "nor on the token's own list");
+}
+
 /// `place` of a draft: the request's number is `request`. What was sent.
 fn place(request: u64, draft: &api::Draft) -> Vec<Envelope> {
     broker::request(plugin, VIEW, request, "place", psio::to_pssz(&(draft.clone(),)));
