@@ -734,3 +734,11 @@ of 32, `bad` 34 of 34, `cluster` 17 of 17, `produce-peers` 48 of 48,
 
 Binary 2 (with the fix of finding 8): every phase is run again; results
 below as they come.
+
+Binary 2, as they finish (`/tmp/psinode-rs-merge2-build/live-A-*.log`,
+`live-B-*.log`; two streams at a time):
+
+* `produce-bft-mesh`: 129 checks, 0 failed (no silent connection, no
+  "Wrong message type" on any C++ node).
+* `produce-cft-mesh`: 64 checks, 0 failed.
+* `through`: 6 of 6. `single --no-through`: 32 of 32.
