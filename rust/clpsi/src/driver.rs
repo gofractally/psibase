@@ -1472,7 +1472,10 @@ impl Driver {
     /// there is no account's session at the node (a node holds a
     /// transaction only for one, and refuses `after` without it).
     fn push_after(&self) -> Option<u32> {
-        push_after(self.floor(), self.told_of, self.node.has_session())
+        // (An account's session: a token of the node's AND somebody signed
+        // in. A guest's token is no account's, and a node refuses `after`
+        // from one, 401.)
+        push_after(self.floor(), self.told_of, self.node.has_session() && !self.user.is_empty())
     }
 
     /// A subscription of `app`'s came to nothing: the next is held back.
