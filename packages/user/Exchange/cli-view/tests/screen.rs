@@ -393,6 +393,39 @@ fn a_spot_ticket_has_its_sides_its_three_kinds_and_parts_of_what_is_available() 
     assert!(screen.contains("Open a margin loan") && screen.contains("Long BTC") && screen.contains("Short BTC") && screen.contains("Liquidation price") && screen.contains("Collateral"), "{screen}");
 }
 
+/// The view only draws: a figure goes to the plugin as typed, a point first
+/// or last included (".001", "5."), and it is the plugin that reads it or
+/// says why not (client-plugin/tests/amount-cases.json).
+#[test]
+fn a_figure_is_sent_to_the_plugin_as_typed_with_no_zero_put_before_its_point() {
+    start("alice");
+    open();
+    let (_, asked) = key("s");
+    reply(one(&asked, "estimate"), &estimate("Sell BTC", &[], ""));
+    let (_, asked) = key("t");
+    assert_eq!(draft_of(one(&asked, "estimate")).kind, "limit");
+    reply(one(&asked, "estimate"), &estimate("Sell BTC", &[], ""));
+    // The price, in the field in front; then the size.
+    let (screen, _, draft) = typed(".5", &estimate("Sell BTC", &[], "Size must be a positive decimal number."));
+    assert_eq!(draft.price, ".5");
+    assert!(screen.contains("[ .5"), "{screen}");
+    let (_, asked) = key("Tab");
+    asked.iter().filter(|e| e.method == "estimate").for_each(|e| { reply(e, &estimate("Sell BTC", &[], "")); });
+    let (screen, _, draft) = typed(".001", &estimate("Sell BTC", &[("Order value", "0.0005 USD")], ""));
+    assert_eq!((draft.price.as_str(), draft.amount.as_str()), (".5", ".001"));
+    assert!(screen.contains("[ .001") && screen.contains("Order value") && !screen.contains("must be"), "{screen}");
+    key("Backspace");
+    key("Backspace");
+    key("Backspace");
+    key("Backspace");
+    let (_, _, draft) = typed("5.", &estimate("Sell BTC", &[], ""));
+    assert_eq!(draft.amount, "5.");
+    // What the plugin refuses is shown in its words.
+    let (screen, _, draft) = typed(".", &estimate("Sell BTC", &[], "Size must be a positive decimal number."));
+    assert_eq!(draft.amount, "5..");
+    assert!(screen.contains("Size must be a positive decimal number."), "{screen}");
+}
+
 #[test]
 fn nobody_signed_in_is_told_so_in_place_of_a_ticket() {
     start("");

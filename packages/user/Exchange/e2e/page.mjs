@@ -396,6 +396,51 @@ await step("SPOT, limit: a default price, the estimate, placed; the order's row 
     return `default ${price}; ${estimate}; ${said}; row "${row.slice(0, 80)}"; then cancelled`;
 });
 
+await step("SPOT, a size typed without its zero: \".1\" in the Size field gives the estimate of 0.1, and the order is placed; \"1.\" is 1; a lone point is refused in the plugin's words and the button is off", async () => {
+    await page.click('#spot-form [data-side="buy"]');
+    await page.click('#spot-form [data-type="limit"]');
+    const price = await page.inputValue('#spot-form [name="price"]');
+    const draft = (amount) => ({ draft: { kind: "limit", market: Number(market), side: true, price, ticks: 0, amount, second: "", owned: 0, token: 0, other: 0, lot: "" } });
+    const size = page.locator('#spot-form [name="amount"]');
+    const says = (words) => page.waitForFunction((w) => document.querySelector("#order-estimate")?.textContent === w, words, { timeout: 20000 });
+    // key by key, as a person does: the first key leaves a lone point in the field
+    await size.fill("");
+    await size.pressSequentially(".");
+    await says("Size must be a positive decimal number.");
+    expect(await page.evaluate(() => document.querySelector('#spot-form button[type="submit"]').disabled), "the button is on with a lone point in the field");
+    await size.pressSequentially("1");
+    expect((await size.inputValue()) === ".1", `the field holds "${await size.inputValue()}"`);
+    await estimateHas("#order-estimate", "Order value");
+    const estimate = await estimateOf("#order-estimate");
+    const [short, long] = [await plugin("estimate", draft(".1")), await plugin("estimate", draft("0.1"))];
+    expect(short.problem === "" && short.amount === "0.1" && JSON.stringify(short) === JSON.stringify(long), `the plugin reads ".1" as ${JSON.stringify(short)} and "0.1" as ${JSON.stringify(long)}`);
+    expect(estimate.includes(long.lines.find((l) => l.label === "Order value").text), `the page shows ${estimate}`);
+    await page.click('#spot-form button[type="submit"]');
+    const said = await applied("Place limit order");
+    await until("#orders-content", "Limit");
+    const row = await page.evaluate(() => document.querySelector("#orders-content tbody tr")?.textContent ?? "");
+    const cells = await page.evaluate(() => [...(document.querySelector("#orders-content tbody tr")?.children ?? [])].map((c) => c.textContent.trim()));
+    expect(cells.some((c) => /^0\.1( |$)/.test(c)), `the order's row reads ${JSON.stringify(cells)}`);
+    await page.click('#orders-content [data-row-action="cancel"]');
+    await applied("Cancel order");
+    await untilNot("#orders-content", "Limit");
+    // a point last, and spaces around
+    await size.fill(" 1. ");
+    await estimateHas("#order-estimate", "Order value");
+    const whole = await estimateOf("#order-estimate");
+    expect(whole.includes((await plugin("estimate", draft("1"))).lines.find((l) => l.label === "Order value").text), `"1." shows ${whole}`);
+    // refused in words, nothing rounded
+    const refusedAs = [];
+    for (const [typed, words] of [["-1", "Size must be a positive decimal number."], ["1e3", "Size must be a positive decimal number."], ["1,5", "Size has a comma that is not a thousands separator: write 1,000.5 or 1000.5."], [`.${"0".repeat(details.base.precision)}1`, `Size supports at most ${details.base.precision} decimal places.`]]) {
+        await size.fill(typed);
+        await says(words);
+        expect(await page.evaluate(() => document.querySelector('#spot-form button[type="submit"]').disabled), `the button is on with "${typed}" in the field`);
+        refusedAs.push(`"${typed}": ${words}`);
+    }
+    await size.fill("");
+    return `".1": ${estimate}; ${said}; row "${row.slice(0, 80)}"; cancelled; " 1. ": ${whole}; refused ${refusedAs.join(" | ")}`;
+});
+
 await step("SPOT, stop: the trigger is validated by the plugin, placed, its row appears by its event, cancelled from its row", async () => {
     await page.click('#spot-form [data-side="sell"]');
     await page.click('#spot-form [data-type="stop"]');

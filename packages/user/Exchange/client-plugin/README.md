@@ -11,6 +11,20 @@ command, and TICKETS: a command as a person fills it in (amounts and prices
 as text), with what it would do said before it is sent. The terminal view
 has a ticket or a key for each (`../cli-view`, the table below).
 
+**A typed figure is read in ONE place** (`src/ticket.rs` `atoms`), for the
+web page, the terminal and `clpsi call` alike; the views send the text as
+typed. Read: digits with at most one point, digits before it, after it or
+both (`.1` is 0.1, `1.` is 1), spaces around, and commas that group the
+whole part in threes (`1,000.5`). Refused, in words, and never rounded:
+nothing, a lone point, a sign, an exponent, any other character ("X must be
+a positive decimal number."); a comma that is not such a separator, so that
+`1,5` is not read as 15 ("X has a comma that is not a thousands separator:
+write 1,000.5 or 1000.5."); more decimals than the token has ("X supports at
+most N decimal places."); more than 2^64 - 1 units, or zero where zero means
+nothing ("X is outside the allowed range."). The cases are
+`tests/amount-cases.json`, held by this crate's tests and by the page's
+(`ui/test/amounts.test.mjs`).
+
 | Where | What |
 |---|---|
 | `api/` (`exchange-client-api`) | the interface: methods, events, their records. What a view links |

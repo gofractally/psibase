@@ -15,7 +15,7 @@
 // What this file computes: the two SVG charts' geometry, the book's depth
 // bars and change flashes, and the defaults a ticket opens with.
 import * as lib from '/common/common-lib.js';
-import { decimal, timesStep, u64, safeText as esc } from './amounts.js';
+import { decimal, timesStep, typed, u64, safeText as esc } from './amounts.js';
 import { bars, candleTimeLabel, chartWindow, depthBounds, CANDLE_INTERVALS, CANDLE_ZOOMS } from './charts.js';
 import { initialMarket, marketUrl, moveFunds, walletPage } from './links.js';
 
@@ -40,7 +40,9 @@ const live = () => state.m && key(state.m.id) === key(state.market) ? state.m : 
 const coin = t => `<span class="coin ${t.symbol === 'BTC' ? 'coin-btc' : t.symbol === 'USD' ? 'coin-usd' : 'coin-other'}">${t.symbol === 'BTC' ? '₿' : t.symbol === 'USD' ? '$' : esc(t.symbol.replace('#', '').slice(0, 1))}</span>`;
 const empty = (heading, message, icon = '≋') => `<div class="empty-state"><span class="empty-icon">${icon}</span><strong>${esc(heading)}</strong><span>${esc(message)}</span></div>`;
 const estimateLine = (label, text) => `<div class="estimate-line"><span>${esc(label)}</span><strong>${esc(text)}</strong></div>`;
-const draft = (kind, fields = {}) => ({ kind, market: u64(state.market || 0), side: false, price: '', ticks: 0, amount: '', second: '', owned: 0, token: 0, other: 0, lot: '', ...fields });
+// Every draft the plugin is asked about or sent is made here: its four texts
+// are what was typed (amounts.js `typed`), never a figure the page made of it.
+const draft = (kind, fields = {}) => { const d = { kind, market: u64(state.market || 0), side: false, price: '', ticks: 0, amount: '', second: '', owned: 0, token: 0, other: 0, lot: '', ...fields }; for (const text of ['price', 'amount', 'second', 'lot']) d[text] = typed(d[text]); return d; };
 const rememberTokens = m => { for (const t of [m.base, m.quote]) state.tokens.set(key(t.id), t); };
 const knownTokens = () => [...state.tokens.values()].sort((a, b) => a.id - b.id);
 const token = id => state.tokens.get(key(id)) || { id: Number(id), symbol: `#${id}`, precision: 0 };

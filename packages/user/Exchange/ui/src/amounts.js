@@ -4,6 +4,14 @@
 // These helpers write integers the plugin gave as decimals, for the chart's
 // axes and tooltips and for the defaults a ticket is opened with (which the
 // plugin reads again as text, like anything typed).
+//
+// What a person typed in a field goes to the plugin AS TYPED, less the
+// spaces around it: ".1", "1." and "1,000" are the plugin's to read or to
+// refuse in its words (client-plugin/src/ticket.rs `atoms`; the cases are
+// client-plugin/tests/amount-cases.json, which test/amounts.test.mjs holds
+// this to). No field of the page has a type, a pattern or a step by which
+// the browser would judge a figure first.
+export const typed = value => String(value ?? '').trim();
 export function decimal(value, precision, maxFraction = precision, group = true) {
   let n;
   try { n = BigInt(value ?? 0); } catch { return '—'; }
