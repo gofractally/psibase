@@ -355,8 +355,99 @@ namespace psibase::net
 
       using BlockOrder = decltype(std::declval<BlockHeaderState>().order());
 
+      // best_prepared: the best block this node has seen prepared by a
+      // quorum; its view changes name it.
+      // best_confirm: the best block this producer itself has prepared or
+      // committed; is_forbidden_fork keeps it from signing for a block that
+      // conflicts with it.
+      // Both are promises to the other producers, as is current_term (the
+      // view this producer has announced). They are recorded
+      // (save_consensus_record) before the message that makes the promise
+      // is signed, and read back when the node starts: a producer that
+      // forgot them could prepare or commit, after a restart, a block that
+      // conflicts with one it signed for before.
       BlockOrder best_prepared = {};
       BlockOrder best_confirm  = {};
+
+      // The prepares of best_prepared as they were last recorded or read
+      // back. After a restart `confirmations` is empty, and a view change
+      // of the leader is only accepted with them.
+      struct prepared_proof
+      {
+         Checksum256                                 id = {};
+         std::vector<ProducerConfirm>                prepares;
+         std::optional<std::vector<ProducerConfirm>> nextPrepares;
+      };
+      prepared_proof _recorded_proof;
+      // best_prepared as it was read back from the record, until the node
+      // has the block again
+      Checksum256 _restored_prepared = {};
+
+      static ConsensusRecordBlock to_record(const BlockOrder& order)
+      {
+         return {std::get<0>(order), std::get<1>(order), std::get<2>(order)};
+      }
+      static BlockOrder from_record(const ConsensusRecordBlock& block)
+      {
+         return {block.term, block.blockNum, block.id};
+      }
+      static std::vector<ConsensusRecordConfirm> to_record(
+          const std::vector<ProducerConfirm>& confirms)
+      {
+         std::vector<ConsensusRecordConfirm> result;
+         for (const auto& [producer, signature] : confirms)
+            result.push_back({producer, signature});
+         return result;
+      }
+      static std::vector<ProducerConfirm> from_record(
+          const std::vector<ConsensusRecordConfirm>& confirms)
+      {
+         std::vector<ProducerConfirm> result;
+         for (const auto& [producer, signature] : confirms)
+            result.push_back({producer, signature});
+         return result;
+      }
+
+      void fill_consensus_record(ConsensusRecord& record)
+      {
+         Base::fill_consensus_record(record);
+         record.bestConfirm  = to_record(best_confirm);
+         record.bestPrepared = to_record(best_prepared);
+         auto id             = orderToXid(best_prepared).id();
+         if (id != Checksum256{})
+         {
+            if (auto* state = chain().get_state(id))
+            {
+               auto view_change = make_view_change(state);
+               _recorded_proof  = {id, std::move(view_change.prepares),
+                                   std::move(view_change.nextPrepares)};
+            }
+            else if (_recorded_proof.id != id)
+            {
+               _recorded_proof = {id, {}, {}};
+            }
+            record.prepares = to_record(_recorded_proof.prepares);
+            if (_recorded_proof.nextPrepares)
+               record.nextPrepares = to_record(*_recorded_proof.nextPrepares);
+         }
+      }
+
+      void restore_consensus_record(const ConsensusRecord& record)
+      {
+         Base::restore_consensus_record(record);
+         if (auto confirm = from_record(record.bestConfirm); confirm > best_confirm)
+         {
+            best_confirm = confirm;
+         }
+         if (auto prepared = from_record(record.bestPrepared); prepared > best_prepared)
+         {
+            best_prepared      = prepared;
+            _restored_prepared = record.bestPrepared.id;
+            _recorded_proof    = {record.bestPrepared.id, from_record(record.prepares), {}};
+            if (record.nextPrepares)
+               _recorded_proof.nextPrepares = from_record(*record.nextPrepares);
+         }
+      }
 
       Timer                     _new_term_timer;
       TermNum                   _ready_term    = -1;
@@ -492,6 +583,9 @@ namespace psibase::net
       void set_producers(
           std::pair<std::shared_ptr<ProducerSet>, std::shared_ptr<ProducerSet>> prods)
       {
+         // (The chain may have got its first block just now: the record
+         // can be matched to it.)
+         Base::match_consensus_record();
          if (prods.first->algorithm != ConsensusAlgorithm::bft)
          {
             _new_term_timer.cancel();
@@ -904,24 +998,27 @@ namespace psibase::net
          result.best_prepared      = state->blockId();
          result.best_prepared_term = state->info.header.term;
          auto pos                  = confirmations.find(state->blockId());
-         assert(pos != confirmations.end());
          if (state->nextProducers && state->nextProducers->algorithm == ConsensusAlgorithm::bft)
          {
             result.nextPrepares.emplace();
          }
-         for (const auto& msg : pos->second.prepares)
+         // (There is no entry after a restart, until a prepare arrives.)
+         if (pos != confirmations.end())
          {
-            if (auto expected = state->producers->getClaim(msg.data->producer());
-                expected && expected == msg.data->signer())
+            for (const auto& msg : pos->second.prepares)
             {
-               result.prepares.push_back({msg.data->producer(), msg.signature});
-            }
-            if (result.nextPrepares)
-            {
-               if (auto expected = state->nextProducers->getClaim(msg.data->producer());
+               if (auto expected = state->producers->getClaim(msg.data->producer());
                    expected && expected == msg.data->signer())
                {
-                  result.nextPrepares->push_back({msg.data->producer(), msg.signature});
+                  result.prepares.push_back({msg.data->producer(), msg.signature});
+               }
+               if (result.nextPrepares)
+               {
+                  if (auto expected = state->nextProducers->getClaim(msg.data->producer());
+                      expected && expected == msg.data->signer())
+                  {
+                     result.nextPrepares->push_back({msg.data->producer(), msg.signature});
+                  }
                }
             }
          }
@@ -931,6 +1028,16 @@ namespace psibase::net
          if (result.nextPrepares)
          {
             std::ranges::sort(*result.nextPrepares, compareProducer);
+         }
+         // A producer that was restarted has the prepares it recorded, and
+         // possibly a few that arrived since: the recorded ones were a
+         // quorum.
+         if (_recorded_proof.id == state->blockId() &&
+             result.prepares.size() < _recorded_proof.prepares.size() &&
+             !!result.nextPrepares == !!_recorded_proof.nextPrepares)
+         {
+            result.prepares     = _recorded_proof.prepares;
+            result.nextPrepares = _recorded_proof.nextPrepares;
          }
          return result;
       }
@@ -949,12 +1056,49 @@ namespace psibase::net
             // Therefore at least 2f+1 producers have seen a better prepared block
             // Therefore this view change will not be chosen
             // Therefore the list of prepares is not needed
-            return ViewChangeMessage{
+            ViewChangeMessage result{
                 .term = current_term, .producer = self, .best_prepared = id.id()};
+            // That reasoning is about a block this node had and pruned. A
+            // producer that read best_prepared back from its record can
+            // also be without the block because its database is older than
+            // its record (a restored backup, a loss of power). Then nothing
+            // here says that a better block was committed, and the view
+            // change still has to say in which view the block was prepared:
+            // with term 0 it would rank below every other block, as if this
+            // producer had seen nothing prepared.
+            if (id.id() != Checksum256{} && id.id() == _restored_prepared &&
+                chain().get_block_id(id.num()) != id.id())
+            {
+               result.best_prepared_term = orderToTerm(best_prepared);
+            }
+            return result;
          }
       }
       void sync_current_term()
       {
+         // A view change announces current_term (this producer signs
+         // nothing for an earlier view afterwards) and best_prepared:
+         // recorded first. If that fails nothing is sent, and the timer
+         // below tries again.
+         if (is_producer() && !Base::save_consensus_record())
+         {
+            // (A producer that is waiting because it has no record
+            // announces its view when the wait is over:
+            // on_record_wait_over.)
+            if (is_view_outdated() && !this->_abstain_until)
+            {
+               _sync_term_timer.expires_after(std::chrono::seconds(30));
+               _sync_term_timer.async_wait(
+                   [this](const std::error_code& ec)
+                   {
+                      if (!ec && is_view_outdated())
+                      {
+                         sync_current_term();
+                      }
+                   });
+            }
+            return;
+         }
          auto view_change = make_view_change();
 
          for_each_key(
@@ -987,6 +1131,22 @@ namespace psibase::net
                       }
                    }
                 });
+         }
+      }
+
+      // The wait of a producer without a record is over
+      // (blocknet::on_record_wait_over): it joins as a producer that had
+      // been away does, by announcing the view it is in. If the view is
+      // ready and it is the leader, receiving its own view change is what
+      // makes it lead (set_producer_view).
+      void on_record_wait_over()
+      {
+         Base::on_record_wait_over();
+         if (active_producers[0] && active_producers[0]->algorithm == ConsensusAlgorithm::bft &&
+             is_producer() &&
+             (_state == producer_state::follower || _state == producer_state::leader))
+         {
+            sync_current_term();
          }
       }
 
@@ -1153,7 +1313,14 @@ namespace psibase::net
             {
                if (is_leader())
                {
-                  if (is_term_ready())
+                  // (Leading is signing: not while this producer waits
+                  // to start its record, and not if the record cannot be
+                  // written. Peers send it the view changes they hold, its
+                  // own from before a restart among them, so the view can
+                  // be ready and its own without it having signed
+                  // anything in this life.)
+                  if (is_term_ready() && !leading_forks_confirmed() &&
+                      Base::save_consensus_record())
                   {
                      _state = producer_state::leader;
 
@@ -1235,6 +1402,47 @@ namespace psibase::net
          }
       }
 
+      // Whether the block this producer last confirmed (C) cannot be in
+      // conflict with a block of its best chain: C is in the best chain
+      // (among the blocks from the last irreversible one, L, to the head),
+      // or C is not above L.
+      //
+      // The rule (is_forbidden_fork) forbids signing for a block S that is
+      // not on one chain with C, unless S is of a later view than C: C may
+      // have been committed with this producer's signature, and S must not
+      // be committed beside it. It lets S pass without looking at the view
+      // only if S is in the best chain and this function says yes.
+      //
+      // The first case: S and C are both in the best chain, one chain.
+      //
+      // The second case, C at or below the height of L. S is in the best
+      // chain, so S descends from L (or is L). Either C is the block at
+      // its height on L's chain; then S descends from C and they are on
+      // one chain, as in the first case. Or C is not on L's chain; then C
+      // conflicts with L, which is irreversible: a threshold of producers
+      // has committed L, so no threshold has committed C or ever will,
+      // unless more than a third of them signed both, and then safety was
+      // lost before this producer signs anything here. Either way signing
+      // for S puts nothing beside C that was not there: the promise about
+      // C is void once the chain is irreversible at C's height.
+      //
+      // Which of the two holds is deliberately not looked up. It cannot
+      // always be: a producer that loaded a snapshot beyond C has no block
+      // log behind the snapshot, and one that was restored has none of
+      // another fork. An earlier version looked C up in the log of L's
+      // state and answered no when it could not; such a producer then
+      // signed nothing for any block of C's view, and in a network where
+      // nothing forces a view change that is for good.
+      //
+      // (A producer whose database is behind its record, with C above its
+      // L, is still held: that is what keeps a leader that lost its own
+      // block from producing a second one in the view.)
+      bool is_confirmed_in_chain()
+      {
+         auto confirmed = orderToXid(best_confirm);
+         return chain().in_best_chain(confirmed) || confirmed.num() <= chain().commit_index();
+      }
+
       bool is_forbidden_fork(const BlockHeaderState* state)
       {
          // If we have not confirmed anything, there are no restrictions
@@ -1243,12 +1451,28 @@ namespace psibase::net
             return false;
          }
          // If the block does not fork, then we can confirm it
-         if (chain().in_best_chain(state->xid()) && chain().in_best_chain(orderToXid(best_confirm)))
+         if (chain().in_best_chain(state->xid()) && is_confirmed_in_chain())
          {
             return false;
          }
          // Forks are allowed on a new term
          return orderToTerm(best_confirm) >= state->info.header.term;
+      }
+
+      // Whether a block produced now, in current_term on the head, would
+      // be a block this producer may not prepare (is_forbidden_fork): it
+      // has confirmed a block of this view or a later one that is not in
+      // its chain. Only a producer whose database is behind its record
+      // gets here: the leader of a view confirms its own blocks, and they
+      // are in its chain. It must not lead the view a second time from an
+      // older head; the view times out and the next leader takes over.
+      bool leading_forks_confirmed()
+      {
+         if (orderToXid(best_confirm).id() == Checksum256{})
+         {
+            return false;
+         }
+         return orderToTerm(best_confirm) >= current_term && !is_confirmed_in_chain();
       }
 
       // track best committed, best prepared, best prepared on different fork
@@ -1324,6 +1548,12 @@ namespace psibase::net
          {
             best_confirm = state->order();
          }
+         // The block is recorded as confirmed before the prepare is
+         // signed. A producer that is killed after it has sent the
+         // prepare finds the block when it starts again, and prepares no
+         // block that conflicts with it in this view.
+         if (!Base::save_consensus_record())
+            return;
          for_each_key(state,
                       [&](const auto& key)
                       {
@@ -1418,6 +1648,12 @@ namespace psibase::net
          {
             best_confirm = state->order();
          }
+         // A commit says that this producer has seen the block prepared
+         // by a quorum, and its later view changes must say so too:
+         // best_prepared and the prepares are recorded before the commit
+         // is signed.
+         if (!Base::save_consensus_record())
+            return;
          for_each_key(state,
                       [&](const auto& key)
                       {

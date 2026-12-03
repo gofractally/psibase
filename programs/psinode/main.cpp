@@ -1604,6 +1604,7 @@ void run(const std::string&              db_path,
          const psibase::UsageSettings&   usage_settings,
          bool                            ui_events,
          bool                            transaction_traces,
+         bool                            skip_consensus_record_wait,
          RestartInfo&                    runResult)
 {
    ExecutionContext::registerHostFunctions();
@@ -1955,6 +1956,19 @@ void run(const std::string&              db_path,
        { boost::asio::post(chainContext, [&node] { node.retry_deferred_transactions(); }); });
    auto clearCompilesFinished = psibase::finally{[&wasmCache] { wasmCache.onCompilesFinished({}); }};
    node.chain().setProofWatchdogLimit(std::chrono::milliseconds(proof_timeout_ms));
+   // What this node's producers have voted for and signed. It is not chain
+   // state (it is not in the state checksum or in a snapshot, and a fork
+   // switch does not touch it), so it is a file of its own beside the
+   // database: memory-mapped, updated in place before anything it records
+   // is sent. That survives the process being killed. It is forced to the
+   // disk only where the database is (database-sync), for the same
+   // reasons. The Rust node reads and writes the same file.
+   node.open_consensus_record(
+       std::filesystem::path(db_path) / "consensus-record",
+       db_conf.sync == psibase::storage::durability::full    ? psibase::net::ConsensusRecordSync::full
+       : db_conf.sync == psibase::storage::durability::flush ? psibase::net::ConsensusRecordSync::flush
+                                                             : psibase::net::ConsensusRecordSync::none);
+   node._skip_record_wait = skip_consensus_record_wait;
    node.set_producer_id(producer);
    node.load_producers();
 
@@ -2590,8 +2604,21 @@ int main(int argc, char* argv[])
    desc.add(common_opts);
    opt = desc.add_options();
    // These should be usable on the command line and shown in help
-   auto add_cmdonly = [](auto& opts)
-   { opts.add_options()("help,h", "Show this message")("version,V", "Print version information"); };
+   // (A producer that finds no record of what it signed on its chain
+   // signs nothing for 5 to 10 minutes from the start, unless this node
+   // boots the chain itself. This ends that wait, for the producer the
+   // node is started as. It is not an option of the config file: it is
+   // the operator's word about one start, and left in a file it would
+   // skip the wait after a record that is lost later.)
+   bool skip_consensus_record_wait = false;
+   auto add_cmdonly = [&skip_consensus_record_wait](auto& opts)
+   {
+      opts.add_options()("help,h", "Show this message")("version,V", "Print version information")(
+          "skip-consensus-record-wait", po::bool_switch(&skip_consensus_record_wait),
+          "The producer this node is started as signs at once if it has no consensus record on "
+          "its chain, instead of waiting 5 to 10 minutes. Only if it has signed nothing that is "
+          "still undecided. Command line only");
+   };
    add_cmdonly(desc);
    po::options_description engine_opts("Execution engine");
    {
@@ -2747,7 +2774,10 @@ int main(int argc, char* argv[])
          run(db_path, db_template, dbConfig, AccountNumber{producer}, keys,
              passphrase, pkcs11_modules, listen, mountpoints, http_timeout, service_threads,
              proof_timeout_ms, root_ca, tls_cert, tls_key, extra_options, usage_settings,
-             ui_events, transaction_traces, restart);
+             ui_events, transaction_traces, skip_consensus_record_wait, restart);
+         // (a soft restart, which runs this again in the same process, is
+         // another start too)
+         skip_consensus_record_wait = false;
          if (!restart.args || !restart.args->restart)
          {
             PSIBASE_LOG(psibase::loggers::generic::get(), info) << "Shutdown";
@@ -2764,6 +2794,10 @@ int main(int argc, char* argv[])
             {
                if (opt.string_key == "key")
                   return !restart.keysChanged;
+               // The operator's word about the start it was given on: a
+               // restart the node makes itself is another start.
+               else if (opt.string_key == "skip-consensus-record-wait")
+                  return false;
                else
                   return !restart.configChanged && !opt.unregistered;
             };

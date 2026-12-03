@@ -20,7 +20,7 @@ target_include_directories(test_shortest_path_routing PUBLIC ../include)
 target_link_libraries(test_shortest_path_routing PUBLIC Catch2::Catch2 psibase Threads::Threads Boost::headers)
 add_test(NAME test_shortest_path_routing COMMAND test_shortest_path_routing --log-filter "Severity >= debug")
 
-add_executable(test_consensus test_consensus.cpp test_cft_consensus.cpp test_bft_consensus.cpp test_signatures.cpp mock_timer.cpp test_util.cpp main.cpp)
+add_executable(test_consensus test_consensus.cpp test_cft_consensus.cpp test_bft_consensus.cpp test_consensus_record.cpp test_signatures.cpp mock_timer.cpp test_util.cpp main.cpp)
 target_include_directories(test_consensus PUBLIC ../include)
 target_link_libraries(test_consensus PUBLIC Catch2::Catch2 psibase services_system)
 
@@ -42,8 +42,14 @@ add_test(
     COMMAND test_consensus "[bft]"
 )
 
+add_test(
+    NAME test_consensus-record
+    WORKING_DIRECTORY ${ROOT_BINARY_DIR}
+    COMMAND test_consensus "[record]"
+)
+
 set_tests_properties(
-    test_consensus test_consensus-cft test_consensus-bft
+    test_consensus test_consensus-cft test_consensus-bft test_consensus-record
     PROPERTIES TIMEOUT 900
 )
 
@@ -54,6 +60,14 @@ target_link_libraries(bft_fuzz PUBLIC Catch2::Catch2WithMain psibase services_sy
 add_executable(joint_bft_fuzz joint_bft_fuzz.cpp test_util.cpp fuzz.cpp)
 target_include_directories(joint_bft_fuzz PUBLIC ../include)
 target_link_libraries(joint_bft_fuzz PUBLIC Catch2::Catch2WithMain psibase services_system)
+
+# What the fuzzers check (that no two nodes commit different blocks, that
+# all nodes end on one head) is written with assert, and so are the
+# invariants of the consensus code they drive. A Release build defines
+# NDEBUG, and the fuzzers would then only find crashes.
+foreach(target bft_fuzz joint_bft_fuzz)
+    target_compile_options(${target} PRIVATE -UNDEBUG)
+endforeach()
 
 set(PSIBASE_FUZZER "None" CACHE STRING "The fuzzer framework to use. Possible values: AFL None")
 

@@ -11,6 +11,7 @@
 #include <boost/asio/io_context.hpp>
 
 #include <filesystem>
+#include <functional>
 #include <random>
 
 #include <catch2/catch_all.hpp>
@@ -114,16 +115,42 @@ struct TempDatabase
 template <typename Node>
 struct TestNode
 {
+   // database: the database of a node that was destroyed, to start it
+   // again. consensusRecord: where the node keeps what its producer has
+   // signed (psinode always has such a file; without one nothing is kept).
+   // configure: runs before the node is given its producer name.
    TestNode(boost::asio::io_context&         ctx,
             psibase::AccountNumber           producer,
-            std::shared_ptr<psibase::Prover> prover = std::make_shared<psibase::CompoundProver>())
-       : system(db.getSystemContext()), node(ctx, system.get(), std::move(prover))
+            std::shared_ptr<psibase::Prover> prover = std::make_shared<psibase::CompoundProver>(),
+            TempDatabase                     database        = {},
+            const std::filesystem::path&     consensusRecord = {},
+            const std::function<void(Node&)>& configure      = {})
+       : db(std::move(database)),
+         system(db.getSystemContext()),
+         node(ctx, system.get(), std::move(prover))
    {
       auto attr = boost::log::attributes::constant(producer.str());
       node.chain().getBlockLogger().add_attribute("Host", attr);
       node.chain().getLogger().add_attribute("Host", attr);
       node.consensus().logger.add_attribute("Host", attr);
       node.network().logger.add_attribute("Host", attr);
+      if (!consensusRecord.empty())
+      {
+         // The wait of a producer without a record is measured on a steady
+         // clock, which a test cannot move: here it is the mock clock, as
+         // for every timer. (A test of what a step of the timers' clock
+         // does gives the node another one.)
+         node._record_now = []
+         {
+            return std::chrono::steady_clock::time_point{
+                std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                    psibase::test::mock_clock::now().time_since_epoch())};
+         };
+         node.open_consensus_record(consensusRecord);
+      }
+      // (what psinode does with its options before it names the producer)
+      if (configure)
+         configure(node);
       node.set_producer_id(producer);
       node.load_producers();
       WasmMemoryCache::instance().init(*system);
@@ -422,6 +449,10 @@ TestBlock makeBlock(const BlockArg&                   info,
 psibase::net::BlockConfirm makeBlockConfirm(const BlockArg&                      committed,
                                             const std::vector<std::string_view>& prods,
                                             const std::vector<std::string_view>& next_prods);
+
+// Another block of the same producer, view and height as `block`, with a
+// greater id (the block that fork choice prefers of the two)
+TestBlock makeSibling(const TestBlock& block);
 
 SignedMessage<PrepareMessage> makePrepare(const BlockMessage& block, std::string_view producer);
 SignedMessage<CommitMessage>  makeCommit(const BlockMessage& block, std::string_view producer);

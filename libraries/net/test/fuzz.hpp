@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include "test_util.hpp"
 
 template <typename Network, typename Derived>
@@ -110,6 +111,7 @@ struct bufrng
 };
 
 void expire_one_timer(bufrng& rng);
+bool expire_next_timer();
 void reset_mock_time(psibase::test::mock_clock::time_point);
 
 template <typename Node>
@@ -135,8 +137,15 @@ struct FuzzNode
       ctx.poll();
    }
    boost::asio::io_context ctx;
-   Node                    node;
-   auto                    poll_one() { return ctx.poll_one(); }
+   // An io_context that runs out of work is stopped, and a stopped one runs nothing
+   // that is posted to it afterwards. A node's has work for as long as the node
+   // lives, as psinode's does. (Without this a node whose last timer fired without
+   // being set again, a leader that had been replaced for instance, never ran
+   // another timer: it could not produce, and it could not leave its view.)
+   boost::asio::executor_work_guard<boost::asio::io_context::executor_type> work{
+       ctx.get_executor()};
+   Node node;
+   auto poll_one() { return ctx.poll_one(); }
 };
 
 template <typename Node>
@@ -318,7 +327,7 @@ struct NetworkBase
             if (min_commit > 1)
             {
                assert(node1->node.chain().get_block_id(min_commit) ==
-                      node1->node.chain().get_block_id(min_commit));
+                      node2->node.chain().get_block_id(min_commit));
             }
          }
       }
@@ -347,6 +356,89 @@ struct NetworkBase
       broadcast(view_changes);
    }
 
+   // Every message any node has sent, to every node, until none of them answers with
+   // a new one. (deliver_all goes through each kind once: a block sent in answer to a
+   // view change is not delivered by it.)
+   void deliver_pending()
+   {
+      auto broadcast = [this](const auto& vec, std::size_t& next)
+      {
+         bool any = false;
+         while (next < vec.size())
+         {
+            // A copy: a node that answers appends to this vector.
+            auto message = vec[next++];
+            for (const auto& node : nodes)
+            {
+               node->node.network().recv(message);
+               node->ctx.poll();
+            }
+            any = true;
+         }
+         return any;
+      };
+      for (const auto& node : nodes)
+      {
+         node->ctx.poll();
+      }
+      while (true)
+      {
+         bool any = broadcast(blocks, delivered[0]);
+         any      = broadcast(prepares, delivered[1]) || any;
+         any      = broadcast(commits, delivered[2]) || any;
+         any      = broadcast(view_changes, delivered[3]) || any;
+         if (!any)
+            break;
+      }
+   }
+
+   bool heads_match() const
+   {
+      auto expected = nodes[0]->node.chain().get_head_state()->blockId();
+      for (const auto& node : nodes)
+      {
+         if (node->node.chain().get_head_state()->blockId() != expected)
+            return false;
+      }
+      return true;
+   }
+
+   // What the algorithm promises once the network behaves: the adversary has said
+   // all it will say, every message reaches every node, and time passes. The honest
+   // nodes must then come to one head. Right after the messages are delivered they
+   // need not be on one yet: the leader of a new view keeps the block it is building
+   // and does not adopt a longer chain of an earlier view (ForkDb::async_switch_fork),
+   // until its block timer fires and the others follow its block
+   // (gofractally/psibase#2374). So timers fire in the order they are due, with
+   // everything delivered after each, until the heads agree. A view led by the
+   // absent producer passes by its timeout, like any other.
+   //
+   // \return the number of timers that fired; max_timers + 1 if the heads still differ.
+   std::size_t settle(std::size_t max_timers = 256)
+   {
+      delivered = {};
+      deliver_pending();
+      std::size_t fired = 0;
+      while (!heads_match())
+      {
+         if (fired == max_timers)
+         {
+            PSIBASE_LOG(logger, warning) << "The heads differ after " << fired << " timers";
+            return max_timers + 1;
+         }
+         if (!expire_next_timer())
+         {
+            PSIBASE_LOG(logger, warning)
+                << "The heads differ and no timer is pending (" << fired << " fired)";
+            return max_timers + 1;
+         }
+         ++fired;
+         deliver_pending();
+      }
+      PSIBASE_LOG(logger, debug) << "One head after " << fired << " timers";
+      return fired;
+   }
+
    void assert_matching_head()
    {
       auto expected = nodes[0]->node.chain().get_head_state()->blockId();
@@ -360,6 +452,7 @@ struct NetworkBase
       }
    }
 
+   std::array<std::size_t, 4>                                         delivered = {};
    std::vector<psio::shared_pssz<psibase::SignedBlock>>               blocks;
    std::set<psibase::Checksum256>                                         blockIds;
    std::vector<psibase::net::SignedMessage<psibase::net::PrepareMessage>> prepares;

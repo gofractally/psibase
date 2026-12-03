@@ -1857,6 +1857,16 @@ namespace psibase
          }
       }
 
+      // The id of the chain (the id of its first block), or zero while
+      // this node has no block of it. A node that started from a snapshot
+      // has it with the snapshot's state.
+      Checksum256 chainId() const
+      {
+         if (head->blockId() == Checksum256{})
+            return {};
+         return getStatus(head->revision).chainId;
+      }
+
       StatusRow getStatus(ConstRevisionPtr revision) const
       {
          check(!!revision, "Missing revision for state signature");
