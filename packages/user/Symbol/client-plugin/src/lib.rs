@@ -12,10 +12,8 @@ use api::{ApiHandler, FreeSymbol, Quote};
 use psibase::services::symbol::Wrapper as Service;
 use psibase::services::token_types::Quantity;
 use psibase::{AccountNumber, ServiceWrapper};
-use psibase_client_plugin::page::page_of;
-use psibase_client_plugin::{envelope, host, Connection, Error, Page, Remote, Result};
+use psibase_client_plugin::{envelope, host, Connection, Edge, Error, Page, PageInfo, Remote, Result};
 use serde::Deserialize;
-use std::collections::BTreeMap;
 
 struct Symbol;
 
@@ -47,13 +45,23 @@ struct Answer<T> {
     errors: Option<serde_json::Value>,
 }
 
+/// The first error of an answer, in the service's own words.
+fn refusal(errors: &serde_json::Value) -> Option<String> {
+    let first = errors.as_array()?.first()?;
+    Some(first.get("message").and_then(|m| m.as_str()).map(str::to_string).unwrap_or_else(|| first.to_string()))
+}
+
+/// A query of the symbol service. An answer that carries an error is a
+/// FAILURE with the service's own sentence, whatever else it carries:
+/// never an empty list. (A chain whose symbol service was started before
+/// it kept who holds which symbol says so this way.)
 async fn ask<T: for<'a> Deserialize<'a>>(query: String) -> Result<T> {
     let text = host::query(query).await?;
     let answer: Answer<T> = serde_json::from_str(&text).map_err(|e| Error::new(format!("the symbol service's answer: {e}")))?;
-    match (answer.data, answer.errors) {
-        (Some(data), _) => Ok(data),
-        (None, errors) => Err(Error::new(format!("the symbol service refused the query: {}", errors.unwrap_or_default()))),
+    if let Some(words) = answer.errors.as_ref().and_then(refusal) {
+        return Err(Error::new(words));
     }
+    answer.data.ok_or_else(|| Error::new("the symbol service answered nothing"))
 }
 
 /// A symbol as a person types it, as the chain names it. Only letters
@@ -136,21 +144,90 @@ fn may_assign_the_users_symbols() -> Result<()> {
     Err(refused(sender, origin, "may not put a symbol of yours on a token: which symbols you hold or were offered is yours alone, and a symbol is put on a token in the wallet only"))
 }
 
-/// The signed-in user's free symbols, a page of them. No caller is
-/// checked here: `free_symbols` and `card` do that, each by its own rule.
+/// A cursor is only what an earlier answer handed out; anything else
+/// cannot end the query's text.
+fn cursor(c: &Option<String>) -> Result<Option<String>> {
+    match c {
+        Some(c) if c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '+' || ch == '/' || ch == '=') => Ok(Some(c.clone())),
+        Some(_) => Err(Error::new("not a cursor of this list")),
+        None => Ok(None),
+    }
+}
+
+/// The page asked for, as the arguments of the service's connection.
+fn page_arguments(user: &AccountNumber, page: &Page) -> Result<String> {
+    let mut arguments = format!("user: \"{user}\"");
+    if let Some(n) = page.first {
+        arguments.push_str(&format!(", first: {}", n.min(psibase_client_plugin::page::MAX_PAGE)));
+    }
+    if let Some(n) = page.last {
+        arguments.push_str(&format!(", last: {}", n.min(psibase_client_plugin::page::MAX_PAGE)));
+    }
+    if let Some(c) = cursor(&page.after)? {
+        arguments.push_str(&format!(", after: \"{c}\""));
+    }
+    if let Some(c) = cursor(&page.before)? {
+        arguments.push_str(&format!(", before: \"{c}\""));
+    }
+    Ok(arguments)
+}
+
+/// The signed-in user's free symbols, a page of them: the page asked for
+/// is the page asked of the service, in the service's order (what the
+/// user OWNS first, then what they were OFFERED; each by the symbol's
+/// number, whose order need not be the alphabet's). Nothing is cut or
+/// sorted here. No caller is checked here: `free_symbols` and `card` do
+/// that, each by its own rule.
 async fn free_page(page: &Page) -> Result<Connection<FreeSymbol>> {
     page.size()?;
     let user = host::user();
     if user.is_empty() {
         return Ok(Connection::default());
     }
-    // The service lists at most 100; the page is cut here.
-    let keyed: BTreeMap<Vec<u8>, FreeSymbol> = free_symbols_of(&user)
-        .await?
+    #[derive(Deserialize)]
+    struct RowEdge {
+        node: HeldSymbol,
+        cursor: String,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Info {
+        has_next_page: bool,
+        has_previous_page: bool,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Rows {
+        edges: Vec<RowEdge>,
+        page_info: Info,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Data {
+        free_symbols: Rows,
+    }
+    let user = AccountNumber::from_exact(&user).map_err(|_| Error::new("not an account"))?;
+    let arguments = page_arguments(&user, page)?;
+    let rows = ask::<Data>(format!(
+        "query {{ freeSymbols({arguments}) {{ edges {{ node {{ symbol nft offered }} cursor }} pageInfo {{ hasNextPage hasPreviousPage }} }} }}"
+    ))
+    .await?
+    .free_symbols;
+    let edges: Vec<Edge<FreeSymbol>> = rows
+        .edges
         .into_iter()
-        .map(|h| (h.symbol.clone().into_bytes(), FreeSymbol { symbol: h.symbol, nft: h.nft, offered: h.offered }))
+        .map(|e| Edge { cursor: e.cursor, node: FreeSymbol { symbol: e.node.symbol, nft: e.node.nft, offered: e.node.offered } })
         .collect();
-    page_of(&keyed, page, |_, row| row.clone())
+    Ok(Connection {
+        page_info: PageInfo {
+            has_next_page: rows.page_info.has_next_page,
+            has_previous_page: rows.page_info.has_previous_page,
+            start_cursor: edges.first().map(|e| e.cursor.clone()).unwrap_or_default(),
+            end_cursor: edges.last().map(|e| e.cursor.clone()).unwrap_or_default(),
+        },
+        edges,
+        block: 0,
+    })
 }
 
 #[derive(Deserialize)]
@@ -160,14 +237,16 @@ struct HeldSymbol {
     offered: bool,
 }
 
-async fn free_symbols_of(user: &str) -> Result<Vec<HeldSymbol>> {
+/// The one free symbol `symbol` of `user`, held or offered, by its key:
+/// not looked for in a list (a list is a page, and would miss it).
+async fn free_symbol_of(user: &str, symbol: &str) -> Result<Option<HeldSymbol>> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Data {
-        free_symbols: Vec<HeldSymbol>,
+        free_symbol: Option<HeldSymbol>,
     }
     let user = AccountNumber::from_exact(user).map_err(|_| Error::new("not an account"))?;
-    Ok(ask::<Data>(format!(r#"query {{ freeSymbols(user: "{user}") {{ symbol nft offered }} }}"#)).await?.free_symbols)
+    Ok(ask::<Data>(format!(r#"query {{ freeSymbol(user: "{user}", symbol: "{symbol}") {{ symbol nft offered }} }}"#)).await?.free_symbol)
 }
 
 async fn assigned_of(token: u32) -> Result<Option<HeldSymbol>> {
@@ -210,10 +289,13 @@ impl ApiHandler for Symbol {
         let mut card = Card { title: "Symbols".to_string(), lines: vec!["Names for tokens".to_string()], ..Card::default() };
         if !host::user().is_empty() {
             // The landing page gets a number, never the names.
-            let free = free_page(&Page::first(10)).await?;
-            if !free.edges.is_empty() {
-                let more = if free.page_info.has_next_page { "+" } else { "" };
-                card.lines.push(format!("You hold {}{more} on no token yet", free.edges.len()));
+            // (A service that cannot say leaves the line out: a card
+            // is a summary, and the app's own view says why.)
+            if let Ok(free) = free_page(&Page::first(10)).await {
+                if !free.edges.is_empty() {
+                    let more = if free.page_info.has_next_page { "+" } else { "" };
+                    card.lines.push(format!("You hold {}{more} on no token yet", free.edges.len()));
+                }
             }
         }
         Ok(card)
@@ -244,10 +326,8 @@ impl ApiHandler for Symbol {
         may_assign_the_users_symbols()?;
         let user = signed_in()?;
         let (lower, symbol) = name(&name_text)?;
-        let held = free_symbols_of(&user)
+        let held = free_symbol_of(&user, &lower)
             .await?
-            .into_iter()
-            .find(|held| held.symbol == lower)
             .ok_or_else(|| Error::new(format!("you do not hold the symbol {lower}, or it is on a token already")))?;
         // Offered and not yet accepted: accepting it is the user's own
         // act, and this is them doing it. Both steps are the nft
