@@ -231,3 +231,23 @@ KNOWN LIMITS OF THIS DEMO
     gate is on, as on the browser tests' chains).
   - A leftover: the proof's four throwaway accounts (try.....) hold test funds, and one of
     them a small loan and a lending position; harmless.
+
+CHANGES SINCE THE DEMO WAS MADE
+  - 2026-12-02 21:13  A figure typed with no zero before its point is read: .1 is 0.1,
+    .001 is 0.001, and 1. is 1; spaces around a figure do not matter. (Before, the page,
+    the terminal and `clpsi call` all said "Size must be a positive decimal number.": one
+    reader, in the exchange's client plugin, wanted digits on both sides of a point.)
+    Still refused, in words, never rounded: nothing, a lone point, a sign (-1), an
+    exponent (1e3) or any other character ("... must be a positive decimal number."); a
+    comma that is not a thousands separator, so 1,5 is NOT read as 15 ("... has a comma
+    that is not a thousands separator: write 1,000.5 or 1000.5."; 1,000 is still 1000);
+    more decimals than the token has ("... supports at most 8 decimal places." for BTC,
+    5 for USD); zero or more than the token can count ("... is outside the allowed range.").
+    Put on this chain without stopping anything: the exchange's /client-plugin.wasm,
+    /src/app.js and /src/amounts.js were uploaded to its site (branch demo/exchange-btcusd
+    7f9d325ca; the app `exchange` was given 10,000 PSI of fuel for the upload).
+    TO SEE IT: in the browser, reload the exchange's page (an ordinary reload: the files
+    are served "no-cache" and checked against the chain every time). In the terminal, a
+    clpsi that was already open keeps the old plugin in its background process: quit it
+    (q at home) and run  ~/exchange-demo/clpsi broker stop  , then start it again.
+    Checked on this chain with a throwaway account (tryuefuj): proof/point/point-run1.log.
