@@ -21,48 +21,58 @@ export type Address = {
     kind: number;
     /** Empty, or 32 hex digits. */
     tag: string;
+    /** The tag as the name it is, when it is one (the plugin's word); else empty. */
+    name: string;
 };
 
-/** A request as the plugin answers it (its `decision(id)`). */
-export type Asking = {
+/** The limits of a standing permission, as an app proposed them. */
+export type Limits = { each: string; total: string; days: number };
+
+/** A request as the wallet's plugin answers it to the wallet's own view (`request(id)`). */
+export type Requested = {
     id: string;
-    /** The app whose plugin asked, and the app whose view started it. */
-    app: string;
-    origin: string;
-    /** "payment", "permission", "balances", "deposit". */
+    /** The app whose view started it, and the app whose plugin sent it: the host's stamps. */
+    asker: string;
+    sender: string;
+    /** The account it was made as. */
+    user: string;
+    /** "payment", "permission", "balances". */
     what: string;
-    /** "waiting", "allowed", "declined", "expired", "overtaken", "asked-of-another". */
-    status: string;
-    token_id: number;
-    /** The token's label: "PSI", "#7". */
-    token: string;
-    /** For a standing permission, as the app asked. */
-    each: string;
-    total: string;
-    days: number;
-    /** Seconds since 1970. */
-    asked_at: number;
-    /** The account the request was asked of. */
-    asked_of?: string | null;
-    /** Until when it can be decided, seconds since 1970. */
-    decide_by?: number | null;
-    /** For a payment: the amount as a decimal with the token's places. */
-    amount?: string | null;
+    token: number;
+    /** For a payment: the amount with the token's places, and the same in the smallest unit. */
+    amount: string;
+    units: string;
     /** For a payment: where the funds are taken from and where they go. */
-    from?: Address | null;
-    to?: Address | null;
-    memo?: string | null;
-    /** Nothing was approved for this app (and this destination) by this user on this device before. */
-    first_time?: boolean | null;
+    from: Address;
+    to: Address;
+    memo: string;
+    /** Whether the asker also asked to do the like in future, and the limits it proposed. */
+    standing?: Limits | null;
+    /** Seconds since 1970. */
+    made: number;
+    expires: number;
+    /** "pending", "approved", "declined". */
+    state: string;
+    /** Nothing was approved for this app and this destination by this user on this device before. */
+    first_time: boolean;
     /** When the first approval was given: seconds since 1970. */
     first_approved?: number | null;
-    /** Where to return the user, once the request is decided. */
+    /** Once decided: a path on the asking app's own site to return to. */
     back?: string | null;
 };
 
+/** A request with the label of its token ("PSI", "#7"), which the page reads from the plugin. */
+export type Asking = Requested & { label: string };
+
+/** How a token is called: its symbol in capitals, or "#7" for one without. */
+export const labelOf = (
+    token: { symbol: string } | null | undefined,
+    id: number,
+): string => (token?.symbol ? token.symbol.toUpperCase() : `#${id}`);
+
 /** What the page shows. */
 export type Screen =
-    /** No id in the address, or the plugin knows no such request. */
+    /** No id in the address, or nothing can be shown or decided under it here. */
     | { kind: "unknown" }
     /** A request of a kind this page does not show. */
     | { kind: "unsupported"; app: string }
@@ -74,12 +84,17 @@ export type Screen =
     | { kind: "another-user"; askedOf: string | null; openAs: string | null }
     /** To be decided. */
     | { kind: "decide"; ask: Asking }
-    /** Decided, expired or withdrawn. */
-    | {
-          kind: "over";
-          ask: Asking;
-          how: "allowed" | "declined" | "expired" | "overtaken";
-      };
+    /** Decided, or its time ran out while this page had it. */
+    | { kind: "over"; ask: Asking; how: "approved" | "declined" | "expired" };
+
+/**
+ * Whether a failure of the plugin is its ONE answer for an id nothing can
+ * be shown or decided under here (never asked, used, expired, withdrawn,
+ * another account's): its message begins `no-request: `. Any other failure
+ * is "no answer", which is never shown as "no such request".
+ */
+export const isNoRequest = (message: string): boolean =>
+    message.startsWith("no-request: ");
 
 /**
  * The id the address names: `?request=<id>`. An id is the plugin's; this
@@ -125,31 +140,26 @@ export function switchFirst(
     };
 }
 
-/** Which screen a plugin's answer leads to, for the account the wallet is open as. */
+/**
+ * Which screen a plugin's answer leads to, for the account the wallet is
+ * open as. The plugin answers only for that account; a record of another
+ * is shown as nothing all the same.
+ */
 export function screenFor(
     ask: Asking | null | undefined,
     openAs: string | null,
+    nowSeconds: number,
 ): Screen {
-    if (!ask) return { kind: "unknown" };
-    if (
-        ask.status === "asked-of-another" ||
-        (ask.asked_of && ask.asked_of !== openAs)
-    ) {
-        // Nothing of the request is shown under another account.
-        return ask.asked_of
-            ? { kind: "another-user", askedOf: ask.asked_of, openAs }
-            : { kind: "unknown" };
-    }
+    if (!ask || !openAs || ask.user !== openAs) return { kind: "unknown" };
+    // A kind this page does not know is never shown as a payment.
     if (ask.what !== "payment" || !ask.amount || !ask.to || !ask.from)
         return { kind: "unsupported", app: asker(ask) };
-    if (ask.status === "waiting") return { kind: "decide", ask };
-    if (
-        ask.status === "allowed" ||
-        ask.status === "declined" ||
-        ask.status === "expired" ||
-        ask.status === "overtaken"
-    )
-        return { kind: "over", ask, how: ask.status };
+    if (ask.state === "pending")
+        return ask.expires && nowSeconds >= ask.expires
+            ? { kind: "over", ask, how: "expired" }
+            : { kind: "decide", ask };
+    if (ask.state === "approved" || ask.state === "declined")
+        return { kind: "over", ask, how: ask.state };
     return { kind: "unknown" };
 }
 
@@ -158,30 +168,24 @@ export function screenFor(
  * as the supervisor stamped it. When another app's plugin sent it, that
  * app is named too (`sender`).
  */
-export const asker = (ask: Asking): string => ask.origin || ask.app;
-export const sender = (ask: Asking): string | undefined =>
-    ask.app && ask.origin && ask.app !== ask.origin ? ask.app : undefined;
+export const asker = (ask: Requested): string => ask.asker || ask.sender;
+export const sender = (ask: Requested): string | undefined =>
+    ask.sender && ask.asker && ask.sender !== ask.asker
+        ? ask.sender
+        : undefined;
 
 /** An account's own balance: itself as both, no type, no tag. */
 const isOwn = (a: Address) =>
     a.trustee === a.beneficiary && a.kind === 0 && a.tag === "";
 
 /**
- * A sub-account's name: the tag's bytes as text, when they are text (the
- * owner's rule: the name is kept where the hash would be). Zero bytes pad
- * the end. Anything else is not a name.
+ * How a sub-account is called. Its name is its tag (the owner's rule: the
+ * name is kept where the hash would be), and the PLUGIN says which tags
+ * are names (`name`): one rule, in one place. A tag that is no name is
+ * told apart by its first digits.
  */
-export function tagName(tag: string): string | undefined {
-    if (!/^[0-9a-f]{32}$/i.test(tag)) return undefined;
-    const bytes = (tag.match(/../g) ?? []).map((pair) => parseInt(pair, 16));
-    let end = bytes.length;
-    while (end > 0 && bytes[end - 1] === 0) end--;
-    const text = bytes.slice(0, end);
-    if (text.length === 0 || text.some((b) => b < 0x20 || b > 0x7e))
-        return undefined;
-    const name = String.fromCharCode(...text);
-    return name.trim() === name ? name : undefined;
-}
+const called = (a: Address): string =>
+    a.name ? ` “${a.name}”` : a.tag ? ` ${a.tag.slice(0, 8)}…` : "";
 
 /**
  * A sentence in which the account names are marked, so that the page shows
@@ -200,13 +204,14 @@ export const plain = (words: Words): string =>
 export function placeWords(a: Address, me: string): Words {
     if (isOwn(a))
         return a.trustee === me ? ["your balance"] : [name(a.trustee)];
-    const called = tagName(a.tag);
     if (a.trustee === me && a.beneficiary === me)
-        return [called ? `your account “${called}”` : "an account of yours"];
-    if (a.beneficiary === me) return ["your account at ", name(a.trustee)];
-    if (a.trustee === a.beneficiary) return [name(a.trustee)];
+        return [`your account${called(a)}`];
+    if (a.beneficiary === me)
+        return [`your account${called(a)} at `, name(a.trustee)];
+    if (a.trustee === a.beneficiary)
+        return [`the account${called(a)} of `, name(a.trustee)];
     return [
-        "the account ",
+        `the account${called(a)} `,
         name(a.trustee),
         " holds for ",
         name(a.beneficiary),
@@ -214,16 +219,16 @@ export function placeWords(a: Address, me: string): Words {
 }
 
 /** Whether the funds are still the user's afterwards (held for them). */
-export const staysMine = (ask: Asking, me: string): boolean =>
+export const staysMine = (ask: Requested, me: string): boolean =>
     !!ask.to && ask.to.beneficiary === me;
 
 /** The account that has the funds afterwards, when it is not the user. */
-export const receiver = (ask: Asking, me: string): string | undefined =>
+export const receiver = (ask: Requested, me: string): string | undefined =>
     ask.to && ask.to.beneficiary !== me ? ask.to.beneficiary : undefined;
 
 /** "5.0000 PSI" */
 export const amountText = (ask: Asking): string =>
-    `${ask.amount ?? ""} ${ask.token}`.trim();
+    `${ask.amount} ${ask.label}`.trim();
 
 /** What is asked, in one sentence. */
 export function askWords(ask: Asking, me: string): Words {
@@ -241,7 +246,7 @@ export function askWords(ask: Asking, me: string): Words {
  * What it means for the user, under the sentence. A name is never put in
  * the possessive: the sentence is turned so that the name stands whole.
  */
-export function meaningWords(ask: Asking, me: string): Words {
+export function meaningWords(ask: Requested, me: string): Words {
     if (!ask.to) return [];
     if (staysMine(ask, me)) {
         return ask.to.trustee === me
@@ -260,7 +265,7 @@ export const approveLabel = (ask: Asking): string =>
     `Approve ${amountText(ask)} for @${asker(ask)}`;
 
 /** The quiet line about earlier approvals, from the plugin's record alone. */
-export function historyWords(ask: Asking, locale?: string): Words {
+export function historyWords(ask: Requested, locale?: string): Words {
     const who = name(asker(ask));
     if (ask.first_time || !ask.first_approved)
         return [
@@ -276,38 +281,49 @@ export function historyWords(ask: Asking, locale?: string): Words {
     return ["You first approved ", who, ` here on ${day}.`];
 }
 
-/** Whole minutes left to decide, or undefined when the request has no end; 0 when it is over. */
-export function minutesLeft(
-    ask: Asking,
-    nowSeconds: number,
-): number | undefined {
-    if (!ask.decide_by) return undefined;
-    return Math.max(0, Math.ceil((ask.decide_by - nowSeconds) / 60));
+/**
+ * When the app also asked to do the like in future without asking: said,
+ * so that nothing asked is hidden, and not given here. This page approves
+ * the one payment as it was asked.
+ */
+export function standingWords(ask: Requested): Words {
+    if (!ask.standing) return [];
+    return [
+        name(asker(ask)),
+        " also asked to make payments like this one without asking again. That is not given here: you approve this one payment.",
+    ];
+}
+
+/** Whole minutes left to decide; 0 when it is over. */
+export function minutesLeft(ask: Requested, nowSeconds: number): number {
+    return Math.max(0, Math.ceil((ask.expires - nowSeconds) / 60));
 }
 
 /**
- * Where the page may send the user back to: the address the plugin kept,
- * and only if it is on the asking app's own site. The plugin checks this
- * when the request is made; the page does not go anywhere else even if it
- * is told to.
+ * Where the page sends the user back to: the PATH the plugin kept, on the
+ * asking app's own site and nowhere else. The plugin takes only a path
+ * when the request is made; the page still builds the address itself and
+ * goes only if it is on that site, whatever it is told.
  */
-export function backAddress(ask: Asking, pageHost: string): string | undefined {
-    if (!ask.back) return undefined;
+export function backAddress(
+    back: string | null | undefined,
+    app: string,
+    pageHost: string,
+): string | undefined {
+    if (!back || !app) return undefined;
+    // One slash and then no second one (nor a backslash, which a browser
+    // reads as a slash): "//host" names another site.
+    if (!/^\/(?![/\\])/.test(back)) return undefined;
+    const root = pageHost.split(".").slice(1).join(".");
+    if (root === "") return undefined;
+    const site = `https://${app}.${root}`;
     let url: URL;
     try {
-        url = new URL(ask.back);
+        url = new URL(back, `${site}/`);
     } catch {
         return undefined;
     }
-    // This page is at <wallet>.<root>; the app's site is <app>.<root>.
-    const root = pageHost.split(".").slice(1).join(".");
-    if (
-        url.protocol !== "https:" ||
-        root === "" ||
-        url.host !== `${asker(ask)}.${root}`
-    )
-        return undefined;
-    return url.href;
+    return url.origin === new URL(site).origin ? url.href : undefined;
 }
 
 /** The asking app's own site, for a link the user follows themselves. */
@@ -346,15 +362,16 @@ export function balanceText(
         return undefined;
     if (balance === undefined || precision === undefined) return undefined;
     const have = units(balance, precision);
-    const want = units(ask.amount ?? "", precision);
+    // What moves is the count the plugin recorded, not a reading of the decimal.
+    const want = /^\d+$/.test(ask.units) ? BigInt(ask.units) : undefined;
     if (have === undefined || want === undefined) return undefined;
     if (want > have)
         return {
-            text: `You have ${balance} ${ask.token}: not enough for this.`,
+            text: `You have ${balance} ${ask.label}: not enough for this.`,
             enough: false,
         };
     return {
-        text: `You have ${balance} ${ask.token}. After this: ${decimal(have - want, precision)} ${ask.token}.`,
+        text: `You have ${balance} ${ask.label}. After this: ${decimal(have - want, precision)} ${ask.label}.`,
         enough: true,
     };
 }
