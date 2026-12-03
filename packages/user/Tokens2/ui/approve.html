@@ -22,6 +22,19 @@
 
     Nothing of the REQUEST comes from the address but the id: not an
     amount, not who asks, not where to go afterwards.
+
+    NOT YET A BROWSER'S PATH (2026-12-03). In a browser a person who
+    approves here is sent back to the asking app, whose retry uses up the
+    approval and is then refused by the host: the transaction carries the
+    wallet's transfer AND the asking app's own action, and the browser host
+    signs no transaction that crosses apps until it can ask the user about
+    it (its consent page, or the one-time vouch; designed, not built). They
+    would be asked again and it would never go through. In the terminal
+    the same flow completes today, with clpsi asking its own question
+    before signing. So no browser view sends a person here until the host
+    can sign that transaction; a deposit in a browser stays the wallet's
+    /deposit and /withdraw link pages. Nothing reaches this page unless an
+    asking page navigates to it.
 -->
 <html lang="en">
     <head>
