@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -59,6 +60,12 @@ namespace psibase::net
    //                 change must carry to be accepted from the leader of
    //                 a view. Kept so that a restarted producer can still
    //                 lead; they constrain nothing.
+   // The wait of a producer name without a record (blocknet.hpp, "the
+   // wait") is drawn between these unless the node is configured
+   // otherwise (psinode: consensus-record-wait-min, -max).
+   inline constexpr std::chrono::seconds default_missing_record_wait_min{300};
+   inline constexpr std::chrono::seconds default_missing_record_wait_max{600};
+
    struct ConsensusRecordConfirm
    {
       AccountNumber     producer;
@@ -100,6 +107,20 @@ namespace psibase::net
    // detects that; an operator who needs to exclude it runs with
    // database-sync flush or full and pays for a sync before every
    // signature (libraries/net/test/record_sync_cost.py measures it).
+   //
+   // In so many words: the record does not cover a loss of power unless
+   // sync is turned on. With database-sync none the power loss can roll
+   // back the record and the database independently, each to some earlier
+   // state of its own. A BFT leader that had produced and prepared block B
+   // can come back with neither B nor the record of its prepare, find the
+   // view still its own, lead again and prepare another block B' at that
+   // height: two prepares of one producer in one view. What is covered at
+   // the default is the process being killed (and the machine staying
+   // up), which is the common case.
+   //
+   // One more gap, with any sync level, is described where a block is
+   // produced (blocknet.hpp, the block timer in start_leader): a store
+   // that begins to fail is discovered after the block exists.
    enum class ConsensusRecordSync
    {
       none,   // never: the page cache keeps what a killed process wrote
@@ -132,12 +153,24 @@ namespace psibase::net
    // holds between the C++ and the Rust node, and for a record file that
    // is not beside its database.
    //
-   // The file's blocks are reserved when it is made (every byte of it is
-   // written, not left as a hole), so that a full disk is an error of the
-   // update that makes the file, which is reported and after which nothing
-   // is signed, and not a fault (SIGBUS) at the first write into a mapped
-   // page later. What that cannot cover: a file system that does not keep
-   // written blocks in place (copy-on-write with snapshots, compression).
+   // Every byte of the file is written when it is made (it is not left
+   // as a hole). On a file system that allocates what is written and
+   // then writes in place, the blocks are the file's from then on: a full
+   // disk is an error of the update that makes the file, which is
+   // reported and after which nothing is signed, and not a fault (SIGBUS)
+   // at the first write into a mapped page later.
+   //
+   // No more than that is promised. On a copy-on-write file system (a
+   // write to a mapped page takes a new block: always on btrfs or ZFS, on
+   // APFS for a block that a snapshot or a clone still holds) and on one
+   // that compresses (a run of zeros takes almost nothing), writing zeros
+   // reserves nothing, and a write into the mapped file on a full disk
+   // can still end the process with SIGBUS. That kills the node before
+   // the message that the write was for is sent, so nothing is signed
+   // without its record; the slot being written is left with a checksum
+   // that does not match and the file reads back as before the update.
+   // It is an outage, not a double signature. Keep the node directory
+   // off a disk that fills up.
    //
    // The file has a fixed size: a header that never changes once it is
    // written, and two slots. All integers are little-endian.
@@ -214,7 +247,8 @@ namespace psibase::net
                 "start. If you have an intact copy of the file that is at least as new as the "
                 "last time this node ran as a producer, put it back. Otherwise move the file "
                 "away and start the node: its producer then signs nothing for a time between 5 "
-                "and 10 minutes, drawn at random, counted from the start, and then keeps a new "
+                "and 10 minutes (unless consensus-record-wait-min and consensus-record-wait-max "
+                "say otherwise), drawn at random, counted from the start, and then keeps a new "
                 "record. The wait is there so that whatever this producer signed before has "
                 "been decided or has timed out. Only if you know that nothing it signed in the "
                 "current term (CFT) or view (BFT) is still undecided, you can end the wait by "
@@ -672,9 +706,12 @@ namespace psibase::net
                                      std::strerror(errno));
          try
          {
-            // Every byte is written: the blocks are the file's from here
-            // on, and a disk that has no room for them says so now (see
-            // "reserved" above). ftruncate alone would leave holes.
+            // Every byte is written, where ftruncate alone would leave
+            // holes. On a file system that allocates what is written and
+            // writes in place, the blocks are the file's from here on, and
+            // a disk that has no room for them says so now. On a
+            // copy-on-write or compressing file system this reserves
+            // nothing (see "No more than that is promised" above).
             auto data = header();
             data.resize(fileSize);
             std::size_t offset = 0;

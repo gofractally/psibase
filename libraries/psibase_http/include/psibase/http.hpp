@@ -61,6 +61,10 @@ namespace psibase::http
       unsigned    startup : 1;
       unsigned    shutdown : 1;
       unsigned    needgenesis : 1;
+      // The node's producer has no consensus record on its chain and
+      // signs nothing until its wait is over (libraries/net: blocknet.hpp,
+      // "the wait"). How long is in the node's log, once a minute.
+      unsigned    recordwait : 1;
       friend bool operator==(const http_status&, const http_status&) = default;
    };
    /// The JSON of an `http_status` is the list of the names of the states
@@ -78,6 +82,8 @@ namespace psibase::http
          result.push_back("shutdown");
       if (obj.needgenesis)
          result.push_back("needgenesis");
+      if (obj.recordwait)
+         result.push_back("consensus-record-wait");
       return result;
    }
    inline http_status atomic_set_field(std::atomic<http_status>& status, auto&& f)

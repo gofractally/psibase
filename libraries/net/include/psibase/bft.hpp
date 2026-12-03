@@ -1349,8 +1349,116 @@ namespace psibase::net
          return result;
       }
 
+      // ---- What this producer signed before, as its peers hold it ----
+      //
+      // A producer normally knows what it has signed from its record. One
+      // that lost the record (and waited, blocknet.hpp "the wait") starts
+      // from its head and from what a threshold of the others say, and
+      // that is not all it promised: it may have announced a view that
+      // the others never entered. They keep its view change (a view can
+      // last for days) and send it back when it connects
+      // (send_all_view_changes), and it still counts toward the next
+      // view's quorum (is_term_ready), with the best prepared block it
+      // named then. If the producer now prepared and committed in the
+      // view below, a block could be committed there with its signature
+      // while its old view change helps to start the next view from a
+      // root that excludes that block: with f Byzantine producers, two
+      // conflicting commits.
+      //
+      // So a signed message of this producer for a view above its own
+      // puts it in that view. It did announce it, and "it prepares and
+      // commits blocks of this view only" holds again (can_prepare,
+      // can_commit: the block's view must be current_term). It is told
+      // when the message arrives, also while it waits to start its
+      // record, so the first record already names the view.
+      //
+      // What it had seen prepared when it announced the view is in the
+      // view change itself, with the prepares: taken back like a record
+      // read from the file (restore_consensus_record), so the view change
+      // it signs next for that view does not say less than the one the
+      // others hold. (Of two view changes of one producer for one view
+      // the others keep the one that is easier to satisfy,
+      // compare_view_change; one that named a worse block would replace
+      // the old one.) What it prepared or committed after that view
+      // change it does not learn here: in the view it announced it
+      // reports what it has, and below that view it signs nothing.
+      //
+      // Its own prepares and commits come back too (post_send_block):
+      // the block is one it confirmed (best_confirm), and a commit says
+      // that it had seen the block prepared (best_prepared).
+      //
+      // A peer cannot make any of this up: the signature is checked
+      // against the claim before the message gets here (routing:
+      // verify_signature), and the claim must be this producer's key. A
+      // peer can replay an old message of this producer. The worst that
+      // does is put it in the highest view it ever announced, with the
+      // best block it ever reported: where it promised to be. A producer
+      // that has its record is there already, and nothing changes.
+      bool is_own_key(const Claim& claim)
+      {
+         for (std::size_t group : {0, 1})
+         {
+            if (active_producers[group] && !producer_views[group].empty() &&
+                active_producers[group]->getIndex(self, claim))
+               return true;
+         }
+         return false;
+      }
+      void rejoin_own_view(TermNum term, const Claim& claim)
+      {
+         if (term > current_term && is_own_key(claim))
+         {
+            PSIBASE_LOG(logger, warning)
+                << self.str() << " has signed for view " << term
+                << " before (a peer holds the message), and this node had it in view "
+                << current_term << ": it is in view " << term
+                << " and signs nothing for an earlier one";
+            set_view(term);
+         }
+      }
+      void recall_own_view_change(const SignedMessage<ViewChangeMessage>& msg)
+      {
+         if (msg.data->producer() != self)
+            return;
+         Claim claim = msg.data->signer().unpack();
+         if (!is_own_key(claim))
+            return;
+         Checksum256 id = msg.data->best_prepared().unpack();
+         if (id != Checksum256{})
+         {
+            BlockOrder prepared{msg.data->best_prepared_term(), getBlockNum(id), id};
+            if (prepared > best_prepared)
+            {
+               PSIBASE_LOG(logger, warning)
+                   << self.str() << " has named " << loggers::to_string(id)
+                   << " as prepared before (a peer holds its view change for view "
+                   << msg.data->term() << "): its view changes name no worse block";
+               best_prepared      = prepared;
+               _restored_prepared = id;
+               _recorded_proof    = {id, msg.data->prepares().unpack(), {}};
+               if (auto nextPrepares = msg.data->nextPrepares())
+                  _recorded_proof.nextPrepares = nextPrepares->unpack();
+            }
+         }
+         // (after best_prepared: entering the view signs a view change)
+         rejoin_own_view(msg.data->term(), claim);
+      }
+      // \pre the signer is a key of the producer at `state`
+      // (validate_producer)
+      void recall_own_confirm(const BlockHeaderState* state, AccountNumber producer, bool commit)
+      {
+         if (producer != self)
+            return;
+         if (state->order() > best_confirm)
+            best_confirm = state->order();
+         if (commit && state->order() > best_prepared)
+            best_prepared = state->order();
+      }
+
       void do_view_change(AccountNumber producer, const Claim& claim, TermNum term)
       {
+         if (producer == self)
+            rejoin_own_view(term, claim);
          if (set_producer_view(term, producer, claim))
          {
             check_view_change_threshold();
@@ -1834,6 +1942,7 @@ namespace psibase::net
             return;
          }
          validate_producer(state, msg.data->producer(), msg.data->signer().unpack());
+         recall_own_confirm(state, msg.data->producer(), false);
          do_view_change(msg.data->producer(), msg.data->signer().unpack(), state->info.header.term);
          on_prepare(state, msg.data->producer(), msg);
          //Base::switch_fork();
@@ -1850,6 +1959,7 @@ namespace psibase::net
             return;
          }
          validate_producer(state, msg.data->producer(), msg.data->signer().unpack());
+         recall_own_confirm(state, msg.data->producer(), true);
          do_view_change(msg.data->producer(), msg.data->signer().unpack(), state->info.header.term);
          on_commit(state, msg.data->producer(), msg);
          Base::switch_fork();
@@ -1858,6 +1968,7 @@ namespace psibase::net
       void recv(peer_id peer, const SignedMessage<ViewChangeMessage>& msg)
       {
          auto saved_term = current_term;
+         recall_own_view_change(msg);
          if (set_producer_view(msg))
          {
             check_view_change_threshold();

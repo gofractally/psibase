@@ -13,6 +13,13 @@ service-threads = 4
 
 http-timeout = 4s
 
+# A producer that finds no consensus record on its chain (and did not boot
+# the chain itself) signs nothing for a time drawn at random between these
+# two, in seconds, from its start. Shorter than the defaults, a producer
+# that lost its record may sign before what it signed earlier is decided.
+# consensus-record-wait-min = 300
+# consensus-record-wait-max = 600
+
 [logger.stderr]
 type   = console
 filter = Severity >= info

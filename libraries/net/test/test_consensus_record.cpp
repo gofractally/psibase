@@ -6,6 +6,7 @@
 #include <psibase/ConsensusRecord.hpp>
 #include <psibase/bft.hpp>
 #include <psibase/cft.hpp>
+#include <psibase/finally.hpp>
 
 #include <psibase/log.hpp>
 #include <psibase/mock_routing.hpp>
@@ -137,7 +138,7 @@ namespace
       }
       void send(auto&& message)
       {
-         nodes[1].sendto(nodes[0].producer_name(), message);
+         nodes[via].sendto(nodes[0].producer_name(), message);
          ctx.poll();
          ctx.restart();
       }
@@ -164,6 +165,9 @@ namespace
       boost::asio::io_context ctx;
       TempDir                 dir{"psibase-consensus-record"};
       std::filesystem::path   record;
+      // The node that the test's messages are sent through: "main", or
+      // the spare once the node is connected to that one only
+      std::size_t via = 1;
       // What a restarted node is given before it is named (TestNode)
       std::function<void(node_type&)> configure;
       NodeSet<node_type>      nodes{ctx};
@@ -562,7 +566,8 @@ TEST_CASE("consensus record store", "[record]")
           "this node cannot know what it must not sign again, so it does not start. If you "
           "have an intact copy of the file that is at least as new as the last time this node "
           "ran as a producer, put it back. Otherwise move the file away and start the node: its "
-          "producer then signs nothing for a time between 5 and 10 minutes, drawn at random, "
+          "producer then signs nothing for a time between 5 and 10 minutes (unless "
+          "consensus-record-wait-min and consensus-record-wait-max say otherwise), drawn at random, "
           "counted from the start, and then keeps a new record. The wait is there so that "
           "whatever this producer signed before has been decided or has timed out. Only if you "
           "know that nothing it signed in the current term (CFT) or view (BFT) is still "
@@ -1722,6 +1727,477 @@ TEST_CASE("bft: the record is written once for each decision", "[bft][record]")
 // mapped slot, if the disk has room for the header and none for the slots.
 // Seen so on an APFS image; a volume as small as these can also refuse the
 // rename, which is an error like the other.)
+// ---------------------------------------------------------------------
+// What a producer signed before, as its peers hold it (bft.hpp, cft.hpp)
+// ---------------------------------------------------------------------
+
+namespace
+{
+   // The node's own view change as it holds it (and as its peers do)
+   SignedMessage<ViewChangeMessage> ownViewChangeOf(node_type& node)
+   {
+      auto idx = node.active_producers[0]->getIndex(node.producer_name());
+      REQUIRE(idx);
+      auto& view = node.producer_views[0][*idx];
+      REQUIRE(view.best_message);
+      return *view.best_message;
+   }
+   template <typename M>
+   SignedMessage<M> ownMessage(node_type& node, const std::vector<SignedMessage<M>>& messages)
+   {
+      for (const auto& msg : messages)
+      {
+         if (msg.data->producer().unpack() == node.producer_name())
+            return msg;
+      }
+      FAIL("the node has not signed for the block");
+      return {};
+   }
+}  // namespace
+
+// The producer announced view 6 while the others stayed in view 5, and
+// then lost its disk: no record, no database. Its head and the others put
+// it in view 5 again. The others still hold its view change for view 6
+// and send it back; it counts toward view 6 whatever the producer does
+// now. It must not sign in view 5, which it has left.
+TEST_CASE("bft: a producer without a record is in the view it announced", "[bft][record]")
+{
+   TEST_START(logger);
+   BftRestart node;
+
+   auto block1 = makeBlock(node.headState(), "b", 5);
+   auto block2 = makeSibling(block1);
+   node.enterView(5);
+   node.send(block1);
+   node.send(makePrepare(block1, "b"));
+   node.send(makePrepare(block1, "c"));
+   REQUIRE(node.committed(block1.id()));
+   // Its timer expires, the others' do not
+   node.a().set_view(6);
+   REQUIRE(node.a().current_term == 6);
+   auto announced = ownViewChangeOf(node.a());
+   REQUIRE(announced.data->term() == 6);
+   REQUIRE(announced.data->best_prepared().unpack() == block1.id());
+   REQUIRE(announced.data->prepares().unpack().size() == 3);
+
+   std::filesystem::remove(node.record);
+   node.waitFor(60s);
+   // (the database is lost too: it has the chain again from the other
+   // node, without block1)
+   node.restart(false);
+   REQUIRE(node.waiting());
+   REQUIRE(node.a().chain().get_state(block1.id()) == nullptr);
+   node.othersEnterView(5);
+   REQUIRE(node.a().current_term == 5);
+   CHECK(orderToXid(node.a().best_prepared).id() == Checksum256{});
+
+   // What its peers send it when it connects
+   node.send(announced);
+   CHECK(node.a().current_term == 6);
+   CHECK(orderToXid(node.a().best_prepared).id() == block1.id());
+   CHECK(orderToTerm(node.a().best_prepared) == 5);
+   // (still nothing signed, nothing written)
+   CHECK(!node.a()._saved_record);
+   CHECK(!std::filesystem::exists(node.record));
+   // A replay of an older view change of its own takes nothing back
+   node.send(makeViewChange("a", 4));
+   CHECK(node.a().current_term == 6);
+   CHECK(orderToXid(node.a().best_prepared).id() == block1.id());
+
+   node.pass(61s);
+   REQUIRE(!node.waiting());
+   // The first record names the view it announced
+   {
+      auto store = peek(node.record);
+      REQUIRE(store.find(AccountNumber{"a"}));
+      CHECK(store.find(AccountNumber{"a"})->term == 6);
+      CHECK(store.find(AccountNumber{"a"})->bestPrepared.id == block1.id());
+      CHECK(store.find(AccountNumber{"a"})->prepares.size() == 3);
+   }
+   // and the view change it signs for that view says no less than the
+   // one the others hold
+   auto again = ownViewChangeOf(node.a());
+   CHECK(again.data->term() == 6);
+   CHECK(again.data->best_prepared().unpack() == block1.id());
+   CHECK(again.data->best_prepared_term() == 5);
+   // In view 5, where the others still are, it signs nothing: a block of
+   // view 5 at the height of the block it committed
+   node.send(block2);
+   REQUIRE(node.a().chain().get_state(block2.id()) != nullptr);
+   node.send(makePrepare(block2, "b"));
+   node.send(makePrepare(block2, "c"));
+   node.send(makePrepare(block2, "d"));
+   CHECK(node.a().current_term == 6);
+   CHECK(!node.prepared(block2.id()));
+   CHECK(!node.committed(block2.id()));
+}
+
+// Its own prepares and commits come back with the blocks. A prepare of
+// its own for a block of a view above the one it is in puts it in that
+// view, and the block is one it confirmed: it prepares no other block at
+// that height in that view.
+TEST_CASE("bft: a producer without a record is bound by its own prepare and commit",
+          "[bft][record]")
+{
+   TEST_START(logger);
+   BftRestart node;
+   // (a node that has the chain and none of the view changes to come)
+   node.addSpare();
+
+   auto block1 = makeBlock(node.headState(), "b", 5);
+   auto block2 = makeSibling(block1);
+   node.enterView(5);
+   node.send(block1);
+   node.send(makePrepare(block1, "b"));
+   node.send(makePrepare(block1, "c"));
+   REQUIRE(node.committed(block1.id()));
+   auto& signedFor  = node.a().confirmations.find(block1.id())->second;
+   auto  ownPrepare = ownMessage(node.a(), signedFor.prepares);
+   auto  ownCommit  = ownMessage(node.a(), signedFor.commits);
+
+   std::filesystem::remove(node.record);
+   // (shorter than the timeout of a view, 10 s: the view is still 5 when
+   // the wait is over)
+   node.waitFor(8s);
+   // It comes back connected to the spare only, which has no view
+   // change of view 5 to give it (the other node of the test would send
+   // back all of them, its own among them: the test above)
+   node.restart(false, false);
+   node.connectSpare();
+   node.via = 2;
+   REQUIRE(node.waiting());
+   REQUIRE(node.a().current_term < 5);
+   // The block, and with it what was signed for it (post_send_block).
+   // The node is not in view 5: it does not come to prepare the block
+   // itself.
+   node.send(block1);
+   REQUIRE(node.a().chain().get_state(block1.id()) != nullptr);
+   REQUIRE(orderToXid(node.a().best_confirm).id() == Checksum256{});
+   node.send(ownPrepare);
+   CHECK(node.a().current_term == 5);
+   CHECK(orderToXid(node.a().best_confirm).id() == block1.id());
+   CHECK(orderToXid(node.a().best_prepared).id() == Checksum256{});
+   node.send(ownCommit);
+   CHECK(orderToXid(node.a().best_prepared).id() == block1.id());
+
+   node.othersEnterView(5);
+   node.pass(9s);
+   REQUIRE(!node.waiting());
+   REQUIRE(node.a().current_term == 5);
+   REQUIRE(node.a().is_term_ready());
+   {
+      auto store = peek(node.record);
+      REQUIRE(store.find(AccountNumber{"a"}));
+      CHECK(store.find(AccountNumber{"a"})->term == 5);
+      CHECK(store.find(AccountNumber{"a"})->bestConfirm.id == block1.id());
+      CHECK(store.find(AccountNumber{"a"})->bestPrepared.id == block1.id());
+   }
+   // The leader's other block at that height in view 5
+   node.send(block2);
+   node.send(makePrepare(block2, "b"));
+   node.send(makePrepare(block2, "c"));
+   node.send(makePrepare(block2, "d"));
+   CHECK(!node.prepared(block2.id()));
+   CHECK(!node.committed(block2.id()));
+}
+
+// CFT has no such store of old messages: the one thing that tells a
+// producer of a term it was in is a late answer to its own request for
+// votes. It is in that term then, and has voted in it: for itself.
+TEST_CASE("cft: a producer without a record has voted for itself in the term it asked in",
+          "[cft][record]")
+{
+   TEST_START(logger);
+   RestartNode<CftConsensus> node({"a", "b", "c"});
+   auto                      head = node.head();
+   std::filesystem::remove(node.record);
+   node.waitFor(600s);
+   node.restart();
+   REQUIRE(node.waiting());
+   auto term = node.a().current_term + 3;
+   node.send(RequestVoteResponse{.term         = term,
+                                 .candidate_id = AccountNumber{"a"},
+                                 .voter_id     = AccountNumber{"b"},
+                                 .vote_granted = true,
+                                 .signer       = Claim{}});
+   CHECK(node.a().current_term == term);
+   CHECK(node.a().voted_for == AccountNumber{"a"});
+   CHECK(node.a()._state == node_type::producer_state::follower);
+   // The wait is over, and another candidate asks for its vote in that
+   // term: it has none to give
+   node.a()._abstain_until = node.a()._record_now();
+   node.send(RequestVoteRequest{term, AccountNumber{"c"}, head.header.blockNum, head.header.term,
+                                Claim{}});
+   CHECK(node.a().current_term == term);
+   CHECK(node.a().voted_for == AccountNumber{"a"});
+   auto store = peek(node.record);
+   REQUIRE(store.find(AccountNumber{"a"}));
+   CHECK(store.find(AccountNumber{"a"})->term == term);
+   CHECK(store.find(AccountNumber{"a"})->votedFor == AccountNumber{"a"});
+}
+
+// ---------------------------------------------------------------------
+// A leader that may not sign stands down
+// ---------------------------------------------------------------------
+
+// The store begins to fail while the node leads. The save before a block
+// is finished finds nothing new to write and does not notice; the block is
+// produced; what the block made the producer promise (its prepare) cannot
+// be recorded, so it is not signed, and the leader stands down at once.
+TEST_CASE("bft: a leader whose record cannot be written after a block stands down",
+          "[bft][record]")
+{
+   TEST_START(logger);
+   BftRestart node;
+   node.enterView(4);
+   REQUIRE(node.a()._state == node_type::producer_state::leader);
+   node.pass(2s);
+   REQUIRE(node.a()._state == node_type::producer_state::leader);
+   auto head = node.head();
+   REQUIRE(node.prepared(head.blockId));
+   REQUIRE(node.a().may_sign_now());
+   REQUIRE(node.a().state_checksum_signer() == AccountNumber{"a"});
+   // From here on every write fails (the directory of this file does not
+   // exist)
+   node.a()._consensus_record =
+       std::make_unique<ConsensusRecordStore>(node.dir.path / "missing" / "consensus-record");
+   for (int i = 0; i < 20 && node.head().blockId == head.blockId; ++i)
+      node.pass(100ms);
+   // Block B exists
+   auto produced = node.head();
+   REQUIRE(produced.header.blockNum == head.header.blockNum + 1);
+   REQUIRE(produced.header.producer == AccountNumber{"a"});
+   // without a prepare of its producer
+   CHECK(!node.prepared(produced.blockId));
+   // and no further block is begun
+   CHECK(node.a()._state == node_type::producer_state::follower);
+   CHECK(node.a().chain().getBlockContext() == nullptr);
+   CHECK(!node.a().may_sign_now());
+   CHECK(node.a().state_checksum_signer() == AccountNumber{});
+   node.pass(5s);
+   CHECK(node.head().blockId == produced.blockId);
+   CHECK(node.a()._state == node_type::producer_state::follower);
+}
+
+// A CFT leader that is given the name of another producer of the set
+// stays the leader (the hand-over is the node's own). That name has no
+// record: it waits, and the node produces nothing as it.
+TEST_CASE("cft: a leader that may not sign stands down", "[cft][record]")
+{
+   TEST_START(logger);
+   RestartNode<CftConsensus> node({"a", "b", "c"});
+   for (int i = 0; i < 200 && node.a()._state != node_type::producer_state::candidate; ++i)
+      node.pass(100ms);
+   REQUIRE(node.a()._state == node_type::producer_state::candidate);
+   node.send(RequestVoteResponse{.term         = node.a().current_term,
+                                 .candidate_id = AccountNumber{"a"},
+                                 .voter_id     = AccountNumber{"b"},
+                                 .vote_granted = true,
+                                 .signer       = Claim{}});
+   REQUIRE(node.a()._state == node_type::producer_state::leader);
+   REQUIRE(node.a().chain().getBlockContext() != nullptr);
+   auto head = node.head();
+
+   node.a().set_producer_id(AccountNumber{"b"});
+   REQUIRE(node.waiting());
+   REQUIRE(node.a()._state == node_type::producer_state::leader);
+   // The block that is open is due within a second; the election timer
+   // of a leader that nobody confirms takes three or more
+   node.pass(1100ms);
+   CHECK(node.a()._state == node_type::producer_state::follower);
+   CHECK(node.a().chain().getBlockContext() == nullptr);
+   CHECK(node.head().blockId == head.blockId);
+   CHECK(!node.a().may_sign_now());
+   CHECK(node.a().state_checksum_signer() == AccountNumber{});
+   CHECK(peek(node.record).find(AccountNumber{"b"}) == nullptr);
+}
+
+// ---------------------------------------------------------------------
+// A store that keeps failing; a booter whose record file is in the way
+// ---------------------------------------------------------------------
+
+// Every message that asks for a signature tries the store again. The
+// failure is reported once, and then once a minute.
+TEST_CASE("a record that cannot be written is reported once a minute", "[bft][record]")
+{
+   TEST_START(logger);
+   TempDir dir{"psibase-consensus-record"};
+   RestartNode<BftConsensus> node({"a", "b", "c", "d"},
+                                  dir.path / "missing" / "consensus-record");
+   // (the start has tried, and reported)
+   REQUIRE(node.a()._record_failed);
+   REQUIRE(node.a()._record_error_at);
+   auto reported = *node.a()._record_error_at;
+   auto held     = node.a()._record_errors_held;
+   for (int i = 0; i < 5; ++i)
+      REQUIRE(!node.a().save_consensus_record());
+   CHECK(*node.a()._record_error_at == reported);
+   CHECK(node.a()._record_errors_held == held + 5);
+   // (the node's own timers try too, meanwhile: the next report is
+   // theirs or this one's, and no sooner than a minute after the first)
+   node.pass(61s);
+   REQUIRE(!node.a().save_consensus_record());
+   CHECK(*node.a()._record_error_at > reported);
+   CHECK(*node.a()._record_error_at - reported >= 60s);
+   reported = *node.a()._record_error_at;
+   held     = node.a()._record_errors_held;
+   for (int i = 0; i < 3; ++i)
+      REQUIRE(!node.a().save_consensus_record());
+   CHECK(*node.a()._record_error_at == reported);
+   CHECK(node.a()._record_errors_held == held + 3);
+   // When it works again that is said, and the next failure is reported
+   // at once
+   std::filesystem::create_directories(dir.path / "missing");
+   REQUIRE(node.a().save_consensus_record());
+   CHECK(!node.a()._record_failed);
+   CHECK(!node.a()._record_error_at);
+   CHECK(node.a().may_sign_now());
+}
+
+// push_boot can fail to make the record file the new chain's in one way:
+// the directory holds a file of another chain and it cannot be renamed.
+// Nothing is signed then; and when it can be renamed the node still knows
+// that it booted the chain itself, and does not wait.
+TEST_CASE("the node that boots a chain while its record file cannot be set aside",
+          "[cft][record]")
+{
+   TEST_START(logger);
+   boost::asio::io_context ctx;
+   TempDir                 dir{"psibase-consensus-record"};
+   std::filesystem::create_directories(dir.path);
+   auto file = dir.path / "consensus-record";
+   {
+      Checksum256 other;
+      other.fill(0x5a);
+      ConsensusRecordStore store{file};
+      store.forChain(other);
+      store.store(ConsensusRecord{.producer = AccountNumber{"a"}, .term = 99});
+   }
+   // (nothing can be renamed in the directory)
+   REQUIRE(::chmod(dir.path.c_str(), 0500) == 0);
+   auto restore = psibase::finally{[&] { ::chmod(dir.path.c_str(), 0700); }};
+   NodeSet<node_type> nodes{ctx};
+   nodes.nodes.push_back(std::make_unique<TestNode<node_type>>(
+       ctx, AccountNumber{"a"}, std::make_shared<CompoundProver>(), TempDatabase{}, file));
+   auto& a = nodes[0];
+   boot<CftConsensus>(a, std::vector<std::string_view>{"a"});
+   REQUIRE(a.chain().chainId() != Checksum256{});
+   CHECK(!a._record_applied);
+   CHECK(a._record_failed);
+   CHECK(!a.may_sign_now());
+   CHECK(a.current_term != 99);
+   auto head = a.chain().get_head_state()->blockNum();
+   runFor(ctx, 5s);
+   // The sole producer of its own chain, and it produces nothing
+   CHECK(a.chain().get_head_state()->blockNum() == head);
+   CHECK(!a._saved_record);
+
+   REQUIRE(::chmod(dir.path.c_str(), 0700) == 0);
+   runFor(ctx, 10s);
+   CHECK(a._record_applied);
+   // no wait: it made the chain
+   CHECK(!a._abstain_until);
+   CHECK(!!a._saved_record);
+   CHECK(a.chain().get_head_state()->blockNum() > head);
+   CHECK(peek(file).chainId() == a.chain().chainId());
+   CHECK(std::filesystem::exists(dir.path / "consensus-record.chain-5A5A5A5A5A5A5A5A"));
+   a._record_timer.cancel();
+}
+
+// ---------------------------------------------------------------------
+// The wait is visible
+// ---------------------------------------------------------------------
+
+// A producer that waits looks hung. Its operator is told when the wait
+// starts (also on standard error, whatever the loggers are), about once a
+// minute while it lasts, and when it ends; and no longer when the node
+// does not wait any more.
+TEST_CASE("the wait of a producer without a record is told to its operator", "[bft][record]")
+{
+   TEST_START(logger);
+   BftRestart node;
+   std::filesystem::remove(node.record);
+   std::vector<std::string> notices;
+   std::vector<std::string> reminders;
+   std::vector<bool>        status;
+   node.configure = [&](node_type& n)
+   {
+      n._missing_record_wait_min = 200s;
+      n._missing_record_wait_max = 200s;
+      n._draw_record_wait        = [](auto min, auto) { return min; };
+      n._record_notice           = [&](const std::string& text) { notices.push_back(text); };
+      n._record_reminder         = [&](const std::string& text) { reminders.push_back(text); };
+      n._on_record_waiting       = [&](bool waiting) { status.push_back(waiting); };
+   };
+   node.restart();
+   REQUIRE(node.waiting());
+   // Once, on standard error: the delay, the reason, and the option
+   REQUIRE(notices.size() == 1);
+   CHECK(notices[0].starts_with("No consensus record for a on this chain: what it signed before, "
+                                "if anything, is not known. It signs nothing for another 200 s, "
+                                "until about "));
+   CHECK(notices[0].ends_with(
+       "restart it with --skip-consensus-record-wait to end the wait. (The wait is drawn "
+       "between 200 and 200 s: consensus-record-wait-min, consensus-record-wait-max)"));
+   CHECK(status == std::vector<bool>{true});
+   CHECK(node.a().record_waiting());
+
+   // About once a minute, with the time that is left
+   node.pass(59s);
+   CHECK(reminders.empty());
+   node.pass(2s);
+   REQUIRE(reminders.size() == 1);
+   CHECK(reminders[0].starts_with("Still waiting to start the consensus record of a: it signs "
+                                  "nothing for another 1"));
+   CHECK(reminders[0].find(" s. Restarting the node with --skip-consensus-record-wait ends the "
+                           "wait") != std::string::npos);
+   auto left = [](const std::string& text)
+   {
+      auto pos = text.find("for another ");
+      return std::stoi(text.substr(pos + 12));
+   };
+   CHECK(left(reminders[0]) <= 140);
+   CHECK(left(reminders[0]) >= 138);
+   node.pass(120s);
+   REQUIRE(reminders.size() == 3);
+   CHECK(left(reminders[2]) <= 20);
+   CHECK(left(reminders[2]) >= 16);
+   CHECK(notices.size() == 1);
+   CHECK(status == std::vector<bool>{true});
+
+   // The wait ends: said once, and nothing after that
+   node.pass(20s);
+   REQUIRE(!node.waiting());
+   CHECK(!node.a().record_waiting());
+   CHECK(status == std::vector<bool>{true, false});
+   node.pass(180s);
+   CHECK(reminders.size() == 3);
+   CHECK(notices.size() == 1);
+
+   // A node that is given a name with a record while it waits is told no
+   // more; nor one that is shutting down
+   node.a().set_producer_id(AccountNumber{"c"});
+   REQUIRE(node.waiting());
+   CHECK(notices.size() == 2);
+   CHECK(notices[1].starts_with("No consensus record for c on this chain"));
+   CHECK(status == std::vector<bool>{true, false, true});
+   node.pass(61s);
+   CHECK(reminders.size() == 4);
+   node.a().set_producer_id(AccountNumber{"a"});
+   REQUIRE(!node.waiting());
+   CHECK(status == std::vector<bool>{true, false, true, false});
+   node.pass(180s);
+   CHECK(reminders.size() == 4);
+   node.a().set_producer_id(AccountNumber{"d"});
+   REQUIRE(node.waiting());
+   node.pass(61s);
+   CHECK(reminders.size() == 5);
+   node.a().async_shutdown();
+   node.pass(180s);
+   CHECK(reminders.size() == 5);
+   CHECK(notices.size() == 3);
+}
+
 TEST_CASE("consensus record: a full disk is an error, not a fault", "[.record-full-disk]")
 {
    auto where = ::getenv("PSIBASE_TEST_FULL_DISK");
