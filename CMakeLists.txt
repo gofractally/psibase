@@ -278,7 +278,7 @@ if(DEFINED WASI_SDK_PREFIX)
         PSubjectiveService CounterService AsyncQueryService
         SubjectiveCounterService KeepSocketService Loop
         XPackages XPeers XProxy XSignup XUsage XIpfs XEvents XIndex XSocketListService WSEcho XDelay ServerId
-        UiEmitter)
+        UiEmitter VerifyMirror)
     set(WASM_BYPRODUCTS)
     foreach(s ${SERVICES})
         list(APPEND WASM_BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/${s}.wasm ${CMAKE_CURRENT_BINARY_DIR}/${s}-schema.json)
@@ -2067,7 +2067,23 @@ psibase_package(
     PACKAGE_DEPENDS "XHttp(^${PSIBASE_VERSION}.0)"
 )
 
-write_package_index(test-index ${CMAKE_CURRENT_BINARY_DIR}/test-packages 0 PSubjective Counter AsyncQuery SubjectiveCounter KeepSocket Loop XSocketList WSEcho XDelay XWithServer UiEmitter)
+# A verify service for tests of evidence in a transaction: it accepts a proof
+# that is the claim's bytes in reverse order (packages/psibase_tests,
+# VerifyMirror.hpp). The browser host's e2e/client-host.mjs deploys its wasm
+# on its test app's account (VERIFY_WASM / VERIFY_SCHEMA).
+psibase_package(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/test-packages/VerifyMirror.psi
+    NAME VerifyMirror
+    VERSION ${PSIBASE_VERSION}.0
+    DESCRIPTION "Test verify service: a proof is the claim's bytes in reverse order"
+    SERVICE v-mirror
+        WASM ${CMAKE_CURRENT_BINARY_DIR}/VerifyMirror.wasm
+        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/VerifyMirror-schema.json
+        FLAGS isVerify
+    DEPENDS wasm
+)
+
+write_package_index(test-index ${CMAKE_CURRENT_BINARY_DIR}/test-packages 0 PSubjective Counter AsyncQuery SubjectiveCounter KeepSocket Loop XSocketList WSEcho XDelay XWithServer UiEmitter VerifyMirror)
 
 ExternalProject_Add(
     reserved-names
