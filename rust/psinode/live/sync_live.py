@@ -86,12 +86,21 @@ Phases (one chain each; run them one at a time, each under a time limit):
            to. In each set the leader is stopped (a Rust one and a C++ one
            where the set has both), the others elect a leader, it comes
            back. Committed chains, state and the logs compared at the end.
+           In each set a Rust producer is also killed right after it has
+           voted in an election (PSINODE_RS_CRASH_AFTER=vote:1) and
+           restarted: it must come back with the term and the vote of its
+           consensus record, and vote for one candidate per term over all
+           its lives (--no-crash-points: without).
   produce-bft  (plan T25) CFT [ra,ca,cb], then BFT with four producers of
            which 1, 2, then 3 are Rust, then CFT [ra,rb,ca]. In each BFT
            set a Rust producer is killed with SIGKILL mid-round and
            restarted, and the leader is stopped (a view change). Also
            checked from the Rust producers' logs: what each signed (one
-           block per height and term).
+           block per height and term). In each BFT set a Rust producer is
+           also killed right after its third prepare, and again right
+           after its third commit (PSINODE_RS_CRASH_AFTER), and restarted:
+           it must come back with the block of its consensus record
+           (--no-crash-points: without).
 
 Every child is killed by PID however the script ends; at the end the script
 lists any process whose command line names the scratch directory and fails
@@ -1496,7 +1505,7 @@ class Live(cc.Capture):
         child = getattr(node, 'child', None)
         return child is not None and child.poll() is None
 
-    def mixed_cluster(self, scenario, sets, kill_restart=False):
+    def mixed_cluster(self, scenario, sets, kill_restart=False, crash_points=()):
         """Rust and C++ producers in one producer set.
 
         A C++ node that does not produce is the hub: every producer is
@@ -1507,7 +1516,11 @@ class Live(cc.Capture):
         (algorithm, [node names], how many leaders to stop); in each the
         leader is stopped (an election or a view change), the others must
         go on, and it is restarted. kill_restart: in every BFT set a Rust
-        producer that does not lead is killed with SIGKILL and restarted."""
+        producer that does not lead is killed with SIGKILL and restarted.
+        crash_points: the algorithms ('cft', 'bft') in whose sets a Rust
+        producer is killed right after it has signed (a vote in CFT; a
+        prepare, then a commit in BFT) and restarted; what its consensus
+        record gives back is compared with what it had signed."""
         out = os.path.join(self.out, scenario)
         os.makedirs(os.path.join(out, 'logs'), exist_ok=True)
         cluster = self.cluster(scenario)
@@ -1604,6 +1617,140 @@ class Live(cc.Capture):
             self.check(self.step('irreversibility: %s' % tag, wait) is not None,
                        '%s: block %d became irreversible on the hub and on every running producer' % (tag, target))
 
+        crashes = []
+
+        def log_size(node):
+            try:
+                return os.path.getsize(node.logpath)
+            except OSError:
+                return 0
+
+        def log_from(node, offset):
+            with open(node.logpath, errors='replace') as f:
+                f.seek(offset)
+                return f.read()
+
+        def arm(victim, what):
+            """Restarts a Rust producer with the crash point: it kills
+            itself (SIGKILL) 150 ms after it has signed and queued its
+            n-th message of that kind."""
+            if self.running(victim):
+                self.stop_node(victim)
+            victim.env['PSINODE_RS_CRASH_AFTER'] = what
+            offset = log_size(victim)
+            self.start_node(victim, hub)
+            return offset
+
+        def died(victim, timeout):
+            """Waits for the armed producer to be killed by its crash point."""
+            try:
+                victim.child.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                return False
+            victim.session.close()
+            victim.env['PSINODE_RS_CRASH_AFTER'] = None
+            return victim.child.returncode == -signal.SIGKILL
+
+        def must_die(victim, timeout):
+            if not died(victim, timeout):
+                raise Exception('%s was not killed by its crash point' % victim.hostname)
+            return True
+
+        def restored(text):
+            """The "Restored consensus record" line of a start."""
+            m = re.search(r'\]: Restored consensus record of (\S+): term=(\d+) voted for=(\S*) confirmed=([0-9A-F]{64}) prepared=([0-9A-F]{64})', text)
+            return m and {'term': int(m.group(2)), 'voted_for': m.group(3), 'confirmed': m.group(4), 'prepared': m.group(5)}
+
+        def crash_after_signing(label, which, kind, n=3):
+            """BFT: a Rust producer is killed right after its n-th prepare
+            (or commit) of a life and restarted. From its log: the block it
+            signed last is the block its record gives back."""
+            lead = leader()
+            rust = [nodes[x] for x in which if x.startswith('r')]
+            victims = [v for v in rust if v is not lead] or rust
+            if not victims:
+                return
+            victim = victims[0]
+            tag = '%s: %s killed after its %s %d' % (label, victim.hostname, kind, n)
+            offset = arm(victim, '%s:%d' % (kind, n))
+            killed = self.step('%s: the crash point fires' % tag, lambda: must_die(victim, 180)) is not None
+            first_life = log_from(victim, offset)
+            signed = re.findall(r'\]: Signed (prepare|commit): term=(\d+) id=([0-9A-F]{64})', first_life)
+            fired = 'Crash point: SIGKILL' in first_life
+            if not killed and self.running(victim):
+                victim.env['PSINODE_RS_CRASH_AFTER'] = None
+                self.stop_node(victim)
+            offset = log_size(victim)
+            self.step('restart %s after its crash point' % victim.hostname, lambda: self.start_node(victim, hub), required=True)
+            ok = blocks(4, '%s, restarted' % tag)
+            caught = self.step('%s catches up after its crash point' % victim.hostname,
+                               lambda: self.wait_head(victim, self.head(hub)['blockNum'], timeout=180)) is not None
+            record = restored(log_from(victim, offset))
+            # The best block it prepared or committed: the last it signed
+            # for (they are signed in the order of the chain).
+            last = signed[-1] if signed else None
+            best = max(((int(t), int(i[:8], 16), i) for _, t, i in signed), default=None)
+            crashes.append({'set': label, 'node': victim.hostname, 'after': '%s %d' % (kind, n), 'killed': killed and fired,
+                            'last_signed': last, 'restored': record})
+            self.check(killed and fired and best is not None and record is not None
+                       and record['confirmed'] == best[2] and record['term'] >= best[0] and ok and caught,
+                       '%s (SIGKILL 150 ms later; the last block it signed for: %s of term %s); restarted, its record gave back term %s and that block as confirmed; the chain went on and it caught up'
+                       % (tag, best and best[2][:16], best and best[0], record and record['term']))
+            irreversible_advances('%s, restarted' % tag, which)
+
+        def crash_after_voting(label, which):
+            """CFT: a Rust producer is killed right after its first vote of
+            a life (for a candidate, or for itself when it asks for votes)
+            and restarted. From its log: the vote is the vote its record
+            gives back."""
+            rust = [nodes[x] for x in which if x.startswith('r')]
+            if not rust:
+                return
+            lead = leader()
+            victims = [v for v in rust if v is not lead] or rust
+            victim = victims[0]
+            tag = '%s: %s killed after its first vote' % (label, victim.hostname)
+            offset = arm(victim, 'vote:1')
+            # Its own restart can already cause an election (it was the
+            # leader). Otherwise the leader is stopped, so that there is one.
+            stopped = None
+            killed = died(victim, 15)
+            if not killed and self.running(victim):
+                stopped = leader()
+                if stopped is victim or stopped is None or not self.running(stopped):
+                    stopped = next((nodes[x] for x in which if nodes[x] is not victim and self.running(nodes[x])), None)
+                if stopped is not None:
+                    self.step('%s: stop the leader %s, for an election' % (tag, stopped.hostname), lambda: self.stop_node(stopped), required=True)
+                killed = self.step('%s: the crash point fires' % tag, lambda: must_die(victim, 120)) is not None
+            first_life = log_from(victim, offset)
+            votes = re.findall(r'\]: Signed vote: term=(\d+) candidate=(\S+) granted=true', first_life)
+            fired = 'Crash point: SIGKILL' in first_life
+            if not killed and self.running(victim):
+                victim.env['PSINODE_RS_CRASH_AFTER'] = None
+                self.stop_node(victim)
+            offset = log_size(victim)
+            self.step('restart %s after its crash point' % victim.hostname, lambda: self.start_node(victim, hub), required=True)
+            ok = blocks(4, '%s, restarted' % tag)
+            if stopped is not None:
+                self.step('restart %s' % stopped.hostname, lambda: self.start_node(stopped, hub), required=True)
+                self.step('%s catches up' % stopped.hostname,
+                          lambda: self.wait_head(stopped, self.head(hub)['blockNum'], timeout=180))
+            caught = self.step('%s catches up after its crash point' % victim.hostname,
+                               lambda: self.wait_head(victim, self.head(hub)['blockNum'], timeout=180)) is not None
+            record = restored(log_from(victim, offset))
+            last = votes[-1] if votes else None
+            crashes.append({'set': label, 'node': victim.hostname, 'after': 'vote 1', 'killed': killed and fired,
+                            'last_signed': last, 'restored': record})
+            # The record holds the term of the vote or a later one (the
+            # node can have seen a later term in its last 150 ms); if it is
+            # the term of the vote, it holds that vote.
+            same = record is not None and last is not None and (
+                record['term'] > int(last[0]) or (record['term'] == int(last[0]) and record['voted_for'] == last[1]))
+            self.check(killed and fired and same and ok and caught,
+                       '%s (SIGKILL 150 ms later; it had voted for %s in term %s); restarted, its record gave back term %s, voted for %s; a leader was elected, the chain went on and it caught up'
+                       % (tag, last and last[1], last and last[0], record and record['term'], record and record['voted_for']))
+            irreversible_advances('%s, restarted' % tag, which)
+
         self.step('setSnapTime 2',
                   lambda: boot.push_action('transact', 'transact', 'setSnapTime', {'seconds': 2}), required=True)
         elections = []
@@ -1653,6 +1800,11 @@ class Live(cc.Capture):
                     self.check(ok and caught, '%s: %s was killed with SIGKILL at block %s mid-round and restarted; the chain went on and it caught up'
                                % (label, victim.hostname, before and before['blockNum']))
                     irreversible_advances('%s after SIGKILL of %s' % (label, victim.hostname), which)
+            if algorithm == 'bft' and 'bft' in crash_points:
+                crash_after_signing(label, which, 'prepare')
+                crash_after_signing(label, which, 'commit')
+            if algorithm == 'cft' and 'cft' in crash_points:
+                crash_after_voting(label, which)
             for round_ in range(stops):
                 lead = leader()
                 if lead is None:
@@ -1683,6 +1835,7 @@ class Live(cc.Capture):
         self.report['elections'] = elections
         self.report['terms'] = terms
         self.report['sigkills'] = kills
+        self.report['crash_points'] = crashes
 
         # ---- the end ----
         on = some_producer(sets[-1][1])
@@ -1827,6 +1980,18 @@ class Live(cc.Capture):
                 for line in lines[:6]:
                     self.note('%s: %s' % (n.hostname, line[:300]))
                 self.report.setdefault('rs_complaints', {})[n.hostname] = lines[:40]
+                # Its votes: one candidate per term, over every start of
+                # the node.
+                voted = {}
+                for m in re.finditer(r'\]: Signed vote: term=(\d+) candidate=(\S+) granted=true', log):
+                    voted.setdefault(int(m.group(1)), set()).add(m.group(2))
+                twice = sorted(t for t, c in voted.items() if len(c) > 1)
+                if voted:
+                    self.check(not twice, '%s voted in %d terms, never for two candidates in one term%s'
+                               % (n.hostname, len(voted), '' if not twice else ': terms %s' % twice[:4]))
+                    self.report.setdefault('signed', {}).setdefault(n.hostname, {})['vote'] = len(voted)
+                restores = len(re.findall(r'\]: Restored consensus record of ', log))
+                self.note('%s: its consensus record was read back at %d starts' % (n.hostname, restores))
                 # What it signed: at most one block per height and term
                 # (never two conflicting prepares or commits), over every
                 # start of the node.
@@ -1846,7 +2011,8 @@ class Live(cc.Capture):
         C++, then 3 Rust; in each the leader is stopped and the others
         elect one."""
         self.mixed_cluster('produce-cft',
-                           [('cft', ['ra', 'ca', 'cb'], 2), ('cft', ['ra', 'rb', 'ca'], 2), ('cft', ['ra', 'rb', 'rc'], 1)])
+                           [('cft', ['ra', 'ca', 'cb'], 2), ('cft', ['ra', 'rb', 'ca'], 2), ('cft', ['ra', 'rb', 'rc'], 1)],
+                           crash_points=() if self.args.no_crash_points else ('cft',))
 
     def produce_bft_phase(self):
         """Plan T25: CFT, then BFT with 4 producers of which 1, 2, then 3
@@ -1862,7 +2028,8 @@ class Live(cc.Capture):
             'bft3': ('bft', ['ra', 'rb', 'rc', 'ca'], 2),
             'cft9': ('cft', ['ra', 'rb', 'ca'], 1),
         }
-        self.mixed_cluster('produce-bft', [table[name] for name in which], kill_restart=True)
+        self.mixed_cluster('produce-bft', [table[name] for name in which], kill_restart=True,
+                           crash_points=() if self.args.no_crash_points else ('bft',))
 
     # ---- phase: http -------------------------------------------------------
 
@@ -3751,6 +3918,8 @@ def main():
     parser.add_argument('--snapshot-follow', type=int, default=70, help='snapshot: seconds of following after the snapshots are loaded')
     parser.add_argument('--no-through', action='store_true', help='single: without the C++ node that syncs through a Rust node')
     parser.add_argument('--no-aux', action='store_true', help='cluster: without the pair of followers behind proof-rewriting relays')
+    parser.add_argument('--no-crash-points', action='store_true',
+                        help='produce-cft, produce-bft: without the kills right after a vote / a prepare / a commit')
     parser.add_argument('--bft-sets', default='cft0,bft1,bft2,bft3,cft9',
                         help='produce-bft: the configurations to go through (cft0, bft1, bft2, bft3, cft9)')
     parser.add_argument('--aot-cache', default='/tmp/psinode-rs-fixtures-cache/native-aot',

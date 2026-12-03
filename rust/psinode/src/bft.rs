@@ -28,11 +28,14 @@
 //! ([`Node::bft_after_accept_blocks`]): the same prepares, after the last
 //! block of the fork instead of between its blocks.
 //!
-//! **What a BFT producer keeps on disk to prevent equivocation: nothing,
-//! as the C++.** `best_confirm` (the best block this node prepared or
-//! committed, which `is_forbidden_fork` consults) and `best_prepared` are
-//! members of the consensus object (`bft.hpp:318-319`) and start empty in
-//! a new process. See NOTES.md, "Production".
+//! **What a BFT producer keeps on disk to prevent equivocation**
+//! (`consensus_record.rs`, as the C++ `ConsensusRecord.hpp`): the view it
+//! has announced (`current_term`), `best_confirm` (the best block this
+//! node prepared or committed, which `is_forbidden_fork` consults) and
+//! `best_prepared` with its prepares (what its view changes name). Each is
+//! recorded before the message that makes the promise is signed
+//! (`save_consensus_record` in `sync_current_term`, `do_prepare`,
+//! `do_commit`) and read back when the node starts.
 
 use crate::blocknet::ProducerState;
 use crate::cft::producers_text;
@@ -259,6 +262,11 @@ impl Node {
     /// C++ `consensus().set_producers`: `bft`, which hands a set that is
     /// not BFT to `cft`.
     pub(crate) fn set_producers(&mut self, prods: (Rc<ProducerSet>, Option<Rc<ProducerSet>>)) -> ForkResult<()> {
+        // What this producer promised before the process was restarted, or
+        // under the name it has just been given (C++: `load_producers` and
+        // `set_producer_id`, both right before `set_producers`, which can
+        // already send a view change).
+        self.load_consensus_record()?;
         if prods.0.algorithm != ConsensusAlgorithm::Bft {
             self.bft.new_term_timer = None;
             self.bft.producer_views[0].clear();
@@ -801,7 +809,7 @@ impl Node {
             }
             if self.state == ProducerState::Follower {
                 if self.bft_is_leader() {
-                    if self.is_term_ready_now()? {
+                    if self.is_term_ready_now()? && !self.leading_forks_confirmed()? {
                         self.state = ProducerState::Leader;
                         log::info!(target: "consensus", "Starting block production for term {} as {}", self.current_term, self.self_);
                         self.start_leader()?;
@@ -1252,7 +1260,40 @@ impl Node {
         if let Some(next_prepares) = &mut result.nextPrepares {
             next_prepares.sort_by_key(|c| c.producer);
         }
+        // A producer that was restarted has the prepares it recorded, and
+        // possibly a few that arrived since: the recorded ones were a
+        // quorum. (There is no entry in `confirmations` after a restart,
+        // until a prepare arrives.)
+        let record = &self.cft.record;
+        if record.proof_id == *state.block_id()
+            && result.prepares.len() < record.proof_prepares.len()
+            && result.nextPrepares.is_some() == record.proof_next_prepares.is_some()
+        {
+            result.prepares = record.proof_prepares.clone();
+            result.nextPrepares = record.proof_next_prepares.clone();
+        }
         result
+    }
+
+    /// C++ `bft::fill_consensus_record`: the prepares of `best_prepared`
+    /// for the record, and remembered as the proof last recorded.
+    pub(crate) fn fill_prepared_proof(&mut self, record: &mut crate::consensus_record::ConsensusRecord) {
+        let id = order_to_xid(&self.bft.best_prepared).id;
+        if id == Checksum256::default() {
+            return;
+        }
+        if let Some(state) = self.chain.get_state(&id).cloned() {
+            let view_change = self.make_view_change_for(&state);
+            self.cft.record.proof_id = id;
+            self.cft.record.proof_prepares = view_change.prepares;
+            self.cft.record.proof_next_prepares = view_change.nextPrepares;
+        } else if self.cft.record.proof_id != id {
+            self.cft.record.proof_id = id;
+            self.cft.record.proof_prepares = Vec::new();
+            self.cft.record.proof_next_prepares = None;
+        }
+        record.prepares = self.cft.record.proof_prepares.clone();
+        record.next_prepares = self.cft.record.proof_next_prepares.clone();
     }
 
     /// C++ `make_view_change()`.
@@ -1267,21 +1308,50 @@ impl Node {
             // block
             // Therefore this view change will not be chosen
             // Therefore the list of prepares is not needed
-            _ => ViewChangeMessage {
-                term: self.current_term,
-                producer: self.self_,
-                signer: Claim::default(),
-                best_prepared: id,
-                best_prepared_term: 0,
-                prepares: Vec::new(),
-                nextPrepares: None,
-            },
+            _ => {
+                // That reasoning is about a block this node had and
+                // pruned. A producer that read best_prepared back from its
+                // record can also be without the block because its
+                // database is older than its record (a restored backup, a
+                // loss of power). Then nothing here says that a better
+                // block was committed, and the view change still has to
+                // say in which view the block was prepared: with term 0 it
+                // would rank below every other block, as if this producer
+                // had seen nothing prepared.
+                let lost = id != Checksum256::default()
+                    && id == self.cft.record.restored_prepared
+                    && !self
+                        .chain
+                        .get_block_id(self.bft.best_prepared.1)
+                        .is_ok_and(|known| known == id);
+                ViewChangeMessage {
+                    term: self.current_term,
+                    producer: self.self_,
+                    signer: Claim::default(),
+                    best_prepared: id,
+                    best_prepared_term: if lost { self.bft.best_prepared.0 } else { 0 },
+                    prepares: Vec::new(),
+                    nextPrepares: None,
+                }
+            }
         }
     }
 
     /// C++ `sync_current_term`: sign and multicast this node's view change;
     /// retry in 30 s if it could not be signed.
-    pub(crate) fn sync_current_term(&mut self) -> ForkResult<()> {
+    /// (Public for the tests.)
+    pub fn sync_current_term(&mut self) -> ForkResult<()> {
+        // A view change announces current_term (this producer signs
+        // nothing for an earlier view afterwards) and best_prepared:
+        // recorded first. If that fails nothing is sent, and the timer
+        // tries again.
+        if self.is_producer(self.self_) && !self.save_consensus_record() {
+            if self.is_view_outdated() {
+                self.bft.sync_term_timer =
+                    Some(std::time::Instant::now() + std::time::Duration::from_secs(30));
+            }
+            return Ok(());
+        }
         let mut view_change = self.make_view_change();
         for k in self.for_each_key() {
             view_change.signer = k;
@@ -1300,7 +1370,10 @@ impl Node {
                             continue;
                         }
                     }
+                    // (Rust only: the record the live test reads.)
+                    log::debug!(target: "consensus", "Signed view change: term={} prepared={} in term {} with {} prepares", view_change.term, crate::node::hex(&view_change.best_prepared), view_change.best_prepared_term, view_change.prepares.len());
                     self.multicast(&Message::ViewChange(msg));
+                    crate::consensus_record::crash_point("view-change");
                 }
                 Err(e) => log::warn!(target: "consensus", "Failed to send update view: {e}"),
             }
@@ -1365,19 +1438,45 @@ impl Node {
         Ok(())
     }
 
+    /// C++ `is_confirmed_in_chain`: whether the block this producer last
+    /// confirmed is in its chain: among the blocks from the last
+    /// irreversible one to the head, or behind them. A producer that was
+    /// restarted can have confirmed a block that became irreversible while
+    /// it was away; every block of the chain builds on it.
+    fn is_confirmed_in_chain(&self) -> ForkResult<bool> {
+        let confirmed = order_to_xid(&self.bft.best_confirm);
+        Ok(self.chain.in_best_chain(&confirmed)
+            || (confirmed.num < self.chain.commit_index()
+                && self.chain.get_block_id(confirmed.num)? == confirmed.id))
+    }
+
     /// C++ `is_forbidden_fork`.
-    fn is_forbidden_fork(&self, state: &BlockHeaderState) -> bool {
+    fn is_forbidden_fork(&self, state: &BlockHeaderState) -> ForkResult<bool> {
         // If we have not confirmed anything, there are no restrictions
         let best = order_to_xid(&self.bft.best_confirm);
         if best.id == Checksum256::default() {
-            return false;
+            return Ok(false);
         }
         // If the block does not fork, then we can confirm it
-        if self.chain.in_best_chain(&state.xid()) && self.chain.in_best_chain(&best) {
-            return false;
+        if self.chain.in_best_chain(&state.xid()) && self.is_confirmed_in_chain()? {
+            return Ok(false);
         }
         // Forks are allowed on a new term
-        self.bft.best_confirm.0 >= state.info.header.term
+        Ok(self.bft.best_confirm.0 >= state.info.header.term)
+    }
+
+    /// C++ `leading_forks_confirmed`: whether a block produced now, in
+    /// current_term on the head, would be a block this producer may not
+    /// prepare: it has confirmed a block of this view or a later one that
+    /// is not in its chain. Only a producer whose database is behind its
+    /// record gets here: the leader of a view confirms its own blocks, and
+    /// they are in its chain. It must not lead the view a second time from
+    /// an older head; the view times out and the next leader takes over.
+    fn leading_forks_confirmed(&self) -> ForkResult<bool> {
+        if order_to_xid(&self.bft.best_confirm).id == Checksum256::default() {
+            return Ok(false);
+        }
+        Ok(self.bft.best_confirm.0 >= self.current_term && !self.is_confirmed_in_chain()?)
     }
 
     // track best committed, best prepared, best prepared on different fork
@@ -1405,7 +1504,7 @@ impl Node {
         {
             return Ok(false);
         }
-        Ok(!self.is_forbidden_fork(state))
+        Ok(!self.is_forbidden_fork(state)?)
     }
 
     fn can_commit(&self, state: &BlockHeaderState) -> ForkResult<bool> {
@@ -1423,7 +1522,7 @@ impl Node {
         {
             return Ok(false);
         }
-        Ok(!self.is_forbidden_fork(state))
+        Ok(!self.is_forbidden_fork(state)?)
     }
 
     /// C++ `do_prepare`.
@@ -1432,6 +1531,13 @@ impl Node {
         debug_assert!(self.chain.in_best_chain(&state.xid()));
         if state.order() > self.bft.best_confirm {
             self.bft.best_confirm = state.order();
+        }
+        // The block is recorded as confirmed before the prepare is signed.
+        // A producer that is killed after it has sent the prepare finds the
+        // block when it starts again, and prepares no block that conflicts
+        // with it in this view.
+        if !self.save_consensus_record() {
+            return Ok(());
         }
         for key in self.for_each_key_of(state) {
             let prepare = PrepareMessage {
@@ -1444,7 +1550,9 @@ impl Node {
                 // (Rust only: the record the live test reads.)
                 log::debug!(target: "consensus", "Signed prepare: term={} id={}", state.info.header.term, crate::node::hex(&id));
                 self.on_prepare(state, self.self_, &key, &message)?;
-                self.multicast_producers_after_block(&id, &Message::Prepare(message))
+                self.multicast_producers_after_block(&id, &Message::Prepare(message))?;
+                crate::consensus_record::crash_point("prepare");
+                Ok(())
             })();
             match result {
                 Ok(()) => {}
@@ -1461,6 +1569,13 @@ impl Node {
         if state.order() > self.bft.best_confirm {
             self.bft.best_confirm = state.order();
         }
+        // A commit says that this producer has seen the block prepared by
+        // a quorum, and its later view changes must say so too:
+        // best_prepared and the prepares are recorded before the commit is
+        // signed.
+        if !self.save_consensus_record() {
+            return Ok(());
+        }
         for key in self.for_each_key_of(state) {
             let commit = CommitMessage {
                 block_id: id,
@@ -1471,7 +1586,9 @@ impl Node {
                 let message = self.sign_message(&commit).map_err(ForkError::Other)?;
                 log::debug!(target: "consensus", "Signed commit: term={} id={}", state.info.header.term, crate::node::hex(&id));
                 self.on_commit(state, self.self_, &key, &message)?;
-                self.multicast_producers_after_block(&id, &Message::Commit(message))
+                self.multicast_producers_after_block(&id, &Message::Commit(message))?;
+                crate::consensus_record::crash_point("commit");
+                Ok(())
             })();
             match result {
                 Ok(()) => {}

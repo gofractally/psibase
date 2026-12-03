@@ -509,6 +509,19 @@ impl ForkDb {
         loader.add(&self.system_context, &self.writer, db, low, high, rows)
     }
 
+    /// The node's directory (`--database`, C++ `db_path`): where the node
+    /// keeps the files that are its own and not chain state (the config,
+    /// the secrets, the producer's consensus record). The store itself is
+    /// its `state` subdirectory (`SharedDatabaseImpl::open`); a temporary
+    /// database is a directory of its own.
+    pub fn database_directory(&self) -> std::path::PathBuf {
+        let store = self.system_context.shared_database.directory();
+        match (store.file_name(), store.parent()) {
+            (Some(name), Some(parent)) if name == "state" => parent.to_path_buf(),
+            _ => store,
+        }
+    }
+
     /// C++ `ForkDb::verifySnapshotSignatures`: the signatures that come
     /// with a snapshot, each one valid and by a producer of `producers`,
     /// and together from at least the weak threshold of them.

@@ -19,6 +19,7 @@
 //! | [`snapshot`] | `blocknet.hpp`: the fast-forward and snapshot connection states; `light_verify` |
 //! | [`cft`] | `cft.hpp` |
 //! | [`bft`] | `bft.hpp`, what a node that does not vote runs |
+//! | [`consensus_record`] | `ConsensusRecord.hpp`: what a producer keeps on disk so that it does not sign twice after a restart |
 //! | [`run`] | `main.cpp` `run`: the database, the loop, the subsystems |
 //! | [`http`] | the HTTP server (`psinode-http`) as a part of the run loop: `main.cpp:1716-1749`, `:2356-2393` |
 //! | [`settings`] | what the node does with its options, and which it does not act on yet |
@@ -31,6 +32,7 @@
 pub mod bft;
 pub mod blocknet;
 pub mod cft;
+pub mod consensus_record;
 pub mod http;
 pub mod logging;
 pub mod load_snapshot;
