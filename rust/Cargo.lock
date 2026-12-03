@@ -854,6 +854,7 @@ dependencies = [
  "ring",
  "rpassword",
  "rustls-native-certs",
+ "security-framework",
  "serde",
  "serde_json",
  "sha2",

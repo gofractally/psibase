@@ -36,3 +36,9 @@ rpassword = "7.2"
 sha2 = "0.10"
 chrono = "0.4"
 psibase-rust-workspace-hack.workspace = true
+
+# The passphrase clpsi makes for a key from the browser rests in the user's
+# Keychain (src/keep.rs). Not a new crate of this workspace: rustls-native-certs
+# brings the same one, with the same features.
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"

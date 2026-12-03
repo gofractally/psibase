@@ -347,7 +347,7 @@ impl App {
             }
         }
         if let Some(then) = self.driver.sign_in_request.take() {
-            let signin = crate::signin::SignIn::new(&self.driver.user, self.driver.accounts(), &then).given(self.driver.passphrase.clone());
+            let signin = crate::signin::SignIn::new(&self.driver.user, self.driver.accounts(), &then).given(self.driver.passphrase.clone()).keeping(self.driver.kept.clone());
             self.signin = Some(signin.at(&self.driver.root_authority()).on(&self.network, &self.driver.chain));
         }
         // The account's key was replaced: said on the frame, and the
@@ -355,7 +355,7 @@ impl App {
         if std::mem::take(&mut self.driver.key_replaced) && self.signin.is_none() && !self.key_replaced_shown {
             self.key_replaced_shown = true;
             self.notice = format!("{}'s key was replaced: sign in again", self.driver.user);
-            let signin = crate::signin::SignIn::new(&self.driver.user, self.driver.accounts(), "").again().given(self.driver.passphrase.clone());
+            let signin = crate::signin::SignIn::new(&self.driver.user, self.driver.accounts(), "").again().given(self.driver.passphrase.clone()).keeping(self.driver.kept.clone());
             self.signin = Some(signin.at(&self.driver.root_authority()).on(&self.network, &self.driver.chain));
         }
         // A module changed on the network. Its plugin was started again by

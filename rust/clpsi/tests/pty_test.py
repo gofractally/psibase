@@ -819,6 +819,85 @@ def p7_the_vault_is_no_terminals(bob, broker, transcripts):
     bob.clpsi('login', bob.name)
 
 
+def p8_the_link_at_once(bob, broker, transcripts):
+    print('P8: signing in with the browser, in a pty: the link at once, no passphrase asked; the next clpsi on that home asks none either')
+    import stat
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import cli_login_page as page
+    # Bob's key as a browser would hold it (taken out of his vault with the test's passphrase).
+    key = bob.clpsi('key', 'export', 'bob').strip()
+    chain = w.json.loads(subprocess.run(['curl', '-s', '--unix-socket', w.CHAIN + '/socket', 'http://transact.psibase.localhost/common/chainid'],
+                                        capture_output=True, text=True).stdout)
+    # Another terminal home of bob's: an empty vault, nobody signed in, and NO passphrase given.
+    other = w.User('bobs-other-terminal')
+    other.name = 'bob'
+    other.dev = bob.dev
+    other.env = {k: v for k, v in other.env.items() if k != 'CLPSI_PASSPHRASE'}
+    link_file = other.home + '/link.txt'
+    other.env['CLPSI_SIGNIN_LINK_FILE'] = link_file
+    other.env['CLPSI_BROKER_GRACE_MS'] = SHORT_GRACE
+    kept = other.home + '/passphrases/bob'
+    there = Broker(other)
+
+    def signs_unasked():
+        env = dict(other.env, CLPSI_PRIVATE='1')
+        result = subprocess.run([w.CLPSI, *other.node, *other.dev, 'call', 'echo', 'act', w.json.dumps({'method': 'ping', 'data': ''})],
+                                env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+        return 'the key is locked' not in result.stderr, result.stderr.strip()[-100:]
+    try:
+        terminal = Terminal(other)
+        terminal.until(lambda s: 'Create an account' in s.text() and 'Ctrl-C leaves' in s.row(s.rows - 1), 'the landing page with nobody signed in')
+        terminal.send(b'\r')
+        terminal.until(lambda s: 'I have a key file' in s.text() and '▸ Sign in with your browser' in s.text(), 'clpsi\'s sign-in screen, the browser first')
+        terminal.send(b'\r')
+        # Nothing is typed between that Enter and the link.
+        text = terminal.until(lambda s: '/cli-login.html#v=1&k=' in s.text() and 'If it asks for a code, type:' in s.text() and 'in a file only you can read' in s.text()
+                              and 'Waiting for your browser' in s.text(), 'the link, the code and the countdown, at once')
+        check('A passphrase to keep it under' not in text and 'If a website, a message or a person gave you a link or a code, stop' in text,
+              'choosing the browser shows the link at once: no passphrase is asked for; the warning about links and codes is on the screen')
+        link, code = open(link_file).read().split('\n')[:2]
+        public_key, port, nonce = page.parse_link(link)
+        check(code in text and page.code_of(public_key, nonce, port) == code, 'the code on the screen is the link\'s checksum')
+        status, answer = page.post(port, page.seal_record(public_key, nonce, chain, 'bob', 'p256', key, int(time.time()) + 300), nonce)
+        check(status == 200 and 'signed in as bob' in answer, 'the page delivers bob\'s key: its tab is told he is signed in')
+        # The session that follows is bob's, in the same terminal.
+        landing(terminal)
+        secret = open(kept).read() if os.path.exists(kept) else ''
+        check(len(secret) == 43 and stat.S_IMODE(os.lstat(kept).st_mode) == 0o600 and stat.S_IMODE(os.lstat(os.path.dirname(kept)).st_mode) == 0o700,
+              'the passphrase clpsi made is kept in a file of that home: 0600 in a 0700 directory')
+        check(bool(secret) and secret not in terminal.screen.transcript and secret not in open(link_file).read(), 'it was never on the screen, and is not in the link')
+        leaves(terminal, 'after the browser sign-in')
+        transcripts.append(terminal.screen.transcript)
+        terminal.close()
+        # A second start on the same home, the key locked: straight to bob's landing page, and it signs unasked.
+        pid = there.pid()
+        subprocess.run([w.CLPSI, *other.node, 'broker', 'stop'], env=other.env, capture_output=True, timeout=30)
+        other.clpsi('vault', 'stop')
+        check(pid is None or wait_exit(pid, WAIT), 'that home\'s broker process and vault process are ended: the key is locked')
+        again = Terminal(other)
+        landing(again)
+        text = again.until(lambda s: 'Your apps' in s.text() and 'Ctrl-C leaves' in s.row(s.rows - 1), 'bob\'s landing page')
+        check('passphrase' not in text.lower() and 'passphrase' not in again.screen.transcript.lower(), 'a second `clpsi` on that home opens bob\'s account: no passphrase is asked for')
+        ok, said = signs_unasked()
+        check(ok, 'and bob\'s key signs there with nothing given and nobody asked: %s' % said)
+        # Signing out, on the landing page: the kept passphrase goes.
+        again.send(b'o')
+        again.until(lambda s: 'Create an account' in s.text() and 'Ctrl-C leaves' in s.row(s.rows - 1), 'signed out: the landing page with nobody signed in')
+        check(not os.path.exists(kept) and 'bob' not in other.clpsi('key', 'list').split(),
+              'signing out removes the kept passphrase; the key only it could open is no longer in that vault')
+        leaves(again, 'after signing out')
+        transcripts.append(again.screen.transcript)
+        again.close()
+        # Bob's own home, where his passphrase was GIVEN: nothing was ever kept.
+        check(not os.path.exists(bob.home + '/passphrases'), 'bob\'s first home, whose passphrase was given ($CLPSI_PASSPHRASE): nothing is kept there')
+    finally:
+        pid = there.pid()
+        subprocess.run([w.CLPSI, *other.node, 'broker', 'stop'], env=other.env, capture_output=True, timeout=30)
+        if pid:
+            wait_exit(pid, 10)
+        subprocess.run([w.CLPSI, 'vault', 'stop'], env=other.env, capture_output=True)
+
+
 def main():
     home = os.path.realpath(w.CHAIN + '-homes')
     own = os.path.realpath(os.path.expanduser('~'))
@@ -842,6 +921,7 @@ def main():
         p5_the_process_dies(bob, broker, transcripts)
         p6_private(bob, broker, transcripts)
         p7_the_vault_is_no_terminals(bob, broker, transcripts)
+        p8_the_link_at_once(bob, broker, transcripts)
         secrets_kept(bob, transcripts)
         print('\n%d checks passed' % w.checks)
     finally:

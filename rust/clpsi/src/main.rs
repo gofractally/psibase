@@ -21,6 +21,7 @@ mod config;
 mod driver;
 mod events;
 mod handoff;
+mod keep;
 mod node;
 mod reflect;
 mod screen;
@@ -240,6 +241,12 @@ enum KeyCommand {
         #[arg(long)]
         wif: bool,
     },
+    /// Put a key under a passphrase of your own. A key that came from the
+    /// browser is kept under one clpsi made and keeps for you; after
+    /// this, clpsi keeps none for the key and asks for yours. The new
+    /// passphrase is asked for on the terminal (or, where the input is
+    /// not a terminal, read as one line of it); never an argument.
+    Passphrase { name: String },
     /// A key's public key
     Public { name: String },
     /// The keys in the vault
@@ -252,6 +259,57 @@ fn passphrase(prompt: &str) -> Result<String> {
         return Ok(passphrase);
     }
     Ok(rpassword::prompt_password(prompt)?)
+}
+
+/// Unlocks the key `key` of the vault: with the passphrase given
+/// beforehand; else with the one clpsi keeps for it, silently; and only
+/// where there is none, or it does not open the key, with one asked for.
+fn unlock(vault: &VaultClient, home: &Home, key: &str, prompt: &str) -> Result<()> {
+    if let Ok(passphrase) = std::env::var("CLPSI_PASSPHRASE") {
+        return vault.unlock(key, &passphrase);
+    }
+    if keep::unlock_with(vault, key, &keep::Keep::locate(home).kept(key)) {
+        return Ok(());
+    }
+    vault.unlock(key, &rpassword::prompt_password(prompt)?)
+}
+
+/// A new passphrase of the user's own: asked for twice on the terminal;
+/// where the input is no terminal, one line of it.
+fn new_passphrase() -> Result<String> {
+    use std::io::IsTerminal;
+    let passphrase = if std::io::stdin().is_terminal() {
+        let first = rpassword::prompt_password("A passphrase of your own to keep the key under: ")?;
+        if rpassword::prompt_password("Once more: ")? != first {
+            bail!("the two were not the same: nothing was changed");
+        }
+        first
+    } else {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        line.trim_end_matches(['\n', '\r']).to_string()
+    };
+    if passphrase.is_empty() {
+        bail!("a passphrase to keep the key under is needed: nothing was changed");
+    }
+    Ok(passphrase)
+}
+
+/// The signed-in account is signed out of this home: the passphrase
+/// clpsi kept for its key is removed. Nobody knows that passphrase, so
+/// the key can never be opened again: it is put aside too (its file
+/// renamed, as a replaced key's is), and is no longer an account of this
+/// terminal's vault. A key under a passphrase the user typed stays, as before.
+fn forget_key_of(home: &Home, key: Option<&str>) {
+    let Some(key) = key else { return };
+    match keep::Keep::locate(home).forget(key) {
+        Ok(true) => {
+            let _ = VaultClient::new(home).put_aside(key);
+        }
+        Ok(false) => {}
+        // Still kept: the key can still be opened with it, so it stays the vault's.
+        Err(error) => eprintln!("clpsi: the passphrase kept for the key `{key}` was not removed: {error:#}"),
+    }
 }
 
 struct Context_ {
@@ -354,7 +412,29 @@ async fn run(cli: Cli) -> Result<()> {
                 }
                 KeyCommand::Export { name, pem, wif } => {
                     let form = if pem { "pem" } else if wif { "wif" } else { "" };
-                    println!("{}", vault.export(&name, &passphrase("The key's passphrase: ")?, form)?.trim_end());
+                    // The passphrase clpsi keeps for the key opens it, where nothing was given.
+                    let kept = match std::env::var_os("CLPSI_PASSPHRASE") {
+                        Some(_) => Vec::new(),
+                        None => keep::Keep::locate(&home).kept(&name),
+                    };
+                    let text = match kept.iter().find_map(|kept| vault.export(&name, kept, form).ok()) {
+                        Some(text) => text,
+                        None => vault.export(&name, &passphrase("The key's passphrase: ")?, form)?,
+                    };
+                    println!("{}", text.trim_end());
+                }
+                KeyCommand::Passphrase { name } => {
+                    let keep = keep::Keep::locate(&home);
+                    vault.public_key(&name)?;
+                    let kept = keep.kept(&name);
+                    let new = new_passphrase()?;
+                    if !kept.iter().any(|old| vault.rewrap(&name, old, &new).is_ok()) {
+                        vault.rewrap(&name, &passphrase("The key's passphrase now: ")?, &new)?;
+                    }
+                    if let Err(error) = keep.forget(&name) {
+                        eprintln!("clpsi: the passphrase clpsi kept for the key `{name}` opens nothing any more, and was not removed: {error:#}");
+                    }
+                    eprintln!("the key `{name}` is under your passphrase now: clpsi keeps none for it, and asks for yours when the key is locked");
                 }
                 KeyCommand::Public { name } => println!("{}", vault.public_key(&name)?.trim_end()),
                 KeyCommand::List => {
@@ -376,6 +456,7 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Logout => {
             let home = Home::locate()?;
             let mut session = Session::load(&home);
+            forget_key_of(&home, session.key.as_deref());
             session.user = None;
             session.token = None;
             session.key = None;
@@ -408,6 +489,7 @@ async fn run(cli: Cli) -> Result<()> {
             let mut context = context(&cli.node)?;
             let mut driver = driver(&mut context).await?;
             driver.unattended = Some(Unattended { approve: yes });
+            driver.kept = own_kept(&context.home);
             let plugin = reflect::Plugin::start(&mut driver, &service)?;
             let result = plugin.call(&mut driver, &method, json.as_deref().unwrap_or(""), &mut VecDeque::new()).await?;
             // A transaction of this call was applied: in which block (on
@@ -423,6 +505,7 @@ async fn run(cli: Cli) -> Result<()> {
             let mut context = context(&cli.node)?;
             let mut driver = driver(&mut context).await?;
             driver.unattended = Some(Unattended { approve: yes });
+            driver.kept = own_kept(&context.home);
             let plugin = reflect::Plugin::start(&mut driver, &service)?;
             reflect::session(&mut driver, &plugin).await
         }
@@ -439,7 +522,9 @@ async fn run(cli: Cli) -> Result<()> {
                     let network = context.args.node()?.root_host().to_string();
                     let mut driver = driver(&mut context).await?;
                     // No terminal is attached yet: a passphrase is a
-                    // terminal's, given with its hello.
+                    // terminal's, given with its hello. (And this process
+                    // never reads or writes what clpsi keeps: `driver.kept`
+                    // is nothing until a terminal lends it.)
                     driver.passphrase = None;
                     driver.note_session();
                     brokerd::serve(driver, dir, settings, network).await
@@ -504,7 +589,7 @@ async fn sign_in(context: &mut Context_, account: &str, key: &str) -> Result<Str
     // The vault process keeps a key unlocked for the clpsi that come
     // after: the passphrase is asked for when it is locked.
     if !vault.is_unlocked(key) {
-        vault.unlock(key, &passphrase(&format!("The passphrase of the key `{key}`: "))?)?;
+        unlock(&vault, &context.home, key, &format!("The passphrase of the key `{key}`: "))?;
     }
     let user = psibase::AccountNumber::from_exact(account).map_err(|_| anyhow!("not an account name: {account}"))?;
     context.args.token = None;
@@ -537,6 +622,16 @@ async fn sign_in(context: &mut Context_, account: &str, key: &str) -> Result<Str
     context.session.save(&context.home)?;
     context.args.token = Some(token);
     Ok(chain)
+}
+
+/// What a process that sits at the terminal knows of the passphrases
+/// clpsi keeps: its own store. Nothing where a passphrase was given
+/// beforehand (`$CLPSI_PASSPHRASE` wins: nothing is made, read or kept).
+fn own_kept(home: &Home) -> keep::Kept {
+    match std::env::var_os("CLPSI_PASSPHRASE") {
+        Some(_) => keep::Kept::Nothing,
+        None => keep::Kept::Own(std::sync::Arc::new(keep::Keep::locate(home))),
+    }
 }
 
 /// The network's id: the home's word for it, else the node's.
@@ -627,10 +722,27 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
         // asked to be alone (`--private`), run in this process; so does a
         // terminal the broker process cannot take now.
         let mut seat = None;
+        // The passphrase this terminal lent its broker process for a key
+        // from the browser: kept here when a key was put under it.
+        let mut lent: Option<String> = None;
         // (`$CLPSI_PRIVATE`: `--private` for every clpsi of a script or a test run.)
         let private = args.private || std::env::var_os("CLPSI_PRIVATE").is_some();
         if !private && context.session.user.is_some() {
             let dir = context.home.user_dir(&chain_of(&context).await?, context.session.user.as_deref().unwrap_or_default());
+            // What this terminal keeps of passphrases clpsi made is lent to
+            // the broker process for this connection, as a passphrase
+            // given beforehand is; and with one given, nothing of it.
+            let given = std::env::var("CLPSI_PASSPHRASE").ok();
+            let (mut stored, mut fresh_in_file) = (None, None);
+            if given.is_none() {
+                let keep = keep::Keep::locate(&context.home);
+                let names = VaultClient::new(&context.home).names().unwrap_or_default();
+                let kept: Vec<brokerd::Setting> =
+                    names.iter().flat_map(|name| keep.kept(name).into_iter().map(move |value| brokerd::Setting { name: name.clone(), value })).collect();
+                stored = Some(kept);
+                lent = keep::fresh().ok();
+                fresh_in_file = Some(keep.in_file());
+            }
             let hello = brokerd::Hello {
                 version: brokerd::VERSION,
                 cols: size.0,
@@ -640,7 +752,10 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
                 headless: args.headless || options.no_browser,
                 at_least: context.at_least,
                 settings: settings(options, &context),
-                passphrase: std::env::var("CLPSI_PASSPHRASE").ok(),
+                passphrase: given,
+                stored,
+                fresh: lent.clone(),
+                fresh_in_file,
             };
             let start = || start_broker(options, &context, &dir);
             if let brokerd::Attach::Attached(remote) = brokerd::attach(&dir, hello, &start).await? {
@@ -655,6 +770,7 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
                     driver.unattended = Some(Unattended { approve: true });
                 }
                 driver.attend();
+                driver.kept = own_kept(&context.home);
                 // The apps the home screen lists: those with a terminal view.
                 let available: Vec<String> = match &args.app {
                     Some(_) => Vec::new(),
@@ -689,13 +805,32 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
                 }
             }
             tui::Outcome::Switch(Some(account)) => {
+                // The account's key was put in the vault, by the broker
+                // process, under the passphrase this terminal lent: it is
+                // kept here, now.
+                if crate::signin::take_lent_used() {
+                    let kept = lent.as_deref().map(|lent| keep::Keep::locate(&context.home).keep(&account, lent));
+                    if matches!(kept, Some(Ok(_))) {
+                        dev_log(&format!("the passphrase lent to the broker process is kept now, for the key `{account}`"));
+                    }
+                    match kept {
+                        Some(Ok(keep::Place::File)) => crate::signin::set_in_file(),
+                        Some(Ok(keep::Place::System)) => {}
+                        Some(Err(error)) => eprintln!("clpsi: the passphrase of {account}'s key could not be kept ({error:#}): when the vault has locked the key, sign in with your browser again"),
+                        None => {}
+                    }
+                }
                 // The terminal is the user's again here: the passphrase is
                 // asked on it, as `clpsi login` asks.
                 sign_in(&mut context, &account, &account).await?;
                 eprintln!("signed in as {account}");
+                if crate::signin::take_in_file() {
+                    eprintln!("clpsi: {}", keep::FILE_NOTICE);
+                }
                 then = crate::signin::take_then();
             }
             tui::Outcome::Switch(None) => {
+                forget_key_of(&context.home, context.session.key.as_deref());
                 context.session.user = None;
                 context.session.token = None;
                 context.session.key = None;
