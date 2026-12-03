@@ -31,6 +31,7 @@ import testutil
 import hashlib
 import os
 import random
+import requests
 import re
 import struct
 import subprocess
@@ -310,7 +311,8 @@ class TestConsensusRecord(unittest.TestCase):
         print(output[-2000:])
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('The consensus record %s cannot be read (' % path, output)
-        self.assertIn('Otherwise move the file away and start the node: its producer then signs nothing for a time between 5 and 10 minutes, '
+        self.assertIn('Otherwise move the file away and start the node: its producer then signs nothing for a time between 5 and 10 minutes '
+                      '(unless consensus-record-wait-min and consensus-record-wait-max say otherwise), '
                       'drawn at random, counted from the start, and then keeps a new record. The wait is there so that whatever this producer '
                       'signed before has been decided or has timed out. Only if you know that nothing it signed in the current term (CFT) or '
                       'view (BFT) is still undecided, you can end the wait by starting the node with --skip-consensus-record-wait.', output)
@@ -555,14 +557,319 @@ class TestConsensusRecord(unittest.TestCase):
         a.boot(packages=['Minimal', 'Explorer'])
         a.wait(new_block())
         other = os.path.join(a.dir, 'socket2')
+        path = os.path.join(a.dir, 'consensus-record')
+        in_use = ('The consensus record %s is in use by another process (its lock %s.lock is held). Two nodes must not sign as the same '
+                  'producers from one record: this one does not start with it. Stop the other node, or give this one a database directory '
+                  'of its own.' % (path, path))
         args = [a.executable, a.dir, '-l', other, '-p', a.producer, '--host', a.hostname, '--host', 'psibase.localhost', '--p2p']
         result = subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=120)
         output = result.stderr.decode(errors='replace')
         print(output[-1500:])
         self.assertNotEqual(result.returncode, 0)
+        # (Which lock stopped it is not what this shows: the database has
+        # a lock of its own, and psinode opens the database first.)
+        print('a second psinode on a running node\'s directory was stopped by %s'
+              % ('the lock of the record' if in_use in output else 'something before the record (the database\'s own lock)'))
         # and the first is not disturbed
         a.wait(new_block(), timeout=30)
-        self.assertTrue(os.path.exists(os.path.join(a.dir, 'consensus-record.lock')))
+        self.assertTrue(os.path.exists(path + '.lock'))
+
+        # The record's own lock. No psinode runs on the directory, so the
+        # database can be opened; this process holds the lock of the
+        # record as a node does (flock, exclusive, on <file>.lock: what
+        # the Rust node takes too, and what a record that is not beside
+        # its database depends on). The node does not start, and says why.
+        import fcntl
+        a.shutdown()
+        with open(path + '.lock', 'r+b') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            args = [a.executable, a.dir, '-l', a.socketpath, '-p', a.producer, '--host', a.hostname, '--host', 'psibase.localhost', '--p2p']
+            result = subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=120)
+            output = result.stderr.decode(errors='replace')
+            print(output[-1500:])
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(in_use, output)
+            fcntl.flock(lock, fcntl.LOCK_UN)
+        # Released, the node starts with its record
+        offset = os.path.getsize(a.logpath)
+        a.start()
+        self.assertIsNotNone(RESTORED.search(read_log(a, offset)))
+        a.wait(new_block(), timeout=30)
+
+    @testutil.psinode_test
+    def test_override_is_for_the_start_name(self, cluster):
+        # --skip-consensus-record-wait is the operator's word about the
+        # producer the node is started as. A node that is started with it
+        # and without a name, and is given a name while it runs (x-admin's
+        # config, which reaches the node as a change of its host config),
+        # waits for that name.
+        a = cluster.make_node('a')
+        a.boot(packages=['Minimal', 'Explorer'])
+        a.wait(new_block())
+        n = cluster.make_node(extra_args=['--skip-consensus-record-wait'])
+        n.connect(a)
+        n.wait(new_block())
+        self.assertNotIn('No consensus record', read_log(n))
+        with n.get('/config', service='x-admin') as reply:
+            reply.raise_for_status()
+            config = reply.json()
+        self.assertEqual(config['producer'], '')
+        config['producer'] = 'late'
+        offset = os.path.getsize(n.logpath)
+        with n.put('/config', service='x-admin', headers={'Content-Type': 'application/json'}, json=config) as reply:
+            reply.raise_for_status()
+        n.producer = 'late'
+        deadline = time.time() + 30
+        while time.time() < deadline and WAITING.search(read_log(n, offset)) is None:
+            time.sleep(0.5)
+        log = read_log(n, offset)
+        self.assertIn('--skip-consensus-record-wait is about the producer this node was started as. It does not end the wait of late, '
+                      'a name it was given later', log)
+        self.assertNotIn('was given: it signs without waiting', log)
+        (left, wait, _) = waiting(self, n, offset)
+        self.assertGreaterEqual(wait, 300)
+        self.assertGreaterEqual(left, wait - 30)
+        self.assertIsNone(read_record(n))
+        # It is made a producer, and signs nothing: with a and late the
+        # chain needs both, and stands still
+        a.set_producers([a, 'late'], 'cft')
+        time.sleep(10)
+        stuck = a.get_block_header()['commitNum']
+        time.sleep(8)
+        self.assertLessEqual(a.get_block_header()['commitNum'], stuck + 1)
+        self.assertIsNone(read_record(n))
+
+    @testutil.psinode_test
+    def test_soft_restart_drops_the_override(self, cluster):
+        # The option holds for the start it was given on. A restart that
+        # the node makes itself (x-admin's shutdown with restart, here in
+        # the same process) is another start: the option is not passed on,
+        # and a record that was lost meanwhile is not waved through.
+        a = cluster.make_node('a')
+        a.boot(packages=['Minimal', 'Explorer'])
+        a.wait(new_block())
+        n = cluster.make_node('soft', extra_args=['--skip-consensus-record-wait'])
+        n.connect(a)
+        n.wait(new_block())
+        self.assertIn('No consensus record for soft on this chain. --skip-consensus-record-wait was given', read_log(n))
+        self.assertIsNotNone(read_record(n))
+        self.assertIsNotNone(read_record(n)[1])
+        # The record is lost while the node runs
+        os.remove(os.path.join(n.dir, 'consensus-record'))
+        offset = os.path.getsize(n.logpath)
+        try:
+            with n.post('/shutdown', service='x-admin', json={'restart': True, 'soft': True}) as reply:
+                reply.raise_for_status()
+        except requests.exceptions.ConnectionError:
+            pass
+        deadline = time.time() + 60
+        while time.time() < deadline and 'No consensus record for soft' not in read_log(n, offset):
+            time.sleep(0.5)
+        log = read_log(n, offset)
+        self.assertIn('Soft restart', log)
+        self.assertLess(log.index('Soft restart'), log.index('No consensus record for soft'))
+        self.assertNotIn('was given: it signs without waiting', log)
+        # (Whether the node then stays up is not asked here. At the time
+        # of writing a soft restart through x-admin ends a moment later
+        # with "service 'x-admin' aborted with message: Unknown option:
+        # <the producer name>", also in a build without the consensus
+        # record; the start that this test is about has happened by then.)
+        (left, wait, _) = waiting(self, n, offset)
+        self.assertGreaterEqual(wait, 300)
+        self.assertGreaterEqual(left, wait - 60)
+        self.assertIsNone(read_record(n))
+
+    @testutil.psinode_test
+    def test_harness_override_is_decided_at_the_start(self, cluster):
+        # The harness gives --skip-consensus-record-wait to the first
+        # start of a new producer in an empty directory (psinode.py,
+        # new_producer), and to no other start. What "first", "new" and
+        # "empty" are is looked at when the node is started.
+        a = cluster.make_node('a')
+        self.assertTrue(a.skipped_record_wait)
+        a.boot(packages=['Minimal', 'Explorer'])
+        a.wait(new_block())
+        b = cluster.make_node()
+        self.assertFalse(b.skipped_record_wait)
+        b.connect(a)
+        b.wait(new_block())
+
+        # A node that is made first and given a database afterwards (as
+        # load-snapshot does) is not in an empty directory when it starts
+        x = cluster.make_node('x', start=False)
+        self.assertTrue(x.first_start_of_new_producer())
+        b.shutdown()
+        import shutil
+        shutil.copytree(os.path.join(b.dir, 'state'), os.path.join(x.dir, 'state'))
+        self.assertFalse(x.first_start_of_new_producer())
+        x.start()
+        self.assertFalse(x.skipped_record_wait)
+        waiting(self, x, 0)
+        self.assertNotIn('--skip-consensus-record-wait was given', read_log(x))
+        x.shutdown()
+        # unless the test says that it knows better, for one start
+        offset = os.path.getsize(x.logpath)
+        x.start(skip_record_wait=True)
+        self.assertTrue(x.skipped_record_wait)
+        self.assertIn('No consensus record for x on this chain. --skip-consensus-record-wait was given', read_log(x, offset))
+        x.shutdown()
+        offset = os.path.getsize(x.logpath)
+        x.start()
+        self.assertFalse(x.skipped_record_wait)
+        self.assertIsNotNone(RESTORED.search(read_log(x, offset)))
+        b.start()
+        b.connect(a)
+
+        # A lost disk, written the natural way: the producer's directory
+        # is gone, and a new node is made under its name. The name has
+        # signed before: no override, and the node waits.
+        a.shutdown()
+        shutil.rmtree(a.dir)
+        a2 = cluster.make_node('a')
+        self.assertFalse(a2.skipped_record_wait)
+        a2.connect(b)
+        deadline = time.time() + 30
+        while time.time() < deadline and WAITING.search(read_log(a2)) is None:
+            time.sleep(0.5)
+        waiting(self, a2, 0)
+        self.assertNotIn('--skip-consensus-record-wait was given', read_log(a2))
+        with self.assertRaises(TimeoutError):
+            a2.wait(new_block(), timeout=5)
+
+    @testutil.psinode_test
+    def test_the_wait_is_visible(self, cluster):
+        # A producer that waits looks hung. The message that says so (how
+        # long, why, and the option that ends it) is on the node's standard
+        # error whatever its loggers are: here the only logger passes
+        # errors, which hides every warning. And the node's status has the
+        # condition.
+        a = cluster.make_node('a')
+        a.boot(packages=['Minimal', 'Explorer'])
+        a.wait(new_block())
+        b = cluster.make_node('b', new_producer=False, log_filter='Severity >= error')
+        b.connect(a)
+        notice = 'psinode: No consensus record for b on this chain: what it signed before, if anything, is not known. It signs nothing for another '
+        deadline = time.time() + 30
+        while time.time() < deadline and notice not in read_log(b):
+            time.sleep(0.5)
+        log = read_log(b)
+        self.assertEqual(log.count(notice), 1, log[-2000:])
+        line = next(l for l in log.splitlines() if l.startswith(notice))
+        self.assertRegex(line, r'another \d+ s, until about \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ \(\d+ s after it took the name\), and then starts a record\. '
+                               r'If this producer has signed nothing that is still undecided and the node was started with this name, '
+                               r'restart it with --skip-consensus-record-wait to end the wait\. '
+                               r'\(The wait is drawn between 300 and 600 s: consensus-record-wait-min, consensus-record-wait-max\)$')
+        # (the logger printed nothing of it: no warning passes its filter)
+        self.assertNotIn('[warning]', log)
+        with b.get('/native/admin/status', service='x-admin') as reply:
+            reply.raise_for_status()
+            self.assertIn('consensus-record-wait', reply.json())
+        with a.get('/native/admin/status', service='x-admin') as reply:
+            reply.raise_for_status()
+            self.assertNotIn('consensus-record-wait', reply.json())
+
+    @testutil.psinode_test
+    def test_wait_bounds_are_options(self, cluster):
+        # consensus-record-wait-min and consensus-record-wait-max: in the
+        # config file and on the command line; printed in the message; in
+        # force; kept when the node writes its config file again; a
+        # maximum below the minimum is refused; and a maximum below the
+        # default minimum is warned about at the start.
+        a = cluster.make_node('a')
+        a.boot(packages=['Minimal', 'Explorer'])
+        a.wait(new_block())
+        self.assertNotIn('consensus-record-wait-max is', read_log(a))
+
+        b = cluster.make_node('b', new_producer=False, start=False)
+        config = os.path.join(b.dir, 'config')
+        with open(config) as f:
+            saved = f.read()
+        with open(config, 'w') as f:
+            f.write('consensus-record-wait-min = 4\nconsensus-record-wait-max = 6\n' + saved)
+        b.start()
+        b.connect(a)
+        b.wait(new_block())
+        log = read_log(b)
+        self.assertIn('consensus-record-wait-max is 6 s, below the default minimum of 300 s: a producer of this node that has lost its '
+                      'consensus record may then sign before what it signed earlier is decided. The default wait (300 to 600 s) is there '
+                      'to prevent that', log)
+        (left, wait, _) = waiting(self, b, 0)
+        self.assertGreaterEqual(wait, 4)
+        self.assertLessEqual(wait, 6)
+        self.assertIn('(The wait is drawn between 4 and 6 s: consensus-record-wait-min, consensus-record-wait-max)', log)
+        self.assertIsNone(read_record(b))
+        # In force: the wait ends by itself, and a record is started
+        deadline = time.time() + 20
+        while time.time() < deadline and 'The wait is over' not in read_log(b):
+            time.sleep(0.5)
+        self.assertIn('The wait is over: starting a consensus record for b, which signs as b from now on', read_log(b))
+        self.assertIsNotNone(read_record(b))
+        self.assertIsNotNone(read_record(b)[1])
+        with b.get('/native/admin/status', service='x-admin') as reply:
+            reply.raise_for_status()
+            self.assertNotIn('consensus-record-wait', reply.json())
+
+        # The node writes its config file again when its host
+        # configuration is changed through x-admin: the two lines stay
+        with b.get('/config', service='x-admin') as reply:
+            reply.raise_for_status()
+            host = reply.json()
+        host['service_threads'] = int(host.get('service_threads') or 1) + 1
+        with b.put('/config', service='x-admin', headers={'Content-Type': 'application/json'}, json=host) as reply:
+            reply.raise_for_status()
+        time.sleep(2)
+        with open(config) as f:
+            written = f.read()
+        self.assertNotEqual(written, 'consensus-record-wait-min = 4\nconsensus-record-wait-max = 6\n' + saved)
+        self.assertIn('consensus-record-wait-min = 4\n', written)
+        self.assertIn('consensus-record-wait-max = 6\n', written)
+        b.shutdown()
+
+        # The command line, over the file: no wait at all can be asked for
+        os.remove(os.path.join(b.dir, 'consensus-record'))
+        b.extra_args += ['--consensus-record-wait-min', '0', '--consensus-record-wait-max', '0']
+        offset = os.path.getsize(b.logpath)
+        b.start()
+        b.connect(a)
+        b.wait(new_block())
+        log = read_log(b, offset)
+        self.assertIn('consensus-record-wait-max is 0 s, below the default minimum of 300 s', log)
+        self.assertIn('No consensus record for b on this chain. This node has had the name for 0 s, longer than the wait of a producer '
+                      'without a record (0 s): it starts a record now', log)
+        self.assertIsNotNone(read_record(b)[1])
+        b.shutdown()
+
+        # A maximum below the minimum: the node does not start, and says why
+        args = [b.executable, b.dir, '-l', b.socketpath, '-p', 'b', '--consensus-record-wait-min', '10', '--consensus-record-wait-max', '9']
+        result = subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=120)
+        output = result.stderr.decode(errors='replace')
+        print(output[-800:])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('consensus-record-wait-max (9 s) is less than consensus-record-wait-min (10 s): the wait of a producer without a '
+                      'consensus record is drawn between the two. The node does not start', output)
+        # A negative value, in the config file (an unsigned option would
+        # read it as a wait of 136 years): the node does not start, and
+        # says why
+        config = os.path.join(b.dir, 'config')
+        with open(config) as f:
+            kept = f.read()
+        for name in ['consensus-record-wait-min', 'consensus-record-wait-max']:
+            lines = [line for line in kept.splitlines(True) if not line.startswith(name)]
+            with open(config, 'w') as f:
+                f.write('%s = -5\n' % name + ''.join(lines))
+            args = [b.executable, b.dir, '-l', b.socketpath, '-p', 'b']
+            result = subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=120)
+            output = result.stderr.decode(errors='replace')
+            print(output[-800:])
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('%s is -5: it is a number of seconds, 0 or more (and at most 315360000). The node does not start' % name, output)
+        with open(config, 'w') as f:
+            f.write(kept)
+        # The options are in the help
+        result = subprocess.run([b.executable, '--help'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+        text = result.stdout.decode(errors='replace')
+        self.assertIn('--consensus-record-wait-min', text)
+        self.assertIn('--consensus-record-wait-max', text)
 
 if __name__ == '__main__':
     testutil.main()
