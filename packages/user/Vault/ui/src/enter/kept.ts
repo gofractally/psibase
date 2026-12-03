@@ -26,6 +26,8 @@ interface KeptGrant {
     account: string;
     app: string;
     epoch: number;
+    /** When it was kept here (ms): the latest one kept for an app is who the app was last entered as. Absent on older records. */
+    at?: number;
     /** The signing key by the name of its public key (keystore-codec.ts). Not secret. */
     publicId: string;
     key: CryptoKey;
@@ -54,6 +56,7 @@ export const keepGrant = async (grant: Grant): Promise<void> => {
             account: grant.account,
             app: grant.app,
             epoch: grant.epoch,
+            at: Date.now(),
             publicId: idOfPrivate(grant.signingKey),
             key,
             iv,
@@ -109,13 +112,14 @@ export const grantSigning = async (publicId: string, epochs: Epochs): Promise<Gr
 };
 
 /** The accounts whose grants for `app` are kept here and still stand: nothing is opened to say so. */
-export const heldFor = async (app: string, epochs: Epochs): Promise<string[]> => {
-    const accounts: string[] = [];
+export const heldFor = async (app: string, epochs: Epochs): Promise<{ account: string; at: number }[]> => {
+    const held: { account: string; at: number }[] = [];
     for (const each of await all()) {
         if (each.app !== app) continue;
-        if (await usable(each, epochs)) accounts.push(each.account);
+        if (await usable(each, epochs)) held.push({ account: each.account, at: each.at ?? 0 });
     }
-    return accounts;
+    // The one kept last first: it is who the app was last entered as.
+    return held.sort((a, b) => b.at - a.at);
 };
 
 /** Whether any grant is kept here for `account` (on any chain): nothing is opened to say so. */

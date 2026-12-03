@@ -892,8 +892,10 @@ export class Supervisor implements AppInterface {
      * vault's own page placed the account's keys for this app with the
      * vault's frame beside this one. So, once for a page: if this browser
      * is signed in and this frame is kept apart (signed-mark.ts), and the
-     * plugins know nobody for the app, the vault's frame is asked which
-     * account's keys were placed here for it; if it is exactly one, the
+     * vault's frame is asked which account's keys were placed here for the
+     * app last; if the plugins do not already say that account, and those
+     * keys were placed since this frame last took a sign-in up (so: a first
+     * entry, or the visitor entered the app as another account), the
      * plugins are told, as the sign-in page tells them, that the app is
      * entered as that account (`adopt-vault-account-for`). The record is
      * then this partition's own.
@@ -909,33 +911,63 @@ export class Supervisor implements AppInterface {
         if (callerOrigin === window.origin || this.seedTried.has(callerOrigin)) return;
         if (!signedButApart()) return;
         this.seedTried.add(callerOrigin);
-        let app: string | undefined;
-        try {
-            await networkNamePromise;
-            this.setParentOrigination(callerOrigin);
-            app = this.parentOrigination?.app;
-            await this.preload([pluginId("host", "auth")]);
-            if (this.supervisorCall(getCallArgs("host", "accounts", "api", "get-current-user", []))) return;
-        } catch (e) {
-            console.debug(`Supervisor: who ${callerOrigin} is entered as could not be read (${(e as Error)?.message ?? e})`);
-            return;
-        } finally {
-            this.plugins.disposeAll();
-            this.cleanupSessionState();
-        }
-        if (!app) return;
+        /** The page's app, and who the plugins here say it is entered as. */
+        const read = async (): Promise<{ app: string | undefined; user: string | undefined } | undefined> => {
+            try {
+                await networkNamePromise;
+                this.setParentOrigination(callerOrigin);
+                const app = this.parentOrigination?.app;
+                await this.preload([pluginId("host", "auth")]);
+                const user: string | undefined =
+                    this.supervisorCall(getCallArgs("host", "accounts", "api", "get-current-user", [])) ?? undefined;
+                return { app, user };
+            } catch (e) {
+                console.debug(`Supervisor: who ${callerOrigin} is entered as could not be read (${(e as Error)?.message ?? e})`);
+                return undefined;
+            } finally {
+                this.plugins.disposeAll();
+                this.cleanupSessionState();
+            }
+        };
+        const before = await read();
+        const app = before?.app;
+        if (!before || !app) return;
         const answer = await vaultRequest("host", "host", { op: "ks/held", app });
-        const held = answer.ok ? (answer.value as { partition?: boolean; accounts?: unknown }) : undefined;
+        const held = answer.ok ? (answer.value as { partition?: boolean; accounts?: unknown; at?: unknown }) : undefined;
         const accounts = held?.partition === true && Array.isArray(held.accounts) ? held.accounts.filter((a): a is string => typeof a === "string") : [];
-        if (accounts.length !== 1) return;
+        // The account whose keys were placed here last: who the app was last entered as.
+        const latest = accounts[0];
+        if (!latest) return;
+        const at = typeof held?.at === "number" ? held.at : 0;
+        // What this frame took up last for the app, in its own storage: the keys' account and when they were placed.
+        const MARK = `psibase.taken-up.v1.${app}`;
+        const note = () => {
+            try {
+                window.localStorage.setItem(MARK, JSON.stringify({ account: latest, at }));
+            } catch {
+                // No storage: it is asked again on the next load.
+            }
+        };
+        if (before.user === latest) return note();
+        // The plugins say another account, or nobody. Keys placed SINCE the last take-up are a new
+        // entry (the visitor switched accounts, or signed in again) and are followed. Keys that
+        // were already here when the plugins last agreed are not: the visitor logged out of the
+        // app here since, and is not signed back in by what was left behind.
+        try {
+            const taken = JSON.parse(window.localStorage.getItem(MARK) ?? "null") as { at?: number } | null;
+            if (taken && typeof taken.at === "number" && taken.at >= at) return;
+        } catch {
+            // Unreadable: as if nothing had been taken up.
+        }
         // As this origin's own page: only Supervisor may tell the plugins who an app is entered as.
         // (`OWN_CALL`: nothing is posted for it, neither an answer nor progress.)
         await this.lockedEntry(
             window.origin,
             `${OWN_CALL}${window.crypto.randomUUID()}`,
-            getCallArgs("host", "accounts", "admin", "adopt-vault-account-for", [app, accounts[0]]),
+            getCallArgs("host", "accounts", "admin", "adopt-vault-account-for", [app, latest]),
             performance.now(),
         );
+        if ((await read())?.user === latest) note();
     }
 
     /** `seedFromVault` in its turn: for the host-only frame, before it reads the session itself. */

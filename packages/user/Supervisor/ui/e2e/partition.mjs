@@ -715,4 +715,60 @@ await step(b, `A SIGN-UP WHOSE SEALED KEY IS GONE when the frame asks: ${B} sign
     return `the vault's page ${b.grants[0].kind}; by way of ${route(b)}`;
 });
 
-await done(`accounts: ${A}, ${B}`);
+// Seen in Safari on 3 December: signed in to the wallet as one account, the
+// visitor chose "switch account" in the wallet's menu, made a new account
+// through the provider, and arrived at the wallet still shown as the first.
+// The wallet's host had the new account's session; the supervisor's frame
+// under the wallet's pages, which keeps its own record there, still said
+// the first. (With FRAMES_PARTITIONED=1 that frame is kept apart as Safari
+// keeps it; without, the step holds trivially and is a check of the flow.)
+const c = await visitor("C");
+const C1 = `pc${rand()}1`;
+const C2 = `pd${rand()}1`;
+/** Waits until the page names `name`, and says what it shows if it never does. */
+const pageNames = async (p, name, what) => {
+    const end = Date.now() + T;
+    for (;;) {
+        const text = (await p.page.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ");
+        if (text.includes(name)) return text;
+        if (Date.now() > end) throw new Error(`${what}: the page does not name ${name}: "${text.slice(0, 200)}"`);
+        await p.page.waitForTimeout(300);
+    }
+};
+
+await step(c, `SWITCHING TO A NEW ACCOUNT FROM THE APP: signed in to the wallet as ${C1}, the visitor goes to the accounts, makes ${C2} through the provider, and arrives at the wallet AS ${C2}: its session and what its page shows`, async (page) => {
+    const stop = atGrantPage(c);
+    try {
+        await page.goto(`${WALLET}/`);
+        await welcome(page);
+        await page.click(PROVIDER);
+        await carryOn(c, C1, { host: `${wallet}.${root}` });
+        await arrived(page, wallet);
+        check((await sessionSub(c, wallet)) === C1, `the wallet's session is ${await sessionSub(c, wallet)}`);
+        await pageNames(c, C1, "after the first sign-up");
+        // As the wallet's menu does: the accounts, for this app.
+        await page.goto(`${SIGN_IN}?step=account&app=${wallet}&path=/`);
+        await page.waitForSelector('#acct-list button[data-signup="provider"]', { timeout: T });
+        const offered = (await page.locator("#acct-list button").allInnerTexts()).map((t) => t.trim());
+        check(offered.some((t) => t === `Continue as ${C1}`), `the accounts offered: ${offered.join(" | ")}`);
+        c.visited.length = 0;
+        // A fresh walk: the provider's page and the username are met again.
+        const second = { ...c, handle: C2 };
+        await page.click('#acct-list button[data-signup="provider"]');
+        await carryOn(second, C2, { host: `${wallet}.${root}` });
+        await arrived(page, wallet);
+    } finally {
+        stop();
+    }
+    check((await sessionSub(c, wallet)) === C2, `the wallet's session is ${await sessionSub(c, wallet)}`);
+    const shown = await pageNames(c, C2, "after switching");
+    check(!shown.includes(C1), `the wallet's page still names ${C1}: "${shown.slice(0, 200)}"`);
+    // And it stays so: opened again, the page is the new account's.
+    await page.goto(`${WALLET}/`);
+    await arrived(page, wallet);
+    const again = await pageNames(c, C2, "opened again");
+    check(!again.includes(C1), `opened again, the wallet's page names ${C1}`);
+    return `by way of ${route(c)}`;
+});
+
+await done(`accounts: ${A}, ${B}, ${C1}, ${C2}`);

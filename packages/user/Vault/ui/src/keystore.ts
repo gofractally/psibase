@@ -274,7 +274,9 @@ export type KeyStoreOp =
      * (`partition: true`): Supervisor's frame there, which is kept apart
      * from the sign-in pages too, learns from it who the app was entered
      * as. Where this is the vault's own storage: `partition: false` and no
-     * accounts (Supervisor has its own record there). Names only.
+     * accounts (Supervisor has its own record there). Names only, the one
+     * placed last first, and when that was: a visitor who enters the app as
+     * another account has that account's keys placed after the first's.
      */
     | { op: "ks/held"; app: string }
     /**
@@ -298,8 +300,12 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
                     await signWithKept(hexToBytes(request.publicKey), hexToBytes(request.digest), request.transient, direct ? undefined : epochs),
                 ),
             };
-        case "ks/held":
-            return direct ? { partition: false, accounts: [] } : { partition: true, accounts: await heldFor(String(request.app), epochs) };
+        case "ks/held": {
+            if (direct) return { partition: false, accounts: [], at: 0 };
+            const held = await heldFor(String(request.app), epochs);
+            // `accounts`: the one whose keys were placed last is first; `at`: when that was.
+            return { partition: true, accounts: held.map((h) => h.account), at: held[0]?.at ?? 0 };
+        }
         case "ks/entered":
             if (!direct) await dropAllBut(typeof request.account === "string" ? request.account : null);
             return {};
