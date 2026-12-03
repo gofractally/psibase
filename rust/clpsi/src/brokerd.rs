@@ -21,9 +21,12 @@
 //! sends only input (`key`, `mouse`, `resize`, `bye`): never an envelope,
 //! and who sent a record is the connection it came on, never a field.
 //!
-//! STAGE 1 (this file as it is): the process hosts ONE terminal at a time,
-//! with today's `tui::App` moved here whole. A second terminal while one
-//! is attached is told `busy` and runs as it did before this file (a
+//! STAGE 2a (this file as it is): the process hosts ONE terminal at a
+//! time, with `tui::App` here whole; the terminal's VIEWS are run by this
+//! process outside the broker ([`crate::views`]: the broker has one view
+//! per app, a broker process a set per terminal), and the broker knows
+//! this process as an outside requester. A second terminal while one is
+//! attached is still told `busy` and runs as it did before this file (a
 //! broker of its own: step A's "second view").
 
 use crate::driver::{Driver, Unattended};
@@ -376,6 +379,9 @@ pub async fn serve(driver: Driver, dir: PathBuf, settings: Vec<Setting>, network
     if driver.user.is_empty() {
         bail!("a broker process is a user's: nobody is signed in on this home");
     }
+    // A terminal's views are this process's to run, never the broker's.
+    let mut driver = driver;
+    driver.run_views_outside();
     std::fs::create_dir_all(&dir)?;
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
     // The user's lock: one broker process, whoever else was started too.
@@ -449,7 +455,11 @@ pub async fn serve(driver: Driver, dir: PathBuf, settings: Vec<Setting>, network
                     break 'serve;
                 }
                 tokio::select! {
-                    _ = driver.step(tick.min(left)) => Event::Tick,
+                    _ = driver.step(tick.min(left)) => {
+                        // (No terminal: what the plugins tell their views is nobody's to hear.)
+                        driver.heard();
+                        Event::Tick
+                    }
                     accepted = listener.accept() => match accepted { Ok((stream, _)) => Event::Accepted(stream), Err(_) => Event::Tick },
                     Some((connection, record)) = records.recv() => Event::From(connection, record),
                 }
@@ -526,6 +536,7 @@ pub async fn serve(driver: Driver, dir: PathBuf, settings: Vec<Setting>, network
                     None => driver.apps.candidates().into_iter().filter(|app| driver.apps.has_view(app)).collect(),
                 };
                 connections += 1;
+                driver.seat = connections;
                 let mut app = App::new(driver, hello.app.is_some(), available, &network, (hello.cols, hello.rows));
                 match app.first(hello.app.as_deref()) {
                     Ok(()) => {
