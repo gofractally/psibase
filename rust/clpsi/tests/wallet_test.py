@@ -191,12 +191,15 @@ class User:
                          *(['--at-least-block', str(at_least)] if at_least else []))
         return json.loads(out)
 
-    def call_applied(self, service, method, args=None, yes=False):
+    def call_applied(self, service, method, args=None, yes=False, at_least=0):
         """A call that sends a transaction: its result, and the number of
         the block the transaction was applied in (clpsi says it on its
         error stream, where the node named it: else 0), for `at_least`
-        of a later call."""
-        result = subprocess.run([CLPSI, *self.node, *self.dev, 'call', service, method, json.dumps(args or {}), *(['--yes'] if yes else [])],
+        of a later call. `at_least`: the block this call's own
+        transaction is to be tried at or after (another process's write
+        it depends on): the NODE holds it until its head is there."""
+        result = subprocess.run([CLPSI, *self.node, *self.dev, 'call', service, method, json.dumps(args or {}), *(['--yes'] if yes else []),
+                                 *(['--at-least-block', str(at_least)] if at_least else [])],
                                 env=self.env, capture_output=True, text=True, timeout=120)
         if result.returncode != 0:
             raise AssertionError('clpsi call %s %s: %s' % (service, method, result.stderr.strip()))
@@ -1780,16 +1783,27 @@ def c11_fuel(alice, bob):
     profile = json.dumps({'display_name': 'Dry', 'bio': ''})
     env = dry.env
     dry.env = dict(env, CLPSI_FUEL_APP='')
-    off = None
+    # Each of these is a process of its own that knows nothing of the one
+    # before, and clpsi pushes ONCE: so each says the block it reads from
+    # and is to be tried after, one later than the transaction before it.
+    # (Without it the LAST call below, made 0.2 s after a refusal, has its
+    # fuel read answered as of a block before dry's fuel was spent: the
+    # plugin adds no refill and the transaction is refused. The client
+    # used to hide that by sending a refused transaction again, seconds
+    # later.) The first: after a block later than dry's accepting the tokens.
+    _, last = bob.call_applied('tokens2', 'send', {'token': 1, 'to': 'alice', 'amount': '0.0001', 'memo': 'a block', 'require_ack': False})
+    off, went = None, 0
     for _ in range(12):
-        off = dry.clpsi('call', 'profiles', 'set_profile', profile, ok=False)
+        off = dry.clpsi('call', 'profiles', 'set_profile', profile, '--at-least-block', str(last + 1), ok=False)
         if off.returncode != 0:
             break
+        last, went = applied_block(off.stderr) or last + 1, went + 1
     dry.env = env
-    check(off.returncode != 0 and 'out-of-fuel' in off.stderr, 'with nobody keeping fuel up: out of fuel after a few transactions: ' + off.stderr.strip()[:60])
+    check(off.returncode != 0 and 'out-of-fuel' in off.stderr,
+          'with nobody keeping fuel up: out of fuel after a few transactions (%d applied): %s' % (went, off.stderr.strip()[:60]))
     # ...and with the resource app's plugin asked, the same transaction is
     # applied: the fuel is bought in it, from what dry holds.
-    _, applied_in = dry.call_applied('profiles', 'set_profile', {'display_name': 'Dry', 'bio': ''})
+    _, applied_in = dry.call_applied('profiles', 'set_profile', {'display_name': 'Dry', 'bio': ''}, at_least=last + 1)
     got = dry.call('vserver', 'fuel', at_least=applied_in)
     held = dry.call('tokens2', 'balances', PAGE, at_least=applied_in)['edges']
     left = float(held[0]['node']['amount']) if held else 0.0
@@ -1804,6 +1818,57 @@ def c11_fuel(alice, bob):
     show('F1. out of fuel, in the wallet', screen.split('----\n')[0])
     for user in (wet, dry, parched):
         subprocess.run([CLPSI, 'vault', 'stop'], env=user.env, capture_output=True)
+
+
+def c20_dependent_pair(alice, bob):
+    """NEEDS A NODE THAT TAKES `push_transaction?after=N`
+    (gofractally/psibase#2368). On an older node the second transaction
+    of the pair is trial-run against a head that does not have the first
+    yet, and since clpsi sends nothing twice it is then refused."""
+    print('C20: a dependent pair, back to back: the node holds the second until its head has the first; nothing is sent twice')
+    token = alice.call('tokens2', 'find_token', {'name': 'cat'})['id']
+
+    def cat_of(user, at_least=0):
+        rows = [e['node'] for e in user.call('tokens2', 'balances', PAGE, at_least=at_least)['edges'] if e['node']['token']['id'] == token]
+        return float(rows[0]['amount']) if rows else 0.0
+    had = cat_of(bob)
+    # More than bob has: his transaction can only be applied on top of alice's.
+    passed_on = '%.2f' % (had + 7)
+
+    def pushes(user):
+        return [line for line in open(user.home + '/dev.log').read().splitlines() if 'transaction ' in line and ': pushed once' in line]
+    before = len(pushes(bob))
+    _, block = alice.call_applied('tokens2', 'send', {'token': token, 'to': 'bob', 'amount': '7', 'memo': 'first of two', 'require_ack': False})
+    check(block > 0, 'the first: alice sends bob 7.00 CAT, applied in block %d' % block)
+    # AT ONCE, from another process and another account: bob passes on
+    # more than he had before. No read in between, no wait.
+    receipt, second = bob.call_applied('tokens2', 'send', {'token': token, 'to': 'alice', 'amount': passed_on, 'memo': 'second of two',
+                                                           'require_ack': False}, at_least=block)
+    check(len(receipt['transaction']) == 64 and second >= block,
+          'the second, at once: bob sends on %s CAT (more than he had): applied, in block %d' % (passed_on, second))
+    mine = pushes(bob)[before:]
+    check(len(mine) == 1 and mine[0].rstrip().endswith('to be tried at or after block %d' % block),
+          'it was pushed ONCE, for block %d or later (the node held it; clpsi sent nothing again): %s' % (block, mine))
+    log = open(bob.home + '/dev.log').read()
+    check('NOT TRIED' not in log.split(mine[0])[-1], 'and the node did try it')
+    check(cat_of(bob, at_least=second) == 0.0, 'bob has no CAT left')
+    # A refusal is a refusal: said once, in the service's words, within a
+    # block or two, and nothing is sent a second time.
+    before, asked = len(pushes(bob)), time.time()
+    refused = bob.clpsi('call', 'tokens2', 'send', json.dumps({'token': token, 'to': 'alice', 'amount': '1', 'memo': 'has none', 'require_ack': False}),
+                        '--at-least-block', str(second), ok=False)
+    took = time.time() - asked
+    check(refused.returncode != 0 and len(pushes(bob)) == before + 1,
+          'a transaction the chain refuses is pushed once and reported (%.1f s): %s' % (took, refused.stderr.strip()[-80:]))
+    # A block the node's head will not reach: the node says "not tried",
+    # clpsi says that in words, and nothing is sent again.
+    before = len(pushes(bob))
+    far = bob.clpsi('call', 'tokens2', 'send', json.dumps({'token': 1, 'to': 'alice', 'amount': '0.01', 'memo': 'too far', 'require_ack': False}),
+                    '--at-least-block', str(second + 1000000), ok=False)
+    check(far.returncode != 0 and 'the node did not try the transaction, so nothing was applied' in far.stderr and 'Not tried' in far.stderr,
+          'a block the node will not reach: "not tried", in the node\'s words: %s' % far.stderr.strip()[-160:])
+    check(len(pushes(bob)) == before + 1 and 'NOT TRIED by the node, and not sent again' in open(bob.home + '/dev.log').read(),
+          'and it was pushed once')
 
 
 def c19_broker_process(bob):
@@ -2070,6 +2135,9 @@ def main():
         if phase == 'c18':
             c18_two_terminals(bob)
             return
+        if phase == 'c20':
+            c20_dependent_pair(alice, bob)
+            return
         if phase == 'c19':
             c19_broker_process(bob)
             return
@@ -2143,6 +2211,7 @@ def main():
         c16_block_tags(alice)
         c17_cards_without_polling(alice, bob)
         c18_two_terminals(bob)
+        c20_dependent_pair(alice, bob)
         if os.environ.get('CLPSI_PRIVATE'):
             # The whole run with every clpsi a broker of its own ($CLPSI_PRIVATE): the phase of the broker process has nothing to look at.
             print('C19: NOT RUN (CLPSI_PRIVATE is set: no broker process in this run)')

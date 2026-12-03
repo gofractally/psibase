@@ -105,22 +105,19 @@ fn lock_file(tables: &std::path::Path) -> Result<std::fs::File> {
     Ok(file)
 }
 
-/// How long a re-sent transaction is waited for before the refusal that
-/// is already known is reported.
-const RESEND_WAIT: Duration = Duration::from_secs(3);
-
-/// How often a transaction the node's trial run refused is pushed again
-/// before the refusal is reported.
-///
-/// THE CLIENT'S RULE, in its interim form. The node trial-runs a
-/// transaction against its last head, always (trials run in parallel; that
-/// does not change). The rule is: re-send, a bounded number of times, only
-/// when the failure is of a block OLDER than the block this client's own
-/// state is at; otherwise report it, in words that say it was not applied.
-/// The node does not say yet which block a trial ran on (the socket's
-/// status stream, gofractally/psibase#2311 section 9a, is not built), so
-/// until it does every refusal is re-sent, this many times, a block apart.
-const PUSH_AGAIN: usize = 2;
+/// THE CLIENT'S RULE for a transaction. The node trial-runs a transaction
+/// against its last head, always (trials run in parallel; that does not
+/// change), and that head can be older than the block this client's own
+/// state is of. So a push says the block the client is at (`after`: see
+/// `Driver::push_after`) and the NODE holds the transaction, untried,
+/// until its head is there (gofractally/psibase#2368). A refusal is then
+/// a refusal: it is reported, in the service's words, and NOTHING is sent
+/// a second time. A node that did not get to that block in its own time
+/// answers "not tried" (409): that is reported in the node's words, as
+/// something that did not happen, and is not sent again either.
+/// (Before the node could hold a transaction this host pushed a refused
+/// one twice more, a block apart, blindly.)
+const NOT_TRIED: &str = "the node did not try the transaction, so nothing was applied";
 
 /// What the resource service says when the account that pays has no fuel.
 const OUT_OF_FUEL: &str = "insufficient resource balance";
@@ -345,24 +342,63 @@ pub struct LastApplied {
 ///
 /// THE RULE. A receipt's block is the node's own word (`Psibase-In-Block`,
 /// given on a reply sent from inside the block the transaction executes
-/// in) or it is not said: it is never made from the reply's stamp. And it
-/// is the word of the reply that FIRST said the transaction was applied:
-/// a node answers a push of a transaction that is already applied later,
-/// as of a later head, and may name a later block (gofractally/psibase#2368,
-/// item 2). This host sends a refused transaction again (`PUSH_AGAIN`), so
-/// it says which reply it is reading: `first` (the reply to the first
-/// push), and `already_applied` (an earlier reply for these same bytes
-/// said "applied": whatever a later one names is not the transaction's
-/// block). A re-send after refusals only, answered with the node's own
-/// word, does name the block: that reply is the first to say "applied".
+/// in) or it is not said: it is never made from the reply's stamp. This
+/// host pushes a transaction ONCE, so the reply it reads is the only one
+/// it was given for these bytes.
 ///
 /// What it cannot tell: the same bytes pushed by ANOTHER process (two
-/// identical calls within one second are one transaction id). The reply to
-/// the second is then a first push's to this host; that it names the block
-/// of the first is the node's to get right (#2368).
-fn applied_at(in_block: Option<u32>, stamp: Option<u32>, first: bool, already_applied: bool) -> LastApplied {
-    let block = in_block.filter(|_| first || !already_applied);
-    LastApplied { block, floor: block.or(stamp) }
+/// identical calls within one second are one transaction id). A node
+/// answers a push of a transaction that is already applied later, as of a
+/// later head; that it then names the block of the first, or none, is the
+/// node's to get right (gofractally/psibase#2368, item 2).
+fn applied_at(in_block: Option<u32>, stamp: Option<u32>) -> LastApplied {
+    LastApplied { block: in_block, floor: in_block.or(stamp) }
+}
+
+/// What became of a push, as the plugin that submitted is told: the
+/// packed receipt, or the failure with its kind; and, where it was
+/// applied, what the reply says of blocks. `refused_key`: what `transact`
+/// says when the sender's auth service refuses the claim.
+fn outcome_of(pushed: Result<crate::node::PushReply>, txid: String, refused_key: &str) -> (Result<Vec<u8>>, Option<LastApplied>) {
+    use crate::node::PushReply;
+    let refusal = |error: &str| -> anyhow::Error {
+        // The account's auth service did not take this terminal's key:
+        // the key was replaced since this terminal signed in (that is
+        // how its access is taken back, from the browser).
+        if error.contains(refused_key) {
+            anyhow!("{}", failure(kind::KEY_REPLACED, "this account's key was replaced; sign in again"))
+        } else if error.contains(OUT_OF_FUEL) {
+            // The payer has no fuel.
+            anyhow!("{}", failure(kind::OUT_OF_FUEL, out_of_fuel(error)))
+        } else {
+            // The service's own sentence.
+            anyhow!("{}", failure(kind::CHAIN, error))
+        }
+    };
+    match pushed {
+        // Refused before anything was applied, in a way that is known.
+        Err(error) if format!("{error:#}").contains(refused_key) || format!("{error:#}").contains(OUT_OF_FUEL) => (Err(refusal(&format!("{error:#}"))), None),
+        // Sent, and no word of what became of it: it may still be applied.
+        Err(error) => (Err(anyhow!("{}", failure(kind::UNKNOWN_OUTCOME, format!("{error:#}")))), None),
+        // The node's own word that it did not look at the transaction:
+        // not a refusal by any service, and nothing to wait for.
+        Ok(PushReply::NotTried(words)) => (Err(anyhow!("{}", failure(kind::HOST, format!("{NOT_TRIED}. The node's words: {words}")))), None),
+        Ok(PushReply::Answered(reply)) => match reply.trace.error_text().filter(|e| !e.is_empty()) {
+            Some(error) => (Err(refusal(&error)), None),
+            None => {
+                // The receipt's block is the node's own word or is not
+                // said (see `applied_at`); the block is not finished, so
+                // it has no id yet.
+                let applied = applied_at(reply.in_block, reply.stamp.as_ref().map(|stamp| stamp.number));
+                let block = applied.block.map(|number| psibase_client_plugin::stamp::Stamp { number, id: String::new() });
+                (Ok(psio::to_pssz(&host::Applied { id: txid, block })), Some(applied))
+            }
+        },
+    }
+}
+
+fn push_after(floor: u32, told_of: u32, session: bool) -> Option<u32> {
+    Some(floor.max(told_of)).filter(|block| session && *block > 0)
 }
 
 /// How long an app's next subscription is held back after `failures` of
@@ -514,6 +550,9 @@ pub struct Driver {
     /// The last transaction of this session that was applied: its block
     /// where the node named it, and what this session reads from since.
     pub last_applied: Option<LastApplied>,
+    /// The highest block the node told this client of on the event
+    /// socket: see `push_after`.
+    told_of: u32,
     /// Read no earlier than this block (`--at-least-block`): an answer of
     /// an earlier block is asked for again, a bounded number of times.
     /// The client asks again; the node holds nothing.
@@ -705,6 +744,7 @@ impl Driver {
             session_looked: Instant::now(),
             followed: None,
             last_applied: None,
+            told_of: 0,
             at_least: 0,
             break_queries: std::env::var("CLPSI_BREAK_QUERY")
                 .ok()
@@ -957,10 +997,15 @@ impl Driver {
                 }
                 if state != Connection::Live {
                     self.head = None;
+                    // What the node said on a socket that is gone is not
+                    // what it will say on the next (a reset: another
+                    // branch): the next answers say where it is.
+                    self.told_of = 0;
                 }
                 self.connection = state;
             }
             events::Event::Head(head) => {
+                self.told_of = self.told_of.max(head.block);
                 self.head = Some(head);
                 // A subscription that has lived a while is a good one.
                 let proven: Vec<String> =
@@ -982,6 +1027,9 @@ impl Driver {
                 }
             }
             events::Event::Answer { sub, block, status, body } => {
+                if status == 200 {
+                    self.told_of = self.told_of.max(block);
+                }
                 let floor = self.floor();
                 let Some(entry) = self.subs.get_mut(&sub) else { return };
                 let call = entry.call;
@@ -1022,6 +1070,7 @@ impl Driver {
                 self.broker.host_reply(call, NEXT, psio::to_pssz(&update));
             }
             events::Event::Events { sub, block, bodies } => {
+                self.told_of = self.told_of.max(block);
                 if let Some(entry) = self.subs.get(&sub).filter(|s| s.answered.is_some()) {
                     if entry.answered_at.map_or(false, |at| at.elapsed() >= PROVEN_AFTER) {
                         self.failed_subs.remove(&entry.app);
@@ -1413,6 +1462,28 @@ impl Driver {
         self.at_least.max(self.last_applied.and_then(|applied| applied.floor).unwrap_or(0))
     }
 
+    /// The block a transaction of this session is to be tried at or after
+    /// (`after` of a push): the block this client's state is of. That is
+    /// the session's floor (its own last applied transaction, or
+    /// `--at-least-block`) and the highest block the node itself has told
+    /// this client of on the event socket (an answer, events, the head):
+    /// a transaction made from what an event of block N showed must not
+    /// be trial-run against block N - 1. NOTHING a view or a plugin
+    /// supplies is part of it: `floor()` is the node's reply to this
+    /// session's own push and the command line (`--at-least-block`, in a
+    /// broker process the terminal's hello), `told_of` is written only
+    /// from the event socket's messages, and the block a plugin names for
+    /// a read (`read_at`) is used for that read alone and kept nowhere.
+    /// None: nothing is known yet, or
+    /// there is no account's session at the node (a node holds a
+    /// transaction only for one, and refuses `after` without it).
+    fn push_after(&self) -> Option<u32> {
+        // (An account's session: a token of the node's AND somebody signed
+        // in. A guest's token is no account's, and a node refuses `after`
+        // from one, 401.)
+        push_after(self.floor(), self.told_of, self.node.has_session() && !self.user.is_empty())
+    }
+
     /// A subscription of `app`'s came to nothing: the next is held back.
     fn sub_failed(&mut self, app: &str) {
         let failures = self.failed_subs.get(app).map_or(0, |(n, _)| *n) + 1;
@@ -1683,81 +1754,26 @@ impl Driver {
         let (node, tx) = (self.node.clone(), self.tx.clone());
         // What `transact` says when the sender's auth service refuses the claim.
         let refused_key = format!("Authorization for {} -> ", self.user);
+        // The block this client's state is of: the node tries the
+        // transaction at that block or later, and not before.
+        let after = self.push_after();
+        crate::dev_log(&match after {
+            Some(block) => format!("transaction {txid}: pushed once, to be tried at or after block {block}"),
+            None => format!("transaction {txid}: pushed once"),
+        });
         tokio::spawn(async move {
             // Pushed for "applied": the node answers at once, with the
             // failure of its trial run or when the transaction is in a
-            // block. A transaction that fails its trial run is dropped by
-            // the node, so the same bytes can be pushed again; and the
-            // trial run can be of a state a block or two older than the
-            // block whose events this client has already been sent (a
-            // transfer accepted the moment its event arrived is refused as
-            // "insufficient balance"). So a refusal is asked again, twice,
-            // a block apart, before it is believed: a real one is told
-            // within a few seconds, not when the transaction expires.
-            let mut pushed = node.push(signed.clone()).await;
-            // Which reply `pushed` is: the first push's, or a re-send's;
-            // and whether any reply before it said "applied" (never, as
-            // this loop is written: only a refusal is sent again. Said to
-            // `applied_at` all the same, so that the rule holds for
-            // whoever changes the loop).
-            let (mut first, already_applied) = (true, false);
-            for _ in 0..PUSH_AGAIN {
-                match &pushed {
-                    Ok(reply) if reply.trace.error_text().map_or(false, |e| !e.is_empty()) => {
-                        tokio::time::sleep(Duration::from_millis(1_100)).await;
-                        // A re-send is given a few seconds. The node may
-                        // hold a transaction it has refused once and is
-                        // sent again until it expires, and then answer
-                        // with an error of its own ("transaction has
-                        // expired", a 500): a re-send that does not come
-                        // back with an outcome in time, or comes back as
-                        // an error of the transport, NEVER replaces the
-                        // refusal that is already known. That one is
-                        // reported, in the service's words, within seconds.
-                        match tokio::time::timeout(RESEND_WAIT, node.push(signed.clone())).await {
-                            Ok(Ok(again)) => {
-                                pushed = Ok(again);
-                                first = false;
-                            }
-                            Ok(Err(_)) | Err(_) => break,
-                        }
-                    }
-                    _ => break,
-                }
+            // block. ONE push: a refusal is a refusal, "not tried" is
+            // said as that, and neither is sent again (see `NOT_TRIED`).
+            let pushed = node.push(signed, after).await;
+            if let Ok(crate::node::PushReply::NotTried(words)) = &pushed {
+                crate::dev_log(&format!("transaction {txid}: NOT TRIED by the node, and not sent again: {words}"));
             }
-            let result = match pushed {
-                // Sent, and no word of what became of it: it may still be applied.
-                // Refused before anything was applied, because the
-                // account's auth service did not take this terminal's key:
-                // the key was replaced since this terminal signed in (that
-                // is how its access is taken back, from the browser).
-                Err(error) if format!("{error:#}").contains(&refused_key) => {
-                    Err(anyhow!("{}", failure(kind::KEY_REPLACED, "this account's key was replaced; sign in again")))
-                }
-                // Refused before anything was applied: the payer has no fuel.
-                Err(error) if format!("{error:#}").contains(OUT_OF_FUEL) => Err(anyhow!("{}", failure(kind::OUT_OF_FUEL, out_of_fuel(&format!("{error:#}"))))),
-                Err(error) => Err(anyhow!("{}", failure(kind::UNKNOWN_OUTCOME, format!("{error:#}")))),
-                Ok(reply) => match reply.trace.error_text().filter(|e| !e.is_empty()) {
-                    // The service's own sentence.
-                    // The account's auth service did not take this terminal's
-                    // key: the key was replaced since this terminal signed in
-                    // (that is how its access is taken back, from the browser).
-                    Some(error) if error.contains(&refused_key) => {
-                        Err(anyhow!("{}", failure(kind::KEY_REPLACED, "this account's key was replaced; sign in again")))
-                    }
-                    Some(error) if error.contains(OUT_OF_FUEL) => Err(anyhow!("{}", failure(kind::OUT_OF_FUEL, out_of_fuel(&error)))),
-                    Some(error) => Err(anyhow!("{}", failure(kind::CHAIN, error))),
-                    None => {
-                        // The receipt's block is the node's own word or
-                        // is not said (see `applied_at`); the block is
-                        // not finished, so it has no id yet.
-                        let applied = applied_at(reply.in_block, reply.stamp.as_ref().map(|stamp| stamp.number), first, already_applied);
-                        let _ = tx.send(Msg::AppliedAt(applied));
-                        let block = applied.block.map(|number| psibase_client_plugin::stamp::Stamp { number, id: String::new() });
-                        Ok(psio::to_pssz(&host::Applied { id: txid, block }))
-                    }
-                },
-            };
+            let (result, applied) = outcome_of(pushed, txid, &refused_key);
+            if let Some(applied) = applied {
+                let _ = tx.send(Msg::AppliedAt(applied));
+            }
             let _ = tx.send(Msg::Done { id, result });
         });
     }
@@ -1900,25 +1916,70 @@ mod tests {
     }
 
     #[test]
-    fn a_receipts_block_is_the_nodes_own_word_on_the_first_reply_that_says_applied_or_is_not_said() {
-        // The first push, answered at application: the node names the block.
-        assert_eq!(applied_at(Some(58), Some(57), true, false), LastApplied { block: Some(58), floor: Some(58) });
-        // The first push, and the reply names no block (the transaction was
-        // already applied when it came; an older node): NO block, not the
-        // stamp + 1. The session reads from the reply's stamp.
-        assert_eq!(applied_at(None, Some(60), true, false), LastApplied { block: None, floor: Some(60) });
+    fn a_receipts_block_is_the_nodes_own_word_or_is_not_said() {
+        // Answered at application: the node names the block.
+        assert_eq!(applied_at(Some(58), Some(57)), LastApplied { block: Some(58), floor: Some(58) });
+        // The reply names no block (the transaction was already applied
+        // when it came; an older node): NO block, not the stamp + 1. The
+        // session reads from the reply's stamp.
+        assert_eq!(applied_at(None, Some(60)), LastApplied { block: None, floor: Some(60) });
         // No header at all: nothing is known, and nothing is made up.
-        assert_eq!(applied_at(None, None, true, false), LastApplied { block: None, floor: None });
-        // A re-send after refusals, answered with the node's own word: this
-        // reply is the first to say "applied", and the block is that one.
-        assert_eq!(applied_at(Some(61), Some(60), false, false), LastApplied { block: Some(61), floor: Some(61) });
-        // A re-send with no block named: none, as for a first push.
-        assert_eq!(applied_at(None, Some(62), false, false), LastApplied { block: None, floor: Some(62) });
-        // A re-send of what an earlier reply already said was applied: the
-        // block a later reply names is not the transaction's
-        // (gofractally/psibase#2368), so it is not the receipt's. The write
-        // is in the state as of the reply's stamp.
-        assert_eq!(applied_at(Some(254), Some(253), false, true), LastApplied { block: None, floor: Some(253) });
-        assert_eq!(applied_at(Some(254), None, false, true), LastApplied { block: None, floor: None });
+        assert_eq!(applied_at(None, None), LastApplied { block: None, floor: None });
+    }
+
+    #[test]
+    fn a_push_says_the_block_the_clients_state_is_of_when_there_is_one_and_a_session() {
+        // The session's floor (its own last write, --at-least-block) and
+        // what the node told it of on the event socket: the higher.
+        assert_eq!(push_after(58, 0, true), Some(58));
+        assert_eq!(push_after(58, 61, true), Some(61));
+        assert_eq!(push_after(0, 61, true), Some(61));
+        // Nothing known yet: the push names no block.
+        assert_eq!(push_after(0, 0, true), None);
+        // No account's session at the node: it would refuse `after` (401).
+        assert_eq!(push_after(58, 61, false), None);
+    }
+
+    fn trace(error: Option<&str>) -> crate::node::Pushed {
+        let json = match error {
+            Some(error) => serde_json::json!({ "actionTraces": [], "error": error }),
+            None => serde_json::json!({ "actionTraces": [], "error": null }),
+        };
+        crate::node::Pushed { trace: serde_json::from_value(json).unwrap(), in_block: Some(70), stamp: None }
+    }
+
+    fn kind_and_text(result: Result<Vec<u8>>) -> (String, String) {
+        let text = format!("{:#}", result.expect_err("a failure"));
+        let (kind, words) = psibase_client_plugin::failure_parts(&text);
+        (kind.to_string(), words.to_string())
+    }
+
+    #[test]
+    fn a_refusal_is_a_refusal_and_not_tried_is_said_as_that() {
+        use crate::node::PushReply;
+        let key = "Authorization for alice -> ";
+        // Applied: the receipt, and the block the node named.
+        let (result, applied) = outcome_of(Ok(PushReply::Answered(trace(None))), "ab".into(), key);
+        let receipt: host::Applied = psio::from_pssz(&result.unwrap()).unwrap();
+        assert_eq!((receipt.id.as_str(), receipt.block.map(|b| b.number)), ("ab", Some(70)));
+        assert_eq!(applied, Some(LastApplied { block: Some(70), floor: Some(70) }));
+        // Refused by a service: its own sentence, kind `chain`; nothing applied.
+        let (result, applied) = outcome_of(Ok(PushReply::Answered(trace(Some("insufficient balance")))), "ab".into(), key);
+        assert_eq!(kind_and_text(result), (kind::CHAIN.to_string(), "insufficient balance".to_string()));
+        assert_eq!(applied, None);
+        // Not tried: the node's words, kind `host`, and it says that nothing was applied.
+        let said = "Not tried: the transaction asked to be tried at or after block 70, and this node's head is at block 68 after 3 s";
+        let (result, applied) = outcome_of(Ok(PushReply::NotTried(said.to_string())), "ab".into(), key);
+        let (kind_word, words) = kind_and_text(result);
+        assert_eq!(kind_word, kind::HOST);
+        assert!(words.contains(said) && words.contains("nothing was applied"), "{words}");
+        assert_eq!(applied, None);
+        // The kinds that were told apart before still are.
+        let (result, _) = outcome_of(Ok(PushReply::Answered(trace(Some("Authorization for alice -> auth-sig failed")))), "ab".into(), key);
+        assert_eq!(kind_and_text(result).0, kind::KEY_REPLACED);
+        let (result, _) = outcome_of(Ok(PushReply::Answered(trace(Some("alice has insufficient resource balance")))), "ab".into(), key);
+        assert_eq!(kind_and_text(result).0, kind::OUT_OF_FUEL);
+        let (result, _) = outcome_of(Err(anyhow!("connection reset")), "ab".into(), key);
+        assert_eq!(kind_and_text(result).0, kind::UNKNOWN_OUTCOME);
     }
 }
