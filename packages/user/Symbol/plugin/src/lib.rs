@@ -12,7 +12,7 @@ use psibase::define_trust;
 use psibase::services::tokens;
 
 use crate::errors::ErrorType;
-use crate::graphql::{fetch_assigned, fetch_free_symbols, fetch_quote, fetch_symbol_owner_nft};
+use crate::graphql::{fetch_assigned, fetch_free_symbol, fetch_free_symbols, fetch_quote, fetch_symbol_owner_nft};
 
 mod errors;
 mod graphql;
@@ -118,9 +118,7 @@ impl Api for SymbolPlugin {
         let name: psibase::AccountNumber =
             symbol.parse().map_err(|_| ErrorType::SymbolDoesNotExist)?;
         let me = bindings::host::accounts::api::get_current_user().ok_or(ErrorType::NotSignedIn)?;
-        let held = fetch_free_symbols(me.parse().map_err(|_| ErrorType::InvalidAccount(me.clone()))?)?
-            .into_iter()
-            .find(|held| held.symbol == name.to_string())
+        let held = fetch_free_symbol(me.parse().map_err(|_| ErrorType::InvalidAccount(me.clone()))?, name)?
             .ok_or(ErrorType::SymbolNotHeld(symbol.clone()))?;
         // Offered and not yet accepted: accepting it is the user's own
         // act, and this is them doing it.
