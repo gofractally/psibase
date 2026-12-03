@@ -15,6 +15,9 @@ services = ["tokens2"]
 [package.metadata.psibase.dependencies]
 Accounts = "0.29.0"
 Events = "0.29.0"
+# The package holding the `events` service itself: this package's install
+# sends it an action (the index of addresses, service/Cargo.toml).
+EventsService = "0.29.0"
 Host = "0.29.0"
 HttpServer = "0.29.0"
 Nft = "0.29.0"
