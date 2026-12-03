@@ -888,7 +888,8 @@ $L --phase http       # 4 checks, 0 failed; 720 of 726 requests answered alike, 
 $L --phase produce    # 39 checks, 0 failed
 ```
 
-`rust/psitest/compare.py` (25 modules): see the end of this section.
+`rust/psitest/compare.py` (the command of `rust/psitest/NOTES.md`, release
+`psitest-rs` of this build): 25 modules, 180 cases, 180 equal, 0 different.
 
 **Replay speed is not worse.** One chain produced by the C++ node under the
 transfer load of `tps_bench.py` (16 accounts, 16 connections, 30 s; 81
