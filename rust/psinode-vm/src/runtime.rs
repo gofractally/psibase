@@ -753,6 +753,16 @@ impl<T: 'static> Instance<T> {
         }
     }
 
+    /// Makes `flag` the flag this instance is stopped by, in place of its
+    /// own (plan T32): one flag for every instance a thread runs, raised
+    /// by whoever watches that thread's time budget, which then ticks the
+    /// engines ([`crate::Runtimes::tick`]). The order is the one of
+    /// [`Interrupter::fire`]: the flag first, then the tick. An
+    /// [`Interrupter`] taken before this call no longer stops the instance.
+    pub fn set_interrupt_flag(&mut self, flag: Arc<AtomicBool>) {
+        self.store.data_mut().interrupt = flag;
+    }
+
     pub fn interrupter(&self) -> Interrupter {
         Interrupter {
             flag: self.store.data().interrupt.clone(),

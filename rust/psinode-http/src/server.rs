@@ -1,10 +1,42 @@
 //! `http.cpp`, `http_session_base.{hpp,cpp}`, `http_session.hpp`, the
 //! `tcp_` / `unix_` / `tls_http_session`s: listeners and connections.
 //!
-//! One I/O thread with a current-thread tokio runtime (the C++ has four
-//! HTTP threads; thread counts may differ, plan 2.12). A connection is one
-//! task. It never executes anything itself: a request is plain data given
-//! to the [`Executor`], and the reply comes back the same way.
+//! # Threads (plan T32, phase 2; the C++ has four HTTP threads)
+//!
+//! `service-threads` **service threads**, each with a current-thread tokio
+//! runtime of its own and the connections it was given, for their whole
+//! life. A connection is one task of its thread. A request is executed
+//! * **on the thread that owns the connection**, if the thread can execute
+//!   ([`crate::threads::LocalExec`]) and the request is not known to be
+//!   the node thread's: within the inline budget, or within the client's
+//!   hint if that is smaller;
+//! * **on a query worker** ([`crate::threads::worker`]) if the client's
+//!   hint is larger than the inline budget, or if the query was cut off at
+//!   the inline budget and gave no hint (a restart);
+//! * **on the node thread** (the [`Executor`]) if it is a native endpoint,
+//!   an upgrade or a pushed transaction, or if a run elsewhere ended
+//!   "needs the node thread".
+//!
+//! Every hand-over is bounded: a ring per pair of threads to the workers
+//! and back ([`crate::ring`]), a ring from the node thread back, and a
+//! count of what a service thread has with the node thread. A full queue
+//! is a `503`; nothing grows.
+//!
+//! # A service thread's loop
+//!
+//! The thread's root future ([`Svc::dispatch`]) takes what other threads
+//! put into its rings: accepted connections, replies of the node thread
+//! and of the workers. It is woken through an `AtomicWaker` (no lock: the
+//! root future of a current-thread runtime is woken with a flag and an
+//! unpark of the driver). After every query it runs inline the thread
+//! looks at its rings again, so the longest it is away from them is one
+//! inline run (`ThreadStats::max_exec_ns`).
+//!
+//! Each connection has an entry in the thread's table ([`Conns`]): its
+//! waker, its idle deadline, the reply it is waiting for. The deadlines
+//! are looked at by the thread's one timer every [`TICK`]: a request does
+//! not touch tokio's timer wheel, and a connection that waits holds no
+//! buffer (its read buffer is the thread's pool's until bytes arrive).
 //!
 //! # One connection (`http_session_base`)
 //!
@@ -20,12 +52,15 @@
 //!   from the end of every reply, the client has `idle_timeout` to get its
 //!   next request in, whole. The timer does not run while a request is
 //!   being served, and it runs again for the writing of the reply. When it
-//!   fires the connection is closed without a reply. A negative timeout is
-//!   no timer.
+//!   fires the connection is closed without a reply (up to [`TICK`] late).
+//!   A negative timeout is no timer.
 //! * `Connection: close` (or HTTP/1.0 without keep-alive, or a node that
 //!   is shutting down) closes after the reply: shutdown of both
 //!   directions, then close.
-//! * A `101` hands the connection to [`websocket_session`].
+//! * A `101` hands the connection to [`websocket_session`]. WebSockets
+//!   stay with the node thread in this phase: the connection is read and
+//!   written by the service thread that accepted it, and every message is
+//!   a job for the node thread, as before.
 //!
 //! # Listeners (`listener`, `make_listener`)
 //!
@@ -33,24 +68,50 @@
 //! use, it is left alone and the listener fails; stale, it is removed.
 //! TLS is a trait the caller fills ([`TlsAcceptor`]); this crate links no
 //! TLS library.
+//!
+//! Who accepts: on Linux each service thread has a listener of its own on
+//! every TCP address (`SO_REUSEPORT`: the kernel spreads connections over
+//! them). Elsewhere (macOS and the BSDs do not balance over `SO_REUSEPORT`
+//! sockets), for unix sockets everywhere, and when a second bind is
+//! refused, one acceptor thread accepts and hands the descriptors to the
+//! service threads in turn through a ring per thread; a thread whose ring
+//! is full is skipped, and a connection no thread has room for is closed.
+//!
+//! # The transport
+//!
+//! A connection is a [`BoxStream`] (bytes in order, both ways) and a
+//! [`Peer`]; nothing above this file knows about TCP. A transport with
+//! several streams per connection (QUIC) gives each request stream to
+//! [`session`] as a `BoxStream` of its own, with the same thread table,
+//! budgets and queues; it is not implemented.
 
 use crate::handle_request::{handle_request, Limits, Outcome};
-use crate::message::{Peer, Response};
+use crate::message::{Peer, Request};
 use crate::node::Executor;
 use crate::parser;
+use crate::ring::{ring, Consumer, Producer};
+use crate::threads::{
+    budget_hint, bump, busy_reply, drop_one, is_node_request, timeout_reply, worker, worker_limit, LocalExec,
+    Ran, RanSend, ThreadShared, ThreadStats, ThreadsConfig, ThreadsStatus, WorkDone, WorkItem, WorkerArgs,
+    WorkerPort, WorkerShared,
+};
 use crate::websocket::{self, WsCommand, WsLink};
+use futures_util::task::AtomicWaker;
 use futures_util::{SinkExt, StreamExt};
 use psibase::{IPV4Address, IPV4Endpoint, IPV6Address, IPV6Endpoint, LocalEndpoint, SocketEndpoint};
-use std::future::Future;
+use psinode_native::budget::BudgetClock;
+use std::cell::{Cell, RefCell};
+use std::future::{poll_fn, Future};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::{oneshot, watch};
-use tokio::time::Instant;
+use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Message, Role, WebSocketConfig};
 use tokio_tungstenite::WebSocketStream;
@@ -79,20 +140,38 @@ pub enum ListenSpec {
     Local(PathBuf),
 }
 
+/// One counter of the server: the sum of what each service thread counted
+/// in its own block ([`ThreadStats`]).
+pub struct Counter {
+    status: Arc<ThreadsStatus>,
+    field: fn(&ThreadStats) -> &AtomicU64,
+    /// Counted outside the service threads (outgoing connections, which
+    /// the node thread starts).
+    extra: Option<Arc<AtomicU64>>,
+}
+
+impl Counter {
+    pub fn load(&self, _: Ordering) -> u64 {
+        self.status
+            .sum(self.field)
+            .wrapping_add(self.extra.as_ref().map_or(0, |e| e.load(Ordering::Relaxed)))
+    }
+}
+
 /// Counters for tests and metrics.
-#[derive(Default)]
 pub struct ServerStats {
-    pub accepted: AtomicU64,
-    pub open: AtomicU64,
-    pub requests: AtomicU64,
-    pub refused: AtomicU64,
-    pub idle_closed: AtomicU64,
+    pub accepted: Counter,
+    pub open: Counter,
+    pub requests: Counter,
+    pub refused: Counter,
+    pub idle_closed: Counter,
 }
 
 pub struct ServerConfig {
     pub listen: Vec<ListenSpec>,
     pub limits: Arc<Limits>,
     pub tls: Option<Arc<dyn TlsAcceptor>>,
+    pub threads: ThreadsConfig,
 }
 
 /// What a listener is bound to.
@@ -107,15 +186,40 @@ enum Listener {
     Local(std::os::unix::net::UnixListener, PathBuf),
 }
 
+/// A connection the acceptor hands to a service thread.
+enum Accepted {
+    Tcp(std::net::TcpStream, SocketAddr, bool),
+    Local(std::os::unix::net::UnixStream, Vec<u8>),
+}
+
+/// A reply of the node thread for a connection of a service thread.
+/// `None`: the node dropped the request; the connection is closed.
+pub(crate) type NodeReply = (u64, Option<Outcome>);
+
+/// The node thread's end of the ring back to one service thread.
+pub struct NodePort {
+    pub(crate) to: Producer<NodeReply>,
+    pub(crate) thread: Arc<ThreadShared>,
+}
+
 pub struct Server {
-    thread: Option<std::thread::JoinHandle<()>>,
-    /// The I/O thread's runtime and what its connections share: outgoing
-    /// connections (`send_request`) run there too.
+    threads: Vec<std::thread::JoinHandle<()>>,
+    workers: Vec<std::thread::JoinHandle<()>>,
+    acceptor: Option<std::thread::JoinHandle<()>>,
+    /// The first service thread's runtime and what its connections share:
+    /// outgoing connections (`send_request`) run there.
     client: Client,
     stop: watch::Sender<u8>,
+    shared: Arc<Shared>,
+    worker_stop: Arc<AtomicBool>,
     pub bound: Vec<Bound>,
     pub stats: Arc<ServerStats>,
+    /// Every thread's counters (`/native/admin/rs/threads`).
+    pub status: Arc<ThreadsStatus>,
     local_paths: Vec<PathBuf>,
+    node_ports: Option<Vec<NodePort>>,
+    /// Dropped (and its thread joined) after the threads that use it.
+    _clock: Option<Arc<BudgetClock>>,
 }
 
 const RUNNING: u8 = 0;
@@ -124,12 +228,35 @@ const RUNNING: u8 = 0;
 const CLOSING: u8 = 1;
 const STOPPED: u8 = 2;
 
+/// How often a service thread looks at its connections' idle deadlines.
+pub const TICK: Duration = Duration::from_millis(50);
+/// What a connection reads into at a time.
+const READ_CHUNK: usize = 16384;
+/// Buffers a thread keeps for its connections, and the largest it keeps.
+const POOL_BUFFERS: usize = 64;
+const POOL_BUFFER_MAX: usize = 4 * READ_CHUNK;
+/// Connections the acceptor may have waiting at one service thread.
+const ACCEPT_RING: usize = 1024;
+
 fn bind_tcp(addr: SocketAddr) -> std::io::Result<std::net::TcpListener> {
     // tokio's TcpSocket sets SO_REUSEADDR the way Asio's
     // `reuse_address(true)` does; std's bind does on unix too.
     let listener = std::net::TcpListener::bind(addr)?;
     listener.set_nonblocking(true)?;
     Ok(listener)
+}
+
+/// One more listener on `addr`, beside others bound the same way
+/// (`SO_REUSEPORT`). Needs a runtime to be entered.
+fn bind_tcp_shared(addr: SocketAddr) -> std::io::Result<std::net::TcpListener> {
+    let socket = match addr {
+        SocketAddr::V4(_) => tokio::net::TcpSocket::new_v4()?,
+        SocketAddr::V6(_) => tokio::net::TcpSocket::new_v6()?,
+    };
+    socket.set_reuseaddr(true)?;
+    socket.set_reuseport(true)?;
+    socket.bind(addr)?;
+    socket.listen(1024)?.into_std()
 }
 
 fn bind_local(path: &PathBuf) -> std::io::Result<std::os::unix::net::UnixListener> {
@@ -157,11 +284,60 @@ fn bind_local(path: &PathBuf) -> std::io::Result<std::os::unix::net::UnixListene
     Ok(listener)
 }
 
+/// Whether every service thread gets a listener of its own on a TCP
+/// address. `PSINODE_HTTP_REUSEPORT` (1 or 0) overrides the platform's
+/// answer, for tests.
+fn listener_per_thread() -> bool {
+    match std::env::var("PSINODE_HTTP_REUSEPORT").as_deref() {
+        Ok("1") => true,
+        Ok("0") => false,
+        _ => cfg!(target_os = "linux"),
+    }
+}
+
+/// What one service thread is started with.
+struct ThreadStart {
+    runtime: tokio::runtime::Runtime,
+    me: Arc<ThreadShared>,
+    shared: Arc<Shared>,
+    accept: Consumer<Accepted>,
+    from_node: Consumer<NodeReply>,
+    to_workers: Vec<(Producer<WorkItem>, Arc<WorkerShared>)>,
+    from_workers: Vec<Consumer<WorkDone>>,
+    listeners: Vec<(std::net::TcpListener, bool)>,
+    clock: Option<Arc<BudgetClock>>,
+}
+
 impl Server {
     /// Binds every listener and starts serving. Fails if none could be
     /// bound (`server_impl::start`); `Err` carries the reasons.
     pub fn start(config: ServerConfig, executor: Arc<dyn Executor>) -> Result<Server, String> {
+        let mut threads_config = config.threads.clone();
+        threads_config.service_threads = threads_config.service_threads.max(1);
+        if threads_config.local.is_none() {
+            threads_config.query_workers = 0;
+        }
+        let n = threads_config.service_threads;
+        let w = threads_config.query_workers;
+        // Every thread that executes holds a session of the store and a
+        // reader slot of each published value; the store has 64.
+        if threads_config.local.is_some() && n + w > 60 {
+            return Err(format!(
+                "service-threads ({n}) and query-threads ({w}) together may be at most 60"
+            ));
+        }
+        let mut runtimes = Vec::new();
+        for _ in 0..n {
+            runtimes.push(
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|e| e.to_string())?,
+            );
+        }
+        let per_thread = n > 1 && listener_per_thread();
         let mut listeners = Vec::new();
+        let mut thread_listeners: Vec<Vec<(std::net::TcpListener, bool)>> = (0..n).map(|_| Vec::new()).collect();
         let mut bound = Vec::new();
         let mut local_paths = Vec::new();
         let mut errors = Vec::new();
@@ -171,6 +347,26 @@ impl Server {
                     let secure = matches!(spec, ListenSpec::Tls(_));
                     if secure && config.tls.is_none() {
                         errors.push(format!("{addr}: no TLS acceptor was given"));
+                        continue;
+                    }
+                    if per_thread {
+                        // The first bind decides the port (it may be 0) and
+                        // the error; the others join it.
+                        let _guard = runtimes[0].enter();
+                        match bind_tcp_shared(*addr) {
+                            Ok(first) => {
+                                let actual = first.local_addr().unwrap_or(*addr);
+                                bound.push(Bound::Tcp(actual));
+                                thread_listeners[0].push((first, secure));
+                                for listeners in thread_listeners.iter_mut().skip(1) {
+                                    match bind_tcp_shared(actual) {
+                                        Ok(l) => listeners.push((l, secure)),
+                                        Err(e) => errors.push(format!("unable to open listen socket {actual}: {e}")),
+                                    }
+                                }
+                            }
+                            Err(e) => errors.push(format!("unable to open listen socket {addr}: {e}")),
+                        }
                         continue;
                     }
                     match bind_tcp(*addr) {
@@ -191,44 +387,170 @@ impl Server {
                 },
             }
         }
-        if listeners.is_empty() {
+        if bound.is_empty() {
             return Err(if errors.is_empty() {
                 "no listener".to_string()
             } else {
                 errors.join("; ")
             });
         }
+
+        let service: Vec<Arc<ThreadShared>> = (0..n)
+            .map(|index| {
+                Arc::new(ThreadShared {
+                    index,
+                    waker: AtomicWaker::new(),
+                    stats: ThreadStats::default(),
+                    budget: OnceLock::new(),
+                })
+            })
+            .collect();
+        let workers_shared: Vec<Arc<WorkerShared>> = (0..w).map(|i| Arc::new(WorkerShared::new(i))).collect();
+        let status = Arc::new(ThreadsStatus {
+            service: service.clone(),
+            workers: workers_shared.clone(),
+            config: threads_config.clone(),
+        });
+        let clients_open = Arc::new(AtomicU64::new(0));
+        let counter = |field: fn(&ThreadStats) -> &AtomicU64, extra: Option<Arc<AtomicU64>>| Counter {
+            status: status.clone(),
+            field,
+            extra,
+        };
+        let stats = Arc::new(ServerStats {
+            accepted: counter(|s| &s.accepted, None),
+            open: counter(|s| &s.open, Some(clients_open.clone())),
+            requests: counter(|s| &s.requests, None),
+            refused: counter(|s| &s.refused, None),
+            idle_closed: counter(|s| &s.idle_closed, None),
+        });
         let (stop, stop_rx) = watch::channel(RUNNING);
-        let stats = Arc::new(ServerStats::default());
         let shared = Arc::new(Shared {
             limits: config.limits.clone(),
             tls: config.tls.clone(),
             executor,
-            stats: stats.clone(),
+            clients_open,
             stop: stop_rx,
+            stop_flag: AtomicU8::new(RUNNING),
+            threads: service.clone(),
+            config: threads_config.clone(),
+            accept_dropped: AtomicU64::new(0),
         });
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| e.to_string())?;
+        let clock = threads_config
+            .local
+            .as_ref()
+            .map(|_| Arc::new(BudgetClock::new(threads_config.clock_tick())));
         let client = Client {
-            runtime: runtime.handle().clone(),
+            runtime: runtimes[0].handle().clone(),
             shared: shared.clone(),
         };
-        let thread = std::thread::Builder::new()
-            .name("http-0".into())
-            .spawn(move || {
-                runtime.block_on(serve(listeners, shared));
-            })
-            .map_err(|e| e.to_string())?;
+
+        // The rings. Each has one producer thread and one consumer thread.
+        let mut accept_tx = Vec::new();
+        let mut node_ports = Vec::new();
+        let mut starts = Vec::new();
+        let mut worker_ports: Vec<Vec<WorkerPort>> = (0..w).map(|_| Vec::new()).collect();
+        for ((runtime, me), listeners) in runtimes.into_iter().zip(&service).zip(thread_listeners) {
+            let (atx, arx) = ring::<Accepted>(ACCEPT_RING);
+            accept_tx.push((atx, me.clone()));
+            let (ntx, nrx) = ring::<NodeReply>(threads_config.node_queue.max(1));
+            node_ports.push(NodePort {
+                to: ntx,
+                thread: me.clone(),
+            });
+            let mut to_workers = Vec::new();
+            let mut from_workers = Vec::new();
+            for (ports, worker) in worker_ports.iter_mut().zip(&workers_shared) {
+                let (wtx, wrx) = ring::<WorkItem>(threads_config.worker_queue.max(1));
+                let (dtx, drx) = ring::<WorkDone>(threads_config.worker_queue.max(1));
+                to_workers.push((wtx, worker.clone()));
+                from_workers.push(drx);
+                ports.push(WorkerPort {
+                    from: wrx,
+                    to: dtx,
+                    thread: me.clone(),
+                });
+            }
+            starts.push(ThreadStart {
+                runtime,
+                me: me.clone(),
+                shared: shared.clone(),
+                accept: arx,
+                from_node: nrx,
+                to_workers,
+                from_workers,
+                listeners,
+                clock: clock.clone(),
+            });
+        }
+
+        let mut threads = Vec::new();
+        for start in starts {
+            let name = format!("http-{}", start.me.index);
+            threads.push(
+                std::thread::Builder::new()
+                    .name(name)
+                    .spawn(move || service_thread(start))
+                    .map_err(|e| e.to_string())?,
+            );
+        }
+        let worker_stop = Arc::new(AtomicBool::new(false));
+        let mut workers = Vec::new();
+        if let (Some(local), Some(clock)) = (&threads_config.local, &clock) {
+            for (ports, worker_shared) in worker_ports.into_iter().zip(&workers_shared) {
+                let args = WorkerArgs {
+                    shared: worker_shared.clone(),
+                    ports,
+                    local: local.clone(),
+                    limits: config.limits.clone(),
+                    clock: clock.clone(),
+                    number: (n + worker_shared.index + 1) as u32,
+                    stop: worker_stop.clone(),
+                };
+                workers.push(
+                    std::thread::Builder::new()
+                        .name(format!("query-{}", worker_shared.index))
+                        .spawn(move || worker(args))
+                        .map_err(|e| e.to_string())?,
+                );
+            }
+        }
+        let acceptor = if listeners.is_empty() {
+            None
+        } else {
+            let shared = shared.clone();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| e.to_string())?;
+            Some(
+                std::thread::Builder::new()
+                    .name("http-accept".into())
+                    .spawn(move || runtime.block_on(accept(listeners, accept_tx, shared)))
+                    .map_err(|e| e.to_string())?,
+            )
+        };
         Ok(Server {
-            thread: Some(thread),
+            threads,
+            workers,
+            acceptor,
             client,
             stop,
+            shared,
+            worker_stop,
             bound,
             stats,
+            status,
             local_paths,
+            node_ports: Some(node_ports),
+            _clock: clock,
         })
+    }
+
+    /// The node thread's ends of the rings back to the service threads:
+    /// for [`crate::node::Node::set_reply_ports`], once.
+    pub fn take_node_ports(&mut self) -> Vec<NodePort> {
+        self.node_ports.take().unwrap_or_default()
     }
 
     /// The way onto the I/O thread for outgoing connections (C++
@@ -237,24 +559,42 @@ impl Server {
         self.client.clone()
     }
 
-    /// C++ `server_service::async_close`: no new connections; a connection
-    /// ends when it has written what it owes.
-    pub fn close_listeners(&self) {
-        self.stop.send_if_modified(|state| {
-            let changed = *state == RUNNING;
+    fn set_stop(&self, state: u8) {
+        self.shared.stop_flag.fetch_max(state, Ordering::SeqCst);
+        self.stop.send_if_modified(|current| {
+            let changed = *current < state;
             if changed {
-                *state = CLOSING;
+                *current = state;
             }
             changed
         });
+        for thread in &self.shared.threads {
+            thread.waker.wake();
+        }
     }
 
-    /// C++ `server_impl::stop`: every connection is dropped and the I/O
-    /// thread ends.
+    /// C++ `server_service::async_close`: no new connections; a connection
+    /// ends when it has written what it owes.
+    pub fn close_listeners(&self) {
+        self.set_stop(CLOSING);
+    }
+
+    /// C++ `server_impl::stop`: every connection is dropped and the
+    /// threads end.
     pub fn stop(&mut self) {
-        let _ = self.stop.send(STOPPED);
-        if let Some(thread) = self.thread.take() {
+        self.set_stop(STOPPED);
+        for thread in self.threads.drain(..) {
             let _ = thread.join();
+        }
+        if let Some(acceptor) = self.acceptor.take() {
+            let _ = acceptor.join();
+        }
+        self.worker_stop.store(true, Ordering::SeqCst);
+        for worker in &self.status.workers {
+            worker.unpark();
+        }
+        for worker in self.workers.drain(..) {
+            let _ = worker.join();
         }
         for path in self.local_paths.drain(..) {
             let _ = std::fs::remove_file(path);
@@ -268,7 +608,7 @@ impl Drop for Server {
     }
 }
 
-/// Starts outgoing connections on the server's I/O thread.
+/// Starts outgoing connections on the server's first service thread.
 #[derive(Clone)]
 pub struct Client {
     runtime: tokio::runtime::Handle,
@@ -284,8 +624,8 @@ impl Client {
         Fut: Future<Output = ()> + Send + 'static,
     {
         // Counted like an accepted connection while it is open.
-        self.shared.stats.open.fetch_add(1, Ordering::Relaxed);
-        let open = OpenGuard(self.shared.stats.clone());
+        self.shared.clients_open.fetch_add(1, Ordering::Relaxed);
+        let open = OpenGuard(self.shared.clients_open.clone());
         let connection = connection(self.shared.clone());
         self.runtime.spawn(async move {
             let _open = open;
@@ -298,8 +638,18 @@ pub(crate) struct Shared {
     pub(crate) limits: Arc<Limits>,
     tls: Option<Arc<dyn TlsAcceptor>>,
     pub(crate) executor: Arc<dyn Executor>,
-    stats: Arc<ServerStats>,
+    /// Outgoing connections that are open (started by the node thread).
+    clients_open: Arc<AtomicU64>,
+    /// For WebSockets and outgoing connections, which wait on it. A
+    /// connection that serves requests reads its thread's own copy of
+    /// `stop_flag` instead (no lock).
     stop: watch::Receiver<u8>,
+    stop_flag: AtomicU8,
+    threads: Vec<Arc<ThreadShared>>,
+    config: ThreadsConfig,
+    /// Connections the acceptor closed because no thread had room
+    /// (written by the acceptor only).
+    accept_dropped: AtomicU64,
 }
 
 async fn stopped(stop: &mut watch::Receiver<u8>, at_least: u8) {
@@ -329,11 +679,48 @@ pub(crate) fn tcp_endpoint(addr: SocketAddr) -> SocketEndpoint {
     }
 }
 
-async fn serve(listeners: Vec<Listener>, shared: Arc<Shared>) {
-    let mut tasks = Vec::new();
+/// `SO_SNDBUF` / `SO_RCVBUF` as the node is configured (0: the system's).
+fn set_buffers<S: std::os::fd::AsFd>(stream: &S, config: &ThreadsConfig) {
+    let socket = socket2::SockRef::from(stream);
+    if config.send_buffer != 0 {
+        let _ = socket.set_send_buffer_size(config.send_buffer);
+    }
+    if config.recv_buffer != 0 {
+        let _ = socket.set_recv_buffer_size(config.recv_buffer);
+    }
+}
+
+/// The acceptor thread: accepts on every listener that is not a service
+/// thread's own and hands each connection to a service thread.
+async fn accept(listeners: Vec<Listener>, threads: Vec<(Producer<Accepted>, Arc<ThreadShared>)>, shared: Arc<Shared>) {
+    let threads = Rc::new(threads);
+    let next = Rc::new(Cell::new(0usize));
+    // In turn; a thread whose ring is full is skipped.
+    let hand_over = {
+        let shared = shared.clone();
+        move |threads: &[(Producer<Accepted>, Arc<ThreadShared>)], next: &Cell<usize>, mut accepted: Accepted| {
+            for _ in 0..threads.len() {
+                let at = next.get() % threads.len();
+                next.set(at + 1);
+                match threads[at].0.push(accepted) {
+                    Ok(()) => {
+                        threads[at].1.waker.wake();
+                        return;
+                    }
+                    Err(back) => accepted = back,
+                }
+            }
+            // No thread has room: the connection is closed (dropped).
+            shared.accept_dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    };
+    let local = tokio::task::LocalSet::new();
     for listener in listeners {
         let shared = shared.clone();
-        tasks.push(tokio::spawn(async move {
+        let threads = threads.clone();
+        let next = next.clone();
+        let hand_over = hand_over.clone();
+        local.spawn_local(async move {
             let mut stop = shared.stop.clone();
             match listener {
                 Listener::Tcp(l, secure) => {
@@ -351,20 +738,9 @@ async fn serve(listeners: Vec<Listener>, shared: Arc<Shared>) {
                                     tokio::time::sleep(Duration::from_millis(10)).await;
                                     continue;
                                 };
-                                let peer = Peer { endpoint: Some(tcp_endpoint(addr)), secure };
-                                let shared = shared.clone();
-                                tokio::spawn(async move {
-                                    let stream: BoxStream = if secure {
-                                        let Some(tls) = shared.tls.clone() else { return };
-                                        match tls.accept(stream).await {
-                                            Ok(s) => s,
-                                            Err(_) => return,
-                                        }
-                                    } else {
-                                        Box::new(stream)
-                                    };
-                                    session(stream, peer, shared).await;
-                                });
+                                let Ok(stream) = stream.into_std() else { continue };
+                                set_buffers(&stream, &shared.config);
+                                hand_over(&threads, &next, Accepted::Tcp(stream, addr, secure));
                             }
                         }
                     }
@@ -390,13 +766,9 @@ async fn serve(listeners: Vec<Listener>, shared: Arc<Shared>) {
                                         p.as_os_str().as_bytes().to_vec()
                                     })
                                     .unwrap_or_default();
-                                let peer = Peer {
-                                    endpoint: Some(SocketEndpoint::LocalEndpoint(LocalEndpoint {
-                                        path: name.into(),
-                                    })),
-                                    secure: false,
-                                };
-                                tokio::spawn(session(Box::new(stream), peer, shared.clone()));
+                                let Ok(stream) = stream.into_std() else { continue };
+                                set_buffers(&stream, &shared.config);
+                                hand_over(&threads, &next, Accepted::Local(stream, name));
                             }
                         }
                     }
@@ -404,30 +776,34 @@ async fn serve(listeners: Vec<Listener>, shared: Arc<Shared>) {
                     let _ = std::fs::remove_file(path);
                 }
             }
-        }));
+        });
     }
     let mut stop = shared.stop.clone();
-    stopped(&mut stop, STOPPED).await;
-    // Dropping the runtime drops every connection.
+    local.run_until(stopped(&mut stop, CLOSING)).await;
+    // The listeners' tasks see the same state at their next poll and end
+    // (a unix socket's path is removed there).
+    local.await;
 }
 
-struct OpenGuard(Arc<ServerStats>);
+struct OpenGuard(Arc<AtomicU64>);
 impl Drop for OpenGuard {
     fn drop(&mut self) {
-        self.0.open.fetch_sub(1, Ordering::Relaxed);
+        self.0.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
-/// The deadline `start_socket_timer` would set now.
-fn idle_deadline(limits: &Limits) -> Option<Instant> {
-    let usec = limits.idle_timeout_us.load(Ordering::Relaxed);
-    (usec >= 0).then(|| Instant::now() + Duration::from_micros(usec as u64))
+/// Milliseconds on the monotonic clock, never 0.
+fn now_ms() -> u64 {
+    psinode_native::transaction_context::monotonic_nanos() / 1_000_000 + 1
 }
 
-async fn until(deadline: Option<Instant>) {
-    match deadline {
-        Some(deadline) => tokio::time::sleep_until(deadline).await,
-        None => std::future::pending().await,
+/// The deadline `start_socket_timer` would set now (0: none).
+fn idle_deadline(limits: &Limits) -> u64 {
+    let usec = limits.idle_timeout_us.load(Ordering::Relaxed);
+    if usec >= 0 {
+        now_ms() + (usec as u64).div_ceil(1000)
+    } else {
+        0
     }
 }
 
@@ -436,91 +812,637 @@ async fn graceful_close(mut stream: BoxStream) {
     let _ = stream.shutdown().await;
 }
 
+/// What a connection's entry in its thread's table receives.
+enum Delivered {
+    Node(Option<Outcome>),
+    Worker(WorkDone),
+}
+
+struct Entry {
+    generation: u32,
+    used: bool,
+    waker: Option<Waker>,
+    /// The idle deadline passed.
+    expired: bool,
+    delivered: Option<Delivered>,
+}
+
+/// A service thread's connections. `deadlines` is beside the entries so
+/// that the timer reads one dense array.
+#[derive(Default)]
+struct Conns {
+    entries: Vec<Entry>,
+    /// Milliseconds on the monotonic clock; 0: none.
+    deadlines: Vec<u64>,
+    free: Vec<u32>,
+}
+
+/// The state of one service thread. Lives on the thread.
+struct Svc {
+    shared: Arc<Shared>,
+    me: Arc<ThreadShared>,
+    exec: Option<LocalExec>,
+    conns: RefCell<Conns>,
+    /// The thread's reading of `Shared::stop_flag`.
+    stop: Cell<u8>,
+    accept: Consumer<Accepted>,
+    from_node: Consumer<NodeReply>,
+    to_workers: Vec<(Producer<WorkItem>, Arc<WorkerShared>)>,
+    from_workers: Vec<Consumer<WorkDone>>,
+    next_worker: Cell<usize>,
+    /// Requests of this thread the node thread has not answered.
+    node_in_flight: Cell<usize>,
+    /// Read buffers no connection is using.
+    pool: RefCell<Vec<Vec<u8>>>,
+    /// The thread's own accept loops, to be told when listeners close.
+    accept_wakers: RefCell<Vec<Option<Waker>>>,
+    /// A run longer than this is counted as an overrun.
+    overrun_ns: u64,
+    this: Weak<Svc>,
+}
+
+/// A connection's place in its thread's table, for as long as it lives.
+struct Conn {
+    svc: Rc<Svc>,
+    id: u32,
+}
+
+impl Conn {
+    fn new(svc: &Rc<Svc>) -> Conn {
+        let mut conns = svc.conns.borrow_mut();
+        let id = match conns.free.pop() {
+            Some(id) => id,
+            None => {
+                conns.entries.push(Entry {
+                    generation: 0,
+                    used: false,
+                    waker: None,
+                    expired: false,
+                    delivered: None,
+                });
+                conns.deadlines.push(0);
+                (conns.entries.len() - 1) as u32
+            }
+        };
+        conns.entries[id as usize].used = true;
+        bump(&svc.me.stats.open, 1);
+        Conn { svc: svc.clone(), id }
+    }
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        let Ok(mut conns) = self.svc.conns.try_borrow_mut() else {
+            return;
+        };
+        let entry = &mut conns.entries[self.id as usize];
+        entry.generation = entry.generation.wrapping_add(1);
+        entry.used = false;
+        entry.waker = None;
+        entry.expired = false;
+        entry.delivered = None;
+        conns.deadlines[self.id as usize] = 0;
+        conns.free.push(self.id);
+        drop_one(&self.svc.me.stats.open);
+    }
+}
+
+enum Waited<T> {
+    Done(T),
+    /// The idle deadline passed.
+    Expired,
+    /// The listeners closed (only if asked to watch for it).
+    Closing,
+}
+
+impl Svc {
+    fn stats(&self) -> &ThreadStats {
+        &self.me.stats
+    }
+
+    fn token(&self, id: u32) -> u64 {
+        ((id as u64) << 32) | self.conns.borrow().entries[id as usize].generation as u64
+    }
+
+    fn set_deadline(&self, id: u32, deadline: u64) {
+        let mut conns = self.conns.borrow_mut();
+        conns.deadlines[id as usize] = deadline;
+        conns.entries[id as usize].expired = false;
+    }
+
+    /// Polls `future` for connection `id` until it is done, the
+    /// connection's deadline passes or (if `watch_closing`) the listeners
+    /// close.
+    async fn wait<F: Future>(&self, id: u32, watch_closing: bool, future: F) -> Waited<F::Output> {
+        let mut future = std::pin::pin!(future);
+        poll_fn(|cx| {
+            {
+                let mut conns = self.conns.borrow_mut();
+                let entry = &mut conns.entries[id as usize];
+                if entry.expired {
+                    entry.expired = false;
+                    return Poll::Ready(Waited::Expired);
+                }
+                if watch_closing && self.stop.get() >= CLOSING {
+                    return Poll::Ready(Waited::Closing);
+                }
+                if !entry.waker.as_ref().is_some_and(|w| w.will_wake(cx.waker())) {
+                    entry.waker = Some(cx.waker().clone());
+                }
+            }
+            future.as_mut().poll(cx).map(Waited::Done)
+        })
+        .await
+    }
+
+    /// What another thread sent for connection `id`.
+    async fn delivery(&self, id: u32) -> Delivered {
+        poll_fn(|cx| {
+            let mut conns = self.conns.borrow_mut();
+            let entry = &mut conns.entries[id as usize];
+            match entry.delivered.take() {
+                Some(delivered) => Poll::Ready(delivered),
+                None => {
+                    if !entry.waker.as_ref().is_some_and(|w| w.will_wake(cx.waker())) {
+                        entry.waker = Some(cx.waker().clone());
+                    }
+                    Poll::Pending
+                }
+            }
+        })
+        .await
+    }
+
+    fn deliver(&self, token: u64, delivered: Delivered) {
+        let (id, generation) = ((token >> 32) as usize, token as u32);
+        let mut conns = self.conns.borrow_mut();
+        // A connection that went away meanwhile: the reply is dropped.
+        if let Some(entry) = conns.entries.get_mut(id) {
+            if entry.used && entry.generation == generation {
+                entry.delivered = Some(delivered);
+                if let Some(waker) = &entry.waker {
+                    waker.wake_by_ref();
+                }
+            }
+        }
+    }
+
+    /// The thread's loop body: what other threads put into its rings, and
+    /// the server's state. Called by the root future when it is woken and
+    /// after every inline run.
+    fn dispatch(&self) {
+        let state = self.shared.stop_flag.load(Ordering::SeqCst);
+        if state != self.stop.get() {
+            self.stop.set(state);
+            for entry in &self.conns.borrow().entries {
+                if let Some(waker) = &entry.waker {
+                    waker.wake_by_ref();
+                }
+            }
+            for waker in self.accept_wakers.borrow().iter().flatten() {
+                waker.wake_by_ref();
+            }
+        }
+        while let Some((token, outcome)) = self.from_node.pop() {
+            self.node_in_flight.set(self.node_in_flight.get().saturating_sub(1));
+            self.deliver(token, Delivered::Node(outcome));
+        }
+        for from in &self.from_workers {
+            while let Some(done) = from.pop() {
+                self.deliver(done.token, Delivered::Worker(done));
+            }
+        }
+        if state == RUNNING {
+            while let Some(accepted) = self.accept.pop() {
+                self.adopt(accepted);
+            }
+        } else {
+            // Handed over while the listeners were closing: closed.
+            while self.accept.pop().is_some() {}
+        }
+    }
+
+    /// A connection the acceptor handed over becomes a task of this
+    /// thread.
+    fn adopt(&self, accepted: Accepted) {
+        let Some(svc) = self.this.upgrade() else {
+            return;
+        };
+        match accepted {
+            Accepted::Tcp(stream, addr, secure) => {
+                let Ok(stream) = tokio::net::TcpStream::from_std(stream) else {
+                    return;
+                };
+                svc.clone().adopt_tcp(stream, addr, secure);
+            }
+            Accepted::Local(stream, name) => {
+                let Ok(stream) = tokio::net::UnixStream::from_std(stream) else {
+                    return;
+                };
+                let peer = Peer {
+                    endpoint: Some(SocketEndpoint::LocalEndpoint(LocalEndpoint { path: name.into() })),
+                    secure: false,
+                };
+                tokio::task::spawn_local(session(svc, Box::new(stream), peer));
+            }
+        }
+    }
+
+    fn adopt_tcp(self: Rc<Self>, stream: tokio::net::TcpStream, addr: SocketAddr, secure: bool) {
+        let peer = Peer {
+            endpoint: Some(tcp_endpoint(addr)),
+            secure,
+        };
+        if secure {
+            tokio::task::spawn_local(async move {
+                let Some(tls) = self.shared.tls.clone() else { return };
+                let Ok(stream) = tls.accept(stream).await else { return };
+                session(self, stream, peer).await;
+            });
+        } else {
+            tokio::task::spawn_local(session(self, Box::new(stream), peer));
+        }
+    }
+
+    /// The thread's timer: connections whose idle deadline passed.
+    fn tick(&self) {
+        let now = now_ms();
+        let mut conns = self.conns.borrow_mut();
+        let conns = &mut *conns;
+        for (deadline, entry) in conns.deadlines.iter_mut().zip(conns.entries.iter_mut()) {
+            if *deadline != 0 && *deadline <= now {
+                *deadline = 0;
+                entry.expired = true;
+                if let Some(waker) = &entry.waker {
+                    waker.wake_by_ref();
+                }
+            }
+        }
+        if let Some(exec) = &self.exec {
+            // Nothing ran since the last tick but one: let go of the head.
+            exec.idle();
+        }
+    }
+
+    fn take_buffer(&self) -> Vec<u8> {
+        self.pool
+            .borrow_mut()
+            .pop()
+            .unwrap_or_else(|| Vec::with_capacity(READ_CHUNK))
+    }
+
+    /// A connection that has nothing in its buffer gives it back.
+    fn give_back(&self, reader: &mut parser::Reader) {
+        if reader.buffer_capacity() > self.shared.config.idle_buffer {
+            if let Some(buffer) = reader.release_buffer() {
+                let mut pool = self.pool.borrow_mut();
+                if buffer.capacity() <= POOL_BUFFER_MAX && pool.len() < POOL_BUFFERS {
+                    pool.push(buffer);
+                }
+            }
+        }
+    }
+
+    /// Reads into the connection's buffer, which is the pool's until bytes
+    /// arrive.
+    fn poll_fill(
+        &self,
+        stream: &mut BoxStream,
+        reader: &mut parser::Reader,
+        cx: &mut Context<'_>,
+    ) -> Poll<std::io::Result<usize>> {
+        if reader.buffer_capacity() == 0 {
+            reader.install_buffer(self.take_buffer());
+        }
+        let result = {
+            let buffer = reader.buffer();
+            if buffer.capacity() - buffer.len() < READ_CHUNK / 4 {
+                buffer.reserve(READ_CHUNK);
+            }
+            let read = stream.read_buf(buffer);
+            std::pin::pin!(read).poll(cx)
+        };
+        if result.is_pending() {
+            self.give_back(reader);
+        }
+        result
+    }
+
+    /// Hands a query to a worker, or gives it back if every worker's ring
+    /// is full. (The error is the query itself, moved, not copied: the
+    /// caller answers `503` with it.)
+    #[allow(clippy::result_large_err)]
+    fn push_worker(&self, mut item: WorkItem) -> Result<(), WorkItem> {
+        let n = self.to_workers.len();
+        for _ in 0..n {
+            let at = self.next_worker.get() % n;
+            self.next_worker.set(at + 1);
+            let (ring, worker) = &self.to_workers[at];
+            match ring.push(item) {
+                Ok(()) => {
+                    worker.wake();
+                    return Ok(());
+                }
+                Err(back) => item = back,
+            }
+        }
+        Err(item)
+    }
+
+    /// The request goes to the node thread, as every request did before
+    /// phase 2. `None`: the connection is to be dropped.
+    async fn to_node(&self, id: u32, request: Request, peer: &Peer) -> Option<Outcome> {
+        if self.node_in_flight.get() >= self.shared.config.node_queue.max(1) {
+            bump(&self.stats().busy, 1);
+            return Some(Outcome::Response(busy_reply(&self.shared.limits, &request, peer)));
+        }
+        self.node_in_flight.set(self.node_in_flight.get() + 1);
+        let token = self.token(id);
+        let thread = self.me.index;
+        let job_peer = peer.clone();
+        let posted = self.shared.executor.post(Box::new(move |node| {
+            let reply = node.thread_reply(thread, token);
+            handle_request(node, Rc::new(request), job_peer, reply);
+        }));
+        if !posted {
+            return None;
+        }
+        match self.delivery(id).await {
+            Delivered::Node(outcome) => outcome,
+            Delivered::Worker(_) => None,
+        }
+    }
+
+    /// Serves one request: here, on a worker, or on the node thread.
+    async fn serve(&self, id: u32, request: Request, peer: &Peer) -> Option<Outcome> {
+        let limits = &self.shared.limits;
+        let Some(exec) = &self.exec else {
+            return self.to_node(id, request, peer).await;
+        };
+        if is_node_request(&request) {
+            bump(&self.stats().to_node, 1);
+            return self.to_node(id, request, peer).await;
+        }
+        let inline_budget = self.shared.config.inline_budget;
+        let hint = budget_hint(&request);
+        let mut request = request;
+        if hint.is_none_or(|hint| hint <= inline_budget) {
+            let shared_request = Rc::new(request);
+            let started = std::time::Instant::now();
+            let ran = exec.run(
+                shared_request.clone(),
+                peer.clone(),
+                Some(hint.unwrap_or(inline_budget)),
+                hint.is_some(),
+            );
+            let ns = started.elapsed().as_nanos() as u64;
+            let stats = self.stats();
+            stats.ran(ns);
+            if ns > self.overrun_ns {
+                bump(&stats.overruns, 1);
+            }
+            exec.mirror(stats);
+            // Back at the loop: what arrived while the query ran.
+            self.dispatch();
+            // The run's contexts are gone: the request is this task's
+            // alone again.
+            let unshare = |rc: Rc<Request>| Rc::try_unwrap(rc).unwrap_or_else(|rc| (*rc).clone());
+            match ran {
+                Ran::Reply(response) => return Some(Outcome::Response(response)),
+                Ran::NeedsNode => {
+                    bump(&stats.needs_node, 1);
+                    return self.to_node(id, unshare(shared_request), peer).await;
+                }
+                Ran::Elsewhere => {
+                    bump(&stats.module_misses, 1);
+                    request = unshare(shared_request);
+                }
+                Ran::TimedOut(produced) => {
+                    if hint.is_some() {
+                        bump(&stats.timeouts, 1);
+                        return Some(Outcome::Response(timeout_reply(limits, &shared_request, peer, produced)));
+                    }
+                    // No hint: the query may simply be a long one. It runs
+                    // again, from the start, where long queries run.
+                    bump(&stats.restarts, 1);
+                    request = unshare(shared_request);
+                }
+            }
+        }
+        if self.to_workers.is_empty() {
+            // No workers: long queries run on the node thread.
+            return self.to_node(id, request, peer).await;
+        }
+        let item = WorkItem {
+            token: self.token(id),
+            req: request,
+            peer: peer.clone(),
+            limit: worker_limit(limits, hint),
+        };
+        if let Err(item) = self.push_worker(item) {
+            bump(&self.stats().busy, 1);
+            return Some(Outcome::Response(busy_reply(limits, &item.req, peer)));
+        }
+        bump(&self.stats().to_worker, 1);
+        let Delivered::Worker(done) = self.delivery(id).await else {
+            return None;
+        };
+        match done.ran {
+            RanSend::Reply(response) => Some(Outcome::Response(response)),
+            RanSend::TimedOut(produced) => {
+                bump(&self.stats().timeouts, 1);
+                Some(Outcome::Response(timeout_reply(limits, &done.req, peer, produced)))
+            }
+            RanSend::NeedsNode | RanSend::Failed => {
+                bump(&self.stats().needs_node, 1);
+                self.to_node(id, done.req, peer).await
+            }
+        }
+    }
+}
+
+/// One service thread.
+fn service_thread(start: ThreadStart) {
+    let ThreadStart {
+        runtime,
+        me,
+        shared,
+        accept,
+        from_node,
+        to_workers,
+        from_workers,
+        listeners,
+        clock,
+    } = start;
+    let exec = match (&shared.config.local, &clock) {
+        (Some(local), Some(clock)) => {
+            // With workers, a module is loaded there and not here: this
+            // thread is not away from its loop for a load.
+            let loads_modules = to_workers.is_empty();
+            match LocalExec::new(local, shared.limits.clone(), clock, me.index as u32 + 1, loads_modules) {
+                Ok(exec) => {
+                    let _ = me.budget.set(exec.budget().clone());
+                    Some(exec)
+                }
+                Err(e) => {
+                    // The thread serves all the same: through the node
+                    // thread.
+                    (local.logger)(
+                        crate::node::Level::Error,
+                        &format!("service thread {}: {e}; its requests go to the node thread", me.index),
+                    );
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
+    let config = &shared.config;
+    let overrun_ns = (config.inline_budget + 2 * config.clock_tick()).as_nanos() as u64;
+    let svc = Rc::new_cyclic(|this| Svc {
+        shared: shared.clone(),
+        me,
+        exec,
+        conns: RefCell::new(Conns::default()),
+        stop: Cell::new(RUNNING),
+        accept,
+        from_node,
+        to_workers,
+        from_workers,
+        next_worker: Cell::new(0),
+        node_in_flight: Cell::new(0),
+        pool: RefCell::new(Vec::new()),
+        accept_wakers: RefCell::new(Vec::new()),
+        overrun_ns,
+        this: this.clone(),
+    });
+    let local = tokio::task::LocalSet::new();
+    local.block_on(&runtime, async {
+        for (at, (listener, secure)) in listeners.into_iter().enumerate() {
+            svc.accept_wakers.borrow_mut().push(None);
+            tokio::task::spawn_local(accept_own(svc.clone(), at, listener, secure));
+        }
+        let mut timer = tokio::time::interval(TICK);
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        poll_fn(|cx| {
+            // First: whatever is pushed after this is seen by a wake.
+            svc.me.waker.register(cx.waker());
+            svc.dispatch();
+            if svc.stop.get() == STOPPED {
+                return Poll::Ready(());
+            }
+            while timer.poll_tick(cx).is_ready() {
+                svc.tick();
+            }
+            Poll::Pending
+        })
+        .await;
+    });
+    // Every connection of the thread is dropped with its tasks.
+    drop(local);
+    drop(runtime);
+    if let Some(exec) = &svc.exec {
+        exec.shutdown();
+    }
+}
+
+/// A service thread's own listener (`SO_REUSEPORT`).
+async fn accept_own(svc: Rc<Svc>, at: usize, listener: std::net::TcpListener, secure: bool) {
+    let Ok(listener) = tokio::net::TcpListener::from_std(listener) else {
+        return;
+    };
+    loop {
+        let accepted = poll_fn(|cx| {
+            if svc.stop.get() >= CLOSING {
+                return Poll::Ready(None);
+            }
+            svc.accept_wakers.borrow_mut()[at] = Some(cx.waker().clone());
+            listener.poll_accept(cx).map(Some)
+        })
+        .await;
+        match accepted {
+            None => return,
+            Some(Ok((stream, addr))) => {
+                set_buffers(&stream, &svc.shared.config);
+                svc.clone().adopt_tcp(stream, addr, secure);
+            }
+            Some(Err(_)) => tokio::time::sleep(Duration::from_millis(10)).await,
+        }
+    }
+}
+
 /// One connection.
-async fn session(mut stream: BoxStream, peer: Peer, shared: Arc<Shared>) {
-    shared.stats.accepted.fetch_add(1, Ordering::Relaxed);
-    shared.stats.open.fetch_add(1, Ordering::Relaxed);
-    let _open = OpenGuard(shared.stats.clone());
-    let mut reader = parser::Reader::new(shared.limits.max_request_size);
-    let mut stop = shared.stop.clone();
-    let mut deadline = idle_deadline(&shared.limits);
+async fn session(svc: Rc<Svc>, mut stream: BoxStream, peer: Peer) {
+    let limits = svc.shared.limits.clone();
+    bump(&svc.stats().accepted, 1);
+    let conn = Conn::new(&svc);
+    let id = conn.id;
+    let mut reader = parser::Reader::new(limits.max_request_size);
+    svc.set_deadline(id, idle_deadline(&limits));
 
     loop {
         // Read one request.
         let request = loop {
             match reader.next_request() {
-                Ok(Some(request)) => break Box::new(request),
+                Ok(Some(request)) => break request,
                 Ok(None) => {}
                 Err(_) => {
                     // "read: <reason>", close_on_error: no reply.
-                    shared.stats.refused.fetch_add(1, Ordering::Relaxed);
+                    bump(&svc.stats().refused, 1);
                     return;
                 }
             }
-            if *stop.borrow() == CLOSING && reader.is_idle() {
+            let closing = svc.stop.get() >= CLOSING;
+            if closing && reader.is_idle() {
                 // Nothing is owed on this connection.
                 return graceful_close(stream).await;
             }
-            let buf = reader.buffer();
-            buf.reserve(16384);
-            tokio::select! {
-                read = stream.read_buf(buf) => match read {
-                    // The peer closed (end_of_stream: do_close) or the
-                    // read failed (close_on_error).
-                    Ok(0) => return graceful_close(stream).await,
-                    Err(_) => return,
-                    Ok(_) => {}
-                },
-                _ = until(deadline) => {
+            let filled = svc
+                .wait(id, !closing, poll_fn(|cx| svc.poll_fill(&mut stream, &mut reader, cx)))
+                .await;
+            match filled {
+                // The peer closed (end_of_stream: do_close) or the read
+                // failed (close_on_error).
+                Waited::Done(Ok(0)) => return graceful_close(stream).await,
+                Waited::Done(Err(_)) => return,
+                Waited::Done(Ok(_)) => {}
+                Waited::Expired => {
                     // "Idle connection closed"
-                    shared.stats.idle_closed.fetch_add(1, Ordering::Relaxed);
+                    bump(&svc.stats().idle_closed, 1);
                     return;
                 }
-                changed = stop.changed() => {
-                    // Closing: finish what is owed (looked at above).
-                    if changed.is_err() || *stop.borrow() == STOPPED {
-                        return;
-                    }
-                }
+                // Closing: finish what is owed (looked at above).
+                Waited::Closing => {}
             }
         };
-        shared.stats.requests.fetch_add(1, Ordering::Relaxed);
+        bump(&svc.stats().requests, 1);
+        // The buffer goes back unless the client pipelined.
+        svc.give_back(&mut reader);
 
         // Serve it. The idle timer does not run meanwhile.
-        let (tx, rx) = oneshot::channel::<Outcome>();
-        let job_peer = peer.clone();
-        let posted = shared.executor.post(Box::new(move |node| {
-            handle_request(
-                node,
-                *request,
-                job_peer,
-                Box::new(move |outcome| {
-                    let _ = tx.send(outcome);
-                }),
-            )
-        }));
-        if !posted {
+        svc.set_deadline(id, 0);
+        let Some(outcome) = svc.serve(id, request, &peer).await else {
+            // The node dropped the request (it is stopping).
             return;
-        }
-        let outcome = tokio::select! {
-            outcome = rx => match outcome {
-                Ok(outcome) => outcome,
-                // The node dropped the request (it is stopping).
-                Err(_) => return,
-            },
-            _ = stopped(&mut stop, STOPPED) => return,
         };
 
         match outcome {
             Outcome::Response(response) => {
-                deadline = idle_deadline(&shared.limits);
-                if !write_response(&mut stream, &response, deadline).await {
+                svc.set_deadline(id, idle_deadline(&limits));
+                let bytes = response.serialize();
+                let written = svc
+                    .wait(id, false, async {
+                        stream.write_all(&bytes).await?;
+                        stream.flush().await
+                    })
+                    .await;
+                if !matches!(written, Waited::Done(Ok(()))) {
                     return;
                 }
                 if !response.keep_alive {
                     return graceful_close(stream).await;
                 }
-                deadline = idle_deadline(&shared.limits);
+                svc.set_deadline(id, idle_deadline(&limits));
             }
             Outcome::Upgrade { response, link } => {
                 let mut bytes = response.serialize_head_only();
@@ -528,27 +1450,37 @@ async fn session(mut stream: BoxStream, peer: Peer, shared: Arc<Shared>) {
                 bytes.extend_from_slice(b"\r\n");
                 if stream.write_all(&bytes).await.is_err() || stream.flush().await.is_err() {
                     let key = link.key;
-                    shared.executor.post(Box::new(move |node| websocket::on_closed(node, key)));
+                    svc.shared
+                        .executor
+                        .post(Box::new(move |node| websocket::on_closed(node, key)));
                     return;
                 }
-                return websocket_session(stream, reader.into_rest(), link, shared, Role::Server).await;
+                // The WebSocket is a task of its own, and this one ends:
+                // what a request's connection keeps (the reader, the
+                // handshake reply) is not kept by every idle WebSocket.
+                // The connection stays counted as open.
+                drop(bytes);
+                // (The entry's waker is this task's; kept, it would keep
+                // the task's memory after the task has ended.)
+                svc.conns.borrow_mut().entries[id as usize].waker = None;
+                let rest = reader.into_rest();
+                let shared = svc.shared.clone();
+                tokio::task::spawn_local(async move {
+                    let _conn = conn;
+                    websocket_session(stream, rest, link, shared, Role::Server).await;
+                });
+                return;
             }
         }
     }
 }
 
-/// Writes a reply within the idle timeout. `false`: the connection is to
-/// be dropped.
-async fn write_response(stream: &mut BoxStream, response: &Response, deadline: Option<Instant>) -> bool {
-    let bytes = response.serialize();
-    tokio::select! {
-        written = async {
-            stream.write_all(&bytes).await?;
-            stream.flush().await
-        } => written.is_ok(),
-        _ = until(deadline) => false,
-    }
-}
+/// The least a WebSocket's read buffer is: a frame header and a small
+/// message without growing.
+const WS_READ_BUFFER_MIN: usize = 256;
+/// How much a WebSocket collects before it writes (the library's default
+/// is 128 KiB; nothing is allocated for it until something is written).
+const WS_WRITE_BUFFER: usize = 16 * 1024;
 
 /// The connection after a `101` (`WebSocketImpl::readLoop` / `writeLoop`).
 /// `role`: `Server` for a connection this node accepted, `Client` for one
@@ -566,6 +1498,14 @@ pub(crate) async fn websocket_session(
     let mut config = WebSocketConfig::default();
     config.max_message_size = Some(16 * 1024 * 1024);
     config.max_frame_size = Some(16 * 1024 * 1024);
+    // The library's default is a 128 KiB read buffer for every socket,
+    // allocated when the socket is made and kept (measured: 110 kB of an
+    // idle WebSocket's 112 kB). A frame larger than the buffer grows it by
+    // what the frame needs, so the size only decides how much an idle
+    // socket holds: `connection-idle-buffer`, and at least one small
+    // frame.
+    config.read_buffer_size = shared.config.idle_buffer.max(WS_READ_BUFFER_MIN);
+    config.write_buffer_size = WS_WRITE_BUFFER;
     let mut ws =
         WebSocketStream::from_partially_read(stream, leftover, role, Some(config)).await;
     post(Box::new(move |node| websocket::on_ready(node, key)));
@@ -585,7 +1525,7 @@ pub(crate) async fn websocket_session(
             while let Some(Ok(_)) = ws.next().await {}
         })
         .await;
-        teardown(ws).await;
+        Box::pin(teardown(ws)).await;
     }
     // Beast's `teardown` after the close handshake: this side's half of
     // the connection is shut down and the peer's end of stream is waited
@@ -637,7 +1577,7 @@ pub(crate) async fn websocket_session(
                 }
                 writing = Some(written);
             } else if draining {
-                close(&mut ws).await;
+                Box::pin(close(&mut ws)).await;
                 return;
             }
         }
@@ -663,7 +1603,7 @@ pub(crate) async fn websocket_session(
                 Poll::Pending
             }) => step,
             _ = stopped(&mut stop, CLOSING) => {
-                close(&mut ws).await;
+                Box::pin(close(&mut ws)).await;
                 break;
             }
         };
@@ -719,7 +1659,7 @@ pub(crate) async fn websocket_session(
                         while let Some(Ok(_)) = ws.next().await {}
                     })
                     .await;
-                    teardown(&mut ws).await;
+                    Box::pin(teardown(&mut ws)).await;
                     break;
                 }
                 // What the peer sent is not the protocol, or is over the

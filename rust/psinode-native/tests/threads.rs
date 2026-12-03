@@ -130,48 +130,112 @@ fn threads_read_the_head_and_the_node_local_databases_while_the_writer_publishes
 }
 
 #[test]
-fn a_thread_that_is_not_the_writer_cannot_write() {
+fn what_a_thread_that_is_not_the_writer_writes_stays_in_the_thread() {
+    use psinode_native::db::NEEDS_NODE_THREAD;
     let scratch = Scratch::new("threads-refuse");
     let shared = SharedDatabase::open(&scratch.join("node"), &config(), OpenMode::CreateNew).unwrap();
     let writer = shared.create_writer();
     publish(&shared, &writer, 1);
     let share = shared.share();
+    let head_before = shared.head_version();
     std::thread::spawn(move || {
         const REFUSED: &str = "this session only reads: the store is written by the thread that opened it";
         let shared = share.attach().unwrap();
         let session = shared.create_writer();
         assert!(session.is_detached());
-        // The head cannot be moved, a revision cannot be written, a
-        // node-local row cannot be put.
+        // The head cannot be moved.
         let head = shared.get_head();
         assert_eq!(message(shared.set_head(&session, head.clone())), REFUSED);
+        // A node-local row cannot be put: that is the node thread's, and
+        // the handle says so.
+        assert!(!shared.needs_node());
         assert_eq!(
             message(shared.kv_put_subjective(&session, DbId::Subjective, b"x", b"y")),
-            REFUSED
+            NEEDS_NODE_THREAD
         );
-        let db = Database::new(shared.clone(), head);
+        assert!(shared.needs_node());
+        shared.clear_needs_node();
+
+        // The row of one of the thread's own sockets stays in the thread:
+        // it reads it, nobody else does.
+        let socket_key = psio::to_key(&psibase::socket_key(1 << 20));
+        shared
+            .kv_put_subjective(&session, DbId::NativeSession, &socket_key, b"row")
+            .unwrap();
+        assert!(!shared.needs_node());
+        assert_eq!(
+            shared.kv_get_subjective(&session, DbId::NativeSession, &socket_key).unwrap().as_deref(),
+            Some(&b"row"[..])
+        );
+
+        let db = Database::new(shared.clone(), head.clone());
         let write = db.start_write(session.clone()).unwrap();
-        assert_eq!(message(db.kv_put_raw(DbId::Service, b"x", b"y")), REFUSED);
-        // It reads through the same session.
+        assert_eq!(db.kv_get_raw(DbId::NativeSession, &socket_key).unwrap().as_deref(), Some(&b"row"[..]));
+        // A change of the chain's state is kept aside, as on any thread,
+        // and read back through the session; it is dropped with it.
+        db.kv_put_raw(DbId::Service, b"x", b"y").unwrap();
+        assert_eq!(db.kv_get_raw(DbId::Service, b"x").unwrap().as_deref(), Some(&b"y"[..]));
         assert_eq!(number(db.kv_get_raw(DbId::Service, b"n").unwrap()), 1);
-        // A section that writes nothing is fine, and takes no lock (the
-        // writer's sections go on); one that writes is refused at the write.
+        // Making trees of it is the writer's.
+        assert_eq!(message(db.get_modified_revision().map(|_| ())), NEEDS_NODE_THREAD);
+        assert!(shared.needs_node());
+        shared.clear_needs_node();
+
+        // `temporary` is the context's: written and read here, with the
+        // nesting of sections, and never in the store.
+        db.kv_put_raw(DbId::Temporary, b"t0", b"0").unwrap();
         db.checkout_subjective().unwrap();
         assert_eq!(number(db.kv_get_raw(DbId::Subjective, b"n").unwrap()), 1);
-        assert!(db.commit_subjective().unwrap());
+        db.kv_put_raw(DbId::Temporary, b"t1", b"1").unwrap();
         db.checkout_subjective().unwrap();
-        assert_eq!(message(db.kv_put_raw(DbId::Subjective, b"x", b"y")), REFUSED);
+        db.kv_put_raw(DbId::Temporary, b"t2", b"2").unwrap();
+        db.kv_remove_raw(DbId::Temporary, b"t0").unwrap();
+        assert_eq!(db.kv_get_raw(DbId::Temporary, b"t0").unwrap(), None);
+        db.abort_subjective().unwrap();
+        assert_eq!(db.kv_get_raw(DbId::Temporary, b"t2").unwrap(), None);
+        assert_eq!(db.kv_get_raw(DbId::Temporary, b"t0").unwrap().as_deref(), Some(&b"0"[..]));
+        assert!(db.commit_subjective().unwrap());
+        assert_eq!(db.kv_get_raw(DbId::Temporary, b"t1").unwrap().as_deref(), Some(&b"1"[..]));
+        // A section that is abandoned takes its rows with it.
+        db.checkout_subjective().unwrap();
+        db.kv_put_raw(DbId::Temporary, b"t3", b"3").unwrap();
+        db.abort_subjective().unwrap();
+        assert_eq!(db.kv_get_raw(DbId::Temporary, b"t3").unwrap(), None);
+        assert!(!shared.needs_node());
+
+        // A section that writes a node-local row fails at the write and
+        // marks the run; no lock was taken for any of these sections.
+        db.checkout_subjective().unwrap();
+        assert_eq!(message(db.kv_put_raw(DbId::Subjective, b"x", b"y")), NEEDS_NODE_THREAD);
+        assert!(shared.needs_node());
         db.abort_subjective().unwrap();
         assert_eq!(shared.subjective_stats().locked_sections, 0);
+        assert_eq!(shared.subjective_stats().published_sections, 0);
+        assert_eq!(shared.subjective_stats().direct_writes, 0);
         drop(write);
+        shared
+            .kv_remove_subjective(&session, DbId::NativeSession, &socket_key)
+            .unwrap();
+        assert_eq!(shared.kv_get_subjective(&session, DbId::NativeSession, &socket_key).unwrap(), None);
     })
     .join()
     .expect("the thread failed");
-    // Nothing of it reached the store.
+    // Nothing of it reached the store or any other thread: no node-local
+    // row, no socket row, no change of the chain's state, no publication.
     assert_eq!(
         shared.kv_get_subjective(&writer, DbId::Subjective, b"x").unwrap(),
         None
     );
+    let socket_key = psio::to_key(&psibase::socket_key(1 << 20));
+    assert_eq!(
+        shared.kv_get_subjective(&writer, DbId::NativeSession, &socket_key).unwrap(),
+        None
+    );
+    assert_eq!(shared.head_version(), head_before);
+    let db = Database::new(shared.clone(), shared.get_head());
+    let _read = db.start_read().unwrap();
+    assert_eq!(db.kv_get_raw(DbId::Service, b"x").unwrap(), None);
+    assert_eq!(shared.subjective_stats().published_sections, 0);
 }
 
 #[test]

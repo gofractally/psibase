@@ -24,8 +24,10 @@ pub mod init;
 pub mod message;
 pub mod node;
 pub mod parser;
+pub mod ring;
 pub mod send_request;
 pub mod server;
+pub mod threads;
 pub mod websocket;
 
 use handle_request::{proxy_service, HttpConfig};
@@ -87,17 +89,20 @@ pub fn start(
     node: Rc<Node>,
     listen: Vec<ListenSpec>,
     tls: Option<Arc<dyn TlsAcceptor>>,
+    threads: threads::ThreadsConfig,
 ) -> Result<Serving, String> {
     start_session(&node)?;
     let (executor, queue) = job_queue();
-    let server = Server::start(
+    let mut server = Server::start(
         ServerConfig {
             listen,
             limits: node.config.limits.clone(),
             tls,
+            threads,
         },
         Arc::new(executor.clone()),
     )?;
+    node.set_reply_ports(server.take_node_ports());
     node.set_client(server.client());
     node.config.status.borrow_mut().startup = false;
     Ok(Serving {
@@ -117,16 +122,19 @@ pub fn start_on(
     listen: Vec<ListenSpec>,
     tls: Option<Arc<dyn TlsAcceptor>>,
     executor: Arc<dyn node::Executor>,
+    threads: threads::ThreadsConfig,
 ) -> Result<Server, String> {
     start_session(node)?;
-    let server = Server::start(
+    let mut server = Server::start(
         ServerConfig {
             listen,
             limits: node.config.limits.clone(),
             tls,
+            threads,
         },
         executor,
     )?;
+    node.set_reply_ports(server.take_node_ports());
     node.set_client(server.client());
     node.config.status.borrow_mut().startup = false;
     Ok(server)
@@ -141,8 +149,9 @@ pub fn serve(
     options: Options,
     listen: Vec<ListenSpec>,
     tls: Option<Arc<dyn TlsAcceptor>>,
+    threads: threads::ThreadsConfig,
 ) -> Result<Serving, String> {
-    start(prepare(system, writer, options)?, listen, tls)
+    start(prepare(system, writer, options)?, listen, tls, threads)
 }
 
 /// `x-http::startSession` (`main.cpp:2362-2376`): runs after all callbacks

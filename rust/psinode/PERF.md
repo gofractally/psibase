@@ -311,3 +311,32 @@ rate is not comparable): 40 blocks in the 40 s window, block interval median
 1.001 s (0.978 to 1.022), 17,005 transfers accepted in 53 s, none failed. The
 numbers in the tables above are from before the fix and have not been
 measured again.
+
+## After T32 phase 2 (2026-12-03): queries off the node thread
+
+`psinode-rs` now serves read requests on `service-threads` service threads
+and query workers (`../psinode-http/NOTES.md`, "Phase 2 as built"); a
+pushed transaction still executes whole on the node thread. The same
+measurement, the two nodes alternating (`service-threads = 4`), is in
+"Phase 2: measured", section 6, with the table of the runs. In short:
+
+* **transfers per second: unchanged relative to the C++ node.** Rust 298,
+  332 and 428 a second against C++ 357, 422 and 594 in three pairs of runs
+  (ratios 0.83, 0.79, 0.72; it was 0.79), the last pair on a quiet machine
+  (load average 7 to 10); one more pair ran at a load average of 79 to 106
+  and both nodes dropped transactions as expired. The node thread is still
+  the one core this load saturates: phase 3 (the first execution of a
+  pushed transaction off the node thread) is what addresses it;
+* **read requests while the node takes transfers** (16 connections each):
+  `GET` 3,416 a second and GraphQL 2,428 with four service threads,
+  against the C++ node's 1,698 and 766, the Rust node taking 199 transfers
+  a second meanwhile against the C++ node's 260;
+* **read requests alone** (64 connections; the quieter of two series):
+  3,784 `GET`s a second with one service thread, 5,749 with two, 5,978
+  with four, fewer with eight: every thread that runs queries slows the
+  others through the instance pool's `mmap` and `mprotect` (the cost "Why
+  they differ" found for transfers, here in parallel). The C++ node's
+  four HTTP threads: 4,972 and 5,364. GraphQL: 1,505, 2,694 and 3,326
+  against about 1,500. (On the loaded machine: 2,144 and 3,146 `GET`s with
+  one and four threads against 2,353 and 3,825.);
+* block interval under each of these loads: 1.00 s, worst 1.04 s.

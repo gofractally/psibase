@@ -73,6 +73,10 @@ pub struct Http {
     server: Option<Server>,
     /// The status report as the loop last wrote it, for the status target.
     status: Rc<RefCell<String>>,
+    /// How requests are spread over threads (plan T32).
+    threads: psinode_http::threads::ThreadsConfig,
+    /// Every thread's counters, once the server has started.
+    thread_status: Rc<RefCell<Option<Arc<psinode_http::threads::ThreadsStatus>>>>,
     /// What the peer connections of the services tell the peer manager
     /// (`crate::peer_manager`): the `socketP2P` callback fills it.
     pub p2p_events: crate::peer_manager::Events,
@@ -147,22 +151,45 @@ impl Http {
                 format!("{{\"sockets\":{sockets},\"webSockets\":{websockets},\"clients\":{clients}}}").into_bytes()
             })
         }));
+        let thread_status: Rc<RefCell<Option<Arc<psinode_http::threads::ThreadsStatus>>>> =
+            Rc::new(RefCell::new(None));
         http.extra_get.push((THREADS_TARGET, {
+            let thread_status = thread_status.clone();
             Box::new(move |node: &HttpNode| {
                 let stats = node.system.shared_database.subjective_stats();
+                // The first members are the node thread's own (as before
+                // phase 2); `server` is every other thread's.
                 format!(
-                    "{{\"requests\":{},\"sections\":{},\"lockedSections\":{},\"publishedSections\":{},\"directWrites\":{},\"publicationsTaken\":{},\"headVersion\":{}}}",
+                    "{{\"requests\":{},\"sections\":{},\"lockedSections\":{},\"publishedSections\":{},\"directWrites\":{},\"publicationsTaken\":{},\"headVersion\":{},\"server\":{}}}",
                     node.requests.get(),
                     stats.sections,
                     stats.locked_sections,
                     stats.published_sections,
                     stats.direct_writes,
                     stats.publications,
-                    node.system.shared_database.head_version()
+                    node.system.shared_database.head_version(),
+                    thread_status.borrow().as_ref().map_or("null".to_string(), |s| s.json())
                 )
                 .into_bytes()
             })
         }));
+        let t = &settings.threads;
+        let threads = psinode_http::threads::ThreadsConfig {
+            service_threads: settings.service_threads,
+            query_workers: t.query_threads as usize,
+            inline_budget: std::time::Duration::from_micros(t.query_inline_budget_us.max(1)),
+            worker_queue: t.query_queue_size.max(1) as usize,
+            node_queue: t.node_queue_size.max(1) as usize,
+            idle_buffer: t.connection_idle_buffer as usize,
+            send_buffer: t.connection_send_buffer as usize,
+            recv_buffer: t.connection_recv_buffer as usize,
+            local: Some(psinode_http::threads::LocalConfig {
+                database: system.shared_database.share(),
+                artifacts: settings.artifacts.clone(),
+                cache_size: 128,
+                logger: Arc::new(log),
+            }),
+        };
         // C++ `node.chain().onSocketP2P(...)` (`main.cpp:2358`): a
         // WebSocket x-peers made a peer connection goes to the peer
         // manager.
@@ -192,6 +219,8 @@ impl Http {
             jobs,
             server: None,
             status,
+            threads,
+            thread_status,
             p2p_events,
             loan: hooks.loan.clone(),
         })
@@ -199,7 +228,19 @@ impl Http {
 
     /// `x-http::startSession`, then the listeners (`main.cpp:2356-2393`).
     pub fn start(&mut self) -> Result<(), String> {
-        let server = psinode_http::start_on(&self.node, self.listen.clone(), None, self.executor.clone())?;
+        let server = psinode_http::start_on(
+            &self.node,
+            self.listen.clone(),
+            None,
+            self.executor.clone(),
+            self.threads.clone(),
+        )?;
+        *self.thread_status.borrow_mut() = Some(server.status.clone());
+        let t = &self.threads;
+        log::info!(target: "psinode",
+            "HTTP: {} service thread(s), {} query thread(s), inline budget {} us, clock tick {} us, queues {} (query) and {} (node), connection buffers: idle {} B, SO_SNDBUF {} B, SO_RCVBUF {} B",
+            t.service_threads, t.query_workers, t.inline_budget.as_micros(), t.clock_tick().as_micros(),
+            t.worker_queue, t.node_queue, t.idle_buffer, t.send_buffer, t.recv_buffer);
         for bound in &server.bound {
             log::info!(target: "psinode", "Listening on {bound:?}");
         }

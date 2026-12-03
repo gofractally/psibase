@@ -747,6 +747,23 @@ plan T32:
 
 `psinode-http`'s notes ("Where a query runs") list what changes on its side.
 
+**Done (phase 2, 2026-12-03): 2, 3 and 4.** `service-threads` service
+threads hold the HTTP connections and run queries; `query-threads` query
+workers run the long ones; the node thread runs what needs it, as before
+(`../psinode-http/NOTES.md`, "Phase 2 as built"). In this binary:
+`http.rs` builds the `ThreadsConfig` from the options (`settings.rs`:
+`service_threads`, `threads`) with a `SharedDatabaseRef` of the node's
+store and the artifact directory, logs one line with every value at
+start, and adds every thread's counters to `/native/admin/rs/threads`
+(member `server`: per thread requests, runs and their time histogram, the
+longest run, restarts, timeouts, `503`s, what went to a worker or to the
+node thread, and what the thread did to the node-local databases). The
+status report is written once before the listeners start (a request no
+longer waits for the loop's first turn). Threads of a node with HTTP now:
+the node thread, two link workers, `http-0..n`, `query-0..m`,
+`http-accept` (not on Linux with only TCP listeners), `budget-clock`, the
+watchdog's, the storage engine's compactor.
+
 ### Adding a subsystem to the loop
 
 `run.rs` has the loop once; what runs beside it is a list.

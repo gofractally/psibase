@@ -321,6 +321,10 @@ async fn event_loop(
     // `Subsystem`: the loop runs its jobs and gives it a turn after every
     // event.
     if let Some(http) = &mut http {
+        // The status report exists before the first request can ask for
+        // it (plan T32: a request no longer waits for the loop's first
+        // turn before it is read).
+        http.set_status(Status::of(node).json());
         http.start()?;
     }
     let mut http_wake: Option<std::time::Instant> = Some(std::time::Instant::now());

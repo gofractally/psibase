@@ -370,7 +370,19 @@ struct Local {
     session: storage::WriteSession,
     writer: bool,
     stats: Cell<SubjectiveStats>,
+    /// On a thread that is not the writer: what this thread ran needs the
+    /// node thread (it wrote a node-local row, named a socket of another
+    /// thread, opened a connection). See [`SharedDatabase::needs_node`].
+    needs_node: Cell<bool>,
+    /// On a thread that is not the writer: the rows of `nativeSession` that
+    /// are this thread's own (the rows of the sockets of the requests it is
+    /// serving). Read merged over what is published, on this thread only.
+    thread_rows: RefCell<Delta>,
+    thread_row_count: Cell<usize>,
 }
+
+/// The text of the failure of something only the node thread can do.
+pub const NEEDS_NODE_THREAD: &str = "needs the node thread";
 
 impl Local {
     fn new(imp: &SharedDatabaseImpl, session: storage::WriteSession, writer: bool) -> Result<Local> {
@@ -381,6 +393,9 @@ impl Local {
             session,
             writer,
             stats: Cell::new(SubjectiveStats::default()),
+            needs_node: Cell::new(false),
+            thread_rows: RefCell::new(Delta::new()),
+            thread_row_count: Cell::new(0),
         })
     }
     fn count(&self, f: impl FnOnce(&mut SubjectiveStats)) {
@@ -576,6 +591,28 @@ impl SharedDatabase {
     /// Whether this is the handle of the thread that writes the store.
     pub fn is_writer(&self) -> bool {
         self.local.writer
+    }
+    /// On a thread that is not the writer: whether something this thread
+    /// ran since [`SharedDatabase::clear_needs_node`] could only be done by
+    /// the node thread. Whatever ran failed at that point (with
+    /// [`NEEDS_NODE_THREAD`]) and nothing of it left the thread; the caller
+    /// gives the whole request to the node thread.
+    pub fn needs_node(&self) -> bool {
+        self.local.needs_node.get()
+    }
+    pub fn clear_needs_node(&self) {
+        self.local.needs_node.set(false);
+    }
+    /// Says that what is running needs the node thread, and gives the
+    /// error to fail it with.
+    pub fn set_needs_node(&self) -> Error {
+        self.local.needs_node.set(true);
+        Error::Message(NEEDS_NODE_THREAD.to_string())
+    }
+    /// Drops this thread's own rows (after a request that was abandoned).
+    pub fn clear_thread_rows(&self) {
+        self.local.thread_rows.borrow_mut().clear();
+        self.local.thread_row_count.set(0);
     }
     /// What this thread did with the node-local databases so far.
     pub fn subjective_stats(&self) -> SubjectiveStats {
@@ -831,6 +868,15 @@ impl SharedDatabase {
     ) -> Result<Option<Vec<u8>>> {
         self.imp.owns(reader)?;
         let root = self.get_native_subjective(db);
+        if !self.local.writer && db == DbId::NativeSession {
+            let rows = self.local.thread_rows.borrow();
+            if !rows.empty() {
+                let mut value = Vec::new();
+                return Ok(reader
+                    .get_through(&root, &rows, key, Some(&mut value))?
+                    .then_some(value));
+            }
+        }
         Ok(reader.get(&root, key)?)
     }
     /// Several puts and removes of native rows published together: the write
@@ -846,6 +892,33 @@ impl SharedDatabase {
         imp.owns(writer)?;
         check(is_independent(db), "not a node-local database")?;
         if writes.is_empty() {
+            return Ok(());
+        }
+        if !self.local.writer {
+            // A thread that is not the writer: the rows of its own sockets
+            // stay in the thread; anything else is the node thread's.
+            let socket_prefix = psio::to_key(&psibase::socket_prefix());
+            if db != DbId::NativeSession || writes.iter().any(|w| !w.key.starts_with(&socket_prefix)) {
+                return Err(self.set_needs_node());
+            }
+            let mut rows = self.local.thread_rows.borrow_mut();
+            let mut count = self.local.thread_row_count.get();
+            for w in writes {
+                match &w.value {
+                    Some(value) => {
+                        rows.put(&w.key, value)?;
+                        count += 1;
+                    }
+                    None => {
+                        rows.erase(&w.key);
+                        count = count.saturating_sub(1);
+                    }
+                }
+            }
+            if count == 0 {
+                rows.clear();
+            }
+            self.local.thread_row_count.set(count);
             return Ok(());
         }
         writer.require_writable()?;
@@ -946,6 +1019,9 @@ struct SubjectiveRevision {
     socket_change_pos: usize,
     db: IndependentRevision,
     temporary_db: DbPtr,
+    /// On a thread that is not the writer: where `temp_pending` was when
+    /// this level was opened.
+    temp_mark: Mark,
 }
 
 /// A nested session is a mark in each set of changes plus the trees as they
@@ -977,6 +1053,13 @@ struct DatabaseImpl {
     frames: Vec<Frame>,
 
     temporary_db: DbPtr,
+    // On a thread that is not the writer (`detached`) nothing can be written
+    // to the store, not even a tree no root refers to. There `temporary`
+    // is these changes over an empty tree, with a mark per section level
+    // (`SubjectiveRevision::temp_mark`), and a write of a node-local row
+    // fails with NEEDS_NODE_THREAD.
+    detached: bool,
+    temp_pending: Delta,
     // A section's hold on the write lock of the node-local databases.
     subjective_locked: bool,
     // Something was written, so there is something to publish.
@@ -1064,7 +1147,20 @@ impl DatabaseImpl {
         }
     }
 
+    /// This thread's own rows of `db`, if it has any (a thread that is not
+    /// the writer; `nativeSession`).
+    fn thread_rows(&self, db: DbId) -> Option<std::cell::Ref<'_, Delta>> {
+        if !self.detached || db != DbId::NativeSession {
+            return None;
+        }
+        let rows = self.shared.local.thread_rows.borrow();
+        (!rows.empty()).then_some(rows)
+    }
+
     fn pending_for(&self, db: DbId) -> Option<&Delta> {
+        if self.detached && db == DbId::Temporary {
+            return (!self.temp_pending.empty()).then_some(&self.temp_pending);
+        }
         if !self.writing || !kept_aside(db) {
             return None;
         }
@@ -1096,6 +1192,10 @@ impl DatabaseImpl {
     // nested session. Meant for once per block (or per snapshot batch), not
     // once per transaction.
     fn fold(&mut self, all: bool) -> Result<()> {
+        if self.detached && self.pending.iter().any(|changes| !changes.empty()) {
+            // Trees are made by the writer: the node thread's.
+            return Err(self.shared.set_needs_node());
+        }
         let session = self.write_session()?.clone();
         for i in 0..NUM_CHAIN_DATABASES {
             if self.pending[i].empty() || (self.deferred[i] && !all) {
@@ -1279,11 +1379,15 @@ impl DatabaseImpl {
                 socket_change_pos: 0,
                 db: self.shared.get_subjective(),
                 temporary_db: self.temporary_db.clone(),
+                temp_mark: self.temp_pending.save(),
             });
             self.callback_flags = 0;
         }
         let mut top = self.subjective_revisions.last().expect("not empty").clone();
         top.socket_change_pos = self.socket_changes.len();
+        if self.detached {
+            top.temp_mark = self.temp_pending.save();
+        }
         self.subjective_revisions.push(top);
         Ok(())
     }
@@ -1340,6 +1444,24 @@ impl DatabaseImpl {
                     }
                 }
                 self.shared.publish_subjective(session, updated)?;
+            } else if self.detached && !self.socket_changes.is_empty() {
+                // A thread that is not the writer publishes nothing. The
+                // sockets it can name are its own (its socket set has no
+                // other), so their flags are changed here, as the
+                // publication would have.
+                let changes = std::mem::take(&mut self.socket_changes);
+                let Some((sockets, closing)) = sockets else {
+                    return fail("a section changed a socket and was committed without a socket set");
+                };
+                let callbacks = self.shared.get_callbacks();
+                let connect = callbacks.as_ref().and_then(|c| c.socket_p2p.as_deref());
+                if !sockets.apply_changes(changes, closing, connect) {
+                    let mark = self.subjective_revisions[0].temp_mark.clone();
+                    self.temp_pending.restore(&mark);
+                    self.subjective_revisions[0].socket_change_pos = 0;
+                    self.subjective_revisions[1].socket_change_pos = 0;
+                    return Ok(false);
+                }
             }
             self.temporary_db = self
                 .subjective_revisions
@@ -1371,8 +1493,15 @@ impl DatabaseImpl {
             let top = self.subjective_revisions.pop().expect("not empty");
             debug_assert!(top.socket_change_pos <= self.socket_changes.len());
             self.socket_changes.truncate(top.socket_change_pos);
+            if self.detached {
+                self.temp_pending.restore(&top.temp_mark);
+            }
         } else {
             debug_assert!(self.subjective_revisions.len() == 2);
+            if self.detached {
+                let mark = self.subjective_revisions[0].temp_mark.clone();
+                self.temp_pending.restore(&mark);
+            }
             self.subjective_revisions.clear();
             self.socket_changes.clear();
             self.release_subjective();
@@ -1395,6 +1524,10 @@ impl DatabaseImpl {
         sockets.set_flags(socket, mask, value, closing, diff)
     }
     fn socket_enable_p2p(&mut self, socket: i32, sockets: &Sockets) -> Result<i32> {
+        if self.detached {
+            // A peer connection is the node thread's.
+            return Err(self.shared.set_needs_node());
+        }
         let callbacks = self.shared.get_callbacks();
         let Some(connect) = callbacks.as_ref().and_then(|c| c.socket_p2p.as_deref()) else {
             return fail("P2P not supported");
@@ -1412,10 +1545,18 @@ impl DatabaseImpl {
     fn restore_subjective(&mut self, depth: usize) -> Result<()> {
         check(depth <= self.subjective_limit, "Wrong subjective depth")?;
         if self.subjective_limit == 0 {
+            if let (true, Some(base)) = (self.detached, self.subjective_revisions.first()) {
+                let mark = base.temp_mark.clone();
+                self.temp_pending.restore(&mark);
+            }
             self.subjective_revisions.clear();
             self.socket_changes.clear();
             self.release_subjective();
         } else if self.subjective_limit < self.subjective_revisions.len() {
+            if self.detached {
+                let mark = self.subjective_revisions[self.subjective_limit].temp_mark.clone();
+                self.temp_pending.restore(&mark);
+            }
             let pos = self.subjective_revisions[self.subjective_limit].socket_change_pos;
             self.socket_changes.truncate(pos);
             self.subjective_revisions.truncate(self.subjective_limit);
@@ -1429,6 +1570,7 @@ impl DatabaseImpl {
             "Cannot clear subjective db while a subjective transaction is pending",
         )?;
         self.temporary_db.reset();
+        self.temp_pending.clear();
         Ok(())
     }
 }
@@ -1531,6 +1673,8 @@ impl Database {
     pub fn new(shared: SharedDatabase, revision: ConstRevisionPtr) -> Database {
         Database {
             imp: RefCell::new(DatabaseImpl {
+                detached: !shared.is_writer(),
+                temp_pending: Delta::new(),
                 shared,
                 base_revision: revision,
                 write_session: None,
@@ -1740,7 +1884,13 @@ impl Database {
             imp.subjective_write()?;
         }
         if kept_aside(db) {
-            session.require_writable()?;
+            // On a thread that is not the writer the changes stay aside
+            // like anywhere else and are dropped with the session (a query
+            // that writes the chain's state writes to nothing); only making
+            // trees of them is refused (`fold`).
+            if !imp.detached {
+                session.require_writable()?;
+            }
             // No store work happens here, but every storage call is a point
             // where an exhausted budget stops the caller.
             accounting::check()?;
@@ -1748,6 +1898,12 @@ impl Database {
             changes.put(key, value)?;
             if changes.bytes() > FOLD_BYTES {
                 imp.fold(false)?;
+            }
+        } else if imp.detached {
+            if db == DbId::Temporary {
+                imp.temp_pending.put(key, value)?;
+            } else {
+                return Err(imp.shared.set_needs_node());
             }
         } else {
             session.upsert(imp.db_root_mut(db), key, value)?;
@@ -1762,9 +1918,17 @@ impl Database {
             imp.subjective_write()?;
         }
         if kept_aside(db) {
-            session.require_writable()?;
+            if !imp.detached {
+                session.require_writable()?;
+            }
             accounting::check()?;
             imp.pending[db as usize].erase(key);
+        } else if imp.detached {
+            if db == DbId::Temporary {
+                imp.temp_pending.erase(key);
+            } else {
+                return Err(imp.shared.set_needs_node());
+            }
         } else {
             session.remove(imp.db_root_mut(db), key)?;
         }
@@ -1775,8 +1939,9 @@ impl Database {
         let imp = self.imp.borrow();
         let (session, revision) = imp.reading()?;
         let root = imp.db_root(revision, db);
+        let thread_rows = imp.thread_rows(db);
         let mut value = Vec::new();
-        let found = match imp.pending_for(db) {
+        let found = match imp.pending_for(db).or(thread_rows.as_deref()) {
             Some(pending) => session.get_through(&root, pending, key, Some(&mut value))?,
             None => session.get_into(&root, key, Some(&mut value), None)?,
         };
@@ -1788,7 +1953,8 @@ impl Database {
         let imp = self.imp.borrow();
         let (session, revision) = imp.reading()?;
         let root = imp.db_root(revision, db);
-        Ok(match imp.pending_for(db) {
+        let thread_rows = imp.thread_rows(db);
+        Ok(match imp.pending_for(db).or(thread_rows.as_deref()) {
             Some(pending) => session.get_through(&root, pending, key, None)?,
             None => session.get_into(&root, key, None, None)?,
         })
@@ -1805,8 +1971,9 @@ impl Database {
         let imp = self.imp.borrow();
         let (session, revision) = imp.reading()?;
         let root = imp.db_root(revision, db);
+        let thread_rows = imp.thread_rows(db);
         let (mut k, mut v) = (Vec::new(), Vec::new());
-        let found = match imp.pending_for(db) {
+        let found = match imp.pending_for(db).or(thread_rows.as_deref()) {
             Some(pending) => session.get_greater_equal_through(
                 &root,
                 pending,
@@ -1829,8 +1996,9 @@ impl Database {
         let imp = self.imp.borrow();
         let (session, revision) = imp.reading()?;
         let root = imp.db_root(revision, db);
+        let thread_rows = imp.thread_rows(db);
         let (mut k, mut v) = (Vec::new(), Vec::new());
-        let found = match imp.pending_for(db) {
+        let found = match imp.pending_for(db).or(thread_rows.as_deref()) {
             Some(pending) => {
                 session.get_less_than_through(&root, pending, key, Some(&mut k), Some(&mut v))?
             }
@@ -1844,8 +2012,9 @@ impl Database {
         let imp = self.imp.borrow();
         let (session, revision) = imp.reading()?;
         let root = imp.db_root(revision, db);
+        let thread_rows = imp.thread_rows(db);
         let (mut k, mut v) = (Vec::new(), Vec::new());
-        let found = match imp.pending_for(db) {
+        let found = match imp.pending_for(db).or(thread_rows.as_deref()) {
             Some(pending) => {
                 session.get_max_through(&root, pending, key, Some(&mut k), Some(&mut v))?
             }

@@ -326,6 +326,30 @@ impl Reader {
         &mut self.buf
     }
 
+    /// Plan T32: the buffer goes back to its thread's pool while the
+    /// connection has nothing in it (an idle connection keeps no buffer).
+    /// `None` if bytes are waiting or there is no buffer.
+    pub fn release_buffer(&mut self) -> Option<Vec<u8>> {
+        if self.pos == self.buf.len() && self.buf.capacity() > 0 {
+            self.pos = 0;
+            self.buf.clear();
+            Some(std::mem::take(&mut self.buf))
+        } else {
+            None
+        }
+    }
+    /// Gives the reader a buffer to read into, if it has none.
+    pub fn install_buffer(&mut self, buffer: Vec<u8>) {
+        if self.buf.capacity() == 0 {
+            debug_assert!(buffer.is_empty());
+            self.buf = buffer;
+            self.pos = 0;
+        }
+    }
+    pub fn buffer_capacity(&self) -> usize {
+        self.buf.capacity()
+    }
+
     /// Whether nothing of a request has been read.
     pub fn is_idle(&self) -> bool {
         matches!(self.state, State::Head) && self.pos == self.buf.len()

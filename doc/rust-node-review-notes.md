@@ -319,9 +319,94 @@ Details and the capture that shows each are in `rust/psinode/NOTES.md` and
     acquisitions and about 60 microseconds of CPU per subscriber per
     block event and starts closing subscribers between 10,000 and 30,000 on
     this machine (`rust/psinode-http/NOTES.md`, "Baseline").
-  - *std's bounded channel in place of a hand-written ring* is what phase 2
-    will use between threads unless measurement says otherwise: a ring of
-    our own needs `unsafe`, which the brief keeps for the head.
+  - *std's bounded channel in place of a hand-written ring* was the plan
+    for phase 2; phase 2 wrote the ring instead (next item: the condition
+    for the channel, reading its implementation in this toolchain, could
+    not be met: the toolchain is installed without the library's source).
+- **Threads, phase 2 (T32, branch `rust-node-threads2`, 2026-12-03):
+  queries run on service threads and query workers.** The whole account is
+  `rust/psinode-http/NOTES.md`, "Phase 2 as built"; what you should check:
+  - **New options, none of them in the C++ node** (each read from the
+    command line and the config file, kept when the node rewrites the
+    file, absent from `--help`, which stays the C++ text, and absent from
+    the host configuration document, because x-admin stops a node on a key
+    it does not know; `PSINODE_RS_HELP=1 psinode-rs --help` prints them):
+
+    | option | default | what |
+    |---|---|---|
+    | `query-threads` | 2 | threads without sockets that run the queries a service thread does not run itself; 0: those run on the node thread |
+    | `query-inline-budget` | 4000 (microseconds) | how long a query may run on the thread that holds its connection |
+    | `query-queue-size` | 64 | queries one service thread may have waiting at one query thread; one more is a `503` |
+    | `node-queue-size` | 1024 | requests one service thread may have with the node thread; one more is a `503` |
+    | `connection-idle-buffer` | 0 (bytes) | read buffer a connection keeps while idle |
+    | `connection-send-buffer` | 65536 | `SO_SNDBUF` of accepted connections (0: the system's) |
+    | `connection-recv-buffer` | 16384 | `SO_RCVBUF` of accepted connections (0: the system's) |
+
+  - **`service-threads` means something else here.** In the C++ it is the
+    number of threads that run actions posted by services (HTTP has four
+    threads of its own, fixed). Here it is the number of threads that hold
+    HTTP connections and run queries; posted runs stay on the node thread.
+    Default 1, as the option's.
+  - **The inline budget's default is 4 ms, not the 2 ms of the brief.**
+    A query that exceeds the budget is thrown away and run again on a
+    worker. Measured on the dev chain with four service threads busy:
+    on the loaded machine 3 to 4 % of `GET`s and 10 to 17 % of GraphQL
+    queries ran longer than 2 ms and 0.4 % longer than 4 ms; on the
+    quieter machine 0.2 % and 0.7 % longer than 2 ms. With eight threads
+    most runs are over 2 ms on either. So 2 ms is right for a node with
+    as many service threads as it has free performance cores and wrong
+    otherwise; 4 ms repeats under 2 % of the work in every case measured
+    but one. It is an option.
+  - **A request header nobody else has: `Psibase-Query-Budget:
+    <milliseconds>`.** A hint that the node enforces (at or under the
+    inline budget: the query is cut off there and the timeout is the
+    answer; above: straight to a query thread, cut off at min(hint,
+    `http-timeout`)). The C++ node ignores it; both pass it to the service
+    like any header. Nothing equivalent exists for queries over a
+    WebSocket: that needs the services' message format to carry it.
+  - **A query now has a time limit, which the C++ does not have:**
+    `http-timeout` on a query thread (none if the option is unset). The
+    answer is `500 transaction timed out`, what any failed `serve`
+    answers with the text of `TimeoutException`. I did not invent a status
+    for it (`503` or `504` would be defensible).
+  - **`503` with `Retry-After: 1` is new**: when a queue between threads
+    is full. The C++ node queues without a bound.
+  - **A query that is cut off, or that turns out to need the node thread,
+    is run again from the start elsewhere.** That is safe only because
+    nothing of the first run is visible outside its thread
+    (`psinode-native/tests/threads.rs`,
+    `psinode-http/tests/threads.rs`). What a service can notice: its code
+    ran twice for one request (console output and CPU; log records of the
+    abandoned run are dropped). A service that counts calls in memory it
+    does not own cannot exist (it has no such memory).
+  - **Socket numbers of requests served by a service thread come from
+    that thread's block** (`n << 20` upwards), not the lowest free number;
+    their rows are visible to that thread only. `x-socklist` (a test
+    service that scans the table) does not list them.
+  - **Log records at a different time**: a service thread writes the
+    records of a run after the run, not during it.
+  - **A module is loaded once per process** and shared by the threads; a
+    service thread never loads one (the request goes to a query thread).
+  - **`unsafe` added**: `psinode-http/src/ring.rs` (the queue between two
+    threads: four blocks, each with its argument; `tests/ring.rs`), and in
+    a test only, `tests/alloc.rs` (a counting global allocator cannot be
+    written without `unsafe impl GlobalAlloc`). `socket2` (already in the
+    lock file as tokio's dependency) is a new direct dependency of
+    `psinode-http`, for `SO_SNDBUF` / `SO_RCVBUF` without `unsafe`.
+  - **Not a ring: service thread to node thread.** It is the node's
+    existing job queue with a bound on what each thread may have there.
+  - **The per-thread module cache of `psinode-vm` lost its mutex**
+    (`RefCell`): it was taken once per instantiation by the one thread
+    that owns the cache.
+  - **Not done in this phase**, and why: WebSockets still live on the node
+    thread (phase 4); a pushed transaction still runs whole on the node
+    thread (phase 3); the allocation count per request is listed and held,
+    not zero (the request path is the node thread's unchanged code, about
+    450 allocations a request in the HTTP crate's test and about 1,000 on
+    the dev chain; the engine and the storage engine take about 106
+    mutexes a request, none of them ours); Linux's `SO_REUSEPORT` path was
+    exercised on macOS only (it compiles and passes the tests there, where
+    the kernel does not spread connections).
 
 ## Not verified anywhere yet
 
@@ -355,7 +440,7 @@ Details and the capture that shows each are in `rust/psinode/NOTES.md` and
 | M1 limits | open | (a C++ node can connect *to* it since T20, and snapshots are transferred since T26;) no fork occurred in any live run; the gate was run at the brief's size (hundreds of blocks, minutes), not the plan's (2,000 blocks, 30 minutes); SIGKILL was tested as a process kill, not as a power loss, and only for `database-sync` none and flush; a full store was not tried; everything on arm64 macOS |
 | Integration of the node with the configuration (branch `rust-node-integrate`) | done | one `rust/psinode`; every C++ option read, those without a subsystem named in the log; the run loop takes subsystems (`run::Subsystem`, `NodeHandle`) |
 | T18 sockets, run queue, watchdog; T19 local services and the HTTP server | done and **merged into the node** (2026-12-02) | one `psinode-rs` syncs and serves: the node-local services are installed as the C++ installs them, requests execute on the node thread between blocks. `http_diff.py` with that binary: 446 of 449 answers equal to a C++ node's on a stopped state (the 3 others are one PSIO wording); **716 of 726 while both nodes follow a live producer** over 114 blocks, compared at equal `Psibase-Block` (the others: that wording, and `GET /peers`, below). The live gate with HTTP listening and local services installed: single 32, bad 34, cluster 17, through 7, kill 22 (20 SIGKILLs), all checks passed, objective state still byte-identical to the C++ nodes'. `rust/psinode/NOTES.md`, "The HTTP server in the node", "Results of the HTTP merge" |
-| HTTP limits | open | queries run on the execution thread (`service-threads` is read and reported; a service that never returns from a query stops the node); TLS, mounts and files, the log stream, UI events and usage metering are not wired (`push_boot` and the key endpoints are, since T23; the PKCS #11 ones answer as a node without a module); a configuration change through x-admin changes only the HTTP idle timeout (the config file is not rewritten, loggers and listeners are not reloaded); subjective state of the unified node was not compared with a C++ node's |
+| HTTP limits | open | (since T32 phase 2, row below: queries run on `service-threads` service threads and query workers, with a time limit;) before that: queries ran on the execution thread (`service-threads` was read and reported; a service that never returned from a query stopped the node); TLS, mounts and files, the log stream, UI events and usage metering are not wired (`push_boot` and the key endpoints are, since T23; the PKCS #11 ones answer as a node without a module); a configuration change through x-admin changes only the HTTP idle timeout (the config file is not rewritten, loggers and listeners are not reloaded); subjective state of the unified node was not compared with a C++ node's |
 | **Next** (the owner's order) | | 1. Block production and voting (T23 to T25): done, rows below. 2. Incoming peers through x-peers (T20): done, next row. 3. Snapshots (T26) are merged. The two were merged on `rust-node-merge2` (row "Merge of T20 with T23 to T25"). Beside these: thread-capable storage handles so that queries leave the execution thread (`rust/psinode/NOTES.md`, "Threads") |
 | T20 incoming peers, peers through x-peers | **done** (2026-12-02, branch `rust-node-peers`, merged on `rust-node-merge2`) | a peer connection is a WebSocket x-peers owns, handed to the node's peer manager (`socketEnableP2P`); `socketOpen` is ported (outgoing HTTP and WebSocket of a service; no TLS). Live, `sync_live.py --phase peers`: **102 checks, 0 failed**: C++ nodes started with `--peer <rust node>` dial it over a unix socket and over loopback TCP and are served the chain (block 573, 1,916 rows byte-identical); `GET /peers` on both ends as a C++ pair; `POST /connect` / `/disconnect`: 15 of 15 answers alike; the reconnect schedule equal to a C++ node's (30.0 s, 90.0 s); two Rust nodes and a C++ node dialling each other end with one connection per pair, as three C++ nodes do, (made, ended) equal, nothing after 45 s; a C++ node far behind that dials in is served a snapshot; 11 kinds of misbehaving `/p2p` client handled as by the C++ in 10, better in 1 (the C++ keeps a dead socket), socket set back at its baseline. The eight older phases with peers through the services: 6, 32, 34, 17, 22, 4, 64, 34 checks, all passed; the `http` phase is now **720 of 726** (the 6 are one PSSZ wording). Open: TLS; `x-proxy` not run; a Rust node that is behind answers a peer's close frame late (blocks are applied inside the read handler). `rust/psinode/NOTES.md`, "Peers through services (T20)" |
 | T26 snapshots | merged (2026-12-02, `rust-node-snapshot` `6782456b2`) | snapshot files load as with the C++ tool and corrupted ones are refused with the same words; snapshots received from and served to C++ nodes; with the unified binary and the frozen reference: `snapshot` 64 of 64, `snapshot-cluster` 34 of 34 checks. Not there: making a snapshot file, signing a checkpoint (needs T23) |
@@ -365,3 +450,4 @@ Details and the capture that shows each are in `rust/psinode/NOTES.md` and
 | T25 BFT as a producer, joint consensus (**milestone M4: reached in mixed clusters; the C++ consensus unit tests are not ported**) | done | `--phase produce-bft`: CFT -> BFT with 1, 2, 3 Rust producers of 4 -> CFT: 72 checks, 0 failed (four runs: 74, 76 and 72 checks, by how many leaders and victims a run had). Four to six view changes per run (Rust and C++ leaders stopped), SIGKILL of a Rust producer mid-round two or three times, five consensus changes; all 7 nodes on one block with byte-identical state; from the logs no Rust producer signed two blocks at one height in one term (last run: 88/83, 64/63, 38/34 prepares/commits). `tests/bft_producer.rs`: a producer and three scripted peers, the conflicting-block rule |
 | Production limits | open | (the listener came with the merge, next row;) the plan's C++ tests (`test_psibase.py`, `test_txqueue.py`, `block_size_limit.py`, `test_usage.py`, `cross_engine.py`) and consensus unit tests / fuzzers not run or ported; serial pushes only (no load); no fork occurred live; PKCS #11 keys not used by the node; no deferral of uncompiled code; debug builds on arm64 macOS only. `rust/psinode/NOTES.md`, "Production", "Not verified" |
 | Merge of T20 with T23 to T25: a Rust producer with peers through services | **done** (2026-12-02, branch `rust-node-merge2`, not pushed) | one owner of the database callbacks (`psinode-http` `Node::new` installs all seven; the node's two, `nextTransaction` and `socketP2P`, are given in the `HttpConfig`); producer messages go through one action queue to whichever link the peer is on. **Found and fixed**: a WebSocket of the Rust node read only between two writes, so two Rust nodes that wrote a large message to each other at once (two neighbouring producers forwarding the 11 MB boot block) stopped talking for good, silently; the first mesh runs still passed. Live with the final binary, C++ reference frozen: the 13 older phases all pass (`single` 32, `bad` 34, `cluster` 17, `through` 6, `kill` 22, `http` 4, `snapshot` 64, `snapshot-cluster` 34, `peers` 102, `produce` 39, `produce-dev` 13, `produce-cft` 49, `produce-bft` 75; two of them after a change of the *script*, which had relied on the Rust node's old connector retrying every second); new phases: `produce-peers` 52 of 52 (C++ nodes dial a Rust producer over a unix socket and TCP and follow from genesis, byte-identical; SIGTERM 0.13 s and SIGKILL with 4 incoming peers; a C++ node far behind gets a snapshot a Rust producer signed), `produce-cft-mesh` 64 of 64 and `produce-bft-mesh` 129 of 129 (no hub: every two producers direct neighbours, C++ dials Rust, Rust dials C++, Rust dials Rust; the same leader stops, view changes, SIGKILLs and set changes; all nodes byte-identical; no C++ node logged anything about a peer; a transaction pushed to a producer that is not the leader forwarded in all four pairings). **Not as the brief words it**: a transaction pushed to a node that is *not a producer* is not forwarded by a C++ node either (shown with two C++ nodes: "Transaction expired"); the Rust node does the same in all four pairings. Open: a restarted Rust producer computes every retained checkpoint's checksum again on the chain thread (as the C++ does, but 0.07 to 0.3 s each in a debug build); a peer that dialled over TCP does not dial again after its peer was killed (C++ and Rust alike: x-peers). `rust/psinode/NOTES.md`, "Production with peers through services" |
+| T32 phase 2: queries on service threads and query workers | **done** (2026-12-03, branch `rust-node-threads2`, not pushed) | `service-threads` threads hold the HTTP connections and execute read requests against the published head without a lock of the node's own; `query-threads` workers take what exceeds the inline budget (4 ms; a client may say `Psibase-Query-Budget`), through single-producer rings; what writes node-local state, native endpoints, upgrades and pushed transactions go to the node thread as before. Per request the node-local write lock and publications went from 6 and 3 to 0. Live with 1, 4 and 16 service threads: `http` (720 of 726 answers equal at 1; at 4 and 16 the 2 more are `GET /config`, which reports the option), `peers` 102 to 105 checks, `produce` 39, `single` 37, `kill` 22, 0 failed; `compare.py` 180 of 180. Measured (the quieter of two series; the machine is shared): `GET` 3,784 a second with one service thread, 5,749 with two, 5,978 with four (C++, four HTTP threads: 4,972 to 5,364), GraphQL 1,505, 2,694 and 3,326 (C++: about 1,500); on the loaded machine 2,144 and 3,146 `GET`s with one and four threads (C++: 2,353 and 3,825). More than four threads do not help, and two give most of it, because every instance of a service costs an `mmap` and an `mprotect` under the process's address-space lock (the engine's cost, the same in the C++). An idle WebSocket holds 1.6 kB (was 110 kB; C++ 8.5 kB). Transfers per second did not change (phase 3). Not zero as asked: 452 to 996 allocations and about 106 mutex acquisitions per request, all in the engine, the storage engine and the unchanged execution path. `rust/psinode-http/NOTES.md`, "Phase 2 as built", "Phase 2: measured" |

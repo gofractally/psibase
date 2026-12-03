@@ -969,9 +969,67 @@ that mutex on every request, about five times):
 
 No mutex is taken on any of these paths. The write lock (`WriteLock`, an
 atomic flag) stays what it was: the node thread's, held by its own
-sections, and a second `lock` is the C++ error text. What is **not built
-in phase 1**: 3 and 4 (a thread session refuses the write; the test
-`a_thread_that_is_not_the_writer_cannot_write` pins that).
+sections, and a second `lock` is the C++ error text.
+
+### Built in phase 2 (2026-12-03): 3 and 4, and the time budget
+
+In a `Database` whose handle is not the writer's (`DatabaseImpl::detached`):
+
+* **`temporary`** is `temp_pending`, a `storage::Delta` read over an empty
+  tree, with a mark per section level (`SubjectiveRevision::temp_mark`):
+  a nested section that is abandoned rolls back to its mark, the outermost
+  abort to the mark of the section's start, `clear_temporary` clears it.
+* **A write of a node-local row** (`subjective`, `nativeSubjective`,
+  `session`, `nativeSession`), in a section or direct, fails with
+  `NEEDS_NODE_THREAD` and sets the handle's flag
+  (`SharedDatabase::needs_node`). This is the first of the two cases of 3
+  taken at the write instead of at the outermost commit: the outcome is
+  the same (the request is run again whole by the node thread) and the
+  thread does not go on with a run that cannot be used. A section that
+  writes a row and then abandons it would have stayed local under the
+  commit rule; no service of the tree does that.
+* **The rows of the thread's own sockets** (keys under `socket_prefix` in
+  `nativeSession`, written by the thread's `Sockets`) are the exception:
+  `kv_write_subjective` keeps them in `Local::thread_rows`, a `Delta` that
+  this thread's reads of `nativeSession` are merged through and nobody
+  else sees; it is cleared when the last row goes.
+* **Socket flag changes of a section** are applied at the outermost commit
+  to the thread's own sockets (`apply_changes`), without a publication.
+* **Changes of the chain's state** are kept aside as on the writer's
+  thread and dropped with the session; making trees of them (`fold`) is
+  "needs the node thread".
+* `socket.rs`: `Sockets::new_thread(handle, base)`: numbers `base +
+  position` (`thread_socket_base(n) = n << 20`), the reserved numbers
+  shared (`set_in_place` puts the thread's own log socket at 1 without a
+  row), a number that is not in the set is "needs the node thread" for
+  `send` and `set_flags`, `clear_thread` drops what an abandoned run left.
+* `tests/threads.rs`,
+  `what_a_thread_that_is_not_the_writer_writes_stays_in_the_thread`,
+  replaces the phase 1 test and is the database half of "nothing of a
+  cut-off run is visible outside the thread": after the thread wrote
+  `temporary` rows through nested sections, a socket row, a chain row and
+  tried a node-local row, the writer sees no row, no publication and the
+  same head version; the thread took no lock.
+
+**`budget.rs`** (not in the C++): the time limit of what a thread runs,
+without the watchdog's mutexes. A thread has one `ThreadBudget`; its
+deadline is an atomic in a 128-byte line of its own, its flag is the
+interrupt flag of every instance the thread makes
+(`psinode_vm::Instance::set_interrupt_flag`,
+`TransactionContext::watch_instance`). One `BudgetClock` thread looks at
+every deadline once a tick and cuts a run off with a compare-and-swap of
+the deadline, the flag, then a tick of every engine
+(`vm_engine::tick_engines`). The file's head argues why a flag raised for
+one run can never cut off the next. A `SystemContext` with
+`thread_budget` set gives its transaction contexts no watchdog; `unbilled`
+takes module loading off the clock. A host function in progress (a storage
+call) is not interrupted, as with the watchdog.
+
+**`vm_engine.rs`**: a module any thread has loaded is in a map of the
+process (`loaded`, a mutex taken only on a miss of the thread's own
+cache); `WasmCache::deferring` is a cache that does not load at all (a
+service thread's): the run fails with `MODULE_ELSEWHERE` and goes to a
+thread that loads.
 
 ## Threads
 

@@ -400,6 +400,8 @@ class RustNode:
         for peer in self.peers:
             argv += ['--peer', peer]
         argv += ['--status-interval', '1', '--reconnect-seconds', '2', '--artifacts', self.live.rs_artifacts]
+        # More options for every psinode-rs of the run (plan T32: service-threads and the thread options)
+        argv += os.environ.get('PSINODE_RS_EXTRA', '').split()
         argv += self.extra
         env = dict(os.environ)
         # The installation: share/psibase/packages has the node-local
@@ -1009,6 +1011,7 @@ class Live(cc.Capture):
         for peer in peers:
             argv += ['--peer', peer]
         argv += ['--reconnect-seconds', '1', '--artifacts', self.rs_artifacts] + list(extra)
+        argv += os.environ.get('PSINODE_RS_EXTRA', '').split()
         node = psinode.Node(executable=self.psinode_rs, dir=os.path.join(cluster.dir, name), hostname=name,
                             producer=name if producer else None, listen=list(listen),
                             log_filter=cc.LOG_FILTER, log_format=LOG_FORMAT,

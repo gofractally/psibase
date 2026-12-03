@@ -253,7 +253,10 @@ impl PsinodeConfig {
             "consensus-record-wait-min",
             "consensus-record-wait-max",
         ];
-        OPTS.contains(&name) || name.starts_with("logger.") || name.starts_with("service.")
+        OPTS.contains(&name)
+            || crate::options::THREAD_OPTIONS.contains(&name)
+            || name.starts_with("logger.")
+            || name.starts_with("service.")
     }
 
     /// C++ `to_config(const PsinodeConfig&, ConfigFile&)`
@@ -326,6 +329,11 @@ impl PsinodeConfig {
             "consensus-record-wait-min",
             "consensus-record-wait-max",
         ] {
+            file.keep("", key);
+        }
+        // Plan T32: the thread options of psinode-rs are the operator's
+        // and are not in the host configuration either.
+        for key in crate::options::THREAD_OPTIONS {
             file.keep("", key);
         }
         self.loggers.to_config(file).map_err(e)

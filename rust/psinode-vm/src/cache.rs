@@ -25,7 +25,6 @@ use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
 
 fn profile_index(profile: FloatProfile) -> usize {
     match profile {
@@ -90,6 +89,15 @@ impl<T: 'static> Runtimes<T> {
 
     pub fn debug(&self) -> bool {
         self.debug
+    }
+
+    /// One tick of every engine: each running store looks at its interrupt
+    /// flag once (see where the store's epoch callback is set). For a flag
+    /// that several instances share (`Instance::set_interrupt_flag`).
+    pub fn tick(&self) {
+        for runtime in self.pooled.iter().chain(self.unpooled.iter()) {
+            runtime.engine().engine.increment_epoch();
+        }
     }
 }
 
@@ -200,10 +208,15 @@ impl Inner {
 /// Compiled modules, most recently used last, at most `capacity` of them
 /// (the node uses 128, `programs/psinode/main.cpp:1619`). A module is
 /// shared: entries are copied out, not checked out.
+///
+/// One thread's (plan T32): its map is behind a `RefCell`, not a mutex
+/// (it was one, taken once per instantiation: 7.7 times per HTTP request).
+/// What threads share of compiled modules is the modules themselves
+/// (`psinode-native`'s `vm_engine::loaded`).
 pub struct ModuleCache<'r, T: 'static> {
     runtimes: &'r Runtimes<T>,
     capacity: usize,
-    inner: Mutex<Inner>,
+    inner: std::cell::RefCell<Inner>,
     artifacts: Option<ArtifactCache>,
     compiled: AtomicU64,
     loaded: AtomicU64,
@@ -220,7 +233,7 @@ impl<'r, T: 'static> ModuleCache<'r, T> {
         ModuleCache {
             runtimes,
             capacity,
-            inner: Mutex::new(Inner::default()),
+            inner: std::cell::RefCell::new(Inner::default()),
             artifacts,
             compiled: AtomicU64::new(0),
             loaded: AtomicU64::new(0),
@@ -233,8 +246,8 @@ impl<'r, T: 'static> ModuleCache<'r, T> {
         self.runtimes
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    fn lock(&self) -> std::cell::RefMut<'_, Inner> {
+        self.inner.borrow_mut()
     }
 
     /// The cached module, which becomes the most recently used.

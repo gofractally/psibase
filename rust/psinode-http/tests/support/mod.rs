@@ -43,6 +43,8 @@ pub struct TestNode {
     pub tcp: Option<std::net::SocketAddr>,
     pub executor: NodeExecutor,
     pub stats: Arc<ServerStats>,
+    /// Every thread's counters (plan T32).
+    pub status: Arc<psinode_http::threads::ThreadsStatus>,
     pub p2p: P2P,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -56,6 +58,10 @@ pub struct Setup {
     /// `--p2p`, and a peer manager for the test ([`P2P`]): without one a
     /// service cannot make a socket a peer connection.
     pub p2p: bool,
+    /// More of the command line (the thread options).
+    pub args: &'static [&'static str],
+    /// `service-threads`; `None`: PSINODE_HTTP_TEST_THREADS, or 2.
+    pub service_threads: Option<usize>,
 }
 
 thread_local! {
@@ -114,6 +120,8 @@ impl Default for Setup {
             tcp: false,
             hosts: &[ROOT],
             p2p: false,
+            args: &[],
+            service_threads: None,
         }
     }
 }
@@ -157,6 +165,7 @@ impl TestNode {
                     if setup.p2p {
                         argv.push("--p2p".into());
                     }
+                    argv.extend(setup.args.iter().map(|a| a.to_string()));
                     let env = psinode_options::options::Environment {
                         current_dir: PathBuf::from("/"),
                         prefix,
@@ -183,9 +192,34 @@ impl TestNode {
                         Some(psinode_vm::ArtifactCache::in_directory(&artifacts)),
                     )
                     .unwrap();
+                    // Plan T32: how the test node spreads requests over
+                    // threads. PSINODE_HTTP_TEST_THREADS: service threads
+                    // (default 2); PSINODE_HTTP_TEST_LOCAL=0: every request
+                    // on the node thread, as before phase 2.
+                    let quiet = std::env::var_os("PSINODE_HTTP_TEST_LOG").is_none();
+                    let mut threads = psinode_http::threads::ThreadsConfig::of(
+                        &options,
+                        (std::env::var("PSINODE_HTTP_TEST_LOCAL").as_deref() != Ok("0")).then(|| {
+                            psinode_http::threads::LocalConfig {
+                                database: shared.share(),
+                                artifacts: Some(artifacts.clone()),
+                                cache_size: 64,
+                                logger: Arc::new(move |level: Level, message: &str| {
+                                    if !quiet {
+                                        eprintln!("[{level:?}] {message}");
+                                    }
+                                }),
+                            }
+                        }),
+                    );
+                    threads.service_threads = setup.service_threads.unwrap_or_else(|| {
+                        std::env::var("PSINODE_HTTP_TEST_THREADS")
+                            .ok()
+                            .and_then(|v| v.parse().ok())
+                            .unwrap_or(2)
+                    });
                     let writer = shared.create_writer();
                     let system = Rc::new(SystemContext::new(shared, cache));
-                    let quiet = std::env::var_os("PSINODE_HTTP_TEST_LOG").is_none();
                     let mut http = HttpConfig::new(options.http_timeout.0, None).with_native_defaults();
                     if setup.p2p {
                         http.socket_p2p = Some(peer_manager(p2p_log));
@@ -212,13 +246,18 @@ impl TestNode {
                     if setup.tcp {
                         listen.push(ListenSpec::Tcp("127.0.0.1:0".parse().unwrap()));
                     }
-                    let serving = psinode_http::start(node, listen, None).unwrap();
+                    let serving = psinode_http::start(node, listen, None, threads).unwrap();
                     let tcp = serving.server.bound.iter().find_map(|b| match b {
                         Bound::Tcp(addr) => Some(*addr),
                         _ => None,
                     });
                     ready_tx
-                        .send((serving.executor.clone(), serving.server.stats.clone(), tcp))
+                        .send((
+                            serving.executor.clone(),
+                            serving.server.stats.clone(),
+                            serving.server.status.clone(),
+                            tcp,
+                        ))
                         .unwrap();
                     let psinode_http::Serving {
                         node,
@@ -233,7 +272,7 @@ impl TestNode {
                 })
                 .unwrap()
         };
-        let (executor, stats, tcp) = ready_rx
+        let (executor, stats, status, tcp) = ready_rx
             .recv_timeout(Duration::from_secs(300))
             .expect("the node serves within five minutes");
         Some(TestNode {
@@ -242,6 +281,7 @@ impl TestNode {
             tcp,
             executor,
             stats,
+            status,
             p2p,
             thread: Some(thread),
         })

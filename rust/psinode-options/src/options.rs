@@ -591,10 +591,74 @@ pub fn rust_only_options() -> OptionsDescription {
     d
 }
 
-/// The help of [`rust_only_options`]. `psinode-rs --help` does not print
-/// it; it is in `NOTES.md` and printed for `PSINODE_RS_HELP=1`.
+/// The names of [`thread_options`], in order of name.
+pub const THREAD_OPTIONS: [&str; 7] = [
+    "connection-idle-buffer",
+    "connection-recv-buffer",
+    "connection-send-buffer",
+    "node-queue-size",
+    "query-inline-budget",
+    "query-queue-size",
+    "query-threads",
+];
+
+/// Plan T32: how `psinode-rs` spreads queries over threads. Not in the C++
+/// node (each is listed in `doc/rust-node-review-notes.md`). Unlike the
+/// other options of `psinode-rs` only, these are read from the config file
+/// too, and the node keeps them when it rewrites the file; they are not in
+/// the host configuration document the services read (x-admin stops a node
+/// on a key it does not know). No abbreviation, as [`rust_only_options`].
+pub fn thread_options() -> OptionsDescription {
+    let mut d = OptionsDescription::new("psinode-rs only: queries and connections");
+    let mut add = |name, semantic, description: &str| {
+        let mut o = option(name, "", semantic, description);
+        o.exact_only = true;
+        d.add(o);
+    };
+    add(
+        "query-threads",
+        with_default(value("num", validate_u32), "2", "2"),
+        "Threads that run the queries a service thread does not run itself (see query-inline-budget). They hold no connections. 0: such queries run on the node's own thread, between blocks",
+    );
+    add(
+        "query-inline-budget",
+        with_default(value("microseconds", validate_u64), "4000", "4000"),
+        "How long a query may run on the thread that holds its connection (service-threads). A query that is cut off there runs again on a query thread; a request that says how long it may take (the header Psibase-Query-Budget, in milliseconds) goes to a query thread at once if that is longer, and is cut off at what it said (at most http-timeout)",
+    );
+    add(
+        "query-queue-size",
+        with_default(value("num", validate_u32), "64", "64"),
+        "Queries one service thread may have waiting at one query thread. One more is answered 503",
+    );
+    add(
+        "node-queue-size",
+        with_default(value("num", validate_u32), "1024", "1024"),
+        "Requests one service thread may have waiting for the node's own thread (transactions, native endpoints, what writes node-local state). One more is answered 503",
+    );
+    add(
+        "connection-idle-buffer",
+        with_default(value("bytes", validate_u32), "0", "0"),
+        "Bytes of read buffer a connection keeps while it has no request or message in hand. Above that its buffer is its thread's, borrowed while bytes arrive",
+    );
+    add(
+        "connection-send-buffer",
+        with_default(value("bytes", validate_u32), "65536", "65536"),
+        "The kernel's send buffer of each accepted connection (SO_SNDBUF). 0: the system's default",
+    );
+    add(
+        "connection-recv-buffer",
+        with_default(value("bytes", validate_u32), "16384", "16384"),
+        "The kernel's receive buffer of each accepted connection (SO_RCVBUF). 0: the system's default",
+    );
+    d
+}
+
+/// The help of [`rust_only_options`] and [`thread_options`]. `psinode-rs
+/// --help` does not print it; it is in `NOTES.md` and printed for
+/// `PSINODE_RS_HELP=1`.
 pub fn rust_only_help() -> String {
-    rust_only_options().print()
+    format!("{}
+{}", rust_only_options().print(), thread_options().print())
 }
 
 /// Everything the command line knows (C++ `desc`), and the options of
@@ -607,6 +671,7 @@ pub fn command_line_options() -> OptionsDescription {
     d.add_all(&engine_options());
     d.options.extend(legacy_options());
     d.add_all(&rust_only_options());
+    d.add_all(&thread_options());
     d
 }
 
@@ -616,6 +681,7 @@ pub fn config_file_options() -> OptionsDescription {
     d.options.extend(consensus_record_wait_options());
     d.add(option("logger.*", "", value("arg", any), "Log configuration"));
     d.options.extend(legacy_options());
+    d.options.extend(thread_options().options);
     d
 }
 
@@ -747,6 +813,34 @@ pub struct RustOnly {
     pub artifacts: Option<String>,
     pub reconnect_seconds: u64,
     pub stop_at_block: Option<u32>,
+    /// [`thread_options`]
+    pub threads: ThreadOptions,
+}
+
+/// The values of [`thread_options`]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadOptions {
+    pub query_threads: u32,
+    pub query_inline_budget_us: u64,
+    pub query_queue_size: u32,
+    pub node_queue_size: u32,
+    pub connection_idle_buffer: u32,
+    pub connection_send_buffer: u32,
+    pub connection_recv_buffer: u32,
+}
+
+impl Default for ThreadOptions {
+    fn default() -> Self {
+        ThreadOptions {
+            query_threads: 2,
+            query_inline_budget_us: 4000,
+            query_queue_size: 64,
+            node_queue_size: 1024,
+            connection_idle_buffer: 0,
+            connection_send_buffer: 65536,
+            connection_recv_buffer: 16384,
+        }
+    }
 }
 
 impl Default for RustOnly {
@@ -758,6 +852,7 @@ impl Default for RustOnly {
             artifacts: None,
             reconnect_seconds: 30,
             stop_at_block: None,
+            threads: ThreadOptions::default(),
         }
     }
 }
@@ -976,6 +1071,13 @@ fn notify(vm: &VariablesMap, env: &Environment, out: &mut Options) -> Result<(),
             "reconnect-seconds" => out.rust.reconnect_seconds = cast(name, 64),
             "status-interval" => out.rust.status_interval = cast(name, 64),
             "stop-at-block" => out.rust.stop_at_block = Some(cast(name, 32) as u32),
+            "query-threads" => out.rust.threads.query_threads = cast(name, 32) as u32,
+            "query-inline-budget" => out.rust.threads.query_inline_budget_us = cast(name, 64),
+            "query-queue-size" => out.rust.threads.query_queue_size = cast(name, 32) as u32,
+            "node-queue-size" => out.rust.threads.node_queue_size = cast(name, 32) as u32,
+            "connection-idle-buffer" => out.rust.threads.connection_idle_buffer = cast(name, 32) as u32,
+            "connection-send-buffer" => out.rust.threads.connection_send_buffer = cast(name, 32) as u32,
+            "connection-recv-buffer" => out.rust.threads.connection_recv_buffer = cast(name, 32) as u32,
             "database-cache-policy" => {
                 out.database_cache_policy = text(name);
                 if out.database_cache_policy != "disabled" {
@@ -1409,7 +1511,80 @@ mod tests {
         assert!(config_file_options().options.iter().all(|o| o.long_name != "skip-consensus-record-wait"));
         // Not in the help, not in the config file
         assert!(!help_text().contains("status-interval"));
-        assert!(config_file_options().options.iter().all(|o| !o.exact_only));
+        // (the thread options of plan T32 are the exception: next test)
+        assert!(config_file_options()
+            .options
+            .iter()
+            .all(|o| !o.exact_only || THREAD_OPTIONS.iter().any(|name| o.long_name == *name)));
+    }
+
+    #[test]
+    fn thread_options_are_read_from_the_command_line_and_the_config_file() {
+        // Defaults
+        let o = read(&["db"]).unwrap();
+        assert_eq!(o.rust.threads, ThreadOptions::default());
+        assert_eq!(
+            o.rust.threads,
+            ThreadOptions {
+                query_threads: 2,
+                query_inline_budget_us: 4000,
+                query_queue_size: 64,
+                node_queue_size: 1024,
+                connection_idle_buffer: 0,
+                connection_send_buffer: 65536,
+                connection_recv_buffer: 16384,
+            }
+        );
+        // The command line
+        let o = read(&[
+            "db", "--query-threads", "3", "--query-inline-budget=500", "--query-queue-size", "8", "--node-queue-size", "9",
+            "--connection-idle-buffer", "1024", "--connection-send-buffer", "0", "--connection-recv-buffer", "4096",
+        ])
+        .unwrap();
+        assert_eq!(
+            o.rust.threads,
+            ThreadOptions {
+                query_threads: 3,
+                query_inline_budget_us: 500,
+                query_queue_size: 8,
+                node_queue_size: 9,
+                connection_idle_buffer: 1024,
+                connection_send_buffer: 0,
+                connection_recv_buffer: 4096,
+            }
+        );
+        // Nothing of them is an argument for the services
+        assert_eq!(o.service.argv.as_deref(), Some(&[][..]));
+        assert_eq!(
+            read(&["db", "--query-threads", "many"]).err().unwrap(),
+            "the argument ('many') for option '--query-threads' is invalid"
+        );
+        // Not by a prefix, and no prefix of a C++ option changes
+        let o = read(&["db", "--query-thr", "3"]).unwrap();
+        assert_eq!(o.rust.threads, ThreadOptions::default());
+        assert_eq!(read(&["db", "--http", "9"]).unwrap().http_timeout, Timeout(9_000_000));
+        // The config file; the command line wins
+        let dir = std::env::temp_dir().join(format!("psinode-rs-integ-options-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("dbt")).unwrap();
+        std::fs::write(
+            dir.join("dbt").join("config"),
+            "query-threads = 5\nquery-inline-budget = 750\nconnection-recv-buffer = 2048\n",
+        )
+        .unwrap();
+        let o = read(&["dbt", "--query-inline-budget", "900"]).unwrap();
+        assert_eq!(o.rust.threads.query_threads, 5);
+        assert_eq!(o.rust.threads.query_inline_budget_us, 900);
+        assert_eq!(o.rust.threads.connection_recv_buffer, 2048);
+        assert_eq!(o.rust.threads.query_queue_size, 64);
+        // A key the services never see (x-admin stops a node on a key it
+        // does not know): not among the service options
+        assert!(o.service.config.keys().all(|name| !THREAD_OPTIONS.iter().any(|t| name == t)));
+        // Not in the C++ help; in the help of psinode-rs's own options
+        for name in THREAD_OPTIONS {
+            assert!(!help_text().contains(name), "{name}");
+            assert!(rust_only_help().contains(&format!("--{name} ")), "{name}");
+            assert!(crate::config::PsinodeConfig::is_native(name));
+        }
     }
 
     #[test]

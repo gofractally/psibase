@@ -52,7 +52,6 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use tokio::sync::mpsc;
 
 /// How many messages of the peer manager may wait to be written to one
 /// peer. The C++ queue has no bound; a peer that falls this far behind is
@@ -111,12 +110,112 @@ pub enum WsCommand {
     Close,
 }
 
+/// What the execution thread has for a WebSocket's connection, in order.
+///
+/// Plan T32: this was a `tokio::sync::mpsc` channel, which allocates its
+/// first block of 32 commands and the channel itself when it is made:
+/// 2.3 kB of every idle WebSocket. A queue that is empty holds nothing
+/// here. One mutex acquisition per command on each side (a command is a
+/// message of the service for the socket: not the path of a query); the
+/// connection's task is woken through an `AtomicWaker`.
+struct Commands {
+    state: std::sync::Mutex<CommandState>,
+    waker: futures_util::task::AtomicWaker,
+}
+
+#[derive(Default)]
+struct CommandState {
+    queue: std::collections::VecDeque<WsCommand>,
+    /// The socket (the sender) is gone: the connection drains and closes.
+    closed: bool,
+    /// The connection (the receiver) is gone: commands are dropped.
+    abandoned: bool,
+}
+
+impl Commands {
+    fn state(&self) -> std::sync::MutexGuard<'_, CommandState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// The execution thread's end.
+pub struct CommandSender(Arc<Commands>);
+
+impl CommandSender {
+    /// `false`: the connection is gone and the command with it (a
+    /// message's completion is told `false` as it is dropped).
+    pub fn send(&self, command: WsCommand) -> bool {
+        {
+            let mut state = self.0.state();
+            if !state.abandoned {
+                state.queue.push_back(command);
+                drop(state);
+                self.0.waker.wake();
+                return true;
+            }
+        }
+        // Dropped outside the lock: a completion runs.
+        drop(command);
+        false
+    }
+}
+
+impl Drop for CommandSender {
+    fn drop(&mut self) {
+        self.0.state().closed = true;
+        self.0.waker.wake();
+    }
+}
+
+/// The connection's end.
+pub struct CommandReceiver(Arc<Commands>);
+
+impl CommandReceiver {
+    /// The next command; `None` when the socket is gone and nothing is
+    /// left.
+    pub fn poll_recv(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<WsCommand>> {
+        use std::task::Poll;
+        self.0.waker.register(cx.waker());
+        let mut state = self.0.state();
+        match state.queue.pop_front() {
+            Some(command) => {
+                if state.queue.is_empty() {
+                    // An idle socket's queue holds no memory.
+                    state.queue = Default::default();
+                }
+                Poll::Ready(Some(command))
+            }
+            None if state.closed => Poll::Ready(None),
+            None => Poll::Pending,
+        }
+    }
+}
+
+impl Drop for CommandReceiver {
+    fn drop(&mut self) {
+        let left = {
+            let mut state = self.0.state();
+            state.abandoned = true;
+            std::mem::take(&mut state.queue)
+        };
+        drop(left);
+    }
+}
+
+fn commands() -> (CommandSender, CommandReceiver) {
+    let shared = Arc::new(Commands {
+        state: Default::default(),
+        waker: futures_util::task::AtomicWaker::new(),
+    });
+    (CommandSender(shared.clone()), CommandReceiver(shared))
+}
+
 /// The connection's end of a WebSocket.
 pub struct WsLink {
     /// Names the socket to the execution thread ([`on_ready`],
     /// [`on_message`], [`on_closed`]).
     pub key: u64,
-    pub commands: mpsc::UnboundedReceiver<WsCommand>,
+    pub commands: CommandReceiver,
 }
 
 /// C++ `WebSocket::P2PState`.
@@ -135,7 +234,7 @@ pub struct WebSocket {
     node: Weak<Node>,
     info: WebSocketInfo,
     key: u64,
-    commands: mpsc::UnboundedSender<WsCommand>,
+    commands: CommandSender,
     /// The message in hand: it waits for the service to ask for one, or
     /// for the peer manager's next read.
     input: RefCell<Option<(Vec<u8>, bool)>>,
@@ -164,7 +263,7 @@ impl WebSocket {
     ) -> (Rc<WebSocket>, WsLink) {
         let key = node.next_websocket.get();
         node.next_websocket.set(key + 1);
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = commands();
         let socket = Rc::new(WebSocket {
             base: SocketBase::new(),
             node: Rc::downgrade(node),
