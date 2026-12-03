@@ -43,7 +43,10 @@ class TestBlockSigning(unittest.TestCase):
         a = cluster.make_node('a', start=False)
         testutil.run_test_wasm(["generate_verify_with_call.wasm", a.dir, '32', '33'])
         b = cluster.make_node('b')
-        a.start()
+        # The chain in a's directory was written by the tool a moment ago:
+        # no node has signed as a. Its directory is not empty, so the
+        # harness does not say so by itself (psinode.py, new_producer).
+        a.start(skip_record_wait=True)
         b.connect(a)
         b.wait(has_file)
 
@@ -52,7 +55,10 @@ class TestBlockSigning(unittest.TestCase):
         a = cluster.make_node('a', start=False)
         testutil.run_test_wasm(["generate_verify_with_call.wasm", a.dir, '16', '16'])
         b = cluster.make_node('b')
-        a.start()
+        # The chain in a's directory was written by the tool a moment ago:
+        # no node has signed as a. Its directory is not empty, so the
+        # harness does not say so by itself (psinode.py, new_producer).
+        a.start(skip_record_wait=True)
         b.connect(a)
         with self.assertRaises(TimeoutError):
             b.wait(has_file)

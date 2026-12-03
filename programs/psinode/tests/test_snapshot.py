@@ -39,8 +39,16 @@ class TestSnapshot(unittest.TestCase):
         # to create snapshots
         e.run_psibase(['create-snapshot', '--gzip', e.dir, os.path.join(e.dir, 'snapshot')])
         f.run_psibase(['load-snapshot', f.dir, os.path.join(e.dir, 'snapshot')])
-        e.start()
-        f.start()
+        # e and f are names that this test has just made up, on databases
+        # that were loaded from a snapshot a moment ago: no node has ever
+        # signed as e or f. A producer without a consensus record on a
+        # chain it did not boot signs nothing for 5 to 10 minutes; the
+        # harness ends that wait only for a node in an empty directory
+        # (psinode.py, new_producer), and these are not empty. So it is
+        # said here, for this one start, as an operator who had loaded a
+        # snapshot for a new producer would say it.
+        e.start(skip_record_wait=True)
+        f.start(skip_record_wait=True)
         e.connect(f)
         b.connect(e)
         b.connect(f)
