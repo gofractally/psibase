@@ -9,7 +9,15 @@
 //   which is on this origin too (passkey/).
 // - the cache: V itself, encrypted under an AES-GCM key that the browser
 //   will not export, so that a page load does not ask for the passkey. It
-//   has an end, and it is gone at lock.
+//   has NO END IN TIME (decided 3 December, gofractally/psibase#2334): the
+//   passkey is asked for when the account is first signed in to the vault on
+//   a browser, and after that the vault stays usable until the account is
+//   signed out here or its holder locks the vault. What that gives up:
+//   someone with the unlocked device can use it at any later time, not only
+//   within some hours of the passkey's last use. What hands a secret OUT of
+//   the vault (a recovery phrase, the backup file, the signing key, a
+//   terminal's sign-in, destroying keys) asks for the passkey anew each
+//   time (`markProved` / `takeProved`).
 //
 // Both are in this origin's IndexedDB. Script on any other origin,
 // Supervisor's included, cannot read either.
@@ -20,9 +28,6 @@
 
 const DB = "psibase-vault";
 const STORE = "vaults";
-
-/** How long an unlocked vault stays usable without the passkey. */
-export const UNLOCKED_MS = 12 * 60 * 60 * 1000;
 
 export interface Wrapper {
     credentialId: Uint8Array;
@@ -35,7 +40,6 @@ interface Cache {
     key: CryptoKey;
     iv: Uint8Array;
     data: ArrayBuffer;
-    until: number;
 }
 
 export interface VaultRecord {
@@ -196,7 +200,7 @@ export const writeContents = async (id: string, stateKey: Uint8Array, contents: 
     await save({ ...record, revision: record.revision + 1, state: { nonce, data: new Uint8Array(data) } });
 };
 
-/** Keeps V usable across page loads, until `UNLOCKED_MS` from now. */
+/** Keeps V usable across page loads, until the vault is locked (`lock`) or the account signed out. */
 export const remember = async (id: string, v: Uint8Array) => {
     const record = await load(id);
     if (!record) throw new Error("No vault to unlock.");
@@ -206,18 +210,14 @@ export const remember = async (id: string, v: Uint8Array) => {
     ]);
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, v as BufferSource);
-    await save({ ...record, cache: { key, iv, data, until: Date.now() + UNLOCKED_MS } });
+    await save({ ...record, cache: { key, iv, data } });
 };
 
-/** V, if the vault is unlocked here; an expired cache is removed. */
+/** V, if the vault is unlocked here. */
 export const recall = async (id: string): Promise<Uint8Array | undefined> => {
     const record = await load(id);
     const cache = record?.cache;
     if (!record || !cache) return undefined;
-    if (cache.until <= Date.now()) {
-        await lock(id);
-        return undefined;
-    }
     try {
         return new Uint8Array(
             await crypto.subtle.decrypt({ name: "AES-GCM", iv: cache.iv as BufferSource }, cache.key, cache.data),

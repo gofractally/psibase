@@ -81,7 +81,7 @@ const WORDS: Record<State, { state: string; lede: string; act: string }> = {
     },
     unlocked: {
         state: "Unlocked",
-        lede: "Apps you use on this browser can ask this vault for signatures with their own keys. It locks by itself after 12 hours.",
+        lede: "Apps you use on this browser can ask this vault for signatures with their own keys. It stays unlocked until you lock it or sign out.",
         act: "",
     },
 };

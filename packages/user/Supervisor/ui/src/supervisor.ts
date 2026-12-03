@@ -486,8 +486,8 @@ export class Supervisor implements AppInterface {
             return signature;
         }
         if (answer.code === "locked") {
-            // The account's vault locked itself (twelve hours after its
-            // passkey was last used). The visitor is sent to the vault's
+            // The account's vault was locked by its holder (it has no
+            // lock by time). The visitor is sent to the vault's
             // page to unlock it and comes back to where they were
             // (sign-in/main.ts reads the note).
             const account = String(answer.detail?.account ?? "");
