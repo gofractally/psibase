@@ -36,7 +36,8 @@ use std::time::Duration;
 #[derive(Debug, Clone, Default, PsszPack, PsszUnpack)]
 struct Ask {
     /// `names`, `generate`, `import`, `export`, `public`, `unlock`,
-    /// `unlocked`, `spki`, `sign`, `stop`.
+    /// `unlocked`, `spki`, `sign`, `stop`; `rewrap` (`passphrase`: the
+    /// one the key is under, `text`: the one to put it under).
     op: String,
     name: String,
     passphrase: String,
@@ -195,6 +196,22 @@ impl Server {
                 let aside = self.home.path(format!("keys/{}.aside-{}", ask.name, std::process::id()));
                 std::fs::rename(&path, &aside).with_context(|| format!("the vault has no key `{}`", ask.name))?;
                 Answer::default()
+            }
+            // The key's file written again under another passphrase: opened
+            // with the old one and sealed with the new one by the module,
+            // and put in place whole (the old file stays until then).
+            "rewrap" => {
+                let path = self.key_path(&ask.name)?;
+                if ask.text.is_empty() {
+                    bail!("a passphrase to keep the key under is needed");
+                }
+                let file = self.file(&ask.name)?;
+                let taken = self.module(Request { passphrase: ask.passphrase.clone(), file, ..request(method::EXPORT) })?.text;
+                let mut entropy = vec![0u8; 60];
+                ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut entropy).map_err(|_| anyhow!("no randomness"))?;
+                let reply = self.module(Request { passphrase: ask.text.clone(), text: taken, entropy, ..request(method::SEAL) })?;
+                write_private(&path, &reply.file)?;
+                Answer { text: reply.text, ..Answer::default() }
             }
             "unlock" => {
                 let file = self.file(&ask.name)?;
@@ -365,6 +382,11 @@ impl VaultClient {
     /// as `pem` or `wif`.
     pub fn export(&self, name: &str, passphrase: &str, form: &str) -> Result<String> {
         Ok(self.ask(Ask { passphrase: passphrase.to_string(), text: form.to_string(), ..Self::named("export", name) })?.text)
+    }
+    /// Puts a key under another passphrase: `old` opens it, `new` is the
+    /// one from now on.
+    pub fn rewrap(&self, name: &str, old: &str, new: &str) -> Result<()> {
+        self.ask(Ask { passphrase: old.to_string(), text: new.to_string(), ..Self::named("rewrap", name) }).map(|_| ())
     }
     /// Takes a key out of the vault's list (its file is kept, renamed).
     pub fn put_aside(&self, name: &str) -> Result<()> {

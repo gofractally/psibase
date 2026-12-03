@@ -118,6 +118,47 @@ pub struct Hello {
     /// user's alone ([`channel_is_private`]); otherwise none, and the key
     /// counts as locked for this terminal.
     pub passphrase: Option<String>,
+    /// What the terminal's process keeps of passphrases clpsi made
+    /// ([`crate::keep`]), LENT for this connection and handled exactly as
+    /// `passphrase` is: sent only over a channel that is the user's
+    /// alone, held in memory while the connection lasts, never written
+    /// by this process, never logged. `stored`: the kept passphrases of
+    /// the vault's keys (a setting's name is the key's, its value the
+    /// passphrase). `fresh`: a new one, for a key that arrives from the
+    /// browser during this connection; the terminal keeps it when it is
+    /// told that a key was put under it ([`Ended::kept`]).
+    /// `fresh_in_file`: it would rest in a file (the sign-in screen says so).
+    pub stored: Option<Vec<Setting>>,
+    pub fresh: Option<String>,
+    pub fresh_in_file: Option<bool>,
+}
+
+impl Hello {
+    /// What this hello lends of kept passphrases.
+    fn lent(&self) -> crate::keep::Kept {
+        if self.stored.is_none() && self.fresh.is_none() {
+            return crate::keep::Kept::Nothing;
+        }
+        crate::keep::Kept::Lent(crate::keep::Lent {
+            stored: self.stored.iter().flatten().map(|kept| (kept.name.clone(), kept.value.clone())).collect(),
+            fresh: self.fresh.clone(),
+            in_file: self.fresh_in_file.unwrap_or(false),
+        })
+    }
+
+    /// The hello as it goes over a channel that is NOT the user's alone:
+    /// without anything that is a passphrase.
+    fn without_passphrases(mut self) -> Hello {
+        self.passphrase = None;
+        self.stored = None;
+        self.fresh = None;
+        self.fresh_in_file = None;
+        self
+    }
+
+    fn has_passphrases(&self) -> bool {
+        self.passphrase.is_some() || self.stored.is_some() || self.fresh.is_some()
+    }
 }
 
 #[derive(Debug, Clone, Default, PsszPack, PsszUnpack)]
@@ -156,6 +197,9 @@ struct Ended {
     account: Option<String>,
     /// The app to open in the session that follows a sign-in.
     then: Option<String>,
+    /// The account's key was put in the vault under the passphrase this
+    /// terminal lent (`Hello::fresh`): the terminal keeps it now.
+    kept: Option<bool>,
 }
 
 fn frame_of(grid: &Grid, input: u64) -> FrameOut {
@@ -515,6 +559,7 @@ pub async fn serve(driver: Driver, dir: PathBuf, settings: Vec<Setting>, network
                 let Some(mut driver) = waiting.take() else { continue };
                 driver.unattended = hello.yes.then_some(Unattended { approve: true });
                 driver.passphrase = hello.passphrase.clone();
+                driver.kept = hello.lent();
                 driver.at_least = hello.at_least;
                 // (One terminal: what is the process's is this terminal's.)
                 match hello.headless {
@@ -587,7 +632,13 @@ pub async fn serve(driver: Driver, dir: PathBuf, settings: Vec<Setting>, network
             let mut app = seat.app;
             let outcome = match (app.driver.followed.take(), app.driver.switch.take()) {
                 (Some(why), _) => Ended { outcome: ended::FOLLOW.to_string(), why, ..Ended::default() },
-                (None, Some(account)) => Ended { outcome: ended::SWITCH.to_string(), account, then: crate::signin::take_then(), ..Ended::default() },
+                (None, Some(account)) => Ended {
+                    outcome: ended::SWITCH.to_string(),
+                    account,
+                    then: crate::signin::take_then(),
+                    kept: crate::signin::take_lent_used().then_some(true),
+                    ..Ended::default()
+                },
                 (None, None) => Ended { outcome: ended::QUIT.to_string(), ..Ended::default() },
             };
             let _ = seat.out.send(packed(kind::FRAME, &frame_of(&app.grid(), seat.input)));
@@ -715,9 +766,9 @@ pub async fn attach(dir: &Path, hello: Hello, start: &dyn Fn() -> Result<std::pr
         if !peer_allowed(peer, my_uid()) {
             bail!("what listens on {} is not a process of this user's: not attached to (`--private` runs without one)", path.display());
         }
-        if hello.passphrase.is_some() && !channel_is_private(socket_dir(&path), &path, my_uid()) {
+        if hello.has_passphrases() && !channel_is_private(socket_dir(&path), &path, my_uid()) {
             crate::dev_log("the channel to the broker process is not the user's alone: the passphrase is not sent, and the key counts as locked here");
-            hello.passphrase = None;
+            hello = hello.without_passphrases();
         }
         let (mut read, mut write) = stream.into_split();
         write.write_all(&packed(kind::HELLO, &hello)).await.context("the broker process")?;
@@ -903,6 +954,9 @@ impl Remote {
                             if let Some(then) = ended.then {
                                 crate::signin::set_then(then);
                             }
+                            if ended.kept == Some(true) {
+                                crate::signin::set_lent_used();
+                            }
                             Outcome::Switch(ended.account)
                         }
                         ended::FOLLOW => Outcome::Follow(ended.why),
@@ -1060,20 +1114,30 @@ mod tests {
             rows: 24,
             settings: vec![setting("sign-in (the session's token)", &token_digest(token)), setting("signed-in user", "alice")],
             passphrase: Some("correct horse battery".to_string()),
+            // What the terminal keeps of passphrases clpsi made: lent the same way.
+            stored: Some(vec![setting("alice", "kept-for-alices-key")]),
+            fresh: Some("made-for-a-key-to-come".to_string()),
+            fresh_in_file: Some(true),
             ..Hello::default()
         };
+        // What the broker process makes of it: its terminal's, for the connection.
+        let lent = hello.lent();
+        assert_eq!(lent.of("alice"), vec!["kept-for-alices-key".to_string()]);
+        assert_eq!(lent.fresh().unwrap(), Some(("made-for-a-key-to-come".to_string(), true)));
+        assert!(matches!(Hello::default().lent(), crate::keep::Kept::Nothing));
         // The user's own channel (0700, 0600): the passphrase is in the
         // hello; the token is not, only its digest.
         mode(0o700);
         let bytes = hello_on_the_socket(&dir, hello.clone());
         assert!(has(&bytes, "alice") && has(&bytes, &token_digest(token)));
         assert!(!has(&bytes, token) && !has(&bytes, &token[..12]), "the token itself is never sent");
-        assert!(has(&bytes, "correct horse battery"));
+        assert!(has(&bytes, "correct horse battery") && has(&bytes, "kept-for-alices-key") && has(&bytes, "made-for-a-key-to-come"));
         // A directory the group can enter: the same hello WITHOUT the
         // passphrase (the key counts as locked for this terminal).
         mode(0o750);
         let bytes = hello_on_the_socket(&dir, hello.clone());
         assert!(has(&bytes, "alice") && !has(&bytes, "correct horse battery"), "no passphrase over a channel others can reach");
+        assert!(!has(&bytes, "kept-for-alices-key") && !has(&bytes, "made-for-a-key-to-come"), "nor one that clpsi made and keeps");
         assert!(!has(&bytes, token));
         mode(0o700);
         for made in [&dir, &home.join("00aa"), &sockets, &home] {

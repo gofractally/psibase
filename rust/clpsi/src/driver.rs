@@ -537,6 +537,12 @@ pub struct Driver {
     /// its hello, for as long as that connection lasts; it is never
     /// written and never logged.
     pub passphrase: Option<String>,
+    /// The passphrases clpsi keeps for keys it took in from the browser
+    /// ([`crate::keep`]): this process's own store where it sits at the
+    /// terminal; in a broker process what the attached terminal lent it
+    /// in its hello, held as `passphrase` is (in memory, for as long as
+    /// that connection lasts; never written, never logged).
+    pub kept: crate::keep::Kept,
     /// What views said to the screen.
     pub frames: HashMap<String, Frame>,
     pub hints: HashMap<String, String>,
@@ -627,6 +633,7 @@ impl Driver {
         self.unattended = None;
         // The terminal's passphrase was its connection's: gone with it.
         self.passphrase = None;
+        self.kept = crate::keep::Kept::Nothing;
         self.at_least = 0;
         self.settle();
     }
@@ -722,6 +729,7 @@ impl Driver {
             paused_ms: 0,
             unattended: None,
             passphrase: std::env::var("CLPSI_PASSPHRASE").ok(),
+            kept: crate::keep::Kept::Nothing,
             frames: HashMap::new(),
             hints: HashMap::new(),
             quit: false,
@@ -1605,7 +1613,10 @@ impl Driver {
             self.waiting.remove(&id);
             return self.broker.host_fail(id, &failure(kind::HOST, "no key for this account: `clpsi key import`, then `clpsi login`"));
         };
-        if !self.vault.is_unlocked(&key) {
+        // Locked: a passphrase given beforehand opens it; else the one
+        // clpsi keeps for this key, tried silently; only where there is
+        // none, or it does not open the key, is the user asked.
+        if !self.vault.is_unlocked(&key) && !(self.passphrase.is_none() && crate::keep::unlock_with(&self.vault, &key, &self.kept.of(&key))) {
             if let Some(passphrase) = self.passphrase.clone() {
                 if let Err(error) = self.vault.unlock(&key, &passphrase) {
                     self.waiting.remove(&id);

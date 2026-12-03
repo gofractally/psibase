@@ -156,7 +156,10 @@ class User:
             shutil.move(self.home, '/tmp/trash/clpsi-home-%s-%d' % (name, int(time.time() * 1000)))
         os.makedirs(self.home, exist_ok=True)
         self.env = dict(os.environ, CLPSI_HOME=self.home, CLPSI_PASSPHRASE=PASSPHRASE,
-                        CLPSI_LOG=self.home + '/dev.log', CLPSI_VAULT_IDLE='900')
+                        CLPSI_LOG=self.home + '/dev.log', CLPSI_VAULT_IDLE='900',
+                        # What clpsi keeps of a passphrase it made rests in a file of the
+                        # test's home: NEVER in the Keychain of whoever runs the test.
+                        CLPSI_PASSPHRASE_STORE='file')
         USERS.append(self)
         self.node = (['-a', 'https://psibase.localhost:' + PORT, '--cacert', HOME + '/.psibase-dev-ca/ca.pem']
                      if tcp else API)
@@ -1270,11 +1273,14 @@ def c9_landing(alice, bob):
 
         # Sign in: the client's own screen. alice's key is in the vault,
         # locked (its process is ended): the client asks for the passphrase.
+        # (On the way: the browser sign-in shows its link at once, with no
+        # passphrase asked for or given; Esc, and then alice's key, which
+        # is under a passphrase that was typed: asked for as before.)
         alice.clpsi('vault', 'stop')
         env = alice.env
         alice.env = {k: v for k, v in env.items() if k != 'CLPSI_PASSPHRASE'}
         try:
-            keys = ('until:Create_an_account Enter until:Sign_in_with_your_browser dump Enter until:nothing_the_browser_knows Esc Down Enter '
+            keys = ('until:Create_an_account Enter until:Sign_in_with_your_browser dump Enter until:If_it_asks_for_a_code Esc Down Enter '
                     'until:The_passphrase_of_the_key dump text:wrong Enter until:Try_again text:%s Enter' % PASSPHRASE.replace(' ', '_'))
             result = alice.clpsi('open', '--headless', '--size', '110x30', '--keys', keys, ok=False)
         finally:

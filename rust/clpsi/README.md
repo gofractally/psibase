@@ -49,8 +49,9 @@ screen (`signin.rs`), with three ways in:
 1. **With your browser** (accounts made with a passkey): clpsi shows a link and an 8-character
    code, listens on `127.0.0.1`, and the sign-in page delivers the account's key sealed to a
    one-time key (`handoff.rs`; the contract with the page is in the design page, "Signing in
-   to the terminal client through the browser"). `--no-browser` shows the link without opening
-   it. Where the browser cannot reach this machine, the page shows a text to paste into the
+   to the terminal client through the browser"). The link is shown AT ONCE: nobody is asked
+   for a passphrase to keep the key under (clpsi makes one and keeps it: "The passphrase clpsi
+   keeps", below). `--no-browser` shows the link without opening it. Where the browser cannot reach this machine, the page shows a text to paste into the
    terminal (offered after a while; on a remote shell a key file is the way meanwhile).
 2. An account whose key is already in this terminal's vault.
 3. A key file (`clpsi key import`, then `clpsi login <account>`, do the same from the shell).
@@ -190,6 +191,91 @@ P-256 PEM; a secp256k1 WIF key is not taken by `vault.wasm` yet.
 No module can address the vault (`to: "vault"` is refused by the broker,
 for a plugin and for a view). A plugin's transaction reaches it as a
 digest, by `Broker::sign`.
+
+## The passphrase clpsi keeps
+
+A key in the vault is a file encrypted under a passphrase. For a key that arrives from the
+browser nobody is asked to think of one: clpsi makes it (`src/keep.rs`: 32 bytes of the
+system's randomness, base64url), never shows or logs it, never puts it in an argument or in
+the environment of a process it starts, and keeps it so that the next `clpsi` opens the key
+without asking. Where it rests, and what that protects:
+
+- **macOS: the user's Keychain** (the login keychain; a generic password, service
+  `clpsi vault`, account `<the home's path>#<the key's name>`; through the
+  `security-framework` crate, which this workspace already had for TLS). The key's file is
+  then of no use to somebody who can only READ the user's files (a backup, a synced folder,
+  another account with read access, a program confined to files): the passphrase is not in
+  them. The Keychain gives an item to the program that made it without asking, and asks the
+  user ("clpsi wants to use your confidential information stored in "clpsi vault" in your
+  keychain", with the login password) before giving it to any other. clpsi's binaries are not
+  signed with a developer's identity (the linker signs them ad hoc: their designated
+  requirement is the build's own hash), so "the program that made it" is that exact build:
+  after clpsi is REBUILT OR UPDATED it is another program to the Keychain, the system asks
+  once more, and "Always Allow" lasts until the next build. (Tried on macOS 26 with a
+  throwaway item: the build that made it reads and removes it unasked; the same binary
+  signed again as another build, with the system's questions switched off, is refused the
+  read, code -25293, and the removal, code -25244. The question itself was not put on a
+  screen for the trial.) Another program of the same user can ask for the item too; the same
+  question is then put to the user, naming that program. The Keychain is used only when the
+  default keychain is there, unlocked and writable when the passphrase is made (it usually
+  is not on a remote shell); WRITING never puts a question of the system's on the screen (a
+  Keychain that would have to ask refuses, and the file below is the place); reading and
+  removing may. A developer who rebuilds clpsi often sets `CLPSI_PASSPHRASE_STORE=file`.
+- **Linux, and wherever the Keychain is not usable or refuses: a file**,
+  `<home>/passphrases/<the key's name>`, 0600, in a directory that is 0700, the user's own
+  and itself a directory (a link there is refused: nothing is written, read or removed
+  through it); written beside under a name that did not exist (`O_EXCL`) and put in place
+  whole. Here THE PASSPHRASE ADDS NOTHING beyond the files' permissions: whoever can read the
+  user's files reads the key's file and the passphrase beside it, and can use the account.
+  The sign-in screen says so in one line when it shows the link, and clpsi says it again
+  when the sign-in is done. (Linux has a Secret Service and a kernel keyring. The first needs
+  D-Bus, which would be new crates in `rust/Cargo.lock`; the second does not outlast a
+  restart, and a passphrase nobody knows must. So, for now, the file.)
+  `$CLPSI_PASSPHRASE_STORE=file` chooses the file on any system: every test sets it (a test
+  never writes into, or reads, the Keychain of whoever runs it).
+
+In both cases a program that runs as the user can use the account WITHOUT the passphrase
+while the key is unlocked: the vault process signs for any process of its user (as an
+ssh-agent does), and so does the broker process ("WHO CAN ATTACH", below). The passphrase
+protects the key at rest, not a session that is open.
+
+- `$CLPSI_PASSPHRASE` given beforehand wins, as before: the key is kept under it, nothing is
+  made, nothing is kept, and nothing kept is read.
+- Unlocking: wherever clpsi asked for a key's passphrase (the sign-in screen's "The
+  passphrase of the key `<account>` in this terminal's vault:", the question "Passphrase of
+  your key" before a transaction, `clpsi login`, `clpsi key export`, a switch of account),
+  it first tries what it keeps for that key, silently, and asks only where it keeps nothing
+  or that does not open the key. A key that was put under a passphrase somebody TYPED (a key
+  file; a sign-in before clpsi made passphrases; `clpsi key generate | import`) is asked for
+  as before, and what is typed is never kept.
+- `clpsi key passphrase <name>` puts a key under a passphrase of the user's own (asked for
+  twice on the terminal; or one line of the input where that is no terminal; never an
+  argument) and removes what clpsi kept: from then on it is asked for.
+- Signing out (`o`, `clpsi logout`, a view's sign-out) removes what is kept for the session's
+  key. Nobody knows that passphrase, so the key's file can never be opened again: it is put
+  aside too (renamed, as a replaced key's is) and is no longer an account of the vault; the
+  next sign-in is through the browser again. (A key under a typed passphrase stays in the
+  vault at sign-out, as before. Where the Keychain does not let go of the item, which it may
+  not for another build's, clpsi says so and the key stays.) The vault process still holds a key it had unlocked until it
+  ends (`clpsi vault stop`, or idle), as it did before this. Switching to ANOTHER account of
+  the vault (`u`) removes nothing: the account left is still in the vault, and what is kept
+  for its key is what opens it when the user switches back.
+- A key that the node does not take for the account (a hand-off of the wrong key) is put
+  aside, and what was kept for it is removed. A new hand-off for an account replaces the key
+  and what was kept for it.
+- The broker process and the vault process never read or write what is kept. The terminal's
+  process reads it and LENDS it in its hello (the kept passphrases of the vault's keys, and
+  one new passphrase for a key that may arrive from the browser during the connection),
+  exactly as `$CLPSI_PASSPHRASE` goes there: only over a channel that is the user's alone,
+  held in the broker process's memory for that connection, gone with it. When the broker
+  process has put a key under the lent new passphrase, it says so as the session ends, and
+  the terminal's process keeps it then. (Between those two moments, a fraction of a second,
+  the key is under a passphrase that only the two processes' memory holds: a terminal
+  killed exactly then leaves a key that is asked for and cannot be opened once the vault
+  locks; signing in with the browser again replaces it. Where one process does both, a guest
+  signing in or `--private`, the passphrase is kept BEFORE the key is put under it.)
+- NOT changed: the sign-in screen's "I have a key file" still takes a passphrase the user
+  types, and so do `clpsi key generate` and `clpsi key import`.
 
 ## One app asks another for the user's data
 
@@ -350,7 +436,8 @@ warm: the same plugin instances, the same subscription at the node.
   `--dev`, the `CLPSI_*` variables, who is signed in). If the process that runs was started
   with something else: with no terminal attached it ends and a new one starts; with one
   attached the newcomer is refused in words that name the setting.
-- `$CLPSI_PASSPHRASE` of the terminal's process goes in its hello, is held in the broker
+- `$CLPSI_PASSPHRASE` of the terminal's process (or, where none is given, what that process
+  keeps of passphrases clpsi made: "The passphrase clpsi keeps") goes in its hello, is held in the broker
   process's memory for that connection's questions only, and is gone with the connection.
   It is sent only where the directory and the socket are the user's alone; otherwise it is
   not sent and the key counts as locked for that terminal (it is asked).
