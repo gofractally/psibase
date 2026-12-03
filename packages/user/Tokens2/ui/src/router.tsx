@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { createBrowserRouter } from "react-router-dom";
 
 import { DepositPage, WithdrawPage } from "@/pages/custody";
@@ -14,9 +15,22 @@ import { TokenPage } from "@/pages/token";
 
 import { Layout } from "@/components/layout";
 
-// Every page is inside the layout, which shows the sign-in prompt, and
-// nothing else, to a visitor who is not signed in.
+/**
+ * The approval page is a document of its own, /approve.html (see that
+ * file). An address written without ".html" reaches this page instead, and
+ * is sent on with what it asked for; nothing of the request is read here.
+ */
+const ToApproval = () => {
+    useEffect(() => {
+        window.location.replace(`/approve.html${window.location.search}`);
+    }, []);
+    return null;
+};
+
+// Every page but that one is inside the layout, which shows the sign-in
+// prompt, and nothing else, to a visitor who is not signed in.
 export const router = createBrowserRouter([
+    { path: "/approve", element: <ToApproval /> },
     {
         path: "/",
         element: <Layout />,
