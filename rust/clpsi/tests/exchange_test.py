@@ -570,6 +570,59 @@ def x6_commands(alice, bob, market, base, quote):
     refused(bob, 'cancel', {'market': market, 'bid': True, 'price': 64_000}, 'no order at this price', 'bob cancelling alice\'s order')
 
 
+def x6_figures(alice, market, base, quote):
+    """A ticket's figures as text, through `clpsi call exchange estimate|place`:
+    the plugin's one reader (ticket.rs `atoms`; its cases are
+    packages/user/Exchange/client-plugin/tests/amount-cases.json)."""
+    print('X6b figures as people write them (.1 is 0.1, 1. is 1), by `clpsi call exchange estimate|place`')
+    blank = {'kind': '', 'market': 0, 'side': False, 'price': '', 'ticks': 0, 'amount': '', 'second': '', 'owned': 0, 'token': 0, 'other': 0, 'lot': ''}
+    draft = lambda kind, **fields: {'draft': dict(blank, kind=kind, **fields)}  # noqa: E731
+    # A market where a price of .5 is a whole number of steps: lot 0.001 base,
+    # step 0.1 quote, the relay opening at 0.4. Every figure without its zero.
+    before = alice.call('exchange', 'markets', {'page': {'first': 20}})
+    made = draft('create_market', token=base, other=quote, amount='.1', second='.04', lot='.001', price='.1')
+    said = alice.call('exchange', 'estimate', made)
+    check(said['problem'] == '' and said['amount'] == '0.1', 'create_market written ".1", ".04", lot ".001", step ".1": the estimate has no problem and reads the reserve as %s' % said['amount'])
+    _, block = alice.call_applied('exchange', 'place', made)
+    listed = alice.call('exchange', 'markets', {'page': {'first': 20}}, at_least=block)
+    new = [e['node'] for e in listed['edges'] if e['node']['id'] not in [b['node']['id'] for b in before['edges']]]
+    check(len(new) == 1 and new[0]['min_size'] == '0.001' and new[0]['price_step'] == '0.1',
+          'the market is made, applied in block %d: smallest size %s, price step %s' % (block, new[0]['min_size'] if new else '?', new[0]['price_step'] if new else '?'))
+    small = int(new[0]['id'])
+    alice.call('exchange', 'open', {'market': small})
+    # The order: sell .001 at .5; the same estimate as 0.001 at 0.5.
+    short = alice.call('exchange', 'estimate', draft('limit', market=small, price='.5', amount='.001'))
+    long = alice.call('exchange', 'estimate', draft('limit', market=small, price='0.5', amount='0.001'))
+    spaced = alice.call('exchange', 'estimate', draft('limit', market=small, price=' 0.5 ', amount=' .001 '))
+    check(short['problem'] == '' and short['amount'] == '0.001' and short == long == spaced,
+          'a limit order of size ".001" at ".5": the estimate of "0.001" at "0.5", and of the same with spaces around (%s)'
+          % '; '.join('%s %s' % (line['label'], line['text']) for line in short['lines']))
+    _, block = alice.call_applied('exchange', 'place', draft('limit', market=small, price='.5', amount='.001'))
+    orders = alice.call('exchange', 'orders', {'market': small, 'page': {'first': 10}}, at_least=block)
+    rows = [(e['node']['bid'], e['node']['price'], e['node']['remaining'], e['node']['status']) for e in orders['edges']]
+    check(block > 0 and rows == [(False, '0.5', '0.001 #%d' % base, 'open')], 'placed with those figures, applied in block %d: her order is %s' % (block, rows))
+    # A point last: 1. is 1 (a thousand lots would be more than she offers
+    # here; the estimate alone is asked).
+    whole = alice.call('exchange', 'estimate', draft('limit', market=small, price='1.', amount='.002'))
+    check(whole['problem'] == '' and whole == alice.call('exchange', 'estimate', draft('limit', market=small, price='1', amount='0.002')), 'a price of "1." is 1')
+    # What is refused, in the plugin's words; nothing of it is rounded.
+    for amount, words in (('.', 'Size must be a positive decimal number.'), ('', 'Size must be a positive decimal number.'),
+                          ('-1', 'Size must be a positive decimal number.'), ('1e3', 'Size must be a positive decimal number.'),
+                          ('1,5', 'Size has a comma that is not a thousands separator: write 1,000.5 or 1000.5.'),
+                          ('.000000001', 'Size supports at most 8 decimal places.'), ('.0', 'Size is outside the allowed range.')):
+        said = alice.call('exchange', 'estimate', draft('limit', market=small, price='.5', amount=amount))
+        check(said['problem'] == words and said['amount'] == '', 'a size of "%s" is refused: %s' % (amount, said['problem']))
+    result = alice.clpsi('call', 'exchange', 'place', json.dumps(draft('limit', market=small, price='.5', amount='.')), ok=False)
+    check(result.returncode != 0 and 'Size must be a positive decimal number.' in result.stderr, 'and `place` with a size of "." sends nothing and says the same')
+    said = alice.call('exchange', 'estimate', draft('limit', market=small, price='.55', amount='.001'))
+    check('price step (0.1 #%d)' % quote in said['problem'], 'a price of ".55" is read as 0.55 and refused for the step, not rounded: %s' % said['problem'])
+    # Cancelled, and read at that block: what the order held is back in her
+    # trading balance before anything after this reads it.
+    _, block = alice.call_applied('exchange', 'cancel', {'market': small, 'bid': False, 'price': 5})
+    left = alice.call('exchange', 'orders', {'market': small, 'page': {'first': 10}}, at_least=block)
+    check(left['edges'] == [], 'the order is cancelled (block %d)' % block)
+
+
 def x7_funds(alice, bob, base, quote):
     print('X7  deposit, withdraw, and the wallet\'s balance')
     held = lambda at=0: alice.call('exchange', 'funds', {'tokens': [base]}, at_least=at)[0]['held']  # noqa: E731
@@ -865,6 +918,7 @@ def main():
             x4_view(alice, market, base, quote)
         if resume not in ('x7', 'x8', 'live', 'x9'):
             x6_commands(alice, bob, market, base, quote)
+            x6_figures(alice, market, base, quote)
         if resume not in ('x8', 'live', 'x9'):
             x7_funds(alice, bob, base, quote)
         if resume not in ('live', 'x9'):

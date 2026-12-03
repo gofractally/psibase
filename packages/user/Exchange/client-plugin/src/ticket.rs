@@ -66,12 +66,35 @@ pub fn plain(value: u128, precision: u8) -> String {
 }
 
 /// A decimal number as a person writes it, in the smallest unit of
-/// `precision` places.
+/// `precision` places. THE ONE PLACE typed text becomes units, for the page,
+/// the terminal and `clpsi call` alike (the cases every one of them is held
+/// to: tests/amount-cases.json).
+///
+/// Read: digits with at most one point, digits on either side of it or on
+/// both (".1" is 0.1, "1." is 1), spaces around it, and commas in the whole
+/// part where they group it in threes as this plugin writes it ("1,000.5").
+/// Refused, each in words and never rounded: nothing, a lone point, a sign,
+/// an exponent, anything else that is not a digit; a comma that is not such
+/// a separator ("1,5" is NOT read as 15); more decimals than `precision`;
+/// more than 2^64 - 1 units; zero unless `allow_zero`.
 pub fn atoms(text: &str, precision: u8, name: &str, allow_zero: bool) -> Fallible<u128> {
-    let text: String = text.trim().chars().filter(|c| *c != ',').collect();
-    let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
+    let text = text.trim();
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
     let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
-    if whole.is_empty() || !digits(whole) || !digits(fraction) || (text.contains('.') && fraction.is_empty()) {
+    let whole = if whole.contains(',') {
+        let mut groups = whole.split(',');
+        let first = groups.next().unwrap_or("");
+        if !digits(&whole.replace(',', "")) || !digits(fraction) {
+            return Err(format!("{name} must be a positive decimal number."));
+        }
+        if first.is_empty() || first.len() > 3 || groups.any(|g| g.len() != 3) {
+            return Err(format!("{name} has a comma that is not a thousands separator: write 1,000.5 or 1000.5."));
+        }
+        whole.replace(',', "")
+    } else {
+        whole.to_string()
+    };
+    if (whole.is_empty() && fraction.is_empty()) || !digits(&whole) || !digits(fraction) {
         return Err(format!("{name} must be a positive decimal number."));
     }
     if fraction.len() > precision as usize {
@@ -79,9 +102,7 @@ pub fn atoms(text: &str, precision: u8, name: &str, allow_zero: bool) -> Fallibl
     }
     let scale = 10u128.pow(precision as u32);
     let padded = format!("{fraction:0<width$}", width = precision as usize);
-    let value = whole
-        .parse::<u128>()
-        .ok()
+    let value = if whole.is_empty() { Some(0) } else { whole.parse::<u128>().ok() }
         .and_then(|w| w.checked_mul(scale))
         .and_then(|w| w.checked_add(padded.parse::<u128>().unwrap_or(0)))
         .filter(|v| *v <= u64::MAX as u128)
@@ -565,13 +586,52 @@ mod tests {
         assert_eq!(atoms("0", 4, "Amount", true), Ok(0));
         assert!(atoms("0", 4, "Amount", false).is_err());
         assert_eq!(atoms("1.00001", 4, "Amount", false), Err("Amount supports at most 4 decimal places.".to_string()));
-        for bad in ["", ".5", "1.", "-1", "1e3", "abc", "99999999999999999999999"] {
+        for bad in ["", "-1", "1e3", "abc", "99999999999999999999999"] {
             assert!(atoms(bad, 4, "Amount", false).is_err(), "{bad}");
         }
         assert_eq!(plain(123_450_000, 4), "12345");
         let m = btc_usd();
         assert_eq!(price_ticks("64,990", &m), Ok(64_990));
         assert!(price_ticks("64990.5", &m).unwrap_err().contains("price step (1 USD)"));
+        // A percentage is read by the same rule.
+        assert_eq!(amount_of(".5%", 4, "Amount", Some(10_000)), Ok(50));
+        assert_eq!(amount_of(" 50. % ", 4, "Amount", Some(10_000)), Ok(5_000));
+    }
+
+    /// tests/amount-cases.json: the cases the page's unit tests hold the
+    /// page to as well (ui/test/amounts.test.mjs).
+    #[test]
+    fn typed_amounts_are_read_or_refused_as_the_shared_table_says() {
+        let table: serde_json::Value = serde_json::from_str(include_str!("../tests/amount-cases.json")).unwrap();
+        let cases = table["cases"].as_array().unwrap();
+        assert!(cases.len() >= 30);
+        for case in cases {
+            let text = case["text"].as_str().unwrap();
+            let precision = case["precision"].as_u64().unwrap() as u8;
+            let got = atoms(text, precision, "Amount", case["zero"].as_bool().unwrap_or(false));
+            let wanted = match (case["units"].as_str(), case["refused"].as_str()) {
+                (Some(units), None) => Ok(units.parse::<u128>().unwrap()),
+                (None, Some(words)) => Err(words.to_string()),
+                _ => panic!("a case is read or refused: {case}"),
+            };
+            assert_eq!(got, wanted, "{text:?} at {precision} places");
+            if let (Ok(units), Some(plain_text)) = (&got, case["plain"].as_str()) {
+                assert_eq!(plain(*units, precision), plain_text, "{text:?}");
+            }
+        }
+        // In an order: a size and a price written without their zeros send
+        // what the same figures with them send (a market whose price step
+        // is 0.5 USD).
+        let mut m = btc_usd();
+        m.quote_tick = 5_000;
+        m.base_lot = 100_000_000;
+        let m = finish(m);
+        let context = Context { market: Some(&m), available: Some(500_000_000), ..Context::default() };
+        let short = plan(&draft("limit", false, ".5", "1."), &context).unwrap();
+        let long = plan(&draft("limit", false, "0.5", "1"), &context).unwrap();
+        assert_eq!(sent(&short), ("limit", psio::to_pssz(&(7u64, false, 1u64, 100_000_000u64))));
+        assert_eq!(sent(&short), sent(&long));
+        assert_eq!((short.amount.as_str(), long.amount.as_str()), ("1", "1"));
     }
 
     #[test]
