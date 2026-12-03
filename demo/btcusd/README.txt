@@ -251,3 +251,22 @@ CHANGES SINCE THE DEMO WAS MADE
     clpsi that was already open keeps the old plugin in its background process: quit it
     (q at home) and run  ~/exchange-demo/clpsi broker stop  , then start it again.
     Checked on this chain with a throwaway account (tryuefuj): proof/point/point-run1.log.
+
+2 December, 22:11: YOUR ACCOUNT PAGE, YOUR HISTORY, ACCOUNT NAMES, A LIVENESS LINE
+  The Exchange package was REINSTALLED on the running chain (service, query service, page, plugin, terminal view; one
+  transaction, 6 seconds; the node, the maker and the taker were not stopped and missed no tick; nothing of the
+  exchange's state changed: orders, loans, balances are as they were).
+  To see it:  reload the page.  In the terminal:  ~/exchange-demo/clpsi broker stop  , then start clpsi again.
+  - "Your account" (top bar), or  https://exchange.psibase.localhost:8767/account  : what the exchange holds for you
+    (trading balance per token, what is reserved, "this account in your wallet", Deposit / Withdraw) and YOUR EXCHANGE
+    HISTORY: your trades (as taker; as maker when you collect a resting order's proceeds), orders placed and cancelled,
+    stops, lending, loans, liquidity. A new row appears as it happens. "Load older" for more.
+    HISTORY STARTS AT THIS UPGRADE (block 15,2xx, 22:11): what you did before it was not recorded per account and
+    cannot be shown. Deposits and withdrawals are not in it: they are your own transfers in the wallet, of which the
+    exchange is not told; they are in the wallet's history.
+  - The terminal: Exchange, 5 Funds, h = the same history (o older, u newer, h back).
+  - Account names are written @name in one colour; an app's name (@exchange, @tokens2) is a link to its site.
+  - The footer (page and terminal) says the head block it heard of, how long ago, and the block the data is as of;
+    it turns to BEHIND or STALLED ("no news from the node for 12 s") by itself and back. The time shown is when this
+    device heard of the block, not the block's own timestamp (the host does not pass that on yet).
+  The check made on the chain: proof/account/account.mjs (throwaway account tryqedgs), account-run1.log: 9 of 9.
