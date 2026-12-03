@@ -167,6 +167,9 @@ const STALE_SIGNATURE_MS = 700;
 const MAX_REMADE = 2;
 
 // The supervisor facilitates all communication
+/** The id of a call this frame makes for itself (`seedFromVault`): no page asked, so nothing is posted for it. */
+const OWN_CALL = "own-call-";
+
 export class Supervisor implements AppInterface {
     private plugins: Plugins;
 
@@ -308,6 +311,7 @@ export class Supervisor implements AppInterface {
     }
 
     private replyToParent(id: string, result: any) {
+        if (id.startsWith(OWN_CALL)) return;
         assertTruthy(this.parentOrigination, "Unknown reply target");
         window.parent.postMessage(
             buildFunctionCallResponse(id, result),
@@ -925,10 +929,10 @@ export class Supervisor implements AppInterface {
         const accounts = held?.partition === true && Array.isArray(held.accounts) ? held.accounts.filter((a): a is string => typeof a === "string") : [];
         if (accounts.length !== 1) return;
         // As this origin's own page: only Supervisor may tell the plugins who an app is entered as.
-        // (The answer is posted to this origin, which no window above this frame is: it reaches nobody.)
+        // (`OWN_CALL`: nothing is posted for it, neither an answer nor progress.)
         await this.lockedEntry(
             window.origin,
-            `seed-${window.crypto.randomUUID()}`,
+            `${OWN_CALL}${window.crypto.randomUUID()}`,
             getCallArgs("host", "accounts", "admin", "adopt-vault-account-for", [app, accounts[0]]),
             performance.now(),
         );
@@ -1531,6 +1535,8 @@ export class Supervisor implements AppInterface {
         run: (turn: PageTurn) => T,
     ): Promise<T> {
         const turn = async () => {
+            // (Where this frame is kept apart from the sign-in pages: who the page's app is entered as is taken up first.)
+            await this.seedFromVault(pageOrigin).catch(() => undefined);
             try {
                 const began = performance.now();
                 // The page that the turn is for is told of the components
@@ -1700,8 +1706,9 @@ export class Supervisor implements AppInterface {
         since: number,
     ): Promise<any> {
         try {
-            // The page is told what it is waiting for (progress.ts).
-            progressFor(callerOrigin, since);
+            // The page is told what it is waiting for (progress.ts). (Not for this frame's own
+            // call, `seedFromVault`: no page asked for it and there is nobody to tell.)
+            if (!id.startsWith(OWN_CALL)) progressFor(callerOrigin, since);
             await networkNamePromise;
             args = await toHomepageAlias(args);
             this.setParentOrigination(callerOrigin);
