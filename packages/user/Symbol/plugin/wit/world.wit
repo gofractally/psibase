@@ -36,7 +36,8 @@ interface api {
     /// The symbols `user` could put on a token of the `tokens2` service,
     /// that are on no token: those it owns, which anybody is told, and, for
     /// the token wallet's own page asking for the user signed in there,
-    /// those it has been offered and has not accepted yet.
+    /// those it has been offered and has not accepted yet. The first
+    /// hundred.
     free-symbols: func(user: string) -> result<list<string>, error>;
 
     /// Puts a symbol the user holds on a `tokens2` token the user owns.

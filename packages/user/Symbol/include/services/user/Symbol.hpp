@@ -56,10 +56,13 @@ namespace UserService
       uint32_t newToken(SID symbol, Precision precision, Quantity max_issued);
       std::optional<SID>      getAssigned(uint32_t token_id);
       std::optional<uint32_t> getTokenOf(SID symbol);
-      /// The account a symbol's NFT is on offer to, if it is on offer.
-      /// Answered to this service's own query service (`symbol+1`) and to
-      /// nobody else: it shows a user's offered symbols to that user.
-      std::optional<psibase::AccountNumber> offeredTo(SID symbol);
+      /// From the `nft` service only: an NFT this service issued (it
+      /// carries a symbol) moved. Keeps the record of who holds which
+      /// symbol.
+      void nftMoved(std::uint32_t          nft_id,
+                    std::uint8_t           what,
+                    psibase::AccountNumber from,
+                    psibase::AccountNumber to);
 
       /// Names the token of the `tokens2` service that symbols are sold
       /// for, and opens this service to payment in it. Only this service's
@@ -103,7 +106,7 @@ namespace UserService
       method(newToken, symbol, precision, max_issued),
       method(getAssigned, token_id),
       method(getTokenOf, symbol),
-      method(offeredTo, symbol),
+      method(nftMoved, nft_id, what, from, to),
       method(setSaleToken, token_id),
       method(getSaleToken),
       method(buyFor, token_id, symbol, max_price),
