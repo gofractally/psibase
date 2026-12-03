@@ -25,7 +25,7 @@ use psibase::{
     ConfigRow, GenesisActionData, MethodNumber, ProcessTransactionArgs, SignedTransaction,
     TransactionTrace, VMOptions, VerifyArgs, WasmConfigRow,
 };
-use psinode_admission::Scope;
+use psizam::admission::Scope;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
@@ -50,7 +50,7 @@ struct TimeoutState {
     /// is also the interrupt flag of every instance: `interrupters` stays
     /// empty and its mutex is never taken.
     timed_out: Arc<AtomicBool>,
-    interrupters: Mutex<Vec<psinode_vm::Interrupter>>,
+    interrupters: Mutex<Vec<psizam::engine::Interrupter>>,
 }
 
 impl TimeoutState {
@@ -584,7 +584,7 @@ impl TransactionContext {
     /// An instance of this context was made: the watchdog stops it too
     /// (C++ `ExecutionContextImpl::interrupter`, fired at once if the
     /// context has timed out already).
-    pub fn watch_instance(&self, instance: &mut psinode_vm::Instance<crate::native_functions::NativeFunctions>) {
+    pub fn watch_instance(&self, instance: &mut psizam::engine::Instance<crate::native_functions::NativeFunctions>) {
         match &self.imp.budget {
             // The thread's flag stops the instance: nothing is registered.
             Some(budget) => instance.set_interrupt_flag(budget.flag().clone()),
@@ -592,7 +592,7 @@ impl TransactionContext {
         }
     }
 
-    fn add_interrupter(&self, interrupter: psinode_vm::Interrupter) {
+    fn add_interrupter(&self, interrupter: psizam::engine::Interrupter) {
         let mut interrupters = self
             .imp
             .timeout
@@ -699,7 +699,7 @@ impl TransactionContext {
     ) -> Result<()> {
         let options = vm_options(&self.imp.wasm_config.borrow().vmOptions);
         let scope = if local { Scope::Local } else { Scope::Chain };
-        psinode_admission::admit_with(code, &options, vm_version, scope)
+        psizam::admission::admit_with(code, &options, vm_version, scope)
             .map(|_| ())
             .map_err(|refusal| Error::msg(refusal.to_string()))
     }

@@ -1,5 +1,13 @@
 # Rust node port: notes for review
 
+> **2026-12-03: the crates moved.** Every node crate is now under `rust/node/`
+> (one workspace with a virtual manifest; `rust/psinode-X` here is
+> `rust/node/psinode-X`, `rust/psitest` is `rust/node/psitest`), and
+> `psinode-admission` and `psinode-vm` are one crate, `rust/node/psizam`
+> (`psizam::admission`, and `psizam::engine` behind the feature `engine`).
+> The paths below are as they were when each part was written.
+> gofractally/psibase#2389.
+
 Kept while the port is worked on unattended (from 2026-12-02). The plan is
 `rust-node-port-plan.md`. Each crate has its own `NOTES.md` with the detail;
 this file is the short list of what needs a person.

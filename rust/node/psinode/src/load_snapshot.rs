@@ -942,7 +942,7 @@ pub fn load_snapshot_file(
     let config = DatabaseConfig::with_sizes(32 * 1024 * 1024);
     let shared = SharedDatabase::open(database, &config, OpenMode::Resize)
         .map_err(|e| Refused(format!("{}: {e}", database.display())))?;
-    let cache = artifacts.map(psinode_vm::ArtifactCache::in_directory);
+    let cache = artifacts.map(psizam::engine::ArtifactCache::in_directory);
     let wasm_cache = native(WasmCache::new(128, cache))?;
     let system_context = Rc::new(SystemContext::new(shared, wasm_cache));
     load_snapshot(&system_context, &bytes, notes)

@@ -1,6 +1,6 @@
 //! The native functions a service may import (`NativeFunctions.hpp`,
 //! `NativeFunctions.cpp`): the object a wasm store holds, and
-//! `psinode_vm::Host` for it.
+//! `psizam::engine::Host` for it.
 //!
 //! Each function applies the checks of the C++ in the order of the C++, and
 //! fails with the C++ text: the order is observable through which error a
@@ -26,7 +26,7 @@ use psibase::{
     AccountNumber, Action, CodeByHashRow, CodeRow, ConfigRow, DbId,
     MethodNumber, NotifyRow, ScheduledSnapshotRow, StatusRow, WasmConfigRow,
 };
-use psinode_vm::{Host, HostContext, HostResult, Ptr, Span};
+use psizam::engine::{Host, HostContext, HostResult, Ptr, Span};
 use psio::pssz::Pssz;
 use std::rc::{Rc, Weak};
 
@@ -208,11 +208,11 @@ fn verify_config_row(key: &[u8], value: &[u8]) -> Result<()> {
 
 /// `psibase::VMOptions` as the admission crate's type: the same 28 members
 /// in the same order.
-pub fn vm_options(options: &psibase::VMOptions) -> psinode_admission::VmOptions {
-    let mut result = psinode_admission::VmOptions::default();
+pub fn vm_options(options: &psibase::VMOptions) -> psizam::admission::VmOptions {
+    let mut result = psizam::admission::VmOptions::default();
     let values = options.as_array();
-    debug_assert_eq!(values.len(), psinode_admission::VmOptions::MEMBERS.len());
-    for (member, value) in psinode_admission::VmOptions::MEMBERS.iter().zip(values) {
+    debug_assert_eq!(values.len(), psizam::admission::VmOptions::MEMBERS.len());
+    for (member, value) in psizam::admission::VmOptions::MEMBERS.iter().zip(values) {
         (member.set)(&mut result, value);
     }
     result

@@ -15,7 +15,7 @@ psio = { path = "../../../external/psio/rust/psio" }
 psinode-native = { path = "../psinode-native" }
 psinode-storage = { path = "../psinode-storage" }
 # The artifact store of compiled services.
-psinode-vm = { path = "../psinode-vm" }
+psizam = { path = "../psizam", features = ["engine"] }
 # The fixture readers (snapshot files, peer recordings) and the C++
 # signature check.
 psinode-difftest = { path = "../psinode-difftest" }

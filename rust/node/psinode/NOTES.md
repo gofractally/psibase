@@ -36,7 +36,7 @@ path is written as the frozen copy throughout because that is what to use
 now. The frozen copy lacks `rust/release/cargo-psibase`,
 `_deps/simdjson-src/include` and `native/external/psizam-wasmtime/cargo/
 release/libpsizam_wasmtime_shim.a` (the two `cpp-reference/build.sh` of
-`psinode-admission` and `psinode-vm` need the last two to rebuild their
+`psizam::admission` and `psizam::engine` need the last two to rebuild their
 C++ reference tools), `native/libraries/net/test/` (the C++ consensus
 tests) and `share/psibase/services`; nothing the live gate, the HTTP
 differential or the option check uses is missing. Where something rests only on
@@ -46,15 +46,20 @@ which things were done and every run.
 
 ## The crates
 
-| Crate | Workspace | What |
-|---|---|---|
-| `rust/node/psinode` | node (`rust/node/psinode-vm`) | the node: `Node`, routing, blocknet, CFT, BFT, the run loop, settings, the log bridge, the status endpoint; binary `psinode-rs` |
-| `rust/node/psinode-options` | `rust/` | the port of the part of `boost::program_options` psinode uses, the option table, listen specs, the host configuration JSON, config file rewriting, `psinode-config-tool`, the differential check and its record. A library; `psinode` re-exports its modules (`psinode::options`, `::program_options`, `::listen`, `::ip`, `::config`, `::startup`) |
-| `rust/node/psinode-config` | `rust/` | the config file reader and editor, the logger filter and format languages, the logger configuration, a logging core |
-| `rust/node/psinode-prover` | `rust/` | keys and provers |
-| `rust/node/psinode-http` | node | the HTTP server (listeners, parser, `x-http::serve`, native endpoints, WebSocket upgrade), the installation of the node-local services; the node uses it as a library (`src/http.rs`); its test binary `psinode-http-serve` remains |
-| `rust/node/psinode-native` | node | execution, `ForkDb`, sockets, the run queue, the watchdog |
-| `rust/node/psinode-storage`, `rust/node/psinode-net`, `rust/node/psinode-difftest`, `rust/node/psinode-admission` | `rust/` | storage over psitri (git revision `e52df935`), the peer link, test tooling, admission |
+All of these are members of one workspace, `rust/node` (a virtual manifest;
+since 2026-12-03, gofractally/psibase#2389). `rust/` holds the SDK and the
+tooling and names no node crate.
+
+| Crate | What |
+|---|---|
+| `rust/node/psinode` | the node: `Node`, routing, blocknet, CFT, BFT, the run loop, settings, the log bridge, the status endpoint; binary `psinode-rs` |
+| `rust/node/psinode-options` | the port of the part of `boost::program_options` psinode uses, the option table, listen specs, the host configuration JSON, config file rewriting, `psinode-config-tool`, the differential check and its record. A library; `psinode` re-exports its modules (`psinode::options`, `::program_options`, `::listen`, `::ip`, `::config`, `::startup`) |
+| `rust/node/psinode-config` | the config file reader and editor, the logger filter and format languages, the logger configuration, a logging core |
+| `rust/node/psinode-prover` | keys and provers |
+| `rust/node/psinode-http` | the HTTP server (listeners, parser, `x-http::serve`, native endpoints, WebSocket upgrade), the installation of the node-local services; the node uses it as a library (`src/http.rs`); its test binary `psinode-http-serve` remains |
+| `rust/node/psinode-native` | execution, `ForkDb`, sockets, the run queue, the watchdog |
+| `rust/node/psinode-storage`, `rust/node/psinode-net`, `rust/node/psinode-difftest` | storage over psitri (git revision `e52df935`), the peer link, test tooling |
+| `rust/node/psizam` | `psizam::admission` (whether a module may run; no dependency) and, behind the cargo feature `engine`, `psizam::engine` (the wasm engine on the pinned wasmtime fork). Until 2026-12-03 the crates `psinode-admission` and `psinode-vm` |
 
 Why the option code is a crate of its own and not modules of `rust/node/psinode`
 (the brief allowed either): the node needs the execution layer, so it is in
@@ -108,14 +113,16 @@ name `psinode-options`, not `psinode`, in its `Cargo.toml`.
 command under a time limit.
 
 ```sh
-# ---- offline, from rust/ (about a minute after the first build) ----
+# ---- offline, from rust/node (the node workspace; every command below
+# that names no directory runs there) ----
+# the crates without the engine: about a minute after the first build
 perl -e 'alarm 1500; exec @ARGV' cargo test --offline -p psinode-options -p psinode-config \
-    -p psinode-prover -p psinode-net -p psinode-storage -p psinode-difftest -p psinode-admission
+    -p psinode-prover -p psinode-net -p psinode-storage -p psinode-difftest -p psizam
 perl -e 'alarm 1500; exec @ARGV' cargo clippy --offline --no-deps --all-targets \
     -p psinode-options -p psinode-config -p psinode-storage -- -D warnings
-
-# ---- offline, from rust/node/psinode-vm (the node workspace) ----
-perl -e 'alarm 1500; exec @ARGV' cargo test --offline -p psinode -p psinode-native -p psinode-replay -p psinode-vm
+# the crates on the engine (-p psizam alone builds admission only: the
+# engine's tests need the feature)
+perl -e 'alarm 1500; exec @ARGV' cargo test --offline -p psinode -p psinode-native -p psinode-replay -p psizam --features psizam/engine
 perl -e 'alarm 1500; exec @ARGV' cargo test --offline -p psinode-http
 perl -e 'alarm 1500; exec @ARGV' cargo clippy --offline --no-deps --all-targets -p psinode -- -D warnings
 perl -e 'alarm 1500; exec @ARGV' cargo clippy --offline --no-deps --all-targets -p psinode-http -- -D warnings
@@ -128,8 +135,7 @@ PSINODE_DIFFTEST_CORPUS=/tmp/psinode-rs-fixtures-full \
 PSINODE_RS_TEST_ARTIFACTS=/tmp/psinode-rs-integ-build/artifacts \
   perl -e 'alarm 1500; exec @ARGV' cargo test --offline -p psinode --test replay_capture -- --nocapture --test-threads 1
 
-# ---- the binary and the relay (two commands: cargo cannot select a
-# member and a path dependency of it together) ----
+# ---- the binary and the relay ----
 cargo build --offline -p psinode
 cargo build --offline -p psinode-difftest --bins
 
@@ -178,9 +184,9 @@ perl -e 'alarm 1750; exec @ARGV' python3 rust/node/psinode-difftest/capture/capt
 # -> $S/cap/out/single/http-diff.txt
 
 # ---- the differential check of the options against the C++ binary (about
-# 20 minutes: it starts the C++ node some 400 times). From rust/. ----
+# 20 minutes: it starts the C++ node some 400 times). From rust/node. ----
 cargo build --offline -p psinode-options -p psinode-prover        # psinode-config-tool
-(cd psinode-vm && cargo build --offline -p psinode)                # psinode-rs
+cargo build --offline -p psinode                                   # psinode-rs
 perl -e 'alarm 1700; exec @ARGV' python3 psinode-options/capture/config_check.py \
     --build $B --out /tmp/psinode-rs-integ-cfgout --time-limit 1680
 # One entry, with everything it did:
@@ -220,26 +226,26 @@ is selected, and `rust-node-fixtures-clean` afterwards.
 
 | Entry | What it runs |
 |---|---|
-| `rust-node-build-node`, `rust-node-build-difftest-tools` | `psinode-rs`, `psinode-rs-load-snapshot`, `psinode-replay`, `psitest-rs`, `p2p-tap`, `ws-relay`, `snapshot-file`, `p2p-dump`, release, in `<build>/rust/rust-node-vm-target` |
+| `rust-node-build-node`, `rust-node-build-difftest-tools` | `psinode-rs`, `psinode-rs-load-snapshot`, `psinode-replay`, `psitest-rs`, `p2p-tap`, `ws-relay`, `snapshot-file`, `p2p-dump`, release, in `<build>/rust/rust-node-target` |
 | `rust-node-build-state-dump` | `state-dump.wasm` |
 | `rust-node-capture-corpus`, `-kept`, `-logs`, `-modules` | `ci/rust_node_ci.py <step>`: the generated inputs, under `<build>/rust-node-fixtures` (about 2 GB, about 20 minutes) |
-| `rust-node-build-admission-reference`, `rust-node-build-vm-reference` | the two `cpp-reference/build.sh` (clang; the pinned checkouts in `external/` that the configure step made) |
+| `rust-node-build-admission-reference`, `rust-node-build-vm-reference` | `psizam/cpp-reference/admission/build.sh` and `psizam/cpp-reference/engine/build.sh` (clang; the pinned checkouts in `external/` that the configure step made) |
 | `rust-node-fixtures-clean` | removes `<build>/rust-node-fixtures`: every directory a step made, by name, then the directory. A run leaves no generated input behind. |
-| `rust-node-crates` | `cargo test` of the node crates that are members of `rust/` |
-| `rust-node-vm-crates` | `cargo test --workspace` of the node workspace (`rust/node/psinode-vm`) |
-| `rust-node-admission-live`, `rust-node-vm-live` | the ignored `live_*` tests against the reference tools |
+| `rust-node-crates` | `cargo test --workspace` of the node workspace (`rust/node`): every node crate. (Until 2026-12-03 there were two entries, `rust-node-crates` and `rust-node-vm-crates`, one per workspace.) |
+| `rust-node-admission-live`, `rust-node-vm-live` | the ignored `live_*` tests of `psizam` against the reference tools (`--test admission_differential`; `--features engine --test engine_differential`) |
 | `rust-node-psitest-compare` | `psitest/compare.py`; reports in `<build>/rust-node-psitest-compare` |
 | `rust-node-live-<phase>` | `live/sync_live.py`, phases `single`, `produce`, `produce-cft`, `produce-bft`, `snapshot`, one at a time; databases in a `/tmp` directory removed at the end; reports in `<build>/rust-node-live/<phase>`, removed when the phase passes (about 260 MB of state dumps for `single`), kept when it fails |
 | `rust-node-live-p2p` | `psinode-net/live/p2p_live.py`: the ignored tests of `psinode-net/tests/live.rs` |
 
-Cargo runs with `--locked`, release profile, and target directories below
-the build directory, so the source tree stays as it was.
+Cargo runs with `--locked`, release profile, and one target directory below
+the build directory (`<build>/rust/rust-node-target`), so the source tree
+stays as it was.
 
 **By hand**, the same commands (from the repository root; `B` is any C++
 build directory of this commit):
 
 ```sh
-B=<the C++ build directory>; F=$B/rust-node-fixtures; T=$B/rust/rust-node-vm-target
+B=<the C++ build directory>; F=$B/rust-node-fixtures; T=$B/rust/rust-node-target
 CI="python3 rust/node/psinode/ci/rust_node_ci.py"
 # the tools and the generated inputs
 cargo build -r --locked --manifest-path rust/node/Cargo.toml --target-dir $T -p psinode -p psinode-replay -p psitest
@@ -254,9 +260,6 @@ export PSINODE_REQUIRE=1 PSINODE_CPP_BUILD=$B PSINODE_DIFFTEST_CORPUS=$F/corpus 
     PSINODE_STORAGE_CPP_CAPTURE=$F/kept PSINODE_REPLAY_CAPTURE=$F/kept/out/single \
     PSINODE_LOG_CAPTURE=$F/logs PSINODE_STATE_DUMP_WASM=$W PSINODE_VM_MODULES=$B \
     PSINODE_ADMISSION_MODULES=$F/modules
-cargo test -r --locked --manifest-path rust/Cargo.toml --target-dir $B/rust/rust-node-target \
-    -p psinode-options -p psinode-config -p psinode-prover -p psinode-net -p psinode-storage \
-    -p psinode-difftest -p psinode-admission
 cargo test -r --locked --manifest-path rust/node/Cargo.toml --target-dir $T --workspace
 # one live phase
 $CI live --build $B --fixtures $F --tools $T/release --state-dump $W \
@@ -268,10 +271,10 @@ $CI clean --fixtures $F
 Not required in strict mode, and why: the SoftHSM test (optional
 equipment); the tests marked `#[ignore]` (each needs a live C++ node or a
 reference tool, and is run by its own entry above: `live_*` of
-`psinode-admission/tests/differential.rs`, `live_reference` of
-`psinode-vm/tests/differential.rs`, the three tests of
-`psinode-net/tests/live.rs`). `recorded_services` (psinode-vm) and
-`recorded_machine_modules` (psinode-admission) compare a module only when
+`psizam/tests/admission_differential.rs`, `live_reference` of
+`psizam/tests/engine_differential.rs`, the three tests of
+`psinode-net/tests/live.rs`). `recorded_services` (`psizam::engine`) and
+`recorded_machine_modules` (`psizam::admission`) compare a module only when
 the recorded files hold a result for exactly its bytes; for the modules of a
 new build they hold none, so in CI it is the `live_*` entries that compare
 the build's own modules with the C++.
@@ -696,7 +699,7 @@ database is recovered" after it (`psinode_storage::needs_recovery`).
 Compiled services are files under `<database>/native-aot-rs` (or
 `--artifacts`), written beside the store, not in it; a file that a kill cut
 short is discarded by its integrity check when it is next read
-(`psinode-vm`), and the service is compiled again.
+(`psizam::engine`), and the service is compiled again.
 
 **Tested** (`live/sync_live.py --phase kill`, results below): SIGKILL at
 random moments, mid-sync and mid-follow, `database-sync` none and flush.
@@ -901,11 +904,11 @@ including the ones before the last change to the binary.
 | | `psinode-net` | 25, 3 ignored (live) |
 | | `psinode-storage` | 21 (1 + 3 + 1 + 16) |
 | | `psinode-difftest` | 18 (2 + 6 + 10) |
-| | `psinode-admission` | 20, 9 ignored (9 + 9 + 1 + 1 doc test) |
+| | `psizam::admission` | 20, 9 ignored (9 + 9 + 1 + 1 doc test) |
 | node | `psinode` | 21: 5 unit (routing arithmetic, deferred messages, the log bridge), 3 of the binary against the C++ record (`tests/cli.rs`), 2 of the settings, 4 multi-node routing tests, 7 capture replays (which print SKIPPED without a capture; with it: item 2) |
 | | `psinode-native` | 33 (9 of fork choice) |
 | | `psinode-replay` | 5 |
-| | `psinode-vm` | 37, 1 ignored |
+| | `psizam::engine` | 37, 1 ignored |
 
 `cargo clippy --no-deps --all-targets -- -D warnings`: clean for `psinode`,
 `psinode-native` (node workspace) and `psinode-options`, `psinode-config`,
@@ -1027,12 +1030,12 @@ machine and load. Logs: `/tmp/psinode-rs-integ-build/live2-*.log`,
 **1. Offline tests and clippy.** All pass, in both workspaces.
 `rust/`: 159 tests, 12 ignored (`psinode-options` 17, `psinode-config` 28,
 `psinode-prover` 30, `psinode-net` 25, `psinode-storage` 21,
-`psinode-difftest` 18, `psinode-admission` 20). Node workspace: `psinode`
+`psinode-difftest` 18, `psizam::admission` 20). Node workspace: `psinode`
 22 (3 of the settings now, one for a node with its local services);
 `psinode-http` 21 (9 of the parser, 9 of robustness, 2 of WebSockets, and
 the 413 recorded exchanges of a C++ node without a chain);
 `psinode-native` 53 (8 of the watchdog, 12 of sockets and the watchdog with
-services, new with the merge); `psinode-replay` 5; `psinode-vm` 37, 1
+services, new with the merge); `psinode-replay` 5; `psizam::engine` 37, 1
 ignored. The capture replays: 7 of 7 in 228 s. Clippy `-D warnings`: clean
 for `psinode`, `psinode-http`, `psinode-native`, `psinode-options`,
 `psinode-config`, `psinode-storage`.
@@ -1557,7 +1560,7 @@ that the rows they keep are the C++'s (create), for nodes that started
 from a snapshot too, and that every signed checkpoint after a snapshot is
 verified (75 to 79 per node in the `snapshot` run, no mismatch).
 
-**`cargo test`, `cargo clippy`** (offline, from `rust/node/psinode-vm`):
+**`cargo test`, `cargo clippy`** (offline, from `rust/node/psizam`):
 `psinode` 9 unit tests (3 new, of the file loader), `tests/snapshot.rs` 8
 (7 print SKIPPED without the capture; with it 12 s), the older 7 + 4;
 `psinode-native` 36 (3 new, of `KeyRanges`). `cargo clippy --no-deps
@@ -1820,7 +1823,7 @@ before the node sees a document.
 through the library against what the C++ did, with the same counts
 (`cargo test -p psinode-options`, from `rust/`), and the 301 entries through
 the node's binary (`cargo test -p psinode --test cli`, from
-`rust/node/psinode-vm`).
+`rust/node/psizam`).
 
 ## What differs from the C++ in reading the configuration
 
@@ -2052,7 +2055,7 @@ the same experiment with the calls replaced: connect by option, heads from
 the status endpoint, ids from both logs, and both of the script's final
 checks (item 6 above, and the row-for-row state dump).
 
-**8. `cargo test`, `cargo clippy`.** Offline, from `rust/node/psinode-vm`:
+**8. `cargo test`, `cargo clippy`.** Offline, from `rust/node/psizam`:
 `psinode` 17 tests (6 unit: routing arithmetic, deferred messages, options;
 4 multi-node routing tests ported from `test_shortest_path_routing.cpp`; 7
 capture replays that print SKIPPED without a capture), `psinode-native` 33
@@ -3257,13 +3260,13 @@ moment) had found two things, both fixed before the runs above: `single`
 stopped: "Stopping") and `http` 714 of 726 (the script started the two
 followers differently: judgment call 8).
 
-**Offline**: `cargo test --offline --workspace --no-fail-fast` in `rust/node/psinode-vm`:
+**Offline**: `cargo test --offline --workspace --no-fail-fast` in `rust/node/psizam`:
 158 passed, 0 failed, 1 ignored (152 before: 4 in
 `psinode-http/src/send_request.rs`, 2 in `psinode-http/tests/p2p.rs`; one
 expectation of `psinode/tests/settings.rs` changed: `p2p` is reported only
 without local services). In `rust/`, the node crates (`-p psinode-options
 -p psinode-config -p psinode-prover -p psinode-net -p psinode-storage -p
-psinode-difftest -p psinode-admission`): 159 passed, 0 failed, 12 ignored.
+psinode-difftest -p psizam`): 159 passed, 0 failed, 12 ignored.
 `cargo clippy --offline --no-deps --all-targets -- -D warnings` is clean
 for `psinode`, `psinode-http`, `psinode-native`.
 
@@ -3688,10 +3691,10 @@ that ran against a build of the final tree: equal). Every number below is
 of binary 2 unless it says otherwise.
 
 **Offline** (final tree): `cargo test --offline --workspace --no-fail-fast`
-in `rust/node/psinode-vm`: 162 passed, 0 failed, 1 ignored (161 before the
+in `rust/node/psizam`: 162 passed, 0 failed, 1 ignored (161 before the
 merge's new test); in `rust/`, `-p psinode-options -p psinode-config -p
 psinode-prover -p psinode-net -p psinode-storage -p psinode-difftest -p
-psinode-admission`: 159 passed, 0 failed, 12 ignored. `cargo clippy
+psizam::admission`: 159 passed, 0 failed, 12 ignored. `cargo clippy
 --offline --no-deps --all-targets -- -D warnings` clean for `psinode`,
 `psinode-native`, `psinode-http`.
 

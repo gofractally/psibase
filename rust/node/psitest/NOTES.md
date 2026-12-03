@@ -72,12 +72,12 @@ the same configuration:
 
 | Option | C++ (`test_module::engineOptions`, `pzwt_engine_new`) | Here (`engine.rs`) |
 |---|---|---|
-| proposals | `vm_wasmtime::wasmFeatures`, the node's | `psinode_vm::engine_config`, the node's, by construction |
+| proposals | `vm_wasmtime::wasmFeatures`, the node's | `psizam::engine::engine_config`, the node's, by construction |
 | floats | strict profile; NaN canonicalization; deterministic relaxed SIMD | the same (`FloatProfile::Strict`) |
-| admission | none: no psizam validator, no `VMOptions` limits | none: `psinode-admission` is not called |
-| stack budget | none: compiled unmetered (`runtime.compile`: every function costs nothing, the start function runs at instantiation) | the same (`psinode_vm::stack_meter::unmetered`) |
+| admission | none: no psizam validator, no `VMOptions` limits | none: `psizam::admission` is not called |
+| stack budget | none: compiled unmetered (`runtime.compile`: every function costs nothing, the start function runs at instantiation) | the same (`psizam::engine::stack_meter::unmetered`) |
 | `max_wasm_stack` | 64 MiB (`testModuleStackBytes`) | 64 MiB |
-| native stack | 384 MiB (64 + `serviceNativeStackBytes` 256 + 64); services run on it below the module's frames | the same (`psinode_vm::run_on_native_stack`: service calls are nested and stay on it) |
+| native stack | 384 MiB (64 + `serviceNativeStackBytes` 256 + 64); services run on it below the module's frames | the same (`psizam::engine::run_on_native_stack`: service calls are nested and stay on it) |
 | instance limits | 4 GiB of memory, 2^32-1 table elements, one instance, memory and table; growth beyond fails, no trap | the same |
 | epoch interruption | on; only `--timeout` fires it | the same |
 | backtraces | on, with source positions, 512 frames | the same |
@@ -89,7 +89,7 @@ the same configuration:
 Services inside a test chain run through the node's own contexts
 (`psinode-native`: `SystemContext`, `BlockContext`, `TransactionContext`,
 `ExecutionContext`, `NativeFunctions`) on the node's service engine
-(`psinode-vm`): admission, stack metering, instance limits, the watchdog and
+(`psizam::engine`): admission, stack metering, instance limits, the watchdog and
 the module cache are the node's. Nothing in the tester runs a service any
 other way. One module cache (128 modules, over the artifact directory) is
 shared by all chains of a process, as in the C++.
@@ -221,7 +221,7 @@ history or for files. No test was special-cased.
 
 Other changes, all additive hooks the tester needs, none on a consensus path:
 
-* `psinode-vm`: `stack_meter::unmetered` (the shim's `with_costs(wasm,
+* `psizam::engine`: `stack_meter::unmetered` (the shim's `with_costs(wasm,
   None)`); `run_on_native_stack` (the crate's own `on_native_stack`, public,
   so that the test module is the outermost wasm call of the thread and
   services stay on its stack).
@@ -230,7 +230,7 @@ Other changes, all additive hooks the tester needs, none on a consensus path:
   `BlockContext::write_session_revision` (C++
   `blockContext.session.writeRevision`, for `commitState`);
   `BlockContext::emit_event` keeps events also while the block is indexed.
-* `rust/node/psinode-vm/Cargo.toml` (member `../psitest`), `rust/Cargo.toml`
+* `rust/node/psizam/Cargo.toml` (member `../psitest`), `rust/Cargo.toml`
   (`exclude`), `Cargo.lock` (the `psitest` package entry; no third-party
   package added, removed or changed: `wasmtime`, `wat`, `libc`, `sha2`,
   `log` were all in it).
@@ -248,7 +248,7 @@ cd rust/node && cargo build --offline --release -j 6 -p psitest
 cd ../psitest
 perl -e 'alarm 10800; exec @ARGV' python3 compare.py \
     --build /Users/dlarimer/psibase-cpp-reference \
-    --rs ../psinode-vm/target/release/psitest-rs \
+    --rs ../target/release/psitest-rs \
     --out /tmp/psitest-rs-cmp --time-limit 1200
 ```
 
@@ -356,16 +356,16 @@ chain made of a C++ producer's directory, 204 blocks).
 
 ### 5. `cargo test`, clippy
 
-From `rust/node/psinode-vm`:
+From `rust/node/psizam`:
 
 ```sh
-perl -e 'alarm 2400; exec @ARGV' cargo test --offline -j 6 -p psitest -p psinode-native -p psinode-vm
-perl -e 'alarm 1500; exec @ARGV' cargo clippy --offline --no-deps --all-targets -p psitest -p psinode-native -p psinode-vm -- -D warnings
+perl -e 'alarm 2400; exec @ARGV' cargo test --offline -j 6 -p psitest -p psinode-native -p psizam --features psizam/engine
+perl -e 'alarm 1500; exec @ARGV' cargo clippy --offline --no-deps --all-targets -p psitest -p psinode-native -p psizam --features psizam/engine -- -D warnings
 ```
 
 `psitest`: 13 tests (2 unit, 11 process). `psinode-native`: 19 unit (3 of
 the indexer port and 1 of the file store are new), 13 + 3 + 1 + 9 + 1 + 2 +
-12 integration as before. `psinode-vm`: 10 unit (1 new), 18 + 10 + 1 + the
+12 integration as before. `psizam::engine`: 10 unit (1 new), 18 + 10 + 1 + the
 signals process as before. Clippy with `-D warnings` is clean for the three
 crates. `psinode`, `psinode-http` and `psinode-replay` build unchanged.
 

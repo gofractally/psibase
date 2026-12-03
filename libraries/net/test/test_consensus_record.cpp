@@ -203,7 +203,7 @@ namespace
    }
 }  // namespace
 
-// The bytes of the file. rust/psinode/src/consensus_record.rs has the same
+// The bytes of the file. rust/node/psinode/src/consensus_record.rs has the same
 // record and the same bytes in its test: either node continues a directory
 // of the other.
 TEST_CASE("consensus record format", "[record]")

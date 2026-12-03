@@ -45,7 +45,7 @@ C++ node among the tests; clippy is clean.
 
 ## Where this crate is, and its dependencies
 
-A member of the **node workspace** (`rust/node/psinode-vm`): a request is
+A member of the **node workspace** (`rust/node/psizam`): a request is
 executed by `psinode-native`, which needs the node's wasmtime. `rust/Cargo.toml`
 lists it in `exclude`.
 
@@ -238,7 +238,7 @@ python3 rust/node/psinode-http/live/compare_subjective.py \
 PSINODE_HTTP_LIVE=1 perl -e 'alarm 600; exec @ARGV' python3 rust/node/psinode-http/live/http_diff.py \
     --record-unbooted rust/node/psinode-http/tests/data/recorded-unbooted.json
 
-# tests and clippy, from rust/node/psinode-vm
+# tests and clippy, from rust/node/psizam
 perl -e 'alarm 1500; exec @ARGV' cargo test --offline -p psinode-native -p psinode-replay -p psinode-http
 perl -e 'alarm 1500; exec @ARGV' cargo clippy --offline --no-deps --all-targets \
     -p psinode-http -p psinode-native -p psinode-replay -- -D warnings
@@ -1298,7 +1298,7 @@ the acceptor, connections), `src/ring.rs` (the queue between two threads),
 `../psinode-native/src/budget.rs` (the time budget), `db.rs` and
 `socket.rs` (what a thread that is not the writer keeps to itself),
 `vm_engine.rs` (modules loaded once per process);
-`../psinode-vm/src/{runtime,cache}.rs` (one interrupt flag for all the
+`../psizam/src/engine/{runtime,cache}.rs` (one interrupt flag for all the
 instances of a thread; a tick of every engine);
 `../psinode-options/src/options.rs` (`thread_options`).
 
@@ -1672,7 +1672,7 @@ By the function that takes the lock, on the service threads:
 | 15.4 | `ModuleAffinityIndexAllocator::alloc` (memory and table slot) | wasmtime's instance pool | **yes** |
 | 15.4 | `ModuleAffinityIndexAllocator::free_many` (two call sites) | wasmtime's instance pool | **yes** |
 | 15.4 | `MemoryPool::take_memory_image_slot`, `return_memory_image_slot` | wasmtime's instance pool | **yes** |
-| 7.7 | `psinode_vm::cache::ModuleCache::get` | this workspace's: the thread's own module cache | no; **removed after this measurement** (a `RefCell`: the cache is one thread's) |
+| 7.7 | `psizam::engine::cache::ModuleCache::get` | this workspace's: the thread's own module cache | no; **removed after this measurement** (a `RefCell`: the cache is one thread's) |
 | 0 | `psinode-http`, `psinode-native`, tokio, the logger | | |
 
 So: **no mutex of this node's own code on the inline path** (after the
@@ -1711,7 +1711,7 @@ allocation over 30 more requests (the test prints every site):
 | 53 | psio (encoding and decoding actions, rows and keys) |
 | 36 | psinode-http (the request's and the reply's fields and bodies, the reply builder, the socket object) |
 | 14 | psibase (`Action::clone` 10, header and reply decoding) |
-| 11 | psinode-vm, psinode-storage |
+| 11 | psizam::engine, psinode-storage |
 
 On the dev chain a `GET /common/tapos/head` is 996 allocations (the table
 above; more services run). **The requirement "nothing allocated after

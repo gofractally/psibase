@@ -25,7 +25,7 @@
 //! | [`run_queue`] | `RunQueue.{hpp,cpp}`, `BlockContext::callRun` / `callTimer` / `execAsync*` |
 //!
 //! The storage adapter under [`db`] is the crate `psinode-storage`; the wasm
-//! engine under [`execution_context`] is `psinode-vm`. `NOTES.md` has the
+//! engine under [`execution_context`] is `psizam::engine`. `NOTES.md` has the
 //! transaction and block flow, every native function with its C++ source,
 //! and what is not ported.
 

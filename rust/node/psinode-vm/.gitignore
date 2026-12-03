@@ -1,4 +1,0 @@
-target/
-cpp-reference/build/
-# The repository ignores *.wat; the corpus is source.
-!tests/corpus/*.wat

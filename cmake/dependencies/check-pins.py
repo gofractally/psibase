@@ -63,7 +63,7 @@ def main():
     engine = r'(?m)^wasmtime\s*=\s*\{[^}]*rev\s*=\s*"([0-9a-f]{40})"'
     cpp_wasmtime = one(engine, shim, 'wasmtime rev')
     print('C++   wasmtime %s  (psizam wasmtime/shim/Cargo.toml)' % cpp_wasmtime)
-    for manifest in [src / 'rust' / 'node' / 'psinode-vm' / 'Cargo.toml', src / 'rust' / 'node' / 'psitest' / 'Cargo.toml']:
+    for manifest in [src / 'rust' / 'node' / 'psizam' / 'Cargo.toml', src / 'rust' / 'node' / 'psitest' / 'Cargo.toml']:
         got = one(engine, manifest, 'wasmtime rev')
         print('Rust  wasmtime %s  (%s)' % (got, manifest.relative_to(src)))
         if got != cpp_wasmtime:

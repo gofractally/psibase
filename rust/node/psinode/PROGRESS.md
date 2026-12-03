@@ -434,7 +434,7 @@ What was built (details in `NOTES.md`, "Peers through services (T20)"):
 | **stopping point 4** (snapshot to a C++ node that dials in) | **passed** | far: "Receiving snapshot from peer", 3 headers, 23 parts, 1,668 rows, head 380, followed to 573, state byte-identical |
 | **stopping point 5** (robustness of `/p2p`) | **passed** | 11 kinds of client, 28 connections; 10 as the C++; 1 known difference (the C++ keeps a dead socket, the Rust node closes it); socket set back at baseline (4 sockets, 3 WebSockets) |
 | the whole `--phase peers` (run 9, final binary) | **102 checks, 0 failed** | `/tmp/psinode-rs-peers-build/live-peers-9.log`; 7 Rust nodes and 11 C++ followers on block 573, 1,916 rows byte-identical to the producer's |
-| offline | passed | node workspace (`rust/node/psinode-vm`, `--workspace`): 158 passed, 0 failed, 1 ignored; `rust/` node crates: 159 passed, 0 failed, 12 ignored; clippy `-D warnings` clean for psinode, psinode-http, psinode-native |
+| offline | passed | node workspace (`rust/node/psizam`, `--workspace`): 158 passed, 0 failed, 1 ignored; `rust/` node crates: 159 passed, 0 failed, 12 ignored; clippy `-D warnings` clean for psinode, psinode-http, psinode-native |
 | notes | done | `NOTES.md` "Peers through services (T20)" (the "not started" section is replaced); `../psinode-http/NOTES.md`, `../psinode-native/NOTES.md`, `../psinode-net/NOTES.md`; `doc/rust-node-review-notes.md` |
 
 Runs of `--phase peers` (logs `/tmp/psinode-rs-peers-build/live-peers-N.log`):
@@ -644,8 +644,8 @@ Scratch: `/tmp/psinode-rs-merge2-*` (build and run logs in
 | # | Step | State |
 |---|---|---|
 | 1 | merge: textual conflicts (`lib.rs`, `sync_live.py`, three notes files) | done |
-| 2 | one owner of the database callbacks (`psinode-http` `Node::new`; `HttpConfig::next_transaction`); `producer::watch_next_transaction` and the thread-local hooks removed; the production flush after the services' and the peers' turn; the node lent to HTTP jobs during shutdown too | done, builds (`cargo build --workspace --all-targets` in `rust/node/psinode-vm`) |
-| 3 | offline tests, clippy | done on the final tree: `rust/node/psinode-vm` workspace 162 passed, 0 failed, 1 ignored; `rust/` node crates 159 passed, 0 failed, 12 ignored; clippy `-D warnings` clean for psinode, psinode-native, psinode-http (`/tmp/psinode-rs-merge2-build/test-vm-final.log`, `test-rust-final.log`, `clippy-final.log`) |
+| 2 | one owner of the database callbacks (`psinode-http` `Node::new`; `HttpConfig::next_transaction`); `producer::watch_next_transaction` and the thread-local hooks removed; the production flush after the services' and the peers' turn; the node lent to HTTP jobs during shutdown too | done, builds (`cargo build --workspace --all-targets` in `rust/node/psizam`) |
+| 3 | offline tests, clippy | done on the final tree: `rust/node/psizam` workspace 162 passed, 0 failed, 1 ignored; `rust/` node crates 159 passed, 0 failed, 12 ignored; clippy `-D warnings` clean for psinode, psinode-native, psinode-http (`/tmp/psinode-rs-merge2-build/test-vm-final.log`, `test-rust-final.log`, `clippy-final.log`) |
 | 4 | the 13 existing live phases with the merged binary | done, all pass with binary 2: "Runs" below |
 | 5 | new live phases: `produce-peers`, `produce-cft-mesh`, `produce-bft-mesh` | done: 52, 64, 129 checks, 0 failed |
 | 6 | notes, review notes | done: `NOTES.md`, "Production with peers through services"; `../psinode-http/NOTES.md`; `doc/rust-node-review-notes.md` |

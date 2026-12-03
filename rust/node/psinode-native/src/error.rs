@@ -11,7 +11,7 @@
 //! is an ordinary failure plus the flag `TransactionContext::service_abort`,
 //! which is what `call` reads when `return_aborts` is on.
 
-use psinode_vm::{CallError, HostError};
+use psizam::engine::{CallError, HostError};
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

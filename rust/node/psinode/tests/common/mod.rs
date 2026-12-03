@@ -62,7 +62,7 @@ pub fn artifacts() -> Option<PathBuf> {
 pub fn open(dir: &Path, mode: OpenMode) -> (Rc<SystemContext>, SharedDatabase) {
     let config = DatabaseConfig::with_sizes(1 << 30);
     let shared = SharedDatabase::open(dir, &config, mode).expect("open");
-    let cache = artifacts().as_ref().map(psinode_vm::ArtifactCache::in_directory);
+    let cache = artifacts().as_ref().map(psizam::engine::ArtifactCache::in_directory);
     let wasm_cache = WasmCache::new(128, cache).expect("wasm cache");
     (Rc::new(SystemContext::new(shared.clone(), wasm_cache)), shared)
 }

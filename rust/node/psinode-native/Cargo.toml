@@ -1,7 +1,7 @@
 [package]
 name = "psinode-native"
 version = "0.29.0"
-# The wasmtime fork needs 1.97 (psinode-vm).
+# The wasmtime fork needs 1.97 (psizam).
 rust-version = "1.97"
 repository = "https://github.com/gofractally/psibase"
 homepage = "https://psibase.io"
@@ -16,9 +16,8 @@ license = "MIT"
 [dependencies]
 psibase = { path = "../../psibase" }
 psio = { path = "../../../external/psio/rust/psio" }
-psinode-admission = { path = "../psinode-admission" }
 psinode-storage = { path = "../psinode-storage" }
-psinode-vm = { path = "../psinode-vm" }
+psizam = { path = "../psizam", features = ["engine"] }
 # The fork database logs in the C++ phrases the test harness reads (channels
 # "chain" and "block"). Already in the lock file (psinode-net).
 log = "0.4"
@@ -27,7 +26,7 @@ log = "0.4"
 # Reads the snapshot files and state dumps captured from C++ nodes.
 psinode-difftest = { path = "../psinode-difftest" }
 # Assembles the small services the tests write as text. The version the
-# engine resolves to (psinode-vm).
+# engine resolves to (psizam).
 wat = "=1.263.0"
 # The recorded answers of the C++ node (tests/data). Already in the lock file
 # through psibase.

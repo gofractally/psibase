@@ -15,7 +15,7 @@
 //!   monotonic time, in nanoseconds, at which what the thread is running is
 //!   to be cut off; `IDLE` when it runs nothing with a limit;
 //! * `flag` is the interrupt flag of **every instance the thread makes**
-//!   (`psinode_vm::Instance::set_interrupt_flag`), so no list of instances
+//!   (`psizam::engine::Instance::set_interrupt_flag`), so no list of instances
 //!   is kept and none is locked.
 //!
 //! One thread, the [`BudgetClock`], looks at every registered deadline once

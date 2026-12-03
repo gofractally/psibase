@@ -382,7 +382,7 @@ impl LocalExec {
         loads_modules: bool,
     ) -> Result<LocalExec, String> {
         let database = config.database.attach().map_err(|e| e.to_string())?;
-        let artifacts = config.artifacts.as_ref().map(psinode_vm::ArtifactCache::in_directory);
+        let artifacts = config.artifacts.as_ref().map(psizam::engine::ArtifactCache::in_directory);
         let cache = if loads_modules {
             WasmCache::new(config.cache_size, artifacts)
         } else {

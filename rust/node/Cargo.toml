@@ -7,13 +7,12 @@
 # so every crate that takes part in compiling a service is at the version the
 # C++ node links. In rust/'s workspace the same dependency would have forced
 # upgrades of crates the service toolchain locks (libm, semver, wat, ...).
-# See psinode-vm/NOTES.md, "Judgment calls", and psinode-native/NOTES.md,
+# See psizam/NOTES-engine.md, "Judgment calls", and psinode-native/NOTES.md,
 # "Workspaces".
 [workspace]
 resolver = "2"
 members = [
     "psinode",
-    "psinode-admission",
     "psinode-config",
     "psinode-difftest",
     "psinode-http",
@@ -23,8 +22,8 @@ members = [
     "psinode-prover",
     "psinode-replay",
     "psinode-storage",
-    "psinode-vm",
     "psitest",
+    "psizam",
 ]
 # Two wasm tools, each a workspace of its own with its own lock file.
 exclude = ["psinode-difftest/state-dump", "psinode-replay/conformance"]
@@ -37,7 +36,6 @@ rust-version = "1.97"
 repository = "https://github.com/gofractally/psibase"
 homepage = "https://psibase.io"
 license = "MIT"
-publish = false
 
 [workspace.dependencies]
 anyhow = "1.0"

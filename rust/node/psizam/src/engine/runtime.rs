@@ -1,0 +1,1021 @@
+//! Engines with their host functions, compiled modules, and instances.
+//!
+//! A port of the shim (`psizam/wasmtime/shim/src/lib.rs`) together with the
+//! C++ wrapper over it (`psizam/include/psizam/wasmtime_backend.hpp`):
+//! `Runtime` is `wt::runtime<Host>`, `Module` is `wt::module`, `Instance` is
+//! `wt::instance<Host>` (one store holding one instance), `Interrupter` is
+//! `wt::interrupter`. `HostContext` is what a host function is handed: the
+//! caller's store, through which it reads memory and may re-enter.
+
+use crate::engine::config::{EngineHandle, EngineOptions};
+use crate::engine::error::{call_error, message, CallError, HostFailure, HostMemoryError};
+use crate::engine::host::Import;
+use crate::engine::native_stack::on_native_stack;
+use crate::engine::stack_meter;
+use std::mem::MaybeUninit;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use wasmtime::{
+    AsContextMut, Caller, CodeBuilder, Engine, Extern, ExternType, Func, FuncType, Linker, Memory,
+    ModuleExport, Store, StoreContextMut, StoreLimits, StoreLimitsBuilder, UpdateDeadline, ValRaw,
+    ValType, WasmBacktrace,
+};
+
+pub use wasmtime::CompileCancel;
+
+/// The exports a service is entered through (`wt::entry_point`). Each has a
+/// fixed signature, which a module that exports it must match exactly or it
+/// is not compiled: `start (i64)`, `called (i64, i64)`, `serve ()`,
+/// `processTransaction ()`, none returning a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum EntryPoint {
+    /// `start(thisService)`: once, when the instance is created.
+    Start = 0,
+    /// `called(receiver, sender)`: an action. The service fetches the action
+    /// with `getCurrentAction` and answers with `setRetval`.
+    Called = 1,
+    /// `serve()`: an HTTP request or a callback of a node-local service.
+    Serve = 2,
+    /// `processTransaction()`: the transaction service's entry.
+    ProcessTransaction = 3,
+}
+
+const ENTRY_COUNT: usize = 4;
+
+impl EntryPoint {
+    pub const ALL: [EntryPoint; ENTRY_COUNT] = [
+        EntryPoint::Start,
+        EntryPoint::Called,
+        EntryPoint::Serve,
+        EntryPoint::ProcessTransaction,
+    ];
+
+    pub fn name(self) -> &'static str {
+        ["start", "called", "serve", "processTransaction"][self as usize]
+    }
+
+    /// The number of `i64` parameters.
+    fn params(self) -> usize {
+        [1, 2, 0, 0][self as usize]
+    }
+}
+
+type Entries = [Option<ModuleExport>; ENTRY_COUNT];
+
+/// Finds a module's entry points (the shim's `entries_of`). One that is
+/// exported with any other signature than its own is an error: an entry
+/// point is never called with a signature that was not checked here.
+fn entries_of(module: &wasmtime::Module) -> Result<Entries, String> {
+    let mut found: Entries = [None; ENTRY_COUNT];
+    for (slot, entry) in found.iter_mut().zip(EntryPoint::ALL) {
+        let name = entry.name();
+        let Some(ty) = module.get_export(name) else {
+            continue;
+        };
+        let matches = match &ty {
+            ExternType::Func(f) => {
+                f.results().len() == 0
+                    && f.params().len() == entry.params()
+                    && f.params().all(|param| matches!(param, ValType::I64))
+            }
+            _ => false,
+        };
+        if !matches {
+            return Err(format!(
+                "export {name} does not have the signature of that entry point"
+            ));
+        }
+        *slot = module.get_export_index(name);
+    }
+    Ok(found)
+}
+
+/// Why no module was produced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CompileError {
+    /// The compilation was abandoned through its [`CompileCancel`]. Nothing
+    /// is wrong with the module (`wt::compile_cancelled`).
+    Cancelled,
+    /// The engine refuses the module, or the artifact.
+    Refused(String),
+}
+
+impl CompileError {
+    /// Whether the engine refused the module because it does not fit a slot
+    /// of the engine's instance pool (`WasmCacheImpl::exceedsPool`). Such a
+    /// module belongs to the engine without a pool.
+    pub fn exceeds_pool(&self) -> bool {
+        matches!(self, CompileError::Refused(m) if m.contains("pooling allocator"))
+    }
+}
+
+impl std::fmt::Display for CompileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CompileError::Cancelled => f.write_str("compilation was cancelled"),
+            CompileError::Refused(m) => f.write_str(m),
+        }
+    }
+}
+
+impl std::error::Error for CompileError {}
+
+fn compile_error(error: wasmtime::Error) -> CompileError {
+    if error.is::<wasmtime::CompileCancelled>() {
+        CompileError::Cancelled
+    } else {
+        CompileError::Refused(message(&error))
+    }
+}
+
+/// A compiled module and where its entry points are. Shared: any number of
+/// instances of it run at once.
+#[derive(Clone)]
+pub struct Module {
+    module: wasmtime::Module,
+    entries: Entries,
+}
+
+impl Module {
+    fn with_entries(module: wasmtime::Module) -> Result<Module, CompileError> {
+        let entries = entries_of(&module).map_err(CompileError::Refused)?;
+        Ok(Module { module, entries })
+    }
+
+    /// The compiled artifact. Valid only for the same engine build, target
+    /// and engine options; key any store on all three
+    /// ([`crate::engine::cache::artifact_key`]).
+    pub fn serialize(&self) -> Result<Vec<u8>, String> {
+        self.module.serialize().map_err(|e| message(&e))
+    }
+
+    pub fn has_entry(&self, entry: EntryPoint) -> bool {
+        self.entries[entry as usize].is_some()
+    }
+
+    /// Name and kind of every export, in the module's order.
+    pub fn exports(&self) -> Vec<(String, String)> {
+        self.module
+            .exports()
+            .map(|e| {
+                let kind = match e.ty() {
+                    ExternType::Func(f) => {
+                        let list = |types: Vec<ValType>| {
+                            types
+                                .iter()
+                                .map(|t| t.to_string())
+                                .collect::<Vec<_>>()
+                                .join(",")
+                        };
+                        format!(
+                            "func({})->({})",
+                            list(f.params().collect()),
+                            list(f.results().collect())
+                        )
+                    }
+                    ExternType::Global(_) => "global".to_string(),
+                    ExternType::Table(_) => "table".to_string(),
+                    ExternType::Memory(_) => "memory".to_string(),
+                    _ => "other".to_string(),
+                };
+                (e.name().to_string(), kind)
+            })
+            .collect()
+    }
+}
+
+impl EngineHandle {
+    /// Compiles a binary module with deterministic stack accounting
+    /// (`runtime::compile_metered`). `costs` is the stack byte cost of each
+    /// defined function, in order: `psizam::admission::Admitted::costs`.
+    /// Validation here is wasmtime's; admission must already have passed.
+    /// The instance's start function, if the module has one, is held back
+    /// for [`Instance::run_start`].
+    pub fn compile_metered(
+        &self,
+        wasm: &[u8],
+        costs: &[u32],
+        cancel: Option<&CompileCancel>,
+    ) -> Result<Module, CompileError> {
+        let wasm = stack_meter::with_costs(wasm, costs)
+            .map_err(|e| CompileError::Refused(format!("stack accounting: {e}")))?;
+        let mut builder = CodeBuilder::new(&self.engine);
+        if let Some(cancel) = cancel {
+            builder.cancel_handle(cancel);
+        }
+        let compiled = builder
+            .wasm_binary(&wasm, None)
+            .and_then(|b| b.compile_module())
+            .map_err(compile_error)?;
+        Module::with_entries(compiled)
+    }
+
+    /// Loads an artifact produced by [`Module::serialize`] (`runtime::load`).
+    ///
+    /// # Safety
+    ///
+    /// wasmtime does not validate machine code it is given: the bytes must
+    /// be what `serialize` produced, unaltered. [`crate::engine::cache::ArtifactCache`]
+    /// returns only records whose digest it has verified.
+    pub unsafe fn load(&self, artifact: &[u8]) -> Result<Module, CompileError> {
+        // SAFETY: the caller's contract.
+        let module = unsafe { wasmtime::Module::deserialize(&self.engine, artifact) }
+            .map_err(compile_error)?;
+        Module::with_entries(module)
+    }
+}
+
+/// The limits of one instance (`wt::instance_limits`); the node sets them
+/// from the chain's `VMOptions` (`ExecutionContextWasmtime.cpp:638`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InstanceLimits {
+    /// `max_pages * 65536`. Growth beyond it fails (`memory.grow` returns
+    /// -1); it is not a trap.
+    pub max_memory_bytes: u64,
+    /// `max_table_elements`. Growth beyond it fails (`table.grow` returns -1).
+    pub max_table_elements: u64,
+}
+
+impl InstanceLimits {
+    pub fn of(options: &crate::admission::VmOptions) -> InstanceLimits {
+        InstanceLimits {
+            max_memory_bytes: u64::from(options.max_pages) * 65536,
+            max_table_elements: u64::from(options.max_table_elements),
+        }
+    }
+}
+
+/// One wasm frame of a backtrace (`wt::frame`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Frame {
+    /// Index in the module's function index space (imports come first).
+    pub function_index: u32,
+    /// From the module's name section, as written there.
+    pub function_name: Option<String>,
+    /// Offset of the frame's instruction in the module binary.
+    pub module_offset: Option<usize>,
+    /// From the module's DWARF: only with service debugging.
+    pub file: Option<String>,
+    pub line: u32,
+    pub column: u32,
+}
+
+fn frames_of(backtrace: Option<&WasmBacktrace>) -> Vec<Frame> {
+    let Some(backtrace) = backtrace else {
+        return Vec::new();
+    };
+    backtrace
+        .frames()
+        .iter()
+        .map(|frame| {
+            let symbol = frame.symbols().first();
+            Frame {
+                function_index: frame.func_index(),
+                function_name: frame.func_name().map(str::to_owned),
+                module_offset: frame.module_offset(),
+                file: symbol.and_then(|s| s.file()).map(str::to_owned),
+                line: symbol.and_then(|s| s.line()).unwrap_or(0),
+                column: symbol.and_then(|s| s.column()).unwrap_or(0),
+            }
+        })
+        .collect()
+}
+
+/// What a store holds (the shim's `Data`, with the host object in place of
+/// a pointer to it).
+pub struct StoreData<T> {
+    host: T,
+    memory: Option<Memory>,
+    native_stack: usize,
+    limits: StoreLimits,
+    interrupt: Arc<AtomicBool>,
+    instance: Option<wasmtime::Instance>,
+    entries: Entries,
+    entry_funcs: [Option<Func>; ENTRY_COUNT],
+    failure_backtrace: Vec<Frame>,
+}
+
+/// An engine and the host functions modules may import (`wt::runtime`).
+pub struct Runtime<T: 'static> {
+    handle: EngineHandle,
+    linker: Linker<StoreData<T>>,
+}
+
+impl<T: 'static> Runtime<T> {
+    /// Makes the engine and registers `imports`, each as `env.<name>`.
+    /// A module that imports anything else fails to instantiate.
+    pub fn new(options: EngineOptions, imports: &[Import<T>]) -> Result<Runtime<T>, String> {
+        Runtime::with_engine(EngineHandle::new(options)?, imports)
+    }
+
+    pub fn with_engine(handle: EngineHandle, imports: &[Import<T>]) -> Result<Runtime<T>, String> {
+        let engine = &handle.engine;
+        let mut linker = Linker::<StoreData<T>>::new(engine);
+        for import in imports {
+            let types = |codes: &[u8]| -> Result<Vec<ValType>, String> {
+                codes
+                    .iter()
+                    .map(|code| match code {
+                        0x7f => Ok(ValType::I32),
+                        0x7e => Ok(ValType::I64),
+                        _ => Err(format!("env.{}: unknown value type", import.name)),
+                    })
+                    .collect()
+            };
+            let ty = FuncType::new(engine, types(import.params)?, types(import.results)?);
+            let call = import.call;
+            let slots = import.params.len().max(import.results.len());
+            // SAFETY: `call` reads exactly `params.len()` values of the
+            // types of `ty`, which wasmtime has initialized, and writes
+            // exactly `results.len()` values of the types of `ty`: both
+            // were generated from one declaration (`host_functions!`).
+            let defined = unsafe {
+                linker.func_new_unchecked(
+                    "env",
+                    import.name,
+                    ty,
+                    move |caller: Caller<'_, StoreData<T>>, values: &mut [MaybeUninit<ValRaw>]| {
+                        debug_assert!(values.len() >= slots);
+                        let mut context = HostContext {
+                            caller,
+                            memory: None,
+                        };
+                        match call(&mut context, values) {
+                            Ok(()) => Ok(()),
+                            Err(e) => Err(wasmtime::Error::new(HostFailure(e))),
+                        }
+                    },
+                )
+            };
+            if let Err(e) = defined {
+                return Err(message(&e));
+            }
+        }
+        Ok(Runtime { handle, linker })
+    }
+
+    pub fn engine(&self) -> &EngineHandle {
+        &self.handle
+    }
+
+    /// Creates a store with `limits` holding `host`, and an instance of
+    /// `module` in it (`wt::instance`'s constructor). Data and element
+    /// segments are applied. The module's start function has not run:
+    /// [`Instance::init`] runs it once a stack budget is set.
+    ///
+    /// [`CallError::Instantiation`] means that nothing ran and that an
+    /// engine without a pool may still create the instance. A trap (a
+    /// segment out of bounds) is the module's own failure.
+    pub fn instantiate(
+        &self,
+        module: &Module,
+        host: T,
+        limits: InstanceLimits,
+    ) -> Result<Instance<T>, CallError> {
+        let engine = &self.handle.engine;
+        let native_stack = self.handle.options.native_stack as usize;
+        let data = StoreData {
+            host,
+            memory: None,
+            native_stack,
+            limits: StoreLimitsBuilder::new()
+                .memory_size(limits.max_memory_bytes as usize)
+                .table_elements(limits.max_table_elements as usize)
+                .instances(1)
+                .memories(1)
+                .tables(1)
+                .trap_on_grow_failure(false)
+                .build(),
+            interrupt: Arc::new(AtomicBool::new(false)),
+            instance: None,
+            entries: module.entries,
+            entry_funcs: [None; ENTRY_COUNT],
+            failure_backtrace: Vec::new(),
+        };
+        let mut store = Store::new(engine, data);
+        store.limiter(|d| &mut d.limits);
+        // How a store is interrupted (`Interrupter::fire`): its flag is
+        // raised, then the engine's epoch is incremented once. Every tick
+        // of an engine reaches every store of that engine; only the store
+        // whose flag is raised stops, the rest move their deadline one tick
+        // on. One tick is enough because the flag is raised BEFORE the
+        // tick, and because the fork measures `Continue(1)` from the epoch
+        // the store read before it called this callback (gofractally/
+        // wasmtime, `new_epoch` in vm/libcalls.rs; gofractally/psibase#2263).
+        // Do not move this to an engine without that change.
+        store.set_epoch_deadline(1);
+        store.epoch_deadline_callback(|state| {
+            if state.data().interrupt.load(Ordering::SeqCst) {
+                Ok(UpdateDeadline::Interrupt)
+            } else {
+                Ok(UpdateDeadline::Continue(1))
+            }
+        });
+        let outcome = on_native_stack(native_stack, || {
+            self.linker.instantiate(&mut store, &module.module)
+        });
+        match outcome {
+            Ok(instance) => {
+                // Host functions take pointers into the module's memory
+                // whether or not the module exports it.
+                let memory = instance
+                    .get_memory(&mut store, "memory")
+                    .or_else(|| instance.psizam_memory0(&store).map(|(memory, _)| memory));
+                let data = store.data_mut();
+                data.memory = memory;
+                data.instance = Some(instance);
+                Ok(Instance {
+                    store,
+                    initialized: false,
+                })
+            }
+            Err(e) => Err(match call_error(e) {
+                // Not a trap and not a host failure: no instance, no wasm ran.
+                CallError::Engine(message) => CallError::Instantiation(message),
+                other => other,
+            }),
+        }
+    }
+}
+
+/// Stops one instance from any thread (`wt::interrupter`). Takes effect at
+/// the instance's next loop iteration or function entry; a host function in
+/// progress finishes first. Outlives the instance it was made from. The
+/// instance must not be used again afterwards.
+#[derive(Clone)]
+pub struct Interrupter {
+    flag: Arc<AtomicBool>,
+    engine: Engine,
+}
+
+impl Interrupter {
+    pub fn fire(&self) {
+        // Flag first, then the tick: see where the store's callback is set.
+        self.flag.store(true, Ordering::SeqCst);
+        self.engine.increment_epoch();
+    }
+
+    /// Whether [`fire`](Interrupter::fire) has been called.
+    pub fn fired(&self) -> bool {
+        self.flag.load(Ordering::SeqCst)
+    }
+}
+
+/// A value of a dynamically typed call. Floats are their bits: the test
+/// compares NaN payloads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Value {
+    I32(i32),
+    I64(i64),
+    F32(u32),
+    F64(u64),
+    V128(u128),
+}
+
+// What is common to a top-level call and a call from inside a host function:
+// both hold a borrow of the store.
+
+fn finish<T: 'static>(
+    mut cx: StoreContextMut<'_, StoreData<T>>,
+    outcome: wasmtime::Result<()>,
+) -> Result<(), CallError> {
+    match outcome {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            cx.data_mut().failure_backtrace = frames_of(e.downcast_ref::<WasmBacktrace>());
+            Err(call_error(e))
+        }
+    }
+}
+
+fn enter_in<T: 'static>(
+    mut cx: StoreContextMut<'_, StoreData<T>>,
+    entry: EntryPoint,
+    a: u64,
+    b: u64,
+) -> Result<(), CallError> {
+    let index = entry as usize;
+    let missing = || CallError::NoExport(format!("no callable export named {}", entry.name()));
+    let func = match cx.data().entry_funcs[index] {
+        Some(func) => func,
+        None => {
+            let export = cx.data().entries[index].ok_or_else(missing)?;
+            let instance = cx.data().instance.ok_or_else(missing)?;
+            let Some(Extern::Func(func)) = instance.get_module_export(&mut cx, &export) else {
+                return Err(missing());
+            };
+            cx.data_mut().entry_funcs[index] = Some(func);
+            func
+        }
+    };
+    let native_stack = cx.data().native_stack;
+    cx.data_mut().failure_backtrace.clear();
+    // The arguments go straight into the two slots the call reads; an entry
+    // point returns nothing.
+    let mut values = [ValRaw::i64(a as i64), ValRaw::i64(b as i64)];
+    let outcome = on_native_stack(native_stack, || {
+        // SAFETY: `entries_of` checked this export against exactly this
+        // signature, which reads no more than two i64 slots and writes none.
+        unsafe {
+            func.call_unchecked(
+                &mut cx,
+                std::ptr::slice_from_raw_parts_mut(values.as_mut_ptr(), 2),
+            )
+        }
+    });
+    finish(cx, outcome)
+}
+
+/// Calls `func` with `values`, which holds the arguments from index 0 and
+/// receives the results from index 0 (the shim's `pzwt_call`). This is the
+/// one way into wasm for everything that is not an entry point, as in the
+/// C++: how much native stack lies between the host and the first wasm frame
+/// is then the same for every kind of call.
+///
+/// # Safety
+///
+/// `values` must hold the parameters of `func`'s type, initialized, and have
+/// room for its results.
+unsafe fn call_raw_in<T: 'static>(
+    mut cx: StoreContextMut<'_, StoreData<T>>,
+    func: Func,
+    values: &mut [ValRaw],
+) -> Result<(), CallError> {
+    let native_stack = cx.data().native_stack;
+    cx.data_mut().failure_backtrace.clear();
+    let outcome = on_native_stack(native_stack, || {
+        // SAFETY: the caller's contract.
+        unsafe { func.call_unchecked(&mut cx, std::ptr::from_mut::<[ValRaw]>(values)) }
+    });
+    finish(cx, outcome)
+}
+
+fn func_named<T: 'static>(
+    cx: &mut StoreContextMut<'_, StoreData<T>>,
+    name: &str,
+) -> Result<Func, CallError> {
+    let missing = || CallError::NoExport(format!("no callable export named {name}"));
+    let instance = cx.data().instance.ok_or_else(missing)?;
+    instance.get_func(&mut *cx, name).ok_or_else(missing)
+}
+
+/// `instance::call<void>(name)`: an export that takes nothing and returns
+/// nothing, looked up by name.
+fn call_void_in<T: 'static>(
+    mut cx: StoreContextMut<'_, StoreData<T>>,
+    name: &str,
+) -> Result<(), CallError> {
+    let func = func_named(&mut cx, name)?;
+    let ty = func.ty(&cx);
+    if ty.params().len() != 0 || ty.results().len() != 0 {
+        return Err(CallError::NoExport(format!(
+            "export {name} does not have the requested signature"
+        )));
+    }
+    // SAFETY: the function takes and returns nothing.
+    unsafe { call_raw_in(cx, func, &mut [ValRaw::i64(0)]) }
+}
+
+fn call_dynamic_in<T: 'static>(
+    mut cx: StoreContextMut<'_, StoreData<T>>,
+    name: &str,
+    args: &[Value],
+) -> Result<Vec<Value>, CallError> {
+    let func = func_named(&mut cx, name)?;
+    let ty = func.ty(&cx);
+    let mismatch =
+        || CallError::NoExport(format!("export {name} does not take the given arguments"));
+    if ty.params().len() != args.len() {
+        return Err(mismatch());
+    }
+    let results: Vec<ValType> = ty.results().collect();
+    let mut values = vec![ValRaw::i64(0); args.len().max(results.len()).max(1)];
+    for ((arg, want), slot) in args.iter().zip(ty.params()).zip(values.iter_mut()) {
+        *slot = match (arg, want) {
+            (Value::I32(v), ValType::I32) => ValRaw::i32(*v),
+            (Value::I64(v), ValType::I64) => ValRaw::i64(*v),
+            (Value::F32(v), ValType::F32) => ValRaw::f32(*v),
+            (Value::F64(v), ValType::F64) => ValRaw::f64(*v),
+            (Value::V128(v), ValType::V128) => ValRaw::v128(*v),
+            _ => return Err(mismatch()),
+        };
+    }
+    if results.iter().any(|t| {
+        !matches!(
+            t,
+            ValType::I32 | ValType::I64 | ValType::F32 | ValType::F64 | ValType::V128
+        )
+    }) {
+        return Err(CallError::NoExport(format!(
+            "no callable export named {name}"
+        )));
+    }
+    // SAFETY: every parameter slot was written with a value of the
+    // parameter's type, and there is a slot for every result.
+    unsafe { call_raw_in(cx, func, &mut values) }?;
+    Ok(results
+        .iter()
+        .zip(&values)
+        .map(|(ty, raw)| match ty {
+            ValType::I32 => Value::I32(raw.get_i32()),
+            ValType::I64 => Value::I64(raw.get_i64()),
+            ValType::F32 => Value::F32(raw.get_f32()),
+            ValType::F64 => Value::F64(raw.get_f64()),
+            _ => Value::V128(raw.get_v128()),
+        })
+        .collect())
+}
+
+fn run_start_in<T: 'static>(mut cx: StoreContextMut<'_, StoreData<T>>) -> Result<(), CallError> {
+    let Some(instance) = cx.data().instance else {
+        return Ok(());
+    };
+    let Some(func) = instance.psizam_deferred_start(&mut cx) else {
+        return Ok(());
+    };
+    // SAFETY: a start function takes and returns nothing.
+    unsafe { call_raw_in(cx, func, &mut [ValRaw::i64(0)]) }
+}
+
+/// One store holding one instance of a service (`wt::instance`), with the
+/// part of `ExecutionContextImpl` that is not chain policy: initialization
+/// and the stack budget around a call.
+///
+/// An instance lives as long as its transaction's execution context: the
+/// node creates one per service a transaction touches and runs every action
+/// of that transaction on that service in it. Nothing is reset between
+/// actions: memory, globals and tables carry over, as in the C++ node. A new
+/// transaction gets new instances.
+pub struct Instance<T: 'static> {
+    store: Store<StoreData<T>>,
+    initialized: bool,
+}
+
+impl<T: 'static> Instance<T> {
+    pub fn host(&self) -> &T {
+        &self.store.data().host
+    }
+
+    pub fn host_mut(&mut self) -> &mut T {
+        &mut self.store.data_mut().host
+    }
+
+    /// Sets the stack bytes available to wasm: what the next call into wasm
+    /// starts with. A call leaves the value as it found it, however it ends.
+    pub fn set_stack_remaining(&mut self, bytes: u32) {
+        self.store.psizam_set_stack_remaining(u64::from(bytes));
+    }
+
+    /// Stack bytes still available: the value last set.
+    pub fn stack_remaining(&self) -> u32 {
+        // The budget is set from a u32 and only ever decreases.
+        self.store.psizam_stack_remaining() as u32
+    }
+
+    /// Runs the module's start function, if it has one. It was held back
+    /// until the host had set a stack budget.
+    pub fn run_start(&mut self) -> Result<(), CallError> {
+        run_start_in(self.store.as_context_mut())
+    }
+
+    /// `ExecutionContextImpl::init` after the instance exists: with `stack`
+    /// bytes available, the module's start function, then the service's
+    /// `start` export with `service`.
+    pub fn init(&mut self, stack: u32, service: u64) -> Result<(), CallError> {
+        self.set_stack_remaining(stack);
+        self.run_start()?;
+        self.enter(EntryPoint::Start, service, 0)?;
+        self.initialized = true;
+        Ok(())
+    }
+
+    /// [`init`](Instance::init) for a module that is not a service and has
+    /// no `start` export (tests and tools): the start function only.
+    pub fn init_without_start(&mut self, stack: u32) -> Result<(), CallError> {
+        self.set_stack_remaining(stack);
+        self.run_start()?;
+        self.initialized = true;
+        Ok(())
+    }
+
+    /// Whether [`init`](Instance::init) has completed.
+    pub fn initialized(&self) -> bool {
+        self.initialized
+    }
+
+    /// `ExecutionContextImpl::run` for an instance that is initialized: `f`
+    /// runs with `stack` bytes available, and the budget the instance had
+    /// before is restored afterwards, however `f` ends.
+    pub fn run<R>(&mut self, stack: u32, f: impl FnOnce(&mut Instance<T>) -> R) -> R {
+        let previous = self.stack_remaining();
+        self.set_stack_remaining(stack);
+        let result = f(self);
+        self.set_stack_remaining(previous);
+        result
+    }
+
+    /// Whether the module exports the entry point.
+    pub fn has_entry(&self, entry: EntryPoint) -> bool {
+        self.store.data().entries[entry as usize].is_some()
+    }
+
+    /// Enters the instance through an entry point: `a` is `start`'s
+    /// argument, `a` and `b` are `called`'s, the others take none.
+    pub fn enter(&mut self, entry: EntryPoint, a: u64, b: u64) -> Result<(), CallError> {
+        enter_in(self.store.as_context_mut(), entry, a, b)
+    }
+
+    /// Calls an export that takes nothing and returns nothing, by name
+    /// (`ExecutionContextImpl::exec`: a callback named by the caller).
+    pub fn call_void(&mut self, name: &str) -> Result<(), CallError> {
+        call_void_in(self.store.as_context_mut(), name)
+    }
+
+    /// Calls any export with numeric parameters and results. For tests and
+    /// tools; the node enters services through [`enter`](Instance::enter).
+    pub fn call_dynamic(&mut self, name: &str, args: &[Value]) -> Result<Vec<Value>, CallError> {
+        call_dynamic_in(self.store.as_context_mut(), name, args)
+    }
+
+    /// The instance's linear memory; empty if it has none.
+    pub fn memory(&self) -> &[u8] {
+        match self.store.data().memory {
+            Some(memory) => memory.data(&self.store),
+            None => &[],
+        }
+    }
+
+    pub fn memory_mut(&mut self) -> &mut [u8] {
+        match self.store.data().memory {
+            Some(memory) => memory.data_mut(&mut self.store),
+            None => &mut [],
+        }
+    }
+
+    /// Makes `flag` the flag this instance is stopped by, in place of its
+    /// own (plan T32): one flag for every instance a thread runs, raised
+    /// by whoever watches that thread's time budget, which then ticks the
+    /// engines ([`crate::engine::Runtimes::tick`]). The order is the one of
+    /// [`Interrupter::fire`]: the flag first, then the tick. An
+    /// [`Interrupter`] taken before this call no longer stops the instance.
+    pub fn set_interrupt_flag(&mut self, flag: Arc<AtomicBool>) {
+        self.store.data_mut().interrupt = flag;
+    }
+
+    pub fn interrupter(&self) -> Interrupter {
+        Interrupter {
+            flag: self.store.data().interrupt.clone(),
+            engine: self.store.engine().clone(),
+        }
+    }
+
+    /// The wasm frames that were on the stack when the most recent call
+    /// into this instance failed, innermost first; empty without service
+    /// debugging.
+    pub fn failure_backtrace(&self) -> &[Frame] {
+        &self.store.data().failure_backtrace
+    }
+}
+
+/// A pointer and a length into the caller's linear memory, as a host
+/// function receives a `std::span`: two `i32`. It was checked against the
+/// memory's size when the host function was entered; an empty span is
+/// accepted wherever it points.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Span {
+    pub ptr: u32,
+    pub len: u32,
+}
+
+/// One `i32` pointing at a `T` in the caller's linear memory
+/// (`argument_proxy<T*>`), checked for `size_of::<T>()` bytes when the host
+/// function was entered. No alignment is required.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ptr<T> {
+    pub ptr: u32,
+    marker: std::marker::PhantomData<T>,
+}
+
+impl<T> Ptr<T> {
+    pub(crate) fn new(ptr: u32) -> Ptr<T> {
+        Ptr {
+            ptr,
+            marker: std::marker::PhantomData,
+        }
+    }
+}
+
+pub(crate) const SPAN_OUTSIDE: HostMemoryError =
+    HostMemoryError("host span is outside linear memory");
+pub(crate) const POINTER_OUTSIDE: HostMemoryError =
+    HostMemoryError("host pointer is outside linear memory");
+
+/// The span rule of `value_traits<std::span>::load`
+/// (`wasmtime_backend.hpp:380`).
+pub(crate) fn check_span(
+    span: Span,
+    memory_size: usize,
+    memory16: bool,
+) -> Result<(), HostMemoryError> {
+    let ptr = u64::from(span.ptr);
+    let count = u64::from(span.len);
+    let size = memory_size as u64;
+    if count == 0 {
+        // Ordinary memories accept an empty span wherever it points. A
+        // memory16 module's is checked, start included.
+        if memory16 && ptr > size {
+            return Err(SPAN_OUTSIDE);
+        }
+        return Ok(());
+    }
+    if ptr > size || count > size - ptr {
+        return Err(SPAN_OUTSIDE);
+    }
+    Ok(())
+}
+
+/// The pointer rule of `value_traits<argument_proxy<T*>>::load`
+/// (`WasmtimeHost.hpp:22`).
+pub(crate) fn check_pointer(
+    ptr: u32,
+    bytes: usize,
+    memory_size: usize,
+) -> Result<(), HostMemoryError> {
+    let ptr = u64::from(ptr);
+    let size = memory_size as u64;
+    if ptr > size || bytes as u64 > size - ptr {
+        return Err(POINTER_OUTSIDE);
+    }
+    Ok(())
+}
+
+/// The caller's linear memory during a host call. Every access is checked;
+/// nothing here can read or write outside it.
+pub struct GuestMemory<'a> {
+    data: &'a mut [u8],
+    memory16: bool,
+}
+
+impl<'a> GuestMemory<'a> {
+    pub fn size(&self) -> usize {
+        self.data.len()
+    }
+
+    pub fn slice(&self, span: Span) -> Result<&[u8], HostMemoryError> {
+        check_span(span, self.data.len(), self.memory16)?;
+        if span.len == 0 {
+            return Ok(&[]);
+        }
+        Ok(&self.data[span.ptr as usize..span.ptr as usize + span.len as usize])
+    }
+
+    pub fn slice_mut(&mut self, span: Span) -> Result<&mut [u8], HostMemoryError> {
+        check_span(span, self.data.len(), self.memory16)?;
+        if span.len == 0 {
+            return Ok(&mut []);
+        }
+        Ok(&mut self.data[span.ptr as usize..span.ptr as usize + span.len as usize])
+    }
+
+    /// Copies as much of `bytes` as fits into `dest`; returns how much.
+    pub fn copy_to(&mut self, dest: Span, bytes: &[u8]) -> Result<usize, HostMemoryError> {
+        let dest = self.slice_mut(dest)?;
+        let n = dest.len().min(bytes.len());
+        dest[..n].copy_from_slice(&bytes[..n]);
+        Ok(n)
+    }
+
+    pub fn read_u64(&self, at: Ptr<u64>) -> Result<u64, HostMemoryError> {
+        check_pointer(at.ptr, 8, self.data.len())?;
+        let at = at.ptr as usize;
+        let mut bytes = [0u8; 8];
+        bytes.copy_from_slice(&self.data[at..at + 8]);
+        Ok(u64::from_le_bytes(bytes))
+    }
+
+    pub fn write_u64(&mut self, at: Ptr<u64>, value: u64) -> Result<(), HostMemoryError> {
+        check_pointer(at.ptr, 8, self.data.len())?;
+        let at = at.ptr as usize;
+        self.data[at..at + 8].copy_from_slice(&value.to_le_bytes());
+        Ok(())
+    }
+}
+
+/// What a host function is handed: the store of the instance that called it
+/// (the shim's `PzwtContext` during a host call, and the wrapper's
+/// `store_state::active`).
+pub struct HostContext<'a, T: 'static> {
+    caller: Caller<'a, StoreData<T>>,
+    /// The caller's memory and whether it is a memory16 one, once looked up.
+    memory: Option<(Option<Memory>, bool)>,
+}
+
+impl<'a, T: 'static> HostContext<'a, T> {
+    pub fn host(&self) -> &T {
+        &self.caller.data().host
+    }
+
+    pub fn host_mut(&mut self) -> &mut T {
+        &mut self.caller.data_mut().host
+    }
+
+    // The caller's memory 0, exported or not: during the module's start
+    // function too, when the store has no memory cached yet.
+    fn resolve_memory(&mut self) -> (Option<Memory>, bool) {
+        if let Some(memory) = self.memory {
+            return memory;
+        }
+        // The profile is the caller's own, never the engine's override or
+        // that of a memory the store cached earlier.
+        let memory = match self.caller.psizam_memory0() {
+            Some((memory, memory16)) => (Some(memory), memory16),
+            None => (self.caller.data().memory, false),
+        };
+        self.memory = Some(memory);
+        memory
+    }
+
+    /// The size of the caller's linear memory in bytes (zero if it has
+    /// none), and whether the module declared psizam's memory16 profile.
+    pub fn memory_shape(&mut self) -> (usize, bool) {
+        match self.resolve_memory() {
+            (Some(memory), memory16) => (memory.data_size(&self.caller), memory16),
+            (None, _) => (0, false),
+        }
+    }
+
+    /// The size of the caller's linear memory in bytes; zero if it has none.
+    pub fn memory_size(&mut self) -> usize {
+        self.memory_shape().0
+    }
+
+    /// The caller's linear memory.
+    pub fn memory(&mut self) -> GuestMemory<'_> {
+        self.memory_and_host().0
+    }
+
+    /// The caller's linear memory and the host object, at once: most host
+    /// functions copy between the two.
+    pub fn memory_and_host(&mut self) -> (GuestMemory<'_>, &mut T) {
+        match self.resolve_memory() {
+            (Some(memory), memory16) => {
+                let (data, store) = memory.data_and_store_mut(&mut self.caller);
+                (GuestMemory { data, memory16 }, &mut store.host)
+            }
+            (None, _) => (
+                GuestMemory {
+                    data: &mut [],
+                    memory16: false,
+                },
+                &mut self.caller.data_mut().host,
+            ),
+        }
+    }
+
+    /// Stack bytes that remained when wasm called this host function.
+    pub fn stack_remaining(&mut self) -> u32 {
+        // The budget is set from a u32 and only ever decreases.
+        self.caller.as_context_mut().psizam_stack_remaining() as u32
+    }
+
+    /// Sets what a re-entrant call starts with.
+    pub fn set_stack_remaining(&mut self, bytes: u32) {
+        self.caller
+            .as_context_mut()
+            .psizam_set_stack_remaining(u64::from(bytes));
+    }
+
+    /// `ExecutionContextImpl::run` for a service that is re-entered while
+    /// one of its calls is suspended in this host function: `f` runs with
+    /// `stack` bytes available, and the suspended call's remaining stack is
+    /// restored when `f` finishes, however it finishes.
+    pub fn run<R>(&mut self, stack: u32, f: impl FnOnce(&mut HostContext<'a, T>) -> R) -> R {
+        let previous = self.stack_remaining();
+        self.set_stack_remaining(stack);
+        let result = f(self);
+        self.set_stack_remaining(previous);
+        result
+    }
+
+    /// Re-enters the calling instance through an entry point.
+    pub fn enter(&mut self, entry: EntryPoint, a: u64, b: u64) -> Result<(), CallError> {
+        enter_in(self.caller.as_context_mut(), entry, a, b)
+    }
+
+    /// Re-enters the calling instance through a `() -> ()` export.
+    pub fn call_void(&mut self, name: &str) -> Result<(), CallError> {
+        call_void_in(self.caller.as_context_mut(), name)
+    }
+
+    /// Re-enters the calling instance through any export (tests and tools).
+    pub fn call_dynamic(&mut self, name: &str, args: &[Value]) -> Result<Vec<Value>, CallError> {
+        call_dynamic_in(self.caller.as_context_mut(), name, args)
+    }
+
+    /// The wasm frames of this instance now on the stack, innermost first;
+    /// empty without service debugging.
+    pub fn backtrace(&self) -> Vec<Frame> {
+        frames_of(Some(&WasmBacktrace::capture(&self.caller)))
+    }
+}

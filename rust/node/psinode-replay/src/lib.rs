@@ -522,7 +522,7 @@ fn open(options: &Options) -> Result<Node, String> {
     let artifacts = options
         .artifacts
         .as_ref()
-        .map(psinode_vm::ArtifactCache::in_directory);
+        .map(psizam::engine::ArtifactCache::in_directory);
     let wasm_cache = WasmCache::new(128, artifacts).map_err(|e| e.to_string())?;
     let mut system_context = SystemContext::new(shared.clone(), wasm_cache);
     system_context.keep_events = options.keep_events;

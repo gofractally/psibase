@@ -13,7 +13,7 @@ use crate::error::{check, Error, Result};
 use crate::native_functions::NativeFunctions;
 use psibase as nt;
 use psibase::{AccountNumber, CodeByHashRow, CodeRow};
-use psinode_vm::{
+use psizam::engine::{
     host_imports, ArtifactCache, CallError, CodeKey, Compiled, Instance, InstanceLimits,
     ModuleCache, ObtainError, Runtimes, Scope, VmOptions,
 };
@@ -199,7 +199,7 @@ impl WasmCache {
     ) -> std::result::Result<Instance<NativeFunctions>, CallError> {
         self.cache.instantiate(key, compiled, host, limits)
     }
-    pub fn stats(&self) -> psinode_vm::CacheStats {
+    pub fn stats(&self) -> psizam::engine::CacheStats {
         self.cache.stats()
     }
 }

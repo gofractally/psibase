@@ -141,7 +141,7 @@ impl Deadline {
                     .unwrap_or_else(|e| e.into_inner());
                 if !*guard {
                     expired.store(true, Ordering::SeqCst);
-                    // The flag first, then the tick (psinode-vm,
+                    // The flag first, then the tick (psizam::engine,
                     // `Interrupter::fire`).
                     interrupt.store(true, Ordering::SeqCst);
                     engine.increment_epoch();
@@ -205,14 +205,14 @@ fn run(wasm: &str, args: Vec<String>, options: &RunOptions) -> Result<(), Failur
         .and_then(|()| wasi::link(&mut linker))
         .map_err(|e| Failure::Engine(engine::message(&e)))?;
 
-    let artifacts = engine::artifact_directory().map(psinode_vm::ArtifactCache::in_directory);
+    let artifacts = engine::artifact_directory().map(psizam::engine::ArtifactCache::in_directory);
     // The module may be WebAssembly text.
     let binary = wat::parse_bytes(&code).map_err(|e| Failure::Engine(e.to_string()))?;
     let module = engine::obtain(&engine, &binary, options.debugger, artifacts.as_ref())
         .map_err(|e| Failure::Engine(engine::message(&e)))?;
 
     let service_artifacts =
-        engine::artifact_directory().map(psinode_vm::ArtifactCache::in_directory);
+        engine::artifact_directory().map(psizam::engine::ArtifactCache::in_directory);
     let shared = Rc::new(Shared {
         wasm_cache: psinode_native::vm_engine::WasmCache::new(128, service_artifacts)
             .map_err(|e| Failure::Std(e.what()))?,
@@ -242,7 +242,7 @@ fn run(wasm: &str, args: Vec<String>, options: &RunOptions) -> Result<(), Failur
     };
     let mut store = Store::new(&engine, state);
     store.limiter(|s| &mut s.limits);
-    // What --timeout stops the module with (see psinode-vm, where a store's
+    // What --timeout stops the module with (see psizam::engine, where a store's
     // deadline callback is set, for why one tick is enough).
     store.set_epoch_deadline(1);
     store.epoch_deadline_callback(|state| {
@@ -255,7 +255,7 @@ fn run(wasm: &str, args: Vec<String>, options: &RunOptions) -> Result<(), Failur
 
     let stack = engine::NATIVE_STACK_BYTES as usize;
     let instance =
-        psinode_vm::run_on_native_stack(stack, || linker.instantiate(&mut store, &module));
+        psizam::engine::run_on_native_stack(stack, || linker.instantiate(&mut store, &module));
     let instance = match instance {
         Ok(instance) => instance,
         Err(e) => return Err(failure_of(e).0),
@@ -270,7 +270,7 @@ fn run(wasm: &str, args: Vec<String>, options: &RunOptions) -> Result<(), Failur
     let deadline = Deadline::new(&engine, interrupt, options.timeout);
     let outcome = match instance.get_func(&mut store, "_start") {
         Some(start) => match start.typed::<(), ()>(&store) {
-            Ok(start) => psinode_vm::run_on_native_stack(stack, || start.call(&mut store, ())),
+            Ok(start) => psizam::engine::run_on_native_stack(stack, || start.call(&mut store, ())),
             Err(_) => {
                 return Err(Failure::Engine(
                     "export _start does not have the requested signature".into(),
@@ -422,7 +422,7 @@ fn real_main() -> i32 {
             "psitest-rs {}\ntest module engine: {} ({})\nservice engine: wasmtime\n",
             env!("CARGO_PKG_VERSION"),
             engine::ENGINE_NAME,
-            psinode_vm::build_identity()
+            psizam::engine::build_identity()
         ));
         return 0;
     }

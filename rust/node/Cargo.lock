@@ -2673,19 +2673,12 @@ dependencies = [
  "psinode-options",
  "psinode-prover",
  "psinode-storage",
- "psinode-vm",
  "psio",
+ "psizam",
  "rand 0.9.4",
  "serde_json",
  "tempfile",
  "tokio",
-]
-
-[[package]]
-name = "psinode-admission"
-version = "0.29.0"
-dependencies = [
- "wasmparser",
 ]
 
 [[package]]
@@ -2723,8 +2716,8 @@ dependencies = [
  "psinode-options",
  "psinode-replay",
  "psinode-storage",
- "psinode-vm",
  "psio",
+ "psizam",
  "serde_json",
  "sha2",
  "socket2",
@@ -2740,11 +2733,10 @@ version = "0.29.0"
 dependencies = [
  "log",
  "psibase",
- "psinode-admission",
  "psinode-difftest",
  "psinode-storage",
- "psinode-vm",
  "psio",
+ "psizam",
  "serde_json",
  "wat",
 ]
@@ -2804,8 +2796,8 @@ dependencies = [
  "psinode-native",
  "psinode-net",
  "psinode-storage",
- "psinode-vm",
  "psio",
+ "psizam",
  "serde_json",
 ]
 
@@ -2814,19 +2806,6 @@ name = "psinode-storage"
 version = "0.29.0"
 dependencies = [
  "psitri",
-]
-
-[[package]]
-name = "psinode-vm"
-version = "0.29.0"
-dependencies = [
- "libc",
- "psinode-admission",
- "psm",
- "sha2",
- "wasmparser",
- "wasmtime",
- "wat",
 ]
 
 [[package]]
@@ -2861,8 +2840,8 @@ dependencies = [
  "psinode-config",
  "psinode-native",
  "psinode-storage",
- "psinode-vm",
  "psio",
+ "psizam",
  "sha2",
  "wasmtime",
  "wat",
@@ -2876,6 +2855,18 @@ dependencies = [
  "adb",
  "sal",
  "sal_art_ref",
+]
+
+[[package]]
+name = "psizam"
+version = "0.29.0"
+dependencies = [
+ "libc",
+ "psm",
+ "sha2",
+ "wasmparser",
+ "wasmtime",
+ "wat",
 ]
 
 [[package]]

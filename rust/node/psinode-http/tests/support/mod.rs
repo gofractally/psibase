@@ -203,7 +203,7 @@ impl TestNode {
                     std::fs::create_dir_all(&artifacts).unwrap();
                     let cache = WasmCache::new(
                         64,
-                        Some(psinode_vm::ArtifactCache::in_directory(&artifacts)),
+                        Some(psizam::engine::ArtifactCache::in_directory(&artifacts)),
                     )
                     .unwrap();
                     // Plan T32: how the test node spreads requests over

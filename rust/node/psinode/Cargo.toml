@@ -26,7 +26,7 @@ psibase = { path = "../../psibase" }
 psio = { path = "../../../external/psio/rust/psio" }
 psinode-native = { path = "../psinode-native" }
 psinode-storage = { path = "../psinode-storage" }
-psinode-vm = { path = "../psinode-vm" }
+psizam = { path = "../psizam", features = ["engine"] }
 psinode-net = { path = "../psinode-net" }
 # The HTTP server, the node-local services, and (through it) the sockets and
 # the watchdog of the execution layer.

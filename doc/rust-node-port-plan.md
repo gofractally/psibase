@@ -1,5 +1,13 @@
 # Porting `psinode` to Rust: engineering plan
 
+> **2026-12-03: the crates moved.** Every node crate is now under `rust/node/`
+> (one workspace with a virtual manifest; `rust/psinode-X` here is
+> `rust/node/psinode-X`, `rust/psitest` is `rust/node/psitest`), and
+> `psinode-admission` and `psinode-vm` are one crate, `rust/node/psizam`
+> (`psizam::admission`, and `psizam::engine` behind the feature `engine`).
+> The paths below are as they were when each part was written.
+> gofractally/psibase#2389.
+
 Status: plan only. Nothing here has been built or run. It was written by reading
 the tree at `bytemaster/head` (commit `6e2099fdc`), the pinned psizam checkout
 (`412cf0b0`, found at `/Users/dlarimer/psibase-tokens2/external/psizam`) and the

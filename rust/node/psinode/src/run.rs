@@ -172,7 +172,7 @@ pub fn open_database(settings: &Settings) -> Result<(Rc<SystemContext>, SharedDa
     let artifacts = settings
         .artifacts
         .as_ref()
-        .map(psinode_vm::ArtifactCache::in_directory);
+        .map(psizam::engine::ArtifactCache::in_directory);
     let wasm_cache = WasmCache::new(128, artifacts).map_err(|e| e.to_string())?;
     let system_context = Rc::new(SystemContext::new(shared.clone(), wasm_cache));
     Ok((system_context, shared))

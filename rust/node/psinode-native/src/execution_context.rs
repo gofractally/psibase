@@ -3,7 +3,7 @@
 //! code runs for an account, the instance, its initialization, the stack
 //! budget around a call, and the entry points.
 //!
-//! The engine is `psinode-vm`; this is the chain policy on top of it.
+//! The engine is `psizam::engine`; this is the chain policy on top of it.
 
 use crate::action_context::ActionContext;
 use crate::error::{check, Error, Result};
@@ -11,7 +11,7 @@ use crate::native_functions::{vm_options, NativeFunctions};
 use crate::transaction_context::TransactionContext;
 use psibase as nt;
 use psibase::{AccountNumber, CodeByHashRow, CodeRow, DbId, VMOptions};
-use psinode_vm::{
+use psizam::engine::{
     CodeKey, Compiled, EntryPoint, HostContext, Instance, InstanceLimits, ObtainError, Scope,
     NATIVE_BYTES_PER_BUDGET, SERVICE_NATIVE_STACK_BYTES,
 };
@@ -28,7 +28,7 @@ pub struct ExecutionContext {
     pub transaction_context: Weak<TransactionContext>,
     /// The code row, flags masked (`getCode`, verify mode).
     pub code: CodeRow,
-    vm_options: psinode_admission::VmOptions,
+    vm_options: psizam::admission::VmOptions,
     key: CodeKey,
     compiled: Compiled,
     /// Made by the first call (`init`). Borrowed for as long as wasm of the
@@ -90,7 +90,7 @@ impl ExecutionContext {
         // The version a service was deployed under selects the execution
         // policy its code keeps until it is next deployed.
         check(
-            psinode_admission::FloatProfile::of_vm_version(code.vmVersion).is_some(),
+            psizam::admission::FloatProfile::of_vm_version(code.vmVersion).is_some(),
             "vmVersion is not supported",
         )?;
         if tc.db_mode.get().verify_only {

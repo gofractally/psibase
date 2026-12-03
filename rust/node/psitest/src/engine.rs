@@ -2,18 +2,18 @@
 //! `test_module`, and `run`).
 //!
 //! The test module (the wasm `psitest` is given) runs on wasmtime: the same
-//! build the node runs services on (the pinned fork, `psinode-vm`), with a
+//! build the node runs services on (the pinned fork, `psizam::engine`), with a
 //! configuration of its own. It is the only engine there is for it: a module
 //! wasmtime does not take is an error.
 //!
 //! A test module is a program of the developer's, not chain code, so none of
 //! the chain's policy for services applies to it:
 //!
-//!  - No admission: neither `psinode-admission` nor the chain's `VMOptions`
+//!  - No admission: neither `psizam::admission` nor the chain's `VMOptions`
 //!    limits are applied. wasmtime validates the module under the proposal
 //!    set of the node's engine, and that is all.
 //!  - No stack byte budget: the module is compiled unmetered (every function
-//!    costs nothing, `psinode_vm::stack_meter::unmetered`). Its recursion is
+//!    costs nothing, `psizam::engine::stack_meter::unmetered`). Its recursion is
 //!    bounded by a native stack allowance ([`TEST_MODULE_STACK_BYTES`]).
 //!  - No memory or table limit beyond the format's (4 GiB, 2^32-1 elements).
 //!  - No CPU limit and no watchdog. `--timeout` is the only bound.
@@ -40,7 +40,7 @@ pub const TEST_MODULE_STACK_BYTES: u64 = 64 << 20;
 /// on this stack too, below the module's frames, and their engine counts on
 /// a stack of `SERVICE_NATIVE_STACK_BYTES` to itself.
 pub const NATIVE_STACK_BYTES: u64 =
-    TEST_MODULE_STACK_BYTES + psinode_vm::SERVICE_NATIVE_STACK_BYTES + (64 << 20);
+    TEST_MODULE_STACK_BYTES + psizam::engine::SERVICE_NATIVE_STACK_BYTES + (64 << 20);
 
 /// `backtraceFrames`.
 pub const BACKTRACE_FRAMES: u32 = 512;
@@ -57,8 +57,8 @@ pub const MAX_TABLE_ELEMENTS: u64 = 0xffff_ffff;
 /// a test module.
 pub fn engine_config(debugger: bool) -> Config {
     // Strict floats (`floatProfile`), no pool, epoch interruption on.
-    let mut c = psinode_vm::engine_config(&psinode_vm::EngineOptions::unpooled(
-        psinode_vm::FloatProfile::Strict,
+    let mut c = psizam::engine::engine_config(&psizam::engine::EngineOptions::unpooled(
+        psizam::engine::FloatProfile::Strict,
         false,
     ));
     // o.backtrace, o.backtrace_details, o.backtrace_max_frames
@@ -73,7 +73,7 @@ pub fn engine_config(debugger: bool) -> Config {
 }
 
 pub fn new_engine(debugger: bool) -> Result<Engine, String> {
-    psinode_vm::config::with_signals_blocked(|| Engine::new(&engine_config(debugger)))
+    psizam::engine::config::with_signals_blocked(|| Engine::new(&engine_config(debugger)))
         .map_err(|e| message(&e))
 }
 
@@ -90,10 +90,10 @@ pub fn artifact_key(wasm: &[u8], debugger: bool) -> [u8; 32] {
     };
     field(b"psitest-rs-wasmtime-test-module-v1");
     field(&Sha256::digest(wasm));
-    field(&psinode_vm::EngineOptions::FEATURE_BITS.to_le_bytes());
+    field(&psizam::engine::EngineOptions::FEATURE_BITS.to_le_bytes());
     // float profile (strict), epoch_interruption, backtrace_details, debug_info
     field(&[0, 1, 1, u8::from(debugger)]);
-    field(psinode_vm::build_identity().as_bytes());
+    field(psizam::engine::build_identity().as_bytes());
     hash.finalize().into()
 }
 
@@ -104,7 +104,7 @@ pub fn obtain(
     engine: &Engine,
     wasm: &[u8],
     debugger: bool,
-    artifacts: Option<&psinode_vm::ArtifactCache>,
+    artifacts: Option<&psizam::engine::ArtifactCache>,
 ) -> Result<Module, wasmtime::Error> {
     let key = artifact_key(wasm, debugger);
     let start = std::time::Instant::now();
@@ -121,7 +121,7 @@ pub fn obtain(
             // Intact, but this engine will not take it: compile again.
         }
     }
-    let unmetered = psinode_vm::stack_meter::unmetered(wasm)
+    let unmetered = psizam::engine::stack_meter::unmetered(wasm)
         .map_err(|e| wasmtime::Error::msg(format!("stack accounting: {e}")))?;
     let module = Module::from_binary(engine, &unmetered)?;
     let mut stored = 0;

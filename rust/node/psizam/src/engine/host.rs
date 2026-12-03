@@ -1,0 +1,336 @@
+//! The host functions a service may import, as the interface the node's
+//! native functions plug into.
+//!
+//! The list is `PSIBASE_NATIVE_HOST_FUNCTIONS` and
+//! `PSIBASE_LOCAL_HOST_FUNCTIONS` (`NativeHostFunctions.hpp`), 29 + 8, each
+//! with the parameters of the C++ member function of `NativeFunctions`
+//! (`NativeFunctions.hpp:29-79`). In C++ the wasm signature of each is
+//! derived from the C++ one: an integer is `i32` or `i64` by size, a span is
+//! a pointer and a length, a pointer proxy is an `i32`. Here it is derived
+//! the same way from the Rust one, and [`host_imports`] refuses to produce a
+//! table that is not exactly `psizam::admission`'s (`checkNativeHostFunction`
+//! and `checkNativeHostFunctionCount`: a node whose engine disagrees with the
+//! admission rule must not start).
+//!
+//! What a function may do in a given context is decided when it is called,
+//! by its implementation. This crate knows nothing about the chain.
+
+use crate::engine::error::{HostError, HostMemoryError};
+use crate::engine::runtime::{check_pointer, check_span, HostContext, Ptr, Span};
+use std::mem::MaybeUninit;
+use wasmtime::ValRaw;
+
+const I32: u8 = 0x7f;
+const I64: u8 = 0x7e;
+
+/// How one parameter of a host function maps onto wasm values
+/// (`psizam::wasmtime::detail::value_traits`).
+pub trait HostArg: Sized {
+    /// Value types as a module encodes them.
+    const TYPES: &'static [u8];
+    /// Whether loading it looks at linear memory.
+    const READS_MEMORY: bool = false;
+    /// `values` starts at this parameter's first slot.
+    ///
+    /// # Safety
+    ///
+    /// The first `TYPES.len()` slots are initialized with values of `TYPES`.
+    /// `memory` is the size of the caller's linear memory and whether it is
+    /// a memory16 one.
+    unsafe fn load(
+        values: &[MaybeUninit<ValRaw>],
+        memory: (usize, bool),
+    ) -> Result<Self, HostMemoryError>;
+}
+
+unsafe fn slot_i32(values: &[MaybeUninit<ValRaw>], index: usize) -> i32 {
+    // SAFETY: the caller's contract.
+    unsafe { values[index].assume_init_ref().get_i32() }
+}
+
+impl HostArg for u32 {
+    const TYPES: &'static [u8] = &[I32];
+    unsafe fn load(
+        values: &[MaybeUninit<ValRaw>],
+        _: (usize, bool),
+    ) -> Result<u32, HostMemoryError> {
+        // SAFETY: the caller's contract.
+        Ok(unsafe { slot_i32(values, 0) } as u32)
+    }
+}
+
+impl HostArg for i32 {
+    const TYPES: &'static [u8] = &[I32];
+    unsafe fn load(
+        values: &[MaybeUninit<ValRaw>],
+        _: (usize, bool),
+    ) -> Result<i32, HostMemoryError> {
+        // SAFETY: the caller's contract.
+        Ok(unsafe { slot_i32(values, 0) })
+    }
+}
+
+impl HostArg for u64 {
+    const TYPES: &'static [u8] = &[I64];
+    unsafe fn load(
+        values: &[MaybeUninit<ValRaw>],
+        _: (usize, bool),
+    ) -> Result<u64, HostMemoryError> {
+        // SAFETY: the caller's contract.
+        Ok(unsafe { values[0].assume_init_ref().get_i64() } as u64)
+    }
+}
+
+impl HostArg for Span {
+    const TYPES: &'static [u8] = &[I32, I32];
+    const READS_MEMORY: bool = true;
+    unsafe fn load(
+        values: &[MaybeUninit<ValRaw>],
+        memory: (usize, bool),
+    ) -> Result<Span, HostMemoryError> {
+        // SAFETY: the caller's contract.
+        let span = unsafe {
+            Span {
+                ptr: slot_i32(values, 0) as u32,
+                len: slot_i32(values, 1) as u32,
+            }
+        };
+        check_span(span, memory.0, memory.1)?;
+        Ok(span)
+    }
+}
+
+impl<T> HostArg for Ptr<T> {
+    const TYPES: &'static [u8] = &[I32];
+    const READS_MEMORY: bool = true;
+    unsafe fn load(
+        values: &[MaybeUninit<ValRaw>],
+        memory: (usize, bool),
+    ) -> Result<Ptr<T>, HostMemoryError> {
+        // SAFETY: the caller's contract.
+        let ptr = unsafe { slot_i32(values, 0) } as u32;
+        check_pointer(ptr, std::mem::size_of::<T>(), memory.0)?;
+        Ok(Ptr::new(ptr))
+    }
+}
+
+/// How the result of a host function maps onto wasm values.
+pub trait HostRet {
+    const TYPES: &'static [u8];
+    fn store(self, values: &mut [MaybeUninit<ValRaw>]);
+}
+
+impl HostRet for () {
+    const TYPES: &'static [u8] = &[];
+    fn store(self, _: &mut [MaybeUninit<ValRaw>]) {}
+}
+
+impl HostRet for u32 {
+    const TYPES: &'static [u8] = &[I32];
+    fn store(self, values: &mut [MaybeUninit<ValRaw>]) {
+        values[0].write(ValRaw::i32(self as i32));
+    }
+}
+
+impl HostRet for i32 {
+    const TYPES: &'static [u8] = &[I32];
+    fn store(self, values: &mut [MaybeUninit<ValRaw>]) {
+        values[0].write(ValRaw::i32(self));
+    }
+}
+
+impl HostRet for bool {
+    const TYPES: &'static [u8] = &[I32];
+    fn store(self, values: &mut [MaybeUninit<ValRaw>]) {
+        values[0].write(ValRaw::i32(i32::from(self)));
+    }
+}
+
+/// What a host function returns.
+pub type HostResult<R> = Result<R, HostError>;
+
+/// Unpacks the arguments of one host function, calls it and stores its
+/// result.
+pub(crate) type HostCall<T> =
+    fn(&mut HostContext<'_, T>, &mut [MaybeUninit<ValRaw>]) -> Result<(), HostError>;
+
+/// One importable function, as an engine registers it: `env.<name>`.
+pub struct Import<T: 'static> {
+    pub name: &'static str,
+    /// Whether only a node-local service may import it. Not a property of
+    /// the engine, which registers both lists; admission decides.
+    pub local: bool,
+    /// Value types as a module encodes them (0x7f `i32`, 0x7e `i64`).
+    pub params: &'static [u8],
+    pub results: &'static [u8],
+    /// Unpacks the arguments (checking every span and pointer against the
+    /// caller's memory, in order, before anything runs), calls the function
+    /// and stores its result.
+    pub(crate) call: HostCall<T>,
+}
+
+// A slice concatenation usable in a `const`.
+const fn concat<const N: usize>(parts: &[&[u8]]) -> [u8; N] {
+    let mut out = [0u8; N];
+    let mut n = 0;
+    let mut i = 0;
+    while i < parts.len() {
+        let mut j = 0;
+        while j < parts[i].len() {
+            out[n] = parts[i][j];
+            n += 1;
+            j += 1;
+        }
+        i += 1;
+    }
+    assert!(n == N);
+    out
+}
+
+macro_rules! host_functions {
+    ($( $(#[$doc:meta])* $scope:ident fn $rust:ident = $name:literal
+          ( $($arg:ident : $ty:ty),* ) -> $ret:ty; )*) => {
+        /// The host functions of a node, one method for each importable
+        /// function, in the order of `PSIBASE_ALL_HOST_FUNCTIONS`. The
+        /// node's native functions implement this for the type a store
+        /// holds (in C++, `ExecutionContextImpl : NativeFunctions`).
+        ///
+        /// Each method receives the calling instance's [`HostContext`]:
+        /// the host object ([`HostContext::host_mut`]), the caller's linear
+        /// memory ([`HostContext::memory_and_host`]), the remaining stack
+        /// budget, and the means to re-enter. An `Err` ends the call into
+        /// wasm that led here and is handed, unchanged, to whoever made it.
+        pub trait Host: Sized + 'static {
+            $( $(#[$doc])*
+               fn $rust(cx: &mut HostContext<'_, Self>, $($arg: $ty),*) -> HostResult<$ret>; )*
+        }
+
+        /// Every host function of `T`, in list order.
+        fn all_imports<T: Host>() -> Vec<Import<T>> {
+            vec![ $( {
+                const PARAMS_LEN: usize = 0 $(+ <$ty as HostArg>::TYPES.len())*;
+                const PARAMS: [u8; PARAMS_LEN] = concat(&[$(<$ty as HostArg>::TYPES),*]);
+                const NEEDS_MEMORY: bool = false $(|| <$ty as HostArg>::READS_MEMORY)*;
+                Import {
+                    name: $name,
+                    local: host_functions!(@local $scope),
+                    params: &PARAMS,
+                    results: <$ret as HostRet>::TYPES,
+                    call: |cx, values| {
+                        // Only functions with a pointer argument look the
+                        // memory up.
+                        let size = if NEEDS_MEMORY { cx.memory_shape() } else { (0, false) };
+                        #[allow(unused_mut)]
+                        let mut slot = 0usize;
+                        $(
+                            // SAFETY: wasmtime initialized the parameter
+                            // slots with values of the function's type,
+                            // which was built from the same declaration.
+                            let $arg = unsafe { <$ty as HostArg>::load(&values[slot..], size) }?;
+                            slot += <$ty as HostArg>::TYPES.len();
+                        )*
+                        let _ = (size, slot);
+                        let result = T::$rust(cx, $($arg),*)?;
+                        HostRet::store(result, values);
+                        Ok(())
+                    },
+                }
+            } ),* ]
+        }
+    };
+    (@local chain) => { false };
+    (@local local) => { true };
+}
+
+host_functions! {
+    /// Copies the current result, from `offset`, into `dest`; returns the
+    /// result's size.
+    chain fn get_result = "getResult" (dest: Span, offset: u32) -> u32;
+    /// Copies the current key into `dest`; returns the key's size.
+    chain fn get_key = "getKey" (dest: Span) -> u32;
+    chain fn write_console = "writeConsole" (text: Span) -> ();
+    /// Never returns to wasm: the implementation fails with the message.
+    chain fn abort_message = "abortMessage" (text: Span) -> ();
+    chain fn clock_time_get = "clockTimeGet" (id: u32, time: Ptr<u64>) -> i32;
+    chain fn get_random = "getRandom" (dest: Span) -> ();
+    chain fn set_max_cpu_time = "setMaxCpuTime" (nanoseconds: u64) -> ();
+    /// Makes the current action the result; returns its size.
+    chain fn get_current_action = "getCurrentAction" () -> u32;
+    /// Calls another service (or this one) with a packed action. The callee
+    /// starts with the caller's remaining stack minus
+    /// [`STACK_USAGE_FOR_CALL`](crate::engine::STACK_USAGE_FOR_CALL).
+    chain fn call = "call" (action: Span, flags: u64) -> u32;
+    chain fn set_retval = "setRetval" (data: Span) -> ();
+    chain fn kv_open = "kvOpen" (db: u32, prefix: Span, mode: u32) -> u32;
+    chain fn kv_open_at = "kvOpenAt" (handle: u32, prefix: Span, mode: u32) -> u32;
+    chain fn kv_close = "kvClose" (handle: u32) -> ();
+    chain fn export_handles = "exportHandles" (data: Span) -> ();
+    chain fn import_handles = "importHandles" () -> u32;
+    chain fn kv_put = "kvPut" (handle: u32, key: Span, value: Span) -> ();
+    chain fn kv_remove = "kvRemove" (handle: u32, key: Span) -> ();
+    chain fn kv_get = "kvGet" (handle: u32, key: Span) -> u32;
+    chain fn kv_greater_equal = "kvGreaterEqual" (handle: u32, key: Span, match_key_size: u32) -> u32;
+    chain fn kv_less_than = "kvLessThan" (handle: u32, key: Span, match_key_size: u32) -> u32;
+    chain fn kv_max = "kvMax" (handle: u32, key: Span) -> u32;
+    chain fn checkout_subjective = "checkoutSubjective" () -> ();
+    chain fn commit_subjective = "commitSubjective" () -> bool;
+    chain fn abort_subjective = "abortSubjective" () -> ();
+    chain fn socket_open = "socketOpen" (args: Span) -> i32;
+    chain fn socket_send = "socketSend" (fd: i32, message: Span, flags: u32) -> i32;
+    chain fn socket_set_flags = "socketSetFlags" (fd: i32, mask: u32, value: u32) -> i32;
+    chain fn read_file = "readFile" (path: Span) -> u32;
+    chain fn emit_event = "emitEvent" (kind: u32, event: Span) -> ();
+    local fn file_append = "fileAppend" (name: Span, data: Span) -> i32;
+    local fn file_commit = "fileCommit" (pending: Span, name: Span) -> i32;
+    local fn file_remove = "fileRemove" (name: Span, pending: u32) -> i32;
+    local fn file_size = "fileSize" (name: Span, pending: u32) -> u32;
+    local fn file_read = "fileRead" (name: Span, offset: u64, length: u32) -> u32;
+    local fn socket_subscribe = "socketSubscribe" (fd: i32, subscription: Span) -> i32;
+    local fn events_region = "eventsRegion" (region: Span) -> u32;
+    local fn events_wait = "eventsWait" (region: Span, consumed: u32) -> u32;
+}
+
+/// The host functions of `T` as an engine registers them, after checking
+/// that they are exactly the table admission checks imports against:
+/// `psizam::admission::HOST_FUNCTIONS` then `LOCAL_HOST_FUNCTIONS`, same
+/// names, same order, same signatures.
+pub fn host_imports<T: Host>() -> Result<Vec<Import<T>>, String> {
+    let imports = all_imports::<T>();
+    let table = crate::admission::HOST_FUNCTIONS
+        .iter()
+        .map(|f| (f, false))
+        .chain(
+            crate::admission::LOCAL_HOST_FUNCTIONS
+                .iter()
+                .map(|f| (f, true)),
+        );
+    let mut count = 0;
+    for (index, (function, local)) in table.enumerate() {
+        count += 1;
+        let Some(import) = imports.get(index) else {
+            return Err(format!(
+                "the engine does not register the host function {}",
+                function.name
+            ));
+        };
+        if function.module != "env" || import.name != function.name || import.local != local {
+            return Err(format!(
+                "the engine registers {} where the admission table has {}",
+                import.name, function.name
+            ));
+        }
+        if import.params != function.params || import.results != function.results {
+            return Err(format!(
+                "the engine's signature of the host function {} is not the admission table's",
+                function.name
+            ));
+        }
+    }
+    if imports.len() != count {
+        return Err(format!(
+            "the engine registers {} host functions; the admission table has {count}",
+            imports.len()
+        ));
+    }
+    Ok(imports)
+}

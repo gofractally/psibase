@@ -196,7 +196,7 @@ endif()
 add_test(
     NAME rust-node-build-admission-reference
     COMMAND ${CMAKE_COMMAND} -E env PSINODE_CPP_BUILD=${CMAKE_BINARY_DIR} OUT=${rust_node_fixtures}/admission-reference ${rust_node_reference_cxx}
-            bash ${rust_node_dir}/psinode-admission/cpp-reference/build.sh
+            bash ${rust_node_dir}/psizam/cpp-reference/admission/build.sh
 )
 set_tests_properties(rust-node-build-admission-reference PROPERTIES
     FIXTURES_SETUP rust-node-admission-reference
@@ -206,7 +206,7 @@ set_tests_properties(rust-node-build-admission-reference PROPERTIES
 add_test(
     NAME rust-node-build-vm-reference
     COMMAND ${CMAKE_COMMAND} -E env PSINODE_CPP_BUILD=${CMAKE_BINARY_DIR} OUT=${rust_node_fixtures}/vm-reference ${rust_node_reference_cxx}
-            bash ${rust_node_dir}/psinode-vm/cpp-reference/build.sh
+            bash ${rust_node_dir}/psizam/cpp-reference/engine/build.sh
 )
 set_tests_properties(rust-node-build-vm-reference PROPERTIES
     FIXTURES_SETUP rust-node-vm-reference
@@ -245,13 +245,13 @@ set_tests_properties(rust-node-crates PROPERTIES
     TIMEOUT 10800
 )
 
-# The ignored tests named live_* of psinode-admission: the C++ admission run
+# The ignored tests named live_* of psizam's admission: the C++ admission run
 # on every input, line against line.
 add_test(
     NAME rust-node-admission-live
     COMMAND ${CMAKE_COMMAND} -E env ${rust_node_env} PSINODE_ADMISSION_REFERENCE=${rust_node_fixtures}/admission-reference/admission-reference
             cargo test -r --locked --manifest-path ${rust_node_manifest} --target-dir ${rust_node_target}
-            -p psinode-admission --test differential -- --ignored live_
+            -p psizam --test admission_differential -- --ignored live_
 )
 set_tests_properties(rust-node-admission-live PROPERTIES
     FIXTURES_REQUIRED "rust-node-capture;rust-node-admission-reference"
@@ -259,13 +259,14 @@ set_tests_properties(rust-node-admission-live PROPERTIES
     LABELS rust-node
     TIMEOUT 7200
 )
-# The ignored test live_reference of psinode-vm: the C++ engine stack run on
+# The ignored test live_reference of psizam's engine (the feature has to be
+# named: -p psizam alone is admission only): the C++ engine stack run on
 # every case of the corpus and on every service module of the build.
 add_test(
     NAME rust-node-vm-live
     COMMAND ${CMAKE_COMMAND} -E env ${rust_node_env} PSINODE_VM_REFERENCE=${rust_node_fixtures}/vm-reference/vm-reference
             cargo test -r --locked --manifest-path ${rust_node_manifest} --target-dir ${rust_node_target}
-            -p psinode-vm --test differential -- --ignored live_reference
+            -p psizam --features engine --test engine_differential -- --ignored live_reference
 )
 set_tests_properties(rust-node-vm-live PROPERTIES
     FIXTURES_REQUIRED "rust-node-vm-reference"

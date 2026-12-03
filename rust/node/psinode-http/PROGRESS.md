@@ -48,7 +48,7 @@ Branch `rust-node-threads`, worktree `~/psibase-rust-threads`, from
 * Code: `src/threads.rs`, `src/server.rs`, `src/ring.rs`, `src/node.rs`
   (`new_thread`, `thread_reply`), `src/websocket.rs` (`Commands`);
   `../psinode-native/src/{budget,db,socket,vm_engine}.rs`;
-  `../psinode-vm/src/{runtime,cache}.rs`;
+  `../psizam/src/engine/{runtime,cache}.rs`;
   `../psinode-options/src/{options,config}.rs` (`thread_options`);
   `../psinode/src/{http,settings,run}.rs`.
 * Tests: `tests/threads.rs` (where a request runs, the budget, restarts

@@ -31,14 +31,14 @@ open. `writeOnly` differs, and has to: see "What differs".
 
 | Where | What | Ports |
 |---|---|---|
-| `src/native_functions.rs` | `NativeFunctions` (what a wasm store holds) and `psinode_vm::Host` for it: the 37 host functions, the constrained-write checks, `kvNotify`, `getDelta` | `NativeFunctions.{hpp,cpp}` |
+| `src/native_functions.rs` | `NativeFunctions` (what a wasm store holds) and `psizam::engine::Host` for it: the 37 host functions, the constrained-write checks, `kvNotify`, `getDelta` | `NativeFunctions.{hpp,cpp}` |
 | `src/bucket_set.rs` | `Bucket`, `BucketSet`, `KvMode`, `KvResource*`, call flags | `BucketSet.{hpp,cpp}`, part of common `db.hpp` |
 | `src/execution_context.rs` | `ExecutionContext`: `getCode`, the compiled module, lazy instantiation, `run`, the entry points, `onTransferControl`, the sudo rule | `ExecutionContext.hpp`, `ExecutionContextWasmtime.cpp:515-906` |
 | `src/action_context.rs` | `ActionContext` | `ActionContext.hpp` |
 | `src/transaction_context.rs` | `TransactionContext`: every `exec*`, the genesis action, run-mode calls and subjective data, `getExecutionContext`, the abort state, `admitCode` | `TransactionContext.{hpp,cpp}` |
 | `src/block_context.rs` | `BlockContext`: both `start`s, `callStartBlock`, `exec`, `pushTransaction`, `replayTransaction`, `execAllInBlock`, `verifyProof`, `callOnBlock`, `callOnTransaction`, `callPreverify`, `getVerifyContextId`, `updateAuthServices`, `writeRevision`, block size, event counters | `BlockContext.{hpp,cpp}` |
 | `src/system_context.rs` | `SystemContext` | `SystemContext.hpp` |
-| `src/vm_engine.rs` | `set_code`, `WasmCache` over `psinode_vm::ModuleCache`, the process's engines | `VmEngine.cpp:138-166`, the cache half of `ExecutionContextWasmtime.cpp` |
+| `src/vm_engine.rs` | `set_code`, `WasmCache` over `psizam::engine::ModuleCache`, the process's engines | `VmEngine.cpp:138-166`, the cache half of `ExecutionContextWasmtime.cpp` |
 | `src/prover.rs`, `src/verify_prover.rs` | `Prover`, `FixedProver`, `VerifyProver` | `Prover.hpp`, `VerifyProver.{hpp,cpp}` |
 | `src/header_validation.rs` | `writeCode`, `updateCode`, `copyCodeByHash`, `updateCodeByHash`, `copyServices`, `updateServices` | common `headerValidation.hpp` |
 | `src/fork_db.rs` | `ProducerSet`, `BlockAuthState`, `BlockHeaderState`, `validate_block_signature`, `validate_transaction_signatures`, `execute_block`, `build_state_checksum`; and, added by T14, the fork database itself: `ForkDb` (see "The fork database" below) | `ForkDb.hpp:26-537`, `:824-2374` without production |
@@ -52,18 +52,29 @@ open. `writeOnly` differs, and has to: see "What differs".
 
 ## Workspaces (what changed in the layout, and why)
 
-`psinode-native` needs the node's wasmtime (`psinode-vm`) and `rust/Cargo.lock`
-cannot hold it (`../psinode-vm/NOTES.md`, 3). So there are now two
+**Since 2026-12-03 (gofractally/psibase#2389) there is one node workspace,
+`rust/node`, with a virtual manifest at its root; every node crate is a
+member, `rust/` names none of them, and the engine and admission are one
+crate, `rust/node/psizam` (`psizam::engine` behind the feature `engine`,
+`psizam::admission` without dependencies). The lock file of the node
+workspace is the engine's, moved to `rust/node/Cargo.lock`. The rest of
+this section is the record of how the two workspaces came about; where it
+says `psizam::engine` or `psizam::admission` the crates were then
+`psinode-vm` and `psinode-admission`, and the root of the node workspace was
+the engine crate.**
+
+`psinode-native` needs the node's wasmtime (`psizam::engine`) and `rust/Cargo.lock`
+cannot hold it (`../psizam/NOTES-engine.md`, 3). So there are now two
 workspaces:
 
-* **the node workspace, whose root is `rust/node/psinode-vm/Cargo.toml`.**
-  Members: `psinode-vm` (the root package), `psinode-native`,
+* **the node workspace, whose root is `rust/node/psizam/Cargo.toml`.**
+  Members: `psizam::engine` (the root package), `psinode-native`,
   `psinode-replay`. I made the engine crate's workspace the node workspace
   instead of adding a manifest above it so that the engine's lock file stays
   where it is, the engine crate's own test of its pinned revision keeps
   reading it, and the commands in its notes still work. Commands for these
-  crates run from `rust/node/psinode-vm` (`cargo test -p psinode-native`).
-* **`rust/`**, unchanged apart from losing one member. `psinode-admission`,
+  crates run from `rust/node/psizam` (`cargo test -p psinode-native`).
+* **`rust/`**, unchanged apart from losing one member. `psizam::admission`,
   `psinode-storage`, `psinode-net`, `psinode-difftest` and `psibase` stay
   members of `rust/` and are used by the node workspace as path
   dependencies (cargo resolves their `workspace = true` keys against
@@ -77,7 +88,7 @@ Exactly what changed:
   ["psinode-vm", "psinode-native", "psinode-replay"]` added.
 * `rust/Cargo.lock`: the `psinode-native` entry removed (10 lines). Nothing
   else.
-* `rust/node/psinode-vm/Cargo.toml`: `[workspace] members = [".",
+* `rust/node/psizam/Cargo.toml`: `[workspace] members = [".",
   "../psinode-native", "../psinode-replay"]`, and the `[patch.crates-io]` of
   `psibase-rust-workspace-hack` (which `rust/Cargo.toml` has; a patch only
   applies from the root in use). No dependency, feature or profile of the
@@ -101,7 +112,7 @@ Exactly what changed:
   unifies the workspaces.
 * `rust/node/psinode-native/Cargo.toml`: its own `version` and so on (it no
   longer inherits from `rust/`), `workspace = "../psinode-vm"`,
-  dependencies `psinode-vm` and `psinode-admission`, dev-dependencies `wat
+  dependencies `psizam::engine` and `psizam::admission`, dev-dependencies `wat
   =1.263.0` (assembles the small services tests write as text; the version
   the engine resolves to) and `serde_json` (reads the recorded C++ answers).
   Both were already in the lock file. `rust-version` is 1.97, the engine's.
@@ -140,7 +151,7 @@ What changed in this crate for it:
   `chain` and `block`, in the C++ phrases). Already in the lock file.
 * `tests/fork_db.rs`: 9 tests of fork choice, commit and pruning on
   synthetic blocks (a test executor stands in for the services).
-* Nothing else: `db.rs`, the contexts, the native functions, `psinode-vm`,
+* Nothing else: `db.rs`, the contexts, the native functions, `psizam::engine`,
   `psinode-storage` and psitri are untouched. **No defect was found in any
   of them**; the live runs add 1,519 + 1,519 rows and several hundred
   signed state checksums to the evidence that execution agrees with the
@@ -331,7 +342,7 @@ The constrained writes (102-572): `native` accepts tables 1, 2, 3, 5, 6, 7,
 than two bytes); each row is checked strictly and against its key;
 `CodeByHashRow` hashes its code and admits it under the transaction's VM
 options; a wasm configuration row is checked against the ceilings
-(`psinode_admission::VmOptions::check_ceilings`). `nativeSubjective` and
+(`psizam::admission::VmOptions::check_ceilings`). `nativeSubjective` and
 `nativeSession` writes are ported as far as they do not need sockets, the
 usage meter or the host-configuration validator: a `SocketRow` can only be
 rewritten unchanged (the WebSocket-to-P2P hand-over fails), a
@@ -352,7 +363,7 @@ rewritten unchanged (the WebSocket-to-P2P hand-over fails), a
 
 ## Results, by acceptance item
 
-Commands, from `rust/node/psinode-vm`:
+Commands, from `rust/node/psizam`:
 
 ```sh
 # everything that needs no capture (about 10 s after the first build)
@@ -502,7 +513,7 @@ socket and file functions.
 **5. `cargo test`, `cargo clippy`.** Offline: `psinode-native` 24 tests (4
 unit, 13 + 1 + 1 + 3 of the database layer as before, 2 new; 33 with the 9
 of `tests/fork_db.rs` added by T14), `psinode-replay`
-1 (the 4 that need captures print SKIPPED), `psinode-vm` 37 as before. With
+1 (the 4 that need captures print SKIPPED), `psizam::engine` 37 as before. With
 the captures: all 5 of `psinode-replay`. Clippy with `-D warnings` is clean
 for the two crates.
 
@@ -574,8 +585,8 @@ callback failure.
 * `src/db.rs`: `OwnedSession` and two constructors added (a session that
   holds an `Rc<Database>`, for an owner that keeps database and session in
   one object). Nothing existing changed; the database tests pass as before.
-* `rust/node/psinode-vm/Cargo.toml` and `Cargo.lock`: see "Workspaces". The
-  engine configuration, `psinode-admission`, `psinode-storage` and psitri
+* `rust/node/psizam/Cargo.toml` and `Cargo.lock`: see "Workspaces". The
+  engine configuration, `psizam::admission`, `psinode-storage` and psitri
   are untouched. **No defect was found in any of them.**
 
 ## Threads
@@ -811,7 +822,7 @@ passed and cancels it again on every look while it exists. A context's
 watchdog measures from the context's creation; `set_watchdog` sets the
 limit (`setMaxCpuTime` on a producing context, `call_run`); `unbilled`
 pauses it around compiles. Cancelling sets the context's `timed_out` and
-fires the `psinode_vm::Interrupter` of every instance the context made
+fires the `psizam::engine::Interrupter` of every instance the context made
 (one made later is fired when it is made). The wasm stops at its next loop
 iteration or function entry; whatever the run then fails with becomes
 `Error::Timeout` ("transaction timed out"), and a timed-out context makes
@@ -876,7 +887,7 @@ is different now:
 ### Results of phase 1 (2026-12-03, the node unchanged in behaviour)
 
 ```sh
-# from rust/node/psinode-vm (the storage crate from rust/)
+# from rust/node/psizam (the storage crate from rust/)
 cargo test --offline -p psinode -p psinode-native -p psinode-http -p psitest      # 28 test binaries, no failure
 (cd .. && cargo test --offline -p psinode-storage)                                   # no failure
 cargo clippy --offline -p psinode-native -p psinode-http -p psinode --all-targets --no-deps -- -D warnings   # clean
@@ -1015,7 +1026,7 @@ In a `Database` whose handle is not the writer's (`DatabaseImpl::detached`):
 without the watchdog's mutexes. A thread has one `ThreadBudget`; its
 deadline is an atomic in a 128-byte line of its own, its flag is the
 interrupt flag of every instance the thread makes
-(`psinode_vm::Instance::set_interrupt_flag`,
+(`psizam::engine::Instance::set_interrupt_flag`,
 `TransactionContext::watch_instance`). One `BudgetClock` thread looks at
 every deadline once a tick and cuts a run off with a compare-and-swap of
 the deadline, the flag, then a tick of every engine

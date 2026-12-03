@@ -151,7 +151,7 @@ fn run() -> Result<(), String> {
             let config = psinode_storage::DatabaseConfig::with_sizes(1 << 30);
             let shared = SharedDatabase::open(&database, &config, psinode_storage::OpenMode::ReadWrite)
                 .map_err(|e| format!("{}: {e}", database.display()))?;
-            let artifacts = artifacts.as_ref().map(psinode_vm::ArtifactCache::in_directory);
+            let artifacts = artifacts.as_ref().map(psizam::engine::ArtifactCache::in_directory);
             let wasm_cache = WasmCache::new(128, artifacts).map_err(|e| e.to_string())?;
             let writer = shared.create_writer();
             (Rc::new(SystemContext::new(shared, wasm_cache)), writer)

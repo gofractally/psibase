@@ -40,7 +40,7 @@ the faster one.
   engine `wasmtime` (`PSIBASE_VM_BACKEND=WASMTIME`); its wasmtime is fork
   revision `64fad474`, version 51.0.0, built by cargo in release.
 * **Rust**: `cargo build --release --offline -p psinode -p psinode-replay` in
-  `rust/node/psinode-vm` (rustc 1.100.0). The workspace has no `[profile.release]`
+  `rust/node/psizam` (rustc 1.100.0). The workspace has no `[profile.release]`
   and there is no cargo config or `RUSTFLAGS`, so cargo's release defaults
   apply: `opt-level = 3`, `debug-assertions = false`, `overflow-checks =
   false`, `lto = false` (thin local), `codegen-units = 16`, `panic = unwind`,
