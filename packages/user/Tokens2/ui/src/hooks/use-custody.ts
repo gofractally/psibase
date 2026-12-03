@@ -1,9 +1,9 @@
+import type { Custody } from "@/lib/schemas";
+
 import { useQuery } from "@tanstack/react-query";
 
 import QueryKey from "@/lib/query-keys";
-import { zCustody } from "@/lib/schemas";
-
-import { callPluginFunction, tokens2 } from "@shared/lib/plugins";
+import { walletPlugin } from "@/lib/wallet-plugin";
 
 /**
  * Whether `custodian` would take the user's deposit of a token in its
@@ -25,12 +25,18 @@ export const useCustody = (
         // What it says is what a transaction is about to be judged by.
         staleTime: 0,
         gcTime: 0,
-        queryFn: async () =>
-            zCustody.parse(
-                await callPluginFunction(tokens2.queries.custody, [
-                    tokenId!,
-                    custodian,
-                    kind,
-                ]),
-            ),
+        queryFn: async (): Promise<Custody> => {
+            const terms = await walletPlugin().call("custody", {
+                token: tokenId!,
+                custodian,
+                kind,
+            });
+            return {
+                takesDeposits: terms.takes_deposits,
+                withdrawable: terms.withdrawable,
+                wholeOnly: terms.whole_only,
+                opened: terms.opened,
+                held: terms.held,
+            };
+        },
     });

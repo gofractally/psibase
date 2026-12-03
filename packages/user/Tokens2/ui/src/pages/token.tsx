@@ -10,10 +10,12 @@ import {
     AwaitingAcceptance,
     WaitingForYou,
 } from "@/components/pending-transfers";
+import { figureOf } from "@/components/said";
 import { Back, Panel } from "@/components/screen";
 import { TokenFacts } from "@/components/token-facts";
 import { TokenFigures } from "@/components/token-figures";
 import { TokenIcon } from "@/components/token-icon";
+import { isBalance } from "@/components/token-list";
 
 import { useIsDesktop } from "@/hooks/use-is-desktop";
 import { useFoundToken, useToken } from "@/hooks/use-tokens";
@@ -233,7 +235,7 @@ const Details = ({
  * beside the token list, with its head laid out across.
  */
 export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
-    const { user, wallet } = useWallet();
+    const { user, view, wallet } = useWallet();
     const [open, setOpen] = useState(false);
     const desktop = useIsDesktop();
 
@@ -248,8 +250,17 @@ export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
     }
     if (!token) return <Loading />;
 
+    // The user's balance of it as the plugin lists it; a token it does
+    // not list (the user has none, and nothing of it waits or is kept
+    // for them) is shown from its public details, at zero.
+    const listed = view.accounts.find(
+        (row) => row.token.id === tokenId && isBalance(row),
+    );
     const balance = balanceOf(wallet, tokenId);
-    const name = tokenName(tokenId);
+    const name = listed?.shown.what ?? tokenName(tokenId);
+    const figure = listed
+        ? figureOf(listed.shown.amount, listed.token_name)[0]
+        : formatAmount(balance ?? zeroOf(token));
 
     return (
         <div className="flex flex-1 flex-col">
@@ -283,7 +294,7 @@ export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
                             className="my-1 truncate text-3xl font-bold tabular-nums tracking-tight"
                             data-testid="token-balance"
                         >
-                            {formatAmount(balance ?? zeroOf(token))}
+                            {figure}
                         </div>
                     </div>
                 </div>
@@ -291,20 +302,19 @@ export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
                     <Actions tokenId={tokenId} />
                 </div>
             </div>
-            {desktop && (
-                <TokenFigures
-                    wallet={wallet}
-                    user={user}
-                    token={token}
-                    onChange={() => setOpen(true)}
-                />
+            {desktop && listed && (
+                <TokenFigures balance={listed} onChange={() => setOpen(true)} />
             )}
             {open && <Details token={token} balance={balance} />}
-            <WaitingForYou wallet={wallet} user={user} tokenId={tokenId} />
-            <AwaitingAcceptance wallet={wallet} user={user} tokenId={tokenId} />
-            <HeldForYou wallet={wallet} tokenId={tokenId} />
+            <WaitingForYou
+                waiting={view.waiting}
+                wallet={wallet}
+                tokenId={tokenId}
+            />
+            <AwaitingAcceptance waiting={view.waiting} tokenId={tokenId} />
+            <HeldForYou accounts={view.accounts} tokenId={tokenId} />
             <Panel>
-                <ActivityList user={user} wallet={wallet} tokenId={tokenId} />
+                <ActivityList user={user} tokenId={tokenId} />
             </Panel>
         </div>
     );

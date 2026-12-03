@@ -6,6 +6,8 @@ import { cn } from "@shared/lib/utils";
 
 interface Props {
     tokenId: number;
+    /** The token's symbol where the row says it; otherwise as the page last read it. */
+    symbol?: string;
     /** Hex sha-256 of the icon; empty or absent for none. */
     iconHash?: string;
     className?: string;
@@ -16,7 +18,7 @@ interface Props {
  * not load): a disc in the token's own colour with the first letter of
  * its symbol, or its number if it has no symbol.
  */
-export const TokenIcon = ({ tokenId, iconHash, className }: Props) => {
+export const TokenIcon = ({ tokenId, symbol, iconHash, className }: Props) => {
     const [failed, setFailed] = useState<string | null>(null);
     const base = cn(
         "flex size-9 shrink-0 items-center justify-center rounded-full",
@@ -43,7 +45,8 @@ export const TokenIcon = ({ tokenId, iconHash, className }: Props) => {
             className={cn(base, "text-xs font-semibold text-white")}
             style={{ backgroundColor: `hsl(${hue} 55% 40%)` }}
         >
-            {tokenSymbol(tokenId).charAt(0).toUpperCase() || tokenId}
+            {(symbol ?? tokenSymbol(tokenId)).charAt(0).toUpperCase() ||
+                tokenId}
         </span>
     );
 };
