@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <psibase/HttpHeaders.hpp>
 #include <psibase/Rpc.hpp>
 #include <psibase/api.hpp>
@@ -428,6 +429,10 @@ namespace SystemService
          return isPublicApp(app);
       }
 
+      constexpr auto             vaultService = AccountNumber{"vault"};
+      constexpr std::string_view enteringPath = "/common/enter";
+      constexpr std::string_view vaultFrame   = "/enter.html";
+
       // True for a top-level page load, where a redirect is the right answer.
       bool isNavigation(const HttpRequest& req)
       {
@@ -626,7 +631,14 @@ namespace SystemService
          {
             auto dest     = req.getHeader("sec-fetch-dest");
             bool topLevel = isNavigation(req) && (!dest || *dest == "document");
-            if (!topLevel)
+            // One more thing a page of another app may load: the vault's
+            // entering frame, as the document of a frame (the entering page
+            // on an app's host holds it, gofractally/psibase#2380). That one
+            // path of the vault's site and nothing else of it.
+            bool enterFrame = *service_opt == vaultService &&
+                              (req.method == "GET" || req.method == "HEAD") &&
+                              req.path() == vaultFrame && dest && *dest == "iframe";
+            if (!topLevel && !enterFrame)
             {
                std::string_view msg =
                    R"({"error":"a page may not ask another app's host; use /proxy/<service>/ on its own host"})";
@@ -707,10 +719,57 @@ namespace SystemService
       {
          if (navigation)
          {
-            auto loc = getSiblingUrl(req, std::optional{sock}, supervisorService, false);
-            loc.pop_back();  // getSiblingUrl ends with '/'
-            loc += signInPath;
-            loc += "?app=" + service_opt->str() + "&path=" + percentEncode(req.target);
+            // Whether this network has a vault that takes part in entering
+            // an app: its site serves the frame the entering page holds.
+            // Where it does not (no vault installed, or one from before the
+            // entering page), the visitor goes straight to the sign-in page.
+            //
+            // Only on a host of the form <app>.<root>: the entering page is
+            // an app host's page. A visitor on the network's bare name goes
+            // to the sign-in page as before.
+            auto vaultTakesEntries = [&]
+            {
+               // A top-level page load only. A page loaded in a frame (the
+               // supervisor's prompt frame holds app pages) goes where it
+               // went before: the entering page refuses to be framed.
+               if (auto dest = req.getHeader("sec-fetch-dest"); dest && *dest != "document")
+                  return false;
+               std::string root = to<XHttp>().rootHost(req.host);
+               if (req.host.size() <= root.size() + 1 || !req.host.ends_with("." + root))
+                  return false;
+               // ... and only for a target the page will take as the way
+               // back (as CommonApi's isLocalPath): any other goes to the
+               // sign-in page as before, not to a refusal.
+               std::string_view target{req.target};
+               if (target.empty() || target.size() > 2048 || target[0] != '/' ||
+                   target.starts_with("//") || target.find('\\') != std::string_view::npos ||
+                   std::ranges::any_of(target,
+                                       [](unsigned char c) { return c < 0x20 || c == 0x7f; }))
+                  return false;
+               HttpRequest ask;
+               ask.host   = vaultService.str() + "." + root;
+               ask.method = "HEAD";
+               ask.target = std::string{vaultFrame};
+               auto reply = recurse().to<ServerInterface>("sites"_a).serveSys(
+                   ask, std::optional<std::int32_t>{}, std::optional<AccountNumber>{});
+               return reply && reply->status == HttpStatus::ok;
+            };
+            std::string loc;
+            if (vaultTakesEntries())
+            {
+               // The entering page, on this app's own host: it holds the
+               // vault's frame, goes to the sign-in page from there and is
+               // returned to (gofractally/psibase#2380). Every browser takes
+               // this step; nothing here looks at which browser asks.
+               loc = std::string{enteringPath} + "?path=" + percentEncode(req.target);
+            }
+            else
+            {
+               loc = getSiblingUrl(req, std::optional{sock}, supervisorService, false);
+               loc.pop_back();  // getSiblingUrl ends with '/'
+               loc += signInPath;
+               loc += "?app=" + service_opt->str() + "&path=" + percentEncode(req.target);
+            }
             auto hdrs = allowCors();
             hdrs.push_back({"Location", loc});
             hdrs.push_back({"Cache-Control", "no-store"});

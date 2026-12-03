@@ -1,5 +1,6 @@
 #include "services/system/CommonApi.hpp"
 
+#include <psibase/HttpHeaders.hpp>
 #include <psibase/check.hpp>
 #include <psibase/dispatch.hpp>
 #include <psibase/nativeTables.hpp>
@@ -146,6 +147,232 @@ namespace SystemService
          return std::nullopt;
       }
 
+      // ---------------------------------------------------------------
+      // The entering page (gofractally/psibase#2380).
+      //
+      // A signed-out visit to an app starts here, on the app's own host: a
+      // page of the node's that holds the vault's frame and nothing else.
+      // LEAVING, it asks the frame for a one-time request and goes to the
+      // sign-in page with it. RETURNING (the sign-in page posts the
+      // session's token here, with the sealed grant in the address's
+      // fragment), the node sets the session exactly as
+      // `/common/accept-session` does, the page hands the grant to the
+      // frame, and goes on to the app when the frame has answered.
+      //
+      // The session is set by the NODE, on a request from the sign-in page
+      // only. This page never holds the token and cannot set a session: it
+      // runs on an app's origin, and an app's origin is not trusted to say
+      // who its visitor is (the page could be replaced by an app's service
+      // worker, and anything it could do the app's own script could do).
+      // A visitor can therefore be signed in to an app whose partition has
+      // no key yet (the frame failed, or the browser later cleared the
+      // partition while the session's cookie lived on): the page says so
+      // and offers the hop again, and the vault's frame answers "no key"
+      // to the app until it is taken.
+      //
+      // The page runs with the app origin's authority, so it is the node's
+      // bytes only: one script, served here; nothing inline, nothing of the
+      // app's; nothing kept in the app origin's storage. Its content policy
+      // is set here and is not the app's or the site's.
+
+      // A path on this host and nowhere else.
+      bool isLocalPath(std::string_view path)
+      {
+         return !path.empty() && path.size() <= 2048 && path[0] == '/' &&
+                !path.starts_with("//") && path.find('\\') == std::string_view::npos &&
+                std::ranges::none_of(path,
+                                     [](unsigned char c) { return c < 0x20 || c == 0x7f; });
+      }
+
+      std::string htmlAttr(std::string_view in)
+      {
+         std::string out;
+         for (char c : in)
+         {
+            switch (c)
+            {
+               case '&':
+                  out += "&amp;";
+                  break;
+               case '"':
+                  out += "&quot;";
+                  break;
+               case '\'':
+                  out += "&#39;";
+                  break;
+               case '<':
+                  out += "&lt;";
+                  break;
+               case '>':
+                  out += "&gt;";
+                  break;
+               default:
+                  out += c;
+            }
+         }
+         return out;
+      }
+
+      // The value of `name` in a target's query, decoded.
+      std::optional<std::string> queryField(std::string_view target, std::string_view name)
+      {
+         auto q = target.find('?');
+         if (q == std::string_view::npos)
+            return std::nullopt;
+         return formField(target.substr(q + 1), name);
+      }
+
+      // What the page is told, as attributes of its body.
+      struct Entering
+      {
+         std::string root;  // the network's host, with its port if it has one
+         std::string app;   // this host's app
+         std::string path;  // where the visitor was going, on this host
+         bool        returning = false;  // the sign-in page returned here
+         bool        again     = false;  // ... for the second time
+      };
+
+      HttpReply enteringPage(const Entering& e, std::vector<HttpHeader> headers = {})
+      {
+         std::string page =
+             "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+             "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+             // (As a meta: Referrer-Policy is not a header http-server lets a
+             // service's reply carry.)
+             "<meta name=\"referrer\" content=\"no-referrer\">"
+             "<title>Signing in</title></head><body data-root=\"" +
+             htmlAttr(e.root) + "\" data-app=\"" + htmlAttr(e.app) + "\" data-path=\"" +
+             htmlAttr(e.path) + "\"";
+         if (e.returning)
+            page += " data-returning=\"1\"";
+         if (e.again)
+            page += " data-again=\"1\"";
+         // The status line is in the page from the start, empty (it takes no
+         // room): a live region is announced when its text changes while it
+         // is there, and one that appears with its text can be missed.
+         page += "><p id=\"status\" role=\"status\"></p>"
+                 "<p id=\"ways\" hidden><a id=\"again\">Try again</a> &middot; "
+                 "<a id=\"on\">Go on without it</a></p>"
+                 "<script src=\"/common/enter.js\"></script></body></html>";
+         headers.push_back({"Cache-Control", "no-store"});
+         // (No connect-src: the page makes no request of its own.)
+         headers.push_back({"Content-Security-Policy",
+                            "default-src 'none'; script-src 'self'; frame-src vault." + e.root +
+                                "; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"});
+         headers.push_back({"X-Content-Type-Options", "nosniff"});
+         return HttpReply{.status      = HttpStatus::ok,
+                          .contentType = "text/html",
+                          .body        = std::vector(page.begin(), page.end()),
+                          .headers     = std::move(headers)};
+      }
+
+      // The page's script. The frame's messages are the contract of
+      // gofractally/psibase#2334 (section 2d): every message carries `v: 1`
+      // and the page's `id`; the page speaks only to the vault's origin and
+      // hears only the frame's own window at that origin, one answer a
+      // question; anything else is ignored.
+      constexpr std::string_view enteringScript = R"js("use strict";
+(() => {
+  const d = document.body.dataset;
+  const scheme = location.protocol + "//";
+  const vault = scheme + "vault." + d.root;
+  const signIn = scheme + "supervisor." + d.root + "/sign-in.html";
+  const returning = d.returning === "1";
+  // The fragment is read once and removed before anything else runs.
+  const fragment = new URLSearchParams(location.hash.slice(1));
+  history.replaceState(null, "", location.pathname + location.search);
+  const grant = fragment.get("grant");
+
+  const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+  const frame = document.createElement("iframe");
+  frame.hidden = true;
+  const loaded = new Promise((done) => frame.addEventListener("load", done, { once: true }));
+  frame.src = vault + "/enter.html";
+  document.body.append(frame);
+
+  // One question, one answer; no answer is a failure. Two waits: for the
+  // frame to be THERE (a name to look up, a connection, a page and its
+  // script: as long as any page load, so `FRAME_MS`), and then `ms` for its
+  // answer, counted from the frame's load event, after which the work is
+  // local. A vault that is down still lets the visitor through, late.
+  const FRAME_MS = 10000;
+  const ask = (message, ms) =>
+    new Promise((resolve) => {
+      let over = false;
+      let timer = 0;
+      const end = (answer) => {
+        if (over) return;
+        over = true;
+        clearTimeout(timer);
+        removeEventListener("message", hear);
+        resolve(answer);
+      };
+      const hear = (e) => {
+        if (e.origin !== vault || e.source !== frame.contentWindow) return;
+        const a = e.data;
+        if (!a || a.v !== 1 || a.id !== id || typeof a.type !== "string") return;
+        end(a);
+      };
+      addEventListener("message", hear);
+      timer = setTimeout(() => end({ type: "enter/failed", reason: "no-frame" }), FRAME_MS);
+      loaded.then(() => {
+        if (over) return;
+        clearTimeout(timer);
+        timer = setTimeout(() => end({ type: "enter/failed", reason: "timeout" }), ms);
+        frame.contentWindow.postMessage({ v: 1, id, ...message }, vault);
+      });
+    });
+
+  const status = document.getElementById("status");
+  // Nothing is shown for a moment; then one line, so that a slow frame is
+  // not a blank page.
+  const slow = setTimeout(() => {
+    status.textContent = "Signing in\u2026";
+  }, 1000);
+
+  // The visitor IS signed in here (the node set the session when the
+  // sign-in page returned); what failed is the key. Two ways on: once more
+  // from the start with a fresh request, or into the app without the key,
+  // whose own pages say what cannot be done.
+  const stop = () => {
+    clearTimeout(slow);
+    status.textContent = "You are signed in, but this browser did not get your key for this app, so nothing can be sent from it yet.";
+    document.getElementById("again").href = "/common/enter?path=" + encodeURIComponent(d.path);
+    // The path was checked by the node before it was put in this page.
+    document.getElementById("on").href = d.path;
+    document.getElementById("ways").hidden = false;
+  };
+
+  // To the sign-in page. `request` is the vault's and is carried unread.
+  const leave = (request, again) => {
+    const to = new URLSearchParams({ app: d.app, path: d.path });
+    if (typeof request === "string" && request.length <= 512 && /^[A-Za-z0-9._~-]+$/.test(request)) to.set("enter", request);
+    if (again) to.set("enterAgain", "1");
+    location.replace(signIn + "?" + to);
+  };
+
+  (async () => {
+    if (!returning) {
+      // Making a key pair is local work: a frame that is loaded and has
+      // not answered in 3 s is not going to, and the visitor signs in
+      // without a request.
+      const a = await ask({ type: "enter/begin" }, 3000);
+      leave(a.type === "enter/begun" ? a.request : undefined, false);
+      return;
+    }
+    const a = await ask({ type: "enter/finish", grant: grant || null }, 10000);
+    if (a.type === "enter/kept" || a.type === "enter/direct") {
+      // The path was checked by the node before it was put in this page.
+      location.replace(d.path);
+    } else if (a.type === "enter/again" && d.again !== "1") {
+      leave(a.request, true);
+    } else {
+      stop();
+    }
+  })();
+})();
+)js";
+
       HttpHeader allowCredentials()
       {
          return HttpHeader{"Access-Control-Allow-Credentials", "true"};
@@ -172,6 +399,119 @@ namespace SystemService
          return allowCors(req, subdomain, hostIsSubdomain);
       }
 
+      // The value of one cookie of the request, if it has it exactly once.
+      std::optional<std::string> cookieValue(const HttpRequest& req, std::string_view name)
+      {
+         std::optional<std::string> found;
+         for (const auto& header : req.headers)
+         {
+            if (!header.matches("cookie"))
+               continue;
+            std::string_view rest{header.value};
+            while (!rest.empty())
+            {
+               auto item = rest.substr(0, rest.find(';'));
+               rest.remove_prefix(std::min(rest.size(), item.size() + 1));
+               while (!item.empty() && item.front() == ' ')
+                  item.remove_prefix(1);
+               auto eq = item.find('=');
+               if (eq != std::string_view::npos && item.substr(0, eq) == name)
+               {
+                  if (found)
+                     return std::nullopt;
+                  found = std::string{item.substr(eq + 1)};
+               }
+            }
+         }
+         return found;
+      }
+
+      // The cookies that sign a visitor in to this host, from the form the
+      // sign-in page posts (token, maxAge, visitorOnly); nothing if the form
+      // is not one. Used by the two steps that end a sign-in, both of which
+      // take it from the sign-in page only.
+      std::optional<std::vector<HttpHeader>> sessionCookies(const HttpRequest& request,
+                                                            std::string_view   body)
+      {
+         auto token  = formField(body, "token");
+         auto maxAge = formField(body, "maxAge").value_or("0");
+         int  age    = 0;
+         for (char c : maxAge)
+         {
+            if (c < '0' || c > '9' || age > 100'000'000)
+               return std::nullopt;
+            age = age * 10 + (c - '0');
+         }
+         // Of a token's form, or it is not set (gofractally/psibase#2383): for
+         // both steps that share this.
+         if (!token || !isTokenForm(*token))
+            return std::nullopt;
+         // A second cookie, for the whole network's hosts, says who to
+         // bill when a page of this app queries another app's host. Apps
+         // never see it and nothing treats it as the user speaking.
+         std::string root{to<XHttp>().rootHost(request.host)};
+         root = root.substr(0, root.find(':'));
+         std::vector<HttpHeader> cookies{
+             {"Set-Cookie", "__Secure-VISITOR=" + *token + "; Domain=" + root +
+                                "; Path=/; SameSite=Lax; Secure; HttpOnly; Max-Age=" +
+                                std::to_string(age)}};
+         // "visitorOnly": this host already holds an account's session,
+         // set by the supervisor when it signed the account in. Only the
+         // billing identity is refreshed; the session is left alone.
+         if (formField(body, "visitorOnly").value_or("") != "1")
+            cookies.push_back(setCookieHeader("SESSION", *token, age, true));
+         return cookies;
+      }
+
+      // The names (without the `__Host-` prefix) of the transit cookies a
+      // request carries: `TRANSIT-<slot>`, slot as the transit routes take it.
+      std::vector<std::string> transitCookies(const HttpRequest& req)
+      {
+         std::vector<std::string>   names;
+         constexpr std::string_view prefix = "__Host-TRANSIT-";
+         for (const auto& header : req.headers)
+         {
+            if (!header.matches("cookie"))
+               continue;
+            std::string_view rest{header.value};
+            while (!rest.empty())
+            {
+               auto item = rest.substr(0, rest.find(';'));
+               rest.remove_prefix(std::min(rest.size(), item.size() + 1));
+               while (!item.empty() && item.front() == ' ')
+                  item.remove_prefix(1);
+               auto name = item.substr(0, item.find('='));
+               if (!name.starts_with(prefix))
+                  continue;
+               auto slot = name.substr(prefix.size());
+               if (!slot.empty() && slot.size() <= 16 &&
+                   std::ranges::all_of(slot, [](char c) { return c >= 'a' && c <= 'z'; }) &&
+                   names.size() < 8)
+                  names.push_back("TRANSIT-" + std::string{slot});
+            }
+         }
+         return names;
+      }
+
+      // The request says it comes from a page of this very host, over a
+      // secure origin (as every origin this service believes: https, or a
+      // localhost name).
+      bool fromOwnHost(const HttpRequest& req)
+      {
+         auto origin = req.getHeader("origin");
+         if (!origin)
+            return false;
+         // The host as the browser named it: with the port it came on, when
+         // that is not the scheme's own (`req.host` carries none).
+         std::string      host = req.host + std::string{hostHeaderPortSuffix(req)};
+         std::string_view o{*origin};
+         if (o.starts_with("https://"))
+            return o.substr(8) == host;
+         if (o.starts_with("http://") && o.substr(7) == host)
+            return req.host == "localhost" || req.host.ends_with(".localhost");
+         return false;
+      }
+
       // Empty unless the request's Origin is the subdomain.
       std::vector<HttpHeader> allowCredentialedCorsFrom(const HttpRequest& req,
                                                         AccountNumber      subdomain)
@@ -195,6 +535,116 @@ namespace SystemService
          };
       };
 
+      // A value in transit between two documents of this one host that
+      // do not share storage: a page of the host and a frame of it under
+      // another site's page (gofractally/psibase#2380, #2376). One puts,
+      // the other takes, once; the value rides in an HttpOnly cookie that
+      // no script reads. Only `__Host-TRANSIT-<slot>` can be reached this
+      // way, never the session's cookie or any other.
+      //
+      // Only a request from this very host: a SameSite=Strict cookie is
+      // still sent on a request from another subdomain of the network, so
+      // without this an app could have a visitor's browser take, and so
+      // destroy, another host's value.
+      if (std::string_view target{request.target}; target.starts_with("/common/transit/"))
+      {
+         auto plain = [](HttpStatus status, std::string_view msg,
+                         std::vector<HttpHeader> headers = {})
+         {
+            headers.push_back({"Cache-Control", "no-store"});
+            return HttpReply{.status      = status,
+                             .contentType = "text/plain",
+                             .body        = std::vector(msg.begin(), msg.end()),
+                             .headers     = std::move(headers)};
+         };
+         auto rest = target.substr(std::string_view{"/common/transit/"}.size());
+         bool take = rest.ends_with("/take");
+         if (take)
+            rest.remove_suffix(5);
+         if (rest.empty() || rest.size() > 16 ||
+             !std::ranges::all_of(rest, [](char c) { return c >= 'a' && c <= 'z'; }))
+            return plain(HttpStatus::notFound, "No such slot");
+         if (!fromOwnHost(request))
+            return plain(HttpStatus::forbidden, "Only this host's own pages");
+         std::string name = "TRANSIT-" + std::string{rest};
+         if (take)
+         {
+            if (request.method != "POST")
+               return plain(HttpStatus::methodNotAllowed, "POST");
+            auto value = cookieValue(request, "__Host-" + name);
+            if (!value || value->empty())
+               return plain(HttpStatus::notFound, "Nothing in transit");
+            return plain(HttpStatus::ok, *value, {setCookieHeader(name, "", 0, true)});
+         }
+         if (request.method != "PUT")
+            return plain(HttpStatus::methodNotAllowed, "PUT");
+         std::string value{request.body.data(), request.body.size()};
+         if (value.empty() || value.size() > 2048 || !isValidCookieValue(value))
+            return plain(HttpStatus::badRequest, "Not a value that can be carried");
+         return HttpReply{.status  = HttpStatus::noContent,
+                          .headers = {setCookieHeader(name, value, 120, true),
+                                      {"Cache-Control", "no-store"}}};
+      }
+      if (request.target == "/common/enter.js" &&
+          (request.method == "GET" || request.method == "HEAD"))
+      {
+         return HttpReply{.contentType = "text/javascript",
+                          .body = std::vector(enteringScript.begin(), enteringScript.end()),
+                          // Checked with the node every time: the page is
+                          // never kept, and after an upgrade it must not
+                          // meet an older script.
+                          .headers = {{"Cache-Control", "no-cache"},
+                                      {"X-Content-Type-Options", "nosniff"}}};
+      }
+      if (std::string_view{request.target}.substr(0, request.target.find('?')) ==
+          "/common/enter")
+      {
+         auto plain = [](HttpStatus status, std::string_view msg)
+         {
+            return HttpReply{.status      = status,
+                             .contentType = "text/plain",
+                             .body        = std::vector(msg.begin(), msg.end()),
+                             .headers     = {{"Cache-Control", "no-store"}}};
+         };
+         Entering    e;
+         std::string root{to<XHttp>().rootHost(request.host)};
+         // This host's app: the page exists on an app's host only.
+         if (request.host.size() <= root.size() + 1 || !request.host.ends_with("." + root))
+            return plain(HttpStatus::notFound, "Not an app's host");
+         // With the port the browser came on: the vault's frame and the
+         // sign-in page are reached on the same one.
+         e.root = root + std::string{hostHeaderPortSuffix(request)};
+         e.app  = request.host.substr(0, request.host.size() - root.size() - 1);
+         if (request.method == "GET" || request.method == "HEAD")
+         {
+            // Leaving: the gate sent a signed-out visitor here.
+            e.path = queryField(request.target, "path").value_or("/");
+            if (!isLocalPath(e.path))
+               return plain(HttpStatus::badRequest, "Bad path");
+            return enteringPage(e);
+         }
+         if (request.method == "POST")
+         {
+            // Returning: only the sign-in page says who the visitor is.
+            // Any other page posting here could have the visitor entered
+            // as an account of its choosing. The session is set here, by
+            // the node, as /common/accept-session sets it.
+            if (allowCorsFrom(request, "supervisor"_a).empty())
+               return plain(HttpStatus::forbidden,
+                            "This step has to come straight from the sign-in page");
+            if (request.contentType != "application/x-www-form-urlencoded")
+               return plain(HttpStatus::unsupportedMediaType, "Expected a form post");
+            std::string_view body{request.body.data(), request.body.size()};
+            e.path      = formField(body, "path").value_or("/");
+            e.again     = formField(body, "again").value_or("") == "1";
+            e.returning = true;
+            auto cookies = sessionCookies(request, body);
+            if (!cookies || !isLocalPath(e.path))
+               return plain(HttpStatus::badRequest, "Bad sign-in request");
+            return enteringPage(e, std::move(*cookies));
+         }
+         return plain(HttpStatus::methodNotAllowed, "GET or POST");
+      }
       if (request.method == "GET")
       {
          if (request.target == "/common/thisservice")
@@ -284,7 +734,10 @@ namespace SystemService
          // browser to the page it asked for.
          //
          // Only the supervisor origin may do this. Any other page posting
-         // here could plant its own session in the visitor's browser.
+         // here could plant its own session in the visitor's browser: an
+         // app's own page included. An app's origin is not trusted to say
+         // who its visitor is, and this step also sets the identity that
+         // usage is counted under for the whole network's hosts.
          if (request.target == "/common/accept-session")
          {
             auto plain = [](HttpStatus status, std::string_view msg)
@@ -313,20 +766,10 @@ namespace SystemService
                return plain(HttpStatus::unsupportedMediaType, "Expected a form post");
 
             std::string_view body{request.body.data(), request.body.size()};
-            auto             token  = formField(body, "token");
-            auto             path   = formField(body, "path").value_or("/");
-            auto             maxAge = formField(body, "maxAge").value_or("0");
-            int              age    = 0;
-            for (char c : maxAge)
-            {
-               if (c < '0' || c > '9' || age > 100'000'000)
-                  return plain(HttpStatus::badRequest, "Bad maxAge");
-               age = age * 10 + (c - '0');
-            }
+            auto path    = formField(body, "path").value_or("/");
+            auto cookies = sessionCookies(request, body);
             // The destination stays on this host.
-            if (!token || !isTokenForm(*token) || path.empty() || path[0] != '/' ||
-                path.starts_with("//") || path.find('\\') != std::string::npos ||
-                path.find_first_of("\r\n") != std::string::npos)
+            if (!cookies || !isLocalPath(path))
                return plain(HttpStatus::badRequest, "Bad sign-in request");
 
             // Not a redirect: the cookie is SameSite=Strict, so it is only
@@ -363,28 +806,15 @@ namespace SystemService
                 escaped +
                 "\"><title>Signing in</title></head><body><a href=\"" + escaped +
                 "\">Continue</a></body></html>";
-            // A second cookie, for the whole network's hosts, says who to
-            // bill when a page of this app queries another app's host. Apps
-            // never see it and nothing treats it as the user speaking.
-            std::string root{to<XHttp>().rootHost(request.host)};
-            root = root.substr(0, root.find(':'));
-            HttpHeader visitor{"Set-Cookie",
-                               "__Secure-VISITOR=" + *token + "; Domain=" + root +
-                                   "; Path=/; SameSite=Lax; Secure; HttpOnly; Max-Age=" +
-                                   std::to_string(age)};
             HttpReply reply{
                 .status      = HttpStatus::ok,
                 .contentType = "text/html",
                 .body        = std::vector(page.begin(), page.end()),
-                .headers     = {std::move(visitor),
-                                {"Cache-Control", "no-store"},
-                                {"Content-Security-Policy",
-                                 "default-src 'none'; base-uri 'none'; form-action 'none'"}}};
-            // "visitorOnly": this host already holds an account's session,
-            // set by the supervisor when it signed the account in. Only the
-            // billing identity is refreshed; the session is left alone.
-            if (formField(body, "visitorOnly").value_or("") != "1")
-               reply.headers.push_back(setCookieHeader("SESSION", *token, age, true));
+                .headers     = std::move(*cookies)};
+            reply.headers.push_back({"Cache-Control", "no-store"});
+            reply.headers.push_back(
+                {"Content-Security-Policy",
+                 "default-src 'none'; base-uri 'none'; form-action 'none'"});
             return reply;
          }
          if (request.target == "/common/end-session")
@@ -400,6 +830,10 @@ namespace SystemService
             headers.push_back({"Set-Cookie", "__Secure-VISITOR=; Domain=" + root +
                                                  "; Path=/; SameSite=Lax; Secure; HttpOnly; "
                                                  "Max-Age=0"});
+            // ... and whatever of a sign-in was in transit on this host:
+            // signing out leaves nothing of a sign-in in flight.
+            for (const auto& name : transitCookies(request))
+               headers.push_back(setCookieHeader(name, "", 0, true));
             headers.push_back({"Cache-Control", "no-store"});
             return HttpReply{.status      = HttpStatus::ok,
                              .contentType = "text/plain",

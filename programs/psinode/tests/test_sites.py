@@ -288,6 +288,210 @@ class TestSites(unittest.TestCase):
         with a.post('/common/accept-session', 'foo', data={'token': 'abc.def.ghi', 'path': '/', 'maxAge': '60'}, headers={'Origin': origin}) as reply:
             self.assertEqual(reply.status_code, 200)
 
+    # A signed-out visit to an app starts on a page of the node's on the
+    # app's own host, which holds the vault's frame (gofractally/psibase#2380).
+    @testutil.psinode_test
+    def test_entering_page(self, cluster):
+        a = cluster.complete(*testutil.generate_names(1))[0]
+        a.boot(packages=['Minimal', 'Explorer', 'Sites'])
+
+        apps = TestPackage('Apps', '1.0.0').depends('Sites')
+        apps.service('foo', data={'index.html': 'foo home', 'about.html': 'foo about'})
+        with tempfile.TemporaryDirectory() as dir:
+            make_package_repository(dir, [apps])
+            a.install(['Apps'], sources=[dir])
+        a.wait(new_block())
+        # (The test's own waiting for a block asks a query without a session,
+        # so the gate is open while the chain is being set up.)
+        def gate(required):
+            with a.put('/identity_gate', service='x-http', json={'required': required}) as reply:
+                reply.raise_for_status()
+        gate(True)
+
+        # (An origin is believed only when it is secure: https, or a localhost name.)
+        origin = lambda service: 'https://%s.%s' % (service, a.hostname)
+        visit = dict(NAVIGATE)
+        visit['Sec-Fetch-Mode'] = 'navigate'
+        def sent_to(path):
+            with a.get(path, 'foo', headers=visit, allow_redirects=False) as reply:
+                self.assertEqual(reply.status_code, 302, reply.text)
+                self.assertEqual(reply.headers['Cache-Control'], 'no-store')
+                return reply.headers['Location']
+
+        # No vault that takes part: straight to the sign-in page, as before
+        self.assertIn('//supervisor.%s/sign-in.html?app=foo&path=' % a.hostname, sent_to('/about.html?x=1'))
+
+        gate(False)
+        vault = TestPackage('Vault', '1.0.0').depends('Sites')
+        vault.service('vault', data={'enter.html': 'the frame'})
+        with tempfile.TemporaryDirectory() as dir:
+            make_package_repository(dir, [vault])
+            a.install(['Vault'], sources=[dir])
+        # The app's own policy, which must not reach the page (below)
+        a.push_action('foo', 'sites', 'setCsp', {'path': '*', 'csp': "default-src *; frame-ancestors *"})
+        a.wait(new_block())
+        gate(True)
+
+        # With one: the entering page, on the app's own host, with the path
+        self.assertEqual(sent_to('/about.html?x=1'), '/common/enter?path=/about.html%3Fx%3D1')
+        # ... and only there: the network's bare name is no app's host, and goes to the sign-in page as before
+        with a.get('/about.html', headers=visit, allow_redirects=False) as reply:
+            self.assertNotIn('/common/enter', reply.headers.get('Location', ''))
+        with a.get('/common/enter?path=%2F', headers=visit, allow_redirects=False) as reply:
+            self.assertNotEqual(reply.status_code, 200)
+        # A target the page would not take as the way back goes to the sign-in page as before
+        # (a target of two slashes never reaches the gate: the node makes one of them)
+        with a.get('/' + 'a' * 2100, 'foo', headers=visit, allow_redirects=False) as reply:
+            self.assertEqual(reply.status_code, 302)
+            self.assertIn('/sign-in.html?app=foo', reply.headers['Location'])
+        # A page loaded in a frame goes where it went before: the entering page refuses to be framed
+        with a.get('/about.html', 'foo', headers=dict(visit, **{'Sec-Fetch-Dest': 'iframe'}), allow_redirects=False) as reply:
+            self.assertEqual(reply.status_code, 302)
+            self.assertIn('/sign-in.html?app=foo', reply.headers['Location'])
+        with a.get('/about.html', 'foo', headers=dict(visit, **{'Sec-Fetch-Dest': 'document'}), allow_redirects=False) as reply:
+            self.assertEqual(reply.headers['Location'], '/common/enter?path=/about.html')
+        # The vault's entering frame, as a frame's document, loads under an app's page; nothing else of the
+        # vault's site does, and no other app's page as a frame
+        framed = {'Sec-Fetch-Site': 'same-site', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'iframe',
+                  'Origin': origin('foo'), 'Referer': origin('foo') + '/common/enter?path=/'}
+        gate(False)
+        with a.get('/enter.html', 'vault', headers=framed) as reply:
+            self.assertEqual(reply.status_code, 200, reply.text)
+            self.assertEqual(reply.text, 'the frame')
+        with a.get('/enter.html', 'vault', headers=dict(framed, **{'Sec-Fetch-Dest': 'script'})) as reply:
+            self.assertEqual(reply.status_code, 403)
+        with a.get('/index.html', 'foo', headers=dict(framed, Origin=origin('vault'), Referer=origin('vault') + '/')) as reply:
+            self.assertEqual(reply.status_code, 403)
+        gate(True)
+        # On a port that is not the scheme's own, the page, its policy and the own-host check carry it
+        ported = 'foo.%s:8651' % a.hostname
+        with a.get('/common/enter?path=/', 'foo', headers=dict(visit, Host=ported)) as reply:
+            self.assertEqual(reply.status_code, 200, reply.text)
+            self.assertIn('data-root="%s:8651"' % a.hostname, reply.text)
+            self.assertIn('frame-src vault.%s:8651;' % a.hostname, reply.headers['Content-Security-Policy'])
+        vault_ported = {'Host': 'vault.%s:8651' % a.hostname}
+        with a.put('/common/transit/key', 'vault', data='v', headers=dict(vault_ported, Origin='https://vault.%s:8651' % a.hostname)) as reply:
+            self.assertEqual(reply.status_code, 204, reply.text)
+        with a.put('/common/transit/key', 'vault', data='v', headers=dict(vault_ported, Origin='https://vault.%s' % a.hostname)) as reply:
+            self.assertEqual(reply.status_code, 403)
+        with a.put('/common/transit/key', 'vault', data='v', headers={'Origin': 'https://vault.%s:8651' % a.hostname}) as reply:
+            self.assertEqual(reply.status_code, 403)
+        # A request that is not a page load is refused, not redirected
+        with a.get('/about.html', 'foo', allow_redirects=False) as reply:
+            self.assertEqual(reply.status_code, 401)
+
+        policy = ("default-src 'none'; script-src 'self'; frame-src vault.%s; "
+                  "frame-ancestors 'none'; base-uri 'none'; form-action 'none'") % a.hostname
+        # The app's own policy does not reach the page
+        with a.get('/common/enter?path=%2Fabout.html%3Fx%3D1', 'foo', headers=visit) as reply:
+            self.assertEqual(reply.status_code, 200, reply.text)
+            self.assertEqual(reply.headers['Content-Security-Policy'], policy)
+            self.assertEqual(reply.headers['Cache-Control'], 'no-store')
+            self.assertNotIn('Set-Cookie', reply.headers)
+            self.assertIn('data-app="foo"', reply.text)
+            self.assertIn('<html lang="en">', reply.text)
+            self.assertIn('role="status"', reply.text)
+            self.assertIn('data-root="%s"' % a.hostname, reply.text)
+            self.assertIn('data-path="/about.html?x=1"', reply.text)
+            self.assertNotIn('data-returning', reply.text)
+            self.assertIn('<script src="/common/enter.js"></script>', reply.text)
+            self.assertEqual(reply.text.count('<script'), 1)
+        with a.get('/common/enter.js', 'foo') as reply:
+            self.assertEqual(reply.status_code, 200)
+            self.assertTrue(reply.headers['Content-Type'].startswith('text/javascript'))
+            self.assertEqual(reply.headers['Cache-Control'], 'no-cache')
+            self.assertIn('enter/begin', reply.text)
+        # A path that is not on this host is refused; one that needs escaping is escaped
+        for bad in ['//evil.example/', '%2F%5Cevil.example', 'http%3A%2F%2Fevil.example', 'about.html', '%2Fa%0Ab']:
+            with a.get('/common/enter?path=' + bad, 'foo', headers=visit) as reply:
+                self.assertEqual(reply.status_code, 400, bad)
+        with a.get('/common/enter?path=%2F%22%3E%3Cscript%3E', 'foo', headers=visit) as reply:
+            self.assertEqual(reply.status_code, 200)
+            self.assertIn('data-path="/&quot;&gt;&lt;script&gt;"', reply.text)
+            self.assertEqual(reply.text.count('<script'), 1)
+
+        # Returning: only the sign-in page says who the visitor is; the NODE sets the session then,
+        # and the page, which runs on the app's origin, is never given the token
+        form = {'token': 'abc.def.ghi', 'path': '/about.html', 'maxAge': '600'}
+        for who in [None, origin('foo'), origin('bar'), 'http://evil.example']:
+            headers = {} if who is None else {'Origin': who}
+            with a.post('/common/enter', 'foo', data=form, headers=headers) as reply:
+                self.assertEqual(reply.status_code, 403, who)
+                self.assertNotIn('Set-Cookie', reply.headers)
+        with a.post('/common/enter', 'foo', data=form, headers={'Origin': origin('supervisor')}) as reply:
+            self.assertEqual(reply.status_code, 200, reply.text)
+            self.assertEqual(reply.headers['Content-Security-Policy'], policy)
+            self.assertEqual(reply.headers['Cache-Control'], 'no-store')
+            self.assertIn('__Host-SESSION=abc.def.ghi', reply.headers['Set-Cookie'])
+            self.assertIn('HttpOnly', reply.headers['Set-Cookie'])
+            self.assertIn('data-returning="1"', reply.text)
+            self.assertNotIn('abc.def.ghi', reply.text)
+            self.assertIn('data-path="/about.html"', reply.text)
+            self.assertNotIn('data-again', reply.text)
+        with a.post('/common/enter', 'foo', data=dict(form, again='1'), headers={'Origin': origin('supervisor')}) as reply:
+            self.assertIn('data-again="1"', reply.text)
+        for bad in [dict(form, path='//evil.example/'), dict(form, token='a b'), dict(form, maxAge='x'), {'path': '/'}]:
+            with a.post('/common/enter', 'foo', data=bad, headers={'Origin': origin('supervisor')}) as reply:
+                self.assertEqual(reply.status_code, 400, bad)
+
+        # A value in transit between a host's own page and its own frame: put once, taken once,
+        # by that host's pages only, and never any cookie but its own kind
+        own = {'Origin': origin('vault')}
+        for who in [None, origin('foo'), origin('supervisor'), 'http://evil.example']:
+            headers = {} if who is None else {'Origin': who}
+            with a.put('/common/transit/key', 'vault', data='sealed', headers=headers) as reply:
+                self.assertEqual(reply.status_code, 403, who)
+                self.assertNotIn('Set-Cookie', reply.headers)
+            with a.post('/common/transit/key/take', 'vault', headers=dict(headers, Cookie='__Host-TRANSIT-key=sealed')) as reply:
+                self.assertEqual(reply.status_code, 403, who)
+                self.assertNotIn('sealed', reply.text)
+        with a.put('/common/transit/key', 'vault', data='sealed-one-time-key', headers=own) as reply:
+            self.assertEqual(reply.status_code, 204, reply.text)
+            cookie = reply.headers['Set-Cookie']
+            self.assertTrue(cookie.startswith('__Host-TRANSIT-key=sealed-one-time-key;'), cookie)
+            for attribute in ['Path=/', 'Secure', 'HttpOnly', 'SameSite=Strict', 'Max-Age=120']:
+                self.assertIn(attribute, cookie)
+        with a.post('/common/transit/key/take', 'vault', headers=dict(own, Cookie='other=1; __Host-TRANSIT-key=sealed-one-time-key')) as reply:
+            self.assertEqual(reply.status_code, 200, reply.text)
+            self.assertEqual(reply.text, 'sealed-one-time-key')
+            self.assertEqual(reply.headers['Cache-Control'], 'no-store')
+            self.assertIn('__Host-TRANSIT-key=;', reply.headers['Set-Cookie'])
+            self.assertIn('Max-Age=0', reply.headers['Set-Cookie'])
+        # Nothing there (a browser that took it has none to send)
+        with a.post('/common/transit/key/take', 'vault', headers=own) as reply:
+            self.assertEqual(reply.status_code, 404)
+        # Not a value a cookie carries; not a slot; and the session's cookie is out of reach
+        for bad in ['', 'a b', 'x' * 2049, 'a;b']:
+            with a.put('/common/transit/key', 'vault', data=bad, headers=own) as reply:
+                self.assertEqual(reply.status_code, 400, bad[:10])
+        for slot in ['SESSION', 'Key', 'a-b', 'a' * 17, '']:
+            with a.put('/common/transit/' + slot, 'vault', data='v', headers=own) as reply:
+                self.assertEqual(reply.status_code, 404, slot)
+        # A slot reaches its own cookie and no other
+        with a.post('/common/transit/session/take', 'vault', headers=dict(own, Cookie='__Host-TRANSIT-key=abc; SESSION=def; __Host-OTHER=ghi')) as reply:
+            self.assertEqual(reply.status_code, 404)
+            for value in ['abc', 'def', 'ghi']:
+                self.assertNotIn(value, reply.text)
+
+        # Signing out leaves nothing of a sign-in in flight on that host
+        with a.post('/common/end-session', 'vault', headers={'Origin': origin('supervisor'), 'Cookie': '__Host-TRANSIT-key=abc; __Host-TRANSIT-chosen=def; __Host-OTHER=ghi'}) as reply:
+            self.assertEqual(reply.status_code, 200, reply.text)
+            cleared = reply.headers['Set-Cookie']
+            for name in ['__Host-TRANSIT-key=;', '__Host-TRANSIT-chosen=;', '__Host-SESSION=;']:
+                self.assertIn(name, cleared)
+            self.assertNotIn('__Host-OTHER', cleared)
+
+        # A session is set for the sign-in page and nobody else: not another app, and not the app's own page
+        # (an app's origin is not trusted to say who its visitor is)
+        for who in [None, origin('foo'), origin('bar'), origin('vault'), 'http://evil.example']:
+            headers = {} if who is None else {'Origin': who}
+            with a.post('/common/accept-session', 'foo', data=form, headers=headers) as reply:
+                self.assertEqual(reply.status_code, 403, who)
+                self.assertNotIn('Set-Cookie', reply.headers)
+        with a.post('/common/accept-session', 'foo', data=form, headers={'Origin': origin('supervisor')}) as reply:
+            self.assertEqual(reply.status_code, 200)
+            self.assertIn('__Host-SESSION=abc.def.ghi', reply.headers['Set-Cookie'])
+
     @testutil.psinode_test
     def test_tokens_transfer_prompt(self, cluster):
         # An app's transfer is confirmed on a page of the tokens site, shown by the supervisor
