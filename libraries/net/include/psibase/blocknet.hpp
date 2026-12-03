@@ -762,7 +762,12 @@ namespace psibase::net
       //   when it was a producer before, if it ever was, it signed as a
       //   member of a producer set that the chain has irreversibly left;
       //   as a member of a set to come it has signed nothing. It gets its
-      //   record at once.
+      //   record at once; when it is later made a producer it has a record
+      //   and signs without waiting.
+      //   KNOWN GAP: a CFT term is not ended by a change of producers, so a
+      //   producer that voted in a term, lost its record, was removed from
+      //   the set and added again, all within that one term, is given a
+      //   record here and could vote in that term a second time.
       // - The name is a producer: this is a node that ran before records
       //   were kept, or a node whose record was lost (a restored backup, a
       //   deleted file, a record of another chain). They cannot be told
