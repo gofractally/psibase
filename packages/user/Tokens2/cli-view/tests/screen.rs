@@ -192,3 +192,173 @@ fn the_command_line_and_a_failure() {
     let (frame, _) = sent();
     assert!(frame.unwrap().contains("you did not approve the transaction"));
 }
+
+// ---------------------------------------------------------------------
+// The approval screen: another app's request, as the plugin recorded it.
+
+/// The colour of an account's name (`draw::NAME`: light magenta), as a
+/// frame carries it.
+const NAME_COLOUR: u32 = 14;
+
+/// The last frame's runs.
+fn runs() -> (Vec<psibase_client_plugin::term::Run>, Vec<Envelope>) {
+    let sent = client::sent();
+    let frame = sent.iter().rev().find(|e| e.to == HOST && e.method == "frame").map(|e| psio::from_pssz::<(Frame,)>(&e.body).unwrap().0);
+    (frame.map(|f| f.runs).unwrap_or_default(), sent.into_iter().filter(|e| e.to == PLUGIN).collect())
+}
+
+fn payment(first: Option<u64>, memo: &str) -> api::Requested {
+    api::Requested {
+        id: "0123456789abcdef0123456789abcdef".into(),
+        asker: "shop".into(),
+        sender: "shop".into(),
+        user: "alice".into(),
+        what: api::what::PAYMENT.into(),
+        token: 1,
+        amount: "1.5000".into(),
+        units: "15000".into(),
+        from: api::Address::own("alice"),
+        to: api::Address::held("shop", "alice", 16),
+        memo: memo.into(),
+        standing: None,
+        made: 1_800_000_000,
+        expires: 1_800_000_900,
+        state: api::request_state::PENDING.into(),
+        first_time: first.is_none(),
+        first_approved: first,
+        back: None,
+    }
+}
+
+/// The client brings the view forward for a request: what the view asks
+/// its plugin, answered; the screen it then shows.
+fn presented(request: &api::Requested) -> String {
+    open(vec![balance(1, "psi", "100.0000")], false);
+    client::request(view, HOST, 0, "present", psio::to_pssz(&("request".to_string(), request.id.clone())));
+    let (_, asked) = sent();
+    assert_eq!(asked.len(), 1, "the id is all it has: everything shown is asked of the plugin");
+    assert_eq!(asked[0].method, "request");
+    assert_eq!(psio::from_pssz::<args::request>(&asked[0].body).unwrap().id, request.id);
+    let (frame, asked) = reply(&asked[0], request);
+    if request.token != 0 {
+        assert_eq!(asked[0].method, "token");
+        reply(&asked[0], &Some(token(1, "psi")));
+    }
+    let _ = frame;
+    // (A terminal of an ordinary size: the whole screen is in it.)
+    client::request(view, HOST, 0, "resize", psio::to_pssz(&(100u16, 30u16)));
+    sent().0.unwrap()
+}
+
+#[test]
+fn the_approval_screen_names_who_asks_first_and_on_the_approve_key_and_shows_the_request_as_recorded() {
+    let screen = presented(&payment(None, "tea"));
+    let rows: Vec<&str> = screen.lines().collect();
+    assert!(rows[1].contains("@shop") && rows[0].contains('┌') && rows[2].contains('└'), "the asking app, in a box of its own, first:\n{screen}");
+    for said in [
+        "@shop asks the wallet to move your tokens",
+        "Pay     1.5000 PSI",
+        "From    your balance (@alice)",
+        "To      what @shop holds for @alice (type 16)",
+        "Memo    tea",
+        "You have not approved anything for @shop on this device before.",
+        "a   Approve 1.5000 PSI for @shop",
+        "f   Approve, and let @shop do the like in future (you set the limits)",
+        "d   Decline",
+    ] {
+        assert!(screen.contains(said), "{said}:\n{screen}");
+    }
+    assert!(!screen.contains("Anyone can make an account"), "the caution is off for a request on record");
+    assert!(!screen.contains("0123456789abcdef"), "an id is not something a person reads");
+    // Approve once: one key, one call with the id and nothing else.
+    let (_, asked) = key("a");
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].method, "decide");
+    let a = psio::from_pssz::<args::decide>(&asked[0].body).unwrap();
+    assert_eq!((a.id.as_str(), a.allow), ("0123456789abcdef0123456789abcdef", true));
+    let (frame, _) = reply(&asked[0], &api::Back::default());
+    let frame = frame.unwrap();
+    assert!(frame.contains("Approved for @shop: 1.5000 PSI") && !frame.contains("asks the wallet"), "decided: the screen is left\n{frame}");
+}
+
+#[test]
+fn a_later_approval_says_when_the_first_was_and_a_decline_is_one_key() {
+    // 1 800 000 000 s is 2027-01-15.
+    let screen = presented(&payment(Some(1_800_000_000), "tea"));
+    assert!(screen.contains("You first approved @shop here on 2027-01-15."), "{screen}");
+    assert!(!screen.contains("You have not approved"));
+    let (_, asked) = key("d");
+    let a = psio::from_pssz::<args::decide>(&asked[0].body).unwrap();
+    assert!(!a.allow);
+    let (frame, _) = reply(&asked[0], &api::Back::default());
+    assert!(frame.unwrap().contains("Declined: @shop moves nothing"));
+}
+
+#[test]
+fn an_account_name_is_marked_and_what_somebody_wrote_is_not() {
+    presented(&payment(None, "for @bank and @alice"));
+    client::request(view, HOST, 0, "resize", psio::to_pssz(&(100u16, 24u16)));
+    let (runs, _) = runs();
+    let named: Vec<&str> = runs.iter().filter(|r| r.fg == NAME_COLOUR && r.text.contains('@')).map(|r| r.text.trim()).collect();
+    assert!(named.iter().filter(|text| **text == "@shop").count() >= 4, "every mention of the asking app: {named:?}");
+    assert_eq!(named.iter().filter(|text| **text == "@alice").count(), 2, "the user, where the program says it (not in the memo): {named:?}");
+    assert!(named.iter().all(|text| *text == "@shop" || *text == "@alice"), "a name is whole, exact, and alone in its run: {named:?}");
+    // The memo is shown as it was written, in no name's colour.
+    // (A frame's runs end at a blank: the memo's words are runs of their own.)
+    let row = runs.iter().find(|r| r.text.contains("Memo")).expect("the memo's row").y;
+    let memo: Vec<_> = runs.iter().filter(|r| r.y == row).collect();
+    assert!(memo.iter().any(|r| r.text.contains("@bank")) && memo.iter().any(|r| r.text.contains("@alice")), "{memo:?}");
+    assert!(memo.iter().all(|r| r.fg != NAME_COLOUR && r.style == 0), "{memo:?}");
+}
+
+#[test]
+fn in_future_asks_the_user_for_the_limits_and_sends_them_with_the_id() {
+    let mut request = payment(None, "tea");
+    request.standing = Some(api::Limits { each: "2".into(), total: "5".into(), days: 30 });
+    let screen = presented(&request);
+    assert!(screen.contains("@shop also asks to do the like in future without asking: 2 PSI a payment, 5 PSI in any 30 days."), "{screen}");
+    let (frame, asked) = key("f");
+    assert!(asked.is_empty(), "nothing is decided by opening the limits");
+    let frame = frame.unwrap();
+    assert!(frame.contains("What @shop may pay there without asking, from now on:"), "{frame}");
+    assert!(frame.contains("At most, a payment (PSI)") && frame.contains("Enter   Approve 1.5000 PSI and these limits for @shop"), "{frame}");
+    // What was proposed is filled in; the user changes the first field to 1.
+    key("Backspace");
+    key("1");
+    key("Enter");
+    key("Enter");
+    let (_, asked) = key("Enter");
+    assert_eq!(asked[0].method, "decide_standing");
+    let a = psio::from_pssz::<args::decide_standing>(&asked[0].body).unwrap();
+    assert_eq!((a.id.as_str(), a.each.as_str(), a.total.as_str(), a.days), ("0123456789abcdef0123456789abcdef", "1", "5", 30));
+    // Decided: what the screen says of the permission is what the USER set
+    // (1 a payment), and what the asker proposed (2) is nowhere on it.
+    let (frame, _) = reply(&asked[0], &api::Back::default());
+    let frame = frame.unwrap();
+    assert!(frame.contains("Approved for @shop: 1.5000 PSI") && frame.contains("; in future up to 1 PSI a payment, 5 PSI in any 30 days"), "{frame}");
+    assert!(!frame.contains("2 PSI a payment") && !frame.contains("also asks"), "the proposal is not shown as what was given\n{frame}");
+}
+
+#[test]
+fn a_request_of_a_kind_the_wallet_does_not_know_is_never_shown_as_a_payment() {
+    let mut request = payment(None, "tea");
+    request.what = "read".into();
+    request.token = 0;
+    let screen = presented(&request);
+    assert!(screen.contains("@shop asks for something this wallet cannot show") && !screen.contains("Pay ") && !screen.contains("Approve"), "{screen}");
+    let (_, asked) = key("a");
+    assert!(asked.is_empty(), "it cannot be approved");
+    let (_, asked) = key("f");
+    assert!(asked.is_empty());
+}
+
+#[test]
+fn an_id_nothing_is_under_shows_nothing_of_a_request() {
+    open(vec![balance(1, "psi", "100.0000")], false);
+    client::request(view, HOST, 0, "present", psio::to_pssz(&("request".to_string(), "ffffffffffffffffffffffffffffffff".to_string())));
+    let (_, asked) = sent();
+    client::reply(view, asked[0].request, psibase_client_plugin::envelope::ERROR, psio::to_pssz(&"no-request: there is no such request to decide here".to_string()));
+    let (frame, _) = sent();
+    let frame = frame.unwrap();
+    assert!(frame.contains("No such request waits here") && frame.contains("PSI") && !frame.contains("Approve"), "{frame}");
+}
