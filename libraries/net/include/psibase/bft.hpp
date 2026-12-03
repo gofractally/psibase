@@ -583,6 +583,9 @@ namespace psibase::net
       void set_producers(
           std::pair<std::shared_ptr<ProducerSet>, std::shared_ptr<ProducerSet>> prods)
       {
+         // (The chain may have got its first block just now: the record
+         // can be matched to it.)
+         Base::match_consensus_record();
          if (prods.first->algorithm != ConsensusAlgorithm::bft)
          {
             _new_term_timer.cancel();
@@ -1373,17 +1376,31 @@ namespace psibase::net
          }
       }
 
-      // Whether the block this producer last confirmed is in its chain:
-      // among the blocks from the last irreversible one to the head, or
-      // behind them. A producer that was restarted can have confirmed a
-      // block that became irreversible while it was away; every block of
-      // the chain builds on it.
+      // Whether the block this producer last confirmed (C) is in its chain:
+      // among the blocks from the last irreversible one to the head
+      // (in_best_chain), or an ancestor of the last irreversible block
+      // (in_irreversible_chain). The second case is what a producer needs
+      // that was restarted: the block of its record can have become
+      // irreversible while it was away, and is then behind the blocks that
+      // in_best_chain knows.
+      //
+      // Why the second case admits nothing that the rule forbids. The rule
+      // (is_forbidden_fork) forbids signing for a block S that is not on
+      // one chain with C, unless S is of a later view than C. It lets S
+      // pass without looking at the view only if S is in the best chain
+      // and C is in this producer's chain. The best chain is one chain that
+      // starts at the last irreversible block L. If C is an ancestor of L,
+      // then L descends from C, S descends from L (or is L), so S descends
+      // from C: S and C are on one chain, which is the very thing the first
+      // case establishes. Nothing is assumed about C being irreversible
+      // "somewhere": the test is that C is the block at its height on L's
+      // own chain, read from L's own state. If that cannot be read (C is
+      // behind a snapshot, or on another fork), the answer is no and the
+      // view rule decides, as before.
       bool is_confirmed_in_chain()
       {
          auto confirmed = orderToXid(best_confirm);
-         return chain().in_best_chain(confirmed) ||
-                (confirmed.num() < chain().commit_index() &&
-                 chain().get_block_id(confirmed.num()) == confirmed.id());
+         return chain().in_best_chain(confirmed) || chain().in_irreversible_chain(confirmed);
       }
 
       bool is_forbidden_fork(const BlockHeaderState* state)

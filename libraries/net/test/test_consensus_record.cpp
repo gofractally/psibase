@@ -78,6 +78,25 @@ namespace
          ctx.poll();
          ctx.restart();
       }
+      // A third node that has the chain as it is now and learns nothing
+      // more: what a node that lost its database can sync from without
+      // getting back the blocks it lost.
+      void addSpare()
+      {
+         nodes.add(AccountNumber{"spare"});
+         NodeSet<node_type>::adjust_connection(nodes[1], nodes[2], true, {});
+         ctx.poll();
+         ctx.restart();
+         NodeSet<node_type>::adjust_connection(nodes[1], nodes[2], false, {});
+         ctx.poll();
+         ctx.restart();
+      }
+      void connectSpare()
+      {
+         NodeSet<node_type>::adjust_connection(nodes[0], nodes[2], true, {});
+         ctx.poll();
+         ctx.restart();
+      }
       void connect()
       {
          NodeSet<node_type>::adjust_connection(nodes[0], nodes[1], true, {});
@@ -141,13 +160,16 @@ TEST_CASE("consensus record format", "[record]")
    bft.nextPrepares = {{{AccountNumber{"carol"}, {'\xff'}}}};
    std::vector<ConsensusRecord> records{cft, bft};
 
-   auto bytes = ConsensusRecordStore::encode(records);
+   Checksum256 chain;
+   chain.fill(0xee);
+   auto bytes = ConsensusRecordStore::encode(chain, records);
    INFO(hex(bytes));
-   CHECK(ConsensusRecordStore::decode(bytes) == records);
+   CHECK(ConsensusRecordStore::decode(bytes) == std::pair{chain, records});
    CHECK(hex(bytes) ==
          "70736962636F6E73"  // "psibcons"
-         "01000000"  // version
-         "02010000"  // size of the payload
+         "02000000"  // version
+         "22010000"  // size of the payload
+         "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE"  // chain id
          "02000000"  // two records
          "00B82A1B83AEDF04"  // alice: term 7, voted for bob, nothing else
          "07000000"
@@ -168,7 +190,7 @@ TEST_CASE("consensus record format", "[record]")
          "01000000"
          "0023359CC3B7A80501000000FF"
          // sha256 of the payload
-         "A0F16E5B9CA201DDBF4127CFFAD7EC068056321FEE06D881AED3B91FD7AFC5F2");
+         "AF7D7C84059087E6367DD3719208E14E5DCCCB20AF4AA461A95D68B0525285A3");
 
    // Anything that is not exactly a record file is refused
    for (std::size_t i = 0; i < bytes.size(); ++i)
@@ -211,12 +233,65 @@ TEST_CASE("consensus record store", "[record]")
       CHECK(*store.find(bob.producer) == bob);
       CHECK(store.find(AccountNumber{"carol"}) == nullptr);
    }
-   // A file that cannot be read back is not an empty record
+   // The chain the file is of
    {
-      std::ofstream out(file, std::ios::binary | std::ios::trunc);
-      out << "psibcons";
+      ConsensusRecordStore store{file};
+      CHECK(store.chainId() == Checksum256{});
+      Checksum256 chain;
+      chain.fill(0x5a);
+      store.setChain(chain);
+      CHECK(ConsensusRecordStore{file}.chainId() == chain);
+      CHECK(*ConsensusRecordStore{file}.find(bob.producer) == bob);
+      // A file of another chain is renamed, not removed
+      Checksum256 other;
+      other.fill(0x77);
+      auto aside = store.setAside(other);
+      CHECK(aside == dir.path / "consensus-record.chain-5A5A5A5A5A5A5A5A");
+      CHECK(!std::filesystem::exists(file));
+      CHECK(ConsensusRecordStore{aside}.chainId() == chain);
+      CHECK(*ConsensusRecordStore{aside}.find(bob.producer) == bob);
+      CHECK(store.records().empty());
+      store.store(bob);
+      CHECK(ConsensusRecordStore{file}.chainId() == other);
    }
-   CHECK_THROWS(ConsensusRecordStore{file});
+   // A file that cannot be read back is not an empty record, and the
+   // operator is told what can be done about it and at what risk
+   auto refusal = [&]
+   {
+      try
+      {
+         ConsensusRecordStore store{file};
+      }
+      catch (std::exception& e)
+      {
+         return std::string(e.what());
+      }
+      return std::string();
+   };
+   for (std::string content : {std::string("psibcons"), std::string("something else"),
+                               // a version 1 file
+                               std::string("psibcons\1\0\0\0\4\0\0\0\0\0\0\0", 20) +
+                                   std::string(32, 'x')})
+   {
+      {
+         std::ofstream out(file, std::ios::binary | std::ios::trunc);
+         out << content;
+      }
+      auto message = refusal();
+      INFO(message);
+      CHECK(message.starts_with("The consensus record " + file.string() + " cannot be read ("));
+      CHECK(message.ends_with(
+          "). It holds what this node's producers have voted for and signed, and without it "
+          "this node cannot know what it must not sign again, so it does not start. If you "
+          "have an intact copy of the file that is at least as new as the last time this node "
+          "ran as a producer, put it back. Otherwise move the file away and start the node: it "
+          "then signs nothing for its first 30 seconds on this chain and keeps a new record. "
+          "That is safe only if nothing this producer signed in the current term (CFT) or view "
+          "(BFT) is still undecided; if you cannot tell, keep the node stopped until the chain "
+          "has moved to a later term or view (an election or a view change has happened "
+          "without it) and then move the file away."));
+   }
+   std::filesystem::remove(file);
    // A record that cannot be written is reported
    ConsensusRecordStore nowhere{dir.path / "missing" / "consensus-record"};
    CHECK_THROWS(nowhere.store(alice));
@@ -517,15 +592,23 @@ TEST_CASE("bft: a view change names a prepared block that the database lost", "[
    BftRestart node;
 
    auto block1 = makeBlock(node.headState(), "b", 5);
+   node.addSpare();
    node.enterView(5);
    node.send(block1);
    node.send(makePrepare(block1, "b"));
    node.send(makePrepare(block1, "c"));
    REQUIRE(node.committed(block1.id()));
 
-   // An empty database, and nobody to get the chain from
+   // An empty database. Without a chain the record is not used: it is
+   // not known yet that it is this chain's
    node.restart(false, false);
+   CHECK(!node.a()._record_applied);
+   CHECK(node.a().make_view_change().best_prepared == Checksum256{});
+   // The chain again, from a node that does not have the block
+   node.connectSpare();
+   REQUIRE(node.a().chain().get_head_state()->blockId() != Checksum256{});
    REQUIRE(node.a().chain().get_state(block1.id()) == nullptr);
+   CHECK(node.a()._record_applied);
    auto viewChange = node.a().make_view_change();
    CHECK(viewChange.term == 5);
    CHECK(viewChange.best_prepared == block1.id());
@@ -555,7 +638,8 @@ TEST_CASE("bft: a producer whose record is lost signs nothing at first", "[bft][
    node.send(block2);
    CHECK(node.head().blockId == block2.id());
    CHECK(!node.prepared(block2.id()));
-   CHECK(!std::filesystem::exists(node.record));
+   // (the file is there again, for this chain, without a record of "a")
+   CHECK(ConsensusRecordStore{node.record}.find(AccountNumber{"a"}) == nullptr);
 
    // After the wait it takes part again, in a later view
    node.disconnect();
@@ -565,7 +649,77 @@ TEST_CASE("bft: a producer whose record is lost signs nothing at first", "[bft][
    node.enterView(9);
    node.send(block3);
    CHECK(node.prepared(block3.id()));
-   CHECK(std::filesystem::exists(node.record));
+   CHECK(ConsensusRecordStore{node.record}.find(AccountNumber{"a"}) != nullptr);
+}
+
+// The record is that of one chain. A node directory that is used for
+// another chain does not take it over.
+TEST_CASE("the record of another chain is set aside", "[cft][bft][record]")
+{
+   TEST_START(logger);
+   TempDir dir{"psibase-consensus-record"};
+   std::filesystem::create_directories(dir.path);
+   auto        file = dir.path / "consensus-record";
+   Checksum256 first;
+   {
+      RestartNode<BftConsensus> node({"a", "b", "c", "d"}, file);
+      node.send(makeViewChange("b", 7));
+      node.send(makeViewChange("c", 7));
+      REQUIRE(node.a().current_term == 7);
+      first = node.a().chain().chainId();
+      REQUIRE(first != Checksum256{});
+      CHECK(ConsensusRecordStore{file}.chainId() == first);
+      CHECK(ConsensusRecordStore{file}.find(AccountNumber{"a"})->term == 7);
+   }
+   // The same directory (the same record file), another chain
+   RestartNode<CftConsensus> node({"a", "b", "c"}, file);
+   auto                      second = node.a().chain().chainId();
+   REQUIRE(second != Checksum256{});
+   REQUIRE(second != first);
+   // Nothing of the other chain's record applies
+   CHECK(node.a().current_term < 7);
+   // It was renamed, not removed
+   auto aside = dir.path / ("consensus-record.chain-" +
+                            psio::to_hex(std::span<const char>{
+                                reinterpret_cast<const char*>(first.data()), 8}));
+   REQUIRE(std::filesystem::exists(aside));
+   CHECK(ConsensusRecordStore{aside}.chainId() == first);
+   CHECK(ConsensusRecordStore{aside}.find(AccountNumber{"a"})->term == 7);
+   // On this chain the producer has no record: it signs nothing at first,
+   // and then keeps a record of this chain
+   CHECK(!!node.a()._abstain_until);
+   node.disconnect();
+   runFor(node.ctx, 40s);
+   REQUIRE(std::filesystem::exists(file));
+   ConsensusRecordStore store{file};
+   CHECK(store.chainId() == second);
+   REQUIRE(store.find(AccountNumber{"a"}));
+   CHECK(store.find(AccountNumber{"a"})->votedFor == AccountNumber{"a"});
+}
+
+// A producer that starts on an empty database has a record from before it
+// had a chain; it becomes the record of the chain it gets.
+TEST_CASE("a record from before the chain becomes the chain's", "[cft][record]")
+{
+   TEST_START(logger);
+   boost::asio::io_context ctx;
+   TempDir                 dir{"psibase-consensus-record"};
+   std::filesystem::create_directories(dir.path);
+   auto               file = dir.path / "consensus-record";
+   NodeSet<node_type> nodes{ctx};
+   nodes.nodes.push_back(std::make_unique<TestNode<node_type>>(
+       ctx, AccountNumber{"a"}, std::make_shared<CompoundProver>(), TempDatabase{}, file));
+   // Written at once, for no chain
+   REQUIRE(std::filesystem::exists(file));
+   CHECK(ConsensusRecordStore{file}.chainId() == Checksum256{});
+   CHECK(ConsensusRecordStore{file}.find(AccountNumber{"a"}) != nullptr);
+   boot<CftConsensus>(nodes[0], std::vector<std::string_view>{"a"});
+   runFor(ctx, 3s);
+   auto chain = nodes[0].chain().chainId();
+   REQUIRE(chain != Checksum256{});
+   CHECK(ConsensusRecordStore{file}.chainId() == chain);
+   CHECK(!nodes[0]._abstain_until);
+   CHECK(nodes[0].chain().get_head_state()->blockNum() > 2);
 }
 
 // A producer that cannot record what it signs does not sign.
