@@ -232,13 +232,23 @@ const leaveWith = async (handle: string) => {
     if (!request || request.shared) return leave({ pk: handle });
     const bytes = await carried(handle);
     if (!bytes) return leave({ pk: handle });
+    let fragment = "";
     try {
         const sealed = await sealFor(request, "passkey", handle, bytes);
         await put("pk", sealed.key);
-        leave({ pk: handle }, `pkg=${sealed.message}`);
+        fragment = `pkg=${sealed.message}`;
+    } catch (e) {
+        // The node did not take it (it has no such route, or refused): then
+        // nothing is carried. A frame that shares this page's storage after
+        // all (it could not tell before this page had ever been opened in
+        // this browser) finds what is held here by its handle; one that does
+        // not is told the passkey has to be used again. Nothing is handed
+        // over another way.
+        console.warn("What the passkey unlocked could not be carried to the sign-in page's frame:", e);
     } finally {
         bytes.fill(0);
     }
+    leave({ pk: handle }, fragment);
 };
 
 const fail = (e: unknown) => {

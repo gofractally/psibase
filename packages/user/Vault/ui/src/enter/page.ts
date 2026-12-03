@@ -368,7 +368,17 @@ const start = async () => {
             if (!(await ask(`Let ${appHost} use ${account}`, "Not now"))) return leave({ vg_error: "declined" });
         }
         screen("One moment", `Preparing ${account}'s keys for ${appHost}.`, true);
-        leave({}, await grantFor(v, request));
+        let sealed: string | undefined;
+        try {
+            sealed = await grantFor(v, request);
+        } catch (e) {
+            // The keys could not be handed over (the node did not take the
+            // sealed one-time key, or there is more than fits). Nothing is
+            // handed over another way: the visitor goes on, and the app's
+            // pages are without keys until this is done again.
+            console.warn("The keys could not be handed to the app's pages:", e);
+        }
+        leave({}, sealed);
     } finally {
         v?.fill(0);
     }
