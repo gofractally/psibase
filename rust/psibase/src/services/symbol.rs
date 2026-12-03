@@ -175,10 +175,9 @@ pub mod Service {
         unimplemented!()
     }
 
-    /// The account a symbol's NFT is on offer to, if it is on offer.
-    /// Answered to the service's own query service and to nobody else.
+    /// From the `nft` service only: an NFT this service issued moved.
     #[action]
-    fn offeredTo(symbol: AccountNumber) -> Option<AccountNumber> {
+    fn nftMoved(nft_id: u32, what: u8, from: AccountNumber, to: AccountNumber) {
         unimplemented!()
     }
 

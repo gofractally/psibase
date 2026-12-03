@@ -1,17 +1,35 @@
 #[psibase::service(name = "symbol+1")]
 #[allow(non_snake_case)]
 mod service {
-    use async_graphql::*;
-    use psibase::services::nft::Wrapper as Nft;
+    use async_graphql::{connection::Connection, *};
     use psibase::{services::token_types::TID, *};
     use serde::Deserialize;
     use serde_aux::prelude::*;
-    use symbol::tables::{Assigned, Mapping, Symbol, SymbolLength, SymbolTable};
+    use symbol::tables::{Assigned, Held, HeldTable, Mapping, Symbol, SymbolLength};
 
-    /// How many symbols a search for what an account holds looks at.
-    const HOLDER_SCAN: usize = 2000;
-    /// The most symbols one list returns.
-    const MAX_LIST: usize = 100;
+    /// The most symbols one page of a list holds.
+    const MAX_LIST: i32 = 100;
+
+    /// Refuses when the symbol service's record of who holds which symbol
+    /// is not whole (the service was started by a version that did not
+    /// keep it): an answer from it would leave symbols out without saying.
+    fn whole_record() -> async_graphql::Result<()> {
+        if Held::is_whole() {
+            return Ok(());
+        }
+        Err(async_graphql::Error::new(
+            "the symbol service on this chain was started before it kept who holds which symbol, so its record is incomplete: this needs a chain started with this version",
+        ))
+    }
+
+    /// The size of a page as it is read: what was asked for, at most
+    /// `MAX_LIST`; the first `MAX_LIST` when no size was asked for.
+    fn page_size(first: Option<i32>, last: Option<i32>) -> (Option<i32>, Option<i32>) {
+        match (first, last) {
+            (None, None) => (Some(MAX_LIST), None),
+            (first, last) => (first.map(|n| n.min(MAX_LIST)), last.map(|n| n.min(MAX_LIST))),
+        }
+    }
 
     /// What it takes to buy a symbol now.
     #[derive(SimpleObject)]
@@ -87,7 +105,8 @@ mod service {
         }
 
         /// The symbols `user` could put on a token of the `tokens2`
-        /// service, that are on no token. At most 100.
+        /// service, that are on no token: a connection, of at most 100 a
+        /// page, those it owns first and those it has been offered after.
         ///
         /// Those whose NFT `user` owns are told to anybody: who owns an
         /// NFT is public. Those whose NFT has been OFFERED to `user` and
@@ -96,36 +115,49 @@ mod service {
         /// them. (Who has been offered what is the two accounts' and the
         /// issuer's to know, as the `nft` service has it.)
         ///
-        /// Whoever holds a symbol's NFT owns the symbol, and that is the
-        /// `nft` service's to say, so it is asked about each symbol in
-        /// turn; only the first 2000 symbols are looked at. (An action
-        /// of `nft` listing an account's NFTs of one issuer would make
-        /// this one call.)
-        async fn free_symbols(&self, user: AccountNumber) -> Vec<HeldSymbol> {
-            let nfts = Nft::call();
-            let offers = (self.user == Some(user)).then(symbol::Wrapper::call);
-            SymbolTable::read()
-                .get_index_pk()
-                .iter()
-                .take(HOLDER_SCAN)
-                .filter(|s| {
-                    Assigned::of_symbol(s.symbolId).is_none()
-                        && Mapping::get_by_symbol(s.symbolId).is_none()
-                })
-                .filter_map(|s| {
-                    // A symbol mapped the old way has no NFT any more.
-                    let owner = nfts.getNft(s.ownerNft)?.owner;
-                    let offered = if owner == user {
-                        false
-                    } else if offers.as_ref().is_some_and(|ask| ask.offeredTo(s.symbolId) == Some(user)) {
-                        true
-                    } else {
-                        return None;
-                    };
-                    Some(HeldSymbol { symbol: s.symbolId, nft: s.ownerNft, offered })
-                })
-                .take(MAX_LIST)
-                .collect()
+        /// Read from the symbol service's own record of who holds which
+        /// symbol, one range of it: no symbol but the account's is read.
+        async fn free_symbols(
+            &self,
+            user: AccountNumber,
+            first: Option<i32>,
+            last: Option<i32>,
+            before: Option<String>,
+            after: Option<String>,
+        ) -> async_graphql::Result<Connection<RawKey, Held>> {
+            whole_record()?;
+            let (first, last) = page_size(first, last);
+            let table = HeldTable::with_service(symbol::SERVICE);
+            if self.user == Some(user) {
+                TableQuery::subindex::<(bool, AccountNumber)>(table.get_index_pk(), &user)
+                    .first(first)
+                    .last(last)
+                    .before(before)
+                    .after(after)
+                    .query()
+                    .await
+            } else {
+                TableQuery::subindex::<AccountNumber>(table.get_index_pk(), &(user, false))
+                    .first(first)
+                    .last(last)
+                    .before(before)
+                    .after(after)
+                    .query()
+                    .await
+            }
+        }
+
+        /// The one row of `freeSymbols` for `symbol`, if `user` could put
+        /// it on a token; null otherwise. Told as `freeSymbols` is: a
+        /// symbol `user` owns to anybody, one offered to `user` to
+        /// `user`'s own session.
+        async fn free_symbol(&self, user: AccountNumber, symbol: AccountNumber) -> async_graphql::Result<Option<Held>> {
+            whole_record()?;
+            let table = HeldTable::with_service(symbol::SERVICE);
+            let rows = table.get_index_pk();
+            Ok(rows.get(&(user, false, symbol)).or_else(|| {
+                (self.user == Some(user)).then(|| rows.get(&(user, true, symbol))).flatten()
+            }))
         }
 
         /// What `symbol` would cost to buy now with `buyFor`, and whether
