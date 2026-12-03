@@ -40,10 +40,16 @@
 // plugin said; ./verifiers.ts) and is not one of the chain's KEY VERIFIERS,
 // whatever that list says. No list (it could not be read, or this place
 // has none): every evidence is refused. The claim and the proof are the
-// plugin's bytes: nothing here reads them.
+// plugin's bytes: nothing here reads them. THE PIECES ARE COPIED FIRST,
+// before anything is awaited, and every test and every later use is of the
+// copies: what the caller still holds can change nothing.
 // What is then signed is the transaction with claims = the signer's key
 // claim, then the evidence's claims in the plugin's order; and pushed with
-// proofs = the signature, then the evidence's proofs (`sameSigned`).
+// proofs = the signature, then the evidence's proofs (`whyNotSigned`). The
+// signer's key claim is ALWAYS there in front of evidence: an account whose
+// auth service asks for no key (auth-any) sends no evidence through the
+// host, since its first piece would stand at claim 0, where the signer's
+// claim is read.
 //
 // FUEL is the one case where another service's action is signed unasked.
 // `fuel` leading actions (the broker's count of what it obtained from the
@@ -84,7 +90,7 @@
 // NOTHING IS ADDED AFTER THE CHECK. The check answers the exact list of
 // actions it allowed (`checked.actions`) and the exact evidence
 // (`checked.evidence`); whoever signs compares the transaction it is about
-// to send with them (`sameSigned`): action for action, claim for claim,
+// to send with them (`whyNotSigned`): action for action, claim for claim,
 // proof for proof, byte for byte.
 import { failure } from "./failure";
 import { NO_ARGUMENTS, type PackedAction, type PackedClaim, accountNumber, actionsOf, claimsOf, methodNumber, packTransaction, signedOf, transferOf } from "./transaction";
@@ -109,6 +115,38 @@ export const MAX_PROOF = 1 << 20;
 export const MAX_PROOFS_TOTAL = 1 << 20;
 /** The most bytes of one claim (and it has at least one). */
 export const MAX_CLAIM = 64;
+// THE SIGNER'S BOUNDS: what the legacy `transact` plugin, which signs in the
+// browser until signing is the vault's, takes in `add-evidence`
+// (packages/system/Transact/plugin/shared/open_tx_table.rs, `add_evidence`):
+// a proof of at most 262,144 bytes, and the claims AND proofs of one
+// transaction together at most 1,048,576. Both are BELOW the contract's
+// (one proof and all proofs together 1 MiB, the claims not counted), so the
+// host that signs through that plugin refuses by these, in its own words,
+// before the transaction is started (`signerOutOfBounds`,
+// supervisor.ts `hostSubmit`). The plugin's other limits are not below the
+// contract's (8 pieces; a claim of 65,536 bytes).
+/** The most bytes of one proof the browser's signer takes. */
+export const SIGNER_MAX_PROOF = 262144;
+/** The most bytes of all the claims and proofs of one transaction's evidence the browser's signer takes. */
+export const SIGNER_MAX_EVIDENCE_BYTES = 1048576;
+
+/**
+ * Why CHECKED evidence is more than the browser's signer takes; undefined:
+ * it takes it. Of the checked copies (`Checked.evidence`), never of what a
+ * caller handed in.
+ */
+export const signerOutOfBounds = (evidence: Checked["evidence"]): string | undefined => {
+    let total = 0;
+    for (const piece of evidence) {
+        if (piece.proof.length > SIGNER_MAX_PROOF)
+            return `a proof of ${piece.proof.length} bytes is more than this browser's key store signs with (${SIGNER_MAX_PROOF}) until signing is the vault's`;
+        total += piece.claim.data.length + piece.proof.length;
+    }
+    if (total > SIGNER_MAX_EVIDENCE_BYTES)
+        return `claims and proofs of ${total} bytes together are more than this browser's key store signs with (${SIGNER_MAX_EVIDENCE_BYTES}) until signing is the vault's`;
+    return undefined;
+};
+
 /**
  * The chain's key verifiers: what checks the signatures of accounts
  * (psibase_client_plugin::host::KEY_VERIFIERS; the `psibase` crate's
@@ -256,8 +294,19 @@ const fuelShape = (prefix: PackedAction[], user: bigint, read: AutoFillRead): st
 export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, stores: ConsentStores): Promise<CheckResult> => {
     try {
         const { user, page, under, fuel, confirm } = claims;
-        const evidence = claims.evidence ?? [];
-        if (!Array.isArray(evidence)) return no("the evidence is not a list");
+        // EVIDENCE IS COPIED FIRST, before the first await: every test below, and what is answered,
+        // is of these copies. (A piece that is not a name and two byte strings is refused here.)
+        const handed = claims.evidence ?? [];
+        if (!Array.isArray(handed)) return no("the evidence is not a list");
+        if (handed.length > MAX_EVIDENCE) return no(`evidence: a transaction carries at most ${MAX_EVIDENCE} pieces of evidence`);
+        const evidence: Evidence[] = [];
+        for (const piece of handed) {
+            const verifyService: unknown = piece?.verifyService;
+            if (typeof verifyService !== "string") return no("evidence: a verify service is not an account");
+            if (!(piece.claim instanceof Uint8Array) || !(piece.proof instanceof Uint8Array)) return no("evidence: a claim and a proof are bytes");
+            if (piece.proof.length > MAX_PROOF) return no(`evidence: a proof is at most ${MAX_PROOF} bytes`);
+            evidence.push({ verifyService, claim: piece.claim.slice(), proof: piece.proof.slice() });
+        }
         const sender = user ? accountNumber(user) : undefined;
         if (sender === undefined) return no("nobody is signed in");
         if (!isApp(page)) return no("the page that asked is not an app's");
@@ -296,7 +345,7 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
             // EVIDENCE: the bounds again, then whose word each verify service is.
             const out = evidenceOutOfBounds(evidence);
             if (out) return no(`evidence: ${out}`);
-            const services = evidence.map((piece) => (typeof piece.verifyService === "string" ? accountNumber(piece.verifyService) : undefined));
+            const services = evidence.map((piece) => accountNumber(piece.verifyService));
             if (services.some((s) => s === undefined)) return no("evidence: a verify service is not an account");
             if (evidence.some((piece) => keyVerifier(piece.verifyService))) return no("evidence: a key verifier checks signatures, not evidence");
             const allowed = stores.verifiers ? await stores.verifiers(page) : undefined;
@@ -308,11 +357,11 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
                 checked: {
                     branch: "own",
                     actions,
-                    // (Copies: what was checked is not what the caller can still change.)
+                    // (The copies made at the top: what was checked, not what the caller can still change.)
                     evidence: evidence.map((piece, i) => ({
                         verifyService: piece.verifyService,
-                        claim: { service: services[i]!, data: piece.claim.slice() },
-                        proof: piece.proof.slice(),
+                        claim: { service: services[i]!, data: piece.claim },
+                        proof: piece.proof,
                     })),
                 },
             };
@@ -339,7 +388,7 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
  * method and bytes. Synchronous: it is called where the bytes leave.
  *
  * OUTSIDE THIS COMPARISON: the tapos, and the pushed `SignedTransaction`'s
- * claims and proofs. `sameSigned` below is the whole comparison, of the
+ * claims and proofs. `whyNotSigned` below is the whole comparison, of the
  * signed transaction: use that where the bytes leave.
  */
 export const sameActions = (packed: Uint8Array, checked: Checked): boolean => {
@@ -359,46 +408,95 @@ export const sameActions = (packed: Uint8Array, checked: Checked): boolean => {
 };
 
 /**
- * Whether the packed `SignedTransaction` about to be sent is EXACTLY what
- * was checked: the checked actions (`sameActions`), and
- *   - claims = the key store's own claim (ONE claim of a key verifier: the
- *     signer's key; or NONE, for an account whose auth service asks for no
- *     key, `auth-any`), then exactly the checked evidence's claims, in
- *     order, each with the same verify service and bytes;
- *   - proofs = as many as the claims: the key store's (the signature: not
- *     compared, it is over the transaction this reads) where there is its
- *     claim, then exactly the checked evidence's proofs, byte for byte.
+ * One signature the key store made while a client plugin's transaction was
+ * open: the key it was asked to sign with (the public key's bytes, as a key
+ * claim carries them) and the signature it answered. In the browser every
+ * signature of the legacy path passes the frame's own `sign`
+ * (supervisor.ts), which records them.
+ */
+export type KeyStoreSignature = { key: Uint8Array; signature: Uint8Array };
+
+const NOT_CHECKED = "the transaction about to be sent is not the one that was checked";
+/** Why an account's own way of signing is not one the host signs with. */
+const cannotUse = (how: string) =>
+    `${NOT_CHECKED}: this account ${how}; the host signs for an account that signs with ONE key (auth-sig, auth-recover) or with none (auth-any), so this account cannot use an app's client plugin here`;
+
+/**
+ * Why the packed `SignedTransaction` about to be sent is NOT exactly what
+ * was checked, in words for whoever asked; undefined: it is. It is exactly
+ * that when ALL of these hold:
+ *   - the bytes are one signed transaction in its one form, with no
+ *     `subjectiveData` (transaction.ts `signedOf`: enforced there, on the
+ *     outer record as on the inner);
+ *   - its actions are the checked actions (`sameActions`);
+ *   - claims = the key store's own claim, then exactly the checked
+ *     evidence's claims, in order, each with the same verify service and
+ *     bytes. The key store's own is ONE claim of a key verifier whose bytes
+ *     are THE KEY THE KEY STORE WAS ASKED TO SIGN WITH (`made`: exactly one
+ *     signature was made for this transaction); or NONE, for an account
+ *     whose auth service asks for no key (auth-any), and then the
+ *     transaction has NO EVIDENCE either and no signature was made;
+ *   - proofs = as many as the claims: first THE SIGNATURE THE KEY STORE
+ *     ANSWERED, byte for byte, then exactly the checked evidence's proofs.
  * So a transaction that was checked with no evidence leaves with at most
  * one claim and one proof, the key store's, and nothing a plugin said is
- * among them. The two readings cannot be confused: no evidence is of a key
- * verifier (the check refuses it), so a first claim of one is the key's.
+ * among them; and evidence never stands at claim 0. No evidence is of a
+ * key verifier (the check refuses it; held here again on what leaves).
+ * AN ACCOUNT THAT SIGNS ANOTHER WAY (its auth plugin answers a claim of a
+ * verify service that is not a key verifier, or more than one claim; or a
+ * legacy plugin added a claim of its own) is refused here for EVERY client
+ * plugin's transaction, and only here: after its signature was made (and
+ * dropped: see supervisor.ts `checkOutgoing`). The words say so.
  * OUTSIDE THE COMPARISON, and why: the tapos (the signer's: a reference
  * block and an expiration; the legacy `transact` plugin gives a
- * transaction with evidence at least 120 s), the first claim's bytes (which
- * key: the key store's own choice for the user it has entered), the first
- * proof, and `subjectiveData` (must be absent: the type packs none).
+ * transaction with evidence at least 120 s); WHICH key the user's account
+ * has (the key store's and the chain's matter: this compares the claim
+ * with the key that signed, not with a key read from the chain); and the
+ * hash the signature is over (the chain's verify service checks the
+ * signature against the transaction it receives).
  * Synchronous: it is called where the bytes leave.
  */
-export const sameSigned = (signed: Uint8Array, checked: Checked): boolean => {
+export const whyNotSigned = (signed: Uint8Array, checked: Checked, made: readonly KeyStoreSignature[]): string | undefined => {
     try {
-        const { transaction, proofs } = signedOf(signed);
-        if (!sameActions(transaction, checked)) return false;
-        const claims = claimsOf(transaction);
+        let read: { transaction: Uint8Array; proofs: Uint8Array[] };
+        let claims: PackedClaim[];
+        try {
+            read = signedOf(signed);
+            claims = claimsOf(read.transaction);
+        } catch (e) {
+            return `${NOT_CHECKED}: ${(e as Error).message}`;
+        }
+        const { transaction, proofs } = read;
+        if (!sameActions(transaction, checked)) return `${NOT_CHECKED}: its actions are not the checked actions`;
         const n = checked.evidence.length;
-        // The key store's own: one claim of a key verifier, or none.
-        const own = claims.length - n;
-        if ((own !== 0 && own !== 1) || proofs.length !== claims.length) return false;
         const keyClaim = (c: PackedClaim) => KEY_VERIFIERS.some((name) => c.service === accountNumber(name));
-        if (own === 1 && !keyClaim(claims[0])) return false;
+        // The key store's own: one claim of a key verifier; or none, and then no evidence.
+        const own = claims.length - n;
+        if (own < 0) return `${NOT_CHECKED}: checked evidence is missing from it`;
+        if (own > 1) return cannotUse(`signs with ${own} claims of its own`);
+        if (own === 1 && !keyClaim(claims[0])) return cannotUse("signs with a claim that is not a key's (its verify service is not one of the chain's key verifiers)");
+        if (own === 0 && n > 0)
+            return `${NOT_CHECKED}: evidence: this account signs with no key, and evidence follows the signer's key claim: an account whose auth service asks for no key sends no evidence through the host`;
+        if (proofs.length !== claims.length) return `${NOT_CHECKED}: it has ${claims.length} claim(s) and ${proofs.length} proof(s)`;
+        // The claim is the key that signed, and the first proof is the signature that was made.
+        if (made.length !== own) return `${NOT_CHECKED}: the key store made ${made.length} signature(s) for it, and its own claims are ${own}`;
+        if (own === 1) {
+            if (!same(claims[0].data, made[0].key)) return `${NOT_CHECKED}: its key claim is not the key the key store signed with`;
+            if (!same(proofs[0], made[0].signature)) return `${NOT_CHECKED}: its first proof is not the signature the key store made`;
+        }
         // (No evidence is of a key verifier: the check refused it. Held here too, on what leaves.)
-        if (claims.slice(own).some(keyClaim)) return false;
-        return checked.evidence.every(
+        if (claims.slice(own).some(keyClaim)) return `${NOT_CHECKED}: a key verifier's claim stands among the evidence`;
+        const sameEvidence = checked.evidence.every(
             (piece, i) => claims[own + i].service === piece.claim.service && same(claims[own + i].data, piece.claim.data) && same(proofs[own + i], piece.proof),
         );
-    } catch {
-        return false;
+        return sameEvidence ? undefined : `${NOT_CHECKED}: its evidence is not the checked evidence`;
+    } catch (e) {
+        return `${NOT_CHECKED}: ${(e as Error)?.message ?? e}`;
     }
 };
+
+/** Whether the packed `SignedTransaction` about to be sent is EXACTLY what was checked: see `whyNotSigned`. */
+export const sameSigned = (signed: Uint8Array, checked: Checked, made: readonly KeyStoreSignature[]): boolean => whyNotSigned(signed, checked, made) === undefined;
 
 /**
  * The setting, in ONE query of the resource service: the capacity as a whole

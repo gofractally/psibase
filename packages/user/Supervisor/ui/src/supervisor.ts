@@ -19,7 +19,7 @@ import {
 import { pluginId } from "@psibase/common-lib/messaging/plugin-id";
 
 import { AppInterface } from "./app-interface";
-import type { Checked, HostTransaction } from "./host/consent";
+import type { Checked, HostTransaction, KeyStoreSignature } from "./host/consent";
 import type { HttpRequest, HttpResponse } from "./host-interface";
 import { CallContext } from "./call-context";
 import { getClientKeyBytes } from "./client-key";
@@ -55,13 +55,12 @@ import {
 
 const rootDomain = siblingUrl();
 
+/** Bytes as a plugin hands them over (a byte array; a binary string in older bindings) as a COPY; anything else: none. */
+const bytesOf = (val: unknown): Uint8Array =>
+    val instanceof Uint8Array ? val.slice() : typeof val === "string" ? Uint8Array.from(val, (c) => c.charCodeAt(0) & 0xff) : new Uint8Array(0);
+
 // System plugins are always loaded, even if they are not used
 //   in a given call context.
-// The most bytes of one proof the legacy `transact` plugin's `add-evidence` takes
-// (packages/system/Transact/plugin/shared/open_tx_table.rs). The contract's own bound is larger
-// (host/consent.ts MAX_PROOF): until signing is the vault's, a proof between the two is refused in
-// words of its own (`hostSubmit`).
-const LEGACY_MAX_PROOF = 262144;
 
 const systemPlugins: Array<QualifiedPluginId> = [
     pluginId("accounts", "plugin"),
@@ -365,9 +364,20 @@ export class Supervisor implements AppInterface {
 
     sign(msg: Uint8Array, publicKey: string): Uint8Array {
         // future: call out to SubtleCrypto
-        return this.supervisorCall(
+        const signature = this.supervisorCall(
             getCallArgs("webcrypto", "plugin", "api", "sign", [msg, publicKey]),
         );
+        // A CLIENT PLUGIN'S TRANSACTION (hostSubmit): every signature of
+        // the legacy path is made here (host:crypto's `sign` is this
+        // function), so the frame KNOWS the key the key store signed with
+        // and the signature it made. Both are kept (copies) for the door,
+        // which requires the leading claim to be that key and the first
+        // proof to be that signature (consent.ts `whyNotSigned`). With no
+        // such transaction open (always, for a legacy page) this is one
+        // comparison and nothing else.
+        const guard = this.hostTx;
+        if (guard) guard.made.push({ key: bytesOf(publicKey), signature: bytesOf(signature) });
+        return signature;
     }
 
     requestPrompt(): never {
@@ -572,7 +582,18 @@ export class Supervisor implements AppInterface {
     // `seen`: pushes that reached the door; `passed`: those let through.
     // `block`: the block the node said the pushed transaction is in (0: it did not say).
     // `floor`: the block below which the session then reads nothing (`block`, or the reply's stamp where no block is named).
-    private hostTx: { same(packedSigned: Uint8Array): boolean; seen: number; passed: number; block: number; floor: number } | undefined;
+    private hostTx:
+        | {
+              /** Why what is about to be pushed is not what was checked; undefined: it is. */
+              why(packedSigned: Uint8Array, made: readonly KeyStoreSignature[]): string | undefined;
+              /** The signatures the key store made since this transaction was started (`sign`). */
+              made: KeyStoreSignature[];
+              seen: number;
+              passed: number;
+              block: number;
+              floor: number;
+          }
+        | undefined;
 
     // The node's answer to a request a plugin made (plugin/plugin-host.ts),
     // for one thing only: while a client plugin's transaction is being
@@ -622,9 +643,10 @@ export class Supervisor implements AppInterface {
     // signed, a transaction that is pushed must have EXACTLY the actions
     // that were checked (as many, in order, the same sender, service,
     // method and bytes) and EXACTLY the checked evidence after the key
-    // store's own claim and proof (consent.ts `sameSigned`: claim for
-    // claim, proof for proof; none checked: none leaves), and one is
-    // pushed, no more.
+    // store's own claim and proof (consent.ts `whyNotSigned`: claim for
+    // claim, proof for proof; none checked: none leaves), the key store's
+    // own claim must be THE KEY IT SIGNED WITH and its proof THE SIGNATURE IT
+    // MADE (both seen by this frame's own `sign`), and one is pushed, no more.
     // Otherwise nothing is sent and the call fails: a mismatch PREVENTS.
     //
     // WHERE the comparison is, and why it cannot be raced. The legacy
@@ -667,11 +689,11 @@ export class Supervisor implements AppInterface {
             path = req.uri;
         }
         if (!path.endsWith("/push_transaction")) return;
-        const val = req.body?.val;
-        const body =
-            val instanceof Uint8Array ? val : typeof val === "string" ? Uint8Array.from(val, (c) => c.charCodeAt(0) & 0xff) : new Uint8Array(0);
+        const body = bytesOf(req.body?.val);
         if (guard.seen++ > 0) throw new Error("host: one transaction is sent for a client plugin's request, not two");
-        if (!guard.same(body)) throw new Error("host: the transaction about to be sent is not the one that was checked");
+        // (The words say what differs: an account that signs with something other than one key is told so.)
+        const why = guard.why(body, guard.made);
+        if (why !== undefined) throw new Error(`host: ${why}`);
         // A CLIENT PLUGIN'S TRANSACTION WAITS FOR APPLICATION, NOT FINALITY:
         // the push is sent with `wait_for=applied` (the body is untouched;
         // only this one checked request's address gains the query). What
@@ -778,16 +800,7 @@ export class Supervisor implements AppInterface {
                 // what needs the user's confirmation (nothing here asks).
                 if (actions.length === 0) throw new Error("host: a transaction with no action");
                 if (transaction.confirm) throw new Error("declined: this needs your confirmation, which this client cannot ask for yet");
-                // EVIDENCE (the plugin's `submit_with`): the legacy `transact` plugin, which signs here, takes a
-                // proof of at most LEGACY_MAX_PROOF bytes (its `add-evidence`), less than the contract's bound.
-                // A larger one is refused here in those words, before anything is started.
-                const evidence = transaction.evidence ?? [];
-                const large = evidence.find((piece) => piece.proof.length > LEGACY_MAX_PROOF);
-                if (large)
-                    throw new Error(
-                        `host: evidence: a proof of ${large.proof.length} bytes is more than this browser's key store signs with (${LEGACY_MAX_PROOF}) until signing is the vault's`,
-                    );
-                const { sameSigned } = await import("./host/consent");
+                const { whyNotSigned, signerOutOfBounds } = await import("./host/consent");
                 await this.preload([pluginId("transact", "plugin")]);
                 await this.plugins.instantiateAll();
                 await withTransactionLock(async () => {
@@ -799,6 +812,13 @@ export class Supervisor implements AppInterface {
                         throw new Error(`not-signed-in: this app is no longer entered as ${user}`);
                     // THE CHECK, before anything is started.
                     const checked = await this.checkHostSubmit(app, user, transaction);
+                    // EVIDENCE (the plugin's `submit_with`): the legacy `transact` plugin, which signs here, takes
+                    // less than the contract allows (one proof 262,144 bytes; claims and proofs together
+                    // 1,048,576: its `add-evidence`). More is refused HERE in the host's words, before the
+                    // transaction is started; and it is the CHECKED copies that are measured, as it is they
+                    // that are added below: nothing reads `transaction.evidence` after the check.
+                    const tooMuch = signerOutOfBounds(checked.evidence);
+                    if (tooMuch) throw new Error(`host: evidence: ${tooMuch}`);
                     const startTx = () =>
                         this.supervisorCall(getCallArgs("transact", "admin", "admin", "start-tx", []));
                     // From here until this transaction is over: the legacy refill is off, and what is pushed is compared.
@@ -807,11 +827,12 @@ export class Supervisor implements AppInterface {
                         passed: 0,
                         block: 0,
                         floor: 0,
-                        same: (signed) => {
+                        made: [],
+                        why: (signed, made) => {
                             try {
-                                return sameSigned(signed, checked);
+                                return whyNotSigned(signed, checked, made);
                             } catch {
-                                return false;
+                                return "the transaction about to be sent is not the one that was checked";
                             }
                         },
                     });
@@ -834,7 +855,7 @@ export class Supervisor implements AppInterface {
                         }
                         // The CHECKED evidence, piece by piece in its order, under the page's app's name: the
                         // legacy plugin puts each claim after the key's own and each proof after the signature
-                        // (`add-evidence`). What leaves is compared with the same list (`sameSigned`).
+                        // (`add-evidence`). What leaves is compared with the same list (`whyNotSigned`).
                         for (const piece of checked.evidence) {
                             this.context.stack.push(app, "client-plugin");
                             try {
