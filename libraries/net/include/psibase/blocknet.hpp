@@ -1,5 +1,6 @@
 #pragma once
 
+#include <psibase/ConsensusRecord.hpp>
 #include <psibase/ForkDb.hpp>
 #include <psibase/Socket.hpp>
 #include <psibase/net_base.hpp>
@@ -12,7 +13,9 @@
 #include <chrono>
 #include <cstdint>
 #include <deque>
+#include <filesystem>
 #include <memory>
+#include <optional>
 #include <set>
 #include <variant>
 #include <vector>
@@ -282,6 +285,20 @@ namespace psibase::net
       producer_id                  self = null_producer;
       std::shared_ptr<ProducerSet> active_producers[2];
       TermNum                      current_term = 0;
+
+      // What this producer has promised and must not forget when the
+      // process is restarted (ConsensusRecord.hpp). Without a store nothing
+      // is kept, as before: psinode always opens one; a test that does not
+      // restart its nodes need not.
+      std::unique_ptr<ConsensusRecordStore> _consensus_record;
+      // The record of `self` as it is in the file.
+      std::optional<ConsensusRecord> _saved_record;
+      // Set when this producer has no record although the chain exists:
+      // until then it signs nothing (load_consensus_record).
+      std::optional<typename Timer::time_point> _abstain_until;
+      // Longer than the election timeout (cft, 3 to 6 s) and the view
+      // timeout (bft, 10 s) as they start out.
+      std::chrono::milliseconds _missing_record_wait = std::chrono::seconds(30);
 
       producer_state _state = producer_state::unknown;
       // Counts the total number of times block production has been stopped.
@@ -616,7 +633,114 @@ namespace psibase::net
                 }
              });
          current_term = chain().get_head()->term;
+         // Before set_producers, which can already send a view change
+         load_consensus_record();
          consensus().set_producers(chain().getProducers());
+      }
+
+      // Opens the file that holds what this node's producers have promised.
+      // Call it before load_producers. Throws if there is a file and it
+      // cannot be read back: a producer that does not know what it signed
+      // must not sign.
+      void open_consensus_record(std::filesystem::path file)
+      {
+         _consensus_record = std::make_unique<ConsensusRecordStore>(std::move(file));
+      }
+
+      // The ends of the chains through the consensus mixins (cft, bft)
+      void fill_consensus_record(ConsensusRecord&) {}
+      void restore_consensus_record(const ConsensusRecord&) {}
+
+      // Reads back the record of `self` and applies it.
+      //
+      // A producer name without a record:
+      // - The chain is empty (the node starts with the chain, or will get
+      //   it from its peers): this producer has signed nothing. That is
+      //   recorded at once, so that every later start finds a record.
+      // - The chain exists: this is a node that ran before records were
+      //   kept, a node that was given its producer name after it had
+      //   synced, or a node whose record was lost (a restored backup, a
+      //   deleted file). They cannot be told apart, and the last one may
+      //   have signed things it no longer knows. Nothing makes that safe;
+      //   what is done is to sign nothing for _missing_record_wait, so that
+      //   a vote or a prepare it gave just before it stopped has been
+      //   counted or has timed out before it signs again. Whether such a
+      //   producer should rather stay silent until its operator says so is
+      //   a decision for the operator of the network (see the notes).
+      void load_consensus_record()
+      {
+         _saved_record.reset();
+         _abstain_until.reset();
+         if (!_consensus_record || self == null_producer)
+            return;
+         if (auto* record = _consensus_record->find(self))
+         {
+            _saved_record = *record;
+            if (record->term > current_term)
+            {
+               current_term = record->term;
+               chain().setTerm(current_term);
+            }
+            consensus().restore_consensus_record(*record);
+            PSIBASE_LOG(logger, info)
+                << "Restored consensus record of " << self.str() << ": term=" << record->term
+                << " voted for=" << record->votedFor.str()
+                << " confirmed=" << loggers::to_string(record->bestConfirm.id)
+                << " prepared=" << loggers::to_string(record->bestPrepared.id);
+         }
+         else if (chain().get_head_state()->blockId() == Checksum256{})
+         {
+            PSIBASE_LOG(logger, info) << "New consensus record for " << self.str();
+            save_consensus_record();
+         }
+         else
+         {
+            _abstain_until = Timer::clock_type::now() + _missing_record_wait;
+            PSIBASE_LOG(logger, warning)
+                << "No consensus record for " << self.str()
+                << " on an existing chain: what it signed before, if anything, is not known. "
+                   "It signs nothing for "
+                << _missing_record_wait.count() / 1000 << " s";
+         }
+      }
+
+      // Makes what this producer is about to sign durable. Every place
+      // that signs a consensus message calls this first and sends nothing
+      // if it returns false. It writes (and syncs) only when something has
+      // changed since the last write, so the messages of one decision cost
+      // one sync, and a repeated message none.
+      bool save_consensus_record()
+      {
+         if (!_consensus_record || self == null_producer)
+            return true;
+         if (_abstain_until)
+         {
+            if (Timer::clock_type::now() < *_abstain_until)
+               return false;
+            _abstain_until.reset();
+            PSIBASE_LOG(logger, info) << "Starting a consensus record for " << self.str();
+         }
+         ConsensusRecord record{.producer = self, .term = current_term};
+         consensus().fill_consensus_record(record);
+         if (_saved_record)
+         {
+            // Nothing recorded is ever taken back
+            record.term = std::max(record.term, _saved_record->term);
+            if (*_saved_record == record)
+               return true;
+         }
+         try
+         {
+            _consensus_record->store(record);
+            _saved_record = std::move(record);
+            return true;
+         }
+         catch (std::exception& e)
+         {
+            PSIBASE_LOG(logger, error)
+                << "Cannot record consensus state, nothing is signed: " << e.what();
+            return false;
+         }
       }
       bool is_sole_producer() const
       {
@@ -654,6 +778,11 @@ namespace psibase::net
             // may not be initialized yet.
             if (active_producers[0])
             {
+               // The promises of the new name, if it has produced before.
+               // (Those of the old name are in the file already. What is
+               // in memory stays: it is this node's, and keeping it can
+               // only make the node sign less.)
+               load_consensus_record();
                // Re-evaluates producer state
                // This may leave the leader running even if it changed names.
                // I believe that this is safe because the fact that it's

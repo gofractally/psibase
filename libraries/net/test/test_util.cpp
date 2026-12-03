@@ -261,6 +261,22 @@ TestBlock makeBlock(const BlockArg&     info,
    return makeBlock(info.info, info.state, producer, view, {}, irreversible.blockNum, irreversible);
 }
 
+TestBlock makeSibling(const TestBlock& block)
+{
+   auto id = block.id();
+   for (int i = 1; i < 1000; ++i)
+   {
+      SignedBlock copy = block.block.block->unpack();
+      // The time is not what makes a block valid here, and it is the one
+      // field that nothing else depends on.
+      copy.block.header.time = copy.block.header.time + psibase::MicroSeconds(i);
+      TestBlock result{BlockMessage{copy}, block.state};
+      if (result.id() > id)
+         return result;
+   }
+   throw std::runtime_error("no sibling with a greater id");
+}
+
 std::vector<ProducerConfirm> makeProducerConfirms(const std::vector<std::string_view>& names)
 {
    std::vector<ProducerConfirm> result;
