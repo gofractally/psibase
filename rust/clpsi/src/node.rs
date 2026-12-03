@@ -63,6 +63,41 @@ pub struct Pushed {
     pub stamp: Option<psibase_client_plugin::stamp::Stamp>,
 }
 
+/// How a push was answered.
+pub enum PushReply {
+    /// The node looked at the transaction: its trace says what became of it.
+    Answered(Pushed),
+    /// The node did NOT look at it, and says so in these words: it was
+    /// pushed for a block (`after`) the node's head did not reach in the
+    /// node's time, or is too far from, or the node holds nothing for
+    /// this request. Nothing was run and nothing is applied.
+    NotTried(String),
+}
+
+/// Where a transaction is pushed: answered when applied; and, with
+/// `after`, tried by the node only at that block or later.
+pub fn push_path(after: Option<u32>) -> String {
+    match after {
+        Some(block) => format!("/push_transaction?wait_for=applied&after={block}"),
+        None => "/push_transaction?wait_for=applied".to_string(),
+    }
+}
+
+/// What the node says when it did not try a transaction pushed with
+/// `after`: 409, or any refusal whose text begins "Not tried" (401: no
+/// account's session came with the push; too large to hold). The node's
+/// own words, or words for a 409 that has none.
+pub fn not_tried(status: u16, text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.starts_with("Not tried") {
+        return Some(text.to_string());
+    }
+    (status == 409).then(|| match text.is_empty() {
+        true => "Not tried: the node did not say why (409)".to_string(),
+        false => format!("Not tried: {text}"),
+    })
+}
+
 #[derive(Deserialize)]
 struct LoginReply {
     access_token: String,
@@ -272,7 +307,14 @@ impl Node {
 
     /// Pushes a signed transaction and returns its trace once it is applied,
     /// with what the reply's headers say of blocks (see `Pushed`).
-    pub async fn push(&self, signed: Vec<u8>) -> Result<Pushed> {
+    ///
+    /// `after`: the block this client's state is of. The NODE then holds
+    /// the transaction, untried, until its head is at that block or later
+    /// (gofractally/psibase#2368), so a transaction that depends on what
+    /// this client has already seen is not trial-run against an older
+    /// head. A node that does not get there in time says so
+    /// (`PushReply::NotTried`): nothing was looked at, nothing is applied.
+    pub async fn push(&self, signed: Vec<u8>, after: Option<u32>) -> Result<PushReply> {
         let request = self
             .client
             // `wait_for=applied`: answered at once, with the failure of the
@@ -280,14 +322,18 @@ impl Node {
             // it the node waits for "final", and answers a FAILED
             // transaction only when it has expired.) Whether it stays
             // applied is what the plugin's events and blocks say.
-            .post(self.url("transact", "/push_transaction?wait_for=applied")?)
+            .post(self.url("transact", &push_path(after))?)
             .header("Content-Type", "application/octet-stream")
             .header("Accept", "application/octet-stream")
             .body(signed);
         let reply = self.authorized(request).send().await?;
         let status = reply.status();
         if !status.is_success() {
-            bail!("the node refused the transaction ({status}): {}", reply.text().await.unwrap_or_default());
+            let text = reply.text().await.unwrap_or_default();
+            if let Some(words) = not_tried(status.as_u16(), &text) {
+                return Ok(PushReply::NotTried(words));
+            }
+            bail!("the node refused the transaction ({status}): {text}");
         }
         let json = reply.headers().get("Content-Type").map_or(false, |ty| ty == "application/json");
         let (in_block, stamp) = (in_block_of(reply.headers()), stamp_of(reply.headers()));
@@ -296,7 +342,13 @@ impl Node {
             true => serde_json::from_slice(&body)?,
             false => psio::from_pssz::<TransactionTrace>(&body).map_err(|e| anyhow!("the transaction's trace: {e}"))?,
         };
-        Ok(Pushed { trace, in_block, stamp })
+        Ok(PushReply::Answered(Pushed { trace, in_block, stamp }))
+    }
+
+    /// Whether this client has an account's session at the node (a
+    /// token): only for one does a node hold a transaction (`after`).
+    pub fn has_session(&self) -> bool {
+        self.token.is_some()
     }
 
     /// Opens the event socket (service `x-events`, path `/subscribe`).
@@ -391,5 +443,90 @@ mod tests {
         assert_eq!(in_block_of(&headers(&[])), None);
         assert_eq!(in_block_of(&headers(&[("psibase-in-block", "soon")])), None);
         assert!(stamp_of(&headers(&[])).is_none());
+    }
+
+    #[test]
+    fn a_push_names_the_block_it_is_to_be_tried_after_only_when_there_is_one() {
+        assert_eq!(push_path(None), "/push_transaction?wait_for=applied");
+        assert_eq!(push_path(Some(58)), "/push_transaction?wait_for=applied&after=58");
+    }
+
+    #[test]
+    fn not_tried_is_the_nodes_own_word() {
+        // 409 with the node's sentence: its words, once.
+        let said = "Not tried: the transaction asked to be tried at or after block 70, and this node's head is at block 68 after 3 s";
+        assert_eq!(not_tried(409, said).as_deref(), Some(said));
+        // 401 for a push with `after` and no account's session.
+        assert!(not_tried(401, "Not tried: the transaction asked to be tried at or after block 70, which is above this node's head").is_some());
+        // A 409 in other words, or none, is still "not tried".
+        assert_eq!(not_tried(409, "busy").as_deref(), Some("Not tried: busy"));
+        assert!(not_tried(409, "").unwrap().starts_with("Not tried"));
+        // Any other refusal is not: it is reported as it always was.
+        assert_eq!(not_tried(401, "the token has expired"), None);
+        assert_eq!(not_tried(500, "transaction has expired"), None);
+        assert_eq!(not_tried(400, "The after parameter of push_transaction is a block number."), None);
+    }
+
+    /// A node that answers every push with `status` and `body`, and keeps
+    /// the request line of each: how often it was pushed to, and where.
+    async fn node_answering(status: &'static str, body: &'static str) -> (Node, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let lines = seen.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { return };
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 4096];
+                // The head, then as many bytes as it says the body has.
+                loop {
+                    let n = socket.read(&mut buffer).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&buffer[..n]);
+                    let text = String::from_utf8_lossy(&request).to_string();
+                    if let Some(end) = text.find("\r\n\r\n") {
+                        let length: usize = text[..end]
+                            .lines()
+                            .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse().unwrap_or(0)))
+                            .unwrap_or(0);
+                        if request.len() >= end + 4 + length {
+                            break;
+                        }
+                    }
+                }
+                let text = String::from_utf8_lossy(&request).to_string();
+                lines.lock().unwrap().push(text.lines().next().unwrap_or_default().to_string());
+                let reply = format!("HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = socket.write_all(reply.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+        (Node::new(&format!("http://psibase.localhost:{port}/"), None, None, false).unwrap(), seen)
+    }
+
+    #[tokio::test]
+    async fn a_push_the_node_did_not_try_is_said_in_its_words_and_sent_once() {
+        let said = "Not tried: the transaction asked to be tried at or after block 70, and this node's head is at block 68 after 3 s";
+        let (node, seen) = node_answering("409 Conflict", said).await;
+        match node.push(vec![1, 2, 3], Some(70)).await.unwrap() {
+            PushReply::NotTried(words) => assert_eq!(words, said),
+            PushReply::Answered(_) => panic!("a 409 is not an answer about the transaction"),
+        }
+        assert_eq!(*seen.lock().unwrap(), ["POST /push_transaction?wait_for=applied&after=70 HTTP/1.1"]);
+    }
+
+    #[tokio::test]
+    async fn a_push_with_no_block_to_wait_for_names_none_and_a_refusal_stays_a_refusal() {
+        let (node, seen) = node_answering("500 Internal Server Error", "transaction has expired").await;
+        let error = match node.push(vec![1, 2, 3], None).await {
+            Err(error) => format!("{error:#}"),
+            Ok(_) => panic!("a 500 is an error"),
+        };
+        assert!(error.contains("transaction has expired"), "{error}");
+        assert_eq!(*seen.lock().unwrap(), ["POST /push_transaction?wait_for=applied HTTP/1.1"]);
     }
 }
