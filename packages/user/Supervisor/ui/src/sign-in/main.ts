@@ -803,6 +803,18 @@ interface HandOver {
 }
 
 /**
+ * The vault's own page gave the app's pages nothing (the visitor said no, or
+ * nobody was there to ask): NOBODY IS SIGNED IN TO THE APP. On the way to
+ * the vault's page the account was signed in to the app for the plugins
+ * (`enterApp`), which gives the app's host its session at once; left so, the
+ * node took the visitor for the account on a page whose own frames, having
+ * no key, said nobody was signed in. So it is taken back.
+ */
+const undoLogin = async () => {
+    await logoutFor(destination.app).catch((e) => console.warn(e));
+};
+
+/**
  * At page load: back from the vault's own page (`vg=1`). The marks and the
  * fragment are taken out of the address; if this tab was on its way into
  * this app a moment ago, the session is handed over now, with the sealed
@@ -828,6 +840,7 @@ const resumeHandOver = async (): Promise<boolean> => {
         // nothing was asked or given, and the visitor goes back to the page they opened.
         window.sessionStorage.removeItem(BOUNCE_KEY);
         window.sessionStorage.removeItem(QUIET_KEY);
+        await undoLogin();
         window.location.replace(`${await resolveAppOrigin(destination.app)}${destination.path}`);
         return true;
     }
@@ -836,6 +849,7 @@ const resumeHandOver = async (): Promise<boolean> => {
         // page could not): nobody is signed in to the app. The accounts are
         // shown, to choose again or not.
         window.sessionStorage.removeItem(BOUNCE_KEY);
+        await undoLogin();
         go("account");
         return true;
     }
