@@ -248,7 +248,9 @@ pub struct Entered {
 /// Who, where, and as of when.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Summary {
-    /// Empty: nobody is signed in (public reads work).
+    /// Empty: nobody is signed in (public reads work), or the caller is
+    /// not this app's own view (who is signed in is not said to another
+    /// app).
     pub user: String,
     /// The market the plugin holds a book of; 0 for none.
     pub market: u64,
@@ -459,7 +461,10 @@ interface! {
         fn process(market: u64) -> Receipt;
         /// What a ticket would do: its figures, or why it cannot be sent.
         /// Nothing is sent and nothing is asked of the node that the
-        /// plugin already holds.
+        /// plugin already holds. For this app's own view it is read
+        /// against the user's balance and positions; for any other
+        /// caller it is the same answer whoever is signed in and whatever
+        /// they hold (the market's figures only).
         fn estimate(draft: Draft) -> Estimate;
         /// Sends a ticket: the command its kind names, with the figures
         /// `estimate` showed. Fails with the estimate's problem.
