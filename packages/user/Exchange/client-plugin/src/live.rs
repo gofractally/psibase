@@ -168,6 +168,15 @@ async fn apply(market: u64, block: u32, bodies: &[Vec<u8>]) -> Result<()> {
             Event::Liquidated(e) => executed |= e.market == market,
             Event::StopTraded(e) => executed |= e.market == market,
             Event::FundsMoved(e) => funds.extend(funds_moved(e, block).await?),
+            // The user's own record (it is sent to nobody else): the new
+            // row of their history, whole. (Its number among the stored
+            // events is not in what is streamed: it has no cursor, and
+            // needs none, being newer than every row that was read.)
+            Event::Activity(e) => {
+                let details = crate::market_of(e.market).await?;
+                let raw = logic::RawActivity { id: String::new(), kind: e.kind, side: e.side, price: e.price, amount: e.amount, other: e.other, item: e.item, time: e.time, block };
+                emit().history_added(logic::history_row(&details, &raw));
+            }
             _ => {}
         }
     }
@@ -211,6 +220,9 @@ async fn follow(market: u64, epoch: u64) -> Result<String> {
             Ok(update) => update,
             Err(error) => return Ok(error.kind().to_string()),
         };
+        // Every block is told, with or without events of it: what is
+        // held is as of this one.
+        crate::heard(update.block, true);
         match &update.answer {
             Some(answer) => {
                 let text = std::str::from_utf8(answer).map_err(|_| pcp::Error::new("the exchange's answer is not text"))?;

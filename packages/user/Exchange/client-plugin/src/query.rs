@@ -50,6 +50,35 @@ pub fn open(market: u64, rows: u32) -> String {
     )
 }
 
+/// The user's history at the exchange, the newest first; `market` 0: of
+/// every market.
+pub fn history(user: &str, market: u64, reach: &Reach) -> Result<String, String> {
+    if user.is_empty() || !user.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
+        return Err("not an account".to_string());
+    }
+    let of = if market == 0 { String::new() } else { format!(", market:{market}") };
+    Ok(format!(
+        r#"query{{history(user:"{user}"{of}, first:{}{}){{edges{{cursor node{{eventId market kind side price amount other item time blockNum}}}} {PAGE_INFO}}}}}"#,
+        reach.first,
+        after(reach.after)?
+    ))
+}
+
+/// A history row of an answer.
+pub fn activity_of(v: &Value) -> logic::RawActivity {
+    logic::RawActivity {
+        id: v["eventId"].as_str().map(str::to_string).unwrap_or_else(|| n64(&v["eventId"]).to_string()),
+        kind: n64(&v["kind"]) as u8,
+        side: v["side"] == true,
+        price: n64(&v["price"]),
+        amount: n64(&v["amount"]),
+        other: n64(&v["other"]),
+        item: n64(&v["item"]),
+        time: n64(&v["time"]),
+        block: n64(&v["blockNum"]) as u32,
+    }
+}
+
 /// The first rows of the list of markets, and `open`'s fields for one
 /// market: one query, one block.
 pub fn enter(market: u64, rows: u32, first: u32) -> String {

@@ -17,7 +17,7 @@
 import * as lib from '/common/common-lib.js';
 import { decimal, timesStep, typed, u64, safeText as esc } from './amounts.js';
 import { bars, candleTimeLabel, chartWindow, depthBounds, CANDLE_INTERVALS, CANDLE_ZOOMS } from './charts.js';
-import { initialMarket, marketUrl, moveFunds, walletPage } from './links.js';
+import { account, accountRoute, accountText, initialMarket, livenessLine, marketUrl, moveFunds, thisApp, viewUrl, walletAccount, walletPage } from './links.js';
 
 const exchange = lib.clientPlugin();
 const $ = selector => document.querySelector(selector);
@@ -32,7 +32,8 @@ const state = {
   book: { true: side(), false: side() }, trades: [], tradesFor: null, candles: new Map(),
   own: ownLists(), funds: new Map(), reserved: new Map(), tokens: new Map(), extraAssets: new Set(),
   fundsToken: null, accountTab: 'assets', collect: null, positions: { rows: [], more: null, read: false, loading: false, scope: '' },
-  epoch: 0, hostState: null,
+  epoch: 0, hostState: null, view: 'trade',
+  history: { rows: [], more: null, read: false, loading: false, scope: null }, liveness: null, heardAt: 0,
 };
 let toastTimer, previousDepth = new Map(), previousChartSignature = '', previousTapeSignature = '';
 const key = v => String(v ?? '');
@@ -75,12 +76,14 @@ async function readSession() {
 function leaveFor(url) { rememberDraft(); location.href = url; }
 function signIn() { leaveFor(lib.signInUrls.connect()); }
 function renderAccount() {
-  $('#account-name').textContent = state.user ? `@${state.user}` : 'Sign in';
-  $('#account-identity').textContent = state.user ? `@${state.user}` : 'Your Psibase account';
-  $('#balance-account').textContent = state.user ? `@${state.user}` : 'Sign in';
+  $('#account-name').innerHTML = state.user ? account(state.user) : 'Sign in';
+  $('#account-identity').innerHTML = state.user ? account(state.user) : 'Your Psibase account';
+  $('#balance-account').innerHTML = state.user ? account(state.user) : 'Sign in';
+  $('#account-view-app').innerHTML = $('#account-view-app2').innerHTML = account(thisApp(), { app: true });
+  $('#account-view-user').innerHTML = state.user ? account(state.user) : 'you';
   $('#logout').hidden = !state.user;
   $('#connect-account').textContent = state.user ? 'Connect another' : 'Sign in';
-  $('#account').innerHTML = state.accounts.map(account => `<option value="${esc(account)}">@${esc(account)}</option>`).join('') || '<option value="">No account connected</option>';
+  $('#account').innerHTML = state.accounts.map(name => `<option value="${esc(name)}">${esc(accountText(name))}</option>`).join('') || '<option value="">No account connected</option>';
   $('#account').value = state.user || '';
   for (const [id, path] of [['#wallet-link', '/'], ['#wallet-history-link', '/history'], ['#wallet-settings-link', '/settings']]) $(id).href = walletPage(path);
   renderRecentActions();
@@ -217,6 +220,7 @@ async function readFunds(only = null) {
     for (const row of got.value) { state.funds.set(key(row.token.id), row); state.tokens.set(key(row.token.id), row.token); }
   }
   if ($('#account-dialog').open && state.accountTab === 'assets') renderBalances();
+  if (state.view === 'account') renderAccountView();
   if (['deposit', 'withdraw'].includes(state.ticket)) updateFundsTicket(); else updateEstimates();
 }
 // The user's WALLET balance is the wallet's to tell (with the user's
@@ -680,6 +684,64 @@ function reviewPositions(kind, filter = key(state.market)) {
   $('#position-kind').value = kind; $('#position-market').value = kind === 'stops' ? '' : filter;
   $('#account-dialog').showModal(); selectAccountTab('positions');
 }
+// ---- "your account at this app" (/account): the trading balances and the history
+function renderAccountView() {
+  const asked = accountRoute(location.pathname, location.search)?.token;
+  if (asked && !state.tokens.has(asked)) state.extraAssets.add(asked);
+  const ids = assetTokens();
+  $('#account-balances').innerHTML = !state.user ? '<tr><td colspan="5">Sign in to see what the exchange holds for you.</td></tr>' : ids.map(id => {
+    const t = token(id), held = state.funds.get(key(id)), reserved = state.reserved.get(key(id));
+    return `<tr data-account-token="${esc(id)}"${asked === key(id) ? ' class="asked-for"' : ''}><td><div class="asset-name">${coin(t)}<div><strong>${esc(t.symbol)}</strong><small>Token #${esc(id)}</small></div></div></td><td>${held ? esc(held.held_text) : '—'}</td><td class="committed-amount">${reserved ? esc(reserved.text) + (reserved.more ? '+' : '') : '—'}</td><td><a data-wallet-account href="${esc(walletAccount(id))}">this account in your wallet ↗</a></td><td><div class="balance-buttons"><button class="button ghost" data-funds="deposit" data-token="${esc(id)}">Deposit</button><button class="button ghost" data-funds="withdraw" data-token="${esc(id)}">Withdraw</button></div></td></tr>`;
+  }).join('') || '<tr><td colspan="5">No trading balance yet: open a market, then deposit.</td></tr>';
+  $('#account-balances-note').innerHTML = `${account(thisApp(), { app: true })} holds these for you in the token ledger ${account('tokens2', { app: true })}, which is your wallet. Reserved is of the open market${live() ? ` (${esc(live().pair)})` : ''}.`;
+  renderHistory();
+}
+const historyScope = () => `${state.user || ''}:${$('#history-market').value === 'open' ? key(state.market) : ''}`;
+async function readHistory(more = false) {
+  if (!state.user) return;
+  const view = state.history, scope = historyScope();
+  if (!more || view.scope !== scope) Object.assign(view, { rows: [], more: null, read: false, scope });
+  if (view.loading) return;
+  view.loading = true; renderHistory();
+  const got = await exchange.attempt('history', { market: u64(scope.split(':')[1] || 0), page: first(100, more ? view.more : null) });
+  view.loading = false;
+  if (scope !== historyScope()) return;
+  if (got.ok) {
+    // (A row that arrived by its event while this was read is on top already and has no cursor: it is not added twice.)
+    const have = new Set(view.rows.map(r => r.id).filter(Boolean));
+    view.rows.push(...got.value.edges.map(e => e.node).filter(r => !have.has(r.id)));
+    view.more = got.value.pageInfo.hasNextPage ? got.value.pageInfo.endCursor : null; view.read = true;
+  } else toast(got.error.message, 'error');
+  renderHistory();
+}
+// A new row of the user's history, whole, as it happens: put on top; nothing is read again.
+function historyAdded(row) {
+  const view = state.history, market = view.scope?.split(':')[1];
+  if (!view.read || view.scope !== historyScope() || (market && key(row.market) !== market)) return;
+  view.rows.unshift({ ...row, fresh: true });
+  renderHistory();
+}
+function renderHistory() {
+  const view = state.history;
+  $('#history-rows').innerHTML = view.rows.map(r => `<tr${r.fresh ? ' class="fresh-row"' : ''} data-kind="${esc(r.kind)}"><td>${esc(r.when)}</td><td>${esc(r.pair)}</td><td><strong>${esc(r.title)}</strong>${r.role ? `<span class="role">${esc(r.role)}</span>` : ''}${r.note ? `<small>${esc(r.note)}</small>` : ''}</td><td>${esc(r.price) || '—'}</td><td>${esc(r.paid) || '—'}</td><td>${esc(r.received) || '—'}</td><td>${r.block ? esc(r.block) : '—'}</td></tr>`).join('')
+    || `<tr><td colspan="7">${!state.user ? 'Sign in to see your history.' : view.loading ? 'Reading…' : view.read ? 'Nothing yet: your trades, orders and the rest appear here as you make them.' : ''}</td></tr>`;
+  $('#more-history').hidden = !view.more;
+  $('#history-note').textContent = view.read ? `${view.rows.length} shown${view.more ? ', older ones below' : ''}.` : '';
+}
+
+// ---- is news of the chain arriving (the footer's line)
+// The plugin says what it heard; the age counts up by this page's clock.
+async function readLiveness() {
+  const got = await exchange.attempt('liveness', {});
+  if (got.ok) { state.liveness = got.value; state.heardAt = Date.now() - Number(got.value.quiet_ms ?? 0); }
+  drawLiveness();
+}
+function drawLiveness() {
+  const line = livenessLine(state.liveness, state.heardAt ? Date.now() - state.heardAt : 0), el = $('#liveness');
+  if (el.textContent !== line.text) el.textContent = line.text;
+  el.className = `liveness ${line.state}`; el.dataset.state = line.state; el.dataset.head = state.liveness?.head ?? '';
+}
+
 function selectAccountTab(tab) {
   state.accountTab = tab;
   for (const name of ['assets', 'positions', 'history', 'security']) $(`#account-${name}`).hidden = name !== tab;
@@ -694,8 +756,12 @@ function renderRecentActions() {
 }
 
 // ---- moving about
-function setView(view) {
-  for (const name of ['trade', 'lend', 'markets']) $(`#${name}-view`).hidden = name !== view;
+function setView(view, { address = true } = {}) {
+  state.view = view;
+  for (const name of ['trade', 'lend', 'markets', 'account']) $(`#${name}-view`).hidden = name !== view;
+  // The account view has an address of its own (/account), which the wallet links to.
+  if (address && (view === 'account') !== !!accountRoute(location.pathname, location.search)) history.pushState(null, '', viewUrl(location.href, view));
+  if (view === 'account') { renderAccountView(); readFunds(); if (!state.history.read || state.history.scope !== historyScope()) readHistory(); }
   document.querySelectorAll('[data-view]').forEach(button => button.classList.toggle('active', button.dataset.view === view));
   if (view === 'trade' && live()) { previousChartSignature = ''; renderChart(); if (state.bookView === 'trades') readTrades(); if (state.chart === 'price') readCandles(); }
 }
@@ -774,6 +840,9 @@ async function readEverything() {
   if (!state.market) render();
   $('#ticket-content').dataset.ready = ''; renderTicket();
   restoreDraft();
+  Object.assign(state.history, { rows: [], more: null, read: false, scope: null });
+  if (accountRoute(location.pathname, location.search)) setView('account', { address: false });
+  readLiveness();
 }
 async function initialize() {
   try { const recent = JSON.parse(localStorage.getItem('relay-recent-actions') || '[]'); state.activity = Array.isArray(recent) ? recent.filter(a => typeof a.label === 'string' && typeof a.account === 'string' && Number.isFinite(Date.parse(a.time))).slice(0, 100) : []; } catch {}
@@ -787,10 +856,17 @@ async function initialize() {
   });
   exchange.on('positions_changed', () => { readOwn(); if ($('#account-dialog').open && state.accountTab === 'positions' && state.positions.read) loadOwnPositions(); });
   exchange.on('funds_changed', () => { readFunds(); });
+  exchange.on('history_added', ({ row }) => historyAdded(row));
+  // News of the chain, as the host delivers it: no request is made for it.
+  exchange.on('head_changed', () => { readLiveness(); });
+  // The age on the footer's line counts up by this clock: a display clock, nothing is asked on it.
+  setInterval(drawLiveness, 1000);
+  window.addEventListener('popstate', () => setView(accountRoute(location.pathname, location.search) ? 'account' : 'trade', { address: false }));
   exchange.onState(drawHostState);
   exchange.onSession(() => { readEverything(); });
   exchange.onSessionChanged(() => { readSession(); });
   exchange.networkName().then(({ name }) => { if (name) $('#network-name').textContent = name.toUpperCase(); }).catch(() => {});
+  $('#network-link').href = `${location.protocol}//${location.host.split('.').slice(1).join('.')}/`;
   // Back from the wallet: its `status` proves nothing and is not shown as
   // a result; the trading balances are read again and say what the chain says.
   const came = new URL(location.href), status = came.searchParams.get('status');
@@ -802,7 +878,7 @@ async function initialize() {
 $('#account-button').addEventListener('click', () => { if (!state.user) { signIn(); return; } renderAccount(); $('#account-dialog').showModal(); selectAccountTab(state.accountTab); });
 $('#connect-account').addEventListener('click', () => signIn());
 $('#logout').addEventListener('click', () => { location.href = lib.signInUrls.logOut(); });
-$('#account').addEventListener('change', () => { const account = $('#account').value; if (account && account !== state.user) leaveFor(lib.signInUrls.switchTo(account)); });
+$('#account').addEventListener('change', () => { const chosen = $('#account').value; if (chosen && chosen !== state.user) leaveFor(lib.signInUrls.switchTo(chosen)); });
 // Coming back to the tab (from the wallet, or the sign-in page in another
 // tab) is the user's act, not a timer: who is signed in and the trading
 // balances are asked again, since a transfer made elsewhere is told to nobody.
@@ -816,7 +892,9 @@ document.addEventListener('click', async event => {
   if (d.reviewPositions) { reviewPositions(d.reviewPositions); return; }
   if (button.id === 'collect') { await collect(); return; }
   if ('connect' in d) { signIn(); return; }
-  if ('accountClose' in d) { $('#account-dialog').close(); return; }
+  if ('accountClose' in d) { $('#account-dialog').close(); if (!d.view) return; }
+  if (button.id === 'more-history') { await readHistory(true); return; }
+  if (button.id === 'refresh-account') { await readFunds(); await readHistory(); return; }
   if (d.accountTab) { selectAccountTab(d.accountTab); return; }
   if (d.view) { setView(d.view); if (d.view === 'markets' && !state.catalogRead) loadMarkets(); }
   if (d.zoom) { state.depthRange = Math.max(.05, Math.min(25, state.depthRange * (d.zoom === 'in' ? .5 : 2))); $('#depth-range').value = String(state.depthRange); renderChart(); }

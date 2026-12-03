@@ -373,6 +373,88 @@ pub struct Estimate {
     pub action: String,
 }
 
+/// One row of the user's history at the exchange: one thing they did
+/// here, as the service recorded it (its stored `activity` event), with
+/// the texts a view shows. What a row's kind is: `exchange-core`'s
+/// `events::activity`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct HistoryRow {
+    /// The stored event's number: the row's cursor. Newer rows have
+    /// greater ones.
+    pub id: String,
+    pub market: u64,
+    /// `BASE/QUOTE`.
+    pub pair: String,
+    pub kind: u8,
+    /// What was done, in a few words: `Bought`, `Limit sell placed`.
+    pub title: String,
+    /// An execution of the user's: as a taker (a market order, the part
+    /// of a limit order that crossed, a stop that triggered) or as a
+    /// maker (the fills of a resting order, recorded when their proceeds
+    /// are collected).
+    pub trade: bool,
+    /// `taker`, `maker`, or empty for a row that is not an execution.
+    pub role: String,
+    /// The price: an execution's average, an order's limit, a stop's
+    /// trigger, a loan's liquidation price; empty where there is none.
+    pub price: String,
+    /// What left the trading balance and what came into it, each with its
+    /// token (two tokens joined by ` + `); empty for nothing.
+    pub paid: String,
+    pub received: String,
+    /// What else there is to say; may be empty.
+    pub note: String,
+    /// The block's time: seconds since 1970, and `YYYY-MM-DD HH:MM:SS` (UTC).
+    pub time: u64,
+    pub when: String,
+    /// 0 where the node no longer says.
+    pub block: u32,
+}
+
+/// One of the escrow types the exchange holds funds under in the token
+/// ledger, for whoever shows them (the wallet).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct AccountKind {
+    pub kind: u8,
+    /// What an account of this type is called.
+    pub name: String,
+    /// False for a type that is never a user's: the exchange's own.
+    pub users: bool,
+    pub about: String,
+}
+
+/// Whether news of the chain is arriving. Every figure is from what the
+/// host delivered (the subscription's block notices, the blocks answers
+/// and receipts were of): nothing is asked of the node for this.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Liveness {
+    /// The highest block heard of; 0: none yet.
+    pub head: u32,
+    /// The block what the plugin holds is as of: the last block the
+    /// subscription delivered (with or without events of it).
+    pub block: u32,
+    /// How long ago the node was last heard from (a block notice or an
+    /// answer), in milliseconds, when this was answered.
+    pub quiet_ms: u64,
+    /// When it was last heard from: `HH:MM:SS` (UTC) by this device's
+    /// clock. NOT the block's own time, which no notice carries.
+    pub heard: String,
+    /// `fresh`, `behind` (what is held is more than a few blocks below
+    /// the head heard of), `stalled` (nothing heard for longer than
+    /// `stall_ms`), or `off` (nothing is followed: no market is open, or
+    /// nobody is signed in).
+    pub state: String,
+    /// The subscription is answered and has not ended. False with
+    /// `stalled`: this connection's stream ended and is being asked for
+    /// again; true with `stalled`: the stream is open and silent (the
+    /// chain stopped, or the connection hangs: the two look the same
+    /// from here).
+    pub live: bool,
+    pub stall_ms: u64,
+    /// How many blocks behind the head is `behind`.
+    pub behind_blocks: u32,
+}
+
 interface! {
     pub trait Api = "exchange" {
         fn login(user: String, service: String, chain: String);
@@ -488,6 +570,20 @@ interface! {
         /// does it by itself; a deposit made in the wallet's own page needs
         /// it made first.
         fn offer(token: u32) -> Receipt;
+        /// What the user did at the exchange, the newest first: their
+        /// executions as a taker and as a maker, orders, stops, lending,
+        /// loans, liquidity. `market` 0: in every market. Forward only
+        /// (`first`, at most 100; older with `after`). For this app's own
+        /// view. A new row is told by `history_added`, whole: a view puts
+        /// it on top and reads nothing again. (Deposits and withdrawals
+        /// are the user's own transfers in the wallet and are in the
+        /// wallet's history: the exchange is not told of them.)
+        fn history(market: u64, page: Page) -> Connection<HistoryRow>;
+        /// The escrow types the exchange holds funds under, named: for
+        /// any caller (it says nothing of anybody).
+        fn account_kinds() -> Vec<AccountKind>;
+        /// Whether news of the chain is arriving, from what was heard.
+        fn liveness() -> Liveness;
     }
 }
 
@@ -507,6 +603,12 @@ pub mod events {
             fn positions_changed();
             /// A trading balance the plugin holds changed.
             fn funds_changed(token: u32);
+            /// The user did something at the exchange: the new row of
+            /// their history, whole. Sent to this app's own views.
+            fn history_added(row: crate::HistoryRow);
+            /// News of the chain: a block was heard of (`liveness` says
+            /// which), or news stopped (`stalled` true) or came back.
+            fn head_changed(head: u32, stalled: bool);
         }
     }
 }

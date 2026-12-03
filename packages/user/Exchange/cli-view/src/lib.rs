@@ -46,6 +46,8 @@ pub enum Tab {
 const TABS: [(Tab, &str, &str); 5] =
     [(Tab::Markets, "1", "Markets"), (Tab::Book, "2", "Book"), (Tab::Chart, "3", "Chart"), (Tab::Mine, "4", "Mine"), (Tab::Funds, "5", "Funds")];
 /// What is the user's own, as the fourth screen lists it.
+/// A page of the history screen.
+const HISTORY_ROWS: u32 = 50;
 const KINDS: [&str; 5] = ["Orders", "Stops", "Loans", "Lending", "Liquidity"];
 /// How many bars the chart shows at each zoom.
 const ZOOMS: [usize; 4] = [30, 60, 120, 200];
@@ -104,6 +106,101 @@ struct Desk {
     typing: Option<String>,
     message: String,
     failed: bool,
+    /// The user's history at the exchange, while it is on the screen
+    /// (Funds, `h`): its rows, the newest first, and the cursor of older ones.
+    history: Option<History>,
+    /// What the plugin last said of the news of the chain.
+    news: Option<api::Liveness>,
+}
+
+#[derive(Default)]
+struct History {
+    rows: Vec<api::HistoryRow>,
+    older: Option<String>,
+    /// The first row on the screen.
+    top: usize,
+}
+
+/// How many history rows a screen of this height shows (a row is two
+/// lines; the tabs, the headings, the keys, the message and the news line
+/// keep theirs).
+fn history_page(height: usize) -> usize {
+    (height.saturating_sub(12) / 2).max(1)
+}
+
+/// THE ONE PLACE an account's name is drawn in this view: `@name`, whole,
+/// in the colour kept for names. The `@` is the mark that does not depend
+/// on colour. Never applied to text somebody else wrote.
+pub(crate) fn account(name: &str) -> Span<'static> {
+    Span::styled(format!("@{name}"), Style::new().fg(Color::LightMagenta).add_modifier(Modifier::BOLD))
+}
+
+/// The footer's line: whether news of the chain is arriving. "Heard" is
+/// when this device was told of a block, not the block's own time. A view
+/// is drawn when something happens, so it says WHEN, and does not count.
+fn news(d: &Desk, out: &mut Drawing) {
+    let Some(l) = &d.news else {
+        out.line(Line::styled("  ○ no block heard of yet", dim()));
+        return;
+    };
+    let (mark, text, style) = match l.state.as_str() {
+        "stalled" => (
+            "✖",
+            format!(
+                "STALLED: no news for over {} s (last block {} heard {} UTC): {}",
+                l.stall_ms / 1000,
+                l.head,
+                l.heard,
+                if l.live { "the chain or this connection stopped" } else { "the stream ended; asking again" }
+            ),
+            Style::new().fg(RED).add_modifier(Modifier::BOLD),
+        ),
+        "behind" => ("▲", format!("BEHIND: data at block {}, head {} (heard {} UTC)", l.block, l.head, l.heard), Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
+        "fresh" => ("●", format!("head block {} heard {} UTC · data at block {}", l.head, l.heard, l.block), dim()),
+        _ => ("○", "not following the chain (no market is open, or nobody is signed in)".to_string(), dim()),
+    };
+    out.line(Line::styled(format!("  {mark} {text}"), style));
+}
+
+fn history(d: &Desk, view: &History, height: usize, out: &mut Drawing) {
+    let per = history_page(height);
+    out.line(Line::from(vec![Span::styled("  Your exchange history: what ", head()), account(&d.user), Span::styled(" did at ", head()), account(&host::service()), Span::styled(", newest first", head())]));
+    out.line(Line::styled("  Trades as a taker and as a maker, orders, stops, lending, loans, liquidity. Deposits and withdrawals are in your wallet's history.", dim()));
+    out.line(Line::styled(format!("  {:<20} {:<10} {:<30} {:>14} {:>9}", "Time (UTC)", "Market", "What", "Price", "Block"), dim()));
+    if view.rows.is_empty() {
+        out.line(Line::styled("  Nothing yet: your trades, orders and the rest appear here as you make them.", dim()));
+    }
+    for row in view.rows.iter().skip(view.top).take(per) {
+        let what = if row.role.is_empty() { row.title.clone() } else { format!("{} ({})", row.title, row.role) };
+        out.line(Line::from(format!(
+            "  {:<20} {:<10} {:<30} {:>14} {:>9}",
+            row.when,
+            row.pair,
+            what,
+            if row.price.is_empty() { "—" } else { row.price.as_str() },
+            if row.block == 0 { "—".to_string() } else { row.block.to_string() }
+        )));
+        // What moved, under it.
+        let moved = match (row.paid.is_empty(), row.received.is_empty()) {
+            (false, false) => format!("paid {} · received {}", row.paid, row.received),
+            (false, true) => format!("paid {}", row.paid),
+            (true, false) => format!("received {}", row.received),
+            (true, true) => String::new(),
+        };
+        if !moved.is_empty() {
+            out.line(Line::styled(format!("  {:<20} {moved}", ""), dim()));
+        }
+    }
+    out.line(Line::from(""));
+    let mut keys = Vec::new();
+    if view.top + per < view.rows.len() || view.older.is_some() {
+        keys.push(("o", "Older"));
+    }
+    if view.top > 0 {
+        keys.push(("u", "Newer"));
+    }
+    keys.push(("h", "Back to funds"));
+    actions(&keys, out);
 }
 
 thread_local! {
@@ -126,7 +223,7 @@ fn hint(tab: Tab) -> &'static str {
         Tab::Book => "b buy   s sell   x margin   a level: limit there   m more depth   r read again   Esc markets",
         Tab::Chart => "[ ] bar length   - + zoom   < older   > latest   b buy   s sell   r read again   Esc markets",
         Tab::Mine => "← → what   ↑↓ a row   its actions below   e collect everything   m more   Esc markets",
-        Tab::Funds => "d deposit   w withdraw   l lend   a add liquidity   x margin   e collect everything   Esc markets",
+        Tab::Funds => "d deposit   w withdraw   h your history   l lend   a add liquidity   x margin   e collect everything   Esc markets",
     }
 }
 
@@ -433,7 +530,7 @@ fn funds(d: &Desk, out: &mut Drawing) {
         out.line(Line::styled("  Sign in to see what the exchange holds for you.", dim()));
         return;
     }
-    out.line(Line::styled("  Your trading balances: what the exchange holds for you", head()));
+    out.line(Line::from(vec![Span::styled("  Your trading balances: what ", head()), account(&host::service()), Span::styled(" holds for ", head()), account(&d.user)]));
     out.line(Line::styled("  What the exchange pays (fills, proceeds, repaid collateral) lands here, not in your wallet: withdraw to move it.", dim()));
     if d.market.is_none() {
         out.line(Line::styled("  Open a market (1) to see its two tokens; a deposit or a withdrawal takes any token's number.", dim()));
@@ -442,7 +539,7 @@ fn funds(d: &Desk, out: &mut Drawing) {
         out.line(Line::from(format!("  {:<10} {:<34} as of block {}", held.token.symbol, if held.held_text.is_empty() { "0".to_string() } else { held.held_text.clone() }, held.block)));
     }
     out.line(Line::from(""));
-    actions(&[("d", "Deposit"), ("w", "Withdraw"), ("e", "Collect everything")], out);
+    actions(&[("d", "Deposit"), ("w", "Withdraw"), ("e", "Collect everything"), ("h", "Your history")], out);
     let Some(market) = &d.market else { return };
     out.line(Line::from(""));
     out.line(Line::styled(format!("  {}   {}", market.pair, market.mode), head()));
@@ -468,10 +565,14 @@ fn redraw() {
             (None, Tab::Book) => book(d, rows as usize, &mut out),
             (None, Tab::Chart) => bars(d, cols as usize, rows as usize, &mut out),
             (None, Tab::Mine) => mine(d, cols as usize, &mut out),
-            (None, Tab::Funds) => funds(d, &mut out),
+            (None, Tab::Funds) => match &d.history {
+                Some(view) => history(d, view, rows as usize, &mut out),
+                None => funds(d, &mut out),
+            },
         }
         out.line(Line::from(""));
         out.line(Line::styled(format!("  {}", d.message), Style::new().fg(if d.failed { RED } else { GREEN })));
+        news(d, &mut out);
         screen.draw(|frame| {
             let area = frame.area();
             for (line, x, width, key) in out.hits.drain(..) {
@@ -676,6 +777,29 @@ async fn load_funds() -> Result<()> {
     Ok(())
 }
 
+/// The user's history: its newest rows, or the ones older than those shown.
+async fn load_history(older: bool) -> Result<()> {
+    if with(|d| d.user.is_empty()) {
+        return Err(pcp::Error::new("Sign in to see your history."));
+    }
+    let after = with(|d| if older { d.history.as_ref().and_then(|h| h.older.clone()) } else { None });
+    let page = match after {
+        Some(cursor) => Page::after(HISTORY_ROWS, cursor),
+        None => Page::first(HISTORY_ROWS),
+    };
+    let found = plugin().history(0, page).await?;
+    with(|d| {
+        let view = d.history.get_or_insert_with(History::default);
+        if !older {
+            view.rows.clear();
+            view.top = 0;
+        }
+        view.older = found.page_info.has_next_page.then(|| found.page_info.end_cursor.clone());
+        view.rows.extend(found.edges.into_iter().map(|e| e.node));
+    });
+    Ok(())
+}
+
 /// The estimate of the ticket that is open, asked of the plugin (again).
 async fn estimate() {
     let Some((draft, asked)) = with(|d| {
@@ -868,6 +992,7 @@ async fn show(tab: Tab) {
     with(|d| {
         d.tab = tab;
         d.typing = None;
+        d.history = None;
     });
     term::client().hint(hint(tab).to_string());
     redraw();
@@ -1131,7 +1256,35 @@ impl ViewHandler for View {
                     return Ok(row_action(code).await);
                 }
             }
+            Tab::Funds if with(|d| d.history.is_some()) => match code {
+                "o" | "u" => {
+                    // Older: the next screenful of what is held, then more from the node.
+                    let per = with(|d| history_page(d.screen.as_ref().map_or(30, |s| s.size().1 as usize)));
+                    let read = with(|d| {
+                        let Some(view) = &mut d.history else { return false };
+                        if code == "u" {
+                            view.top = view.top.saturating_sub(per);
+                            false
+                        } else if view.top + per < view.rows.len() {
+                            view.top += per;
+                            view.top + per > view.rows.len() && view.older.is_some()
+                        } else {
+                            view.older.is_some()
+                        }
+                    });
+                    if read {
+                        say(load_history(true).await.map(|_| String::new()));
+                        return Ok(());
+                    }
+                }
+                "h" | "Backspace" => with(|d| d.history = None),
+                _ => {}
+            },
             Tab::Funds => match code {
+                "h" => {
+                    say(load_history(false).await.map(|_| String::new()));
+                    return Ok(());
+                }
                 "d" => return Ok(open_ticket(ticket::Ticket::new("deposit", false, None)).await),
                 "w" => return Ok(open_ticket(ticket::Ticket::new("withdraw", false, None)).await),
                 "l" => return Ok(market_ticket("lend", false).await),
@@ -1200,6 +1353,34 @@ impl EventsHandler for View {
             if let Err(error) = load_mine(false).await {
                 say(Err(error));
             }
+            redraw();
+        }
+        Ok(())
+    }
+
+    async fn history_added(&self, row: api::HistoryRow) -> Result<()> {
+        // The new row, whole: on top of what is shown; nothing is read.
+        if with(|d| match &mut d.history {
+            Some(view) => {
+                view.rows.insert(0, row);
+                // (Somebody reading older rows keeps their place.)
+                if view.top > 0 {
+                    view.top += 1;
+                }
+                true
+            }
+            None => false,
+        }) {
+            redraw();
+        }
+        Ok(())
+    }
+
+    async fn head_changed(&self, _head: u32, _stalled: bool) -> Result<()> {
+        // News of the chain, or its end: what the plugin heard, drawn in
+        // the footer. Asked of the plugin, which asks nobody.
+        if let Ok(heard) = plugin().liveness().await {
+            with(|d| d.news = Some(heard));
             redraw();
         }
         Ok(())

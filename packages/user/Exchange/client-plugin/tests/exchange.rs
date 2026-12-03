@@ -27,7 +27,13 @@ fn side(levels: &[(u64, u64)], more: bool) -> String {
 fn sent() -> Vec<Envelope> {
     // (Nor the subscription an opened market starts: the tests of following
     // a market look for it themselves.)
-    broker::sent().into_iter().filter(|e| !(e.to == HOST && (e.method == "card_changed" || e.method == "subscribe"))).collect()
+    // (Nor the wait for a silence and the word of a new head block: the
+    // test of the news looks for those itself.)
+    broker::sent()
+        .into_iter()
+        .filter(|e| !(e.to == HOST && (e.method == "card_changed" || e.method == "subscribe" || e.method == "sleep")))
+        .filter(|e| !(e.to == VIEWS && e.method == "head_changed"))
+        .collect()
 }
 
 /// The one read the plugin has out: its request and its query text.
@@ -376,4 +382,174 @@ fn what_another_app_is_answered_says_nothing_of_the_user() {
     assert!(at.problem.is_empty() && at.lines.iter().any(|l| l.label == "Minimum amount at this stop price"), "{at:?}");
     let elsewhere = own_view_estimate(32, 59_000);
     assert!(elsewhere.problem.starts_with("Minimum amount at this stop price"), "{elsewhere:?}");
+}
+
+#[test]
+fn the_escrow_types_are_named_for_any_caller() {
+    start("alice");
+    for (n, from) in ["tokens2", "tokens2/view", "shop", VIEW].into_iter().enumerate() {
+        let kinds: Vec<api::AccountKind> = asked_by(from, 30 + n as u64, "account_kinds", psio::to_pssz(&()));
+        assert_eq!(kinds.iter().map(|k| (k.kind, k.name.as_str(), k.users)).collect::<Vec<_>>(), [(16, "Trading balance", true), (17, "A book's funds", false)]);
+        assert!(kinds[1].about.contains("Never a user's"));
+    }
+    // Nobody signed in: the same (it says nothing of anybody).
+    start("");
+    let kinds: Vec<api::AccountKind> = asked_by("tokens2", 40, "account_kinds", psio::to_pssz(&()));
+    assert_eq!(kinds.len(), 2);
+    assert!(sent().is_empty(), "nothing is asked of the node for it");
+}
+
+fn history_node(id: u64, kind: u8, side: bool, price: u64, amount: u64, other: u64) -> String {
+    format!(r#"{{"cursor":"{id}","node":{{"eventId":"{id}","market":7,"kind":{kind},"side":{side},"price":"{price}","amount":"{amount}","other":"{other}","item":"0","time":"1796256000","blockNum":77}}}}"#)
+}
+
+/// Opens market 7 as her own view and gives the subscription that
+/// started: everything the plugin sent on the way.
+fn open_and_follow(request: u64) -> (u64, Vec<Envelope>) {
+    broker::request(plugin, VIEW, request, "open", psio::to_pssz(&(7u64,)));
+    let mut all = broker::sent();
+    let (read, _) = the_read(&all);
+    let data = format!(r#"{{"market":{MARKET},"bids":{},"asks":{}}}"#, side(&[(64_990, 194_970)], false), side(&[(65_010, 30_000)], false));
+    let stamped = Stamped { body: format!(r#"{{"data":{data}}}"#).into_bytes(), block: Some(Stamp { number: 40, id: "id40".to_string() }) };
+    broker::reply(plugin, read, OK, psio::to_pssz(&stamped));
+    all.extend(broker::sent());
+    let sub = all.iter().find(|e| e.to == HOST && e.method == "subscribe").expect("a subscription").request;
+    (sub, all)
+}
+
+/// An event of the exchange as the node delivers it: who emitted it,
+/// then its number and its packed arguments.
+fn event_body(name: &str, args: Vec<u8>) -> Vec<u8> {
+    let number = exchange_core::events::NUMBERS.iter().find(|(n, _)| *n == name).unwrap().1;
+    let mut body = Vec::new();
+    body.extend_from_slice(&18u16.to_le_bytes());
+    body.extend_from_slice(&0x1234_5678_9abc_u64.to_le_bytes());
+    body.extend_from_slice(&0u64.to_le_bytes());
+    body.extend_from_slice(&18u16.to_le_bytes());
+    body.extend_from_slice(&number.to_le_bytes());
+    body.extend_from_slice(&args);
+    body
+}
+
+#[test]
+fn a_users_history_is_pages_read_from_the_node_and_a_new_row_comes_whole_by_its_event() {
+    // Nobody signed in; another app.
+    start("");
+    let out = ask(1, "history", psio::to_pssz(&(0u64, Page::first(10))));
+    assert!(reply_to::<Connection<api::HistoryRow>>(&out, 1).unwrap_err().starts_with("not-signed-in"));
+    start("alice");
+    for (n, from) in ["shop", "tokens2", "tokens2/view"].into_iter().enumerate() {
+        broker::request(plugin, from, 2 + n as u64, "history", psio::to_pssz(&(0u64, Page::first(10))));
+        assert!(reply_to::<Connection<api::HistoryRow>>(&sent(), 2 + n as u64).unwrap_err().contains("own view"));
+    }
+    // Her own view: one read, of her rows, the newest first.
+    let (sub, _) = open_and_follow(9);
+    let out = ask(10, "history", psio::to_pssz(&(0u64, Page::first(1000))));
+    let (request, query) = the_read(&out);
+    assert!(query.contains(r#"history(user:"alice", first:100)"#) && !query.contains("market:"), "{query}");
+    use exchange_core::events::activity as kind;
+    let rows = [
+        // Sold 0.0003 BTC for 19.5 USD (market order).
+        history_node(900, kind::TRADE, true, 0, 30_000, 195_000),
+        // A resting bid at 64,990 filled: 0.0001 BTC received.
+        history_node(800, kind::ORDER_PROCEEDS, true, 64_990, 0, 10_000),
+        // A bid of 19.497 USD placed at 64,990.
+        history_node(700, kind::ORDER_PLACED, true, 64_990, 194_970, 0),
+        history_node(600, kind::ORDER_CANCELLED, false, 65_010, 20_000, 65_010),
+    ];
+    let out = answer(request, format!(r#"{{"history":{{"edges":[{}],"pageInfo":{{"hasNextPage":true,"hasPreviousPage":false}}}}}}"#, rows.join(",")), 80);
+    let history: Connection<api::HistoryRow> = reply_to(&out, 10).unwrap();
+    assert!(history.page_info.has_next_page);
+    assert_eq!(history.page_info.end_cursor, "600");
+    let shown: Vec<_> = history.nodes().map(|r| (r.title.as_str(), r.role.as_str(), r.price.as_str(), r.paid.as_str(), r.received.as_str())).collect();
+    assert_eq!(
+        shown,
+        [
+            ("Sold", "taker", "65,000", "0.0003 BTC", "19.5 USD"),
+            ("Limit buy filled", "maker", "64,990", "", "0.0001 BTC"),
+            ("Limit buy placed", "", "64,990", "19.497 USD", ""),
+            ("Limit sell cancelled", "", "65,010", "", "0.0002 BTC + 6.501 USD"),
+        ]
+    );
+    let first = history.nodes().next().unwrap();
+    assert_eq!((first.pair.as_str(), first.when.as_str(), first.block, first.trade, first.id.as_str()), ("BTC/USD", "2026-12-03 00:00:00", 77, true, "900"));
+    assert!(history.nodes().nth(1).unwrap().note.contains("6.499 USD"), "{}", history.nodes().nth(1).unwrap().note);
+    // Older ones, of one market.
+    let out = ask(11, "history", psio::to_pssz(&(7u64, Page::after(50, "600".to_string()))));
+    let (_, query) = the_read(&out);
+    assert!(query.contains(r#"history(user:"alice", market:7, first:50, after:"600")"#), "{query}");
+    // Only forward.
+    let out = ask(12, "history", psio::to_pssz(&(0u64, Page::last(5))));
+    assert!(reply_to::<Connection<api::HistoryRow>>(&out, 12).is_err());
+
+    // LIVE: her record of a thing she just did arrives by the
+    // subscription; the views are sent the row, whole, and nothing is read.
+    let bought = exchange_core::events::Activity { who: Default::default(), owner: 1, market: 7, kind: kind::TRADE, side: false, price: 0, amount: 130_000, other: 20_000, item: 0, time: 1_796_256_061 };
+    let update = psibase_client_plugin::host::Update { block: 90, answer: None, events: vec![event_body("activity", psio::to_pssz(&bought))] };
+    broker::reply(plugin, sub, psibase_client_plugin::envelope::NEXT, psio::to_pssz(&update));
+    let out = sent();
+    assert!(!out.iter().any(|e| e.to == HOST && e.method == "read"), "{out:?}");
+    let told: Vec<&Envelope> = out.iter().filter(|e| e.to == VIEWS && e.method == "history_added").collect();
+    assert_eq!(told.len(), 1, "{:?}", events_of(&out));
+    let (row,): (api::HistoryRow,) = psio::from_pssz(&told[0].body).unwrap();
+    assert_eq!((row.title.as_str(), row.price.as_str(), row.paid.as_str(), row.received.as_str(), row.block, row.when.as_str()), ("Bought", "65,000", "13 USD", "0.0002 BTC", 90, "2026-12-03 00:01:01"));
+}
+
+#[test]
+fn the_news_is_fresh_behind_or_stalled_by_what_was_heard_and_a_clock() {
+    start("alice");
+    broker::set_now(1_000_000);
+    let liveness = |request: u64| -> api::Liveness { asked_by(VIEW, request, "liveness", psio::to_pssz(&())) };
+    // Nothing is followed yet.
+    assert_eq!(liveness(1).state, "off");
+    let (sub, all) = open_and_follow(2);
+    let later: Vec<Envelope> = Vec::new();
+    let notice = |block: u32| {
+        broker::reply(plugin, sub, psibase_client_plugin::envelope::NEXT, psio::to_pssz(&psibase_client_plugin::host::Update { block, answer: None, events: vec![] }));
+        broker::sent()
+    };
+    // Blocks with nothing of ours in them are heard all the same.
+    let out = notice(41);
+    let heads: Vec<(u32, bool)> = out.iter().filter(|e| e.to == VIEWS && e.method == "head_changed").map(|e| psio::from_pssz(&e.body).unwrap()).collect();
+    assert_eq!(heads, [(41, false)]);
+    // ONE wait for a silence, by a local clock; no read.
+    let sleeps: Vec<&Envelope> = out.iter().chain(later.iter()).chain(all.iter()).filter(|e| e.to == HOST && e.method == "sleep").collect();
+    assert_eq!(sleeps.len(), 1);
+    let sleep = sleeps[0].request;
+    assert!(!out.iter().any(|e| e.to == HOST && e.method == "read"));
+    broker::advance(1_000);
+    notice(42);
+    broker::advance(2_000);
+    let now = liveness(3);
+    assert_eq!((now.state.as_str(), now.head, now.block, now.quiet_ms, now.stall_ms), ("fresh", 42, 42, 2_000, 5_000));
+    // BEHIND: an answer was of a block well above what the subscription
+    // has delivered.
+    let out = ask(4, "trades", psio::to_pssz(&(7u64, Page::first(1))));
+    let (request, _) = the_read(&out);
+    answer(request, r#"{"trades":{"edges":[],"pageInfo":{"hasNextPage":false,"hasPreviousPage":false}}}"#.to_string(), 50);
+    let now = liveness(5);
+    assert_eq!((now.state.as_str(), now.head, now.block), ("behind", 50, 42));
+    notice(50);
+    assert_eq!(liveness(6).state, "fresh");
+    // STALLED: the wait ends and nothing was heard for over five seconds.
+    broker::advance(3_000);
+    broker::reply(plugin, sleep, OK, vec![]);
+    let out = broker::sent();
+    assert!(!out.iter().any(|e| e.to == VIEWS && e.method == "head_changed"), "three seconds of silence is not a stall");
+    let sleep = out.iter().find(|e| e.to == HOST && e.method == "sleep").expect("it waits for the rest").request;
+    broker::advance(2_500);
+    broker::reply(plugin, sleep, OK, vec![]);
+    let out = broker::sent();
+    let heads: Vec<(u32, bool)> = out.iter().filter(|e| e.to == VIEWS && e.method == "head_changed").map(|e| psio::from_pssz(&e.body).unwrap()).collect();
+    assert_eq!(heads, [(50, true)]);
+    assert!(!out.iter().any(|e| e.to == HOST), "and nothing more is waited for or asked while it is silent: {out:?}");
+    let now = liveness(7);
+    // (`live` is false here only because this test never answered the subscription.)
+    assert_eq!((now.state.as_str(), now.quiet_ms), ("stalled", 5_500));
+    // News again: fresh by itself, and the wait for the next silence.
+    let out = notice(51);
+    let heads: Vec<(u32, bool)> = out.iter().filter(|e| e.to == VIEWS && e.method == "head_changed").map(|e| psio::from_pssz(&e.body).unwrap()).collect();
+    assert_eq!(heads, [(51, false)]);
+    assert_eq!(out.iter().filter(|e| e.to == HOST && e.method == "sleep").count(), 1);
+    assert_eq!(liveness(8).state, "fresh");
 }

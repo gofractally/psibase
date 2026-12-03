@@ -84,6 +84,57 @@ subscription is answered). Nothing polls.
   the plugin says `executed`. (Folding `traded` into the open bar and the
   tape is not built: the event carries the block's time for it.)
 
+### The history, and its event
+
+The service stores one event for each thing an account does at the exchange
+and sends it to that account alone: `activity(who, owner, market, kind, side,
+price, amount, other, item, time)` (kinds: `exchange-core`'s
+`events::activity`). `owner` is a column of its own, which is what the
+history is read by (the events service's index over it, and over (owner,
+market)); the older owner-only events name their account only inside the
+audience record, which cannot be indexed.
+
+| Row (`kind`) | Recorded by | `amount` / `other` |
+|---|---|---|
+| execution as a taker (1) | `trade`; what a `limit` crossed on its way in | given / got |
+| order placed (2), cancelled (3) | `limit`; `cancel` (and a retired level's remainder taken back by a new `limit` at its price) | offered; returned / proceeds paid with it |
+| a resting order's fills, as a maker (4) | `settle` (and the proceeds part of 3) | — / proceeds, at the order's price |
+| stop armed (5), cancelled (6), executed (7) | `stop`, `cancelstop`, `claimstop` | input; returned; spent / bought |
+| lent (8), taken back (9) | `lend`, `unlend` | lent; — / paid |
+| borrowed (10), repaid (11), a liquidated loan claimed (12) | `borrow`, `repay`, `claim` | collateral / advance; debt / collateral; — / surplus |
+| liquidity added (13), removed (14), market made (15) | `addliq`, `remliq`, `create` | base / quote |
+
+What it does NOT have, and why:
+- a maker's fill at the moment it happens: a fill moves a level as a whole
+  and writes no maker's row (that is what keeps a market order's cost
+  independent of how many makers rest at a price). A maker's fills are
+  recorded when their proceeds are collected (`settle`, `cancel`, "Collect
+  proceeds"), at the order's price; until then the open order's row shows
+  them as its proceeds;
+- whose loan a liquidation closed: told when the borrower claims;
+- deposits and withdrawals: they are the user's own transfers in the token
+  ledger (`tokens2`), of which the exchange is not told. They are in the
+  wallet's history of that account ("this account in your wallet").
+
+A row that arrives by its event has no cursor (the stream does not carry a
+stored event's number); it is newer than every row read, so paging to older
+rows never needs one.
+
+### The news of the chain
+
+`liveness()` answers from what the host delivered: every block is told on
+the subscription of the open market, with or without events (`block`: what
+is held is as of it), and every answer and receipt says its block (`head`
+is the highest heard of). Nothing is asked of the node for it. A silence is
+waited for by one sleeping task (`host.sleep`, a local clock) that tells
+the views once (`head_changed(head, true)`) and ends; news starts it again.
+`heard` is when THIS DEVICE was told, not the block's own time: no notice a
+plugin receives carries a block's timestamp (`host::Update` has the number
+only; the node's block notice has the time and both hosts drop it).
+A stall with `live` true is an open and silent stream: the chain stopped or
+the connection hangs, and nothing here can tell which. With `live` false
+the stream ended and is being asked for again.
+
 ## Commands and tickets
 
 - Every action is a method in the service's own units (a token's smallest
@@ -140,6 +191,9 @@ subscription is answered). Nothing polls.
 | a new market | `place` (`create`) | Markets: `n` | X6, X8 |
 | deposit, withdraw | `place` (`deposit`, `withdraw`) | Funds: `d`, `w` | X7, X8 |
 | collect everything | `settle_all(cursor)` until `next` is empty | Mine or Funds: `e` | X6, X9 |
+| the user's history at the exchange, the newest first (`market` 0: every market) | `history(market, page)`; a new row comes whole by the event `history_added(row)` | Funds: `h`; in it `o` older, `h` back | native tests, X10, page.mjs |
+| the escrow types the exchange holds funds under, named (16 "Trading balance"; 17 "A book's funds", never a user's): for ANY caller | `account_kinds()` | — (the wallet asks) | native test, X10 |
+| whether news of the chain is arriving: the head block heard of, the block what is held is as of, how long ago the node was heard from, `fresh` / `behind` / `stalled` / `off` | `liveness()`; the event `head_changed(head, stalled)` | the footer's line, on every screen | native tests, X10, page.mjs |
 | who, which market, as of which block | `summary()`, `card()` | the tabs' line; the landing page's card | X1 |
 | what the user's orders, stops and loans of a market keep committed, per token | `reserved(market)` (the first hundred rows of each list; `more` where a list has more) | (the web page's Assets) | `logic.rs`, the page's browser test |
 | whether the exchange takes deposits of a token; having it take them | `offered(token)`, `offer(token)` | (a deposit made by this plugin offers by itself; the web page asks before it links to the wallet) | the page's browser test; the service's `offer` tests |
