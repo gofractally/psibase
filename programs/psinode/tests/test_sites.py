@@ -291,6 +291,69 @@ class TestSites(unittest.TestCase):
     # A signed-out visit to an app starts on a page of the node's on the
     # app's own host, which holds the vault's frame (gofractally/psibase#2380).
     @testutil.psinode_test
+    def test_enter_switch(self, cluster):
+        """Switching accounts in place (gofractally/psibase#2390): the supervisor's frame posts
+        the entering form to the top window with mode=switch."""
+        a = cluster.complete(*testutil.generate_names(1))[0]
+        a.boot(packages=['Minimal', 'Explorer', 'Sites', 'TokenUsers'])
+        apps = TestPackage('Apps', '1.0.0').depends('Sites')
+        apps.service('foo', data={'index.html': 'foo home', 'about.html': 'foo about'})
+        apps.service('bar', data={'index.html': 'bar home'})
+        with tempfile.TemporaryDirectory() as dir:
+            make_package_repository(dir, [apps])
+            a.install(['Apps'], sources=[dir])
+        a.wait(new_block())
+        origin = lambda service: 'https://%s.%s' % (service, a.hostname)
+        transact = Transact(a)
+        alice, bob = transact.login('alice'), transact.login('bob')
+        entered = {'Cookie': '__Host-SESSION=' + alice}
+        form = {'token': bob, 'path': '/about.html?x=1', 'maxAge': '600', 'mode': 'switch'}
+        def switch(data=form, who=origin('supervisor'), cookie=entered, app='foo'):
+            headers = dict(cookie)
+            if who is not None:
+                headers['Origin'] = who
+            return a.post('/common/enter', app, data=data, headers=headers, allow_redirects=False)
+
+        # From the supervisor's frame, on a host alice is entered on: the node sets the session
+        # to the account that was pressed and sends the visitor to the path. No page in between.
+        with switch() as reply:
+            self.assertEqual(reply.status_code, 303, reply.text)
+            self.assertEqual(reply.headers['Location'], '/about.html?x=1')
+            self.assertEqual(reply.headers['Cache-Control'], 'no-store')
+            self.assertIn('__Host-SESSION=' + bob, reply.headers['Set-Cookie'])
+            self.assertIn('HttpOnly', reply.headers['Set-Cookie'])
+            self.assertNotIn(bob, reply.text)
+        # ... and the host answers as bob from then on
+        with a.get('/common/whoami', 'foo', headers={'Cookie': '__Host-SESSION=' + bob}) as reply:
+            self.assertIn('bob', reply.text)
+
+        # Not from the app's own page, another app's, another site's, or no page at all
+        for who in [None, origin('foo'), origin('bar'), 'http://evil.example', 'http://supervisor.example']:
+            with switch(who=who) as reply:
+                self.assertEqual(reply.status_code, 403, who)
+                self.assertNotIn('Set-Cookie', reply.headers)
+                self.assertNotIn('Location', reply.headers)
+        # Only where an account is entered now: no session, a cookie that is no session, a token
+        # in a header (a script's, not this browser's) or the node's own header sent by a client
+        # do not count
+        for cookie in [{}, {'Cookie': '__Host-SESSION=abc.def.ghi'}, {'Authorization': 'Bearer ' + alice},
+                       {'X-Psibase-Host-Session': 'alice'}]:
+            with switch(cookie=cookie) as reply:
+                self.assertEqual(reply.status_code, 403, cookie)
+                self.assertNotIn('Set-Cookie', reply.headers)
+        # What the form may say
+        for bad in [dict(form, mode='other'), dict(form, mode=''), dict(form, visitorOnly='1'),
+                    dict(form, path='//evil.example/'), dict(form, path='https://evil.example/'),
+                    dict(form, token='a b'), dict(form, maxAge='x')]:
+            with switch(data=bad) as reply:
+                self.assertEqual(reply.status_code, 400, bad)
+                self.assertNotIn('Set-Cookie', reply.headers)
+        # Without the mode it is the entering page, as before
+        with switch(data={k: v for k, v in form.items() if k != 'mode'}) as reply:
+            self.assertEqual(reply.status_code, 200, reply.text)
+            self.assertIn('data-returning="1"', reply.text)
+
+    @testutil.psinode_test
     def test_entering_page(self, cluster):
         a = cluster.complete(*testutil.generate_names(1))[0]
         a.boot(packages=['Minimal', 'Explorer', 'Sites'])

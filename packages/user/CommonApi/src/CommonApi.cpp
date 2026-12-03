@@ -6,6 +6,7 @@
 #include <psibase/nativeTables.hpp>
 #include <psio/json.hpp>
 #include <services/local/XHttp.hpp>
+#include <services/system/HttpServerRequest.hpp>
 #include <services/system/Transact.hpp>
 
 #include <algorithm>
@@ -641,6 +642,27 @@ namespace SystemService
             auto cookies = sessionCookies(request, body);
             if (!cookies || !isLocalPath(e.path))
                return plain(HttpStatus::badRequest, "Bad sign-in request");
+            // Switching in place (gofractally/psibase#2390), `mode=switch`:
+            // the visitor pressed another account in the supervisor's
+            // frame, and that frame posted this form to the top window.
+            // The session is set and the visitor is sent straight to the
+            // path: no entering page, because the app's pages already hold
+            // that account's keys. Only for a host an account is entered
+            // on now: a first entry goes by the entering page, which is
+            // where the keys come from.
+            if (auto mode = formField(body, "mode"))
+            {
+               if (*mode != "switch" || formField(body, "visitorOnly").value_or("") == "1")
+                  return plain(HttpStatus::badRequest, "Bad sign-in request");
+               if (!request.getHeader(SystemService::http_detail::hostSessionHeader))
+                  return plain(HttpStatus::forbidden,
+                               "No account is entered on this host: enter by the sign-in page");
+               cookies->push_back({"Location", e.path});
+               cookies->push_back({"Cache-Control", "no-store"});
+               return HttpReply{.status      = HttpStatus::seeOther,
+                                .contentType = "text/plain",
+                                .headers     = std::move(*cookies)};
+            }
             return enteringPage(e, std::move(*cookies));
          }
          return plain(HttpStatus::methodNotAllowed, "GET or POST");

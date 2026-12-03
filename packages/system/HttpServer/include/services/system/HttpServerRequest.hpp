@@ -29,9 +29,18 @@ namespace SystemService::http_detail
    /// carried under this name is removed before the request is routed.
    inline constexpr std::string_view viaHeader = "X-Psibase-Via";
 
+   /// The header by which the entering route's switch is told that this
+   /// host holds an account's session now, and whose
+   /// (gofractally/psibase#2390). Only the node sets it, and only on a
+   /// POST to that route: a service is otherwise never told whom a
+   /// cookie names on a request from another origin's page. Whatever a
+   /// request carried under this name is removed with the other.
+   inline constexpr std::string_view hostSessionHeader = "X-Psibase-Host-Session";
+
    inline void stripViaHeader(psibase::HttpRequest& request)
    {
-      std::erase_if(request.headers, [](const auto& header) { return header.matches(viaHeader); });
+      std::erase_if(request.headers, [](const auto& header)
+                    { return header.matches(viaHeader) || header.matches(hostSessionHeader); });
    }
 
    /// How long a browser may keep the answer to a preflight, in seconds.

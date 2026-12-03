@@ -592,6 +592,13 @@ namespace SystemService
       http_detail::stripAuthenticationHeaders(req);
       http_detail::stripViaHeader(req);
 
+      // Switching accounts in place (gofractally/psibase#2390) is for a host
+      // that an account is entered on: the route is told whether one is,
+      // by the cookie, which is this browser's and no script's.
+      if (session.user && !session.bearer && req.method == "POST" && req.path() == enteringPath)
+         req.headers.push_back(
+             {std::string{http_detail::hostSessionHeader}, session.user->str()});
+
       // Extract subdomain
       auto root        = to<XHttp>().rootHost(req.host);
       auto service_opt = getTargetService(req, root);
