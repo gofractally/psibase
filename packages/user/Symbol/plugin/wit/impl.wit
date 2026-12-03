@@ -6,7 +6,7 @@ world impl {
     include host:http/imports;
     include transact:plugin/imports;
     include permissions:plugin/imports;
-    include tokens:plugin/imports;
+    include tokens2:plugin/imports;
     include nft:plugin/imports;
 
 

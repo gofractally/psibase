@@ -9,8 +9,6 @@ use bindings::transact::plugin::api::add_action_to_transaction;
 
 use psibase::define_trust;
 
-use psibase::services::tokens;
-
 use crate::errors::ErrorType;
 use crate::graphql::{fetch_assigned, fetch_free_symbol, fetch_free_symbols, fetch_quote, fetch_symbol_owner_nft};
 
@@ -42,32 +40,28 @@ const WALLET_APP: &str = "tokens2";
 
 struct SymbolPlugin;
 
-mod error_codes {
-    pub const CREDITING_ZERO_QUANTITY: u32 = 1;
-}
-
 impl Api for SymbolPlugin {
     fn create(symbol: String, deposit: String) -> Result<(), Error> {
         trust::assert_authorized(trust::FunctionName::create)?;
 
-        let billing_token = bindings::tokens::plugin::helpers::fetch_network_token()?
-            .ok_or(ErrorType::BillingTokenNotSet)?;
-
-        bindings::tokens::plugin::user::credit(
-            billing_token,
-            &symbol::Wrapper::SERVICE.to_string(),
-            &deposit,
-            "".into(),
-        )
-        .or_else(|error| {
-            if error.producer.service == tokens::SERVICE.to_string()
-                && error.code == error_codes::CREDITING_ZERO_QUANTITY
-            {
-                Ok(())
-            } else {
-                Err(error)
-            }
-        })?;
+        // The price is taken from what the user has paid in to the symbol
+        // service, in the token it sells for. `deposit` is paid in first,
+        // in the same transaction (nothing, if it is zero: the user may
+        // have paid in before); what the purchase does not use stays the
+        // user's, held by the symbol service, to withdraw in the wallet.
+        let sale_token = fetch_quote(&symbol.to_ascii_lowercase())?.token;
+        if sale_token == 0 {
+            return Err(ErrorType::BillingTokenNotSet.into());
+        }
+        if deposit.chars().any(|c| ('1'..='9').contains(&c)) {
+            bindings::tokens2::plugin::transfer::deposit(
+                sale_token,
+                &symbol::Wrapper::SERVICE.to_string(),
+                symbol::PAYMENT,
+                &deposit,
+                "for a symbol",
+            )?;
+        }
 
         let packed_args = psio::to_pssz(&symbol::action_structs::create {
             symbol: symbol.parse().unwrap(),
