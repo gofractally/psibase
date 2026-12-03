@@ -18,5 +18,6 @@ fn help_is_the_text_of_the_cpp_node() {
 
 #[test]
 fn version() {
-    assert_eq!(options::version_text(), "psinode 0.29.0\n");
+    // The number itself is held to the C++ sources by tests/version.rs.
+    assert_eq!(options::version_text(), format!("psinode {}\n", options::VERSION));
 }
