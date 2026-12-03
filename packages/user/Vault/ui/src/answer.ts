@@ -83,7 +83,12 @@ export const answer = async (service: string, account: string, request: Op, epoc
     const chainHex = async () => bytesToHex(await chainId());
     if (request.op === "status") {
         if (direct) return { state: await stateOf(account) };
-        return { state: (await grantOf(await chainHex(), account, epochs)) ? "unlocked" : "none", partition: true };
+        // Under an app's pages with nothing of the account placed there: that
+        // is not "this account has no vault". It is answered as a vault that
+        // has to be opened first, with this frame's request, so that the one
+        // who asked has the visitor taken to where the keys are placed.
+        if (await grantOf(await chainHex(), account, epochs)) return { state: "unlocked", partition: true };
+        throw await notPlaced(account);
     }
 
     if (typeof request.op === "string" && request.op.startsWith("ks/")) {

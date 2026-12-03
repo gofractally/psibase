@@ -145,7 +145,11 @@ const toPasskey = async () => {
     const record = await store.load(await idOf(account));
     const known = record?.wrappers.length === 1 ? record.wrappers[0].credentialId : undefined;
     const to = new URLSearchParams({ do: "get", return: here.href });
-    if (known) to.set("credential", toB64Url(known));
+    // The passkey this vault was made with is asked for by name the first
+    // time. If that did not lead anywhere (the account's passkey was
+    // replaced since: it was recovered with a new one), any passkey of
+    // this site is offered the next time.
+    if (known && query.get("tried") !== "1") to.set("credential", toB64Url(known));
     location.replace(`/passkey.html?${to}`);
     await new Promise(() => undefined);
 };
@@ -196,7 +200,7 @@ const ownCopy = async (): Promise<Uint8Array | undefined> => {
     const keptAt = await accountKeyEpoch(account);
     if (keptAt !== undefined && !((epochs()[account] ?? Infinity) <= keptAt)) {
         await forgetAccountKey(account);
-        await store.lock(id);
+        await store.lock(id, false);
         record = await store.load(id);
         v?.fill(0);
         v = undefined;

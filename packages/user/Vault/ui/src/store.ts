@@ -368,9 +368,16 @@ export interface TerminalRecord {
 
 export const terminalNoteId = (chainIdHex: string, account: string) => `terminal:${chainIdHex}:${account}`;
 
-export const lock = async (id: string) => {
+/**
+ * Locks the vault. `byHolder`: its holder pressed the lock, and what a
+ * passkey unlocked before now does not open it again. Not so where the
+ * vault's own page closes a vault whose account was signed out of the
+ * browser (enter/page.ts): the passkey used to sign in again was used
+ * before that page ran, and is what opens it.
+ */
+export const lock = async (id: string, byHolder = true) => {
     const record = await load(id);
-    if (record?.cache) await save({ ...record, cache: undefined, proved: undefined, lockedAt: Date.now() });
+    if (record?.cache) await save({ ...record, cache: undefined, proved: undefined, ...(byHolder ? { lockedAt: Date.now() } : {}) });
 };
 
 /** How long a passkey prompt made for the vault's page stays good for its action. */

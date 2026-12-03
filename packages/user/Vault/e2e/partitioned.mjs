@@ -163,6 +163,7 @@ const prepare = async (context) => {
                 const target = framed
                     ? `https://supervisor.${parts(url).root}/sign-in.html?${new URLSearchParams({ app: parts(url).app, path: new URLSearchParams(to.slice(to.indexOf("?") + 1)).get("path") ?? "/" })}`
                     : to;
+                if (!framed) request.frame().page().standsInAt = url.href;
                 const cookies = reply.headersArray().filter((h) => h.name.toLowerCase() === "set-cookie").map((h) => h.value);
                 return route.fulfill({
                     status: 200,
@@ -185,11 +186,15 @@ const prepare = async (context) => {
  */
 const notTheApp = (page) => {
     const url = page.url.bind(page);
+    page.on("framenavigated", (frame) => {
+        if (frame === page.mainFrame() && frame.url() !== page.standsInAt) page.standsInAt = undefined;
+    });
     page.url = () => {
         const at = url();
         try {
             const u = new URL(at);
-            if (u.pathname === "/common/enter") return `${u.protocol}//entering.invalid${u.pathname}${u.search}`;
+            // (And while it shows this file's own redirecting page, which is at the address that was asked for.)
+            if (u.pathname === "/common/enter" || page.standsInAt === at) return `${u.protocol}//entering.invalid${u.pathname}${u.search}`;
         } catch {
             // Not an address.
         }
