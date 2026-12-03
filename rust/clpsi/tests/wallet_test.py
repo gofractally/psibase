@@ -1753,7 +1753,7 @@ def c14_contract(alice):
         alice.dev = dev + ['--dev', 'tokens2=' + before + '/tokens2']
         try:
             screen = alice.headless('until:PSI dump', size='110x30')
-            check('KEPT BY' in screen, 'the clpsi of now shows a view built before hit regions (its frames have none)')
+            check('SPENDABLE' in screen, 'the clpsi of now shows a view built before hit regions (its frames have none)')
         finally:
             alice.dev = dev
     else:
