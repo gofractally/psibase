@@ -428,6 +428,10 @@ namespace SystemService
          return isPublicApp(app);
       }
 
+      constexpr auto             vaultService = AccountNumber{"vault"};
+      constexpr std::string_view enteringPath = "/common/enter";
+      constexpr std::string_view vaultFrame   = "/enter.html";
+
       // True for a top-level page load, where a redirect is the right answer.
       bool isNavigation(const HttpRequest& req)
       {
@@ -707,10 +711,36 @@ namespace SystemService
       {
          if (navigation)
          {
-            auto loc = getSiblingUrl(req, std::optional{sock}, supervisorService, false);
-            loc.pop_back();  // getSiblingUrl ends with '/'
-            loc += signInPath;
-            loc += "?app=" + service_opt->str() + "&path=" + percentEncode(req.target);
+            // Whether this network has a vault that takes part in entering
+            // an app: its site serves the frame the entering page holds.
+            // Where it does not (no vault installed, or one from before the
+            // entering page), the visitor goes straight to the sign-in page.
+            auto vaultTakesEntries = [&]
+            {
+               HttpRequest ask;
+               ask.host   = vaultService.str() + "." + to<XHttp>().rootHost(req.host);
+               ask.method = "HEAD";
+               ask.target = std::string{vaultFrame};
+               auto reply = recurse().to<ServerInterface>("sites"_a).serveSys(
+                   ask, std::optional<std::int32_t>{}, std::optional<AccountNumber>{});
+               return reply && reply->status == HttpStatus::ok;
+            };
+            std::string loc;
+            if (vaultTakesEntries())
+            {
+               // The entering page, on this app's own host: it holds the
+               // vault's frame, goes to the sign-in page from there and is
+               // returned to (gofractally/psibase#2380). Every browser takes
+               // this step; nothing here looks at which browser asks.
+               loc = std::string{enteringPath} + "?path=" + percentEncode(req.target);
+            }
+            else
+            {
+               loc = getSiblingUrl(req, std::optional{sock}, supervisorService, false);
+               loc.pop_back();  // getSiblingUrl ends with '/'
+               loc += signInPath;
+               loc += "?app=" + service_opt->str() + "&path=" + percentEncode(req.target);
+            }
             auto hdrs = allowCors();
             hdrs.push_back({"Location", loc});
             hdrs.push_back({"Cache-Control", "no-store"});
