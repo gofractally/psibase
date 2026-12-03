@@ -63,7 +63,15 @@ interface! {
         /// What `name` would cost now, and whether it can be bought.
         fn quote(name: String) -> Quote;
         /// The signed-in user's symbols that are on no token: held, or
-        /// offered and not yet accepted. NOT for anybody: answered to
+        /// offered and not yet accepted. A connection: the page asked
+        /// for is the page the symbol service is asked for (at most 100),
+        /// in the SERVICE'S order: what the user owns first, then what
+        /// they were offered, each by the symbol's number (which is not
+        /// the alphabet). Nothing is sorted here; a view may sort the
+        /// page it holds, and no page is the whole list. On a chain
+        /// whose symbol service was started before it kept who holds
+        /// which symbol this FAILS with the service's sentence; it is
+        /// never an empty list then. NOT for anybody: answered to
         /// this app's own view, and to the wallet's plugin (`tokens2`)
         /// on a request the wallet's own view started; any other caller
         /// is refused.
