@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { Link } from "react-router-dom";
 
-import { Said, figureOf } from "@/components/said";
+import { Said } from "@/components/said";
 
 import { cn } from "@shared/lib/utils";
 
@@ -62,7 +62,6 @@ export const ActivityEntry = ({
     showToken: boolean;
 }) => {
     const Icon = iconOf(row);
-    const [figure, token] = figureOf(row.amount, row.token_name);
     return (
         <li className="flex items-center gap-3 px-3.5 py-2.5">
             <span className="bg-muted flex size-[34px] shrink-0 items-center justify-center rounded-full">
@@ -89,15 +88,14 @@ export const ActivityEntry = ({
                         EFFECT[row.effect] ?? "",
                     )}
                 >
-                    {row.sign}
-                    {figure}
+                    {row.figure}
                 </div>
-                {showToken && token && (
+                {showToken && (
                     <Link
                         to={`/token/${row.token_id}`}
                         className="text-muted-foreground text-xs hover:underline"
                     >
-                        {token}
+                        {row.token_name}
                     </Link>
                 )}
             </div>

@@ -4,8 +4,10 @@
 // draws each and must show every text of its `says`
 // (cli-view/tests/screen.rs); this holds the page to the same file: each
 // case's record is drawn with the page's own components, and every text
-// of `says` must be in what a person reads there. The page computes none
-// of these words.
+// of `says` must be in what a person reads there; where rows of several
+// tokens are listed together, the token's name too (`says_among_tokens`).
+// `not_held_yet` (words still to be chosen) is required of no view. The
+// page computes none of these words.
 import type {
     AccountRow,
     ActivityRow,
@@ -41,7 +43,14 @@ vi.mock("@shared/hooks/use-connect-account", () => ({
     useConnectAccount: () => ({ mutate: () => {}, isPending: false }),
 }));
 
-type Case<R> = { name: string; row: R; says: string[] };
+type Case<R> = {
+    name: string;
+    row: R;
+    /** Shown wherever the case is drawn. */
+    says: string[];
+    /** The token's name: shown where rows of several tokens are listed. */
+    says_among_tokens?: string[];
+};
 type Cases = {
     rows: (Case<AccountRow> & { group: string; route: string })[];
     waiting: Case<WaitingRow>[];
@@ -57,10 +66,6 @@ const cases: Cases = JSON.parse(
         "utf8",
     ),
 );
-
-/** A case its makers marked as one a view is not held to. */
-const held = (c: object) =>
-    !("held" in c && c.held === false) && !("not_held" in c && c.not_held);
 
 const unescape = (text: string) =>
     text
@@ -88,29 +93,18 @@ const read = (html: string) =>
 const draw = (element: ReactElement) =>
     renderToStaticMarkup(<MemoryRouter>{element}</MemoryRouter>);
 
-/**
- * Whether the page says it. An amount with its token ("1,204.5000 PSI")
- * may be one text or two: the figure in one place and the token's name
- * in another.
- */
-const saysIt = (text: string, said: string, token: string) =>
-    text.includes(said) ||
-    (token !== "" &&
-        said.endsWith(` ${token}`) &&
-        text.includes(said.slice(0, -token.length - 1)) &&
-        text.includes(token));
-
+/** Every text of `says` is in what the page draws; `also`: and these. */
 const shows = (
     html: string,
     c: { name: string; says: string[] },
-    token = "",
+    also: readonly string[] = [],
     except: readonly string[] = [],
 ) => {
     const text = read(html);
-    for (const said of c.says) {
+    for (const said of [...c.says, ...also]) {
         if (except.includes(said)) continue;
         expect(
-            saysIt(text, said, token),
+            text.includes(said),
             `${c.name}: the page does not say ${JSON.stringify(said)} in ${JSON.stringify(text)}`,
         ).toBe(true);
     }
@@ -139,7 +133,7 @@ const WRITES = ["receipt", "not-known"];
 
 describe("the page says what the plugin says (client-plugin/tests/view-cases.json)", () => {
     it("of each of the user's accounts: on the token list and the token's screen (a balance), among what is kept elsewhere (the others)", () => {
-        const rows = cases.rows.filter(held);
+        const rows = cases.rows;
         expect(rows.length).toBeGreaterThanOrEqual(11);
         for (const c of rows) {
             const { row } = c;
@@ -149,7 +143,8 @@ describe("the page says what the plugin says (client-plugin/tests/view-cases.jso
                     draw(<TokenList home={home} rows={tokenRows([row])} />) +
                     draw(<TokenFigures balance={row} onChange={() => {}} />) +
                     draw(<Actions tokenId={row.token.id} />);
-                shows(html, c, row.token_name, NOT_OFFERED_YET);
+                // The list is of every token: the token's name is on it.
+                shows(html, c, c.says_among_tokens, NOT_OFFERED_YET);
                 expect(html, c.name).toContain(`href="/token/${row.token.id}"`);
                 continue;
             }
@@ -164,8 +159,22 @@ describe("the page says what the plugin says (client-plugin/tests/view-cases.jso
                     onWithdraw={() => {}}
                 />,
             );
-            shows(html, c, row.token_name, NOT_OFFERED_YET);
+            shows(html, c, c.says_among_tokens, NOT_OFFERED_YET);
             marks(html, row.shown.names, c.name);
+            // On one token's own screen: the figure, without the name again.
+            shows(
+                draw(
+                    <HeldRow
+                        row={row}
+                        showToken={false}
+                        sites={sites}
+                        onWithdraw={() => {}}
+                    />,
+                ),
+                c,
+                [],
+                NOT_OFFERED_YET,
+            );
             expect(html, c.name).toContain(`data-route="${c.route}"`);
             if (row.keeper) {
                 // Who keeps it is said, and an app's name leads to its site.
@@ -188,9 +197,7 @@ describe("the page says what the plugin says (client-plugin/tests/view-cases.jso
                     />,
                 ),
             );
-            expect(list, c.name).toContain(
-                row.shown.amount.slice(0, -row.token_name.length - 1),
-            );
+            expect(list, c.name).toContain(row.shown.figure);
             expect(list, c.name).toContain(
                 row.keeper ? c.group : row.shown.what,
             );
@@ -198,14 +205,23 @@ describe("the page says what the plugin says (client-plugin/tests/view-cases.jso
     });
 
     it("of each transfer that waits: its sentence, its amount, what there is to know, a button for each thing to do, the memo as written", () => {
-        const rows = cases.waiting.filter(held);
+        const rows = cases.waiting;
         expect(rows.length).toBeGreaterThanOrEqual(4);
         for (const c of rows) {
-            const amount = c.row.shown.amount;
             const html = draw(
                 <Waiting row={c.row} showToken onAction={() => {}} />,
             );
-            shows(html, c, amount.slice(amount.indexOf(" ") + 1));
+            shows(html, c, c.says_among_tokens);
+            shows(
+                draw(
+                    <Waiting
+                        row={c.row}
+                        showToken={false}
+                        onAction={() => {}}
+                    />,
+                ),
+                c,
+            );
             // The names the row lists are marked; a name inside the memo
             // is not one of them and stays as written.
             marks(html, c.row.shown.names, c.name);
@@ -219,7 +235,7 @@ describe("the page says what the plugin says (client-plugin/tests/view-cases.jso
     });
 
     it("of each movement: its sentence with the accounts it names marked, its figure with its sign, the memo as written", () => {
-        const rows = cases.activity.filter(held);
+        const rows = cases.activity;
         expect(rows.length).toBeGreaterThanOrEqual(50);
         for (const c of rows) {
             const html = draw(
@@ -227,14 +243,22 @@ describe("the page says what the plugin says (client-plugin/tests/view-cases.jso
                     <ActivityEntry row={c.row} showToken />
                 </ul>,
             );
-            shows(html, c, c.row.token_name);
+            shows(html, c, c.says_among_tokens);
             marks(html, c.row.names, c.name);
+            shows(
+                draw(
+                    <ul>
+                        <ActivityEntry row={c.row} showToken={false} />
+                    </ul>,
+                ),
+                c,
+            );
             if (c.row.memo) expect(read(html), c.name).toContain(c.row.memo);
         }
     });
 
     it("of the wallet as a whole: the head of the first screen, to somebody signed in and to nobody; and whether it is kept current", () => {
-        const said = cases.said.filter(held);
+        const said = cases.said;
         const drawn = said.filter((c) => !WRITES.includes(c.what));
         expect(drawn.length).toBeGreaterThanOrEqual(12);
         for (const c of drawn) {
