@@ -1,0 +1,70 @@
+# What is consensus, by path (gofractally/psibase#2389).
+#
+# Everything that affects what a node accepts, signs or computes exists
+# twice, in C++ and in Rust, and a change to one lands with the change to
+# the other in the same piece of work. This file says which paths those
+# are; tools/check-consensus-twins.py reads it and names the commits that
+# touch one side only.
+#
+#   <side> <path prefix>     side is cpp, rust or both
+#
+# "both" is for what the two nodes share as it is: dependency pins and the
+# vectors both test suites read. A commit that touches only "both" paths
+# needs no twin.
+#
+# A commit that has to touch one side only (a bug that exists in one
+# language, a refactoring with no change of behaviour) says so in its
+# message, on a line of its own:
+#
+#   Consensus-twin: none, <why>
+
+# The peer protocol and the consensus algorithms
+cpp  libraries/net/include/psibase/
+rust rust/node/psinode-net/src/
+rust rust/node/psinode/src/cft.rs
+rust rust/node/psinode/src/bft.rs
+rust rust/node/psinode/src/blocknet.rs
+rust rust/node/psinode/src/consensus_record.rs
+rust rust/node/psinode/src/snapshot.rs
+rust rust/node/psinode/src/load_snapshot.rs
+
+# Execution: native functions, contexts, the fork database, admission
+cpp  libraries/psibase/native/src/
+cpp  libraries/psibase/native/include/
+rust rust/node/psinode-native/src/
+rust rust/node/psizam/src/
+
+# Blocks, transactions, ids, merkle roots, snapshot and checksum formats
+cpp  libraries/psibase/common/include/psibase/block.hpp
+cpp  libraries/psibase/common/src/block.cpp
+cpp  libraries/psibase/common/include/psibase/crypto.hpp
+cpp  libraries/psibase/common/include/psibase/nativeTables.hpp
+cpp  libraries/psibase/common/include/psibase/SnapshotHeader.hpp
+cpp  libraries/psibase/common/include/psibase/KvMerkle.hpp
+cpp  programs/snapshot/
+rust rust/psibase/src/block.rs
+rust rust/psibase/src/block_id.rs
+rust rust/psibase/src/merkle.rs
+rust rust/psibase/src/kv_merkle.rs
+rust rust/psibase/src/snapshot.rs
+rust rust/psibase/src/native_tables.rs
+
+# The store both nodes read and write
+cpp  libraries/psibase/native/src/psitriStorage.cpp
+cpp  libraries/psibase/native/src/usePsitri.cpp
+rust rust/node/psinode-storage/src/
+
+# Shared as they are
+both cmake/PsibaseDependencies.cmake
+both cmake/dependencies/psitri-files.sha256
+both rust/node/Cargo.lock
+both doc/consensus/
+both libraries/psibase/common/tests/rust-twins.json
+
+# Not consensus, though under a prefix above (the longest prefix decides):
+# what a node does for its own operator and its own clients.
+none libraries/psibase/native/src/UiEvents.cpp
+none libraries/psibase/native/src/EventIndexer.cpp
+none libraries/psibase/native/src/Mount.cpp
+none libraries/psibase/native/src/FileStore.cpp
+none libraries/psibase/native/src/UsageMeter.cpp
