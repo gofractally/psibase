@@ -7,15 +7,22 @@
 // A grant is checked every time it is used and dropped when it no longer
 // stands (never by age):
 // - the account's epoch moved past it (the account was signed out of this
-//   browser everywhere, or keys were destroyed): `usable`;
-// - the app is no longer entered as the account: Supervisor says so
-//   (`dropAllBut`);
+//   browser everywhere, its vault was locked by its holder, or keys were
+//   destroyed): `usable`;
+// - a newer one is placed for the same account: it takes the older one's
+//   place (`keepGrant`);
 // - the chain names another signing key: a signature is then asked for by
 //   another public key, this grant does not answer it, and the visitor is
 //   taken through the hop, which replaces it.
+//
+// A GRANT STAYS WHEN THE APP IS ENTERED AS ANOTHER ACCOUNT. Several accounts'
+// grants are kept side by side, and the one PLACED LAST (`at`) is who the
+// app was last entered as. Going back to an account whose grant is here
+// fetches nothing: the frame is told who, by a statement that account's own
+// key signed, and notes that grant as placed now (`enteredAs`; statement.ts).
 import { bytesToHex } from "@noble/hashes/utils";
 
-import { idOfPrivate } from "../keystore-codec";
+import { idOfPrivate, signedBy } from "../keystore-codec";
 import * as store from "../store";
 import { type Grant, decodeGrant, encodeGrant } from "./grant";
 
@@ -26,7 +33,7 @@ interface KeptGrant {
     account: string;
     app: string;
     epoch: number;
-    /** When it was kept here (ms): the latest one kept for an app is who the app was last entered as. Absent on older records. */
+    /** When it was placed here, or last stated to be who the app is entered as (ms): the latest for an app is who the app was last entered as. Absent on older records. */
     at?: number;
     /** The signing key by the name of its public key (keystore-codec.ts). Not secret. */
     publicId: string;
@@ -131,10 +138,26 @@ export const dropGrant = async (account: string): Promise<void> => {
 };
 
 /**
- * The app whose pages this is under is entered as `account`, or as nobody:
- * every grant here for another account is dropped (it was signed out of
- * this app).
+ * The app whose pages this is under is entered as `account`, on the word of
+ * a statement (statement.ts) whose fields the caller has checked: here, that
+ * a grant for the account and this app is kept and still stands, and that
+ * `signature` is one over `digest` by THAT GRANT'S OWN signing key. If so
+ * the grant is noted as the one placed last, and nothing else of it changes.
+ * False, and nothing changed, if not.
  */
-export const dropAllBut = async (account: string | null): Promise<void> => {
-    for (const each of await all()) if (each.account !== account) await store.deleteRecord(each.id);
+export const enteredAs = async (chain: string, account: string, app: string, epochs: Epochs, digest: Uint8Array, signature: Uint8Array): Promise<boolean> => {
+    const kept = await usable(await store.getRecord<KeptGrant>(idOf(chain, account)), epochs);
+    if (!kept || kept.app !== app || kept.account !== account) return false;
+    const grant = await opened(kept);
+    try {
+        if (grant.account !== account || grant.app !== app || bytesToHex(grant.chainId) !== chain) return false;
+        if (!signedBy(grant.signingKey, digest, signature)) return false;
+    } finally {
+        grant.signingKey.secret.fill(0);
+        grant.serviceSecret.fill(0);
+        grant.settingsKey.fill(0);
+        grant.partitionSecret.fill(0);
+    }
+    await store.putRecord({ ...kept, at: Date.now() } satisfies KeptGrant);
+    return true;
 };

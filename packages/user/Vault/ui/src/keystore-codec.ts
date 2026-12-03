@@ -98,3 +98,17 @@ export const signDigest = (key: PrivateKey, digest: Uint8Array): Uint8Array => {
     if (digest.length !== 32) throw new Error("a digest is 32 bytes");
     return curves[key.curve].sign(digest, key.secret, { lowS: true }).toCompactRawBytes();
 };
+
+/**
+ * Whether `signature` (r || s, low S) is one over `digest` by `key`: checked
+ * under the key's public half, by one who holds the key and wants to know
+ * that another holder of it signed.
+ */
+export const signedBy = (key: PrivateKey, digest: Uint8Array, signature: Uint8Array): boolean => {
+    if (digest.length !== 32 || signature.length !== 64) return false;
+    try {
+        return curves[key.curve].verify(signature, digest, curves[key.curve].getPublicKey(key.secret, true), { lowS: true });
+    } catch {
+        return false;
+    }
+};

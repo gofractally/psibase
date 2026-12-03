@@ -2,7 +2,7 @@
 // storage (enter/transport.ts): the request, and who can open what.
 import { describe, expect, it } from "vitest";
 
-import { REQUEST, decodeRequest, encodeRequest, fromB64Url, newRequestKey, openWith, sealFor, toB64Url } from "./transport";
+import { MAX_HELD, REQUEST, decodeRequest, encodeRequest, fromB64Url, heldTag, newRequestKey, openWith, sealFor, saysHeld, toB64Url } from "./transport";
 
 const text = (s: string) => new TextEncoder().encode(s);
 const read = (b: Uint8Array) => new TextDecoder().decode(b);
@@ -39,6 +39,38 @@ describe("a frame's request", () => {
         expect(decodeRequest(good.slice(0, -1) + "=")).toBeUndefined();
         expect(decodeRequest(undefined)).toBeUndefined();
         expect(decodeRequest(7)).toBeUndefined();
+    });
+    it("HELD GRANTS: a tag for each account, under the request's own nonce; the form without tags is the old one, byte for byte", async () => {
+        const made = await newRequestKey();
+        const plain = encodeRequest({ ...made, shared: false });
+        expect(encodeRequest({ ...made, shared: false, held: [] })).toBe(plain);
+        expect(decodeRequest(plain)!.held).toBeUndefined();
+        expect(await saysHeld(decodeRequest(plain)!, "alice")).toBe(false);
+        const held = [await heldTag(made.nonce, "alice"), await heldTag(made.nonce, "bob")];
+        const request = encodeRequest({ ...made, shared: false, held });
+        expect(request).toMatch(REQUEST);
+        expect(fromB64Url(request).length).toBe(83 + 1 + 2 * 8);
+        expect(fromB64Url(request)[0]).toBe(2);
+        const back = decodeRequest(request)!;
+        expect(back.publicHalf).toEqual(made.publicHalf);
+        expect(back.nonce).toEqual(made.nonce);
+        expect(await saysHeld(back, "alice")).toBe(true);
+        expect(await saysHeld(back, "bob")).toBe(true);
+        expect(await saysHeld(back, "carol")).toBe(false);
+        // Another request's tag for the same account says nothing here.
+        const other = await newRequestKey();
+        expect(await saysHeld({ ...back, held: [await heldTag(other.nonce, "alice")] }, "alice")).toBe(false);
+        // The most it carries is within what the entering page passes on (512 characters).
+        const full = encodeRequest({ ...made, shared: false, held: await Promise.all(Array.from({ length: MAX_HELD }, (_, i) => heldTag(made.nonce, `a${i}`))) });
+        expect(full.length).toBe(283);
+        expect(decodeRequest(full)!.held!.length).toBe(MAX_HELD);
+        // A count that does not match what follows, or none at all, is not read.
+        const bytes = fromB64Url(request);
+        bytes[83] = 3;
+        expect(decodeRequest(toB64Url(bytes))).toBeUndefined();
+        bytes[83] = 0;
+        expect(decodeRequest(toB64Url(bytes.slice(0, 84)))).toBeUndefined();
+        expect(decodeRequest(toB64Url(fromB64Url(request).slice(0, -1)))).toBeUndefined();
     });
     it("has a private half that the browser will not export", async () => {
         const made = await newRequestKey();

@@ -87,7 +87,10 @@ const DEEP = "/issuer";
 //   S   the sign-in page
 //   P   the provider's page
 //   K   the vault's passkey page (a passkey is made, or used, on the vault's own origin)
-//   G   the vault's page that gives the app's pages their keys (Safari only)
+//   G   the vault's page that gives the app's pages their keys (Safari only, and only where they
+//       have to be fetched: where the app's pages hold the account's keys already, entering the
+//       app as that account goes S L R A as in any browser, with a signed statement of who in
+//       the place of the keys, and the vault's page is not visited and asks nothing)
 //   L   the sign-in page loaded once more to post the session in place of itself (last-step.ts);
 //       not where the round comes back from G: that return is a fresh load and posts at once
 //   R   the return: the session is posted to the app's host (its entering page, or /common/accept-session), which the node answers with a page
@@ -107,20 +110,20 @@ const FLOWS = [
     { id: "b4-open", start: "b", state: 4, choice: "none", end: "the home page, as the account", max: 1, why: "A", passkey: 0, presses: 0, asked: 0 },
     { id: "a2-open", start: "a", state: 2, choice: "none: the wallet is entered as whoever is signed in", end: "the wallet, as the account", max: [5, 6], why: ["E S L R A", "E S G S R A: nobody pressed on the sign-in page, so the vault's page asks"], passkey: 0, presses: [0, 1], asked: [0, 1] },
     { id: "g2-home-quiet", start: "g", state: 2, choice: "none", end: ["the home page, as the account, with no question", "the public home page, with no question"], max: 5, why: ["A S L R A", "A S G S A: the vault's page is reached and, having to ask, gives nothing"], passkey: 0, presses: 0, asked: 0 },
-    { id: "a3-declined", start: "a", state: 3, only: "safari", choice: "\"Not now\" to the vault's question", end: "the accounts; nobody is signed in to the wallet", max: 5, why: "E S G S, and S once more for the accounts", passkey: 0, presses: 1, asked: 1 },
+    { id: "a3-declined", start: "a", state: "3, and the browser has cleared what the vault's frame kept under the wallet's pages", only: "safari", choice: "\"Not now\" to the vault's question", end: "the accounts; nobody is signed in to the wallet", max: 5, why: "E S G S, and S once more for the accounts (the keys have to be fetched, and nobody pressed: the vault's page asks)", passkey: 0, presses: 1, asked: 1 },
     { id: "b2-signin-button", start: "b", state: 2, only: "safari", choice: "\"Sign in\" on the public home page", end: "the home page, as the account", max: 5, why: "S G S R A, and the vault's page asks", passkey: 0, presses: 1, asked: 1 },
     // ---- from the app's menu
     { id: "d4-chooser-back", start: "d", state: 4, choice: "none: the browser's Back from the accounts", end: "the wallet, as before", max: 2, why: "S, and the wallet again", passkey: 0, presses: 0, asked: 0 },
-    { id: "d4-continue-same", start: "d", state: 4, choice: "\"Continue as\" the account the app already has", end: "the wallet, as the same account", max: [4, 7], why: ["S L R A", "S E S G S R A: the request is fetched after the press"], passkey: 0, presses: 1, asked: 0 },
+    { id: "d4-continue-same", start: "d", state: 4, choice: "\"Continue as\" the account the app already has", end: "the wallet, as the same account", max: [4, 6], why: ["S L R A", "S E S L R A: the request is fetched after the press; the wallet's pages hold the account's keys, so the vault's page is not visited"], passkey: 0, presses: 1, asked: 0 },
     { id: "d4-new-provider", start: "d", state: 4, choice: "\"New account: Continue with <provider>\"", end: "the wallet, as the new account", max: [8, 10], why: ["S P S K S L R A", "S, E for the request, S P S K S L R A"], passkey: 1, presses: 3, asked: 0 },
-    { id: "d4-switch-listed", start: "d", state: 4, choice: "another account, from the menu's own list", end: "the wallet, as that account", max: [4, 7], why: ["S L R A", "S E S G S R A; the press was on the app's page, so the vault's page asks"], passkey: 0, presses: [0, 1], asked: [0, 1] },
-    { id: "d4-switch-back", start: "d", state: 4, choice: "back again: \"Continue as\" the other account on the sign-in page", end: "the wallet, as the other account", max: [4, 7], why: ["S L R A", "S E S G S R A"], passkey: 0, presses: 1, asked: 0 },
+    { id: "d4-switch-listed", start: "d", state: 4, choice: "another account, from the menu's own list", end: "the wallet, as that account", max: [4, 6], why: ["S L R A", "S E S L R A: the wallet's pages hold that account's keys from when it was entered before (they stay when another account is entered), so nothing is fetched and nothing asked"], passkey: 0, presses: 0, asked: 0 },
+    { id: "d4-switch-back", start: "d", state: 4, choice: "back again: \"Continue as\" the other account on the sign-in page", end: "the wallet, as the other account", max: [4, 6], why: ["S L R A", "S E S L R A: as d4-switch-listed"], passkey: 0, presses: 1, asked: 0 },
     { id: "d4-create-another", start: "d", state: 4, choice: "\"Create another account from one of yours\"", end: "the wallet, as the further account", max: [8, 11], why: ["S S K S S L R A (the name; its passkey; which account creates it)", "the same, and E S G S before R A"], passkey: 1, presses: 3, asked: 0 },
     { id: "m4-accounts-and-keys", start: "m", state: 4, choice: "\"Return to\" the app", end: "the wallet, as before", max: 2, why: "S A", passkey: 0, presses: 1, asked: 0 },
-    { id: "f3-open-deep", start: "f", state: 3, choice: "none", end: "the page that was asked for, as the account", max: [5, 6], why: ["E S L R A", "E S G S R A, and the vault's page asks"], passkey: 0, presses: [0, 1], asked: [0, 1] },
+    { id: "f3-open-deep", start: "f", state: 3, choice: "none", end: "the page that was asked for, as the account", max: 5, why: "E S L R A (as Safari too: the wallet's pages hold the account's keys, and the vault's page is not visited)", passkey: 0, presses: 0, asked: 0 },
     { id: "e4-logout", start: "e", state: 4, choice: "none", end: "the accounts, to choose again; nobody is signed in to the wallet", max: 3, why: "S, the wallet's own answer (E), S", passkey: 0, presses: 0, asked: 0 },
     { id: "a-after-logout-open", start: "a", state: "logged out of the app", choice: "none", end: "the accounts again: not signed back in", max: 2, why: "E S", passkey: 0, presses: 0, asked: 0 },
-    { id: "a-after-logout-continue", start: "a", state: "logged out of the app", choice: "\"Continue as\" the account", end: "the wallet, as the account", max: [3, 4], why: ["L R A", "G S R A"], passkey: 0, presses: 1, asked: 0 },
+    { id: "a-after-logout-continue", start: "a", state: "logged out of the app", choice: "\"Continue as\" the account", end: "the wallet, as the account", max: 3, why: "L R A (as Safari too: logging out of the wallet left the account's keys under its pages, and the press is what enters)", passkey: 0, presses: 1, asked: 0 },
     { id: "a-after-logout-not-now", start: "a", state: "logged out of the app", choice: "\"Not now\"", end: ["the home page, entered by itself as the account", "the public home page"], max: 5, why: "the home page, and what g2-home-quiet does from there", passkey: 0, presses: 1, asked: 0 },
     { id: "e4-logout-home", start: "e", state: 4, choice: "none (the home page is public)", end: "the public home page, and it stays so", max: 2, why: "S A", passkey: 0, presses: 0, asked: 0 },
     // ---- signed out of this browser; the passkey is still on the device
@@ -455,6 +458,32 @@ const sessionGone = async (p, host) => {
     await p.context.clearCookies({ name: "__Host-SESSION", domain: `${host}.${root.replace(/:\d+$/, "")}` });
     await p.page.goto("about:blank");
     await p.page.waitForTimeout(8500);
+};
+
+/** Deletes what the vault's frame keeps of grants under `origin`'s pages, as when the browser clears that storage. */
+const dropGrantsUnder = async (p, origin) => {
+    const tab = await p.context.newPage();
+    try {
+        await tab.goto(`${S}://vault.${root}/assets/nothing-here`);
+        await tab.evaluate(async (name) => {
+            if (!(await indexedDB.databases()).some((d) => d.name === name)) return;
+            const db = await new Promise((ok, no) => {
+                const q = indexedDB.open(name);
+                q.onsuccess = () => ok(q.result);
+                q.onerror = () => no(q.error);
+            });
+            const run = (mode, fn) =>
+                new Promise((ok, no) => {
+                    const q = fn(db.transaction("vaults", mode).objectStore("vaults"));
+                    q.onsuccess = () => ok(q.result);
+                    q.onerror = () => no(q.error);
+                });
+            for (const id of (await run("readonly", (st) => st.getAllKeys())).map(String).filter((id) => id.startsWith("grant:"))) await run("readwrite", (st) => st.delete(id));
+            db.close();
+        }, `psibase-vault@${origin}`);
+    } finally {
+        await tab.close();
+    }
 };
 
 // -------------------------------------------------------------- the visitors
@@ -947,6 +976,9 @@ await flow("a2-open", async (r) => {
 await flow("a3-declined", async (r) => {
     const p = await homeMember("three");
     await sessionGone(p, wallet);
+    // With the account's keys under the wallet's pages nothing would be asked: they are deleted, as
+    // when the browser clears that storage, so that this entry has to fetch them.
+    await dropGrantsUnder(p, WALLET);
     p.decline = true;
     try {
         await measure(r, p, {

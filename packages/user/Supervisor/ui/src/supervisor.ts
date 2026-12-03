@@ -62,7 +62,7 @@ import {
 import { noteKeyMissing, noteVaultLocked } from "./vault-locked";
 import { aboutTo, progressFor, progressOver, waitingOn } from "./progress";
 import { namedApps, refused, warmApps, whyNot } from "./warm";
-import { type VaultAnswer, vaultPage, vaultRequest, vaultTell } from "./vault-client";
+import { type VaultAnswer, vaultPage, vaultRequest } from "./vault-client";
 import { signedButApart } from "./signed-mark";
 
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
@@ -532,25 +532,6 @@ export class Supervisor implements AppInterface {
         throw new Error(answer.message ?? "The vault did not sign.");
     }
 
-    /** The account the vault's frame was last told this page's app is entered as. */
-    private toldEntered?: string;
-    /**
-     * Says to the vault's frame who this page's app is entered as, when a
-     * call that is about to ask the vault knows it (`ks/entered`): under an
-     * app's pages in a browser that keeps the vault's storage apart, the
-     * frame then drops what it kept there for any OTHER account, which was
-     * signed out of this app. Once for each account; not waited for. (An
-     * app that is signed out of and not entered again leaves its copy until
-     * it is next entered: it is used by nobody meanwhile, and the account's
-     * epoch stops it standing when the account is signed out of the browser.)
-     */
-    private tellEntered(account: string | undefined): void {
-        if (!account || account === this.toldEntered) return;
-        if (!this.parentOrigination || this.parentOrigination.origin === window.origin) return;
-        this.toldEntered = account;
-        vaultTell({ op: "ks/entered", account });
-    }
-
     /** The vault's answers to what the call in progress has asked so far. */
     private vaultAnswers = new Map<string, VaultAnswer>();
 
@@ -904,6 +885,17 @@ export class Supervisor implements AppInterface {
      * that the vault's own page made for THIS app after the visitor chose
      * the account, and that still stands (its epoch). Nothing a page says
      * is used. A browser that shares storage never gets here.
+     *
+     * The vault's frame keeps the grants of every account the app was
+     * entered as here, side by side: this frame says nothing to it of who
+     * the app is entered as, and nothing is dropped on a switch. Going back
+     * to an account whose grant is there places nothing anew: the vault's
+     * frame notes that grant as placed at that moment, on a statement the
+     * account's own key signed on the sign-in page (Vault enter/
+     * statement.ts), and it is "placed last" here as a new grant would be.
+     * A grant goes when its epoch is behind (signed out of the browser, the
+     * vault locked by its holder, keys destroyed) or a newer one for the
+     * same account takes its place.
      *
      * Called inside a turn of `entryQueue`, with no call in progress.
      */
@@ -1477,7 +1469,6 @@ export class Supervisor implements AppInterface {
                         //     and hashes it itself). Until then the
                         //     comparison at the push must stand.
                         await Promise.all(this.keyStoreWork.values());
-                        this.tellEntered(user);
                         const answer = await vaultRequest(e.service, e.account, e.request);
                         if (!answer.ok) {
                             if (answer.code === "locked") {
@@ -1832,7 +1823,6 @@ export class Supervisor implements AppInterface {
                     // before anything is asked of it.
                     await Promise.all(this.keyStoreWork.values());
                     waitingOn({ step: "vault" });
-                    this.tellEntered(e.service === "host" ? undefined : e.account);
                         const answer = await vaultRequest(e.service, e.account, e.request);
                     waitingOn({ step: "asking", service: args.service });
                     const took = performance.now() - asking;

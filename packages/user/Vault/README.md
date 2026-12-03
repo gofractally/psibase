@@ -53,12 +53,22 @@ vault's own page placed with it:
 - under Supervisor's sign-in page, what a passkey just unlocked, carried the
   same way from `/passkey.html` (`passkey/held.ts carried`).
 
-A grant is dropped, never by age: when the app is entered as another account
-(`ks/entered`); when the account's **epoch** has moved past it (signed out of
-the browser, the vault locked by its holder, keys destroyed: `enter/epoch.ts`);
-and a grant whose signing key is not the one the chain names is simply not
-the key that is asked for, which leads the visitor round by the entering page
-again.
+A grant is dropped, never by age: when the account's **epoch** has moved past
+it (signed out of the browser, the vault locked by its holder, keys destroyed:
+`enter/epoch.ts`); when a newer one for the same account takes its place; and
+a grant whose signing key is not the one the chain names is simply not the key
+that is asked for, which leads the visitor round by the entering page again.
+
+Grants of several accounts stay side by side under an app's pages: entering
+the app as another account drops nobody's. The one placed last is who the app
+was last entered as. Entering the app as an account whose grant is already
+there fetches nothing and does not go by `/grant.html`: the frame says what it
+holds in its request, by a tag for each account and no name
+(`enter/transport.ts`); the vault's frame in the sign-in page signs, with the
+account's own key, a statement that the app is entered as the account now
+(`enter/statement.ts`, `pk/enter-as`); and the frame under the app verifies it
+under the key in the grant it holds and notes that grant as placed now. The
+page in between is believed in nothing.
 
 To test the second way in a browser that shares storage, the vault has a
 switch only its own origin can set (`localStorage` `psibase-vault.test.partitioned`

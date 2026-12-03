@@ -28,7 +28,7 @@ import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
 
 import { VaultError } from "./core";
 import { serviceSecret, settingsKey } from "./derive";
-import { type Epochs, dropAllBut, grantOf, grantSigning, heldFor } from "./enter/kept";
+import { type Epochs, grantOf, grantSigning, heldFor } from "./enter/kept";
 import { requestForNoKey } from "./enter/request";
 import { type PrivateKey, idOfPrivate, idOfPublic, parsePkcs8, pemBody, signDigest } from "./keystore-codec";
 import { chainId } from "./session";
@@ -184,6 +184,29 @@ export const accountKeyPublicId = async (account: string): Promise<string | unde
     return undefined;
 };
 
+/**
+ * A signature by the signing key kept here for `account` on this chain over
+ * `digest`: FOR THE STATEMENT THAT AN APP IS ENTERED AS THE ACCOUNT ONLY
+ * (passkey/ops.ts `pk/enter-as`), whose bytes the vault's own code composes;
+ * no caller hands this a digest of its own making. Nothing if no key is
+ * kept for the account, or its vault here was locked by its holder.
+ */
+export const signAsAccount = async (account: string, digest: Uint8Array): Promise<Uint8Array | undefined> => {
+    const chain = bytesToHex(await chainId());
+    for (const id of await store.idsWith("key:")) {
+        const kept = await store.getRecord<Kept>(id);
+        if (kept?.account !== account || kept.chain !== chain || !kept.key) continue;
+        if (!kept.apart && (await lockedByHolder(account, chain))) return undefined;
+        const secret = await unseal(kept.key, kept);
+        try {
+            return signDigest(secret, digest);
+        } finally {
+            secret.secret.fill(0);
+        }
+    }
+    return undefined;
+};
+
 /** Keeps a key a caller handed in. Returns the name it is kept under. */
 export const keepGivenKey = async (pem: string): Promise<string> => {
     const secret = parsePkcs8(pemBody(pem));
@@ -262,21 +285,18 @@ export const signWithKept = async (
 export type KeyStoreOp =
     | { op: "ks/sign"; digest: string; publicKey: string; transient?: string }
     /**
-     * The app whose pages this frame is under is entered as `account`, or as
-     * nobody (null): Supervisor says so when it knows. Under an app's pages
-     * in a browser that keeps this origin's storage apart, every grant kept
-     * for another account is dropped (it was signed out of this app).
-     */
-    | { op: "ks/entered"; account: string | null }
-    /**
      * Which accounts' keys the vault's own page placed HERE for `app`, under
      * an app's pages in a browser that keeps this origin's storage apart
      * (`partition: true`): Supervisor's frame there, which is kept apart
      * from the sign-in pages too, learns from it who the app was entered
      * as. Where this is the vault's own storage: `partition: false` and no
      * accounts (Supervisor has its own record there). Names only, the one
-     * placed last first, and when that was: a visitor who enters the app as
-     * another account has that account's keys placed after the first's.
+     * placed last first, and when that was. Grants of several accounts stay
+     * side by side: entering the app as another account drops nobody's, and
+     * going back to one that is here places nothing anew, it is noted as
+     * placed at that moment on the account's own signed word (enter/kept.ts
+     * `enteredAs`). A grant goes when its epoch is behind or a newer one for
+     * the same account takes its place.
      */
     | { op: "ks/held"; app: string }
     /**
@@ -306,9 +326,6 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
             // `accounts`: the one whose keys were placed last is first; `at`: when that was.
             return { partition: true, accounts: held.map((h) => h.account), at: held[0]?.at ?? 0 };
         }
-        case "ks/entered":
-            if (!direct) await dropAllBut(typeof request.account === "string" ? request.account : null);
-            return {};
         case "ks/settings-key": {
             const chain = await chainId();
             const scope = { chainId: chain, account: String(request.account) };

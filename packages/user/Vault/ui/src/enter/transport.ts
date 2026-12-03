@@ -12,6 +12,21 @@
 //              ("storage is shared here": a hint, never relied on)
 //      83 bytes, 111 characters of A-Z a-z 0-9 - _
 //
+//    A frame that HOLDS GRANTS THAT STILL STAND for the app whose pages it
+//    is under says so in the request, without naming whose they are:
+//
+//      request = base64url( u8 version (2) || u8 flags || [65] public half || [16] nonce
+//                           || u8 n (1 to 16) || n x [8] tag )
+//      tag     = the first 8 bytes of HMAC-SHA-256( key: the nonce,
+//                "psibase/vault/enter-held/v1\n" || the account's name )
+//      92 to 212 bytes, 123 to 283 characters
+//
+//    A tag is under this request's own nonce, so it says nothing in any
+//    other request, and whoever reads it learns only whether a name they
+//    already have is among them. It is a hint as the flag is: a page on
+//    the way can take it out or put one in, and the worst of either is a
+//    round by the vault's own page. Version 1 says the frame holds nothing.
+//
 // 2. THE VAULT'S OWN PAGE seals what it sends under a random one-time key
 //    (AES-256-GCM), and seals THAT KEY to the request's public half (HPKE,
 //    as the terminal hand-off does: cli-login/hpke.ts). The sealed message
@@ -34,10 +49,15 @@
 import { POINT_BYTES, open as hpkeOpen, seal as hpkeSeal } from "../cli-login/hpke";
 
 export const REQUEST_VERSION = 1;
+/** A request that carries tags of the grants its frame holds. */
+const HELD_VERSION = 2;
 const NONCE_BYTES = 16;
+const TAG_BYTES = 8;
+/** The most tags a request carries: the accounts whose grants were placed last. */
+export const MAX_HELD = 16;
 const REQUEST_BYTES = 2 + POINT_BYTES + NONCE_BYTES;
-/** A request is exactly this as text. */
-export const REQUEST = /^[A-Za-z0-9_-]{111}$/;
+/** A request is this as text: 111 characters with no tags, up to 283 with sixteen. */
+export const REQUEST = /^[A-Za-z0-9_-]{111,283}$/;
 
 export const toB64Url = (bytes: Uint8Array) => {
     let binary = "";
@@ -56,16 +76,38 @@ export interface Request {
     nonce: Uint8Array;
     /** The frame says it sees the vault's own page's storage. A hint. */
     shared: boolean;
+    /** The tags of the accounts whose grants the frame says it holds (`heldTag`). A hint. */
+    held?: Uint8Array[];
 }
+
+/** The tag, in a request with this `nonce`, of a grant held for `account`. */
+export const heldTag = async (nonce: Uint8Array, account: string): Promise<Uint8Array> => {
+    const key = await crypto.subtle.importKey("raw", nonce as BufferSource, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`psibase/vault/enter-held/v1\n${account}`));
+    return new Uint8Array(mac).slice(0, TAG_BYTES);
+};
+
+/** Whether `request` says its frame holds a grant for `account`. */
+export const saysHeld = async (request: Request, account: string): Promise<boolean> => {
+    if (!request.held?.length) return false;
+    const tag = await heldTag(request.nonce, account);
+    return request.held.some((t) => t.length === TAG_BYTES && t.every((b, i) => b === tag[i]));
+};
 
 export const encodeRequest = (r: Request): string => {
     if (r.publicHalf.length !== POINT_BYTES || r.publicHalf[0] !== 4) throw new Error("not an uncompressed P-256 point");
     if (r.nonce.length !== NONCE_BYTES) throw new Error("a request's nonce is 16 bytes");
-    const out = new Uint8Array(REQUEST_BYTES);
-    out[0] = REQUEST_VERSION;
+    const held = r.held ?? [];
+    if (held.length > MAX_HELD || held.some((t) => t.length !== TAG_BYTES)) throw new Error("a request carries at most 16 tags of 8 bytes");
+    const out = new Uint8Array(REQUEST_BYTES + (held.length ? 1 + held.length * TAG_BYTES : 0));
+    out[0] = held.length ? HELD_VERSION : REQUEST_VERSION;
     out[1] = r.shared ? 1 : 0;
     out.set(r.publicHalf, 2);
     out.set(r.nonce, 2 + POINT_BYTES);
+    if (held.length) {
+        out[REQUEST_BYTES] = held.length;
+        held.forEach((t, i) => out.set(t, REQUEST_BYTES + 1 + i * TAG_BYTES));
+    }
     return toB64Url(out);
 };
 
@@ -78,8 +120,19 @@ export const decodeRequest = (value: unknown): Request | undefined => {
     } catch {
         return undefined;
     }
-    if (bytes.length !== REQUEST_BYTES || bytes[0] !== REQUEST_VERSION || bytes[1] > 1 || bytes[2] !== 4) return undefined;
-    return { publicHalf: bytes.slice(2, 2 + POINT_BYTES), nonce: bytes.slice(2 + POINT_BYTES), shared: bytes[1] === 1 };
+    if (bytes.length < REQUEST_BYTES || bytes[1] > 1 || bytes[2] !== 4) return undefined;
+    const held: Uint8Array[] = [];
+    if (bytes[0] === HELD_VERSION) {
+        const n = bytes[REQUEST_BYTES];
+        if (!(n >= 1 && n <= MAX_HELD) || bytes.length !== REQUEST_BYTES + 1 + n * TAG_BYTES) return undefined;
+        for (let i = 0; i < n; ++i) held.push(bytes.slice(REQUEST_BYTES + 1 + i * TAG_BYTES, REQUEST_BYTES + 1 + (i + 1) * TAG_BYTES));
+    } else if (bytes[0] !== REQUEST_VERSION || bytes.length !== REQUEST_BYTES) return undefined;
+    return {
+        publicHalf: bytes.slice(2, 2 + POINT_BYTES),
+        nonce: bytes.slice(2 + POINT_BYTES, REQUEST_BYTES),
+        shared: bytes[1] === 1,
+        ...(held.length ? { held } : {}),
+    };
 };
 
 /** A new one-time key pair for a frame: the private half cannot be exported. */

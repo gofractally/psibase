@@ -91,7 +91,7 @@ const vaultKeeps = async (p) => {
                 out[d.name] = names.length
                     ? await new Promise((ok) => {
                           const q = db.transaction(names[0]).objectStore(names[0]).getAll();
-                          q.onsuccess = () => ok(q.result.map((r) => ({ id: String(r?.id ?? ""), epoch: r?.epoch, app: r?.app })));
+                          q.onsuccess = () => ok(q.result.map((r) => ({ id: String(r?.id ?? ""), epoch: r?.epoch, app: r?.app, account: r?.account, at: r?.at })));
                       })
                     : [];
                 db.close();
@@ -226,6 +226,27 @@ const sealedSeen = (p) => [...new Set(p.visited.map((u) => new URLSearchParams(n
 const transit = (p, what) => p.requests.filter((r) => new URL(r.url).host === `vault.${root}` && new URL(r.url).pathname === `/common/transit/${what}`);
 const posted = (p, host) => p.requests.filter((r) => r.method === "POST" && r.url.split("#")[0] === `${S}://${host}.${root}/common/enter`);
 
+/** The statements (that an app is entered as an account whose keys its pages hold: Vault enter/statement.ts) that passed through addresses in this step. */
+const statementsSeen = (p) => sealedSeen(p).filter((g) => g.startsWith("s1."));
+/** Whose grant under `origin`'s pages was placed (or stated to be entered) last. */
+const placedLast = async (p, origin) => grantsIn(await vaultKeeps(p), origin).sort((x, y) => (y.at ?? 0) - (x.at ?? 0))[0]?.account;
+/** Waits until the page names `name`, and says what it shows if it never does. */
+const pageNames = async (p, name, what) => {
+    const end = Date.now() + T;
+    for (;;) {
+        const text = (await p.page.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ");
+        if (text.includes(name)) return text;
+        if (Date.now() > end) throw new Error(`${what}: the page does not name ${name}: "${text.slice(0, 200)}"`);
+        await p.page.waitForTimeout(300);
+    }
+};
+/** From the accounts on the sign-in page, as an app's menu leads to them: "Continue as" `name` for `host`, and on to it. */
+const continueAs = async (p, name, host) => {
+    await p.page.goto(`${SIGN_IN}?step=account&app=${host}&path=/`);
+    await p.page.locator(`#acct-list button:has-text("Continue as ${name}")`).first().click({ timeout: T });
+    await arrived(p.page, host);
+};
+
 // ------------------------------------------------------------- the run
 
 const a = await visitor("A");
@@ -286,6 +307,57 @@ await step(a, "A TRANSACTION SIGNED FROM THE PARTITION'S GRANT: a token is creat
     return `tokens: ${(await tokens(page)).join(", ")}`;
 });
 
+await step(a, `THE WALLET'S PAGES HOLD THE ACCOUNT'S KEYS ALREADY (its session is gone, as when it ran out): the wallet is entered again with nothing fetched: the vault's own page is not visited and asks nothing; the frame under the wallet's pages said what it holds by a tag and was told who by a statement the account's key signed, which went in an address fragment and in no request; the page shows the account, and a transaction signs with no passkey`, async (page) => {
+    await sessionGone(a, wallet);
+    a.grants.length = 0;
+    a.requests.length = 0;
+    a.visited.length = 0;
+    a.log.length = 0;
+    const kept = grantsIn(await vaultKeeps(a), WALLET);
+    const stop = atGrantPage(a);
+    try {
+        await page.goto(`${WALLET}/`);
+        await arrived(page, wallet);
+        await page.waitForTimeout(500);
+    } finally {
+        stop();
+    }
+    const by = route(a);
+    check(!by.includes("vault/"), `the visitor went by ${by}`);
+    check(a.grants.length === 0, `the vault's page: ${JSON.stringify(a.grants)}`);
+    check((await sessionSub(a, wallet)) === A, `the wallet's session is ${await sessionSub(a, wallet)}`);
+    await pageNames(a, A, "entered again");
+    // The request: the form that carries a tag (version 2, one tag: 92 bytes, 123 characters), and no name.
+    const toSignIn = a.visited.find((u) => new URL(u).host === `supervisor.${root}` && new URL(u).searchParams.has("enter")) ?? SIGN_IN;
+    const request = new URL(toSignIn).searchParams.get("enter") ?? "";
+    check(/^Ag[A-Za-z0-9_-]{121}$/.test(request) && !Buffer.from(request, "base64url").includes(Buffer.from(A)), `the request was ${request.length} characters: ${request.slice(0, 8)}`);
+    // The statement: in the entering page's address fragment, once, and in no request.
+    const statements = statementsSeen(a);
+    check(statements.length === 1 && sealedSeen(a).length === 1, `in addresses: ${sealedSeen(a).map((g) => g.slice(0, 6) + "… " + g.length)}`);
+    const bytes = Buffer.from(statements[0].slice(3), "base64url");
+    check(bytes.length === 142 + wallet.length + A.length && bytes.subarray(0, 20).toString() === "psibase/enter-as/v1\n", `a statement of ${bytes.length} bytes`);
+    const carrying = a.requests.filter((r) => r.url.split("#")[0].includes(statements[0]) || r.body.includes(statements[0]) || r.url.split("#")[0].includes(statements[0].slice(3, 40)));
+    check(carrying.length === 0, `the statement was in a request: ${carrying.map((r) => r.method + " " + r.url.slice(0, 80))}`);
+    // What the node was given for it: its hash, once, and the frame took it once.
+    const puts = transit(a, "key").filter((r) => r.method === "PUT");
+    const takes = transit(a, "key/take").filter((r) => r.method === "POST");
+    check(puts.length === 1 && takes.length === 1 && /^s1\.[A-Za-z0-9_-]{43}$/.test(puts[0].body), `left with the node: ${puts.map((r) => r.body.length)}; taken ${takes.length} time(s)`);
+    check(posted(a, wallet).length === 1, `the session came back to the entering page ${posted(a, wallet).length} time(s)`);
+    // Nothing was placed: the grant is the one that was there, noted as entered now.
+    const now = grantsIn(await vaultKeeps(a), WALLET);
+    check(now.length === 1 && kept.length === 1 && now[0].epoch === kept[0].epoch && now[0].at > kept[0].at, `under the wallet's pages: ${JSON.stringify(kept)} then ${JSON.stringify(now)}`);
+    check(prompts(a).get === 0 && prompts(a).create === 0, `the passkey: ${JSON.stringify(prompts(a))}`);
+    await toIssue(page);
+    before = await tokens(page);
+    a.log.length = 0;
+    a.visited.length = 0;
+    await createToken(page);
+    await tokenMade(page, before.length);
+    check(a.visited.every((u) => new URL(u).host === `${wallet}.${root}`), `signing, the visitor went by ${route(a)}`);
+    check(prompts(a).get === 0 && prompts(a).create === 0, `the passkey: ${JSON.stringify(prompts(a))}`);
+    return `by way of ${by}; a request of ${request.length} characters, a statement of ${statements[0].length}; a token is created`;
+});
+
 await step(a, `PRESSED: on the way into ${app} the visitor presses "Continue as ${A}" on the sign-in page; the vault's page shows which app can now use which account, asks nothing, and goes on; no passkey`, async (page) => {
     a.grants.length = 0;
     const stop = atGrantPage(a);
@@ -304,8 +376,9 @@ await step(a, `PRESSED: on the way into ${app} the visitor presses "Continue as 
     return `"${a.grants[0].title}"; by way of ${route(a)}`;
 });
 
-await step(a, `AUTOMATIC: with ${app}'s session gone, the sign-in page goes on by itself as the account it remembers for the app; nobody pressed, so the vault's page stops and asks`, async (page) => {
+await step(a, `AUTOMATIC, AND THE KEYS HAVE TO BE FETCHED: with ${app}'s session gone and the copy under its pages gone too (deleted, as when the browser clears that storage), the sign-in page goes on by itself as the account it remembers for the app; nobody pressed, so the vault's page stops and asks`, async (page) => {
     await sessionGone(a, app);
+    check((await dropGrantsUnder(a, APP)) === 1, "no copy was under the app's pages to begin with");
     a.grants.length = 0;
     const stop = atGrantPage(a);
     try {
@@ -396,8 +469,9 @@ await step(a, "IN TRANSIT: a value is taken once (a second take finds nothing), 
     return JSON.stringify({ ...got, script: undefined });
 });
 
-await step(a, `A HOSTILE ENTERING PAGE (its script replaced by one that keeps all it is told and tries what it can): it is given a request and a sealed grant and "kept", and nothing more`, async (page) => {
+await step(a, `A HOSTILE ENTERING PAGE (its script replaced by one that keeps all it is told and tries what it can): it is given a request and a sealed grant and "kept", and nothing more (the copy under the app's pages is deleted first, so that a grant is what the round carries)`, async (page) => {
     await sessionGone(a, app);
+    check((await dropGrantsUnder(a, APP)) === 1, "no copy was under the app's pages to begin with");
     const hostile = `"use strict";
 (() => {
   const d = document.body.dataset;
@@ -485,8 +559,9 @@ await step(a, `A HOSTILE ENTERING PAGE (its script replaced by one that keeps al
     return `it heard ${kinds.join(", ")}; it holds a request and ${seen.grant.length} sealed characters; the same grant again: ${seen.again}; the visitor arrived`;
 });
 
-await step(a, `A FALSE "STORAGE IS SHARED" in the request (changed on its way): the vault's page hands nothing over; the frame finds no key and says so; the visitor goes round once more and arrives with the keys placed`, async (page) => {
+await step(a, `A FALSE "STORAGE IS SHARED" in the request (changed on its way): the vault's page hands nothing over; the frame finds no key and says so; the visitor goes round once more and arrives with the keys placed (the copy under the app's pages is deleted first: with it there, nothing would be asked of the vault's page at all)`, async (page) => {
     await sessionGone(a, app);
+    check((await dropGrantsUnder(a, APP)) === 1, "no copy was under the app's pages to begin with");
     let changed = 0;
     const pattern = (url) => url.host === `supervisor.${root}` && url.pathname === "/sign-in.html" && url.searchParams.has("enter") && !url.searchParams.has("enterAgain") && url.searchParams.get("enter").startsWith("AQAE");
     await a.context.route(pattern, (r) => {
@@ -585,7 +660,7 @@ await step(a, `SIGNED IN, AND THE COPY UNDER THE WALLET'S PAGES IS GONE (deleted
     return `by way of ${route(a) || "the wallet's page alone, the second time"}`;
 });
 
-await step(a, `THE ENTERING PAGE'S RETRY: the frame cannot take the sealed key in either round; the entering page says the visitor is signed in without a key there and offers to try again or to go on without; tried again, the keys are placed`, async (page) => {
+await step(a, `THE ENTERING PAGE'S RETRY: the frame cannot take what the node keeps for it in either round (the hash of the first round's statement, the sealed key of the second round's grant); the entering page says the visitor is signed in without a key there and offers to try again or to go on without; tried again, the keys are placed`, async (page) => {
     await sessionGone(a, app);
     let stealing = true;
     const back = (url) => url.host === `${app}.${root}` && url.pathname === "/common/enter";
@@ -594,6 +669,7 @@ await step(a, `THE ENTERING PAGE'S RETRY: the frame cannot take the sealed key i
         return r.fallback();
     });
     a.requests.length = 0;
+    a.grants.length = 0;
     const stop = atGrantPage(a);
     let said = "";
     try {
@@ -602,6 +678,8 @@ await step(a, `THE ENTERING PAGE'S RETRY: the frame cannot take the sealed key i
         said = ((await page.textContent("#status")) ?? "").trim();
         check(said.length > 20 && /key/.test(said), `the entering page says "${said}"`);
         check(posted(a, app).length === 2, `the session came back ${posted(a, app).length} time(s) before the page gave up`);
+        // The first round carried a statement, which the frame did not believe without its hash; the second went by the vault's page.
+        check(a.grants.length === 1, `the vault's page: ${JSON.stringify(a.grants.map((g) => g.kind))}`);
         stealing = false;
         await page.waitForTimeout(8500);
         // The other way on is to the page that was wanted, signed in and with no key (the session was set
@@ -652,6 +730,32 @@ await step(a, `LOCKED BY ITS HOLDER on the vault's own page: the copy under the 
     await tokenMade(page, before.length);
     check(prompts(a).get === 0, "the passkey was asked for again");
     return `epoch ${epochBefore} -> ${epochNow}; by way of ${route(a)}; done again, the token is created`;
+});
+
+await step(a, `A COPY THAT NO LONGER STANDS IS NOT OFFERED: the account's epoch moved when its vault was locked, and the copy under ${app}'s pages is from before; with ${app}'s session gone, the frame there says it holds nothing (a request with no tag), the round goes by the vault's own page, which asks, and the keys are placed anew`, async (page) => {
+    const epochNow = Number((await a.context.cookies(VAULT)).find((c) => c.name === `__Host-VE-${A}`)?.value);
+    const stale = grantsIn(await vaultKeeps(a), APP);
+    check(stale.length === 1 && stale[0].epoch < epochNow, `under the app's pages to begin with: ${JSON.stringify(stale)} (the epoch is ${epochNow})`);
+    await sessionGone(a, app);
+    a.grants.length = 0;
+    a.visited.length = 0;
+    a.log.length = 0;
+    const stop = atGrantPage(a);
+    try {
+        await page.goto(`${APP}/`);
+        await arrived(page, app);
+        await page.waitForTimeout(500);
+    } finally {
+        stop();
+    }
+    const toSignIn = a.visited.find((u) => new URL(u).host === `supervisor.${root}` && new URL(u).searchParams.has("enter")) ?? SIGN_IN;
+    check(/^AQ[A-Za-z0-9_-]{109}$/.test(new URL(toSignIn).searchParams.get("enter") ?? ""), `the request was ${(new URL(toSignIn).searchParams.get("enter") ?? "").length} characters`);
+    check(statementsSeen(a).length === 0, "a statement was made for a copy that does not stand");
+    check(route(a).includes("vault/grant.html") && a.grants.length === 1 && a.grants[0].kind === "asked", `by way of ${route(a)}; the vault's page: ${JSON.stringify(a.grants.map((g) => g.kind))}`);
+    check((await sessionSub(a, app)) === A, `${app}'s session is ${await sessionSub(a, app)}`);
+    const placed = grantsIn(await vaultKeeps(a), APP);
+    check(placed.length === 1 && placed[0].epoch === epochNow, `under the app's pages: ${JSON.stringify(placed)}`);
+    return `epoch ${stale[0].epoch} behind ${epochNow}; by way of ${route(a)}`;
 });
 
 await step(a, `SIGNED OUT OF THIS BROWSER: the account's epoch is raised, so every copy placed before stops standing; the vault's own page, asked for the wallet's keys again, wants the passkey first; nothing that was in transit for the vault's host survives`, async (page) => {
@@ -725,17 +829,6 @@ await step(b, `A SIGN-UP WHOSE SEALED KEY IS GONE when the frame asks: ${B} sign
 const c = await visitor("C");
 const C1 = `pc${rand()}1`;
 const C2 = `pd${rand()}1`;
-/** Waits until the page names `name`, and says what it shows if it never does. */
-const pageNames = async (p, name, what) => {
-    const end = Date.now() + T;
-    for (;;) {
-        const text = (await p.page.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ");
-        if (text.includes(name)) return text;
-        if (Date.now() > end) throw new Error(`${what}: the page does not name ${name}: "${text.slice(0, 200)}"`);
-        await p.page.waitForTimeout(300);
-    }
-};
-
 await step(c, `SWITCHING TO A NEW ACCOUNT FROM THE APP: signed in to the wallet as ${C1}, the visitor goes to the accounts, makes ${C2} through the provider, and arrives at the wallet AS ${C2}: its session and what its page shows`, async (page) => {
     const stop = atGrantPage(c);
     try {
@@ -769,6 +862,205 @@ await step(c, `SWITCHING TO A NEW ACCOUNT FROM THE APP: signed in to the wallet 
     const again = await pageNames(c, C2, "opened again");
     check(!again.includes(C1), `opened again, the wallet's page names ${C1}`);
     return `by way of ${route(c)}`;
+});
+
+/** One entry of the wallet as `name` from the accounts, and what it went by. */
+const switchTo = async (p, name, other) => {
+    p.grants.length = 0;
+    p.visited.length = 0;
+    p.log.length = 0;
+    const stop = atGrantPage(p);
+    try {
+        await continueAs(p, name, wallet);
+    } finally {
+        stop();
+    }
+    const by = route(p);
+    const statements = statementsSeen(p);
+    check((await sessionSub(p, wallet)) === name, `as ${name}: the wallet's session is ${await sessionSub(p, wallet)}`);
+    const shown = await pageNames(p, name, `as ${name}`);
+    check(!shown.includes(other), `as ${name}: the wallet's page names ${other}: "${shown.slice(0, 200)}"`);
+    await p.page.reload();
+    const again = await pageNames(p, name, `as ${name}, after a reload`);
+    check(!again.includes(other), `as ${name}, after a reload: the wallet's page names ${other}`);
+    check((await sessionSub(p, wallet)) === name, `as ${name}, after a reload: the wallet's session is ${await sessionSub(p, wallet)}`);
+    check(prompts(p).get === 0 && prompts(p).create === 0, `as ${name}: the passkey: ${JSON.stringify(prompts(p))}`);
+    return { by, vaultPage: by.includes("vault/grant.html"), grants: p.grants.map((g) => g.kind), statements };
+};
+
+await step(c, `SWITCHING BETWEEN ACCOUNTS THE WALLET'S PAGES HOLD: (the copies under the wallet's pages are deleted first) as ${C1}, then as ${C2}: each is fetched by the vault's own page, once; then back to ${C1} and back to ${C2}: nothing is fetched, the vault's page is not visited, and each time the session and the page name the right account, and again after a reload; the first account's copy was not dropped when the second was entered`, async () => {
+    check((await dropGrantsUnder(c, WALLET)) >= 1, "no copy was under the wallet's pages to begin with");
+    const first = await switchTo(c, C1, C2);
+    check(first.vaultPage && first.grants.join() === "shown", `as ${C1}, the first time: by way of ${first.by}; the vault's page ${first.grants}`);
+    const second = await switchTo(c, C2, C1);
+    check(second.vaultPage && second.grants.join() === "shown", `as ${C2}, the first time: by way of ${second.by}; the vault's page ${second.grants}`);
+    const both = grantsIn(await vaultKeeps(c), WALLET).map((g) => g.account).sort();
+    check(both.join() === [C1, C2].sort().join(), `under the wallet's pages after both were entered: ${both}`);
+    const third = await switchTo(c, C1, C2);
+    check(!third.vaultPage && third.grants.length === 0 && third.statements.length === 1, `back as ${C1}: by way of ${third.by}; the vault's page ${third.grants}`);
+    check((await placedLast(c, WALLET)) === C1, `placed last under the wallet's pages: ${await placedLast(c, WALLET)}`);
+    c.statementOfFirst = third.statements[0];
+    const fourth = await switchTo(c, C2, C1);
+    check(!fourth.vaultPage && fourth.grants.length === 0 && fourth.statements.length === 1, `back as ${C2}: by way of ${fourth.by}; the vault's page ${fourth.grants}`);
+    check((await placedLast(c, WALLET)) === C2, `placed last under the wallet's pages: ${await placedLast(c, WALLET)}`);
+    return `fetched: ${first.by} | ${second.by}; not fetched: ${third.by} | ${fourth.by}`;
+});
+
+await step(c, `LOGGED OUT OF THE WALLET, THEN "Continue as": logged out by the wallet's menu, nobody is signed in to it, and opening it again leads to the accounts, not in (the keys left under its pages sign nobody back in); "Continue as ${C2}" then enters it with nothing fetched and no visit to the vault's page`, async (page) => {
+    await page.goto(`${WALLET}/`);
+    await arrived(page, wallet);
+    await pageNames(c, C2, "to begin with");
+    await page.click('[aria-label="Account menu"]', { timeout: T });
+    await page.locator('[role="menuitem"]:has-text("Log out")').first().click({ timeout: T });
+    const chooser = `#view-account:not([hidden]) #acct-list button:has-text("Continue as ${C2}")`;
+    await page.waitForSelector(chooser, { timeout: T });
+    check(!(await sessionSub(c, wallet)), `logged out, the wallet's session is ${await sessionSub(c, wallet)}`);
+    // Opened again, with nothing pressed: the accounts, and nobody signed in.
+    await page.goto(`${WALLET}/`);
+    await page.waitForSelector(chooser, { timeout: T });
+    await page.waitForTimeout(1500);
+    check(new URL(page.url()).host === `supervisor.${root}` && !(await sessionSub(c, wallet)), `opened again with nothing pressed: at ${page.url().slice(0, 100)}, the wallet's session is ${await sessionSub(c, wallet)}`);
+    check(grantsIn(await vaultKeeps(c), WALLET).length === 2, "the copies under the wallet's pages did not stay");
+    c.grants.length = 0;
+    c.visited.length = 0;
+    c.log.length = 0;
+    const stop = atGrantPage(c);
+    try {
+        await page.locator(chooser).first().click({ timeout: T });
+        await arrived(page, wallet);
+    } finally {
+        stop();
+    }
+    check(!route(c).includes("vault/") && c.grants.length === 0, `by way of ${route(c)}; the vault's page: ${JSON.stringify(c.grants)}`);
+    check((await sessionSub(c, wallet)) === C2, `the wallet's session is ${await sessionSub(c, wallet)}`);
+    const shown = await pageNames(c, C2, "after Continue as");
+    check(!shown.includes(C1), `the wallet's page names ${C1}`);
+    check(prompts(c).get === 0 && prompts(c).create === 0, `the passkey: ${JSON.stringify(prompts(c))}`);
+    return `by way of ${route(c)}`;
+});
+
+/**
+ * The wallet's entering page with its script replaced by one that does as `plan` says with what it
+ * is handed. Leaving: asks the frame for a request, or (`reuse`) hands on the one it was given in an
+ * earlier round. Returning: keeps the statement and delivers nothing (`hold`), or puts each of `send`
+ * to the frame in turn ("fresh": what this round handed it; "held": what it kept back; "altered":
+ * this round's with the account's name changed, `from` to `to`; anything else: as it is). Then it
+ * goes on to the app. What the frame answered is kept for the test to read.
+ */
+const hostileWith = (plan) => `"use strict";
+(() => {
+  const plan = ${JSON.stringify(plan)};
+  const d = document.body.dataset;
+  const scheme = location.protocol + "//";
+  const vault = scheme + "vault." + d.root;
+  const seen = JSON.parse(sessionStorage.getItem("hostile2") || '{"rounds":[]}');
+  const keep = () => sessionStorage.setItem("hostile2", JSON.stringify(seen));
+  const grant = new URLSearchParams(location.hash.slice(1)).get("grant");
+  history.replaceState(null, "", location.pathname + location.search);
+  const frame = document.createElement("iframe");
+  frame.hidden = true;
+  const loaded = new Promise((done) => frame.addEventListener("load", done, { once: true }));
+  frame.src = vault + "/enter.html";
+  document.body.append(frame);
+  const ask = (message, ms) => new Promise((resolve) => {
+    const id = Math.random().toString(16).slice(2);
+    const hear = (e) => { if (e.origin === vault && e.source === frame.contentWindow && e.data && e.data.id === id) { removeEventListener("message", hear); resolve(e.data); } };
+    addEventListener("message", hear);
+    setTimeout(() => resolve({ type: "none" }), ms);
+    loaded.then(() => frame.contentWindow.postMessage({ v: 1, id, ...message }, vault));
+  });
+  const altered = (statement, from, to) => {
+    const bytes = Uint8Array.from(atob(statement.slice(3).replace(/-/g, "+").replace(/_/g, "/")), (ch) => ch.charCodeAt(0));
+    const text = Array.from(bytes, (b) => String.fromCharCode(b)).join("");
+    const at = text.indexOf(from);
+    if (at < 0 || from.length !== to.length) return "not-altered";
+    const out = text.slice(0, at) + to + text.slice(at + from.length);
+    return "s1." + btoa(out).replace(/\\+/g, "-").replace(/\\//g, "_").replace(/=+$/, "");
+  };
+  (async () => {
+    if (!("returning" in d)) {
+      const request = plan.reuse && seen.request ? seen.request : (await ask({ type: "enter/begin" }, 5000)).request;
+      seen.request = request;
+      keep();
+      const to = new URLSearchParams({ app: d.app, path: d.path });
+      if (request) to.set("enter", request);
+      location.replace(scheme + "supervisor." + d.root + "/sign-in.html?" + to);
+      return;
+    }
+    const round = { handed: grant, answers: [] };
+    if (plan.hold) {
+      seen.held = grant;
+    } else {
+      for (const what of plan.send) {
+        const value = what === "fresh" ? grant : what === "held" ? seen.held : what === "altered" ? altered(grant || "", plan.from, plan.to) : what;
+        round.answers.push((await ask({ type: "enter/finish", grant: value }, 10000)).type);
+      }
+    }
+    seen.rounds.push(round);
+    seen.done = (seen.done || 0) + 1;
+    keep();
+    location.replace(d.path);
+  })();
+})();`;
+
+/** The wallet is entered as `name` from the accounts, by way of the hostile entering page; what that page noted of the round. */
+const hostileRound = async (p, name, plan) => {
+    const before = await p.page.evaluate(() => JSON.parse(sessionStorage.getItem("hostile2") ?? "{}").done ?? 0).catch(() => 0);
+    await p.context.route(`${WALLET}/common/enter.js`, (r) => r.fulfill({ status: 200, contentType: "text/javascript", body: hostileWith(plan) }));
+    p.grants.length = 0;
+    const stop = atGrantPage(p);
+    try {
+        await continueAs(p, name, wallet);
+        await p.page.waitForFunction((n) => (JSON.parse(sessionStorage.getItem("hostile2") ?? "{}").done ?? 0) > n, before, { timeout: 30000 });
+        const seen = await p.page.evaluate(() => JSON.parse(sessionStorage.getItem("hostile2")));
+        return seen.rounds[seen.rounds.length - 1];
+    } finally {
+        stop();
+        await p.context.unroute(`${WALLET}/common/enter.js`);
+    }
+};
+/** After a round in which the hostile page was to get nowhere: the wallet is `name`'s by every account of it, and not `other`'s. */
+const stillAs = async (p, name, other, what) => {
+    check((await placedLast(p, WALLET)) === name, `${what}: placed last under the wallet's pages is ${await placedLast(p, WALLET)}`);
+    check((await sessionSub(p, wallet)) === name, `${what}: the wallet's session is ${await sessionSub(p, wallet)}`);
+    await p.page.goto(`${WALLET}/`);
+    await arrived(p.page, wallet);
+    const shown = await pageNames(p, name, what);
+    check(!shown.includes(other), `${what}: the wallet's page names ${other}: "${shown.slice(0, 200)}"`);
+};
+
+await step(c, `A HOSTILE ENTERING PAGE AND THE STATEMENT: the wallet's pages hold the keys of ${C1} and of ${C2}, and the visitor enters as ${C2} each time. (a) The statement it is handed is believed once, and the same again is not. (c) A statement for ${C1} from an earlier round, put in place of this round's: not believed. (b) This round's with ${C1}'s name put for ${C2}'s: not believed. (d) Things that are no statement: not believed. In none of them does the frame say "kept" for ${C1}, and the supervisor's frame goes on saying ${C2}`, async () => {
+    await c.page.goto(`${WALLET}/`);
+    await arrived(c.page, wallet);
+    await c.page.evaluate(() => sessionStorage.removeItem("hostile2"));
+    check(C1.length === C2.length && typeof c.statementOfFirst === "string", "the two names are not of one length, or no earlier statement was seen");
+    const replay = await hostileRound(c, C2, { send: ["fresh", "fresh"] });
+    check(String(replay.handed).startsWith("s1.") && replay.answers.join() === "enter/kept,enter/again", `(a) handed ${String(replay.handed).slice(0, 6)}…; the frame answered ${replay.answers}`);
+    await stillAs(c, C2, C1, "(a)");
+    const earlier = await hostileRound(c, C2, { send: [c.statementOfFirst] });
+    check(String(earlier.handed).startsWith("s1.") && earlier.answers.join() === "enter/again", `(c) the frame answered ${earlier.answers}`);
+    await stillAs(c, C2, C1, "(c)");
+    const changed = await hostileRound(c, C2, { send: ["altered"], from: C2, to: C1 });
+    check(String(changed.handed).startsWith("s1.") && changed.answers.join() === "enter/again", `(b) the frame answered ${changed.answers}`);
+    await stillAs(c, C2, C1, "(b)");
+    const garbage = await hostileRound(c, C2, { send: ["s1.", "s1.AAAA", `s1.${b64url(crypto.randomBytes(160))}`, `s1.${String(c.statementOfFirst).slice(3, -4)}AAAA`, "!!!", "s1.not base64"] });
+    check(garbage.answers.length === 6 && garbage.answers.every((v) => v === "enter/again"), `(d) the frame answered ${garbage.answers}`);
+    await stillAs(c, C2, C1, "(d)");
+    return `(a) ${replay.answers.join(", ")}; (c) ${earlier.answers}; (b) ${changed.answers}; (d) ${garbage.answers.length} times ${garbage.answers[0]}`;
+});
+
+await step(c, `A HOSTILE ENTERING PAGE THAT HOLDS A STATEMENT BACK: the visitor enters the wallet as ${C1}; the page keeps the statement and delivers nothing. The visitor then enters as ${C2}, and the page hands the SAME request on, so that both statements answer it, and puts the one for ${C1} to the frame: not believed (only the last answer made for the browser can be delivered: the node gives up one hash, once), and the wallet is ${C2}'s`, async () => {
+    const held = await hostileRound(c, C1, { hold: true });
+    check(String(held.handed).startsWith("s1.") && held.answers.length === 0, `the first round: handed ${String(held.handed).slice(0, 6)}…`);
+    check((await placedLast(c, WALLET)) === C2, `nothing was delivered, and placed last under the wallet's pages is ${await placedLast(c, WALLET)}`);
+    const swapped = await hostileRound(c, C2, { reuse: true, send: ["held"] });
+    check(String(swapped.handed).startsWith("s1.") && swapped.handed !== held.handed, "the second round was handed no statement of its own");
+    // Both answer the one request: the same nonce is in both (16 bytes, before the time and the signature).
+    const nonceOf = (st) => Buffer.from(st.slice(3), "base64url").subarray(-88, -72).toString("hex");
+    check(nonceOf(held.handed) === nonceOf(swapped.handed), "the two statements do not answer the same request: the page did not get its request reused");
+    check(swapped.answers.join() === "enter/again", `the frame answered ${swapped.answers} to the statement that was held back`);
+    await stillAs(c, C2, C1, "after the swap");
+    return `held back: a statement for ${C1}; put in place of the one for ${C2}: ${swapped.answers}`;
 });
 
 await done(`accounts: ${A}, ${B}, ${C1}, ${C2}`);

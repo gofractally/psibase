@@ -6,14 +6,15 @@
 // goes back is a public key, a signature, ciphertext or a yes: never a
 // private key. The account's active key, which signs its transactions, is
 // put in the vault's key store from here (`adopt`).
-import { forgetAccountKey, keepAccountKey, keepsAccountKey } from "../keystore";
+import { forgetAccountKey, keepAccountKey, keepsAccountKey, signAsAccount } from "../keystore";
 import { openWith } from "../session";
 import { noteChosen } from "../enter/chosen";
 import { presentEpoch, raiseEpoch } from "../enter/epoch";
 import { dropGrant } from "../enter/kept";
-import { encodeRequest, newRequestKey, openWith as openWith_ } from "../enter/transport";
+import { digestOf, encodeStatement, statedBytes, transitOf } from "../enter/statement";
+import { decodeRequest, encodeRequest, newRequestKey, openWith as openWith_, saysHeld } from "../enter/transport";
 import { type TerminalRecord, deleteRecord, getRecord, putRecord, seesOwnPage, terminalNoteId } from "../store";
-import { take as take_ } from "../transit";
+import { put as put_, take as take_ } from "../transit";
 import {
     accountNumber,
     activeSecret,
@@ -238,6 +239,8 @@ const getInFrame = async (credentialId: string | undefined, silent: boolean): Pr
     }
 };
 
+const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
+
 export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
     switch (request.op) {
         case "pk/capabilities": {
@@ -279,6 +282,34 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
         case "pk/chosen":
             await noteChosen(String(request.app), String(request.account));
             return {};
+        case "pk/enter-as": {
+            // Only where this frame keeps the account's signing key itself
+            // (under the sign-in page, in a browser that keeps this
+            // origin's storage apart), and only for a grant the frame under
+            // the app's pages says it holds. What is signed is composed
+            // here and nowhere else: the page names an app and an account
+            // and hands the request on unread.
+            const app = String(request.app);
+            const account = String(request.account);
+            if (!ACCOUNT.test(app) || !ACCOUNT.test(account)) throw new PasskeyError("invalid-input", "not an app and an account");
+            if (await seesOwnPage()) return {};
+            const asked = decodeRequest(request.request);
+            if (!asked || !(await saysHeld(asked, account))) return {};
+            const stated = statedBytes({ chainId: await fetchChainId(), app, account, nonce: asked.nonce, time: Math.floor(Date.now() / 1000) });
+            const signature = await signAsAccount(account, await digestOf(stated));
+            if (!signature) return {};
+            const statement = encodeStatement(stated, signature);
+            // Its hash, left with the node for the frame that takes the
+            // statement (enter/statement.ts): what was left there for an
+            // earlier answer is gone with this.
+            await put_("key", await transitOf(statement));
+            // The note that the visitor pressed this account for this app
+            // (enter/chosen.ts) was for the vault's own page, which this
+            // entry does not go by: it is taken out, so that it is not
+            // there for a later visit to that page that nobody pressed for.
+            await take_("chosen");
+            return { statement };
+        }
         case "pk/hop-begin": {
             if (await seesOwnPage()) return {};
             const made = await newRequestKey();

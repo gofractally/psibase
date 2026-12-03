@@ -102,6 +102,18 @@ export type PasskeyOp =
      */
     | { op: "pk/chosen"; app: string; account: string }
     /**
+     * On the way into `app` as `account`, with the request of the vault's
+     * frame under the app's pages as it came (`request`, unread by the
+     * page): where that frame says it already holds the account's grant,
+     * a statement that the app is entered as the account now, signed with
+     * the signing key this frame keeps for the account (enter/statement.ts),
+     * to be carried where a sealed grant is carried. `{}` where there is
+     * nothing to state (storage is shared, the request names no grant of
+     * the account's, no key is kept for it here): the visitor then goes by
+     * the vault's own page, which places the keys.
+     */
+    | { op: "pk/enter-as"; app: string; account: string; request: string }
+    /**
      * Before the visitor is sent to the vault's passkey page: where this
      * frame does not share that page's storage, a one-time request for what
      * the passkey unlocks to be carried back sealed to this frame

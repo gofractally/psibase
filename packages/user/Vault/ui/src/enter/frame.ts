@@ -10,8 +10,10 @@
 //   frame -> enter/begun { request }      carry this to the sign-in page, unread
 //   frame -> enter/failed { reason }      `unsupported` | `storage`
 //
-//   page  -> enter/finish { grant }       the fragment's sealed grant, or null
-//   frame -> enter/kept                   opened and kept: go on
+//   page  -> enter/finish { grant }       the fragment's sealed grant, or a statement
+//                                         that the app is entered as an account whose
+//                                         grant is here already (statement.ts), or null
+//   frame -> enter/kept                   opened and kept, or believed: go on
 //   frame -> enter/direct                 nothing was needed: the vault's own storage is seen here
 //   frame -> enter/again { request }      no key here and nothing that opens: once more, with this request
 //   frame -> enter/failed { reason }
@@ -29,7 +31,9 @@
 import * as store from "../store";
 import { take } from "../transit";
 import { decodeGrant } from "./grant";
-import { dropPending, newRequest, pendingRequest } from "./request";
+import { epochs } from "./epoch";
+import { type Pending, dropPending, newRequest, pendingRequest } from "./request";
+import { AHEAD_S, GOOD_FOR_S, decodeStatement, digestOf, isStatement, transitOf } from "./statement";
 import { openWith } from "./transport";
 
 const root = location.host.slice(location.host.indexOf(".") + 1);
@@ -49,14 +53,66 @@ const appOf = (origin: string): string | undefined => {
     return APP.test(app) && app !== "vault" ? app : undefined;
 };
 
-const begin = async (): Promise<object> => {
+const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+/** This network's chain id, hex; nothing if it could not be asked. */
+const chainHex = async (): Promise<string | undefined> => {
+    const chain = await fetch("/common/chainid").then((r) => (r.ok ? r.json() : undefined));
+    return typeof chain === "string" ? chain.toLowerCase() : undefined;
+};
+
+/**
+ * The accounts whose grants for `app` are kept here and still stand, the one
+ * placed last first: the request says so by a tag for each (transport.ts),
+ * and an entry as one of them then fetches nothing. (What reads the grants
+ * names a signing key by its public key, which takes the curves' code: it is
+ * asked for only where there is a grant at all. A visitor who has none here
+ * loads none of it.)
+ */
+const heldHere = async (app: string): Promise<string[]> => {
+    if (!(await store.idsWith("grant:")).length) return [];
+    return (await (await import("./kept")).heldFor(app, epochs())).map((h) => h.account);
+};
+
+const begin = async (app: string): Promise<object> => {
     if (!globalThis.crypto?.subtle || !globalThis.indexedDB) return { type: "enter/failed", reason: "unsupported" };
     try {
         // (A hint, said as it is seen: the vault's own page decides nothing on it that it could not undo.)
-        return { type: "enter/begun", request: await newRequest(await store.seesOwnPage()) };
+        const shared = await store.seesOwnPage();
+        return { type: "enter/begun", request: await newRequest(shared, shared ? [] : await heldHere(app).catch(() => [])) };
     } catch {
         return { type: "enter/failed", reason: "storage" };
     }
+};
+
+/**
+ * A STATEMENT, in place of a sealed grant: the app is entered as an account
+ * whose grant is here (statement.ts). Believed only if every one of these
+ * holds, and then that grant is noted as the one placed last:
+ * - it answers THIS frame's pending request (its nonce), which the caller
+ *   drops whatever comes of this: one use;
+ * - it is for the app whose page holds this frame, on this network, and was
+ *   signed within the last few minutes;
+ * - it is the LAST answer that was made for this browser: its hash is what
+ *   the node gives up for the vault's host, once (a statement from an
+ *   earlier round with the same request, held back by the page, is not);
+ * - a grant for the account it names is kept here for this app and still
+ *   stands, and the signature is by that grant's own signing key (kept.ts).
+ * The page that hands it over is not believed in anything: it cannot make
+ * one (it has no key), change one (the account is inside what is signed),
+ * or use one twice.
+ */
+const believed = async (app: string, pending: Pending, value: string): Promise<boolean> => {
+    const statement = decodeStatement(value);
+    if (!statement) return false;
+    const { stated, signed, signature } = statement;
+    if (stated.nonce.length !== pending.nonce.length || !stated.nonce.every((b, i) => b === pending.nonce[i])) return false;
+    if (stated.app !== app) return false;
+    const now = Math.floor(Date.now() / 1000);
+    if (stated.time > now + AHEAD_S || stated.time < now - GOOD_FOR_S) return false;
+    if ((await take("key")) !== (await transitOf(value))) return false;
+    const chain = await chainHex();
+    if (!chain || chain !== hex(stated.chainId)) return false;
+    return (await import("./kept")).enteredAs(chain, stated.account, app, epochs(), await digestOf(signed), signature);
 };
 
 const finish = async (app: string, sealed: unknown): Promise<object> => {
@@ -67,9 +123,19 @@ const finish = async (app: string, sealed: unknown): Promise<object> => {
             await dropPending();
             return { type: "enter/direct" };
         }
+        // (The request of a second round says nothing of what is held
+        // here: that round goes by the vault's own page, which places the
+        // keys anew, whatever went wrong in this one.)
         const again = async () => ({ type: "enter/again", request: await newRequest(false) });
         const pending = await pendingRequest();
         if (typeof sealed !== "string" || !sealed || !pending) return again();
+        if (isStatement(sealed)) {
+            // Believed or not, the request it answers is used up: `again`
+            // puts a new one in its place.
+            if (!(await believed(app, pending, sealed).catch(() => false))) return again();
+            await dropPending();
+            return { type: "enter/kept" };
+        }
         // The sealed one-time key, taken from the node once. None (it was
         // taken, it ran out, the browser did not send it): once more.
         const key = await take("key");
@@ -80,8 +146,7 @@ const finish = async (app: string, sealed: unknown): Promise<object> => {
             // It is for this app's pages and no other's (the seal says so
             // too), and for the network this frame is of.
             if (grant.app !== app) return again();
-            const chain = await fetch("/common/chainid").then((r) => (r.ok ? r.json() : undefined));
-            if (typeof chain !== "string" || chain.toLowerCase() !== Array.from(grant.chainId, (b) => b.toString(16).padStart(2, "0")).join("")) return again();
+            if ((await chainHex()) !== hex(grant.chainId)) return again();
             // (Asked for only now: what keeps a grant names its signing key by
             // its public key, which takes the curves' code. A visitor on the
             // way OUT loads none of it.)
@@ -115,7 +180,7 @@ window.addEventListener("message", (event: MessageEvent) => {
     if (answered.has(id)) return;
     answered.add(id);
     const origin = event.origin;
-    void (message.type === "enter/begin" ? begin() : finish(app, message.grant ?? null)).then((answer) =>
+    void (message.type === "enter/begin" ? begin(app) : finish(app, message.grant ?? null)).then((answer) =>
         window.parent.postMessage({ v: 1, id: message.id, ...answer }, origin),
     );
 });

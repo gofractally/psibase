@@ -84,6 +84,7 @@ import {
     warmSupervisor,
     readPasskey,
     tellVaultChosen,
+    vaultEnterAs,
 } from "./passkey";
 
 // ---------------------------------------------------------------- helpers
@@ -701,7 +702,8 @@ const submitSession = async (session: GuestSession, visitorOnly = false, account
     // (`enter`, passed on as it came). The visitor comes back here with
     // `vg=1` and the sealed grant in the address fragment, and the session
     // is handed over then (`resumeHandOver`). Where storage is shared,
-    // nothing of this happens.
+    // nothing of this happens. Nor where the app's pages hold the
+    // account's keys already: see below.
     // (Not where this page is itself in a frame, as under Supervisor's prompt
     // page, which frames the app that asks: the vault's own page refuses to
     // be framed, and nothing can be approved in a frame. The app in the
@@ -741,6 +743,26 @@ const submitSession = async (session: GuestSession, visitorOnly = false, account
         if (grant && grant.account === account && grant.app === destination.app && fromEnteringPage()) {
             await postSession(session, visitorOnly, grant.sealed);
             return;
+        }
+        // THE APP'S PAGES HAVE THE ACCOUNT'S KEYS ALREADY (the app was
+        // entered as it before in this browser, and that still stands):
+        // nothing is to be fetched, so the vault's own page is not visited
+        // and asks nothing. The vault's frame under the app's pages has
+        // only to be told who the app is entered as now, and it believes
+        // nobody on the way: the vault's frame HERE signs a statement of it
+        // with the account's own key, for that frame's one request, and the
+        // statement goes where a sealed grant goes, in the fragment of the
+        // last step's address (Vault enter/statement.ts). Not on a second
+        // round: its request names nothing held, and it goes by the vault's
+        // page. If that frame does not believe the statement, the entering
+        // page sends the visitor round once more, and that round is one.
+        const request = query.get("enter");
+        if (request && fromEnteringPage() && !enteringAgain()) {
+            const statement = await vaultEnterAs(destination.app, account, request);
+            if (statement) {
+                await postSession(session, visitorOnly, statement);
+                return;
+            }
         }
         const record = await fetchRecord(siblingOrigin("auth-sig"), account, session.token).catch(() => undefined);
         const back = new URL(window.location.href);

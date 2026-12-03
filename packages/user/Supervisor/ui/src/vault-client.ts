@@ -151,11 +151,3 @@ export const vaultRequest = async (
         target.postMessage({ type: "vault-request", id, service, account, request }, origin());
     });
 };
-
-/**
- * Says something to the vault's frame that needs no answer, as Supervisor's
- * own `host` service (`ks/entered`). Not waited for, and never an error.
- */
-export const vaultTell = (request: unknown): void => {
-    void vaultRequest("host", "host", request).catch(() => undefined);
-};

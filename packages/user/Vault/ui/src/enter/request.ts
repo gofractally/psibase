@@ -17,7 +17,7 @@
 // partition and finds it, whichever of the two made it. A newer request
 // replaces an older one that was never answered.
 import * as store from "../store";
-import { encodeRequest, newRequestKey } from "./transport";
+import { MAX_HELD, encodeRequest, heldTag, newRequestKey } from "./transport";
 
 /** The one-time key of a request that is on its way, kept until its answer comes back. */
 export interface Pending {
@@ -28,11 +28,17 @@ export interface Pending {
     at: number;
 }
 
-/** A new one-time key, kept here, and the request that carries its public half. */
-export const newRequest = async (shared: boolean): Promise<string> => {
+/**
+ * A new one-time key, kept here, and the request that carries its public
+ * half. `held`: the accounts whose grants this frame holds for the app whose
+ * pages it is under, the one placed last first; the request carries a tag
+ * for each (transport.ts), and no name.
+ */
+export const newRequest = async (shared: boolean, held: string[] = []): Promise<string> => {
     const made = await newRequestKey();
     await store.putRecord({ id: "enter-key", ...made, at: Date.now() } satisfies Pending);
-    return encodeRequest({ ...made, shared });
+    const tags = await Promise.all(held.slice(0, MAX_HELD).map((account) => heldTag(made.nonce, account)));
+    return encodeRequest({ ...made, shared, held: tags });
 };
 
 export const pendingRequest = () => store.getRecord<Pending>("enter-key");

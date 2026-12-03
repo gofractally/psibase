@@ -137,6 +137,21 @@ export const tellVaultChosen = (app: string, account: string): Promise<void> =>
         (e) => console.warn("The vault was not told of the choice:", e),
     );
 
+/**
+ * On the way into `app` as `account`, where the vault's frame under the
+ * app's pages says (in `request`, which this page hands on unread) that it
+ * already holds the account's keys: the vault's frame here signs, with the
+ * key it keeps for the account's logins, a statement that the app is
+ * entered as the account now. It goes where a sealed grant goes, and the
+ * vault's own page is not visited. Nothing where there is nothing to state
+ * or the vault could not be asked: the visitor goes by the vault's page.
+ */
+export const vaultEnterAs = (app: string, account: string, request: string): Promise<string | undefined> =>
+    ask<{ statement?: unknown }>({ op: "pk/enter-as", app, account, request }).then(
+        (answer) => (typeof answer.statement === "string" ? answer.statement : undefined),
+        () => undefined,
+    );
+
 export class Unsupported extends Error {}
 export class Cancelled extends Error {}
 /** What was kept for the passkey is gone (ten minutes, or released): it is asked for again. */

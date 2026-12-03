@@ -25,7 +25,9 @@ export const enteringAgain = (): boolean => query.get("enterAgain") === "1";
 /**
  * THE LAST STEP's address. Opened with `enter`, the session goes back to the
  * app's entering page: `<app>/common/enter`, with the sealed grant, when the
- * vault returned one, in the FRAGMENT (which no server is sent) and
+ * vault returned one (or, where the app's pages hold the account's keys
+ * already, the vault's signed statement of who the app is entered as: it
+ * travels in the grant's place), in the FRAGMENT (which no server is sent) and
  * `again=1` among the fields on the second round. Opened without, it is
  * `/common/accept-session`, as it always was, and a grant is not sent
  * anywhere. `from`: this page's own query.
