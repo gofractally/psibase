@@ -138,7 +138,7 @@ cargo build --offline -p psinode-difftest --bins
 # directory. state-dump.wasm is built as ../psinode-difftest/NOTES.md says
 # (I used the copy another worktree of this commit had built). ----
 SD=<...>/psinode-difftest/state-dump/target/wasm32-wasip1/release/state-dump.wasm
-B=/Users/dlarimer/psibase-cpp-reference
+B=$PSINODE_CPP_BUILD        # the C++ build directory; no script has a default for it
 L="python3 rust/psinode/live/sync_live.py --build $B --state-dump $SD --time-limit 1450"
 perl -e 'alarm 1500; exec @ARGV' $L --phase single  --no-through
 perl -e 'alarm 1500; exec @ARGV' $L --phase bad
@@ -191,6 +191,90 @@ The live script kills every child by PID however it ends, lists any process
 whose command line still names its scratch directory (and fails if there is
 one), and on success deletes the node databases and keeps `out/` (logs,
 `report.json`). `--keep` keeps everything.
+
+## CI
+
+`ctest -L rust-node`, from the CMake build directory, runs the Rust node's
+tests against the C++ build of the same commit (the entries are at the end
+of `rust/CMakeLists.txt`; tracking issue gofractally/psibase#2389). Nothing
+in it reads a build from a fixed path.
+
+**The variables.**
+
+| Variable | What it names | Who makes it |
+|---|---|---|
+| `PSINODE_REQUIRE=1` | strict mode: a test that would print SKIPPED and pass because an input is missing panics instead, naming the input and its variable. Unset: as before. | set by the ctest entries |
+| `PSINODE_CPP_BUILD` | the C++ build directory: `psinode`, `psitest`, `*.wasm`, `share/psibase/packages`, `test-packages/`, `rust/release/psibase`. The one name for it: `PSINODE_HTTP_PREFIX` defaults to it, the scripts' `--build` defaults to it, `cpp-reference/build.sh` reads `CMakeCache.txt`, simdjson and the shim library from it. No script or test has another default; without it a script says what to pass and exits non-zero. | `${CMAKE_BINARY_DIR}` |
+| `PSINODE_DIFFTEST_CORPUS` | the full capture of `capture_chain.py`, scenarios `single` and `cluster` | `rust_node_ci.py corpus` |
+| `PSINODE_STORAGE_CPP_CAPTURE` | a `single` capture that kept its two C++ node directories, with every database dumped by the C++ `psitest` | `rust_node_ci.py kept` |
+| `PSINODE_REPLAY_CAPTURE` | `out/single` of the same capture (its `traces.jsonl` and dumps) | the same |
+| `PSINODE_LOG_CAPTURE` | the output of `psinode-config/capture/log_capture.py` | `rust_node_ci.py logs` |
+| `PSINODE_STATE_DUMP_WASM` | `state-dump.wasm` | `cargo build`, entry `rust-node-build-state-dump` |
+| `PSINODE_VM_MODULES` | directories whose `*.wasm` are service modules (not recursive) | `${CMAKE_BINARY_DIR}` |
+| `PSINODE_ADMISSION_MODULES` | the same for admission, which walks recursively: copies of the build's top-level `*.wasm` | `rust_node_ci.py modules` |
+| `PSINODE_ADMISSION_REFERENCE`, `PSINODE_VM_REFERENCE` | the C++ reference tools, for the ignored `live_*` tests | `cpp-reference/build.sh` with `OUT=` |
+| `PSINODE_PROVER_SOFTHSM_MODULE` | SoftHSM's library. Optional also in strict mode: set, and the feature `pkcs11` built, only when CMake found SoftHSM. | `find_library` |
+
+**The entries.** Fixtures first; ctest runs them when a test that needs them
+is selected, and `rust-node-fixtures-clean` afterwards.
+
+| Entry | What it runs |
+|---|---|
+| `rust-node-build-node`, `rust-node-build-difftest-tools` | `psinode-rs`, `psinode-rs-load-snapshot`, `psinode-replay`, `psitest-rs`, `p2p-tap`, `ws-relay`, `snapshot-file`, `p2p-dump`, release, in `<build>/rust/rust-node-vm-target` |
+| `rust-node-build-state-dump` | `state-dump.wasm` |
+| `rust-node-capture-corpus`, `-kept`, `-logs`, `-modules` | `ci/rust_node_ci.py <step>`: the generated inputs, under `<build>/rust-node-fixtures` (about 2 GB, about 20 minutes) |
+| `rust-node-build-admission-reference`, `rust-node-build-vm-reference` | the two `cpp-reference/build.sh` (clang; the pinned checkouts in `external/` that the configure step made) |
+| `rust-node-fixtures-clean` | removes `<build>/rust-node-fixtures`: every directory a step made, by name, then the directory. A run leaves no generated input behind. |
+| `rust-node-crates` | `cargo test` of the node crates that are members of `rust/` |
+| `rust-node-vm-crates` | `cargo test --workspace` of the node workspace (`rust/psinode-vm`) |
+| `rust-node-admission-live`, `rust-node-vm-live` | the ignored `live_*` tests against the reference tools |
+| `rust-node-psitest-compare` | `psitest/compare.py`; reports in `<build>/rust-node-psitest-compare` |
+| `rust-node-live-<phase>` | `live/sync_live.py`, phases `single`, `produce`, `produce-cft`, `produce-bft`, `snapshot`, one at a time; databases in a `/tmp` directory removed at the end; reports in `<build>/rust-node-live/<phase>`, removed when the phase passes (about 260 MB of state dumps for `single`), kept when it fails |
+| `rust-node-live-p2p` | `psinode-net/live/p2p_live.py`: the ignored tests of `psinode-net/tests/live.rs` |
+
+Cargo runs with `--locked`, release profile, and target directories below
+the build directory, so the source tree stays as it was.
+
+**By hand**, the same commands (from the repository root; `B` is any C++
+build directory of this commit):
+
+```sh
+B=<the C++ build directory>; F=$B/rust-node-fixtures; T=$B/rust/rust-node-vm-target
+CI="python3 rust/psinode/ci/rust_node_ci.py"
+# the tools and the generated inputs
+cargo build -r --locked --manifest-path rust/psinode-vm/Cargo.toml --target-dir $T -p psinode -p psinode-replay -p psitest
+cargo build -r --locked --manifest-path rust/psinode-vm/Cargo.toml --target-dir $T -p psinode-difftest --bins
+cargo build --release --locked --manifest-path rust/psinode-difftest/state-dump/Cargo.toml \
+    --target wasm32-wasip1 --target-dir $F/state-dump-target
+W=$F/state-dump-target/wasm32-wasip1/release/state-dump.wasm
+for step in corpus kept; do $CI $step --build $B --fixtures $F --tools $T/release --state-dump $W; done
+for step in logs modules; do $CI $step --build $B --fixtures $F; done
+# the tests, strict
+export PSINODE_REQUIRE=1 PSINODE_CPP_BUILD=$B PSINODE_DIFFTEST_CORPUS=$F/corpus \
+    PSINODE_STORAGE_CPP_CAPTURE=$F/kept PSINODE_REPLAY_CAPTURE=$F/kept/out/single \
+    PSINODE_LOG_CAPTURE=$F/logs PSINODE_STATE_DUMP_WASM=$W PSINODE_VM_MODULES=$B \
+    PSINODE_ADMISSION_MODULES=$F/modules
+cargo test -r --locked --manifest-path rust/Cargo.toml --target-dir $B/rust/rust-node-target \
+    -p psinode-options -p psinode-config -p psinode-prover -p psinode-net -p psinode-storage \
+    -p psinode-difftest -p psinode-admission
+cargo test -r --locked --manifest-path rust/psinode-vm/Cargo.toml --target-dir $T --workspace
+# one live phase
+$CI live --build $B --fixtures $F --tools $T/release --state-dump $W \
+    --psinode-rs $T/release/psinode-rs --phase single --out $B/rust-node-live/single --time-limit 1450
+# and remove the generated inputs
+$CI clean --fixtures $F
+```
+
+Not required in strict mode, and why: the SoftHSM test (optional
+equipment); the tests marked `#[ignore]` (each needs a live C++ node or a
+reference tool, and is run by its own entry above: `live_*` of
+`psinode-admission/tests/differential.rs`, `live_reference` of
+`psinode-vm/tests/differential.rs`, the three tests of
+`psinode-net/tests/live.rs`). `recorded_services` (psinode-vm) and
+`recorded_machine_modules` (psinode-admission) compare a module only when
+the recorded files hold a result for exactly its bytes; for the modules of a
+new build they hold none, so in CI it is the `live_*` entries that compare
+the build's own modules with the C++.
 
 ## The binary
 

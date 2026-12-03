@@ -26,7 +26,7 @@ process is killed by PID when the script ends, however it ends. Run it
 under a time limit as well:
 
   perl -e 'alarm 900; exec @ARGV' python3 psinode-net/live/p2p_live.py \\
-        --build /Users/dlarimer/psibase-cpp-reference
+        --build "$PSINODE_CPP_BUILD"
 """
 import argparse
 import json
@@ -476,6 +476,9 @@ def main():
     parser.add_argument('--keep', action='store_true', help='keep the scratch directory')
     parser.add_argument('--tools', default=os.path.join(RUST, 'target', 'debug'), help='where ws-relay is')
     parser.add_argument('--test-binary', help='the built tests/live.rs binary (default: found with cargo)')
+    parser.add_argument('--cargo-arg', action='append', default=[],
+                        help='one more argument for the cargo command that builds tests/live.rs '
+                             '(as --cargo-arg=--release; CI names its target directory this way)')
     parser.add_argument('--packages', nargs='*', default=['Minimal', 'Explorer'])
     parser.add_argument('--seconds', type=int, default=65, help='how long the main run stays connected')
     parser.add_argument('--wire-seconds', type=int, default=15)
@@ -501,7 +504,8 @@ def main():
 
     if args.test_binary is None:
         r = subprocess.run(['cargo', 'test', '--offline', '-p', 'psinode-net', '--test', 'live', '--no-run',
-                            '--message-format=json'], cwd=RUST, capture_output=True, text=True, timeout=600)
+                            '--message-format=json'] + args.cargo_arg,
+                           cwd=RUST, capture_output=True, text=True, timeout=1800)
         for line in r.stdout.splitlines():
             try:
                 message = json.loads(line)
