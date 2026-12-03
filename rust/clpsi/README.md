@@ -63,6 +63,10 @@ the code are also written there), and, only with `CLPSI_TEST_SIGN_IN=1`,
 `$CLPSI_SIGNIN_TEST_KEY` / `$CLPSI_SIGNIN_TEST_NONCE` (a given one-time key and nonce) and the
 command `clpsi sign-in --test-key <file> --port <n> --json` (the real listener and unsealing
 for the sign-in page's own tests: it prints what arrived and signs nothing in).
+(A value a program made may begin with "-": a nonce is base64url, so one in 64 does. `--nonce`,
+`--chain`, `--key`, `--name` and `--keys` take such a value in either form, `--nonce -Nc…` or
+`--nonce=-Nc…`; a script does well to write the second, and it is the form clpsi writes when
+it shows a command.)
 `tests/cli_login_page.py` plays the page with Python's standard library only;
 `tests/cli-login-vector.txt` is the test vector. The sealing is HPKE (RFC 9180) base mode,
 DHKEM(P-256, HKDF-SHA256) / HKDF-SHA256 / AES-128-GCM, written out in `src/handoff.rs` and held

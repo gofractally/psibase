@@ -89,13 +89,21 @@ struct NodeOptions {
     no_browser: bool,
 }
 
+// AN OPTION WHOSE VALUE IS TEXT A PROGRAM MADE (a nonce and whatever else
+// is base64url, an id, a key's name, which may hold `-` anywhere) takes
+// `allow_hyphen_values`: one value in 64 of base64url begins with "-", and
+// without it `--nonce -Nc…` is refused as "unexpected argument '-N'". And
+// where clpsi itself writes such a command for a person to run, it writes
+// `--option=value` ([`option`]), which any parser takes. The unit test
+// `a_value_that_begins_with_a_dash_is_a_value` lists them all: add a new
+// one there.
 #[derive(Subcommand)]
 enum Command {
     /// Sign in as an account whose key is in the vault
     Login {
         account: String,
         /// The key's name in the vault (default: the account's name)
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         key: Option<String>,
     },
     /// FOR TESTS of the sign-in page (refused unless CLPSI_TEST_SIGN_IN=1):
@@ -110,10 +118,10 @@ enum Command {
         #[arg(long)]
         port: u16,
         /// The nonce, base64url of 16 bytes (default: a random one)
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         nonce: Option<String>,
         /// The chain id a record must name (default: any)
-        #[arg(long, default_value = "")]
+        #[arg(long, default_value = "", allow_hyphen_values = true)]
         chain: String,
         /// The network's root host, for the link
         #[arg(long, default_value = "psibase.localhost")]
@@ -184,7 +192,7 @@ struct OpenArgs {
     #[arg(long)]
     headless: bool,
     /// Keys and waits for --headless, separated by spaces (see the README)
-    #[arg(long, default_value = "")]
+    #[arg(long, default_value = "", allow_hyphen_values = true)]
     keys: String,
     /// The screen's size for --headless
     #[arg(long, default_value = "100x30")]
@@ -228,7 +236,7 @@ enum KeyCommand {
     Import {
         file: PathBuf,
         /// The key's name in the vault (default: the file's name)
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         name: Option<String>,
     },
     /// Write a key out: as it was taken in, or in the form asked for
@@ -251,6 +259,14 @@ enum KeyCommand {
     Public { name: String },
     /// The keys in the vault
     List,
+}
+
+/// An option and its value as clpsi writes them in a command it shows a
+/// person: one word, `--name=value`, which is read as that option's value
+/// whatever the value begins with (a value that begins with "-", written
+/// as a second word, is an option to most parsers).
+fn option(name: &str, value: &str) -> String {
+    format!("--{name}={value}")
 }
 
 /// The vault's passphrase: `$CLPSI_PASSPHRASE`, or asked for on the terminal.
@@ -594,7 +610,7 @@ async fn run(cli: Cli) -> Result<()> {
 /// Returns the network's id.
 async fn sign_in(context: &mut Context_, account: &str, key: &str) -> Result<String> {
     let vault = VaultClient::new(&context.home);
-    vault.public_key(key).with_context(|| format!("`clpsi key import <file> --name {key}` first"))?;
+    vault.public_key(key).with_context(|| format!("`clpsi key import <file> {}` first", option("name", key)))?;
     // The vault process keeps a key unlocked for the clpsi that come
     // after: the passphrase is asked for when it is locked.
     if !vault.is_unlocked(key) {
@@ -952,6 +968,67 @@ mod tests {
         assert!(!unnamed.starts_with("clpsi: applied in block"), "{unnamed}");
         assert!(unnamed.contains("as of block 60"), "{unnamed}");
         assert_eq!(line(None, None), "clpsi: applied (the node did not say in which block)");
+    }
+
+    /// Every option whose value a program makes (or that may otherwise
+    /// begin with "-"), each with a value that begins with "-", in both
+    /// forms: `--option value` and `--option=value`.
+    #[test]
+    fn a_value_that_begins_with_a_dash_is_a_value() {
+        let parsed = |words: &[&str]| Cli::try_parse_from(words).unwrap_or_else(|error| panic!("{words:?}: {error}")).command.expect("a command");
+        // A nonce: base64url of 16 bytes (the one that was refused).
+        const NONCE: &str = "-NcEW7lKfxP_P3ckI_3E0A";
+        for words in [
+            ["clpsi", "sign-in", "--test-key", "k.pem", "--port", "4000", "--nonce", NONCE].as_slice(),
+            ["clpsi", "sign-in", "--test-key", "k.pem", "--port", "4000", &option("nonce", NONCE)].as_slice(),
+            // (An option after it is still an option.)
+            ["clpsi", "sign-in", "--nonce", NONCE, "--test-key", "k.pem", "--port", "4000", "--json"].as_slice(),
+        ] {
+            let Command::SignIn { nonce, port, json, .. } = parsed(words) else { panic!("{words:?}") };
+            assert_eq!((nonce.as_deref(), port), (Some(NONCE), 4000), "{words:?}");
+            assert_eq!(json, words.contains(&"--json"), "{words:?}");
+        }
+        for words in [
+            ["clpsi", "sign-in", "--test-key", "k.pem", "--port", "4000", "--chain", "-c0ffee"].as_slice(),
+            ["clpsi", "sign-in", "--test-key", "k.pem", "--port", "4000", "--chain=-c0ffee"].as_slice(),
+        ] {
+            let Command::SignIn { chain, .. } = parsed(words) else { panic!("{words:?}") };
+            assert_eq!(chain, "-c0ffee", "{words:?}");
+        }
+        // A key's name: letters, digits, - and _ (`vaultd::key_name`).
+        for words in [["clpsi", "login", "alice", "--key", "-k_1"].as_slice(), ["clpsi", "login", "alice", "--key=-k_1"].as_slice()] {
+            let Command::Login { account, key } = parsed(words) else { panic!("{words:?}") };
+            assert_eq!((account.as_str(), key.as_deref()), ("alice", Some("-k_1")), "{words:?}");
+        }
+        for words in [
+            ["clpsi", "key", "import", "a.pem", "--name", "-k_1"].as_slice(),
+            ["clpsi", "key", "import", "a.pem", "--name=-k_1"].as_slice(),
+            ["clpsi", "key", "import", "--name", "-k_1", "a.pem"].as_slice(),
+        ] {
+            let Command::Key { command: KeyCommand::Import { file, name } } = parsed(words) else { panic!("{words:?}") };
+            assert_eq!((file, name.as_deref()), (PathBuf::from("a.pem"), Some("-k_1")), "{words:?}");
+        }
+        // The keys of a headless run: the first may be the key "-".
+        for words in [
+            ["clpsi", "open", "tokens2", "--headless", "--keys", "- dump"].as_slice(),
+            ["clpsi", "open", "tokens2", "--headless", "--keys=- dump"].as_slice(),
+        ] {
+            let Command::Open(args) = parsed(words) else { panic!("{words:?}") };
+            assert_eq!((args.keys.as_str(), args.headless, args.app.as_deref()), ("- dump", true, Some("tokens2")), "{words:?}");
+        }
+        // What is not a value is still refused: an option nobody defined.
+        assert!(Cli::try_parse_from(["clpsi", "sign-in", "--test-key", "k.pem", "--port", "4000", "-N"]).is_err());
+    }
+
+    /// A command clpsi shows a person carries such a value as ONE word.
+    #[test]
+    fn a_command_clpsi_shows_carries_an_option_and_its_value_as_one_word() {
+        assert_eq!(option("name", "-k_1"), "--name=-k_1");
+        assert_eq!(option("nonce", "-NcEW7lKfxP_P3ckI_3E0A"), "--nonce=-NcEW7lKfxP_P3ckI_3E0A");
+        // And that word is read back as the option's value.
+        let shown = ["clpsi".to_string(), "key".into(), "import".into(), "a.pem".into(), option("name", "-k_1")];
+        let Some(Command::Key { command: KeyCommand::Import { name, .. } }) = Cli::try_parse_from(shown).unwrap().command else { panic!() };
+        assert_eq!(name.as_deref(), Some("-k_1"));
     }
 }
 
