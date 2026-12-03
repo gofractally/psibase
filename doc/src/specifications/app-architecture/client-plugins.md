@@ -166,7 +166,10 @@ do. A client plugin adds it with `host.submit_with(actions, evidence)`
    `packages.postinstall` records what its sender says under the sender's own name, so only
    the owner of an app speaks for it. And a package's row is of the day it was installed:
    such an account is allowed only if its owner NOW, read from `auth-delg`, is still `a`'s
-   owner (an account with no owner there is not allowed; at most 32 accounts of a package
+   owner AND its auth service NOW, read from `accounts` (`getAccount(accountName) {
+   authService }`), is `auth-delg`: that service answers an owner row whether or not the
+   account still uses it, so a row alone does not prove control, and the same holds for
+   `a`'s own owner (an account with no owner there is not allowed; at most 32 accounts of a package
    are read, the rest are not allowed). The broker has no I/O: the host reads the list
    (`Broker::set_allowed_verifiers`; the broker asks for it with the host call `verifiers`
    and the transaction waits) and the broker refuses anything else. With no list, every
