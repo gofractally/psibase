@@ -25,6 +25,31 @@ Requests; `s` the send form; `:` a command line (`:send bob 5 psi lunch`,
 `:burn 1 psi`, `:accept psi`, `:watch 3`, `:token psi`, `:q`); `q` leaves.
 The mouse selects a row, switches tabs, scrolls.
 
+## Whose words
+
+The plugin's. Rows, sentences, forms, refusals, receipts and the liveness
+line are what `accounts`, `waiting_rows`, `activity`, `form`, `place`,
+`home` and `liveness` answer; this view lays them out and gives them keys.
+Its own: the key hints, the tables' headings, the command line (a
+command's words are its form's fields, in the form's order; `open
+<address>` reads an address of the wallet's), and the screens the plugin
+does not answer display-ready yet (the issuer's and permissions' tables,
+the approval of another app's request, a token's facts).
+
+`tests/screen.rs` draws every case of
+`../client-plugin/tests/view-cases.json` and looks for every text of its
+`says`, and of its `says_among_tokens` (every list here is of several
+tokens, so the token's name stands beside each figure). The status line
+shows the liveness's whole `text`, by this view's choice: what it is held
+to is the label the line begins with.
+
+What a link asks for (`open /invoice?…`, a permission request, a keeper's
+link) is shown as the plugin's form says it, its `fixed` fields not typed
+over: Enter does it, Esc does not, and the keys go only to a field that
+is the user's (a deposit's amount). `open` of a page that is no form goes
+to this view's screen for it (`/`, `/history`, `/settings`, `/issuer`,
+`/token/<id>`); it has none for `/receive` and `/request` and says so.
+
 ## Build
 
 ```sh

@@ -40,6 +40,7 @@ namespace psibase
 
 namespace psibase::net
 {
+
    // round tp to the nearest multiple of d towards negative infinity
    template <typename Clock, typename Duration1, typename Duration2>
    std::chrono::time_point<Clock, Duration1> floor2(std::chrono::time_point<Clock, Duration1> tp,
@@ -331,12 +332,16 @@ namespace psibase::net
       //   not the name is a producer at this node's head, which can be an
       //   old head (a restored backup, a sync from genesis) that says
       //   nothing about what the name is now. A node that syncs for ten
-      //   minutes and is then made a producer has its record by then and
-      //   signs at once.
+      //   minutes and is then made a producer has waited by then: it
+      //   starts its record and signs at once (in a BFT set: once its
+      //   peers have had _recall_answer_time to send back what they hold
+      //   of it, below). That is so within one process. The record is
+      //   not stored before the name is a producer (_recall_open says
+      //   why), so a node that is restarted before that waits again.
       // - It does not look at whether the node is caught up either, on
-      //   purpose: a node that is still syncing when the wait ends starts
-      //   its record then, and signs when it reaches the head. That is
-      //   right because the time has passed either way.
+      //   purpose: a producer that is still syncing when the wait ends
+      //   starts its record then, and signs when it reaches the head.
+      //   That is right because the time has passed either way.
       // - No wait in one case only: this process itself booted the chain
       //   (push_boot produced the first block on an empty database).
       //   Nothing can have been signed on that chain before. A chain that
@@ -424,6 +429,136 @@ namespace psibase::net
       // chain at that moment (resolve_record_chain), the next attempt is
       // still that of the node that made the chain, see push_boot.
       bool _booting_chain = false;
+      // ---- What a producer without a record may still be told ----
+      //
+      // bft.hpp, "What this producer signed before, as its peers hold it",
+      // has the rule and its limits. Here are the two things it needs
+      // from the record:
+      //
+      // _recall_open: this producer was found without a record on a chain
+      // it did not boot, its operator did not vouch for it, and it has
+      // not signed since. Only then does the node take anything from its
+      // own earlier messages. A producer that read its record back never
+      // does (the record holds what it signed), nor one that has signed
+      // in this life (its record holds it from then on). The flag is
+      // dropped by the save that lets the producer sign for the first
+      // time, once that save has stored the record
+      // (save_consensus_record).
+      //
+      // The record on disk cannot say "written while the question was
+      // open": a record that is found means "this producer has signed
+      // under it", and the next start takes nothing back and holds
+      // nothing. So no record is stored while the question is open: a
+      // name that is no producer of the chain when its wait ends has
+      // waited (in this process the wait is over) and has no record
+      // yet. Its record starts with the first save it makes as a
+      // producer, which is the save that closes the question. A process
+      // that is restarted before that finds no record and waits again
+      // from the start, with the question open again: the conservative
+      // side. (An earlier version stored the record when the wait ended,
+      // producer or not, so that a later start would not wait again. A
+      // node restarted between that and becoming a producer then found
+      // a record, and signed at once as a producer: no question, no
+      // time for the answers. A name that is never a producer now waits
+      // at every start, and signs nothing either way.)
+      // What "as a producer" does not look at is the key: a name that
+      // is a producer at this node's head under an older key than the
+      // one the node holds (it is syncing through a key change) is a
+      // producer here, its save stores the record and closes the
+      // question, and nothing is taken when the head reaches the
+      // current key (before that, is_own_key in bft.hpp refuses the
+      // answers, which claim the current key). That errs toward taking
+      // less. Telling the two apart needs "does this node hold the key
+      // of this claim" from the prover, which nothing here asks today.
+      //
+      // _recall_asked, _recall_answer_time: the first signature also
+      // waits until the peers have had that long to send back what they
+      // hold, counted from the last time this node asked them for it
+      // because it had become a producer of a BFT set it was not a
+      // producer of before (consensus().recall_holds and set_producers,
+      // bft.hpp). That is a bound, not a condition on the peers: nothing
+      // they do or leave undone makes it longer.
+      //
+      // _recall_sync_time: if a view change of its own that came back in
+      // that time names a block this node does not have yet, and the
+      // node's head is still below that block's height, the node is
+      // still syncing toward what it had seen prepared: the first
+      // signature waits for the block, at most this much longer. Also a
+      // bound: a block that never comes (the view change was of another
+      // chain) costs this time once, and no more.
+      //
+      // recall_hold_limit, _recall_spent: the bound on all of it. The
+      // time can start again (the node becomes a producer of another
+      // set: a change of producers or keys, or a switch to a fork with
+      // other sets), and each start could hold for the whole of the two
+      // times above. All holds since the question was opened, together,
+      // last no longer than _recall_answer_time + _recall_sync_time (the
+      // most a single one can take); after that the producer signs. A
+      // hold that is replaced or dropped is counted from when it was
+      // asked until then, as if it had held all that time: that can
+      // count too much (a hold that had ended already), never too
+      // little.
+      bool                                    _recall_open = false;
+      std::optional<record_clock::time_point> _recall_asked;
+      static constexpr std::chrono::seconds   record_recall_answer_time{10};
+      std::chrono::milliseconds               _recall_answer_time = record_recall_answer_time;
+      static constexpr std::chrono::seconds   record_recall_sync_time{300};
+      std::chrono::milliseconds               _recall_sync_time = record_recall_sync_time;
+      // What the holds before the current one have used of the limit
+      record_clock::duration _recall_spent{};
+      record_clock::duration recall_hold_limit() const
+      {
+         return _recall_answer_time + _recall_sync_time;
+      }
+      // When the current hold is over whatever else is true
+      // \pre _recall_asked
+      record_clock::time_point recall_hold_end() const
+      {
+         return *_recall_asked +
+                std::max(recall_hold_limit() - _recall_spent, record_clock::duration{});
+      }
+      // (a consensus that has nothing to be told: cft)
+      bool recall_holds(record_clock::time_point) { return false; }
+      // The hold that was running, if any, is over: another starts, or
+      // the name is no producer of a BFT set any more. Its time is
+      // counted.
+      void recall_hold_over()
+      {
+         if (_recall_asked)
+         {
+            _recall_spent += std::clamp<record_clock::duration>(
+                _record_now() - *_recall_asked, record_clock::duration{}, recall_hold_limit());
+            _recall_asked.reset();
+         }
+      }
+      // The peers have just been asked for what they hold, by a node
+      // that has become a producer of a set (bft.hpp set_producers): the
+      // time for their answers counts from here
+      void recall_asked()
+      {
+         if (_recall_open)
+         {
+            recall_hold_over();
+            _recall_asked = _record_now();
+            wait_for_record();
+         }
+      }
+      // The question is closed (or put anew)
+      void recall_reset(bool open)
+      {
+         _recall_open = open;
+         _recall_asked.reset();
+         _recall_spent = {};
+      }
+      // Whether this producer's first signature is still held back: by
+      // the wait, or by the answers of its peers
+      bool record_held()
+      {
+         auto now = _record_now();
+         return (_abstain_until && now < *_abstain_until) ||
+                (_recall_open && consensus().recall_holds(now));
+      }
+
       // ---- The wait is visible ----
       //
       // A producer that waits looks hung: it is up, it syncs, and it
@@ -1033,6 +1168,8 @@ namespace psibase::net
                _record_wait = _draw_record_wait(_missing_record_wait_min, _missing_record_wait_max);
             auto until = _name_taken + *_record_wait;
             auto now   = _record_now();
+            // (what it signed before is not known: see _recall_open)
+            recall_reset(true);
             if (now >= until)
             {
                PSIBASE_LOG(logger, info)
@@ -1041,8 +1178,12 @@ namespace psibase::net
                    << std::chrono::duration_cast<std::chrono::seconds>(now - _name_taken).count()
                    << " s, longer than the wait of a producer without a record ("
                    << std::chrono::duration_cast<std::chrono::seconds>(*_record_wait).count()
-                   << " s): it starts a record now";
-               save_consensus_record();
+                   << " s): the wait is over, and its record starts as soon as it is a producer "
+                      "of the chain";
+               // (a producer of a BFT set is still held until its peers
+               // have had the time to answer: recall_holds)
+               if (!save_consensus_record())
+                  wait_for_record();
             }
             else
             {
@@ -1090,6 +1231,10 @@ namespace psibase::net
       void wait_for_record()
       {
          auto left = _abstain_until ? *_abstain_until - _record_now() : record_clock::duration{};
+         // (the wait is over and only the peers' answers are awaited:
+         // looked at a few times a second)
+         if (left <= record_clock::duration{} && record_held())
+            left = std::chrono::milliseconds(250);
          auto next = std::clamp<record_clock::duration>(left, std::chrono::milliseconds(1),
                                                         std::chrono::seconds(1));
          _record_timer.expires_after(std::chrono::duration_cast<typename Timer::duration>(next));
@@ -1101,11 +1246,12 @@ namespace psibase::net
                 // (The wait can also have been found over by something
                 // that wanted to sign, save_consensus_record: what follows
                 // the wait is done here in both cases.)
-                if (_abstain_until && _record_now() < *_abstain_until)
+                if (record_held())
                 {
                    // About once a minute: it still waits, and for how long
                    auto now = _record_now();
-                   if (now - _record_reminded >= record_reminder_interval)
+                   if (_abstain_until && now < *_abstain_until &&
+                       now - _record_reminded >= record_reminder_interval)
                    {
                       _record_reminded = now;
                       std::string text =
@@ -1128,11 +1274,13 @@ namespace psibase::net
              });
       }
 
-      // The wait is over: the record is started now, whether or not the
-      // name is a producer, so that a later start finds it. A producer
-      // then takes part as one that had been away: a BFT producer
+      // The wait is over. A producer's record is started now (that of a
+      // name that is no producer starts when it is one: _recall_open),
+      // and it takes part as one that had been away: a BFT producer
       // announces its view (bft.hpp); a CFT producer waits for its
-      // election timer like any follower.
+      // election timer like any follower. (A producer of a BFT set whose
+      // peers have not had their time to answer yet is not through: the
+      // save refuses, and the timer comes back here. _recall_open)
       void on_record_wait_over() { save_consensus_record(); }
 
       // Reads back the record of `self` and applies it, if the node has a
@@ -1143,6 +1291,7 @@ namespace psibase::net
       {
          _saved_record.reset();
          _abstain_until.reset();
+         recall_reset(false);
          _record_timer.cancel();
          _record_applied = false;
          // (a name that waits says so again, apply_consensus_record)
@@ -1197,16 +1346,35 @@ namespace psibase::net
             return true;
          if (!match_consensus_record())
             return false;
+         // (the wait, and for a producer of a BFT set the time its peers
+         // have to send back what it signed: _recall_open)
+         if (record_held())
+            return false;
+         bool member = active_producers[0] && is_producer();
          if (_abstain_until)
          {
-            if (_record_now() < *_abstain_until)
-               return false;
             _abstain_until.reset();
             tell_record_waiting(false);
-            PSIBASE_LOG(logger, warning)
-                << "The wait is over: starting a consensus record for " << self.str()
-                << ", which signs as " << self.str() << " from now on";
+            if (member || !_recall_open)
+            {
+               PSIBASE_LOG(logger, warning)
+                   << "The wait is over: starting a consensus record for " << self.str()
+                   << ", which signs as " << self.str() << " from now on";
+            }
+            else
+            {
+               PSIBASE_LOG(logger, warning)
+                   << "The wait of " << self.str() << " is over. It is no producer of the chain "
+                   << "as this node has it: its consensus record starts when it is one. (If "
+                   << "the node is restarted before that, it waits again.)";
+            }
          }
+         // A name that is no producer signs nothing, and while what it
+         // signed before is an open question nothing is stored for it:
+         // a record that is found says that the question is closed
+         // (_recall_open).
+         if (_recall_open && !member)
+            return true;
          ConsensusRecord record{.producer = self, .term = current_term};
          consensus().fill_consensus_record(record);
          if (_saved_record)
@@ -1219,6 +1387,7 @@ namespace psibase::net
                // not be matched to the chain and now could, and the
                // record read back is the state: nothing to write.)
                record_works();
+               recall_reset(false);
                return true;
             }
          }
@@ -1227,6 +1396,12 @@ namespace psibase::net
             _consensus_record->store(record);
             _saved_record = std::move(record);
             record_works();
+            // From here this producer signs, and its record has what it
+            // signs: it takes nothing from its earlier messages any
+            // more. (Only now that the record is stored: after a write
+            // that failed nothing is signed, and the question is as
+            // open as it was.)
+            recall_reset(false);
             return true;
          }
          catch (std::exception& e)
@@ -1252,7 +1427,10 @@ namespace psibase::net
       {
          if (!_consensus_record || self == null_producer)
             return true;
-         return _record_applied && !_abstain_until && !_record_failed;
+         // (_recall_open: a producer that has not been let through
+         // save_consensus_record yet)
+         return _record_applied && !_abstain_until && !_record_failed &&
+                !(_recall_open && active_producers[0] && is_producer());
       }
       // The producer that state checksums are signed as: none while this
       // one may not sign (the commit callback in load_producers says why)

@@ -78,7 +78,13 @@ namespace
          nodes.nodes[0].reset();
          nodes.nodes[0] = std::make_unique<TestNode<node_type>>(
              ctx, AccountNumber{name}, std::make_shared<CompoundProver>(), std::move(db), record,
-             configure);
+             [this](node_type& node)
+             {
+                node._recall_answer_time = answerTime;
+                node._recall_sync_time   = syncTime;
+                if (configure)
+                   configure(node);
+             });
          if (reconnect)
             connect();
       }
@@ -173,6 +179,14 @@ namespace
       std::size_t via = 1;
       // What a restarted node is given before it is named (TestNode)
       std::function<void(node_type&)> configure;
+      // How long the first signature of a producer without a record waits
+      // for what its peers hold (blocknet.hpp _recall_answer_time; ten
+      // seconds in a node). None unless the test is about it: the tests
+      // of the wait count its seconds.
+      std::chrono::milliseconds answerTime{0};
+      // and how much longer it waits for a block that its own view change
+      // named (_recall_sync_time; five minutes in a node)
+      std::chrono::milliseconds syncTime{0};
       NodeSet<node_type>      nodes{ctx};
    };
 
@@ -737,18 +751,25 @@ TEST_CASE("a name that is not a producer at the head waits like any other", "[cf
    CHECK(node.waiting());
    CHECK(!node.a()._saved_record);
    CHECK(peek(node.record).find(AccountNumber{"x"}) == nullptr);
-   // When the wait is over the record is started, producer or not, so
-   // that the next start finds it: a node that has synced for that long
-   // and is made a producer afterwards signs at once
+   // When the wait is over this process has waited: if the chain makes
+   // the name a producer now, it starts its record and signs. Nothing is
+   // stored before that: a record that is found says that the producer
+   // has signed under it, and this name has not (blocknet.hpp
+   // _recall_open).
    node.pass(19s);
    CHECK(node.waiting());
    node.pass(2s);
    CHECK(!node.waiting());
-   CHECK(!!node.a()._saved_record);
-   CHECK(peek(node.record).find(AccountNumber{"x"}) != nullptr);
+   CHECK(node.a()._recall_open);
+   CHECK(!node.a()._saved_record);
+   CHECK(peek(node.record).find(AccountNumber{"x"}) == nullptr);
+   // So a node that is restarted before the name is a producer waits
+   // again (a name that never is one waits at every start, and signs
+   // nothing either way)
    node.restart(true, true, "x");
-   CHECK(!node.waiting());
-   CHECK(!!node.a()._saved_record);
+   CHECK(node.waiting());
+   CHECK(node.a()._recall_open);
+   CHECK(!node.a()._saved_record);
 }
 
 // The case that rule got wrong. A database from an old backup (or a sync
@@ -1735,6 +1756,1414 @@ TEST_CASE("bft: the record is written once for each decision", "[bft][record]")
 // mapped slot, if the disk has room for the header and none for the slots.
 // Seen so on an APFS image; a volume as small as these can also refuse the
 // rename, which is an error like the other.)
+// ---------------------------------------------------------------------
+// What a producer signed before, as its peers hold it (bft.hpp, cft.hpp)
+// ---------------------------------------------------------------------
+//
+// The mock routing does not sign and does not verify (every claim is
+// Claim{} and every signature is empty), so what these tests can say
+// about "whose message is it" is what the node itself decides: the name,
+// the key the message claims against the key the name has now
+// (is_own_key), and whether the block is one the node has. A signature
+// that does not verify never reaches the node (routing_base.hpp recv).
+
+namespace
+{
+   // The node's own view change as it holds it (and as its peers do)
+   SignedMessage<ViewChangeMessage> ownViewChangeOf(node_type& node)
+   {
+      auto idx = node.active_producers[0]->getIndex(AccountNumber{"a"});
+      REQUIRE(idx);
+      auto& view = node.producer_views[0][*idx];
+      REQUIRE(view.best_message);
+      return *view.best_message;
+   }
+   template <typename M>
+   SignedMessage<M> ownMessage(node_type& node, const std::vector<SignedMessage<M>>& messages)
+   {
+      for (const auto& msg : messages)
+      {
+         if (msg.data->producer().unpack() == node.producer_name())
+            return msg;
+      }
+      FAIL("the node has not signed for the block");
+      return {};
+   }
+   Claim otherKey()
+   {
+      return Claim{AccountNumber{"verify-sig"}, {1, 2, 3}};
+   }
+   // The producers of the chain with another key for "a", or without "a"
+   std::shared_ptr<ProducerSet> producerSet(std::initializer_list<std::string_view> names,
+                                            const Claim&                            keyOfA = {})
+   {
+      BftConsensus consensus;
+      for (auto name : names)
+         consensus.producers.push_back(
+             Producer{AccountNumber{name}, name == std::string_view{"a"} ? keyOfA : Claim{}});
+      return std::make_shared<ProducerSet>(ConsensusData{consensus});
+   }
+   // Everything of the node that a message could have moved
+   struct Promises
+   {
+      TermNum                    term;
+      node_type::BlockOrder      confirm;
+      node_type::BlockOrder      prepared;
+      std::optional<ConsensusRecord> saved;
+      std::uint64_t              writes;
+      friend bool operator==(const Promises&, const Promises&) = default;
+   };
+   Promises promisesOf(node_type& node)
+   {
+      return {node.current_term, node.best_confirm, node.best_prepared, node._saved_record,
+              node._consensus_record->writes()};
+   }
+}  // namespace
+
+// S1. A view change is signed over its fields, and none of them names a
+// chain. The producer announced view 6 while the others stayed in view 5,
+// and then lost its disk: no record, no database. Its peers send its view
+// change back. The view in it is not taken: the same message could come
+// from another chain where the producer uses the same key. The block it
+// names is taken when the node has the block and the prepares are a
+// quorum for it.
+TEST_CASE("bft: the view of an own view change is not taken, its prepared block is",
+          "[bft][record][recall]")
+{
+   TEST_START(logger);
+   BftRestart node;
+
+   auto block1 = makeBlock(node.headState(), "b", 5);
+   node.enterView(5);
+   node.send(block1);
+   node.send(makePrepare(block1, "b"));
+   node.send(makePrepare(block1, "c"));
+   REQUIRE(node.committed(block1.id()));
+   // Its timer expires, the others' do not
+   node.a().set_view(6);
+   REQUIRE(node.a().current_term == 6);
+   auto announced = ownViewChangeOf(node.a());
+   REQUIRE(announced.data->term() == 6);
+   REQUIRE(announced.data->best_prepared().unpack() == block1.id());
+   REQUIRE(announced.data->prepares().unpack().size() == 3);
+
+   std::filesystem::remove(node.record);
+   node.waitFor(60s);
+   // (the database is lost too: it has the chain again from the other
+   // node, without block1)
+   node.restart(false);
+   REQUIRE(node.waiting());
+   REQUIRE(node.a()._recall_open);
+   REQUIRE(node.a().chain().get_state(block1.id()) == nullptr);
+   node.othersEnterView(5);
+   REQUIRE(node.a().current_term == 5);
+   REQUIRE(orderToXid(node.a().best_prepared).id() == Checksum256{});
+
+   // What its peers send it when it connects. The view is not entered,
+   // and the block is not one it has.
+   node.send(announced);
+   CHECK(node.a().current_term == 5);
+   CHECK(orderToXid(node.a().best_prepared).id() == Checksum256{});
+
+   // The same key on another chain: a view far away, a prepared block
+   // that this chain does not have, "prepares" for it
+   {
+      auto foreign = makeBlock(node.headState(), "c", 1'000'002);
+      node.send(makeViewChange("a", 1'000'000, foreign.info(), {"b", "c", "d"}));
+      CHECK(node.a().current_term == 5);
+      CHECK(orderToXid(node.a().best_prepared).id() == Checksum256{});
+      // and one that names no block at all
+      node.send(makeViewChange("a", 2'000'000));
+      CHECK(node.a().current_term == 5);
+      // (In brackets: a tuple on the right of a Catch comparison does not
+      // compile with libstdc++ 15, whose tuple comparison is asked whether the
+      // decomposer is tuple-like.)
+      CHECK((node.a().best_prepared == node_type::BlockOrder{}));
+      CHECK((node.a().best_confirm == node_type::BlockOrder{}));
+   }
+   // (still nothing signed, nothing written)
+   CHECK(!node.a()._saved_record);
+   CHECK(!std::filesystem::exists(node.record));
+
+   // The block arrives. The view change that named it was kept (the ones
+   // from elsewhere did not push it out), and its prepares are a quorum
+   // of the block's producers: the block is prepared, as if the prepares
+   // had arrived one by one.
+   REQUIRE(node.a()._recall_pending.size() == 2);
+   node.send(block1);
+   CHECK(node.a()._recall_pending.size() == 1);
+   REQUIRE(node.a().chain().get_state(block1.id()) != nullptr);
+   CHECK(orderToXid(node.a().best_prepared).id() == block1.id());
+   CHECK(orderToTerm(node.a().best_prepared) == 5);
+   CHECK(node.a().current_term == 5);
+   CHECK(!node.a()._saved_record);
+
+   node.pass(61s);
+   REQUIRE(!node.waiting());
+   CHECK(!node.a()._recall_open);
+   // The first record: the view the node is in, and the prepared block
+   // with its proof
+   {
+      auto store = peek(node.record);
+      REQUIRE(store.find(AccountNumber{"a"}));
+      CHECK(store.find(AccountNumber{"a"})->term == node.a().current_term);
+      CHECK(store.find(AccountNumber{"a"})->term < 1000);
+      CHECK(store.find(AccountNumber{"a"})->bestPrepared.id == block1.id());
+      CHECK(store.find(AccountNumber{"a"})->prepares.size() == 3);
+   }
+   // and the view change it signs says no less than the one the others
+   // hold, and is one they accept
+   auto again = node.a().make_view_change();
+   CHECK(again.best_prepared == block1.id());
+   CHECK(again.best_prepared_term == 5);
+   CHECK(again.prepares.size() == 3);
+}
+
+// S1. What the node does not have is not taken, however it is signed: a
+// view change whose block is here but whose prepares are no quorum of
+// that block's producers.
+TEST_CASE("bft: an own view change without a quorum of prepares gives nothing",
+          "[bft][record][recall]")
+{
+   TEST_START(logger);
+   BftRestart node;
+   auto       block1 = makeBlock(node.headState(), "b", 5);
+   node.enterView(5);
+   node.send(block1);
+
+   std::filesystem::remove(node.record);
+   node.waitFor(60s);
+   node.restart();
+   REQUIRE(node.waiting());
+   REQUIRE(node.a().chain().get_state(block1.id()) != nullptr);
+   auto before = promisesOf(node.a());
+   // two prepares of four producers
+   node.send(makeViewChange("a", 7, block1.info(), {"b", "c"}));
+   CHECK(promisesOf(node.a()) == before);
+   // three, one of them of a name that is no producer
+   node.send(makeViewChange("a", 7, block1.info(), {"b", "c", "x"}));
+   CHECK(promisesOf(node.a()) == before);
+   // the block's view misnamed
+   {
+      auto wrong               = makeViewChange("a", 7, block1.info(), {"b", "c", "d"});
+      wrong.best_prepared_term = 6;
+      node.send(wrong);
+      CHECK(promisesOf(node.a()) == before);
+   }
+   // a quorum
+   node.send(makeViewChange("a", 7, block1.info(), {"b", "c", "d"}));
+   CHECK(orderToXid(node.a().best_prepared).id() == block1.id());
+   // (a quorum of prepares for a block of view 5 is what puts any node
+   // in view 5, on_prepare; the 7 of the message is not used)
+   CHECK(node.a().current_term == 5);
+}
+
+// S1 (a). A producer that has its record is told nothing by its own old
+// messages: nothing moves and nothing is written, whatever they say.
+TEST_CASE("bft: a producer that has its record takes nothing from its own old messages",
+          "[bft][record][recall]")
+{
+   TEST_START(logger);
+   BftRestart node;
+   auto       root   = node.headState();
+   auto       block1 = makeBlock(root, "b", 5);
+   node.enterView(5);
+   node.send(block1);
+   REQUIRE(node.prepared(block1.id()));
+   // A block of a later view, and one beside block1, that the node has
+   auto later   = makeBlock(root, "b", 9);
+   auto sibling = makeSibling(block1);
+   node.send(later);
+   node.send(sibling);
+   REQUIRE(node.a().chain().get_state(later.id()) != nullptr);
+   REQUIRE(node.a().chain().get_state(sibling.id()) != nullptr);
+
+   auto replay = [&]
+   {
+      auto before = promisesOf(node.a());
+      // a view change of its own, of "another chain"
+      node.send(makeViewChange("a", 1'000'000));
+      // one that names a block with a quorum of prepares
+      node.send(makeViewChange("a", 1'000'000, sibling.info(), {"b", "c", "d"}));
+      // a prepare and a commit of its own for a block of a later view
+      node.send(makePrepare(later, "a"));
+      node.send(makeCommit(later, "a"));
+      CHECK(promisesOf(node.a()) == before);
+      CHECK(!node.a()._recall_open);
+   };
+   // while it runs
+   replay();
+   // and after a restart with its record
+   node.restart();
+   REQUIRE(!node.waiting());
+   REQUIRE(!!node.a()._saved_record);
+   node.send(later);
+   node.send(sibling);
+   replay();
+}
+
+// The key. A message under this producer's name is its own only if it
+// claims the key the name has now.
+TEST_CASE("bft: only messages under the producer's current key are its own",
+          "[bft][record][recall]")
+{
+   TEST_START(logger);
+   BftRestart node;
+   auto       root   = node.headState();
+   auto       block1 = makeBlock(root, "b", 5);
+   node.enterView(5);
+   node.send(block1);
+   node.send(makePrepare(block1, "b"));
+   node.send(makePrepare(block1, "c"));
+   REQUIRE(node.committed(block1.id()));
+   auto& signedFor  = node.a().confirmations.find(block1.id())->second;
+   auto  ownPrepare = ownMessage(node.a(), signedFor.prepares);
+   auto  ownCommit  = ownMessage(node.a(), signedFor.commits);
+   auto  viewChange = makeViewChange("a", 7, block1.info(), {"a", "b", "c"});
+
+   std::filesystem::remove(node.record);
+   node.waitFor(600s);
+   node.restart();
+   REQUIRE(node.waiting());
+   REQUIRE(node.a()._recall_open);
+   auto* state = node.a().chain().get_state(block1.id());
+   REQUIRE(state != nullptr);
+   auto chainProducers = node.a().chain().getProducers();
+   auto before         = promisesOf(node.a());
+
+   CHECK(node.a().is_own_key(Claim{}));
+   CHECK(!node.a().is_own_key(otherKey()));
+
+   // A message it never signed: another producer's
+   node.a().recall_own_confirm(state, AccountNumber{"b"}, Claim{});
+   node.send(makePrepare(block1, "b"));
+   node.send(makeViewChange("b", 7, block1.info(), {"b"}));
+   CHECK((node.a().best_confirm == before.confirm));
+   CHECK((node.a().best_prepared == before.prepared));
+   // A wrong key under its name
+   node.a().recall_own_confirm(state, AccountNumber{"a"}, otherKey());
+   {
+      auto wrong   = viewChange;
+      wrong.signer = otherKey();
+      node.send(wrong);
+   }
+   CHECK((node.a().best_confirm == before.confirm));
+   CHECK((node.a().best_prepared == before.prepared));
+
+   // The key was rotated, or the name was registered again under another
+   // key: the chain has another key for "a" now. The prepare was signed
+   // with the key the name had at the block (validate_producer accepts
+   // it), which is not this producer's key.
+   node.a().set_producers({producerSet({"a", "b", "c", "d"}, otherKey()), nullptr});
+   REQUIRE(node.a().is_producer());
+   CHECK(!node.a().is_own_key(Claim{}));
+   CHECK(node.a().is_own_key(otherKey()));
+   before = promisesOf(node.a());
+   node.send(ownPrepare);
+   node.send(ownCommit);
+   node.send(viewChange);
+   CHECK(promisesOf(node.a()) == before);
+
+   // The name is no producer (yet): the head is an old one
+   node.a().set_producers({producerSet({"b", "c", "d", "e"}), nullptr});
+   REQUIRE(!node.a().is_producer());
+   CHECK(!node.a().is_own_key(Claim{}));
+   before = promisesOf(node.a());
+   node.send(ownPrepare);
+   node.send(ownCommit);
+   node.send(viewChange);
+   CHECK(promisesOf(node.a()) == before);
+
+   // With the key the name has, they are its own
+   node.a().set_producers(chainProducers);
+   REQUIRE(node.a().is_own_key(Claim{}));
+   node.send(ownPrepare);
+   CHECK(orderToXid(node.a().best_confirm).id() == block1.id());
+   CHECK(!node.a()._saved_record);
+}
+
+// Its own prepares and commits come back with the blocks. A prepare of
+// its own for a block of a view above the one it is in puts it in that
+// view, and the block is one it confirmed: it prepares no other block at
+// that height in that view. (The block is this chain's: the node has it.)
+TEST_CASE("bft: a producer without a record is bound by its own prepare and commit",
+          "[bft][record][recall]")
+{
+   TEST_START(logger);
+   BftRestart node;
+   // (a node that has the chain and none of the view changes to come)
+   node.addSpare();
+
+   auto block1 = makeBlock(node.headState(), "b", 5);
+   auto block2 = makeSibling(block1);
+   node.enterView(5);
+   node.send(block1);
+   node.send(makePrepare(block1, "b"));
+   node.send(makePrepare(block1, "c"));
+   REQUIRE(node.committed(block1.id()));
+   auto& signedFor  = node.a().confirmations.find(block1.id())->second;
+   auto  ownPrepare = ownMessage(node.a(), signedFor.prepares);
+   auto  ownCommit  = ownMessage(node.a(), signedFor.commits);
+
+   std::filesystem::remove(node.record);
+   // (shorter than the timeout of a view, 10 s: the view is still 5 when
+   // the wait is over)
+   node.waitFor(8s);
+   // It comes back connected to the spare only, which has no view
+   // change of view 5 to give it
+   node.restart(false, false);
+   node.connectSpare();
+   node.via = 2;
+   REQUIRE(node.waiting());
+   REQUIRE(node.a().current_term < 5);
+   // A prepare for a block the node does not have is not looked at
+   node.send(ownPrepare);
+   CHECK(node.a().current_term < 5);
+   CHECK(orderToXid(node.a().best_confirm).id() == Checksum256{});
+   // The block, and with it what was signed for it (post_send_block).
+   // The node is not in view 5: it does not come to prepare the block
+   // itself.
+   node.send(block1);
+   REQUIRE(node.a().chain().get_state(block1.id()) != nullptr);
+   REQUIRE(orderToXid(node.a().best_confirm).id() == Checksum256{});
+   node.send(ownPrepare);
+   CHECK(node.a().current_term == 5);
+   CHECK(orderToXid(node.a().best_confirm).id() == block1.id());
+   CHECK(orderToXid(node.a().best_prepared).id() == Checksum256{});
+   // L2. A commit of its own says that it had seen the block prepared,
+   // but the node has no prepares to show for it: best_prepared is not
+   // raised from the commit
+   node.send(ownCommit);
+   CHECK(orderToXid(node.a().best_prepared).id() == Checksum256{});
+   CHECK(!node.a()._saved_record);
+
+   node.othersEnterView(5);
+   node.pass(9s);
+   REQUIRE(!node.waiting());
+   REQUIRE(node.a().current_term == 5);
+   REQUIRE(node.a().is_term_ready());
+   {
+      auto store = peek(node.record);
+      REQUIRE(store.find(AccountNumber{"a"}));
+      CHECK(store.find(AccountNumber{"a"})->term == 5);
+      CHECK(store.find(AccountNumber{"a"})->bestConfirm.id == block1.id());
+   }
+   // The leader's other block at that height in view 5
+   node.send(block2);
+   node.send(makePrepare(block2, "b"));
+   node.send(makePrepare(block2, "c"));
+   node.send(makePrepare(block2, "d"));
+   CHECK(!node.prepared(block2.id()));
+   CHECK(!node.committed(block2.id()));
+
+   // After the wait it has signed and has its record: its old messages
+   // tell it nothing more
+   auto later = makeBlock(node.headState(), "b", 9);
+   node.send(later);
+   auto before = promisesOf(node.a());
+   node.send(makePrepare(later, "a"));
+   node.send(makeViewChange("a", 1'000'000));
+   CHECK(promisesOf(node.a()) == before);
+}
+
+// L2. Only its commit came back, and then it leads a view. Its view
+// change must be one the others accept: it names a block only with a
+// quorum of prepares.
+TEST_CASE("bft: a producer told of its commit only can lead the next view",
+          "[bft][record][recall]")
+{
+   TEST_START(logger);
+   BftRestart node;
+   node.addSpare();
+
+   auto block1 = makeBlock(node.headState(), "b", 5);
+   node.enterView(5);
+   node.send(block1);
+   node.send(makePrepare(block1, "b"));
+   node.send(makePrepare(block1, "c"));
+   REQUIRE(node.committed(block1.id()));
+   auto ownCommit =
+       ownMessage(node.a(), node.a().confirmations.find(block1.id())->second.commits);
+
+   std::filesystem::remove(node.record);
+   node.waitFor(8s);
+   node.restart(false, false);
+   node.connectSpare();
+   node.via = 2;
+   REQUIRE(node.waiting());
+   node.send(block1);
+   node.send(ownCommit);
+   CHECK(orderToXid(node.a().best_confirm).id() == block1.id());
+   CHECK(node.a().current_term == 5);
+
+   // View 8 is its own (8 % 4 == 0)
+   for (auto producer : {"b", "c", "d"})
+      node.send(makeViewChange(producer, 8));
+   REQUIRE(node.a().current_term == 8);
+   node.pass(9s);
+   REQUIRE(!node.waiting());
+   REQUIRE(node.a().current_term == 8);
+   REQUIRE(node.a().is_leader());
+   auto mine = ownViewChangeOf(node.a());
+   REQUIRE(mine.data->term() == 8);
+   // What it names, the others can check
+   if (mine.data->best_prepared().unpack() != Checksum256{})
+   {
+      auto* state = node.a().chain().get_state(mine.data->best_prepared());
+      REQUIRE(state != nullptr);
+      node_type::view_info info{8, mine};
+      CHECK(node.a().validate_view_change(state, info));
+   }
+   CHECK(node.a().is_term_ready());
+   CHECK(node.a()._state == node_type::producer_state::leader);
+}
+
+// A prepare of its own for a block of a fork that the chain left is
+// replayed. It binds the producer in that view, as its record would
+// have; the chain goes on in the next view, and so does the producer.
+TEST_CASE("bft: an own prepare for an abandoned fork does not stop the producer",
+          "[bft][record][recall]")
+{
+   TEST_START(logger);
+   BftRestart node;
+   node.addSpare();
+
+   auto root   = node.headState();
+   auto block1 = makeBlock(root, "b", 5);
+   auto block2 = makeSibling(block1);
+   node.enterView(5);
+   node.send(block1);
+   REQUIRE(node.prepared(block1.id()));
+   auto ownPrepare =
+       ownMessage(node.a(), node.a().confirmations.find(block1.id())->second.prepares);
+   // The chain left block1: view 6 starts from the block before it
+   auto block3 = makeBlock(root, "c", 6);
+
+   std::filesystem::remove(node.record);
+   node.waitFor(8s);
+   node.restart(false, false);
+   node.connectSpare();
+   node.via = 2;
+   REQUIRE(node.waiting());
+   node.send(block1);
+   node.send(ownPrepare);
+   REQUIRE(orderToXid(node.a().best_confirm).id() == block1.id());
+   REQUIRE(node.a().current_term == 5);
+   node.othersEnterView(5);
+   node.pass(9s);
+   REQUIRE(!node.waiting());
+   // In view 5 it prepares nothing beside block1
+   node.send(block2);
+   node.send(makePrepare(block2, "b"));
+   node.send(makePrepare(block2, "c"));
+   node.send(makePrepare(block2, "d"));
+   CHECK(!node.prepared(block2.id()));
+   CHECK(!node.committed(block2.id()));
+   // In view 6 the chain goes on from the block before, and it takes part
+   node.othersEnterView(6);
+   node.send(block3);
+   CHECK(node.prepared(block3.id()));
+   node.send(makePrepare(block3, "c"));
+   node.send(makePrepare(block3, "d"));
+   CHECK(node.committed(block3.id()));
+   auto block4 = makeBlock(block3, "c", 6);
+   node.send(block4);
+   CHECK(node.prepared(block4.id()));
+}
+
+// S2. The wait counts from when the name was taken. A node that syncs
+// from an old state can be past it before it knows that it is a producer
+// with the key it holds, and what its peers sent it when it connected
+// was not its own to it then. Its first signature waits for the answers
+// to the question it puts when it becomes a producer; without that it
+// would sign a view change that names a worse block than the one its
+// peers hold, and theirs would be replaced by it.
+TEST_CASE("bft: the first signature of a producer without a record waits for its peers' answers",
+          "[bft][record][recall]")
+{
+   TEST_START(logger);
+   BftRestart node;
+   auto&      main = node.nodes[1];
+   auto ownViewAtMain = [&]
+   {
+      auto idx = main.active_producers[0]->getIndex(AccountNumber{"a"});
+      REQUIRE(idx);
+      REQUIRE(main.producer_views[0][*idx].best_message);
+      return *main.producer_views[0][*idx].best_message;
+   };
+
+   auto block1 = makeBlock(node.headState(), "b", 5);
+   node.enterView(5);
+   node.send(block1);
+   node.send(makePrepare(block1, "b"));
+   node.send(makePrepare(block1, "c"));
+   REQUIRE(node.committed(block1.id()));
+   node.a().set_view(6);
+   node.pass(1s);
+   REQUIRE(ownViewAtMain().data->term() == 6);
+   REQUIRE(ownViewAtMain().data->best_prepared().unpack() == block1.id());
+
+   std::filesystem::remove(node.record);
+   node.waitFor(8s);
+   // (shorter than the timeout of a view, 10 s: the view is still 6 when
+   // the time is over)
+   node.answerTime = 6s;
+   // It starts on a state in which its name is no producer
+   node.restart(true, false);
+   auto chainProducers = node.a().chain().getProducers();
+   node.a().set_producers({producerSet({"b", "c", "d", "e"}), nullptr});
+   REQUIRE(!node.a().is_producer());
+   // and its peer sends what it holds, its own view change among it
+   node.connect();
+   node.pass(1s);
+   CHECK(orderToXid(node.a().best_prepared).id() == Checksum256{});
+   // The wait ends while it is still no producer: nothing is stored for
+   // a name that is none, and what it signed before stays a question
+   node.pass(9s);
+   REQUIRE(!node.waiting());
+   CHECK(!node.a()._saved_record);
+   CHECK(!std::filesystem::exists(node.record));
+   CHECK(node.a()._recall_open);
+   auto written = node.a()._consensus_record->writes();
+   node.pass(30s);
+
+   // It reaches the state in which it is a producer, with its key. It
+   // asks, and does not sign before the answers have had their time.
+   node.a().set_producers(chainProducers);
+   REQUIRE(node.a().is_producer());
+   REQUIRE(node.a()._recall_open);
+   REQUIRE(node.a().record_held());
+   CHECK(!node.a().may_sign_now());
+   CHECK(node.a().state_checksum_signer() == AccountNumber{});
+   node.ctx.poll();
+   node.ctx.restart();
+   // The answer: its own view change, with the block it had named
+   CHECK(orderToXid(node.a().best_prepared).id() == block1.id());
+   CHECK(node.a()._consensus_record->writes() == written);
+   node.othersEnterView(6);
+   node.pass(4s);
+   CHECK(node.a().record_held());
+   CHECK(node.a()._consensus_record->writes() == written);
+   CHECK(ownViewAtMain().data->best_prepared().unpack() == block1.id());
+
+   // The time is a bound, whoever answered
+   node.pass(3s);
+   CHECK(!node.a().record_held());
+   CHECK(!node.a()._recall_open);
+   CHECK(node.a().may_sign_now());
+   REQUIRE(node.a().current_term == 6);
+   CHECK(!node.a().is_view_outdated());
+   // What it signed names the block, and its peer still holds a view
+   // change of it that does
+   auto mine = ownViewChangeOf(node.a());
+   CHECK(mine.data->term() == 6);
+   CHECK(mine.data->best_prepared().unpack() == block1.id());
+   CHECK(ownViewAtMain().data->best_prepared().unpack() == block1.id());
+   CHECK(node.a()._saved_record->bestPrepared.id == block1.id());
+}
+
+// S2. The answer names a block that the node does not have yet: it is
+// still syncing. Its first signature waits for the block, so that what it
+// signs names it; and for a block that never comes, a bounded time.
+TEST_CASE("bft: the first signature waits for the block the producer's view change named",
+          "[bft][record][recall]")
+{
+   TEST_START(logger);
+   BftRestart node;
+   auto       block1  = makeBlock(node.headState(), "b", 5);
+   auto       sibling = makeSibling(block1);
+   node.enterView(5);
+   node.send(block1);
+   node.send(makePrepare(block1, "b"));
+   node.send(makePrepare(block1, "c"));
+   REQUIRE(node.committed(block1.id()));
+   node.a().set_view(6);
+   node.pass(1s);
+   auto announced = ownViewChangeOf(node.a());
+   REQUIRE(announced.data->best_prepared().unpack() == block1.id());
+
+   std::filesystem::remove(node.record);
+   node.waitFor(2s);
+   node.answerTime = 1s;
+   node.syncTime   = 5s;
+   // The database is lost too. Its peer has the chain without block1, and
+   // the producer's view change
+   node.restart(false);
+   REQUIRE(node.waiting());
+   REQUIRE(node.a().chain().get_state(block1.id()) == nullptr);
+   node.send(announced);
+   REQUIRE(node.a()._recall_pending.contains(block1.id()));
+   // The wait and the answers' time are over; the block is not here
+   node.pass(3s);
+   CHECK(node.a().record_held());
+   CHECK(!node.a()._saved_record);
+   CHECK(!node.a().may_sign_now());
+   // It arrives
+   node.send(block1);
+   CHECK(orderToXid(node.a().best_prepared).id() == block1.id());
+   CHECK(!node.a().record_held());
+   node.pass(1s);
+   REQUIRE(!!node.a()._saved_record);
+   CHECK(node.a()._saved_record->bestPrepared.id == block1.id());
+   CHECK(node.a().make_view_change().best_prepared == block1.id());
+
+   // A block that never comes (the view change is of another chain): the
+   // time is bounded
+   std::filesystem::remove(node.record);
+   node.restart(false);
+   REQUIRE(node.waiting());
+   auto foreign = makeBlock(node.headState(), "c", 1'000'002);
+   node.send(makeViewChange("a", 1'000'000, foreign.info(), {"b", "c", "d"}));
+   // (its peer has also sent its view change that names block1 again,
+   // which this database does not have either)
+   REQUIRE(node.a()._recall_pending.contains(foreign.id()));
+   node.pass(3s);
+   CHECK(node.a().record_held());
+   node.pass(2s);
+   CHECK(node.a().record_held());
+   CHECK(!node.a()._saved_record);
+   node.pass(2s);
+   CHECK(!node.a().record_held());
+   CHECK(!!node.a()._saved_record);
+   CHECK(node.a().current_term < 1000);
+
+   // And when the chain has reached the height without it, nothing waits
+   std::filesystem::remove(node.record);
+   node.syncTime = 600s;
+   node.restart(false);
+   REQUIRE(node.waiting());
+   node.send(makeViewChange("a", 1'000'000, sibling.info(), {"b", "c", "d"}));
+   REQUIRE(node.a()._recall_pending.contains(sibling.id()));
+   node.pass(3s);
+   CHECK(node.a().record_held());
+   node.send(block1);
+   node.pass(1s);
+   CHECK(!node.a().record_held());
+   CHECK(!!node.a()._saved_record);
+}
+
+// S2, the bound. Nobody answers (there is no peer): the producer signs
+// when the time is over, and not before.
+TEST_CASE("bft: peers that do not answer do not silence a producer without a record",
+          "[bft][record][recall]")
+{
+   TEST_START(logger);
+   BftRestart node;
+   std::filesystem::remove(node.record);
+   node.waitFor(2s);
+   node.answerTime = 10s;
+   node.restart(true, false);
+   REQUIRE(node.waiting());
+   node.pass(3s);
+   // the wait is over, the answers are not
+   CHECK(node.a().record_held());
+   CHECK(!node.a()._saved_record);
+   CHECK(!node.a().may_sign_now());
+   node.pass(6s);
+   CHECK(node.a().record_held());
+   CHECK(!node.a()._saved_record);
+   node.pass(2s);
+   CHECK(!node.a().record_held());
+   CHECK(!node.waiting());
+   CHECK(!!node.a()._saved_record);
+   CHECK(!node.a()._recall_open);
+   CHECK(node.a().may_sign_now());
+   // The operator's word ends both
+   std::filesystem::remove(node.record);
+   node.configure = [](node_type& n)
+   {
+      n._skip_record_wait   = true;
+      n._recall_answer_time = 10s;
+   };
+   node.restart(true, false);
+   CHECK(!node.waiting());
+   CHECK(!node.a()._recall_open);
+   CHECK(!node.a().record_held());
+   CHECK(!!node.a()._saved_record);
+}
+
+// L1. An answer to a request for votes carries the voter's term, not the
+// term of the request. The producer asked in one term and is answered
+// from the next, where the voter has voted for another candidate. It has
+// not voted in that term: the other candidate gets its vote.
+TEST_CASE("cft: an answer from another term is no vote of the producer's own", "[cft][record]")
+{
+   TEST_START(logger);
+   RestartNode<CftConsensus> node({"a", "b", "c"});
+   AccountNumber             a{"a"};
+   AccountNumber             c{"c"};
+   auto                      head = node.head();
+   // Nobody answers, so the node asks for votes when its timer expires
+   node.disconnect();
+   runFor(node.ctx, 7s);
+   node.connect();
+   auto asked = node.a().current_term;
+   REQUIRE(asked > head.header.term);
+   REQUIRE(node.a().voted_for == a);
+   REQUIRE(node.a()._state == node_type::producer_state::candidate);
+   head = node.head();
+
+   // b is in the next term, has voted for c there, and refuses
+   node.send(RequestVoteResponse{.term         = asked + 1,
+                                 .candidate_id = a,
+                                 .voter_id     = AccountNumber{"b"},
+                                 .vote_granted = false,
+                                 .signer       = Claim{}});
+   CHECK(node.a().current_term == asked + 1);
+   CHECK(node.a().voted_for == AccountNumber{});
+   CHECK(node.a()._state == node_type::producer_state::follower);
+   // c asks in that term
+   node.send(RequestVoteRequest{asked + 1, c, head.header.blockNum, head.header.term, Claim{}});
+   CHECK(node.a().current_term == asked + 1);
+   CHECK(node.a().voted_for == c);
+   {
+      auto store = peek(node.record);
+      REQUIRE(store.find(a));
+      CHECK(store.find(a)->term == asked + 1);
+      CHECK(store.find(a)->votedFor == c);
+   }
+
+   // A producer without a record learns nothing from such an answer
+   // either: it is in the term, and has not voted in it
+   std::filesystem::remove(node.record);
+   node.waitFor(600s);
+   node.restart();
+   REQUIRE(node.waiting());
+   auto term = node.a().current_term + 3;
+   node.send(RequestVoteResponse{.term         = term,
+                                 .candidate_id = a,
+                                 .voter_id     = AccountNumber{"b"},
+                                 .vote_granted = true,
+                                 .signer       = Claim{}});
+   CHECK(node.a().current_term == term);
+   CHECK(node.a().voted_for == AccountNumber{});
+   CHECK(node.a()._state == node_type::producer_state::follower);
+   node.endWait();
+   head = node.head();
+   node.send(RequestVoteRequest{term, c, head.header.blockNum, head.header.term, Claim{}});
+   CHECK(node.a().voted_for == c);
+}
+
+// A producer whose database is older than its record has a best prepared
+// block that it does not have, and a commit of a block outside its best
+// chain cannot be compared with it by walking back. That is still the
+// failure of consensus: the block that conflicts with the prepared one
+// looks exactly like this. (A commit of an ancestor of the prepared block
+// looks like it too, and is a false alarm: telling the two apart takes a
+// deferred check, bft.hpp verify_commit.)
+namespace
+{
+   // "a" has prepared `tip` (view 6), a child of `parent` (view 5), has
+   // lost its database and kept its record, and has both `parent` and a
+   // block beside it again from its peer.
+   struct PreparedBlockLost : BftRestart
+   {
+      // parentPreferred: fork choice prefers `parent` of the two blocks
+      // at its height, so that the one outside the best chain is the
+      // block that conflicts with `tip`
+      explicit PreparedBlockLost(bool parentPreferred)
+      {
+         addSpare();
+         auto first  = makeBlock(headState(), "b", 5);
+         auto second = makeSibling(first);
+         parent      = parentPreferred ? second : first;
+         beside      = parentPreferred ? first : second;
+         enterView(5);
+         send(parent);
+         send(makePrepare(parent, "b"));
+         send(makePrepare(parent, "c"));
+         REQUIRE(committed(parent.id()));
+         tip = makeBlock(parent, "c", 6);
+         othersEnterView(6);
+         send(tip);
+         send(makePrepare(tip, "c"));
+         send(makePrepare(tip, "d"));
+         REQUIRE(orderToXid(a().best_prepared).id() == tip.id());
+         lose();
+      }
+      // The database is lost, the record is not: it knows `tip` by name
+      void lose()
+      {
+         if (via == 2)
+         {
+            NodeSet<node_type>::adjust_connection(nodes[0], nodes[2], false, {});
+            ctx.poll();
+            ctx.restart();
+         }
+         via = 1;
+         restart(false, false);
+         connectSpare();
+         via = 2;
+         REQUIRE(orderToXid(a().best_prepared).id() == tip.id());
+         REQUIRE(a().chain().get_state(tip.id()) == nullptr);
+         send(beside);
+         send(parent);
+         REQUIRE(a().chain().get_state(parent.id()) != nullptr);
+         REQUIRE(a().chain().get_state(beside.id()) != nullptr);
+      }
+      TestBlock parent, beside, tip;
+   };
+}  // namespace
+
+TEST_CASE("bft: a commit beside a prepared block that the node does not have is a consensus failure",
+          "[bft][record][recall]")
+{
+   TEST_START(logger);
+   PreparedBlockLost node{true};
+   // `beside` is outside the best chain, and it conflicts with the
+   // prepared block: a quorum that commits it has committed against a
+   // quorum of prepares
+   auto* outside = node.a().chain().get_state(node.beside.id());
+   REQUIRE(!node.a().chain().in_best_chain(outside->xid()));
+   REQUIRE((outside->order() < node.a().best_prepared));
+   CHECK_THROWS_AS(node.a().verify_commit(outside), consensus_failure);
+
+   // The same through the messages: the commits of a quorum (on_commit)
+   node.send(makeCommit(node.beside, "b"));
+   node.send(makeCommit(node.beside, "c"));
+   CHECK_THROWS_AS(node.send(makeCommit(node.beside, "d")), consensus_failure);
+   node.ctx.restart();
+
+   // and through a later block that carries the proof of the commit
+   // (validate_aux_consensus_data)
+   node.lose();
+   BlockConfirm proof{node.beside.info().header.blockNum,
+                      {{AccountNumber{"b"}, {}}, {AccountNumber{"c"}, {}}, {AccountNumber{"d"}, {}}},
+                      std::nullopt};
+   auto         next = makeBlock(node.beside, "b", 5, proof);
+   CHECK_THROWS_AS(node.send(next), consensus_failure);
+   node.ctx.restart();
+   // (the block that brought it is not kept)
+   CHECK(node.a().chain().get_state(next.id()) == nullptr);
+}
+
+// The other way round: the block outside the best chain is the parent of
+// the prepared block. Nothing is wrong on this chain, and the node cannot
+// tell: it raises the failure all the same. This is the false alarm that
+// a deferred check would remove (bft.hpp verify_commit); it is kept
+// because the alternative, saying nothing, also says nothing in the case
+// above.
+TEST_CASE("bft: a commit of a block the node cannot place under its prepared block is a failure too",
+          "[bft][record][recall]")
+{
+   TEST_START(logger);
+   PreparedBlockLost node{false};
+   auto* outside = node.a().chain().get_state(node.parent.id());
+   auto* inside  = node.a().chain().get_state(node.beside.id());
+   REQUIRE(!node.a().chain().in_best_chain(outside->xid()));
+   REQUIRE((outside->order() < node.a().best_prepared));
+   CHECK_THROWS_AS(node.a().verify_commit(outside), consensus_failure);
+   // With the prepared block at hand the check is what it always was
+   node.a().best_prepared = inside->order();
+   REQUIRE((outside->order() < node.a().best_prepared));
+   CHECK_THROWS_AS(node.a().verify_commit(outside), consensus_failure);
+   CHECK_NOTHROW(node.a().verify_commit(inside));
+}
+
+// F1. The wait of a name that is no producer ends, and the process is
+// restarted before the chain makes it one. The record on disk cannot say
+// "written while the question was open", so there is none yet: the next
+// life waits again, asks again, and gives its peers their time.
+TEST_CASE("bft: a restart before the name is a producer leaves the question open",
+          "[bft][record][recall]")
+{
+   TEST_START(logger);
+   BftRestart node;
+   auto       stored = [&]
+   {
+      return std::filesystem::exists(node.record) &&
+             peek(node.record).find(AccountNumber{"a"}) != nullptr;
+   };
+   auto notYetProducer = [&]
+   {
+      node.a().set_producers({producerSet({"b", "c", "d", "e"}), nullptr});
+      REQUIRE(!node.a().is_producer());
+   };
+   std::filesystem::remove(node.record);
+   node.waitFor(8s);
+   node.answerTime = 6s;
+   // It syncs from a state in which its name is no producer
+   node.restart(true, false);
+   auto chainProducers = node.a().chain().getProducers();
+   notYetProducer();
+   REQUIRE(node.waiting());
+   node.pass(9s);
+   REQUIRE(!node.waiting());
+   CHECK(node.a()._recall_open);
+   CHECK(!node.a()._saved_record);
+   CHECK(!stored());
+
+   // The process is restarted here. No record: it waits, and what it
+   // signed before is a question again
+   node.restart(true, false);
+   notYetProducer();
+   CHECK(node.waiting());
+   CHECK(node.a()._recall_open);
+   CHECK(!node.a()._saved_record);
+   node.pass(9s);
+   REQUIRE(!node.waiting());
+   CHECK(!stored());
+
+   // The chain makes it a producer: it asks, and does not sign before
+   // the answers have had their time
+   node.a().set_producers(chainProducers);
+   REQUIRE(node.a().is_producer());
+   CHECK(node.a()._recall_open);
+   CHECK(node.a().record_held());
+   CHECK(!node.a().may_sign_now());
+   node.pass(4s);
+   CHECK(node.a().record_held());
+   CHECK(!stored());
+   node.pass(3s);
+   CHECK(!node.a().record_held());
+   CHECK(!node.a()._recall_open);
+   CHECK(node.a().may_sign_now());
+   CHECK(stored());
+
+   // It has signed as a producer: this record says so, and the next
+   // start neither waits nor asks
+   node.restart(true, false);
+   CHECK(!node.waiting());
+   CHECK(!node.a()._recall_open);
+   CHECK(!node.a().record_held());
+   CHECK(!!node.a()._saved_record);
+}
+
+// F4. The question is closed by the record that was stored, not by the
+// attempt: after a write that failed nothing is signed, and what the
+// peers send is still taken.
+TEST_CASE("bft: a record that cannot be written does not close the question",
+          "[bft][record][recall]")
+{
+   TEST_START(logger);
+   TempDir                   dir{"psibase-consensus-record"};
+   RestartNode<BftConsensus> node({"a", "b", "c", "d"},
+                                  dir.path / "missing" / "consensus-record");
+   node.waitFor(2s);
+   node.restart(true, false);
+   REQUIRE(node.waiting());
+   REQUIRE(node.a()._recall_open);
+   node.pass(3s);
+   // The wait is over, and the save failed
+   CHECK(!node.a().save_consensus_record());
+   CHECK(node.a()._record_failed);
+   CHECK(node.a()._recall_open);
+   CHECK(!node.a().may_sign_now());
+   // The file can be written again
+   std::filesystem::create_directories(dir.path / "missing");
+   CHECK(node.a().save_consensus_record());
+   CHECK(!node.a()._recall_open);
+   CHECK(!!node.a()._saved_record);
+   CHECK(node.a().may_sign_now());
+}
+
+// F3. The time for the answers starts again only when the node becomes a
+// producer of a set it was not a producer of. set_producers is also
+// called when nothing of the kind happened (a fork switch to a head with
+// the same producers, and every call during joint consensus asks for the
+// views again): the question is put again, the time that runs is not
+// touched.
+TEST_CASE("bft: asking again does not start the time for the answers again",
+          "[bft][record][recall]")
+{
+   TEST_START(logger);
+   BftRestart node;
+   std::filesystem::remove(node.record);
+   node.waitFor(2s);
+   node.answerTime = 6s;
+   node.syncTime   = 4s;
+   node.restart(true, false);
+   REQUIRE(node.a()._recall_open);
+   REQUIRE(!!node.a()._recall_asked);
+   auto asked = *node.a()._recall_asked;
+   node.pass(3s);
+   REQUIRE(node.a().record_held());
+
+   // Another head with the same producers (another object, the same
+   // names and keys)
+   auto same = producerSet({"a", "b", "c", "d"});
+   node.a().set_producers({same, nullptr});
+   REQUIRE(node.a().is_producer());
+   CHECK(*node.a()._recall_asked == asked);
+   CHECK(node.a()._recall_spent == 0s);
+
+   // Joint consensus begins, and the node is a producer of the next
+   // set: that is a set it was not in, and its peers get their time
+   auto next = producerSet({"a", "b", "c", "e"});
+   node.a().set_producers({same, next});
+   REQUIRE(!!node.a()._recall_asked);
+   auto askedAgain = *node.a()._recall_asked;
+   CHECK(askedAgain == asked + 3s);
+   CHECK(node.a()._recall_spent == 3s);
+   // While it lasts, every call asks again (bft.hpp set_producers, the
+   // condition on the second set), and none of them moves the time
+   for (int i = 0; i < 5; ++i)
+   {
+      node.pass(1s);
+      node.a().set_producers({same, next});
+      REQUIRE(!!node.a()._recall_asked);
+      CHECK(*node.a()._recall_asked == askedAgain);
+      CHECK(node.a().record_held());
+   }
+   // (8 s after the start; the answers' time ends at 9 s)
+   CHECK(!node.a()._saved_record);
+   // The end of joint consensus leaves it in a set it was in already
+   node.a().set_producers({next, nullptr});
+   CHECK(*node.a()._recall_asked == askedAgain);
+   node.pass(2s);
+   CHECK(!node.a().record_held());
+   CHECK(!node.a()._recall_open);
+   CHECK(!!node.a()._saved_record);
+   CHECK(node.a().may_sign_now());
+}
+
+// F3, the bound. Each change of the set starts the time again, and a
+// change is a block: forks with different sets can alternate for as long
+// as somebody signs them. All the holds together last no longer than
+// recall_hold_limit; then the producer signs.
+TEST_CASE("bft: the first signature is held for a bounded time in all", "[bft][record][recall]")
+{
+   TEST_START(logger);
+   BftRestart node;
+   std::filesystem::remove(node.record);
+   node.waitFor(2s);
+   node.answerTime = 6s;
+   node.syncTime   = 4s;
+   node.restart(true, false);
+   REQUIRE(node.a()._recall_open);
+   REQUIRE(node.a().recall_hold_limit() == 10s);
+   auto one   = producerSet({"a", "b", "c", "d"});
+   auto other = producerSet({"a", "b", "c", "e"});
+   // Every two seconds the head is on a fork with the other set: each
+   // time within the time for the answers, which would start again
+   for (int i = 1; i <= 4; ++i)
+   {
+      node.pass(2s);
+      node.a().set_producers({i % 2 ? other : one, nullptr});
+      REQUIRE(node.a().is_producer());
+      CHECK(node.a()._recall_spent == i * 2s);
+      CHECK(node.a().record_held());
+      CHECK(!node.a()._saved_record);
+   }
+   node.pass(1s);
+   CHECK(node.a().record_held());
+   // Ten seconds after it first asked, it signs
+   node.pass(2s);
+   CHECK(!node.a().record_held());
+   CHECK(!node.a()._recall_open);
+   CHECK(!!node.a()._saved_record);
+   CHECK(node.a().may_sign_now());
+   // and nothing holds it after that
+   node.a().set_producers({other, nullptr});
+   CHECK(!node.a().record_held());
+   CHECK(node.a().may_sign_now());
+}
+
+// The bound covers the wait for a block that never comes as well: the
+// time for the answers and the time for the block are one budget.
+TEST_CASE("bft: the wait for a named block counts toward the same bound", "[bft][record][recall]")
+{
+   TEST_START(logger);
+   BftRestart node;
+   std::filesystem::remove(node.record);
+   node.waitFor(1s);
+   node.answerTime = 2s;
+   node.syncTime   = 6s;
+   node.restart(false);
+   REQUIRE(node.a()._recall_open);
+   auto foreign = makeBlock(node.headState(), "c", 1'000'002);
+   node.send(makeViewChange("a", 1'000'000, foreign.info(), {"b", "c", "d"}));
+   REQUIRE(node.a()._recall_pending.contains(foreign.id()));
+   // 5 s held (the answers' time, and three seconds for the block), then
+   // the set changes: the time for the answers starts again, and what is
+   // left for all of it is 3 s, not 8
+   node.pass(5s);
+   REQUIRE(node.a().record_held());
+   node.a().set_producers({producerSet({"a", "b", "c", "e"}), nullptr});
+   CHECK(node.a()._recall_spent == 5s);
+   node.pass(2s);
+   CHECK(node.a().record_held());
+   node.pass(2s);
+   CHECK(!node.a().record_held());
+   CHECK(!!node.a()._saved_record);
+}
+
+// F5. Taking something back must never cost the block that brought it. A
+// view change of the producer's own that waits for a block is validated
+// when the block arrives, inside the acceptance of the block; the
+// validation runs a service to check signatures, and what that throws is
+// not always a runtime_error.
+TEST_CASE("bft: a view change that cannot be validated does not cost the block it names",
+          "[bft][record][recall]")
+{
+   TEST_START(logger);
+   BftRestart node;
+   auto       block1 = makeBlock(node.headState(), "b", 5);
+   auto       block2 = makeBlock(block1, "b", 5);
+   node.enterView(5);
+   node.send(block1);
+   node.send(makePrepare(block1, "b"));
+   node.send(makePrepare(block1, "c"));
+   REQUIRE(node.committed(block1.id()));
+   node.a().set_view(6);
+   auto announced = ownViewChangeOf(node.a());
+   REQUIRE(announced.data->best_prepared().unpack() == block1.id());
+
+   std::filesystem::remove(node.record);
+   node.waitFor(60s);
+   node.restart(false);
+   REQUIRE(node.a()._recall_open);
+   REQUIRE(node.a().chain().get_state(block1.id()) == nullptr);
+   node.send(announced);
+   node.send(makeViewChange("a", 9, block2.info(), {"b", "c", "d"}));
+   REQUIRE(node.a()._recall_pending.contains(block1.id()));
+   REQUIRE(node.a()._recall_pending.contains(block2.id()));
+
+   // An exception that is no runtime_error
+   node.a()._recall_probe = [] { throw std::logic_error("the verify service failed"); };
+   CHECK_NOTHROW(node.send(block1));
+   node.ctx.restart();
+   CHECK(node.a().chain().get_state(block1.id()) != nullptr);
+   // The entry is gone, and nothing was taken from it
+   CHECK(!node.a()._recall_pending.contains(block1.id()));
+   CHECK(orderToXid(node.a().best_prepared).id() == Checksum256{});
+   // and one that is no exception type at all
+   node.a()._recall_probe = [] { throw 42; };
+   CHECK_NOTHROW(node.send(block2));
+   node.ctx.restart();
+   CHECK(node.a().chain().get_state(block2.id()) != nullptr);
+   CHECK(!node.a()._recall_pending.contains(block2.id()));
+   CHECK(orderToXid(node.a().best_prepared).id() == Checksum256{});
+
+   // The same when the view change arrives after the block: the message
+   // is still noted as a view change of that producer
+   CHECK_NOTHROW(node.send(makeViewChange("a", 11, block1.info(), {"b", "c", "d"})));
+   node.ctx.restart();
+   CHECK(orderToXid(node.a().best_prepared).id() == Checksum256{});
+   {
+      auto idx = node.a().active_producers[0]->getIndex(AccountNumber{"a"});
+      REQUIRE(idx);
+      CHECK(node.a().producer_views[0][*idx].term == 11);
+   }
+   // Without the fault it is taken
+   node.a()._recall_probe = nullptr;
+   node.send(makeViewChange("a", 12, block1.info(), {"b", "c", "d"}));
+   CHECK(orderToXid(node.a().best_prepared).id() == block1.id());
+}
+
+// The view changes that wait for their block are few (16), kept by the
+// block they name, first come. A peer that holds that many of this
+// producer's view changes from elsewhere can fill the places before the
+// right one comes: then nothing is taken, which is where the node would be
+// without any of this, and the time it can cost is the bounded one.
+TEST_CASE("bft: the view changes kept for a block that is not here are few",
+          "[bft][record][recall]")
+{
+   TEST_START(logger);
+   BftRestart node;
+   auto       block1 = makeBlock(node.headState(), "b", 5);
+   node.enterView(5);
+   node.send(block1);
+   node.send(makePrepare(block1, "b"));
+   node.send(makePrepare(block1, "c"));
+   REQUIRE(node.committed(block1.id()));
+   node.a().set_view(6);
+   auto announced = ownViewChangeOf(node.a());
+   REQUIRE(announced.data->best_prepared().unpack() == block1.id());
+
+   std::filesystem::remove(node.record);
+   node.waitFor(4s);
+   node.answerTime = 1s;
+   node.syncTime   = 5s;
+   node.restart(false);
+   REQUIRE(node.a()._recall_open);
+   REQUIRE(node.a().chain().get_state(block1.id()) == nullptr);
+   const auto limit = node_type::recall_pending_limit;
+   REQUIRE(limit == 16);
+   // A view change that names a block at or below the irreversible one
+   // is not kept: that block will not arrive
+   {
+      auto num = node.a().chain().commit_index();
+      auto old = makeViewChange("a", 3);
+      // (an id of that height that is not the chain's block)
+      for (int i = 0; i < 4; ++i)
+         old.best_prepared[i] = static_cast<unsigned char>(num >> (24 - 8 * i));
+      old.best_prepared[31] = 1;
+      REQUIRE(getBlockNum(old.best_prepared) == num);
+      REQUIRE(node.a().chain().get_state(old.best_prepared) == nullptr);
+      node.send(old);
+      CHECK(node.a()._recall_pending.empty());
+   }
+   std::vector<TestBlock> foreign;
+   for (std::size_t i = 0; i < limit; ++i)
+   {
+      foreign.push_back(makeBlock(node.headState(), "c", 1'000'002 + 4 * i));
+      node.send(makeViewChange("a", 1'000'000 + i, foreign.back().info(), {"b", "c", "d"}));
+   }
+   CHECK(node.a()._recall_pending.size() == limit);
+   // The places are taken: the one that names a block of this chain is
+   // not kept
+   node.send(announced);
+   CHECK(node.a()._recall_pending.size() == limit);
+   CHECK(!node.a()._recall_pending.contains(block1.id()));
+   // One that names a block that has a place replaces the one there
+   node.send(makeViewChange("a", 2'000'000, foreign[3].info(), {"b", "c", "d"}));
+   CHECK(node.a()._recall_pending.size() == limit);
+   CHECK(node.a()._recall_pending.at(foreign[3].id()).data->term() == 2'000'000);
+   // None of them moved the node
+   CHECK(node.a().current_term < 1000);
+   CHECK((node.a().best_prepared == node_type::BlockOrder{}));
+
+   // The block arrives: nothing is taken (its view change had no place)
+   node.send(block1);
+   REQUIRE(node.a().chain().get_state(block1.id()) != nullptr);
+   CHECK(orderToXid(node.a().best_prepared).id() == Checksum256{});
+   CHECK(node.a()._recall_pending.size() == limit);
+   CHECK(node.a()._recall_open);
+   // The head is at the height of the blocks that were named: none of
+   // them holds the first signature beyond the wait
+   node.pass(5s);
+   CHECK(!node.a().record_held());
+   CHECK(!!node.a()._saved_record);
+   CHECK(!node.a()._recall_open);
+   // and the table is dropped once the producer has signed
+   auto block2 = makeBlock(block1, "b", 5);
+   node.send(block2);
+   CHECK(node.a()._recall_pending.empty());
+}
+
+// A block that begins a change of the producers is prepared by a quorum
+// of the producers it has and a quorum of those it will have
+// (nextPrepares). A view change of the producer's own that names such a
+// block is taken only with both.
+TEST_CASE("bft: an own view change for a block of joint consensus needs both quorums",
+          "[bft][record][recall]")
+{
+   TEST_START(logger);
+   BftRestart node;
+   auto       joint = makeBlock(node.headState(), "b", 5, setProducers(bft("a", "b", "c", "e")));
+   node.enterView(5);
+   node.send(joint);
+   REQUIRE(node.a().chain().get_state(joint.id()) != nullptr);
+
+   std::filesystem::remove(node.record);
+   node.waitFor(60s);
+   node.restart();
+   REQUIRE(node.waiting());
+   REQUIRE(node.a()._recall_open);
+   auto* state = node.a().chain().get_state(joint.id());
+   REQUIRE(state != nullptr);
+   REQUIRE(!!state->nextProducers);
+   auto before = promisesOf(node.a());
+   using names = std::vector<std::string_view>;
+   auto named  = [&](std::optional<names> nextPreparers)
+   {
+      auto result = makeViewChange("a", 7, joint.info(), {"b", "c", "d"});
+      if (nextPreparers)
+      {
+         result.nextPrepares.emplace();
+         for (auto name : *nextPreparers)
+            result.nextPrepares->push_back({AccountNumber{name}, {}});
+      }
+      return result;
+   };
+   // the quorum of the present producers only
+   node.send(named(std::nullopt));
+   CHECK(promisesOf(node.a()) == before);
+   // two of the four producers to come
+   node.send(named(names{"b", "c"}));
+   CHECK(promisesOf(node.a()) == before);
+   // three names, one of them not among the producers to come
+   node.send(named(names{"b", "c", "d"}));
+   CHECK(promisesOf(node.a()) == before);
+   // both quorums
+   node.send(named(names{"b", "c", "e"}));
+   CHECK(orderToXid(node.a().best_prepared).id() == joint.id());
+   CHECK(node.a().current_term == 5);
+   CHECK(!node.a()._saved_record);
+   // What it signs next names the block with both proofs, and so does
+   // its first record
+   {
+      auto again = node.a().make_view_change();
+      CHECK(again.best_prepared == joint.id());
+      CHECK(again.prepares.size() >= 3);
+      REQUIRE(!!again.nextPrepares);
+      CHECK(again.nextPrepares->size() >= 3);
+   }
+   node.pass(61s);
+   REQUIRE(!node.waiting());
+   {
+      auto store = peek(node.record);
+      REQUIRE(store.find(AccountNumber{"a"}));
+      CHECK(store.find(AccountNumber{"a"})->bestPrepared.id == joint.id());
+      CHECK(store.find(AccountNumber{"a"})->prepares.size() >= 3);
+      REQUIRE(!!store.find(AccountNumber{"a"})->nextPrepares);
+      CHECK(store.find(AccountNumber{"a"})->nextPrepares->size() >= 3);
+   }
+}
+
+// CFT has nothing to take back, and the case that shows it: the producer
+// asked for votes in a term, was killed, and lost its record. The answers
+// to that request arrive in its next life. They are votes for a candidate
+// that this process never was: nobody is elected by them, and the node
+// holds no vote in that term. (That it did vote in that term, for itself,
+// it cannot learn from anything: the wait is what stands against a second
+// vote.)
+TEST_CASE("cft: the answers to a request of a lost life elect nobody", "[cft][record]")
+{
+   TEST_START(logger);
+   RestartNode<CftConsensus> node({"a", "b", "c"});
+   AccountNumber             a{"a"};
+   AccountNumber             c{"c"};
+   // Nobody answers, so the node asks for votes when its timer expires
+   node.disconnect();
+   runFor(node.ctx, 7s);
+   auto asked = node.a().current_term;
+   REQUIRE(node.a().voted_for == a);
+   REQUIRE(node.a()._state == node_type::producer_state::candidate);
+   {
+      auto store = peek(node.record);
+      REQUIRE(store.find(a));
+      REQUIRE(store.find(a)->term == asked);
+      REQUIRE(store.find(a)->votedFor == a);
+   }
+
+   std::filesystem::remove(node.record);
+   node.waitFor(600s);
+   node.restart();
+   REQUIRE(node.waiting());
+   REQUIRE(node.a().voted_for == AccountNumber{});
+   auto answer = [&](std::string_view voter)
+   {
+      node.send(RequestVoteResponse{.term         = asked,
+                                    .candidate_id = a,
+                                    .voter_id     = AccountNumber{voter},
+                                    .vote_granted = true,
+                                    .signer       = Claim{}});
+   };
+   answer("b");
+   answer("c");
+   CHECK(node.a().current_term == asked);
+   CHECK(node.a().voted_for == AccountNumber{});
+   CHECK(node.a()._state == node_type::producer_state::follower);
+   CHECK(node.a().votes_for_me[0].empty());
+   CHECK(node.a().chain().getBlockContext() == nullptr);
+   CHECK(!node.a()._saved_record);
+   CHECK(!std::filesystem::exists(node.record));
+   // While it waits no vote of its own leaves it, and nothing is written
+   auto head = node.head();
+   node.send(RequestVoteRequest{asked, c, head.header.blockNum, head.header.term, Claim{}});
+   CHECK(node.a()._state == node_type::producer_state::follower);
+   CHECK(!node.a()._saved_record);
+   CHECK(!std::filesystem::exists(node.record));
+   // After the wait the answers still elect nobody
+   node.endWait();
+   answer("b");
+   answer("c");
+   CHECK(node.a()._state != node_type::producer_state::leader);
+   CHECK(node.a().chain().getBlockContext() == nullptr);
+}
+
 // ---------------------------------------------------------------------
 // A leader that may not sign stands down
 // ---------------------------------------------------------------------

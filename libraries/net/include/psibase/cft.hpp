@@ -644,6 +644,22 @@ namespace psibase::net
             return;
          }
          update_term(response.term);
+         // Nothing is taken from an answer about what this producer signed
+         // before (bft.hpp has the BFT case, "What this producer signed
+         // before"). An answer carries the VOTER's term, not the term of
+         // the request it answers (recv(RequestVoteRequest) sends
+         // current_term, also when it refuses): an answer with a term
+         // above this node's says that the voter is in that term, not
+         // that this producer ever asked for votes in it. A version of
+         // this code set voted_for = self there; a producer that had asked
+         // in term 5 and was answered from term 6 then held a vote for
+         // itself in term 6 that it never cast, refused the candidate of
+         // term 6, and recorded it. In the term it did ask in during this
+         // life, voted_for is itself already (request_vote), and
+         // update_term to the same term does not clear it. What it asked
+         // in an earlier life it cannot learn from this message (nobody
+         // keeps a request or a vote and sends it again): for that there
+         // is the wait, and nothing else.
          if (response.candidate_id == self && response.term == current_term &&
              response.vote_granted && _state == producer_state::candidate)
          {

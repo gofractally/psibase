@@ -591,6 +591,8 @@ namespace psibase::net
             _new_term_timer.cancel();
             producer_views[0].clear();
             producer_views[1].clear();
+            // (no BFT set: nothing is held for its peers' answers)
+            Base::recall_hold_over();
             return Base::set_producers(std::move(prods));
          }
          bool start_bft =
@@ -606,6 +608,33 @@ namespace psibase::net
          }
          bool new_producers  = !active_producers[0] || *active_producers[0] != *prods.first;
          bool need_view_sync = false;
+         // Whether this call makes the node a producer of a set that it
+         // was not a producer of before the call. The sets are compared
+         // by what they say (the algorithm, the names and their keys),
+         // not as objects: two heads with the same producers have two
+         // objects. Only that starts the time for its peers' answers
+         // again: see recall_holds.
+         bool recall_new_set = false;
+         if (this->_recall_open)
+         {
+            auto was_member_of = [&](const ProducerSet& set)
+            {
+               for (std::size_t group : {0, 1})
+               {
+                  if (active_producers[group] && !producer_views[group].empty() &&
+                      active_producers[group]->isProducer(self) &&
+                      active_producers[group]->algorithm == set.algorithm &&
+                      active_producers[group]->activeProducers == set.activeProducers)
+                     return true;
+               }
+               return false;
+            };
+            for (const auto& set : {prods.first, prods.second})
+            {
+               if (set && set->isProducer(self) && !was_member_of(*set))
+                  recall_new_set = true;
+            }
+         }
          if (start_bft || new_producers)
          {
             producer_views[0].clear();
@@ -667,10 +696,44 @@ namespace psibase::net
                _state = producer_state::nonvoting;
             }
          }
+         // (A producer without a record that has not asked under this
+         // name yet, or that is a producer of a set it was not in
+         // before, asks now: see recall_holds.)
+         if (this->_recall_open && is_producer())
+         {
+            if (!this->_recall_asked || recall_new_set)
+               need_view_sync = true;
+         }
+         else
+         {
+            // (no producer: nothing is held, and the time of a hold
+            // that was running is counted)
+            Base::recall_hold_over();
+         }
          if (need_view_sync)
          {
+            // A producer without a record asks first: its first
+            // signature waits for the answers ("What this producer
+            // signed before", WHEN), so sync_current_term below signs
+            // nothing yet. For every other node the order is what it
+            // was. The time for the answers counts from here only if the
+            // node has become a producer of a set it was not in
+            // (recall_new_set), or has not asked yet. This is also
+            // reached when nothing of that kind happened: a fork switch
+            // between heads with equal sets, and every call during joint
+            // consensus (the condition on the second set above). Then
+            // the question is put again and the time that runs is left
+            // as it is.
+            bool asks_first = this->_recall_open;
+            if (asks_first)
+            {
+               network().multicast(RequestViewMessage{});
+               if (is_producer() && (!this->_recall_asked || recall_new_set))
+                  Base::recall_asked();
+            }
             sync_current_term();
-            network().multicast(RequestViewMessage{});
+            if (!asks_first)
+               network().multicast(RequestViewMessage{});
          }
          assert(producer_views[0].size() == active_producers[0]->size());
          assert(!active_producers[1] || producer_views[1].size() == active_producers[1]->size());
@@ -1349,6 +1412,358 @@ namespace psibase::net
          return result;
       }
 
+      // ---- What this producer signed before, as its peers hold it ----
+      //
+      // A producer normally knows what it has signed from its record. One
+      // that lost the record (and waited, blocknet.hpp "the wait") starts
+      // from its head and from what a threshold of the others say. Its
+      // peers still hold messages it signed: its view change
+      // (send_all_view_changes, at connect and when asked), and its
+      // prepares and commits of the blocks they send it
+      // (post_send_block). Some of what those say can be taken back, and
+      // some cannot. The line between the two is whether the message is
+      // tied to THIS chain.
+      //
+      // WHO. Only a producer that was found without a record and has not
+      // signed since (Base::_recall_open). A producer that has its record
+      // takes nothing from any of this: the record holds everything it
+      // signed, and a replay of its own old messages changes nothing in
+      // it and writes nothing. Every function below starts with that
+      // test.
+      //
+      // WHAT IS TIED TO THIS CHAIN, and is taken:
+      //
+      // - Its own prepare or commit of a block that this node has
+      //   (recall_own_confirm). The message names the block by id, the id
+      //   covers the block's whole history, and the block is in this
+      //   node's fork database: it was signed for this chain. The key
+      //   must be this producer's key at the block (validate_producer)
+      //   and its key now (is_own_key: a name that was registered again
+      //   under another key is another signer). Then the block is one
+      //   this producer confirmed (best_confirm: it prepares nothing that
+      //   conflicts with it in that view, is_forbidden_fork), and it was
+      //   in the block's view when it signed: it is in that view if it
+      //   was in an earlier one. Both are exactly what its record would
+      //   have said.
+      //   A commit also says that it had seen the block prepared. That
+      //   is NOT taken from the commit: best_prepared is what view
+      //   changes name, and a view change that names a block must carry
+      //   a quorum of prepares (validate_view_change at the peers); a
+      //   leader that named a block it cannot prove would lose its view.
+      //   The prepares come the ordinary way (the peers send them with
+      //   the block, or in the view change below).
+      //
+      // - From its own view change, the block it named as prepared with
+      //   the prepares, if this node has the block and the prepares are a
+      //   quorum of the block's producers (recall_own_view_change; the
+      //   same test a leader's view change must pass,
+      //   validate_view_change). They are then counted as prepares that
+      //   arrive are (load_prepares, on_prepare). Nothing in that rests
+      //   on who sent the view change or what else it says: a quorum of
+      //   prepares for a block of this chain is a fact about this chain,
+      //   and any peer could have sent the prepares one by one. What it
+      //   buys: the view change this producer signs next names no worse
+      //   block than the one its peers hold. (Of two view changes of one
+      //   producer for one view the others keep the one that is easier to
+      //   satisfy, compare_view_change: one that named a worse block
+      //   would replace the old one, and the block could then be left
+      //   out of the next view although this producer had committed it.)
+      //   If the node does not have the block yet (it is still
+      //   syncing), the view change is kept and looked at again when the
+      //   block arrives (_recall_pending, on_accept_block_header). Not in
+      //   producer_views: that holds one view change for a producer, the
+      //   one with the highest view, and a view change from elsewhere
+      //   with a higher number would push this one out. A few are kept,
+      //   by the block they name, first come; a peer that holds more than
+      //   that many view changes of this producer from other chains can
+      //   fill the places before the right one comes, and then nothing
+      //   is taken, which is where a node is without any of this.
+      //
+      // WHAT IS NOT TIED TO THIS CHAIN, and is not taken: the VIEW of its
+      // own view change. A ViewChangeMessage is signed over its type and
+      // its fields (message_serializer.hpp, routing_base.hpp
+      // verify_signature): no chain id, no producer set. The term in it
+      // is a bare number. A producer that uses its key on a second chain
+      // (a test network, a chain booted again, a chain forked from this
+      // one) has signed view changes there, and anybody who has one can
+      // send it here; it verifies, and is_own_key says the key is this
+      // producer's. An earlier version of this code entered the view such
+      // a message named. One replay with a huge term then moved the node
+      // to a view the chain will not reach, its next save recorded it,
+      // and nothing brings a single producer back: its liveness was in
+      // the hands of anyone holding one old message from elsewhere, and
+      // that included producers that had their record. The block named
+      // in the message does not help: a chain forked from this one shares
+      // blocks with it, so a known block with good prepares can stand
+      // beside a foreign term. So the view is entered only on evidence
+      // that is tied to the chain: this producer's own prepare or commit
+      // of a block here (above), or what moves every node (a quorum of
+      // prepares or commits for a block, more than a third of the
+      // producers ahead).
+      //
+      // WHAT THAT LEAVES OPEN, plainly. This producer announced a view
+      // that the others never entered, and lost its record. They keep its
+      // view change (a view can last for days), and it counts toward that
+      // view's quorum when they get there (is_term_ready), with the best
+      // prepared block it named then. Back in the view below, the
+      // producer can prepare and commit a block there; its old view
+      // change does not name that block, and with f Byzantine producers
+      // the next view can start from a root that excludes a block that
+      // was committed with this producer's signature. The wait is what
+      // stands against that (the view below has to stay undecided for
+      // the whole wait, and the others have to stay out of the announced
+      // view for it), and nothing else does. Closing it takes a signed
+      // message that names its chain: the chain id (and the producer
+      // set's epoch) in the bytes that are signed. That is a change of
+      // the consensus format, for all nodes at once, and is left to the
+      // team.
+      //
+      // WHAT A PEER CAN AND CANNOT DO with this producer's signed messages
+      // from another chain (it may be Byzantine):
+      // - To a producer that has its record: nothing through this code.
+      //   (As before this code existed, any view change that verifies
+      //   under a producer's current key is noted in producer_views, at
+      //   every node, whatever chain it was signed for: the same missing
+      //   chain id. One producer's entry moves nobody; more than a third
+      //   of the producers' entries move everybody,
+      //   check_view_change_threshold. Not new, and not cured here.)
+      // - To a producer without a record: it cannot move its view (the
+      //   term of a view change is not used). It cannot make it name a
+      //   prepared block that is not prepared on this chain (the block
+      //   must be here and the prepares must be a quorum of its
+      //   producers). It cannot give it a confirmed block: prepares and
+      //   commits of the other chain name blocks this node does not
+      //   have, and are dropped before they get here (recv). A chain that
+      //   shares blocks with this one shares them up to the fork; what
+      //   was signed for a shared block was signed for this chain too.
+      //   (A block is no more tied to a chain by its signature than a
+      //   view change is. But a block of another chain that this node
+      //   accepts descends from this node's last irreversible block and
+      //   is signed by this chain's producer of its view: to every node
+      //   it is a block of this chain, and a set of producers that signs
+      //   two chains from one such block has signed two forks of one
+      //   chain. That is the fault the protocol counts, not a hole in
+      //   this code.)
+      // - With this producer's own messages of THIS chain, to a producer
+      //   without a record: it can replay them. The worst that does is
+      //   put it in the highest view in which it ever prepared or
+      //   committed a block that this node has, bound to the best such
+      //   block: where it promised to be.
+      //
+      // WHEN. The messages have to arrive before this producer signs
+      // again, and the wait does not see to that by itself: it counts
+      // from when the name was taken, and a node that syncs from an old
+      // state can be past its wait before it knows that it is a producer
+      // with the key it holds (before that is_own_key says no, and what
+      // the peers sent at connect was not looked at). So the first
+      // signature of a producer without a record also waits until
+      // Base::_recall_answer_time has passed since this node last asked
+      // its peers for their view changes as a producer of the set
+      // (set_producers asks, RequestViewMessage, whenever the node
+      // becomes a producer or the set changes, and the peers answer with
+      // all they hold; recall_holds). That is a fixed time after an
+      // event of this chain, ten seconds: peers that do not answer do
+      // not make it longer, and nothing a peer sends starts it again. It
+      // counts again only when the node becomes a producer of a set it
+      // was not a producer of (set_producers, recall_new_set: the
+      // producers or the keys differ), not each time the sets are set:
+      // that happens at a fork switch between heads with equal sets,
+      // and every time they are set during joint consensus. A change of the set
+      // is in a block, which the leader of a view signs: no bare
+      // message of a peer does it, but a leader can, and forks with
+      // different sets can alternate. So all of it is bounded together:
+      // the time held since this producer was found without a record,
+      // over all the times it was asked, is no more than
+      // Base::recall_hold_limit (_recall_answer_time +
+      // _recall_sync_time); after that it signs.
+      // The time is not an option: it is not a judgement about the
+      // operator's network like the wait, only the time for a round
+      // trip, and a producer that is slower than that is told by its
+      // peers' later messages no more than it would be in any case.
+      // The answer can name a block that the node does not have yet: it
+      // is still syncing (the state in which it became a producer can be
+      // far behind the head). Then the first signature waits for that
+      // block too, while the node's head is below the block's height,
+      // and for no more than Base::_recall_sync_time (five minutes)
+      // after the answers' time: a view change from another chain names
+      // a block that never comes, and may cost that time once, not
+      // more. When the head has reached the height without the block,
+      // the block is not on the chain this node follows, and nothing
+      // waits for it.
+      // What all of this does not cover: a peer that connects later, a
+      // sync that takes longer than that, or a view change that arrives
+      // after the first signature. Then the producer has signed, its
+      // record is the truth from there on, and what a peer holds from
+      // before is not taken.
+      bool is_own_key(const Claim& claim) const
+      {
+         for (std::size_t group : {0, 1})
+         {
+            if (active_producers[group] && !producer_views[group].empty() &&
+                active_producers[group]->getIndex(self, claim))
+               return true;
+         }
+         return false;
+      }
+      // Whether the first signature of this producer still waits for its
+      // peers' answers (see WHEN above). Only for a producer of a BFT
+      // set. (If it was never asked, it is asked now: nothing leaves a
+      // producer waiting for an answer to a question it did not put.)
+      bool recall_holds(typename Base::record_clock::time_point now)
+      {
+         bool member = false;
+         for (std::size_t group : {0, 1})
+         {
+            if (active_producers[group] && !producer_views[group].empty() &&
+                active_producers[group]->isProducer(self))
+               member = true;
+         }
+         if (!member)
+            return false;
+         if (!this->_recall_asked)
+         {
+            this->_recall_asked = now;
+            network().multicast(RequestViewMessage{});
+         }
+         // (the bound on all of it together: Base::recall_hold_limit)
+         if (now >= this->recall_hold_end())
+            return false;
+         auto answered = *this->_recall_asked + this->_recall_answer_time;
+         if (now < answered)
+            return true;
+         // (still syncing toward a block its own view change named)
+         if (now < answered + this->_recall_sync_time)
+         {
+            auto head = chain().get_head_state()->blockNum();
+            for (const auto& [id, msg] : _recall_pending)
+            {
+               if (getBlockNum(id) > head)
+                  return true;
+            }
+         }
+         return false;
+      }
+      void recall_own_view_change(const SignedMessage<ViewChangeMessage>& msg)
+      {
+         if (!this->_recall_open || msg.data->producer() != self)
+            return;
+         if (!is_own_key(msg.data->signer().unpack()))
+            return;
+         // (The term is not looked at: see above.)
+         Checksum256 id = msg.data->best_prepared().unpack();
+         // A view change that names no block has nothing in it that is
+         // tied to a chain, and nothing is taken from it.
+         if (id == Checksum256{})
+            return;
+         // Not a block of this chain as far as this node has it. If it
+         // arrives, on_accept_block_header comes back here.
+         BlockHeaderState* state = chain().get_state(id);
+         if (!state)
+         {
+            if (getBlockNum(id) > chain().commit_index() &&
+                (_recall_pending.size() < recall_pending_limit || _recall_pending.contains(id)))
+               _recall_pending.insert_or_assign(id, msg);
+            return;
+         }
+         if (state->producers->algorithm != ConsensusAlgorithm::bft)
+            return;
+         if (state->order() <= best_prepared)
+            return;
+         view_info named{msg.data->term(), msg};
+         if (_recall_probe)
+            _recall_probe();
+         if (!validate_view_change(state, named))
+            return;
+         PSIBASE_LOG(logger, warning)
+             << self.str() << " has named " << loggers::to_string(id)
+             << " as prepared before (a peer holds its view change), and the prepares are a "
+                "quorum for that block of this chain: its view changes name no worse block";
+         load_prepares(state, msg);
+      }
+      // The view changes of this producer that named a block the node
+      // did not have, by that block
+      std::map<Checksum256, SignedMessage<ViewChangeMessage>> _recall_pending;
+      static constexpr std::size_t                            recall_pending_limit = 16;
+      // A block has arrived: the view change that named it is looked at
+      // again.
+      void recall_own_view_changes(const Checksum256& arrived)
+      {
+         if (!this->_recall_open)
+         {
+            _recall_pending.clear();
+            return;
+         }
+         // The caller is accepting a block (on_accept_block_header), and
+         // what is tried here must never cost that block. The look at
+         // the view change verifies signatures (chain().verify, which
+         // runs a service), and validate_view_change catches a
+         // runtime_error only. Whatever else comes out is caught here:
+         // the entry is gone (extract), and nothing was taken from it.
+         if (auto node = _recall_pending.extract(arrived))
+            recall_guarded([&] { recall_own_view_change(node.mapped()); });
+      }
+      // An attempt to take something back fails for itself only: not for
+      // the block or the message that it was made for. One thing passes:
+      // a consensus_failure, which is the node's halt and no failure of
+      // the attempt (the prepares that are taken are counted like
+      // prepares that arrive, and what follows from a quorum is the
+      // same; it is not an exception type so that no handler stops it).
+      template <typename F>
+      void recall_guarded(F&& attempt)
+      {
+         try
+         {
+            attempt();
+         }
+         catch (consensus_failure&)
+         {
+            throw;
+         }
+         catch (std::exception& e)
+         {
+            PSIBASE_LOG(logger, warning)
+                << "A view change of " << self.str()
+                << " that a peer holds could not be looked at, and nothing is taken from it: "
+                << e.what();
+         }
+         catch (...)
+         {
+            PSIBASE_LOG(logger, warning)
+                << "A view change of " << self.str()
+                << " that a peer holds could not be looked at, and nothing is taken from it";
+         }
+      }
+      // (a test makes the validation fail in a way that nothing here
+      // expects)
+      std::function<void()> _recall_probe;
+      // \pre the block is one this node has, and the signer is a key of
+      // the producer at that block (validate_producer)
+      void recall_own_confirm(const BlockHeaderState* state,
+                              AccountNumber           producer,
+                              const Claim&            claim)
+      {
+         if (!this->_recall_open || producer != self || !is_own_key(claim))
+            return;
+         if (state->order() > best_confirm)
+         {
+            PSIBASE_LOG(logger, warning)
+                << self.str() << " has signed for block " << loggers::to_string(state->blockId())
+                << " of view " << state->info.header.term
+                << " before (a peer holds the message): it signs for nothing that conflicts "
+                   "with it in that view";
+            best_confirm = state->order();
+         }
+         if (state->info.header.term > current_term)
+         {
+            PSIBASE_LOG(logger, warning)
+                << self.str() << " was in view " << state->info.header.term
+                << " when it signed for that block, and this node had it in view "
+                << current_term << ": it is in view " << state->info.header.term
+                << " and signs nothing for an earlier one";
+            set_view(state->info.header.term);
+         }
+      }
+
       void do_view_change(AccountNumber producer, const Claim& claim, TermNum term)
       {
          if (set_producer_view(term, producer, claim))
@@ -1606,6 +2021,25 @@ namespace psibase::net
       }
       void verify_commit(const BlockHeaderState* state)
       {
+         // The test is "the committed block is not an ancestor of the
+         // best prepared block", and is_ancestor answers no when it
+         // cannot walk back from the prepared block because this node
+         // does not have it (a producer that read best_prepared back
+         // from its record, with a database older than the record:
+         // _restored_prepared). That case raises the failure too. It
+         // can be a false alarm (the committed block may be behind the
+         // prepared one), but the other possibility is the real one: a
+         // quorum committed B while this producer holds a quorum of
+         // prepares, possibly its own commit, for a block that does not
+         // descend from B, which is the evidence that the fault
+         // threshold was exceeded, and a node that went on would follow
+         // B without a word.
+         // A check that tells the two apart would be deferred: remember
+         // the commit that cannot be verified, and raise the failure
+         // when it can be decided (the commit index reaches the
+         // prepared block's height with another id there, or the
+         // prepared block arrives and does not link to the committed
+         // one). That is a change of its own and is not made here.
          if (state->order() < best_prepared &&
              !chain().is_ancestor(state->xid(), orderToXid(best_prepared)))
          {
@@ -1812,6 +2246,7 @@ namespace psibase::net
             {
                set_root();
             }
+            recall_own_view_changes(state->blockId());
          }
          return Base::on_accept_block_header(state);
       }
@@ -1834,6 +2269,7 @@ namespace psibase::net
             return;
          }
          validate_producer(state, msg.data->producer(), msg.data->signer().unpack());
+         recall_own_confirm(state, msg.data->producer(), msg.data->signer().unpack());
          do_view_change(msg.data->producer(), msg.data->signer().unpack(), state->info.header.term);
          on_prepare(state, msg.data->producer(), msg);
          //Base::switch_fork();
@@ -1850,6 +2286,7 @@ namespace psibase::net
             return;
          }
          validate_producer(state, msg.data->producer(), msg.data->signer().unpack());
+         recall_own_confirm(state, msg.data->producer(), msg.data->signer().unpack());
          do_view_change(msg.data->producer(), msg.data->signer().unpack(), state->info.header.term);
          on_commit(state, msg.data->producer(), msg);
          Base::switch_fork();
@@ -1858,6 +2295,9 @@ namespace psibase::net
       void recv(peer_id peer, const SignedMessage<ViewChangeMessage>& msg)
       {
          auto saved_term = current_term;
+         // (if this fails, the message is still a view change like any
+         // other)
+         recall_guarded([&] { recall_own_view_change(msg); });
          if (set_producer_view(msg))
          {
             check_view_change_threshold();

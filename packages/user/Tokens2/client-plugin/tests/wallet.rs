@@ -41,7 +41,14 @@ const SNAPSHOT: &str = r#"{"data":{
 /// What the plugin sent, without the runtime's own word to the host that
 /// the plugin's state changed (`card_changed`: tested for itself).
 fn sent() -> Vec<Envelope> {
-    broker::sent().into_iter().filter(|e| !(e.to == HOST && e.method == "card_changed")).collect()
+    // (Nor the wait for a silence, which is the liveness's: its own tests.)
+    broker::sent().into_iter().filter(|e| !(e.to == HOST && (e.method == "card_changed" || silence_wait(e)))).collect()
+}
+
+/// The liveness's one wait for a silence: a sleep of a stall's length,
+/// by the host's clock. (Any other sleep would be a timer: none is.)
+fn silence_wait(e: &Envelope) -> bool {
+    e.method == "sleep" && psio::from_pssz::<args::sleep>(&e.body).is_ok_and(|s| (4_000..=5_200).contains(&s.ms))
 }
 
 fn one(mut sent: Vec<Envelope>, method: &str) -> Envelope {
@@ -50,7 +57,8 @@ fn one(mut sent: Vec<Envelope>, method: &str) -> Envelope {
 }
 
 fn events_of(sent: &[Envelope]) -> Vec<&str> {
-    sent.iter().filter(|e| e.to == VIEWS).map(|e| e.method.as_str()).collect()
+    // (The liveness is told when its state changes: tested for itself.)
+    sent.iter().filter(|e| e.to == VIEWS && e.method != "liveness_changed").map(|e| e.method.as_str()).collect()
 }
 
 /// Signs alice in and answers the plugin up to its subscription. Returns
@@ -1068,4 +1076,482 @@ fn custody_on_a_host_without_stamped_reads_is_answered_from_a_plain_query_and_sa
     assert_eq!(reply.method, OK, "{:?}", psio::from_pssz::<String>(&reply.body));
     let terms: api::CustodyTerms = psio::from_pssz(&reply.body).unwrap();
     assert_eq!(terms, api::CustodyTerms { takes_deposits: true, withdrawable: true, whole_only: true, opened: false, held: "0.0000".into(), block: 0 });
+}
+
+// ---------------------------------------------------------------------
+// The display-ready answers: said from what the plugin holds, the same
+// for every view. (Their words, case by case: tests/view_cases.rs.)
+
+fn form_of(draft: &api::Draft) -> api::Form {
+    call("form", psio::to_pssz(&(draft.clone(),))).unwrap()
+}
+
+#[test]
+fn the_first_screen_the_accounts_and_the_liveness_are_said_from_what_the_plugin_holds() {
+    let subscription = start();
+    // The wait for a silence is ONE sleep of the host's clock, started by
+    // the first news; nothing is asked of the node for it.
+    broker::reply(plugin, subscription, NEXT, psio::to_pssz(&host::Update { block: 40, answer: Some(SNAPSHOT.as_bytes().to_vec()), events: vec![] }));
+    let out = broker::sent();
+    assert_eq!(out.iter().filter(|e| e.to == HOST && silence_wait(e)).count(), 1);
+    // Told once, when its state changed (starting to live): not with every block.
+    let told = one(out, "liveness_changed");
+    let (live,): (api::Liveness,) = psio::from_pssz(&told.body).unwrap();
+    assert_eq!((live.state.as_str(), live.label.as_str(), live.head, live.block), (api::live::LIVE, "Live", 40, 40));
+    broker::reply(plugin, subscription, NEXT, psio::to_pssz(&host::Update { block: 41, answer: None, events: vec![] }));
+    let out = broker::sent();
+    assert!(out.iter().all(|e| e.method != "liveness_changed" && e.method != "sleep"), "{out:?}");
+
+    let home: api::Home = call("home", psio::to_pssz(&())).unwrap();
+    assert_eq!((home.user.as_str(), home.title.as_str(), home.waiting.as_str(), home.banner.as_str()), ("alice", "1 token", "Nothing is waiting for you", ""));
+    assert_eq!(home.liveness.state, api::live::LIVE);
+    assert!(home.liveness.text.starts_with("Live · head block 41 · heard "), "{}", home.liveness.text);
+    let live: api::Liveness = call("liveness", psio::to_pssz(&())).unwrap();
+    assert_eq!(live.text, home.liveness.text);
+
+    let rows: Connection<api::AccountRow> = call("accounts", psio::to_pssz(&(0u32, Page::first(10)))).unwrap();
+    assert_eq!(rows.edges.len(), 1);
+    let row = &rows.edges[0].node;
+    assert_eq!((row.group.as_str(), row.route.as_str(), row.shown.what.as_str(), row.shown.amount.as_str()), ("Yours", "/token/1/alice/0", "PSI", "100.0000 PSI"));
+    assert_eq!(row.shown.detail, "Arrives after you accept");
+    assert_eq!(row.shown.actions.iter().map(|a| a.label.as_str()).collect::<Vec<_>>(), ["Send", "New account"]);
+    assert!(row.spendable);
+
+    // bob sends alice 2.5 that waits: the first screen says so, and the
+    // row has its words and what can be done to it.
+    let (alice, bob) = (account("alice"), account("bob"));
+    let waits = Event::Transferred {
+        token: 1,
+        from: Addr::own(bob),
+        from_settings: 0,
+        from_has_row: false,
+        to: Addr { trustee: bob, beneficiary: alice, kind: 1, tag: 0xa7 },
+        amount: 25000,
+        to_settings: 0,
+        to_has_row: false,
+        memo: "for @carol".into(),
+        data: vec![],
+    };
+    block(subscription, 42, vec![waits]);
+    let home: api::Home = call("home", psio::to_pssz(&())).unwrap();
+    assert_eq!((home.waiting.as_str(), home.banner.as_str(), home.banner_memo.as_str(), home.banner_token), ("1 transfer waiting for you", "@bob sent you 2.5000 PSI", "for @carol", 1));
+    assert_eq!(home.names, ["bob"], "the sender is a name; what the memo says is not");
+    let rows: Connection<api::WaitingRow> = call("waiting_rows", psio::to_pssz(&(Page::first(10), false))).unwrap();
+    let shown = &rows.edges[0].node.shown;
+    assert_eq!((shown.what.as_str(), shown.amount.as_str(), shown.names.clone()), ("@bob sent you", "2.5000 PSI", vec!["bob".to_string()]));
+    // She holds some PSI already: accepting is not a first agreement; and
+    // no remembered choice is offered unless the view asks for it.
+    assert_eq!(shown.actions.iter().map(|a| a.label.as_str()).collect::<Vec<_>>(), ["Accept", "Decline"]);
+    let rows: Connection<api::WaitingRow> = call("waiting_rows", psio::to_pssz(&(Page::first(10), true))).unwrap();
+    assert_eq!(rows.edges[0].node.shown.actions.last().unwrap().label, "Always accept PSI");
+    let accounts: Connection<api::AccountRow> = call("accounts", psio::to_pssz(&(0u32, Page::first(10)))).unwrap();
+    assert_eq!(accounts.edges[0].node.shown.status, "2.5000 waiting for you");
+
+    // Another app's view is given none of it.
+    for method in ["home", "accounts", "waiting_rows", "form", "place", "activity"] {
+        let body = match method {
+            "home" => psio::to_pssz(&()),
+            "accounts" => psio::to_pssz(&(0u32, Page::first(10))),
+            "waiting_rows" => psio::to_pssz(&(Page::first(10), false)),
+            "activity" => psio::to_pssz(&(0u32, Option::<api::Address>::None, false, Page::first(10))),
+            _ => psio::to_pssz(&(api::Draft::of(api::draft::SEND),)),
+        };
+        broker::request(plugin, "shop/view", 950, method, body);
+        let reply = sent().into_iter().find(|e| e.in_reply_to == Some(950)).unwrap();
+        assert_eq!(reply.method, ERROR, "{method}");
+    }
+}
+
+#[test]
+fn a_form_says_what_is_wrong_and_place_does_what_a_ready_one_says() {
+    let subscription = start();
+    answer(subscription, 40);
+    // ".5" of the network's token (a send that names none), to bob.
+    let draft = api::Draft { account: "bob".into(), amount: ".5".into(), memo: "lunch".into(), ..api::Draft::of(api::draft::SEND) };
+    let form = form_of(&draft);
+    assert!(form.ready, "{form:?}");
+    assert_eq!((form.draft.token, form.draft.amount.as_str(), form.action.as_str(), form.done.as_str()), (1, "0.5000", "Send", "Sent"));
+    assert_eq!(form.fields.iter().map(|f| f.label.as_str()).collect::<Vec<_>>(), ["To", "Amount", "Token", "Memo (optional)"]);
+    assert_eq!(form.fields[1].unit, "PSI");
+    assert_eq!(form.fields[2].choices.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["PSI · 100.0000"], "what there is to send");
+    assert!(form.offers.is_empty(), "nothing is offered to be remembered");
+    // More than there is, a comma that groups nothing, her own account: said.
+    assert_eq!(form_of(&api::Draft { amount: "5000".into(), ..draft.clone() }).fields[1].problem, "You have 100.0000 as of block 40.");
+    assert_eq!(form_of(&api::Draft { amount: "1,5".into(), ..draft.clone() }).fields[1].problem, "A comma only groups thousands here: write 1,000.5 or 1000.5.");
+    assert_eq!(form_of(&api::Draft { account: "alice".into(), ..draft.clone() }).fields[0].problem, "That is your own account.");
+
+    // Placed: the one transaction of `send`, and a receipt in words.
+    broker::request(plugin, VIEW, 31, "place", psio::to_pssz(&(draft.clone(),)));
+    let submit = one(sent(), "submit");
+    let actions = psio::from_pssz::<args::submit>(&submit.body).unwrap().actions;
+    assert_eq!((actions.len(), actions[0].method.as_str()), (1, "transfer"));
+    broker::reply(plugin, submit.request, OK, psio::to_pssz(&host::Applied { id: "ab".repeat(32), block: None }));
+    let reply = sent().into_iter().find(|e| e.in_reply_to == Some(31)).unwrap();
+    assert_eq!(reply.method, OK);
+    let receipt: api::Receipt = psio::from_pssz(&reply.body).unwrap();
+    assert_eq!(receipt.text.as_deref(), Some("Sent 0.5000 PSI to @bob: applied"));
+    assert_eq!(receipt.names, Some(vec!["bob".to_string()]));
+
+    // What is not ready is refused in the form's words and nothing is sent.
+    for (wrong, why) in [
+        (api::Draft { amount: "1,5".into(), ..draft.clone() }, "Amount: A comma only groups thousands here: write 1,000.5 or 1000.5."),
+        (api::Draft { amount: "0".into(), ..draft.clone() }, "Amount: Enter more than zero."),
+        (api::Draft { account: String::new(), ..draft.clone() }, "To is missing."),
+        (api::Draft::of("teleport"), "There is no form called \"teleport\"."),
+    ] {
+        broker::request(plugin, VIEW, 32, "place", psio::to_pssz(&(wrong,)));
+        let out = sent();
+        assert!(out.iter().all(|e| e.method != "submit"), "{why}");
+        let reply = out.iter().find(|e| e.in_reply_to == Some(32)).unwrap();
+        assert_eq!((reply.method.as_str(), psio::from_pssz::<String>(&reply.body).unwrap().as_str()), (ERROR, why));
+    }
+    // The old commands refuse an amount in the same words.
+    let send = psio::to_pssz(&(1u32, "bob".to_string(), "five".to_string(), String::new(), false));
+    assert_eq!(call::<api::Receipt>("send", send).unwrap_err(), "Enter a number with at most 4 decimal places.");
+    // And every one of them says what it did.
+    broker::request(plugin, VIEW, 33, "burn", psio::to_pssz(&(1u32, "1".to_string(), String::new())));
+    let submit = one(sent(), "submit");
+    broker::reply(plugin, submit.request, OK, psio::to_pssz(&host::Applied { id: "cd".repeat(32), block: None }));
+    let reply = sent().into_iter().find(|e| e.in_reply_to == Some(33)).unwrap();
+    assert!(psio::from_pssz::<api::Receipt>(&reply.body).unwrap().text.unwrap().starts_with("Burned 1.0000 PSI: applied"));
+
+    // An amount as typed, and an address of the wallet's, are read by the plugin.
+    let typed: api::Typed = call("amount_typed", psio::to_pssz(&(".1".to_string(), 1u32))).unwrap();
+    assert_eq!((typed.amount.as_str(), typed.units.as_str(), typed.problem.as_str()), ("0.1000", "1000", ""));
+    let typed: api::Typed = call("amount_typed", psio::to_pssz(&("1,5".to_string(), 0u32))).unwrap();
+    assert_eq!(typed.problem, "A comma only groups thousands here: write 1,000.5 or 1000.5.");
+    let linked: api::Linked = call("link", psio::to_pssz(&("/send".to_string(), "to=bob&amount=.1&token=1".to_string(), String::new()))).unwrap();
+    assert_eq!((linked.what.as_str(), linked.draft.account.as_str(), linked.draft.amount.as_str(), linked.draft.token), (api::link::SEND, "bob", "0.1", 1));
+    let address: String = call("link_to", psio::to_pssz(&(linked.draft,))).unwrap();
+    assert_eq!(address, "/send?to=bob&token=1&amount=0.1");
+}
+
+#[test]
+fn activity_is_sentences_and_the_fuel_switch_is_the_services() {
+    let subscription = start();
+    answer(subscription, 40);
+    let history = r#"{"data":{"history":{"edges":[
+      {"cursor":"7","node":{"block":{"blockTime":"2026-12-03T10:00:01.000Z"},"tokenId":1,"kind":5,"a":"alice","b":"alice","c":"exchange","d":"alice","fromKind":0,"toKind":16,"fromTag":"","toTag":"","amount":"1250000","memo":"to trade"}},
+      {"cursor":"8","node":{"block":{"blockTime":"2026-12-03T10:00:02.000Z"},"tokenId":1,"kind":5,"a":"bob","b":"bob","c":"alice","d":"alice","fromKind":0,"toKind":0,"fromTag":"","toTag":"","amount":"12340000","memo":"thanks @mallory"}}
+    ],"pageInfo":{"hasPreviousPage":false}},"headBlock":40}}"#;
+    let read = |request: u64, address: Option<api::Address>, fuel: bool| -> (String, Connection<api::ActivityRow>) {
+        broker::request(plugin, VIEW, request, "activity", psio::to_pssz(&(0u32, address, fuel, Page::first(10))));
+        let asked = one(sent(), "read_at");
+        let query = String::from_utf8(psio::from_pssz::<args::read_at>(&asked.body).unwrap().request.body).unwrap();
+        let answer = psibase_client_plugin::stamp::Stamped { body: history.as_bytes().to_vec(), block: Some(psibase_client_plugin::stamp::Stamp { number: 40, id: "ab".repeat(32) }) };
+        broker::reply(plugin, asked.request, OK, psio::to_pssz(&answer));
+        let reply = sent().into_iter().find(|e| e.in_reply_to == Some(request)).unwrap();
+        assert_eq!(reply.method, OK, "{:?}", psio::from_pssz::<String>(&reply.body));
+        (query, psio::from_pssz(&reply.body).unwrap())
+    };
+    // Of every token at once, newest first; the user's own fuel use is
+    // left out unless asked for.
+    let (query, rows) = read(960, None, false);
+    assert!(query.contains("history(user: \"alice\", last: 10)") && !query.contains("fuelUse") && !query.contains("tokenId:"), "{query}");
+    let said: Vec<(&str, &str, &str, &str)> = rows.edges.iter().map(|e| (e.node.title.as_str(), e.node.sign.as_str(), e.node.amount.as_str(), e.node.memo.as_str())).collect();
+    assert_eq!(said, [("Received from @bob", "+", "1,234.0000 PSI", "thanks @mallory"), ("Deposited with @exchange", "\u{2212}", "125.0000 PSI", "to trade")]);
+    assert_eq!(rows.edges[0].node.names, ["bob"], "a memo is never searched for names");
+    assert_eq!((rows.edges[0].node.day.as_str(), rows.edges[0].node.clock.as_str()), ("2026-12-03", "10:00:02"));
+    let (query, _) = read(961, None, true);
+    assert!(query.contains("history(fuelUse: true, user: \"alice\""), "{query}");
+    // One account's, of every token: the rows of the page that touch it.
+    let (query, rows) = read(962, Some(api::Address::held("exchange", "alice", 16)), false);
+    assert!(!query.contains("trustee"), "{query}");
+    assert_eq!(rows.edges.iter().map(|e| e.node.title.as_str()).collect::<Vec<_>>(), ["Deposited with @exchange"]);
+    let (_, rows) = read(963, Some(api::Address::own("alice")), false);
+    assert_eq!(rows.edges.len(), 2);
+    // One account's, of ONE token: asked of the service by the account's
+    // address (its index of addresses), with the user's session.
+    broker::request(plugin, VIEW, 964, "activity", psio::to_pssz(&(1u32, Some(api::Address::held("exchange", "alice", 16)), false, Page::first(10))));
+    let asked = one(sent(), "read_at");
+    let query = String::from_utf8(psio::from_pssz::<args::read_at>(&asked.body).unwrap().request.body).unwrap();
+    assert!(query.contains(r#"history(trustee: "exchange", beneficiary: "alice", kind: 16, tag: "", user: "alice", last: 10, tokenId: 1)"#), "{query}");
+    // A service that does not know those arguments refuses the query: the
+    // whole history of the token is read instead, and filtered.
+    let refusal = psibase_client_plugin::stamp::Stamped { body: br#"{"errors":[{"message":"Unknown argument \"trustee\" on field \"history\""}]}"#.to_vec(), block: None };
+    broker::reply(plugin, asked.request, OK, psio::to_pssz(&refusal));
+    let again = one(sent(), "read_at");
+    let query = String::from_utf8(psio::from_pssz::<args::read_at>(&again.body).unwrap().request.body).unwrap();
+    assert!(query.contains(r#"history(user: "alice", last: 10, tokenId: 1)"#), "{query}");
+    let answer = psibase_client_plugin::stamp::Stamped { body: history.as_bytes().to_vec(), block: None };
+    broker::reply(plugin, again.request, OK, psio::to_pssz(&answer));
+    let reply = sent().into_iter().find(|e| e.in_reply_to == Some(964)).unwrap();
+    let rows: Connection<api::ActivityRow> = psio::from_pssz(&reply.body).unwrap();
+    assert_eq!(rows.edges.iter().map(|e| e.node.title.as_str()).collect::<Vec<_>>(), ["Deposited with @exchange"]);
+}
+
+#[test]
+fn what_is_listed_and_what_can_be_sent_is_the_plugins_to_say() {
+    // (The page's rule, ui/src/lib/wallet.ts: listed are the tokens the
+    // user has some of or chose to accept; a record that only refuses a
+    // token, or exists for nothing, is not one of theirs; only what they
+    // have some of is offered to send.)
+    let subscription = start();
+    let holding = |id: u32, own: &str, state: u8, symbol: &str| {
+        format!(
+            r#"{{"node":{{"tokenId":{id},"own":"{own}","heldForOthers":"0","heldForMe":"0","state":{state},"claimable":[],
+            "token":{{"id":{id},"precision":4,"flags":0,"nft":{id},"issued":"10000000","burned":"0","maxIssued":"1000000000","iconHash":null,"symbol":{symbol}}}}}}}"#
+        )
+    };
+    let (ask, accept, reject) = (tokens2_core::State::Ask as u8, tokens2_core::State::Accept as u8, tokens2_core::State::Reject as u8);
+    let snapshot = format!(
+        r#"{{"data":{{"holdings":{{"edges":[{},{},{},{}],"pageInfo":{{"hasNextPage":false}}}},
+        "heldForMe":{{"edges":[],"pageInfo":{{"hasNextPage":false}}}},"waitingForMe":{{"edges":[],"pageInfo":{{"hasNextPage":false}}}},
+        "waitingFromMe":{{"edges":[],"pageInfo":{{"hasNextPage":false}}}},"tokens":[]}}}}"#,
+        holding(1, "50000", ask, "\"cfe\""),
+        holding(2, "0", accept, "\"\""),
+        holding(3, "0", ask, "\"tea\""),
+        holding(4, "0", reject, "\"nop\""),
+    );
+    broker::reply(plugin, subscription, NEXT, psio::to_pssz(&host::Update { block: 40, answer: Some(snapshot.into_bytes()), events: vec![] }));
+    sent();
+    let rows: Connection<api::AccountRow> = call("accounts", psio::to_pssz(&(0u32, Page::first(10)))).unwrap();
+    let listed: Vec<(u32, &str, bool)> = rows.edges.iter().map(|e| (e.node.token.id, e.node.token_name.as_str(), e.node.spendable)).collect();
+    assert_eq!(listed, [(1, "CFE", true), (2, "Token #2", false)]);
+    assert_eq!(rows.edges[1].node.shown.detail, "Goes straight into your balance");
+    assert!(rows.edges[1].node.shown.actions.is_empty(), "nothing to send of what there is none of");
+    let home: api::Home = call("home", psio::to_pssz(&())).unwrap();
+    assert_eq!(home.title, "2 tokens");
+    let form = form_of(&api::Draft::of(api::draft::SEND));
+    let token = form.fields.iter().find(|f| f.name == "token").unwrap();
+    assert_eq!(token.choices.iter().map(|c| (c.value.as_str(), c.label.as_str())).collect::<Vec<_>>(), [("cfe", "CFE · 5.0000")]);
+    // A send that names no token: of the ONE token the user has some of
+    // (never of token 1 because it is token 1).
+    assert_eq!((token.value.as_str(), token.optional, form.draft.token), ("cfe", false, 1));
+    // One token asked for by its number is shown whatever it holds.
+    let rows: Connection<api::AccountRow> = call("accounts", psio::to_pssz(&(4u32, Page::first(10)))).unwrap();
+    assert_eq!((rows.edges.len(), rows.edges[0].node.shown.detail.as_str()), (1, "Refused: a transfer to you fails"));
+}
+
+/// `place` of a draft: the request's number is `request`. What was sent.
+fn place(request: u64, draft: &api::Draft) -> Vec<Envelope> {
+    broker::request(plugin, VIEW, request, "place", psio::to_pssz(&(draft.clone(),)));
+    sent()
+}
+
+fn reply_to(out: &[Envelope], request: u64) -> (String, Vec<u8>) {
+    let reply = out.iter().find(|e| e.in_reply_to == Some(request)).unwrap_or_else(|| panic!("no reply to {request} in {out:?}"));
+    (reply.method.clone(), reply.body.clone())
+}
+
+fn failure_of(out: &[Envelope], request: u64) -> String {
+    let (method, body) = reply_to(out, request);
+    assert_eq!(method, ERROR);
+    psio::from_pssz::<String>(&body).unwrap()
+}
+
+fn applied_in(block: u32) -> Vec<u8> {
+    psio::to_pssz(&host::Applied { id: "ab".repeat(32), block: Some(psibase_client_plugin::stamp::Stamp { number: block, id: String::new() }) })
+}
+
+#[test]
+fn a_send_within_the_true_balance_is_not_refused_by_a_form_whose_state_is_behind() {
+    let subscription = start();
+    // BEFORE THE FIRST ANSWER there is nothing to refuse on (the form
+    // waits for the answer, as every read does).
+    answer(subscription, 40);
+    // The plugin has heard of 100.0000. Bob has since paid alice 150 (the
+    // chain has it; the plugin has not heard: its stream is open and
+    // silent). She sends 200: within what she truly has.
+    let draft = api::Draft { account: "carol".into(), amount: "200".into(), ..api::Draft::of(api::draft::SEND) };
+    // While live, at block 40, that is over what there is, and refused with its basis.
+    assert_eq!(form_of(&draft).fields[1].problem, "You have 100.0000 as of block 40.");
+    broker::advance(api::live::STALL_MS + 1);
+    let live: api::Liveness = call("liveness", psio::to_pssz(&())).unwrap();
+    assert_eq!(live.state, api::live::SILENT);
+    let form = form_of(&draft);
+    assert!(form.ready && form.fields.iter().all(|f| f.problem.is_empty()) && form.problem.is_empty(), "nothing is refused, and nothing is guessed: {form:?}");
+    assert!(!format!("{form:?}").contains("You have"), "no sentence is made of what was only heard: {form:?}");
+    // Placed: it goes to the chain, whose word is the truth.
+    let out = place(41, &draft);
+    let submit = one(out, "submit");
+    assert_eq!(psio::from_pssz::<args::submit>(&submit.body).unwrap().actions[0].method, "transfer");
+    broker::reply(plugin, submit.request, OK, applied_in(46));
+    let (method, body) = reply_to(&sent(), 41);
+    assert_eq!(method, OK);
+    assert_eq!(psio::from_pssz::<api::Receipt>(&body).unwrap().text.as_deref(), Some("Sent 200.0000 PSI to @carol: applied in block 46"));
+
+    // News again, of a block BELOW the user's own last command (46): live,
+    // and still behind its floor. Nothing is refused on it.
+    block(subscription, 44, vec![]);
+    let live: api::Liveness = call("liveness", psio::to_pssz(&())).unwrap();
+    assert_eq!(live.state, api::live::LIVE);
+    assert!(form_of(&draft).ready, "live but behind its own last command: {:?}", form_of(&draft));
+    // At the floor: what it holds has its basis again, and the sentence says it.
+    block(subscription, 46, vec![]);
+    assert_eq!(form_of(&draft).fields[1].problem, "You have 100.0000 as of block 46.");
+
+    // A command the host applied WITHOUT naming a block: the tables must
+    // have moved on from where they were before anything is refused on them.
+    let small = api::Draft { amount: "1".into(), ..draft.clone() };
+    let submit = one(place(42, &small), "submit");
+    broker::reply(plugin, submit.request, OK, psio::to_pssz(&host::Applied { id: "cd".repeat(32), block: None }));
+    assert_eq!(reply_to(&sent(), 42).0, OK);
+    assert!(form_of(&draft).ready);
+    block(subscription, 47, vec![]);
+    assert_eq!(form_of(&draft).fields[1].problem, "You have 100.0000 as of block 47.");
+
+    // The stream ended and is being asked for again (a socket that
+    // reconnects): not live, nothing refused; and place lets it through.
+    broker::reply(plugin, subscription, ERROR, psio::to_pssz(&"lost: the connection dropped".to_string()));
+    sent();
+    let form = form_of(&draft);
+    assert!(form.ready, "{form:?}");
+    assert!(place(43, &draft).iter().any(|e| e.method == "submit"));
+}
+
+#[test]
+fn a_send_over_the_balance_is_refused_with_its_block_while_the_state_is_live() {
+    let subscription = start();
+    answer(subscription, 40);
+    block(subscription, 57, vec![]);
+    let draft = api::Draft { account: "bob".into(), amount: "100.0001".into(), ..api::Draft::of(api::draft::SEND) };
+    let form = form_of(&draft);
+    assert!(!form.ready);
+    assert_eq!(form.fields[1].problem, "You have 100.0000 as of block 57.");
+    // Refused before anything is signed, in the same words.
+    let out = place(51, &draft);
+    assert!(out.iter().all(|e| e.method != "submit"));
+    assert_eq!(failure_of(&out, 51), "Amount: You have 100.0000 as of block 57.");
+    // All of it is not over it.
+    assert!(form_of(&api::Draft { amount: "100".into(), ..draft.clone() }).ready);
+    // The other forms that spend the balance say the same.
+    for kind in [api::draft::BURN, api::draft::PUT_IN, api::draft::NEW_ACCOUNT] {
+        let form = form_of(&api::Draft { amount: "5000".into(), token: 1, name: "savings".into(), ..api::Draft::of(kind) });
+        let amount = form.fields.iter().find(|f| f.name == "amount").unwrap();
+        assert_eq!(amount.problem, "You have 100.0000 as of block 57.", "{kind}");
+    }
+}
+
+#[test]
+fn an_outcome_that_is_not_applied_never_reaches_a_receipt_and_is_never_said_to_be_applied() {
+    let subscription = start();
+    answer(subscription, 40);
+    let draft = api::Draft { account: "bob".into(), amount: "5".into(), ..api::Draft::of(api::draft::SEND) };
+    let newest = || -> api::Request { call::<Connection<api::Request>>("requests", psio::to_pssz(&(Page::first(1),))).unwrap().edges[0].node.clone() };
+
+    // EVERY WAY `submit` COMES BACK THAT IS NOT `Applied`: the caller's
+    // failure, a request that says so, and no receipt (so no "applied").
+    const NOT_KNOWN: &str = "Sent 5.0000 PSI to @bob; it is not known whether it was applied. Look at the token's activity before sending it again.";
+    for (number, (answered, kind, said)) in [
+        // Sent, and no word of what became of it (clpsi: the push's connection failed).
+        ("unknown-outcome: error sending request for url (http://node/push_transaction)", "unknown-outcome", NOT_KNOWN),
+        // The page that was signing closed (the browser's host).
+        ("unknown-outcome: the page that was signing this closed", "unknown-outcome", NOT_KNOWN),
+        // The runtime's own timeout is the same kind.
+        ("timed out", "unknown-outcome", NOT_KNOWN),
+        // The chain refused it.
+        ("chain: insufficient balance", "chain", "insufficient balance"),
+        // Held by the node and never tried.
+        ("host: the node did not try the transaction, so nothing was applied. The node's words: busy", "host", "the node did not try the transaction, so nothing was applied. The node's words: busy"),
+        // The user said no.
+        ("declined: you did not approve the transaction", "declined", "you did not approve the transaction"),
+        ("key-replaced: this account's key was replaced; sign in again", "key-replaced", "this account's key was replaced; sign in again"),
+        ("out-of-fuel: alice is out of fuel", "out-of-fuel", "alice is out of fuel"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let request = 60 + number as u64;
+        let submit = one(place(request, &draft), "submit");
+        broker::reply(plugin, submit.request, ERROR, psio::to_pssz(&answered.to_string()));
+        let out = sent();
+        let failure = psibase_client_plugin::Error::new(failure_of(&out, request));
+        assert_eq!((failure.kind(), failure.text()), (kind, said), "{answered}");
+        assert!(!failure.text().contains("applied") || kind == "unknown-outcome" || kind == "host", "{answered}");
+        assert!(!failure.message().contains(": applied"), "never the receipt's word: {answered}");
+        let row = newest();
+        assert_eq!((row.status.as_str(), row.kind.as_str(), row.error.as_str(), row.transaction.as_str()), (api::status::FAILED, kind, said, ""), "{answered}");
+    }
+    // The host's own reason for an unknown outcome is in the log, not lost.
+    assert!(broker::logged().iter().any(|line| line.contains("the page that was signing this closed")));
+
+    // The same through a command of several plugins' steps (`command_across`).
+    let name = api::Draft { token: 1, option: "cat".into(), ..api::Draft::of(api::draft::NAME_TOKEN) };
+    let out = place(80, &name);
+    let open = one(out, "tx_open");
+    broker::reply(plugin, open.request, OK, psio::to_pssz(&7u64));
+    let assign = sent().into_iter().find(|e| e.method == "assign").expect("the symbol plugin is asked");
+    broker::reply(plugin, assign.request, OK, Vec::new());
+    let submit = one(sent(), "tx_submit");
+    broker::reply(plugin, submit.request, ERROR, psio::to_pssz(&"unknown-outcome: the connection was lost".to_string()));
+    let failure = psibase_client_plugin::Error::new(failure_of(&sent(), 80));
+    assert_eq!(failure.kind(), "unknown-outcome");
+    assert_eq!(failure.text(), "The token has its symbol, Token #1 is now CAT; it is not known whether it was applied. Look at the token's activity before trying again.");
+
+    // APPLIED, the only way to a receipt: with the block the node named, or with none.
+    let submit = one(place(90, &draft), "submit");
+    broker::reply(plugin, submit.request, OK, applied_in(44));
+    let receipt: api::Receipt = psio::from_pssz(&reply_to(&sent(), 90).1).unwrap();
+    assert_eq!((receipt.text.as_deref(), receipt.block), (Some("Sent 5.0000 PSI to @bob: applied in block 44"), Some(44)));
+    assert_eq!(newest().status, api::status::CONFIRMED);
+    let submit = one(place(91, &draft), "submit");
+    broker::reply(plugin, submit.request, OK, psio::to_pssz(&host::Applied { id: "ab".repeat(32), block: None }));
+    let receipt: api::Receipt = psio::from_pssz(&reply_to(&sent(), 91).1).unwrap();
+    assert_eq!((receipt.text.as_deref(), receipt.block), (Some("Sent 5.0000 PSI to @bob: applied"), None));
+}
+
+#[test]
+fn two_commands_in_flight_each_keep_their_own_words() {
+    let subscription = start();
+    answer(subscription, 40);
+    // Three commands given before any is answered: a send, a command that
+    // awaits other plugins before it submits, and a burn. Each one's
+    // words were handed to it; there is nowhere they could be exchanged.
+    let to_bob = api::Draft { account: "bob".into(), amount: "5".into(), ..api::Draft::of(api::draft::SEND) };
+    let name = api::Draft { token: 1, option: "cat".into(), ..api::Draft::of(api::draft::NAME_TOKEN) };
+    let burn = api::Draft { amount: "1".into(), token: 1, ..api::Draft::of(api::draft::BURN) };
+    let first = one(place(71, &to_bob), "submit");
+    // (This one is still opening its transaction when the next is given.)
+    let open = one(place(72, &name), "tx_open");
+    let third = one(place(73, &burn), "submit");
+    broker::reply(plugin, open.request, OK, psio::to_pssz(&7u64));
+    let assign = sent().into_iter().find(|e| e.method == "assign").expect("the symbol plugin is asked");
+    // Answered in the other order.
+    broker::reply(plugin, third.request, OK, applied_in(43));
+    let text = |out: &[Envelope], request| psio::from_pssz::<api::Receipt>(&reply_to(out, request).1).unwrap().text.unwrap();
+    assert_eq!(text(&sent(), 73), "Burned 1.0000 PSI: applied in block 43");
+    broker::reply(plugin, assign.request, OK, Vec::new());
+    let second = one(sent(), "tx_submit");
+    broker::reply(plugin, first.request, OK, applied_in(41));
+    assert_eq!(text(&sent(), 71), "Sent 5.0000 PSI to @bob: applied in block 41");
+    broker::reply(plugin, second.request, OK, applied_in(42));
+    assert_eq!(text(&sent(), 72), "The token has its symbol, Token #1 is now CAT: applied in block 42");
+}
+
+#[test]
+fn the_wait_for_a_silence_is_one_sleep_for_news_that_came_and_never_arms_itself_without_news() {
+    let subscription = start();
+    // (EVERY sleep, of any length: the plugin has no other.)
+    let sleeps = |out: &[Envelope]| -> Vec<Envelope> { out.iter().filter(|e| e.to == HOST && e.method == "sleep").cloned().collect() };
+    broker::reply(plugin, subscription, NEXT, psio::to_pssz(&host::Update { block: 40, answer: Some(SNAPSHOT.as_bytes().to_vec()), events: vec![] }));
+    let first = sleeps(&broker::sent());
+    assert_eq!(first.len(), 1, "the first news starts the one wait");
+    // News during the wait starts none beside it.
+    broker::advance(1_000);
+    broker::reply(plugin, subscription, NEXT, psio::to_pssz(&host::Update { block: 41, answer: None, events: vec![] }));
+    assert!(sleeps(&broker::sent()).is_empty());
+    // The wait ends and news HAD come during it: one wait more, for that news.
+    broker::advance(4_200);
+    broker::reply(plugin, first[0].request, OK, Vec::new());
+    let second = sleeps(&broker::sent());
+    assert_eq!(second.len(), 1);
+    // That wait ends and NOTHING came: silence is told once, and nothing waits any more.
+    broker::advance(4_200);
+    broker::reply(plugin, second[0].request, OK, Vec::new());
+    let out = broker::sent();
+    assert!(sleeps(&out).is_empty(), "no sleep without news: {out:?}");
+    let (live,): (api::Liveness,) = psio::from_pssz(&one(out, "liveness_changed").body).unwrap();
+    assert_eq!(live.state, api::live::SILENT);
+    // However long the silence lasts, and whatever is asked meanwhile: no timer.
+    broker::advance(60_000);
+    broker::tick();
+    let _: api::Liveness = call("liveness", psio::to_pssz(&())).unwrap();
+    assert!(broker::sent().iter().all(|e| e.method != "sleep"));
+    // A host whose sleep comes back EARLY (its clock did not move) does not make it spin either.
+    broker::reply(plugin, subscription, NEXT, psio::to_pssz(&host::Update { block: 42, answer: None, events: vec![] }));
+    let third = sleeps(&broker::sent());
+    assert_eq!(third.len(), 1, "the next news starts the one wait again");
+    broker::reply(plugin, third[0].request, OK, Vec::new());
+    assert!(broker::sent().iter().all(|e| e.method != "sleep"), "no news came: the wait is over, whatever the clock says");
 }

@@ -53,12 +53,19 @@ Usage:
   wallet_test.py [--keep] [--tcp]
 
 Environment (defaults in brackets):
-  CLPSI        the clpsi binary        [~/psibase-clpsi-target/rust/release/clpsi]
-  CLPSI_NODE   psinode, rust/release/psibase, share/psibase/packages   [~/psibase-clpsi-node]
+  CLPSI        the clpsi binary (dev-build.sh says where it is)        [none: must be given]
+  CLPSI_NODE   psinode, rust/release/psibase, share/psibase/packages   [none: must be given]
   CLPSI_DEV    a directory with client-plugin.wasm and cli.view.wasm of tokens2   [/tmp/clpsi-dev/tokens2]
   CLPSI_ECHO   a directory with the echo test plugin's client-plugin.wasm        [/tmp/clpsi-dev/echo]
   CLPSI_APPS   a directory with symbol/, nft/, sites/, profiles/, shop/ (each a client-plugin.wasm; shop/ also the echo view)   [/tmp/clpsi-dev]
   CLPSI_PORT   [8693]      CLPSI_CHAIN  [/tmp/clpsi-test-chain]
+  CLPSI_OLD          a clpsi built before hit regions existed            [none]
+  CLPSI_OLD_MODULES  a directory with tokens2/cli.view.wasm built then   [none]
+
+Nothing under a home directory is used unless it is named: without
+CLPSI_OLD / CLPSI_OLD_MODULES the two checks of C14 that an older client
+and an older view still work are SKIPPED, a NOTE line says so, and the
+last line counts them ("N checks passed, M skipped").
 
 --keep leaves the node running when the script ends.
 --from <phase> (c3b, c5 or c6) runs from that phase on the chain and the vaults
@@ -80,8 +87,18 @@ import time
 HOME = os.path.expanduser('~')
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, '..', '..', '..'))
-CLPSI = os.environ.get('CLPSI', HOME + '/psibase-clpsi-target/rust/release/clpsi')
-NODE = os.environ.get('CLPSI_NODE', HOME + '/psibase-clpsi-node')
+
+
+def given(name, what):
+    """A path with no default: nothing in anybody's home directory is used unless it is named."""
+    value = os.environ.get(name)
+    if not value:
+        sys.exit('%s is not set: %s (see the head of rust/clpsi/tests/wallet_test.py)' % (name, what))
+    return value
+
+
+CLPSI = given('CLPSI', 'the clpsi binary to test')
+NODE = given('CLPSI_NODE', 'a directory with psinode, rust/release/psibase and share/psibase/packages')
 DEV = os.environ.get('CLPSI_DEV', '/tmp/clpsi-dev/tokens2')
 ECHO = os.environ.get('CLPSI_ECHO', '/tmp/clpsi-dev/echo')
 APPS = os.environ.get('CLPSI_APPS', '/tmp/clpsi-dev')
@@ -92,6 +109,7 @@ API = ['-a', 'http://psibase.localhost/', '--proxy', 'unix:' + CHAIN + '/socket'
 PASSPHRASE = 'not a secret: a test'
 
 checks = 0
+skipped = 0
 
 
 def check(condition, what):
@@ -100,6 +118,17 @@ def check(condition, what):
         raise AssertionError(what)
     checks += 1
     print('  ok  ' + what)
+
+
+def skip(count, what, how):
+    """Checks that were not run: said in one line, and counted on the last one."""
+    global skipped
+    skipped += count
+    print('  NOTE: %d check%s SKIPPED: %s. To run %s: %s' % (count, '' if count == 1 else 's', what, 'it' if count == 1 else 'them', how))
+
+
+def counted():
+    return '%d checks passed' % checks + (', %d skipped' % skipped if skipped else '')
 
 
 def psibase(*args, stdin=None):
@@ -382,9 +411,9 @@ def vault_process(alice):
     send = 'until:PSI s text:bob Tab text:0.01 Tab Tab Enter '
     # Locked: asked once; the process keeps the key unlocked for the next clpsi.
     screen = alice.headless(send + 'until:Passphrase_of_your_key text:%s Enter until:Sent_0.01' % PASSPHRASE.replace(' ', '_'), locked=True)
-    check('Sent 0.01 PSI to bob' in screen, 'unlocked with the passphrase, typed into clpsi\'s own question')
+    check('Sent 0.0100 PSI to @bob' in screen, 'unlocked with the passphrase, typed into clpsi\'s own question')
     screen = alice.headless(send + 'until:Sent_0.01', typed=True)
-    check('Sent 0.01 PSI to bob' in screen and 'Passphrase' not in screen,
+    check('Sent 0.0100 PSI to @bob' in screen and 'Passphrase' not in screen,
           'another clpsi after it signs without the passphrase: the vault process still holds the key unlocked')
     # The vault process dies: its keys are locked.
     os.kill(int(alice.clpsi('vault', 'status').split('pid ')[1].split(')')[0]), 9)
@@ -398,7 +427,7 @@ def vault_process(alice):
     check(refused.returncode != 0 and 'the key is locked' in refused.stderr,
           'the vault process killed: a clear failure where nobody can be asked (%s)' % refused.stderr.strip()[-50:])
     screen = alice.headless(send + 'until:Passphrase_of_your_key text:%s Enter until:Sent_0.01' % PASSPHRASE.replace(' ', '_'), typed=True)
-    check('Sent 0.01 PSI to bob' in screen, 'and where somebody is there, the passphrase is asked for again by the new vault process')
+    check('Sent 0.0100 PSI to @bob' in screen, 'and where somebody is there, the passphrase is asked for again by the new vault process')
     check(int(alice.clpsi('vault', 'status').split('pid ')[1].split(')')[0]) != pid, 'which is another process')
 
 
@@ -533,7 +562,7 @@ def m4_terminal(alice, bob):
           'clpsi\'s bar: the app, the user, the network')
     check('● live' in screen.splitlines()[0], 'and that it is live')
     check('PSI' in screen and '118.0000' in screen, 'Balances: PSI 118.0000')
-    check('current as of block' in screen, 'the view says as of which block')
+    check('Live · head block' in screen and '@alice' in screen, 'the view says who, that it is live, and the head block (the plugin\'s liveness line)')
 
     # A balance changes on screen after a transfer from another account.
     def later():
@@ -569,8 +598,8 @@ def m4_terminal(alice, bob):
     colours = parts[2].splitlines()
     check(colours[-1].startswith('####'), 'the status bar is in the reserved colour')
     check(any('#' in line for line in colours[5:-1]), 'and so is the question')
-    check('Sent 2.25 PSI to bob' in parts[3], 'the transaction is sent once the vault is open')
-    check('Sent 0.25 PSI to bob' in parts[4] and 'Passphrase' not in parts[4],
+    check('Sent 2.2500 PSI to @bob: applied in block' in parts[3], 'the transaction is sent once the vault is open')
+    check('Sent 0.2500 PSI to @bob' in parts[4] and 'Passphrase' not in parts[4],
           'a second transaction in the same run asks nothing: the vault is unlocked once')
     check('122.5000' in alice.headless('until:122.5000'), 'and the balance shows both')
 
@@ -582,7 +611,7 @@ def m4_terminal(alice, bob):
 
     # The command line.
     screen = alice.headless('until:PSI : text:send_bob_0.75_psi_thanks Enter until:Sent')
-    check('Sent 0.75 PSI to bob' in screen, ':send bob 0.75 psi thanks')
+    check('Sent 0.7500 PSI to @bob' in screen, ':send bob 0.75 psi thanks')
     b = bob.session()
     until(b, '109.7500', 'bob received all three: 109.7500')
     b.close()
@@ -1145,25 +1174,25 @@ def c5_terminal(alice, bob, token):
     for memo in ['one', 'two']:
         b.call('send', {'token': 1, 'to': 'alice', 'amount': '1', 'memo': memo, 'require_ack': True})
     # (Her own payments to the shop wait too, and are listed first.)
-    screen = alice.headless('until:PSI 2 until:for_you,_from dump Down Down a until:Accepted_the_transfer_from_bob')
-    check('for you, from' in screen.split('----\n')[0] and 'bob' in screen, 'Waiting: bob\'s transfers, waiting for alice')
-    check('Accepted the transfer from bob' in screen, 'a accepts the one selected')
-    screen = alice.headless('until:PSI 2 until:for_you,_from Down Down d until:Declined_the_transfer_from_bob')
-    check('Declined the transfer from bob' in screen, 'd declines the other')
+    screen = alice.headless('until:PSI 2 until:WAITS dump Down Down a until:Accepted_1.0000_PSI_from_@bob')
+    check('@bob sent you' in screen.split('----\n')[0] and 'You sent @shop' in screen.split('----\n')[0], 'Waiting: bob\'s transfers, waiting for alice')
+    check('Accepted 1.0000 PSI from @bob: applied in block' in screen, 'a accepts the one selected')
+    screen = alice.headless('until:PSI 2 until:WAITS Down Down d until:Declined;')
+    check('Declined; 1.0000 PSI was sent back to @bob' in screen, 'd declines the other')
     a = alice.session()
     a.call('send', {'token': 1, 'to': 'bob', 'amount': '1', 'memo': 'held', 'require_ack': True})
     a.close()
-    screen = alice.headless('until:PSI 2 until:you_sent_to a until:c_takes_it_back c until:Took_back_the_transfer_to_bob')
-    check('Took back the transfer to bob' in screen, 'c takes back what alice sent (and a says it is not hers to accept)')
+    screen = alice.headless('until:PSI 2 until:WAITS a until:c_takes_it_back c until:Cancelled;')
+    check('Cancelled; 1.0000 PSI is back in your balance' in screen, 'c takes back what alice sent (and a says it is not hers to accept)')
     b.close()
 
     # A token's details: deposit and withdraw from there.
-    keys = ('until:PSI Enter until:decimals d text:1 Tab Tab text:symbol Tab text:16 Tab Enter until:Deposited_1_PSI_with_symbol '
-            'Enter until:held_for_you dump w Enter until:Withdrew')
+    keys = ('until:PSI Enter until:decimals d text:1 Tab Tab text:symbol Tab text:16 Tab Enter until:Deposited_1.0000_PSI_with_@symbol '
+            'Enter until:Kept_by_@symbol dump w Enter until:It_is_in_your_balance')
     screen = alice.headless(keys)
-    check('Deposited 1 PSI with symbol' in screen, 'token details: d deposits (a form)')
-    check('by symbol (type 16)  w withdraws' in screen, 'what is held for alice is listed there')
-    check('Withdrew' in screen and 'PSI from symbol' in screen, 'w withdraws it, the form filled from the list')
+    check('Deposited 1.0000 PSI with @symbol: applied in block' in screen, 'token details: d deposits (a form)')
+    check('Kept by @symbol' in screen and 'account type 16' in screen and 'It is yours, and @symbol' in screen, 'what is held for alice is listed there')
+    check('It is in your balance, 1.0000 PSI from @symbol' in screen, 'w withdraws it, the form filled from the list')
 
     # The Issuer screen; a second token; a symbol with its price first,
     # and clpsi's question with the arguments decoded.
@@ -1173,12 +1202,12 @@ def c5_terminal(alice, bob, token):
     import random
     dog = 'd' + ''.join(random.choice('abcdefghijklmnopqrstuvwxyz') for _ in range(4))
     DOG = dog.upper()
-    keys = ('until:PSI 5 until:CAT n text:0 Tab text:1000 Enter until:Created_a_token PageDown '
-            'y text:%s Enter Enter until:%s_costs dump Enter until:Sign_this_transaction dump colours Enter until:Bought_the_symbol_%s'
+    keys = ('until:PSI 5 until:CAT n text:0 Tab text:1000 Enter until:Token_created PageDown '
+            'y text:%s Enter Enter until:%s_costs dump Enter until:Sign_this_transaction dump colours Enter until:%s_is_on_Token'
             % (dog, DOG, DOG))
     screen = alice.headless(keys, size='110x40')
     parts = screen.split('----\n')
-    check('%s costs 5.0000 PSI now' % DOG in parts[0] and 'Enter: buy' in parts[0], 'buying a symbol shows its price first')
+    check('%s costs 5.0000 PSI now' % DOG in parts[0] and 'Enter: Buy' in parts[0], 'buying a symbol shows its price first')
     asked = parts[1]
     check('clpsi asks, for the app tokens2' in asked and 'Sign this transaction?' in asked, 'what crosses apps is asked by clpsi, naming the app')
     check('tokens2.transfer' in asked and 'symbol.buyFor' in asked, 'with each action')
@@ -1187,13 +1216,13 @@ def c5_terminal(alice, bob, token):
           'and its arguments DECODED by the service\'s schema, not "method and size"')
     colours = parts[2].splitlines()
     check(colours[-1].startswith('####') and any('#' in line for line in colours[5:-1]), 'in clpsi\'s reserved colour')
-    check('Bought the symbol ' + DOG in parts[3], 'Enter signs: bought')
+    check(DOG + ' is on Token #' in parts[3], 'Enter signs: bought')
 
     # An icon from a file the user names: the client reads it for the view.
     icon = '/tmp/clpsitesticon.png'
     open(icon, 'wb').write(b'\x89PNG\r\n\x1a\n' + b'1' * 64)
-    screen = alice.headless('until:PSI : text:icon_%s_%s Enter until:The_icon_of_%s_is' % (dog, icon, DOG), yes=True)
-    check('The icon of %s is %s' % (DOG, icon) in screen, ':icon <token> <file>: the client reads the file, the wallet sets it')
+    screen = alice.headless('until:PSI : text:icon_%s_%s Enter until:Icon_set_for_%s' % (dog, icon, DOG), yes=True)
+    check('Icon set for %s (72 bytes)' % DOG in screen, ':icon <token> <file>: the client reads the file, the wallet sets it')
     screen = alice.headless('until:PSI : text:icon_%s_/etc/nosuchfile.png Enter until:nosuchfile' % dog)
     check('No such file' in screen, 'a file that is not there is said so')
     os.remove(icon)
@@ -1204,7 +1233,7 @@ def c5_terminal(alice, bob, token):
     check('shop may no longer take PSI' in screen, 'x takes it back')
     keys = '6 until:No_app_may a text:shop Tab text:psi Tab text:1 Tab text:3 Tab text:7 Enter until:shop_may_take'
     screen = alice.headless('until:PSI ' + keys)
-    check('shop may take up to 1 PSI a payment, 3 in any 7 days' in screen, 'a allows an app (a form)')
+    check('@shop may take up to 1.0000 PSI a payment, 3.0000 in any 7 days' in screen, 'a allows an app (a form)')
 
 
 
@@ -1217,7 +1246,7 @@ def c6_shell(alice):
         time.sleep(6)
         give('alice', 30000)
     threading.Thread(target=later, daemon=True).start()
-    keys = 'until:Your_apps dump 1 until:PSI F1 until:live_in_the_background dump until:You_received dump 1 until:SPENDABLE dump'
+    keys = 'until:Your_apps dump 1 until:PSI F1 until:live_in_the_background dump until:You_received dump 1 until:KEPT_BY dump'
     screen = alice.headless(keys, app=None)
     parts = screen.split('----\n')
     check('Your apps' in parts[0] and 'tokens2' in parts[0] and 'signed in as alice' in parts[0], 'no app named: the home screen, with the apps that have a view')
@@ -1225,7 +1254,7 @@ def c6_shell(alice):
     check('open, live in the background' in parts[1], 'F1: back at home, the wallet stays live behind it')
     bar = parts[2].splitlines()[0]
     check('✉ tokens2: You received 3.0000 PSI from prod' in bar, 'what its plugin says in the background is a notice on clpsi\'s frame: ' + bar.strip()[-60:])
-    check('SPENDABLE' in parts[3] and '✉' not in parts[3].splitlines()[0], 'back in the wallet (the same instance), the notice is gone')
+    check('KEPT BY' in parts[3] and '✉' not in parts[3].splitlines()[0], 'back in the wallet (the same instance), the notice is gone')
 
     # Another account of the vault: one user per broker, so a new session.
     carla = alice.clpsi('key', 'generate', 'carla')
@@ -1320,12 +1349,12 @@ def c7_refused(alice):
     screen = None
     alice.env = dict(env, CLPSI_BREAK_QUERY='tokens2:1')
     try:
-        screen = alice.headless('until:cannot_be_read_now dump until:current_as_of_block until:PSI dump', size='110x30')
+        screen = alice.headless('until:cannot_be_read_now dump until:head_block until:PSI dump', size='110x30')
     finally:
         alice.env = env
     parts = screen.split('----\n')
     check('cannot be read now: ' in parts[0] and 'The network did not answer the wallet' in parts[0], 'the terminal wallet says the wallet cannot be read, and why')
-    check('PSI' in parts[1] and 'current as of block' in parts[1], 'and shows it when the node answered')
+    check('PSI' in parts[1] and 'Live · head block' in parts[1], 'and shows it when the node answered')
 
 
 def c8_module_changed(alice):
@@ -1352,7 +1381,7 @@ def c8_module_changed(alice):
         parts = screen.split('----\n')
         check('was updated' not in parts[0] and 'tokens2 was updated on the network' in parts[1].splitlines()[0],
               'the terminal says on its frame that the wallet was updated and started again')
-        check('PSI' in parts[1] and 'current as of block' in parts[1], 'and the new instance rebuilt what it shows from the node')
+        check('PSI' in parts[1] and 'Live · head block' in parts[1], 'and the new instance rebuilt what it shows from the node')
         check('tokens2: its client plugin changed on the network: it is started again' in log_of(alice), 'clpsi compared the module with what it started (every second here)')
         s = alice.session('tokens2')
         s.call('send', {'token': 1, 'to': 'bob', 'amount': '0.0001', 'memo': 'before', 'require_ack': False})
@@ -1429,7 +1458,7 @@ def c9_landing(alice, bob):
             time.sleep(8)
             b.call('send', {'token': 1, 'to': 'alice', 'amount': '2', 'memo': 'for the card', 'require_ack': False})
         threading.Thread(target=later, daemon=True).start()
-        keys = 'until:Your_apps until:%s_PSI dump until:%s_PSI dump Enter until:SPENDABLE dump F1 until:Your_apps dump' % (before, after)
+        keys = 'until:Your_apps until:%s_PSI dump until:%s_PSI dump Enter until:KEPT_BY dump F1 until:Your_apps dump' % (before, after)
         screen = alice.headless(keys, app=None, size='110x30')
         b.close()
         parts = screen.split('----\n')
@@ -1486,16 +1515,16 @@ def c12_navigation(alice):
     try:
         # From the landing page into the wallet (a press on its card), Ctrl-G
         # home, F1 back to the wallet, a press on the bar's `clpsi` home again.
-        screen = alice.headless('until:Your_apps until:PSI clickon:Wallet until:SPENDABLE dump Ctrl-G until:Your_apps dump '
-                                'F1 until:SPENDABLE dump clickon:clpsi until:Your_apps dump', app=None, size='110x30')
+        screen = alice.headless('until:Your_apps until:PSI clickon:Wallet until:KEPT_BY dump Ctrl-G until:Your_apps dump '
+                                'F1 until:KEPT_BY dump clickon:clpsi until:Your_apps dump', app=None, size='110x30')
         parts = screen.split('----\n')
-        check('SPENDABLE' in parts[0] and 'tokens2 │ alice' in parts[0].splitlines()[0], 'a press on the wallet\'s card opens the wallet (the card is a hit region for its number)')
+        check('KEPT BY' in parts[0] and 'tokens2 │ alice' in parts[0].splitlines()[0], 'a press on the wallet\'s card opens the wallet (the card is a hit region for its number)')
         check('Esc back  F1 or ^G home' in parts[0].splitlines()[-1], 'the bar says the way back and the way home')
         check('Your apps' in parts[1] and 'F1 back to tokens2' in parts[1].splitlines()[-1], 'Ctrl-G: home; the bar says F1 goes back to the wallet')
-        check('SPENDABLE' in parts[2], 'F1 at home: back to the app the user came from')
+        check('KEPT BY' in parts[2], 'F1 at home: back to the app the user came from')
         check('Your apps' in parts[3], 'a press on the bar\'s `clpsi` is the home key')
         # Esc: back one level inside the wallet, and at its top level out to the landing page.
-        screen = alice.headless('until:Your_apps 1 until:SPENDABLE 6 until:EACH_PAYMENT a until:Let_an_app dump Esc gone:Let_an_app dump '
+        screen = alice.headless('until:Your_apps 1 until:KEPT_BY 6 until:EACH_PAYMENT a until:Let_an_app dump Esc gone:Let_an_app dump '
                                 'Esc until:Your_apps dump', app=None, size='110x30')
         parts = screen.split('----\n')
         check('Let an app take payments' in parts[0] and 'Let an app take payments' not in parts[1] and 'EACH PAYMENT' in parts[1],
@@ -1503,9 +1532,9 @@ def c12_navigation(alice):
         check('Your apps' in parts[2], 'Esc at the wallet\'s top level: the landing page')
         check('F1 back to tokens2' in parts[2].splitlines()[-1], 'and F1 there goes back to the app just left')
         # A tab is a hit region: a press on it is its number's key.
-        screen = alice.headless('until:Your_apps 1 until:SPENDABLE clickon:6_Permissions until:EACH_PAYMENT dump clickon:1_Balances until:SPENDABLE dump',
+        screen = alice.headless('until:Your_apps 1 until:KEPT_BY clickon:6_Permissions until:EACH_PAYMENT dump clickon:1_Balances until:KEPT_BY dump',
                                 app=None, size='110x30')
-        check('EACH PAYMENT' in screen.split('----\n')[0] and 'SPENDABLE' in screen.split('----\n')[1], 'a press on a tab of the wallet shows that screen')
+        check('EACH PAYMENT' in screen.split('----\n')[0] and 'KEPT BY' in screen.split('----\n')[1], 'a press on a tab of the wallet shows that screen')
         # The account on the bar opens the client's own sign-in screen.
         screen = alice.headless('until:Your_apps clickon:alice_@ until:Sign_in_with_your_browser dump Esc', app=None, size='110x30')
         check('sign in │' in screen.splitlines()[0], 'a press on the account in the bar: the client\'s sign-in screen')
@@ -1513,7 +1542,7 @@ def c12_navigation(alice):
         screen = alice.headless('until:Your_apps clickon:alice_@ until:Sign_in_with_your_browser clickon:I_have_a_key_file until:Key_file dump Esc Esc',
                                 app=None, size='110x30')
         check('Key file' in screen, 'a press on a row of the sign-in screen chooses it')
-        screen = alice.headless('until:Your_apps 1 until:SPENDABLE clickon:PSI___ wait:300 clickon:PSI___ until:accept_deposits dump Esc', app=None, size='110x30')
+        screen = alice.headless('until:Your_apps 1 until:KEPT_BY clickon:PSI___ wait:300 clickon:PSI___ until:accept_deposits dump Esc', app=None, size='110x30')
         check('accept deposits' in screen, 'a press on a row of the wallet selects it, a second opens the token (the row is a hit region: `row:N`)')
     finally:
         alice.dev = dev
@@ -1658,7 +1687,7 @@ def c13_sub_accounts(alice):
     show('SUB1. the Sub-accounts screen', parts[0])
     check('7 Sub-accounts' in parts[0] and 'rent' in parts[0] and 'stays when empty' in parts[0] and 'gift' in parts[0],
           'the Sub-accounts screen lists them, and which stay when empty')
-    check('The sub-account spare holds 1.5 PSI' in parts[1], 'n makes one (a form)')
+    check('The sub-account spare holds 1.5000 PSI' in parts[1], 'n makes one (a form)')
 
 
 def c21_payment_requests(alice, bob):
@@ -1846,20 +1875,24 @@ def c14_contract(alice):
     try:
         # A view built for a contract this clpsi does not know (99): not
         # started; clpsi says so where it would have been; the rest works.
-        screen = alice.headless('until:Your_apps clickon:future until:cannot_be_shown_here dump F1 until:Your_apps 1 until:SPENDABLE dump', app=None, size='120x30')
+        screen = alice.headless('until:Your_apps clickon:future until:cannot_be_shown_here dump F1 until:Your_apps 1 until:KEPT_BY dump', app=None, size='120x30')
         parts = screen.split('----\n')
         show('V1. a view of a contract this clpsi does not know', parts[0])
         check('future cannot be shown here' in parts[0] and 'it was built for a newer clpsi than this one: update clpsi' in parts[0]
               and 'Your other apps are not affected' in parts[0] and 'The shop' not in parts[0],
               'a view built for a newer contract is not started, and clpsi says so in words where it would have been shown')
-        check('SPENDABLE' in parts[1], 'the way home is still clpsi\'s, and the other apps work')
+        check('KEPT BY' in parts[1], 'the way home is still clpsi\'s, and the other apps work')
     finally:
         alice.dev = dev
     # Additive changes: a clpsi built BEFORE hit regions existed runs the
     # views of now, and the clpsi of now runs views built before.
-    old = os.environ.get('CLPSI_OLD', HOME + '/clpsi-demo/bin3/clpsi')
-    before = os.environ.get('CLPSI_OLD_MODULES', HOME + '/clpsi-demo/modules2')
-    if os.path.exists(old):
+    # Both are somebody's kept builds: used only when named, never looked for.
+    old = os.environ.get('CLPSI_OLD')
+    before = os.environ.get('CLPSI_OLD_MODULES')
+    missing = []
+    if old:
+        if not os.path.exists(old):
+            raise AssertionError('CLPSI_OLD names no file: %s' % old)
         node = alice.node
         result = subprocess.run([old, *node, '--dev', 'tokens2=' + DEV, '--dev', 'profiles=' + APPS + '/profiles', 'open', 'tokens2', '--headless',
                                  '--size', '110x30', '--keys', 'until:PSI 6 until:EACH_PAYMENT dump'], env=alice.env, capture_output=True, text=True, timeout=120)
@@ -1867,8 +1900,10 @@ def c14_contract(alice):
               'a clpsi built before hit regions (%s) shows the wallet\'s view of now: it reads the frames and skips what it does not know %s'
               % (old.replace(HOME, '~'), result.stderr.strip()[-120:]))
     else:
-        print('  (no older clpsi at %s: that half is not checked)' % old)
-    if os.path.exists(before + '/tokens2/cli.view.wasm'):
+        missing.append(('a clpsi built before hit regions shows the wallet\'s view of now', 'CLPSI_OLD=<that clpsi>'))
+    if before:
+        if not os.path.exists(before + '/tokens2/cli.view.wasm'):
+            raise AssertionError('CLPSI_OLD_MODULES has no tokens2/cli.view.wasm: %s' % before)
         dev = alice.dev
         alice.dev = dev + ['--dev', 'tokens2=' + before + '/tokens2']
         try:
@@ -1877,7 +1912,9 @@ def c14_contract(alice):
         finally:
             alice.dev = dev
     else:
-        print('  (no older modules at %s: that half is not checked)' % before)
+        missing.append(('the clpsi of now shows a view built before hit regions', 'CLPSI_OLD_MODULES=<a directory with tokens2/cli.view.wasm built then>'))
+    if missing:
+        skip(len(missing), 'C14, ' + '; '.join(what for what, _ in missing), 'set ' + ' and '.join(how for _, how in missing))
 
 
 def c15_resources(alice):
@@ -2117,9 +2154,12 @@ def c11_fuel(alice, bob):
           'whatever app the transaction is of: here Profiles\', which knows nothing of fuel')
     # In the terminal wallet the failure is shown as what it is.
     parched = made('arid' + tail, False)
-    screen = parched.headless('until:hold_no_tokens : text:send_alice_1_psi Enter until:Out_of_fuel dump', size='130x30')
+    # (Not a send: the wallet's form refuses one of a token there is none of, before anything is signed.)
+    screen = parched.headless('until:hold_no_tokens : text:send_alice_1_psi Enter until:You_have_no_PSI dump : text:accept_psi Enter until:Out_of_fuel dump', size='130x30')
+    check(re.search(r'Token: You have no PSI as of block \d+\. Choose a token you hold\.', screen.split('----\n')[0]) and 'You have 0.0000' not in screen.split('----\n')[0],
+          'a send of what there is none of is refused by the form, once, in the plugin\'s words, with the block they are as of')
     check('Out of fuel: %s is out of fuel' % parched.name in screen, 'the terminal wallet says "Out of fuel", and whose')
-    show('F1. out of fuel, in the wallet', screen.split('----\n')[0])
+    show('F1. out of fuel, in the wallet', screen.split('----\n')[1])
     for user in (wet, dry, parched):
         subprocess.run([CLPSI, 'vault', 'stop'], env=user.env, capture_output=True)
 
@@ -2484,11 +2524,11 @@ def main():
             return
         if phase == 'pay':
             c21_payment_requests(alice, bob)
-            print('\n%d checks passed (pay only)' % checks)
+            print('\n%s (pay only)' % counted())
             return
         if phase == 'c13':
             c13_sub_accounts(alice)
-            print('\n%d checks passed (c13 only)' % checks)
+            print('\n%s (c13 only)' % counted())
             return
         if phase == 'c10':
             c10_browser_sign_in(alice)
@@ -2536,12 +2576,12 @@ def main():
             c3b_profiles(alice, bob)
         if token is None:
             # The run before did not get as far as the issuer's phase.
-            print('\n%d checks passed (%s only)' % (checks, phase))
+            print('\n%s (%s only)' % (counted(), phase))
             return
         if phase in ('c3b', 'c5'):
             c5_terminal(alice, bob, token)
         c6_shell(alice)
-        print('\n%d checks passed (from %s)' % (checks, phase))
+        print('\n%s (from %s)' % (counted(), phase))
         return
     boot()
     try:
@@ -2589,7 +2629,7 @@ def main():
         served(alice)
         if '--tcp' in sys.argv:
             tcp('carol')
-        print('\nall %d checks passed' % checks)
+        print('\nall ' + counted())
     finally:
         # The vault processes of this run's users end with it.
         for user in USERS:

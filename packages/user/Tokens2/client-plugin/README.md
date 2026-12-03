@@ -225,6 +225,64 @@ host again if none remains for the app, and succeeds.
 `sync` is `starting`, `live`, `answered` (read at a block; the node sends
 no events now; still shown) or `stale`. A failed `Request` has its kind.
 
+## Display-ready answers: the same words in every view
+
+A view (the page, the terminal) draws and sends commands; what the wallet
+SAYS is answered here, so that no view computes a word. Pure functions in
+`src/show.rs` (amounts, sentences, rows, liveness, receipts, links) and
+`src/ticket.rs` (forms); `src/plugin.rs` gathers what they are said from.
+
+| Method | Answers |
+|---|---|
+| `home()` | the head of the first screen: "3 tokens", what waits, the newest transfer to decide, the liveness line |
+| `accounts(token, page)` | the user's accounts in groups (their own: each balance, then its sub-accounts; then keeper by keeper), each with `shown` (texts, actions) and its fixed route `/token/<id>/<trustee>/<type>[/<tag>]` |
+| `waiting_rows(page, from_now_on)` | the transfers that wait, with their words and actions |
+| `activity(token, address, fuel_use, page)` | movements as sentences, of every token or one, of everything or one account, with or without the user's own fuel use |
+| `form(draft)` | what a command asks: fields (label, unit, value, placeholder, problem, choices, `fixed`), note, caution, problem, the button's words, `ready`; for a draft a link fixed, what is asked (`asks`) and the word of the button that does not do it (`decline`) |
+| `place(draft)` | does it: the form's refusal, or the existing command of that kind; a `Receipt` with `text` |
+| `amount_typed(text, token)` | an amount as typed: ".1" is "0.1", a comma only groups thousands; THE one refusal |
+| `link(route, query, root)`, `link_to(draft)`, `link_back(back, status)` | the wallet's addresses, which are the page's routes: `/`, `/send`, `/receive`, `/request`, `/invoice`, `/deposit`, `/withdraw`, `/permission-request`, `/history`, `/token/<id>`, `/settings`, `/issuer`; and the return-address rule |
+| `liveness()`, event `liveness_changed` | head block, when heard, live / silent / ended / snapshot, in words |
+
+- An account inside a sentence is written `@name`, and the record lists
+  those names (`names`): a view marks exactly those. A memo is a member of
+  its own, shown as written, never searched for names.
+- Every command's `Receipt` has `text`: "Sent 5.0000 PSI to @bob: applied
+  in block 12".
+- Nothing new is remembered. `Draft.from_now_on` (off unless a view sets
+  it) is the one way a form or row offers "Always accept <token>"; the
+  standing-permission methods are as they were, and no form offers one
+  unasked.
+- A LINK THAT ASKS FOR A PAYMENT IS NOT AN ORDINARY FORM. `link` answers
+  an invoice, a permission request, a deposit and a withdrawal with a
+  draft whose `fixed` names the members the user does not edit (an
+  invoice: who is paid, how much, which token, the memo; a permission
+  request: the app, the token, the three limits; a keeper's link: the
+  keeper, the type, the token, and that there is no memo or tag: the
+  AMOUNT stays the user's there, as on the page). `form(draft)` marks
+  those fields `fixed`, and says the request's words: `asks` ("@storeapp
+  asks you to pay. Nothing is sent until you press Pay."), `action` ("Pay
+  12.5000 PSI"), `decline` ("Decline"). A view shows what is asked and
+  the two buttons. `place` does not enforce `fixed`: the views are the
+  wallet's own, and what is placed is what the user saw.
+- NOTHING OF A RETURN ADDRESS THAT IS REFUSED IS ANSWERED. `Linked` says
+  that one was named and is not followed (`back_refused`) and what to say
+  of it (`back_note`, which names the account the link is of and nothing
+  the link's author wrote); the address itself is in no record.
+- A `send` that names no token is of NONE, unless the user holds exactly
+  one (`ticket::token_chosen`). No other form has a token of its own.
+- `tests/view-cases.json` is MADE by `tests/view_cases.rs` from these
+  functions (`TOKENS2_WRITE_VIEW_CASES=1` writes it; every run holds it
+  byte for byte). Every view's tests draw every case and must show every
+  text of its `says`. Two more lists a case may have: `says_among_tokens`
+  (the token's name: required only where rows of several tokens are
+  listed together; a screen of one token shows the figure alone:
+  `Shown.figure`, `ActivityRow.figure`) and `not_held_yet` (texts the
+  plugin answers whose words are still to be chosen: a balance's second
+  line, what stands under "Kept by @x"; no view's test requires them).
+  The liveness is held by its LABEL ("Live"); the long line (`text`) is a
+  view's choice.
+
 ## Not built yet
 
 - Paging toward the node for balances and escrows (the service's root
@@ -295,3 +353,16 @@ others left out (pages can be sparse), and one sub-account is found by its
 address with a one-row read (`sub_kind`); both are to be replaced by the
 service's `heldForMe(user, tokenId, trustee, ...)` and `escrow(...)` when
 they are on head.
+
+**What a form's refusal on a balance rests on, and its limit.** A form refuses
+on a balance only when the plugin has a BASIS (`state::basis`): its
+subscription is live and was heard recently, its tables hold all that the
+subscription brought, and that block is at or past the block of the user's own
+last applied command; the sentence then names the block ("You have 1,204.5000
+as of block 120."). With no basis there is no refusal and no sentence: the
+command goes to the chain, whose refusal is the truth. The limit: that floor
+knows only the commands that went through THIS instance of the plugin. What
+the same user spent through another host (a terminal, another app's page where
+each page has a host of its own) is covered only by its events arriving, which
+"live and heard recently" makes likely and not certain. A form can therefore
+let through a send the chain refuses; it cannot make the chain accept one.
