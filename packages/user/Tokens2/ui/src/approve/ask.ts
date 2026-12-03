@@ -183,15 +183,34 @@ export function tagName(tag: string): string | undefined {
     return name.trim() === name ? name : undefined;
 }
 
+/**
+ * A sentence in which the account names are marked, so that the page shows
+ * each one as a name (the `@` mark and the one style every account name
+ * has) and never as plain text. Only names the PROGRAM writes are marked:
+ * what a user or an app wrote (a memo) is never one of these.
+ */
+export type Words = (string | { account: string })[];
+const name = (account: string) => ({ account });
+
+/** The same sentence as plain text, each name with its mark: "to @shop". */
+export const plain = (words: Words): string =>
+    words.map((w) => (typeof w === "string" ? w : `@${w.account}`)).join("");
+
 /** Where funds are, in a person's words, for the user `me`. */
-export function placeText(a: Address, me: string): string {
-    if (isOwn(a)) return a.trustee === me ? "your balance" : `${a.trustee}`;
-    const name = tagName(a.tag);
+export function placeWords(a: Address, me: string): Words {
+    if (isOwn(a))
+        return a.trustee === me ? ["your balance"] : [name(a.trustee)];
+    const called = tagName(a.tag);
     if (a.trustee === me && a.beneficiary === me)
-        return name ? `your account “${name}”` : "an account of yours";
-    if (a.beneficiary === me) return `your account at ${a.trustee}`;
-    if (a.trustee === a.beneficiary) return `${a.trustee}`;
-    return `${a.beneficiary}'s account at ${a.trustee}`;
+        return [called ? `your account “${called}”` : "an account of yours"];
+    if (a.beneficiary === me) return ["your account at ", name(a.trustee)];
+    if (a.trustee === a.beneficiary) return [name(a.trustee)];
+    return [
+        "the account ",
+        name(a.trustee),
+        " holds for ",
+        name(a.beneficiary),
+    ];
 }
 
 /** Whether the funds are still the user's afterwards (held for them). */
@@ -207,37 +226,54 @@ export const amountText = (ask: Asking): string =>
     `${ask.amount ?? ""} ${ask.token}`.trim();
 
 /** What is asked, in one sentence. */
-export function askText(ask: Asking, me: string): string {
-    if (!ask.from || !ask.to) return "";
-    return `Move ${amountText(ask)} from ${placeText(ask.from, me)} to ${placeText(ask.to, me)}.`;
+export function askWords(ask: Asking, me: string): Words {
+    if (!ask.from || !ask.to) return [];
+    return [
+        `Move ${amountText(ask)} from `,
+        ...placeWords(ask.from, me),
+        " to ",
+        ...placeWords(ask.to, me),
+        ".",
+    ];
 }
 
-/** What it means for the user, under the sentence. */
-export function meaningText(ask: Asking, me: string): string {
-    if (!ask.to) return "";
+/**
+ * What it means for the user, under the sentence. A name is never put in
+ * the possessive: the sentence is turned so that the name stands whole.
+ */
+export function meaningWords(ask: Asking, me: string): Words {
+    if (!ask.to) return [];
     if (staysMine(ask, me)) {
         return ask.to.trustee === me
-            ? "It stays yours."
-            : `It stays yours: ${ask.to.trustee} holds it for you, under ${ask.to.trustee}'s rules for giving it back.`;
+            ? ["It stays yours."]
+            : [
+                  "It stays yours: ",
+                  name(ask.to.trustee),
+                  " holds it for you and gives it back under its own rules.",
+              ];
     }
-    return `It becomes ${ask.to.beneficiary}'s.`;
+    return [name(ask.to.beneficiary), " will own it."];
 }
 
 /** The button that approves: who and what, so that it cannot be pressed unread. */
 export const approveLabel = (ask: Asking): string =>
-    `Approve ${amountText(ask)} for ${asker(ask)}`;
+    `Approve ${amountText(ask)} for @${asker(ask)}`;
 
 /** The quiet line about earlier approvals, from the plugin's record alone. */
-export function historyText(ask: Asking, locale?: string): string {
-    const name = asker(ask);
+export function historyWords(ask: Asking, locale?: string): Words {
+    const who = name(asker(ask));
     if (ask.first_time || !ask.first_approved)
-        return `You have not approved anything for ${name} on this device before.`;
+        return [
+            "You have not approved anything for ",
+            who,
+            " on this device before.",
+        ];
     const day = new Date(ask.first_approved * 1000).toLocaleDateString(locale, {
         year: "numeric",
         month: "long",
         day: "numeric",
     });
-    return `You first approved ${name} here on ${day}.`;
+    return ["You first approved ", who, ` here on ${day}.`];
 }
 
 /** Whole minutes left to decide, or undefined when the request has no end; 0 when it is over. */
