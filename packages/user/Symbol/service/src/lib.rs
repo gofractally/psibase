@@ -12,7 +12,10 @@ pub mod tables {
     use psibase::services::diff_adjust::Wrapper as DiffAdjust;
     use psibase::services::nft::{notify, Nft as NftRecord, Wrapper as Nft, NID};
     use psibase::services::tokens::Wrapper as Tokens;
-    use psibase::services::tokens::{Decimal, Quantity, TokenRecord, TID};
+    use psibase::services::token_types::{Decimal, Quantity, TID};
+    // The old ledger's record of a token: only the old permanent mapping
+    // (`mapSymbol`) reads it, and it leaves with it.
+    use psibase::services::tokens::TokenRecord;
     use psibase::{
         get_sender, get_service, AccountNumber, ServiceWrapper, Table, };
 
@@ -53,26 +56,6 @@ pub mod tables {
         pub fn get_assert(symbol_length: u8) -> Self {
             Self::get(symbol_length)
                 .expect(format!("symbol length of {} not supported", symbol_length).as_str())
-        }
-
-        pub fn bill_sender(&self) {
-            let sender = get_sender();
-            let billing_token = Tokens::call()
-                .getSysToken()
-                .expect("system token must be defined")
-                .id;
-
-            let price = Quantity::from(DiffAdjust::call().increment(self.nftId, 1));
-
-            if price.value > 0 {
-                Tokens::call().debit(
-                    billing_token,
-                    sender,
-                    price,
-                    "symbol purchase".to_string().try_into().unwrap(),
-                );
-                Tokens::call().reject(billing_token, sender, "Dust return".try_into().unwrap())
-            }
         }
 
         /// Takes the price of one symbol of this length from what `buyer`
@@ -155,20 +138,22 @@ pub mod tables {
 
     #[ComplexObject]
     impl SymbolLength {
+        /// The price of the moment, written with the decimal places of the
+        /// token symbols are sold for (`billingToken`).
         pub async fn current_price(&self) -> Decimal {
+            let places = tokens2::Wrapper::call()
+                .getToken(SaleRow::token())
+                .map_or(0, |token| token.precision);
             Decimal::new(
                 self.price(),
-                Tokens::call()
-                    .getSysToken()
-                    .expect("system token must be defined")
-                    .precision,
+                psibase::services::token_types::Precision::new(places).expect("a token's decimal places"),
             )
         }
 
-        pub async fn billing_token(&self) -> TokenRecord {
-            Tokens::call()
-                .getSysToken()
-                .expect("system token must be defined")
+        /// The token of the `tokens2` service that symbols are sold for,
+        /// which the price is in; 0 if this service has named none.
+        pub async fn billing_token(&self) -> u32 {
+            SaleRow::token()
         }
     }
 
@@ -213,11 +198,15 @@ pub mod tables {
             );
             let sender = get_sender();
 
+            // Bought, not made by this service: the price comes out of what
+            // the buyer has paid in to this service (`charge`), as for a
+            // symbol bought for a token. How much they paid in is the most
+            // they pay; what is not spent stays theirs to withdraw.
             let is_billable = sender != get_service();
             if is_billable {
                 SymbolLength::get(symbol.to_string().len() as u8)
                     .expect("Symbol length is not for sale")
-                    .bill_sender();
+                    .charge(sender, u64::MAX);
             }
 
             crate::Wrapper::emit()
@@ -587,13 +576,12 @@ pub mod service {
         SymbolLengthTable,
     };
     use psibase::services::symbol::SID;
-    use psibase::services::tokens::{BalanceFlags, Precision, Quantity, TID};
+    use psibase::services::token_types::{Precision, Quantity, TID};
     use psibase::*;
 
     use psibase::services::events;
 
     use psibase::services::nft::Wrapper as Nft;
-    use psibase::services::tokens::Wrapper as Tokens;
 
     #[action]
     fn init() {
@@ -602,7 +590,6 @@ pub mod service {
         if InitTable::read().get_index_pk().get(&()).is_none() {
             table.put(&InitRow {}).unwrap();
 
-            Tokens::call().setUserConf(BalanceFlags::AUTO_DEBIT.index(), false);
             Nft::call().setAutoDebit(Some(false));
             // To be told when a symbol's NFT moves by somebody else's act:
             // the record of who holds which symbol is kept from it.
@@ -625,14 +612,10 @@ pub mod service {
 
     #[action]
     fn sellLength(length: u8, initial_price: Quantity, target: u32, floor_price: Quantity) {
-        // A price is in a token: for `buyFor`, the token of the `tokens2`
-        // service that this service has named (`setSaleToken`); for
-        // `create`, the system token of the old `tokens` service. One of
-        // them has to exist for a price to mean anything.
-        assert!(
-            SaleRow::token() != 0 || Tokens::call().getSysToken().is_some(),
-            "name the token symbols are sold in first",
-        );
+        // A price is in a token: the token of the `tokens2` service that
+        // this service has named (`setSaleToken`). It has to exist for a
+        // price to mean anything.
+        assert!(SaleRow::token() != 0, "name the token symbols are sold in first");
         assert!(
             get_sender() == get_service(),
             "only symbols account can sell lengths",
@@ -718,6 +701,15 @@ pub mod service {
         SymbolLength::get_assert(length).delete();
     }
 
+    /// Buys `symbol` for the sender, with no token to put it on yet: its
+    /// NFT is offered to the sender, who accepts it to hold the symbol and
+    /// can put it on a token later (`assign`).
+    ///
+    /// The price of the moment is taken from what the sender has paid in to
+    /// this service: its escrow of type `PAYMENT` here, in the token this
+    /// service sells for (`setSaleToken`), of the `tokens2` service. It
+    /// fails if that is less than the price. What is not spent stays the
+    /// sender's, to withdraw or to spend on the next one.
     #[action]
     fn create(symbol: AccountNumber) {
         Symbol::add(symbol, get_sender());
