@@ -63,15 +63,19 @@ fn wallet_of_alice() -> Store {
 
 /// What a terminal host answers when there is NOBODY to ask (no terminal
 /// attached, or the asking terminal left): the kind is `needs-user`, never
-/// a decline.
-// TODO: the word `no-terminal` becomes ONE public constant of
-// rust/psibase_client_plugin (branch claude/clpsi-b-stage2b-3, not on head
-// yet): build this text from that constant when it is there.
-const NO_TERMINAL: &str = "needs-user: no-terminal: nobody is at a terminal to be asked";
+/// a decline. Built by the library's own builder from its one constant
+/// (`psibase_client_plugin::NO_TERMINAL`), as clpsi builds it; a module
+/// reads it with `Error::is_no_terminal()`.
+fn nobody_to_ask() -> String {
+    let refusal = psibase_client_plugin::no_terminal("nobody is at a terminal to be asked");
+    let read = psibase_client_plugin::Error::new(refusal.clone());
+    assert!(read.is_no_terminal() && read.needed().is_none() && read.text().starts_with(psibase_client_plugin::NO_TERMINAL), "{refusal}");
+    refusal
+}
 
 thread_local! {
     /// Set: the host of this test has nobody to show a view to (`present`
-    /// is answered with [`NO_TERMINAL`]).
+    /// is answered with [`nobody_to_ask`]).
     static NOBODY_THERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -117,7 +121,7 @@ fn host_serves(store: &mut Store) -> Vec<Envelope> {
                     broker::reply(plugin, e.request, OK, psio::to_pssz(&holds));
                 }
                 "present" if NOBODY_THERE.with(|nobody| nobody.get()) => {
-                    broker::reply(plugin, e.request, ERROR, psio::to_pssz(&NO_TERMINAL.to_string()));
+                    broker::reply(plugin, e.request, ERROR, psio::to_pssz(&nobody_to_ask()));
                     rest.push(e);
                 }
                 "present" | "dismiss" | "vouch" | "unvouch" | "tx_add" => {
@@ -396,6 +400,7 @@ fn nobody_at_a_terminal_is_not_a_decline_the_request_stays_askable_and_an_approv
     // The asker is told what it is always told: the user has to decide,
     // under this id. Not "declined", and not the host's refusal passed on.
     let id = needed(&said);
+    assert!(!psibase_client_plugin::Error::new(said.clone()).is_no_terminal(), "{said}");
     assert!(out.iter().any(|e| e.method == "present"), "the view was asked for");
     assert!(!out.iter().any(|e| e.method == "tx_add"), "nothing is added");
     // The record: pending, under the same id, nothing declined, nothing approved.

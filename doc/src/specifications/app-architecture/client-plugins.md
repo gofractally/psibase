@@ -1519,7 +1519,10 @@ Known shortcuts and gaps in the prototype:
   left) is never put before whoever is attached, and it is not the user's "no" either:
   a question, a transaction that crosses apps and a locked key's passphrase are refused
   with the host's OWN refusal, `needs-user: no-terminal: <sentence>` (the kind
-  `needs-user`; `Error::needed()` is none for it), never `declined`; a presentation is
+  `needs-user`; `Error::needed()` is none for it; the word is the ONE constant
+  `psibase_client_plugin::NO_TERMINAL`, built by `no_terminal(..)` and read by
+  `Error::is_no_terminal()`, for the host and for plugins alike; a kind of its own when
+  the contract next changes, gofractally/psibase#2382), never `declined`; a presentation is
   answered `needs-user` "no view can be shown now". Nobody-to-ask consumes nothing (no
   question shown, nothing approved or signed, the transaction forgotten whole) and
   leaves the request askable: the same call for a terminal that is there is asked there.

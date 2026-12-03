@@ -510,7 +510,10 @@ warm: the same plugin instances, the same subscription at the node.
   from its own uid, and a terminal attaches only to a process of its own uid. Another
   PROCESS OF THE SAME USER can: it can attach as a terminal and use the session (see what
   the user's apps show, and act where no question is asked), as a process of the same
-  user can use an ssh-agent. The uid check is no more than that. While a terminal is
+  user can use an ssh-agent. The uid check is no more than that. The socket's directory
+  (the user's, 0700) and the comparison of uids are the WHOLE of the boundary on who may
+  attach: there is no other check, no secret a terminal must show, and nothing that tells
+  one process of the user from another. While a terminal is
   attached, the broker process holds in memory the passphrase that terminal's process was
   given (`$CLPSI_PASSPHRASE`, if any) for that connection, and the digest of the session's
   token it was started with (and, as every clpsi of the session, the token itself, read
@@ -545,7 +548,12 @@ warm: the same plugin instances, the same subscription at the node.
   asked, so nobody said no. It consumes nothing (no question was shown, nothing was
   approved or signed, the transaction is forgotten as if never submitted), and the same
   call made again for a terminal that is there is asked there. A terminal that leaves
-  with a question open is answered the same way. (A script's `clpsi call` without `--yes`
+  with a question open is answered the same way. The word is ONE constant, the library's
+  `psibase_client_plugin::NO_TERMINAL`: clpsi builds the refusal with
+  `psibase_client_plugin::no_terminal(..)` and a plugin reads it with
+  `Error::is_no_terminal()`; neither spells it. It is a prefix of the text today and
+  becomes a kind of its own when the contract next changes (gofractally/psibase#2382).
+  (A script's `clpsi call` without `--yes`
   is as before: `declined: … run with --yes to give it`.)
 - WAITS AND EXPIRIES. While a question is open on ANY terminal, the time a module has to
   answer another (120 s) and the fuel app's (8 s) do not run, for every terminal: a

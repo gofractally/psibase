@@ -239,6 +239,47 @@ impl From<psio::pssz::PsszError> for Error {
 
 pub type Result<T> = core::result::Result<T, Error>;
 
+// (What follows was added after the rest of this file and is kept BELOW it
+// on purpose: nothing above moved, so a module that does not use it is
+// built to the same bytes as before.)
+
+/// The first word of the text of the refusal a module gets when the user
+/// would have to be asked and NOBODY IS THERE TO ASK (a host with no
+/// terminal for what asked: a plugin acting on an event or a timer, or a
+/// terminal that has left). The ONE word for it: the host builds the
+/// refusal with [`no_terminal`], a module reads it with
+/// [`Error::is_no_terminal`]. It is a prefix of the text today, under the
+/// kind [`kind::NEEDS_USER`], and not a kind of its own: a new kind changes
+/// what every built module takes a failure to be, so it waits for the next
+/// change of this contract (gofractally/psibase#2382).
+pub const NO_TERMINAL: &str = "no-terminal";
+
+/// "Nobody is there to be asked", as it travels: `needs-user: no-terminal:
+/// <sentence>`. The HOST's own refusal, never the user's `declined`: nobody
+/// was asked, so nobody said no. It consumes nothing (no question was
+/// shown, nothing was approved or signed, the host keeps no record of it),
+/// and it leaves the request askable: the same call, made again when
+/// somebody is there, is asked. [`Error::needed`] is none for it (it names
+/// no app's view).
+pub fn no_terminal(sentence: impl std::fmt::Display) -> String {
+    failure(kind::NEEDS_USER, format!("{NO_TERMINAL}: {sentence}"))
+}
+
+impl Error {
+    /// Whether this is the host's "nobody is there to be asked"
+    /// ([`no_terminal`]): NOT a decision. A module that gets it marks
+    /// nothing declined and uses nothing up; what it was about to ask stays
+    /// to be asked.
+    ///
+    /// (`inline`, and [`no_terminal`] generic, so that this crate itself is
+    /// compiled to exactly what it was before they were added: a module
+    /// that uses neither is built to the same bytes.)
+    #[inline]
+    pub fn is_no_terminal(&self) -> bool {
+        self.kind() == kind::NEEDS_USER && self.text().split_once(": ").is_some_and(|(first, _)| first == NO_TERMINAL)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,5 +299,33 @@ mod tests {
         assert_eq!(Error::timeout().kind(), kind::UNKNOWN_OUTCOME);
         let chain = Error::new("chain: service 'tokens2' aborted with message: insufficient balance");
         assert_eq!((chain.kind(), chain.text()), (kind::CHAIN, "service 'tokens2' aborted with message: insufficient balance"));
+    }
+
+    #[test]
+    fn nobody_to_ask_is_told_by_one_word_and_is_nothing_else() {
+        // The form on the wire is held here, literally: built modules read it.
+        assert_eq!(NO_TERMINAL, "no-terminal");
+        assert_eq!(no_terminal("nobody is here to be asked: Really?"), "needs-user: no-terminal: nobody is here to be asked: Really?");
+        let nobody = Error::new(no_terminal("nobody is here to be asked: Really?"));
+        assert!(nobody.is_no_terminal());
+        assert_eq!((nobody.kind(), nobody.text()), (kind::NEEDS_USER, "no-terminal: nobody is here to be asked: Really?"));
+        assert!(nobody.needed().is_none(), "it names no app's view");
+        // The user's no, a decision that waits in an app's view, the host's
+        // other failures and a module's own sentence are not it, whatever
+        // words they have in them.
+        for other in [
+            Error::of(kind::DECLINED, "you did not approve the transaction"),
+            Error::of(kind::DECLINED, "no-terminal: said by nobody"),
+            Error::needs_user("tokens2", "tokens2-17", "decide in the wallet"),
+            Error::needs_user("tokens2", "tokens2-17", "no-terminal: a sentence of the plugin's"),
+            Error::of(kind::NEEDS_USER, "no-terminal"),
+            Error::of(kind::NEEDS_USER, "no-terminals: here"),
+            Error::of(kind::HOST, "no-terminal: the key is locked"),
+            Error::new("no-terminal: a module's own sentence"),
+            Error::timeout(),
+        ] {
+            assert!(!other.is_no_terminal(), "{other}");
+        }
+        assert!(Error::needs_user("tokens2", "tokens2-17", "decide in the wallet").needed().is_some());
     }
 }

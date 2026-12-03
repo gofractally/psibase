@@ -485,10 +485,6 @@ pub enum Answer {
     Gone,
 }
 
-/// The first word of the refusal a module gets when the user would have to
-/// be asked and NO TERMINAL is there to ask them (see [`no_terminal`]).
-pub const NO_TERMINAL: &str = "no-terminal";
-
 /// "Nobody is there to be asked": the host's OWN refusal, of the kind
 /// `needs-user`, and never the user's `declined`: nobody was asked, so
 /// nobody said no. It travels as `needs-user: no-terminal: <sentence>`. A
@@ -496,14 +492,17 @@ pub const NO_TERMINAL: &str = "no-terminal";
 /// `needs-user`, which names that app and a request: `Error::needed`) by
 /// that first word; `needed()` is none for it.
 ///
+/// The word and the refusal's form are NOT this file's: they are the one
+/// public constant `psibase_client_plugin::NO_TERMINAL` and the one
+/// builder `psibase_client_plugin::no_terminal`, which a plugin reads with
+/// `Error::is_no_terminal()`. Nothing here spells the word.
+///
 /// It CONSUMES NOTHING: no question was shown, nothing was approved,
 /// nothing was signed, and the host keeps no record of the refusal (the
 /// transaction it was about is forgotten whole, as one the plugin never
 /// submitted). And it LEAVES THE REQUEST ASKABLE: the same call, made
 /// again for a terminal that is there, is asked there.
-pub fn no_terminal(sentence: impl std::fmt::Display) -> String {
-    failure(kind::NEEDS_USER, format!("{NO_TERMINAL}: {sentence}"))
-}
+pub use psibase_client_plugin::{no_terminal, NO_TERMINAL};
 
 struct Sub {
     call: u64,
@@ -2357,7 +2356,7 @@ pub(crate) mod tests {
         the_plugin_asks(&mut driver, &plugin, None, 41);
         assert!(driver.question(1).is_none() && driver.question(2).is_none());
         let why = refusal(&plugin, 41);
-        assert!(why.starts_with("needs-user: no-terminal: ") && why.contains("nobody is here"), "{why}");
+        assert!(as_error(why.clone()).is_no_terminal() && why.contains("nobody is here"), "{why}");
     }
 
     /// What a module makes of a refusal.
@@ -2374,7 +2373,7 @@ pub(crate) mod tests {
         the_plugin_asks(&mut driver, &plugin, None, 41);
         let nobody = as_error(refusal(&plugin, 41));
         assert_eq!(nobody.kind(), kind::NEEDS_USER);
-        assert!(nobody.text().starts_with("no-terminal: ") && nobody.needed().is_none(), "{}", nobody.text());
+        assert!(nobody.is_no_terminal() && nobody.needed().is_none(), "{}", nobody.text());
         assert_eq!(nobody.to_string(), no_terminal("nobody is here to be asked: Really?"));
         // The user's own no, at a terminal: `declined`, and only that is.
         let serving = the_view_asks(&mut driver, &plugin, &one, 1);
@@ -2382,13 +2381,13 @@ pub(crate) mod tests {
         driver.answer(1, Answer::Dismiss);
         let no = as_error(refusal(&plugin, 42));
         assert_eq!(no.kind(), kind::DECLINED);
-        assert!(!no.text().contains(NO_TERMINAL));
+        assert!(!no.is_no_terminal() && !no.text().contains(NO_TERMINAL));
         // A terminal that leaves with a question open did not say no either.
         the_plugin_asks(&mut driver, &plugin, Some(serving), 43);
         assert!(driver.question(1).is_some());
         driver.detach(1);
         let left = as_error(refusal(&plugin, 43));
-        assert!(left.kind() == kind::NEEDS_USER && left.text().starts_with("no-terminal: "), "{}", left.text());
+        assert!(left.kind() == kind::NEEDS_USER && left.is_no_terminal(), "{}", left.text());
     }
 
     /// The plugin of another app, `mall`.
@@ -2447,7 +2446,7 @@ pub(crate) mod tests {
         driver.detach(1);
         the_plugin_submits(&mut driver, &plugin, serving, 51);
         let why = as_error(refusal(&plugin, 51));
-        assert!(why.kind() == kind::NEEDS_USER && why.text().starts_with("no-terminal: "), "{}", why.text());
+        assert!(why.kind() == kind::NEEDS_USER && why.is_no_terminal(), "{}", why.text());
         // Nothing is kept of it: no transaction waits for a word, a key
         // or a tapos; none is open in the broker; no host call of it is
         // open, so the vault cannot be asked to sign for it; the key and
@@ -2462,7 +2461,7 @@ pub(crate) mod tests {
         assert!(!driver.questions_open() && driver.question_since.is_none(), "no question was opened: no wait was paused");
         // The same for a question: refused, and nothing is open.
         the_plugin_asks(&mut driver, &plugin, Some(serving), 52);
-        assert!(refusal(&plugin, 52).starts_with("needs-user: no-terminal: "));
+        assert!(as_error(refusal(&plugin, 52)).is_no_terminal());
         assert!(driver.seats().iter().all(|seat| driver.question(*seat).is_none()));
     }
 
@@ -2473,7 +2472,7 @@ pub(crate) mod tests {
         // A question: nobody's first, then the same for terminal 2's
         // request: asked there, and its answer is the plugin's answer.
         the_plugin_asks(&mut driver, &plugin, None, 41);
-        assert!(refusal(&plugin, 41).starts_with("needs-user: no-terminal: "));
+        assert!(as_error(refusal(&plugin, 41)).is_no_terminal());
         let serving = the_view_asks(&mut driver, &plugin, &two, 2);
         the_plugin_asks(&mut driver, &plugin, Some(serving), 42);
         assert_eq!(driver.question(2).map(|q| q.title.as_str()), Some("Really?"));
@@ -2486,7 +2485,7 @@ pub(crate) mod tests {
         let gone = the_mall_asks_the_shop(&mut driver, &mall, &plugin, 1, 11);
         driver.detach(1);
         the_plugin_submits(&mut driver, &plugin, gone, 51);
-        assert!(refusal(&plugin, 51).starts_with("needs-user: no-terminal: "));
+        assert!(as_error(refusal(&plugin, 51)).is_no_terminal());
         let here = the_mall_asks_the_shop(&mut driver, &mall, &plugin, 2, 12);
         the_plugin_submits(&mut driver, &plugin, here, 52);
         let end = Instant::now() + Duration::from_secs(60);
@@ -2593,7 +2592,7 @@ pub(crate) mod tests {
         the_plugin_asks(&mut driver, &plugin, Some(serving), 51);
         assert!(driver.question(1).is_some());
         driver.detach(1);
-        assert!(refusal(&plugin, 51).starts_with("needs-user: no-terminal: "), "its open question is refused: nobody answered it, and nobody said no");
+        assert!(as_error(refusal(&plugin, 51)).is_no_terminal(), "its open question is refused: nobody answered it, and nobody said no");
         assert!(driver.question(2).is_none());
         assert_eq!(driver.seats(), [2]);
         // What the plugin still asks for that request is nobody's now.
