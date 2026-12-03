@@ -122,6 +122,10 @@ struct State {
     calls: HashMap<u64, (String, String)>,
     /// Host calls that are open: the method by id (for the reply's type).
     host_calls: HashMap<u64, String>,
+    /// The open `present` host calls: whose view, and for which request,
+    /// by id. A host that answers one with an error did not show the view,
+    /// and the presentation is ended for it (`host_reply`).
+    presenting: HashMap<u64, (String, String)>,
 }
 
 #[derive(Default, JsonText)]
@@ -192,7 +196,14 @@ impl State {
         } else if call.method == crate::broker::VOUCH || call.method == crate::broker::UNVOUCH {
             psio::from_pssz::<crate::broker::Vouch>(&call.body).map(|v| psio::to_json(&v)).map_err(|e| e.to_string())
         } else if call.method == crate::broker::PRESENT || call.method == crate::broker::DISMISS {
-            psio::from_pssz::<crate::broker::Presentation>(&call.body).map(|p| psio::to_json(&p)).map_err(|e| e.to_string())
+            psio::from_pssz::<crate::broker::Presentation>(&call.body)
+                .map(|p| {
+                    if call.method == crate::broker::PRESENT && !call.notification {
+                        self.presenting.insert(call.id, (p.app.clone(), p.request.clone()));
+                    }
+                    psio::to_json(&p)
+                })
+                .map_err(|e| e.to_string())
         } else {
             self.host.request_json(&call.method, &call.body).map_err(|e| format!("{e:#}"))
         };
@@ -286,6 +297,10 @@ pub unsafe extern "C" fn start(user: *const u8, user_len: usize, chain: *const u
     broker.set_vouching(true);
     // And it adds plugins itself, in its own time.
     broker.set_host_loads(true);
+    // And it shows an app's view only to the user who is in that app (a
+    // page cannot bring another app's page to the front): a request made
+    // for another app's page is never a presentation here, by any answer.
+    broker.set_presents_own_only(true);
     STATE.with(|state| {
         *state.borrow_mut() = Some(State {
             broker,
@@ -293,6 +308,7 @@ pub unsafe extern "C" fn start(user: *const u8, user_len: usize, chain: *const u
             host: host_schema(),
             calls: HashMap::new(),
             host_calls: HashMap::new(),
+            presenting: HashMap::new(),
         })
     });
 }
@@ -433,7 +449,20 @@ pub unsafe extern "C" fn host_reply(
         if method != psibase_client_plugin::envelope::NEXT {
             state.host_calls.remove(&id);
         }
+        // The host's answer to `present` (of a chain the app's own view
+        // started: no other is ever handed out here, see `start`). An ERROR
+        // says the view was NOT shown: the presentation the broker
+        // recorded when the plugin asked is over BEFORE the plugin hears
+        // so, so that the `needs-user` the plugin answers its caller with
+        // is the caller's answer and is not held for a decision nobody was
+        // shown; one that was parked already is released as it was sent,
+        // and nothing is delivered to the plugin again (what the
+        // terminal's host does natively, rust/clpsi/src/driver.rs, `PRESENT`).
+        let presenting = if method != psibase_client_plugin::envelope::NEXT { state.presenting.remove(&id) } else { None };
         if method == ERROR {
+            if let Some((app, request)) = presenting {
+                state.broker.presentation_undecided(&app, &request);
+            }
             let why = psio::from_json::<String>(&json).unwrap_or(json);
             state.broker.host_fail(id, &why);
             return state.settle(now, Outcome::default());

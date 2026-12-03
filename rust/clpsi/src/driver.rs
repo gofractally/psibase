@@ -805,7 +805,7 @@ impl Driver {
             // terminal, and no later one, has it.
             gone_with_the_terminal(&mut terminal.passphrase, &mut terminal.kept);
             for presentation in terminal.presentations {
-                self.broker.end_presentation(&presentation.app, &presentation.request);
+                self.broker.presentation_undecided(&presentation.app, &presentation.request);
             }
         }
         // Its views, where this process runs them, are over with it.
@@ -1553,8 +1553,11 @@ impl Driver {
                 let Some(seat) = seat else {
                     // Nobody is there to be shown it. The request is on
                     // the plugin's record; the user decides it in that app
-                    // whenever they open it.
-                    self.broker.end_presentation(&presentation.app, &presentation.request);
+                    // whenever they open it. (Never shown: a caller that
+                    // was parked for it already is answered with the
+                    // plugin's refusal as it was; nothing is delivered to
+                    // the plugin a second time.)
+                    self.broker.presentation_undecided(&presentation.app, &presentation.request);
                     return Err(anyhow!(
                         "{}",
                         psibase_client_plugin::Error::needs_user(&presentation.app, &presentation.request, "no view can be shown now")

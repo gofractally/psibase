@@ -39,7 +39,13 @@
 //!   at once. The broker tells the host who asked (the sender and the
 //!   origin it stamped), holds the caller's request, and when the plugin
 //!   says the decision is made (`dismiss`) delivers the original call to
-//!   it once more: its answer then is the caller's answer.
+//!   it once more: its answer then is the caller's answer. A presentation
+//!   the host could not show ends with nothing delivered again
+//!   ([`Broker::presentation_undecided`]): the plugin's `needs-user` is
+//!   the caller's answer. A host that shows a view only to the user who
+//!   is in its app ([`Broker::set_presents_own_only`]: a browser) is never
+//!   given a presentation for a chain another app's view started, and
+//!   nothing is held for one.
 //! - **When the user is asked.** Not for a transaction the signed-in user's
 //!   own view started at its own app's plugin with actions of that app's
 //!   service only: being signed in is the approval. For everything that
@@ -256,6 +262,10 @@ struct Pending {
     call: Option<(String, Vec<u8>)>,
     /// It waits for the decision of this presentation of its callee's.
     parked: Option<String>,
+    /// The callee's `needs-user` refusal it was parked with, as it was
+    /// sent: what its requester is answered with if the presentation ends
+    /// without having been shown ([`Broker::presentation_undecided`]).
+    refusal: Option<Vec<u8>>,
     /// It, or a request made for it, waits for the user: its deadline is
     /// a decision's, and its requester was told so.
     held: bool,
@@ -361,6 +371,9 @@ pub struct Broker {
     fuel_parked: Vec<FuelWait>,
     /// The host keeps a record of who vouched for which app ([`Broker::set_vouching`]).
     vouching: bool,
+    /// The host shows an app's view only for a chain that app's own view
+    /// started ([`Broker::set_presents_own_only`]).
+    presents_own_only: bool,
     /// For an app, the verify services its plugin may name in evidence:
     /// the HOST's word ([`Broker::set_allowed_verifiers`]). No entry: none.
     allowed_verifiers: HashMap<String, Vec<String>>,
@@ -398,6 +411,7 @@ impl Broker {
             host_loads: false,
             fuel_parked: Vec::new(),
             vouching: false,
+            presents_own_only: false,
             allowed_verifiers: HashMap::new(),
             host_lists_verifiers: false,
             verifier_parked: Vec::new(),
@@ -472,6 +486,22 @@ impl Broker {
     /// say so is never handed them (the broker answers the plugin itself).
     pub fn set_vouching(&mut self, keeps: bool) {
         self.vouching = keeps;
+    }
+
+    /// The host cannot bring one app's view to the front while the user is
+    /// in another app's (a browser: that is a navigation, and the user is
+    /// looking at the page that asked). With this set, `present` by a
+    /// plugin serving a chain of requests that ANOTHER app's view started
+    /// (`origin` != the plugin's app) is never a presentation: nothing is
+    /// recorded, the plugin is answered at once that its view was not
+    /// shown, and so its `needs-user` is its caller's answer at once, with
+    /// the request's id, whatever the host answers or fails to answer (the
+    /// host is told, as a notification with nothing to answer, so that it
+    /// can tell open views of that app that a request waits). A chain the
+    /// plugin's own app's view started is presented as ever. Not set (a
+    /// terminal): every `present` is the host's to show.
+    pub fn set_presents_own_only(&mut self, own_only: bool) {
+        self.presents_own_only = own_only;
     }
 
     /// Which verify services `app`'s plugin may name in the evidence of
@@ -696,6 +726,7 @@ impl Broker {
                     let deadline = self.now + PRESENTATION_TIMEOUT_MS;
                     let pending = self.pending.get_mut(&id).unwrap();
                     pending.parked = Some(request);
+                    pending.refusal = Some(body);
                     pending.deadline = deadline;
                     self.hold(id, deadline);
                     return;
@@ -872,6 +903,7 @@ impl Broker {
                         parent: serving,
                         call: None,
                         parked: None,
+                        refusal: None,
                         held: false,
                         redelivered: false,
                     },
@@ -1001,6 +1033,7 @@ impl Broker {
                     parent: serving,
                     call: Some((envelope.method.clone(), envelope.body.clone())),
                     parked: None,
+                    refusal: None,
                     held: false,
                     redelivered: false,
                 },
@@ -1093,10 +1126,24 @@ impl Broker {
                 asker,
                 origin: call.origin.clone(),
             };
-            self.presentations.insert((call.app.clone(), a.request), presentation.clone());
-            // The host shows it, and answers whether it could.
             call.method = PRESENT.to_string();
             call.body = psio::to_pssz(&presentation);
+            if self.presents_own_only && call.origin != call.app {
+                // Another app's view started this, and this host shows a
+                // view only to the user who is in its app: NOT a
+                // presentation. Nothing is recorded, so nothing is ever
+                // held for it, whatever the host says afterwards; the
+                // host has nothing to answer (it may tell that app's open
+                // views that a request waits), and the plugin hears now.
+                let why = format!(
+                    "host: {}'s view is not shown while the user is in {}: the request waits in {}, and the caller is told so with its id",
+                    call.app, call.origin, call.app
+                );
+                self.host_calls.push(HostCall { id: 0, notification: true, ..call });
+                return answer(self, Err(why));
+            }
+            self.presentations.insert((call.app.clone(), a.request), presentation.clone());
+            // The host shows it, and answers whether it could.
             self.host_calls.push(call);
             return;
         }
@@ -1116,9 +1163,11 @@ impl Broker {
         answer(self, Ok(()));
     }
 
-    /// A presentation is over (its plugin said so, or the host could not
-    /// show it): the requests that waited for it are delivered to the
-    /// plugin once more, as they were.
+    /// A presentation is over because its plugin said the decision is made
+    /// (`dismiss`): the requests that waited for it are delivered to the
+    /// plugin once more, as they were, and its answer now is the caller's.
+    /// (Ended by the host with nothing decided:
+    /// [`Broker::presentation_undecided`].)
     pub fn end_presentation(&mut self, app: &str, request: &str) {
         if self.presentations.remove(&(app.to_string(), request.to_string())).is_none() {
             return;
@@ -1147,8 +1196,49 @@ impl Broker {
             }
         }
         again.sort_by_key(|e| e.request);
-        // What was held for it is a request between modules again, with a
-        // request's time from now (unless something else still holds it).
+        self.unhold();
+        for envelope in again {
+            self.hand(app, envelope);
+        }
+    }
+
+    /// A presentation ends WITHOUT A DECISION, by the host's word: the view
+    /// could not be shown, or it was shown and the user left it, or the
+    /// terminal it was shown at is gone. Nobody decided anything, so the
+    /// plugin has nothing new to say and NOTHING is delivered to it a
+    /// second time (its handler has side effects). A request that was
+    /// parked for the presentation is answered to its requester with the
+    /// refusal it was parked with, as the plugin sent it, once. A plugin
+    /// that awaits `present` and hears that the view was not shown has
+    /// nothing parked: its refusal then goes straight through. Harmless
+    /// for a pair that is not open. (Only the plugin's own `dismiss`, which
+    /// says a decision WAS made, has the call delivered once more:
+    /// [`Broker::end_presentation`].)
+    pub fn presentation_undecided(&mut self, app: &str, request: &str) {
+        if self.presentations.remove(&(app.to_string(), request.to_string())).is_none() {
+            return;
+        }
+        let mut released = Vec::new();
+        for (id, pending) in self.pending.iter_mut() {
+            if pending.callee == app && pending.parked.as_deref() == Some(request) {
+                pending.parked = None;
+                // (Never asked again for this request: what comes is its answer.)
+                pending.redelivered = true;
+                released.push((*id, pending.refusal.take().unwrap_or_default()));
+            }
+        }
+        released.sort_by_key(|(id, _)| *id);
+        self.unhold();
+        for (id, refusal) in released {
+            self.reply(app, id, ERROR, refusal);
+        }
+    }
+
+    /// What was held for a presentation that is over is a request between
+    /// modules again, with a request's time from now (unless something
+    /// else still holds it).
+    fn unhold(&mut self) {
+        let now = self.now;
         let mut still = std::collections::HashSet::new();
         for (id, pending) in self.pending.iter() {
             if pending.parked.is_some() {
@@ -1167,9 +1257,6 @@ impl Broker {
                     pending.deadline = now + REQUEST_TIMEOUT_MS;
                 }
             }
-        }
-        for envelope in again {
-            self.hand(app, envelope);
         }
     }
 
@@ -1469,6 +1556,7 @@ impl Broker {
                 parent: Some(wait.call.id),
                 call: None,
                 parked: None,
+                refusal: None,
                 held: false,
                 redelivered: false,
             },
@@ -2806,6 +2894,247 @@ mod tests {
         });
         poke(&mut broker, "profiles");
         assert_eq!(answer_to(&view, 1).method, "error");
+    }
+
+    /// Everything `module` was sent about its request `request`.
+    fn about(module: &Fake, request: u64) -> Vec<String> {
+        module.seen().iter().filter(|e| e.in_reply_to == Some(request)).map(|e| e.method.clone()).collect()
+    }
+    fn refusal(text: &str, to: u64) -> Envelope {
+        Envelope { in_reply_to: Some(to), method: "error".into(), body: psio::to_pssz(&text.to_string()), ..Envelope::default() }
+    }
+    fn dismiss(request: &str) -> Envelope {
+        Envelope { to: "host".into(), method: "dismiss".into(), body: psio::to_pssz(&(request.to_string(),)), ..Envelope::default() }
+    }
+    const NEEDS_R7: &str = "needs-user: profiles r7: decide in Profiles";
+
+    /// tokens2's view asks tokens2, which asks profiles (as [`asked`]),
+    /// and profiles has asked for nothing yet. Returns the request
+    /// profiles serves.
+    fn asking(broker: &mut Broker) -> (Fake, Fake, Fake, u64) {
+        let (view, tokens, profiles) = (Fake::default(), Fake::default(), Fake::default());
+        broker.add_plugin("tokens2", Box::new(tokens.clone()));
+        broker.add_plugin("profiles", Box::new(profiles.clone()));
+        view.send_next(request("tokens2", "profile_of", 1));
+        broker.add_view("tokens2", Box::new(view.clone()));
+        broker.pump();
+        tokens.send_next(Envelope { on_behalf_of: Some(tokens.last().request), ..request("profiles", "profile", 2) });
+        poke(broker, "tokens2");
+        let at_profiles = profiles.last().request;
+        (view, tokens, profiles, at_profiles)
+    }
+    fn present_r7(serving: u64) -> Envelope {
+        host_request("present", 1, psio::to_pssz(&("request".to_string(), "r7".to_string())), serving)
+    }
+    fn delivered(profiles: &Fake) -> usize {
+        profiles.seen().iter().filter(|e| e.method == "profile").count()
+    }
+
+    #[test]
+    fn a_view_the_host_could_not_show_holds_nothing_and_the_refusal_is_the_callers_answer() {
+        // THE DOCUMENTED ORDER: the plugin awaits `present`, hears that the
+        // view was not shown, and only then refuses its caller.
+        let mut broker = Broker::new("bob", "c");
+        let (view, tokens, profiles, at_profiles) = asking(&mut broker);
+        profiles.send_next(present_r7(at_profiles));
+        let calls = poke(&mut broker, "profiles");
+        assert_eq!(calls.iter().map(|c| (c.method.as_str(), c.notification)).collect::<Vec<_>>(), [(PRESENT, false)]);
+        // The host could not show it: the presentation is over, then the plugin hears.
+        broker.presentation_undecided("profiles", "r7");
+        broker.host_fail(calls[0].id, "host: no view can be shown now");
+        poke(&mut broker, "profiles");
+        assert_eq!(answer_to(&profiles, 1).method, "error", "the plugin's present failed");
+        profiles.send_next(refusal(NEEDS_R7, at_profiles));
+        poke(&mut broker, "profiles");
+        // Straight to the caller: nobody was told to wait, nothing was delivered again.
+        assert_eq!(about(&tokens, 2), ["error"]);
+        assert_eq!(psio::from_pssz::<String>(&answer_to(&tokens, 2).body).unwrap(), NEEDS_R7);
+        assert!(about(&view, 1).is_empty(), "the view's own request is not held: {:?}", about(&view, 1));
+        assert_eq!(delivered(&profiles), 1);
+        // The request is decided later, elsewhere: `dismiss` for it is harmless.
+        profiles.send_next(dismiss("r7"));
+        let calls = poke(&mut broker, "profiles");
+        assert_eq!(calls.iter().map(|c| (c.method.as_str(), c.notification)).collect::<Vec<_>>(), [(DISMISS, true)]);
+        assert_eq!(delivered(&profiles), 1, "nothing is delivered again");
+        assert_eq!(about(&tokens, 2), ["error"]);
+    }
+
+    #[test]
+    fn a_refusal_parked_before_the_host_said_it_could_not_show_the_view_is_released_as_it_was_once_and_nothing_is_replayed() {
+        // THE OTHER ORDER: the plugin refuses its caller without waiting
+        // for `present`'s answer ([`asked`]): the refusal is parked, the
+        // chain is told `held`. Then the host says the view was not shown.
+        let (mut broker, view, tokens, profiles, _at_profiles, call) = asked();
+        assert_eq!((about(&tokens, 2), about(&view, 1)), (vec!["held".to_string()], vec!["held".to_string()]));
+        broker.presentation_undecided("profiles", "r7");
+        broker.host_fail(call.id, "host: no view can be shown now");
+        poke(&mut broker, "profiles");
+        // The parked refusal is the caller's answer, as the plugin sent it, once.
+        assert_eq!(about(&tokens, 2), ["held", "error"]);
+        assert_eq!(psio::from_pssz::<String>(&answer_to(&tokens, 2).body).unwrap(), NEEDS_R7);
+        // The plugin's handler did not run a second time.
+        assert_eq!(delivered(&profiles), 1, "the call was delivered once more");
+        // The view's request is a request between modules again, timed from now.
+        broker.expire(REQUEST_TIMEOUT_MS - 1, 0);
+        assert_eq!(about(&view, 1), ["held"]);
+        broker.expire(REQUEST_TIMEOUT_MS + 1, 0);
+        assert_eq!(psio::from_pssz::<String>(&answer_to(&view, 1).body).unwrap(), "timed out");
+        // Said again, or for a pair that was never open: nothing.
+        let before = (tokens.seen().len(), profiles.seen().len(), view.seen().len());
+        broker.presentation_undecided("profiles", "r7");
+        broker.presentation_undecided("profiles", "never");
+        broker.presentation_undecided("nobody", "r7");
+        broker.end_presentation("profiles", "never");
+        broker.end_presentation("nobody", "r7");
+        assert!(broker.pump().is_empty());
+        assert_eq!((tokens.seen().len(), profiles.seen().len(), view.seen().len()), before);
+    }
+
+    #[test]
+    fn a_view_the_host_shows_still_holds_the_caller_until_the_decision_in_either_order() {
+        // Awaited: the host says ok, THEN the plugin refuses: held.
+        let mut broker = Broker::new("bob", "c");
+        let (view, tokens, profiles, at_profiles) = asking(&mut broker);
+        profiles.send_next(present_r7(at_profiles));
+        let calls = poke(&mut broker, "profiles");
+        broker.host_reply(calls[0].id, "ok", vec![]);
+        poke(&mut broker, "profiles");
+        profiles.send_next(refusal(NEEDS_R7, at_profiles));
+        poke(&mut broker, "profiles");
+        assert_eq!((about(&tokens, 2), about(&view, 1)), (vec!["held".to_string()], vec!["held".to_string()]));
+        broker.expire(10 * 60_000, 0);
+        assert_eq!(about(&tokens, 2), ["held"], "nobody timed out while the user decides");
+        // The decision: delivered once more (a decision WAS made: the plugin's answer now is another).
+        broker.set_now(10 * 60_000);
+        profiles.send_next(dismiss("r7"));
+        poke(&mut broker, "profiles");
+        assert_eq!(delivered(&profiles), 2);
+        profiles.send_next(Envelope { in_reply_to: Some(at_profiles), method: "ok".into(), body: vec![42], ..Envelope::default() });
+        poke(&mut broker, "profiles");
+        assert_eq!(answer_to(&tokens, 2).body, [42]);
+    }
+
+    /// shop's view asks shop's plugin, which asks tokens2's (a payment):
+    /// a chain that ANOTHER app's view started. Returns what tokens2 serves.
+    fn across(broker: &mut Broker) -> (Fake, Fake, Fake, u64) {
+        let (shop_view, shop, tokens) = (Fake::default(), Fake::default(), Fake::default());
+        broker.add_plugin("shop", Box::new(shop.clone()));
+        broker.add_plugin("tokens2", Box::new(tokens.clone()));
+        shop_view.send_next(request("shop", "buy", 1));
+        broker.add_view("shop", Box::new(shop_view.clone()));
+        broker.pump();
+        shop.send_next(Envelope { on_behalf_of: Some(shop.last().request), ..request("tokens2", "request_payment", 2) });
+        poke(broker, "shop");
+        let at_tokens = tokens.last().request;
+        (shop_view, shop, tokens, at_tokens)
+    }
+    const NEEDS_R9: &str = "needs-user: tokens2 r9: shop asks a payment";
+    fn present_r9(serving: u64) -> Envelope {
+        host_request("present", 1, psio::to_pssz(&("request".to_string(), "r9".to_string())), serving)
+    }
+
+    #[test]
+    fn a_host_that_shows_own_views_only_is_never_given_a_presentation_for_another_apps_chain_and_no_answer_of_its_can_hold_the_asker() {
+        // Each order of the plugin's two messages, and every answer a host
+        // could give (or none): the asker has the refusal with the id at
+        // once, nobody is told to wait, nothing is delivered again.
+        for refuses_first in [false, true] {
+            for host_says in ["nothing", "ok", "error", "next", "garbage", "ok-twice", "to-every-id"] {
+                let case = format!("refuses first: {refuses_first}; the host says {host_says}");
+                let mut broker = Broker::new("bob", "c");
+                broker.set_presents_own_only(true);
+                let (shop_view, shop, tokens, at_tokens) = across(&mut broker);
+                tokens.send_next(present_r9(at_tokens));
+                if refuses_first {
+                    tokens.send_next(refusal(NEEDS_R9, at_tokens));
+                }
+                let calls = poke(&mut broker, "tokens2");
+                // The host is TOLD (to tell open views of tokens2 that a request waits): nothing to answer.
+                assert_eq!(calls.len(), 1, "{case}");
+                let told = &calls[0];
+                assert_eq!((told.method.as_str(), told.id, told.notification, told.app.as_str(), told.origin.as_str()), (PRESENT, 0, true, "tokens2", "shop"), "{case}");
+                assert_eq!(
+                    psio::from_pssz::<Presentation>(&told.body).unwrap(),
+                    Presentation { app: "tokens2".into(), route: "request".into(), request: "r9".into(), asker: "shop".into(), origin: "shop".into() },
+                    "{case}: who asked is the broker's own record"
+                );
+                // The plugin heard at once that its view was not shown.
+                let heard = answer_to(&tokens, 1);
+                assert_eq!(heard.method, "error", "{case}");
+                assert!(psio::from_pssz::<String>(&heard.body).unwrap().starts_with("host: "), "{case}");
+                // Whatever the host now says, to that call or to any number.
+                match host_says {
+                    "ok" => broker.host_reply(told.id, "ok", vec![]),
+                    "error" => broker.host_fail(told.id, "host: no"),
+                    "next" => broker.host_reply(told.id, "next", vec![1, 2, 3]),
+                    "garbage" => broker.host_reply(told.id, "present", vec![0xff; 40]),
+                    "ok-twice" => {
+                        broker.host_reply(told.id, "ok", vec![]);
+                        broker.host_reply(told.id, "ok", vec![]);
+                    }
+                    "to-every-id" => {
+                        for id in 0..64 {
+                            if id != at_tokens && id != 1 && id != 2 {
+                                broker.host_reply(id, "ok", vec![]);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                poke(&mut broker, "tokens2");
+                if !refuses_first {
+                    tokens.send_next(refusal(NEEDS_R9, at_tokens));
+                    poke(&mut broker, "tokens2");
+                }
+                assert_eq!(about(&shop, 2), ["error"], "{case}: the asker is answered, and was never told to wait");
+                assert_eq!(psio::from_pssz::<String>(&answer_to(&shop, 2).body).unwrap(), NEEDS_R9, "{case}");
+                assert!(about(&shop_view, 1).is_empty(), "{case}: the page's own call is not held: {:?}", about(&shop_view, 1));
+                assert_eq!(tokens.seen().iter().filter(|e| e.method == "request_payment").count(), 1, "{case}: delivered again");
+                // No time of a decision anywhere: the page's call has a request's time, no more.
+                broker.expire(REQUEST_TIMEOUT_MS + 1, 0);
+                assert_eq!(psio::from_pssz::<String>(&answer_to(&shop_view, 1).body).unwrap(), "timed out", "{case}");
+                // The user decides later in tokens2's own page: its `dismiss` is harmless.
+                tokens.send_next(dismiss("r9"));
+                let calls = poke(&mut broker, "tokens2");
+                assert_eq!(calls.iter().map(|c| (c.method.as_str(), c.notification)).collect::<Vec<_>>(), [(DISMISS, true)], "{case}");
+                assert_eq!(tokens.seen().iter().filter(|e| e.method == "request_payment").count(), 1, "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_host_that_shows_own_views_only_still_presents_for_a_chain_the_apps_own_view_started_and_a_terminal_presents_across_apps() {
+        // The app's own view started it (origin == the plugin's app): a real presentation, held until dismiss.
+        let mut broker = Broker::new("bob", "c");
+        broker.set_presents_own_only(true);
+        let (view, tokens) = (Fake::default(), Fake::default());
+        broker.add_plugin("tokens2", Box::new(tokens.clone()));
+        view.send_next(request("tokens2", "withdraw", 1));
+        broker.add_view("tokens2", Box::new(view.clone()));
+        broker.pump();
+        let at_tokens = tokens.last().request;
+        tokens.send_next(present_r9(at_tokens));
+        let calls = poke(&mut broker, "tokens2");
+        assert_eq!((calls[0].method.as_str(), calls[0].notification, calls[0].origin.as_str()), (PRESENT, false, "tokens2"));
+        broker.host_reply(calls[0].id, "ok", vec![]);
+        poke(&mut broker, "tokens2");
+        tokens.send_next(refusal("needs-user: tokens2 r9: decide", at_tokens));
+        poke(&mut broker, "tokens2");
+        assert_eq!(about(&view, 1), ["held"]);
+        broker.expire(10 * 60_000, 0);
+        assert_eq!(about(&view, 1), ["held"]);
+        tokens.send_next(dismiss("r9"));
+        poke(&mut broker, "tokens2");
+        assert_eq!(tokens.seen().iter().filter(|e| e.method == "withdraw").count(), 2, "decided: delivered once more");
+
+        // A host that did not say so (a terminal brings the view to the front): across apps it is a presentation, held.
+        let mut broker = Broker::new("bob", "c");
+        let (shop_view, shop, tokens, at_tokens) = across(&mut broker);
+        tokens.send_next(present_r9(at_tokens));
+        tokens.send_next(refusal(NEEDS_R9, at_tokens));
+        let calls = poke(&mut broker, "tokens2");
+        assert_eq!((calls[0].method.as_str(), calls[0].notification), (PRESENT, false));
+        assert_eq!((about(&shop, 2), about(&shop_view, 1)), (vec!["held".to_string()], vec!["held".to_string()]));
     }
 
     #[test]
