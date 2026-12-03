@@ -2,15 +2,17 @@ import { describe, expect, it } from "vitest";
 
 import {
     type Asking,
+    type Words,
     approveLabel,
-    askText,
+    askWords,
     asker,
     backAddress,
     balanceText,
-    historyText,
-    meaningText,
+    historyWords,
+    meaningWords,
     minutesLeft,
-    placeText,
+    placeWords,
+    plain,
     requestId,
     requestUser,
     screenFor,
@@ -20,6 +22,9 @@ import {
 } from "./ask";
 
 const HOST = "tokens2.psibase.localhost:8080";
+/** A sentence's words as the text a person reads, each account name with its mark. */
+const said = <A extends unknown[]>(words: (...args: A) => Words, ...args: A) =>
+    plain(words(...args));
 const hex = (text: string) =>
     [...text]
         .map((c) => c.charCodeAt(0).toString(16).padStart(2, "0"))
@@ -191,33 +196,47 @@ describe("who is asking", () => {
     });
 
     it("is on the button with the amount", () => {
-        expect(approveLabel(deposit())).toBe("Approve 5.0000 PSI for exchange");
+        expect(approveLabel(deposit())).toBe(
+            "Approve 5.0000 PSI for @exchange",
+        );
     });
 });
 
 describe("what is asked, in words", () => {
     it("says where the funds are and where they go, for the user", () => {
-        expect(askText(deposit(), "alice")).toBe(
-            "Move 5.0000 PSI from your balance to your account at exchange.",
+        expect(said(askWords, deposit(), "alice")).toBe(
+            "Move 5.0000 PSI from your balance to your account at @exchange.",
         );
-        expect(meaningText(deposit(), "alice")).toBe(
-            "It stays yours: exchange holds it for you, under exchange's rules for giving it back.",
+        expect(said(meaningWords, deposit(), "alice")).toBe(
+            "It stays yours: @exchange holds it for you and gives it back under its own rules.",
         );
+        // The names are marked as names, for the page to show them as such.
+        expect(askWords(deposit(), "alice")).toEqual([
+            "Move 5.0000 PSI from ",
+            "your balance",
+            " to ",
+            "your account at ",
+            { account: "exchange" },
+            ".",
+        ]);
     });
 
     it("says when the funds become somebody else's", () => {
         const pay = deposit({
             to: { trustee: "shop", beneficiary: "shop", kind: 0, tag: "" },
         });
-        expect(askText(pay, "alice")).toBe(
-            "Move 5.0000 PSI from your balance to shop.",
+        expect(said(askWords, pay, "alice")).toBe(
+            "Move 5.0000 PSI from your balance to @shop.",
         );
-        expect(meaningText(pay, "alice")).toBe("It becomes shop's.");
+        // Never a name in the possessive: the sentence is turned.
+        expect(said(meaningWords, pay, "alice")).toBe("@shop will own it.");
         const held = deposit({
             to: { trustee: "exchange", beneficiary: "bob", kind: 16, tag: "" },
         });
-        expect(placeText(held.to!, "alice")).toBe("bob's account at exchange");
-        expect(meaningText(held, "alice")).toBe("It becomes bob's.");
+        expect(said(placeWords, held.to!, "alice")).toBe(
+            "the account @exchange holds for @bob",
+        );
+        expect(said(meaningWords, held, "alice")).toBe("@bob will own it.");
     });
 
     it("names the user's own accounts by the name kept in the tag", () => {
@@ -227,14 +246,16 @@ describe("what is asked, in words", () => {
             kind: 16,
             tag: hex("savings"),
         };
-        expect(placeText(savings, "alice")).toBe("your account “savings”");
+        expect(said(placeWords, savings, "alice")).toBe(
+            "your account “savings”",
+        );
         const move = deposit({ to: savings });
-        expect(askText(move, "alice")).toBe(
+        expect(said(askWords, move, "alice")).toBe(
             "Move 5.0000 PSI from your balance to your account “savings”.",
         );
-        expect(meaningText(move, "alice")).toBe("It stays yours.");
+        expect(said(meaningWords, move, "alice")).toBe("It stays yours.");
         const unnamed = { ...savings, tag: "00ff".padEnd(32, "0") };
-        expect(placeText(unnamed, "alice")).toBe("an account of yours");
+        expect(said(placeWords, unnamed, "alice")).toBe("an account of yours");
     });
 });
 
@@ -258,22 +279,26 @@ describe("a name kept in a tag", () => {
 
 describe("what the user approved before", () => {
     it("is said from the plugin's record alone", () => {
-        expect(historyText(deposit())).toBe(
-            "You have not approved anything for exchange on this device before.",
+        expect(plain(historyWords(deposit()))).toBe(
+            "You have not approved anything for @exchange on this device before.",
         );
         // Midday UTC: the same day in whichever time zone the test runs.
         const before = deposit({
             first_time: false,
             first_approved: Date.UTC(2026, 11, 2, 12) / 1000,
         });
-        expect(historyText(before, "en-GB")).toBe(
-            "You first approved exchange here on 2 December 2026.",
+        expect(plain(historyWords(before, "en-GB"))).toBe(
+            "You first approved @exchange here on 2 December 2026.",
         );
         // No date is no claim.
         expect(
-            historyText(deposit({ first_time: false, first_approved: null })),
+            plain(
+                historyWords(
+                    deposit({ first_time: false, first_approved: null }),
+                ),
+            ),
         ).toBe(
-            "You have not approved anything for exchange on this device before.",
+            "You have not approved anything for @exchange on this device before.",
         );
     });
 });

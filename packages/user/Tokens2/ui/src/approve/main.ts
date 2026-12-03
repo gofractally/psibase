@@ -13,13 +13,14 @@ import {
 import {
     type Asking,
     type Screen,
+    type Words,
     approveLabel,
-    askText,
+    askWords,
     asker,
     backAddress,
     balanceText,
-    historyText,
-    meaningText,
+    historyWords,
+    meaningWords,
     minutesLeft,
     requestId,
     requestUser,
@@ -70,12 +71,36 @@ const host = window.location.host;
 
 const $ = <T extends HTMLElement>(name: string) =>
     document.getElementById(name) as T;
-const show = (name: string, text?: string) => {
-    const element = $(name);
-    element.hidden = text === undefined || text === "";
-    element.textContent = text ?? "";
-};
 const why = (e: unknown) => (e as Error)?.message ?? String(e);
+
+/**
+ * An account name as the page shows one: the `@` mark and the one style
+ * every account name has, whole and never broken across lines. Only for
+ * names the program writes; what a user or an app wrote (a memo) is text.
+ */
+const accountName = (account: string): HTMLElement => {
+    const made = document.createElement("span");
+    made.className = "account-name";
+    made.dataset.account = account;
+    made.textContent = `@${account}`;
+    return made;
+};
+const acct = (account: string) => ({ account });
+
+/** Writes a sentence into an element, each account name as a name. */
+const put = (element: HTMLElement, words: Words) => {
+    element.replaceChildren(
+        ...words.map((word) =>
+            typeof word === "string" ? word : accountName(word.account),
+        ),
+    );
+};
+/** The same, hiding the element when there is nothing to say. */
+const show = (name: string, words?: Words) => {
+    const element = $(name);
+    element.hidden = !words || words.length === 0;
+    put(element, words ?? []);
+};
 
 let state: ClientPluginState = plugin.state();
 let asked: Asking | null = null;
@@ -91,16 +116,16 @@ const only = (section: "wait" | "decide" | "other") => {
 
 /** A screen with a title, a few words and at most two ways on. */
 const other = (
-    title: string,
-    text: string,
+    title: Words,
+    text: Words,
     act?: { label: string; run: () => void },
     link?: { label: string; href: string },
-    note = "",
+    note: Words = [],
 ) => {
     only("other");
-    $("other-title").textContent = title;
-    $("other-text").textContent = text;
-    $("other-note").textContent = note;
+    put($("other-title"), title);
+    put($("other-text"), text);
+    put($("other-note"), note);
     const button = $<HTMLButtonElement>("other-act");
     button.hidden = !act;
     if (act) {
@@ -121,24 +146,29 @@ const walletLink = { label: "Open the wallet", href: "/" };
 const drawDecide = (ask: Asking) => {
     only("decide");
     const me = state.user;
-    $("asker").textContent = asker(ask);
+    put($("asker"), [acct(asker(ask))]);
     const via = sender(ask);
     show(
         "through",
-        via ? `The request reached the wallet through ${via}.` : undefined,
+        via ? ["The request reached the wallet through ", acct(via), "."] : [],
     );
-    $("asks").textContent = askText(ask, me);
-    $("meaning").textContent = meaningText(ask, me);
-    show("memo", ask.memo ? `It says: “${ask.memo}”` : undefined);
+    put($("asks"), askWords(ask, me));
+    put($("meaning"), meaningWords(ask, me));
+    // A memo is what the asking app wrote: shown as it is, never as a name.
+    show("memo", ask.memo ? [`It says: “${ask.memo}”`] : []);
     const left = balanceText(ask, me, have.balance, have.precision);
-    show("left", left?.text);
+    show("left", left ? [left.text] : []);
     $("left").className = left && !left.enough ? "bad" : "";
-    $("history").textContent = historyText(ask);
+    put($("history"), historyWords(ask));
     show(
         "caution",
         CAUTION_ON_FIRST_APPROVAL && ask.first_time
-            ? `Read the name before you approve: ${asker(ask)}. Anyone can make an account with a name close to one you know.`
-            : undefined,
+            ? [
+                  "Read the name before you approve: ",
+                  acct(asker(ask)),
+                  ". Anyone can make an account with a name close to one you know.",
+              ]
+            : [],
     );
     const approve = $<HTMLButtonElement>("approve");
     approve.textContent = approveLabel(ask);
@@ -157,36 +187,36 @@ const drawOver = (
     ask: Asking,
     how: "allowed" | "declined" | "expired" | "overtaken",
 ) => {
-    const name = asker(ask);
+    const app = asker(ask);
     const back = backAddress(ask, host);
     const backLink = {
-        label: `Back to ${name}`,
-        href: back ?? siteOf(name, host),
+        label: `Back to @${app}`,
+        href: back ?? siteOf(app, host),
     };
     if (how === "allowed")
         return other(
-            "You approved this",
-            `${askText(ask, state.user)}`,
+            ["You approved this"],
+            askWords(ask, state.user),
             undefined,
             backLink,
         );
     if (how === "declined")
         return other(
-            "You declined this",
-            `Nothing was moved. ${name} was told.`,
+            ["You declined this"],
+            ["Nothing was moved. ", acct(app), " was told."],
             undefined,
             backLink,
         );
     if (how === "expired")
         return other(
-            "This request has expired",
-            `Nothing was moved. Go back to ${name} and ask again.`,
+            ["This request has expired"],
+            ["Nothing was moved. Go back to ", acct(app), " and ask again."],
             undefined,
             backLink,
         );
     return other(
-        "This request was withdrawn",
-        `${name} took it back. Nothing was moved.`,
+        ["This request was withdrawn"],
+        [acct(app), " took it back. Nothing was moved."],
         undefined,
         backLink,
     );
@@ -202,47 +232,61 @@ const draw = (screen: Screen) => {
             // Nothing of the request is shown, and nothing is decided, under
             // another account. A switch is the user's own press.
             const { askedOf, openAs } = screen;
-            const openNow = openAs
-                ? `The wallet is open as ${openAs}.`
-                : "The wallet is not open as anybody.";
+            const openNow: Words = openAs
+                ? ["The wallet is open as ", acct(openAs), "."]
+                : ["The wallet is not open as anybody."];
             // An account this device does not know as the wallet's is not
             // named from a link: the user picks in the ordinary chooser.
             if (!askedOf)
                 return other(
-                    "This request was made as another account",
-                    `${openNow} Open the wallet as the account you were using in the app that sent you.`,
+                    ["This request was made as another account"],
+                    [
+                        ...openNow,
+                        " Open the wallet as the account you were using in the app that sent you.",
+                    ],
                     {
                         label: "Choose the account",
                         run: () => window.location.assign(signInUrls.connect()),
                     },
                     undefined,
-                    "The wallet stays open as that account afterwards, in every tab.",
+                    [
+                        "The wallet stays open as that account afterwards, in every tab.",
+                    ],
                 );
             return other(
-                `This request was made as ${askedOf}`,
+                ["This request was made as ", acct(askedOf)],
                 openNow,
                 {
                     label: openAs
-                        ? `Switch the wallet to ${askedOf}`
-                        : `Open the wallet as ${askedOf}`,
+                        ? `Switch the wallet to @${askedOf}`
+                        : `Open the wallet as @${askedOf}`,
                     run: () =>
                         window.location.assign(signInUrls.switchTo(askedOf)),
                 },
                 undefined,
-                `The wallet stays open as ${askedOf} afterwards, in every tab.`,
+                [
+                    "The wallet stays open as ",
+                    acct(askedOf),
+                    " afterwards, in every tab.",
+                ],
             );
         }
         case "unsupported":
             return other(
-                "This request cannot be shown here",
-                `${screen.app} asked the wallet for something this page does not know how to show. Nothing was approved.`,
+                ["This request cannot be shown here"],
+                [
+                    acct(screen.app),
+                    " asked the wallet for something this page does not know how to show. Nothing was approved.",
+                ],
                 undefined,
                 walletLink,
             );
         case "unknown":
             return other(
-                "This request is not known here",
-                "It may have been decided already, have expired, or have been made in another browser or on another device. Go back to the app that sent you and ask again.",
+                ["This request is not known here"],
+                [
+                    "It may have been decided already, have expired, or have been made in another browser or on another device. Go back to the app that sent you and ask again.",
+                ],
                 undefined,
                 walletLink,
             );
@@ -250,12 +294,10 @@ const draw = (screen: Screen) => {
 };
 
 const drawWho = () => {
-    $("who").textContent =
-        state.status === "starting"
-            ? "Connecting"
-            : state.user
-              ? `@${state.user}`
-              : "Not signed in";
+    const who = $("who");
+    if (state.status === "starting") who.textContent = "Connecting";
+    else if (state.user) put(who, [acct(state.user)]);
+    else who.textContent = "Not signed in";
 };
 
 // -------------------------------------------------------------- reading
@@ -304,8 +346,8 @@ const read = async () => {
         if (mine !== reading) return;
         // No answer is not "no such request": say what happened and offer to ask again.
         return other(
-            "The request could not be read",
-            why(e),
+            ["The request could not be read"],
+            [why(e)],
             { label: "Try again", run: () => void read() },
             walletLink,
         );
