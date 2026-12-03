@@ -3,6 +3,7 @@
 from predicates import *
 from test_psibase import TestPackage, make_package_repository
 import testutil
+from services import Transact
 import json
 import base64
 import hashlib
@@ -296,7 +297,7 @@ class TestSites(unittest.TestCase):
     @testutil.psinode_test
     def test_settings_store(self, cluster):
         a = cluster.complete(*testutil.generate_names(1))[0]
-        a.boot(packages=['Minimal', 'Explorer', 'Sites', 'AuthSig'])
+        a.boot(packages=['Minimal', 'Explorer', 'Sites', 'TokenUsers'])
         apps = TestPackage('Apps', '1.0.0').depends('Sites')
         apps.service('foo', data={'index.html': 'foo home'})
         apps.service('bar', data={'index.html': 'bar home'})
