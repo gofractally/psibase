@@ -4,7 +4,8 @@ import { describe, expect, it } from "vitest";
 
 import { fromHex, toHex } from "./host";
 import fixture from "./transaction.fixture.json";
-import { NO_ARGUMENTS, accountNumber, actionsOf, methodNumber, packSignedTransaction, packTransaction, transactionOfSigned, transferOf } from "./transaction";
+import * as psio from "../../../../../../external/psio/js/src/index";
+import { NO_ARGUMENTS, accountNumber, actionsOf, methodNumber, packSignedTransaction, packTransaction, signedOf, transactionOfSigned, transferOf } from "./transaction";
 
 const n = (name: string) => accountNumber(name)!;
 
@@ -45,6 +46,53 @@ describe("a packed transaction", () => {
         expect(() => actionsOf(new Uint8Array(0))).toThrow();
         expect(() => actionsOf(fromHex(fixture.signed))).toThrow();
         expect(() => transactionOfSigned(tx)).toThrow();
+    });
+    it("a signed transaction is refused when it carries SUBJECTIVE DATA, whatever it holds (even an empty list)", () => {
+        const tx = fromHex(fixture.tx);
+        const proofs = [Uint8Array.of(0xcc, 0xdd)];
+        // The same record as transaction.ts reads, written here with the member this host never packs.
+        const Written = psio.record("SignedTransaction", { transaction: psio.bytes, proofs: psio.list(psio.bytes), subjectiveData: psio.optional(psio.list(psio.bytes)) });
+        // (Absent: the very bytes `packSignedTransaction` gives, and they are read.)
+        expect(toHex(Written.encodeChecked({ transaction: tx, proofs, subjectiveData: null }))).toBe(fixture.signed);
+        expect(signedOf(fromHex(fixture.signed)).proofs).toEqual(proofs);
+        for (const subjectiveData of [[Uint8Array.of(7)], [new Uint8Array(0)], []]) {
+            const bytes = Written.encodeChecked({ transaction: tx, proofs, subjectiveData });
+            expect(() => signedOf(bytes)).toThrow("a signed transaction with subjective data");
+            expect(() => transactionOfSigned(bytes)).toThrow("a signed transaction with subjective data");
+        }
+    });
+    it("a signed transaction is refused when its OUTER RECORD is not in its one form: a slot for the absent member, an unknown member, spare bytes", () => {
+        // The canonical bytes: [u32 the fixed part's size = 8][offset of the transaction][offset of the proofs][the two members].
+        const signed = fromHex(fixture.signed);
+        const u32 = (v: number) => {
+            const out = new Uint8Array(4);
+            new DataView(out.buffer).setUint32(0, v, true);
+            return out;
+        };
+        const at = (offset: number) => new DataView(signed.buffer, signed.byteOffset).getUint32(offset, true);
+        const cat = (...parts: Uint8Array[]) => Uint8Array.from(parts.flatMap((part) => [...part]));
+        const members = signed.subarray(12);
+        expect(at(0)).toBe(8);
+        const end = (fixed: number) => fixed + members.length;
+        const notOne: [string, Uint8Array][] = [
+            // A third slot that says "absent" in each way a writer might: the trailing absent member is never written.
+            ["a slot for the absent member, zero", cat(u32(12), u32(at(4) + 4), u32(at(8) + 4), u32(0), members)],
+            ["a slot for the absent member, one", cat(u32(12), u32(at(4) + 4), u32(at(8) + 4), u32(1), members)],
+            ["a slot for the absent member, at the end", cat(u32(12), u32(at(4) + 4), u32(at(8) + 4), u32(end(12)), members)],
+            ["a slot for the absent member, a zero byte", cat(u32(12), u32(at(4) + 4), u32(at(8) + 4), u32(end(12)), members, Uint8Array.of(0))],
+            // A member this reader does not know, after an absent one.
+            ["an unknown member, empty", cat(u32(16), u32(at(4) + 8), u32(at(8) + 8), u32(end(16)), u32(end(16)), members)],
+            ["an unknown member, with bytes", cat(u32(16), u32(at(4) + 8), u32(at(8) + 8), u32(end(16)), u32(end(16)), members, Uint8Array.of(0xbe, 0xef))],
+            // Bytes between the fixed part and the first member.
+            ["spare bytes before the members", cat(u32(8), u32(at(4) + 4), u32(at(8) + 4), u32(0xdeadbeef), members)],
+        ];
+        for (const [what, bytes] of notOne) expect(() => signedOf(bytes), what).toThrow(/not a packed signed transaction/);
+        // (Bytes after the last member are not spare: the last member ends where the bytes end, so they are
+        // another proof list, and what is read is what is there. The door compares it with what was checked.)
+        expect(signedOf(cat(signed, Uint8Array.of(0))).proofs).not.toEqual(signedOf(signed).proofs);
+        // And bytes between the two members are the transaction's own, which is read strictly in its turn.
+        const inside = cat(u32(8), u32(at(4)), u32(at(8) + 2), signed.subarray(12, 4 + at(8)), Uint8Array.of(0xee, 0xee), signed.subarray(4 + at(8)));
+        expect(toHex(signedOf(inside).transaction)).toBe(fixture.tx + "eeee");
     });
     it("no arguments are the one byte the Rust side packs", () => {
         expect(toHex(NO_ARGUMENTS)).toBe(fixture.unit);
