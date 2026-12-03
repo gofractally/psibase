@@ -77,15 +77,21 @@ fn runtimes() -> Result<&'static Runtimes<NativeFunctions>> {
 
 /// C++ `WasmCache`: compiled modules in memory (an LRU keyed by code hash,
 /// VM options and code version), over the artifact store if there is one.
+///
+/// A handle, as in the C++ (`WasmCache` holds a `shared_ptr` to its
+/// implementation): a clone is the same cache. A node has one system
+/// context and never clones it; `psitest` gives every chain of a test
+/// process the same cache (`state.shared_wasm_cache`).
+#[derive(Clone)]
 pub struct WasmCache {
-    cache: ModuleCache<'static, NativeFunctions>,
+    cache: std::rc::Rc<ModuleCache<'static, NativeFunctions>>,
 }
 
 impl WasmCache {
     /// `size`: the number of modules kept in memory (the C++ node uses 128).
     pub fn new(size: usize, artifacts: Option<ArtifactCache>) -> Result<WasmCache> {
         Ok(WasmCache {
-            cache: ModuleCache::new(runtimes()?, size, artifacts),
+            cache: std::rc::Rc::new(ModuleCache::new(runtimes()?, size, artifacts)),
         })
     }
     pub fn get(&self, key: &CodeKey) -> Option<Compiled> {

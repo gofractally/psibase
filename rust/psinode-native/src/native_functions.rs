@@ -862,21 +862,33 @@ fn check_sockets(host: &NativeFunctions, db_mode: &DbMode, action: &str) -> Resu
 }
 
 /// `filesOf`: the files of a node-local service.
-fn files_of(host: &NativeFunctions, db_mode: &DbMode) -> Result<()> {
+fn files_of(host: &NativeFunctions, db_mode: &DbMode) -> Result<Rc<crate::file_store::FileStore>> {
     check(
         db_mode.is_subjective,
         "Files are only available during subjective execution",
     )?;
     check(host.is_local(), "Service is not allowed to keep files")?;
-    // FileStore is plan T29.
-    Err(Error::msg("This node has no file store"))
+    host.tc()
+        .block_context
+        .system_context
+        .files
+        .borrow()
+        .clone()
+        .ok_or_else(|| Error::msg("This node has no file store"))
 }
 
-/// `indexerOf`: the history indexer is plan T27; this is never its thread.
-fn indexer_of(host: &NativeFunctions) -> Result<()> {
+/// `indexerOf`: the indexer the calling service runs for, if this is the
+/// context the indexer's service runs in (`event_indexer.rs`).
+fn indexer_of(host: &NativeFunctions) -> Result<Rc<crate::event_indexer::IndexerPort>> {
     check(host.is_privileged(), "Service is not allowed to index events")?;
     check(host.is_local(), "Service is not allowed to index events")?;
-    Err(Error::msg("Events are indexed on the indexer's thread only"))
+    host.tc()
+        .block_context
+        .system_context
+        .indexer_port
+        .borrow()
+        .clone()
+        .ok_or_else(|| Error::msg("Events are indexed on the indexer's thread only"))
 }
 
 fn random_bytes(dest: &mut [u8]) -> Result<()> {
@@ -1342,39 +1354,65 @@ impl Host for NativeFunctions {
             .emit_event(host.code.codeNum, kind, event, &tc.event_start)?)
     }
 
-    fn file_append(cx: &mut HostContext<'_, Self>, _name: Span, _data: Span) -> HostResult<i32> {
+    fn file_append(cx: &mut HostContext<'_, Self>, name: Span, data: Span) -> HostResult<i32> {
         let tc = tc_of(cx);
-        files_of(cx.host(), &db_mode_of(&tc))?;
-        Ok(-1)
+        let (memory, host) = cx.memory_and_host();
+        let files = files_of(host, &db_mode_of(&tc))?;
+        let appended = files.append(host.code.codeNum, memory.slice(name)?, memory.slice(data)?);
+        Ok(if appended.is_some() { 0 } else { -1 })
     }
 
-    fn file_commit(cx: &mut HostContext<'_, Self>, _pending: Span, _name: Span) -> HostResult<i32> {
+    fn file_commit(cx: &mut HostContext<'_, Self>, pending: Span, name: Span) -> HostResult<i32> {
         let tc = tc_of(cx);
-        files_of(cx.host(), &db_mode_of(&tc))?;
-        Ok(-1)
+        let (memory, host) = cx.memory_and_host();
+        let files = files_of(host, &db_mode_of(&tc))?;
+        let done = files.commit(host.code.codeNum, memory.slice(pending)?, memory.slice(name)?);
+        Ok(if done { 0 } else { -1 })
     }
 
-    fn file_remove(cx: &mut HostContext<'_, Self>, _name: Span, _pending: u32) -> HostResult<i32> {
+    fn file_remove(cx: &mut HostContext<'_, Self>, name: Span, pending: u32) -> HostResult<i32> {
         let tc = tc_of(cx);
-        files_of(cx.host(), &db_mode_of(&tc))?;
-        Ok(-1)
+        let (memory, host) = cx.memory_and_host();
+        let files = files_of(host, &db_mode_of(&tc))?;
+        let done = files.remove(host.code.codeNum, memory.slice(name)?, pending != 0);
+        Ok(if done { 0 } else { -1 })
     }
 
-    fn file_size(cx: &mut HostContext<'_, Self>, _name: Span, _pending: u32) -> HostResult<u32> {
+    /// The size as 8 bytes, little-endian, in the result buffer.
+    fn file_size(cx: &mut HostContext<'_, Self>, name: Span, pending: u32) -> HostResult<u32> {
         let tc = tc_of(cx);
-        files_of(cx.host(), &db_mode_of(&tc))?;
-        Ok(cx.host_mut().clear_result())
+        let (memory, host) = cx.memory_and_host();
+        let files = files_of(host, &db_mode_of(&tc))?;
+        Ok(
+            match files.size(host.code.codeNum, memory.slice(name)?, pending != 0) {
+                Some(size) => host.set_result(size.to_le_bytes().to_vec()),
+                None => host.clear_result(),
+            },
+        )
     }
 
     fn file_read(
         cx: &mut HostContext<'_, Self>,
-        _name: Span,
-        _offset: u64,
-        _length: u32,
+        name: Span,
+        offset: u64,
+        length: u32,
     ) -> HostResult<u32> {
+        // What one call returns is bounded like any other value a service
+        // reads.
+        const MAX_READ: u32 = 8 * 1024 * 1024;
         let tc = tc_of(cx);
-        files_of(cx.host(), &db_mode_of(&tc))?;
-        Ok(cx.host_mut().clear_result())
+        let (memory, host) = cx.memory_and_host();
+        let files = files_of(host, &db_mode_of(&tc))?;
+        let data = files.read(
+            host.code.codeNum,
+            memory.slice(name)?,
+            offset,
+            length.min(MAX_READ) as usize,
+        );
+        Ok(match data {
+            Some(data) => host.set_result(data),
+            None => host.clear_result(),
+        })
     }
 
     fn socket_subscribe(
@@ -1395,14 +1433,24 @@ impl Host for NativeFunctions {
         Ok(-WASI_ERRNO_NOSYS)
     }
 
-    fn events_region(cx: &mut HostContext<'_, Self>, _region: Span) -> HostResult<u32> {
-        indexer_of(cx.host())?;
+    fn events_region(cx: &mut HostContext<'_, Self>, region: Span) -> HostResult<u32> {
+        indexer_of(cx.host())?.register_region((region.ptr, region.len))?;
         Ok(0)
     }
 
-    fn events_wait(cx: &mut HostContext<'_, Self>, _region: Span, _consumed: u32) -> HostResult<u32> {
-        indexer_of(cx.host())?;
-        Ok(0)
+    fn events_wait(cx: &mut HostContext<'_, Self>, region: Span, consumed: u32) -> HostResult<u32> {
+        let port = indexer_of(cx.host())?;
+        let tc = tc_of(cx);
+        let (mut memory, _) = cx.memory_and_host();
+        let result = port.wait_events(
+            (region.ptr, region.len),
+            memory.slice_mut(region)?,
+            consumed,
+        )?;
+        if result == crate::event_indexer::FINISHED {
+            tc.block_context.indexer_finished.set(true);
+        }
+        Ok(result as u32)
     }
 }
 

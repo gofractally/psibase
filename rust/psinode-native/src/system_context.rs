@@ -7,10 +7,14 @@
 //! time and the socket functions answer that the node has no sockets.
 //!
 //! Not here, because their subsystems are later tasks of the plan: mounts
-//! and files (T29), the usage meter (T28), the UI event hub and the history
-//! indexer (T27), and `SharedState`'s pool of contexts (T17).
+//! (T29; the file store of node-local services is here, set by `psitest`
+//! only), the usage meter (T28), the UI event hub (T27), and
+//! `SharedState`'s pool of contexts (T17). The history indexer is here in
+//! the form `psitest` needs (`event_indexer.rs`); no node sets it.
 
 use crate::db::SharedDatabase;
+use crate::event_indexer::{EventIndexer, IndexerPort};
+use crate::file_store::FileStore;
 use crate::socket::Sockets;
 use crate::vm_engine::WasmCache;
 use crate::watchdog::WatchdogManager;
@@ -40,6 +44,15 @@ pub struct SystemContext {
     pub watchdog_manager: RefCell<Option<Arc<WatchdogManager>>>,
     /// C++ `sockets`. `None`: the node has no sockets.
     pub sockets: RefCell<Option<Rc<Sockets>>>,
+    /// C++ `files`: the files of node-local services (`file_store.rs`).
+    /// `None` in a node (plan T29); `psitest` sets it.
+    pub files: RefCell<Option<Rc<FileStore>>>,
+    /// C++ `eventIndexer`: what builds the history index of a block
+    /// (`event_indexer.rs`). `None` in a node (plan T27); `psitest` sets it.
+    pub event_indexer: RefCell<Option<Rc<EventIndexer>>>,
+    /// C++ `indexerPort`: set in the system context the indexer's service
+    /// runs in, and nowhere else.
+    pub indexer_port: RefCell<Option<Rc<IndexerPort>>>,
 }
 
 impl SystemContext {
@@ -53,6 +66,9 @@ impl SystemContext {
             keep_events: false,
             watchdog_manager: RefCell::new(None),
             sockets: RefCell::new(None),
+            files: RefCell::new(None),
+            event_indexer: RefCell::new(None),
+            indexer_port: RefCell::new(None),
         }
     }
 

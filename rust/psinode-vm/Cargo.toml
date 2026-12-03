@@ -23,7 +23,7 @@ license = "MIT"
 # stay members of rust/ and are used from here as path dependencies. See
 # ../psinode-native/NOTES.md, "Workspaces".
 [workspace]
-members = [".", "../psinode-native", "../psinode-replay", "../psinode", "../psinode-http"]
+members = [".", "../psinode-native", "../psinode-replay", "../psinode", "../psinode-http", "../psitest"]
 
 # rust/psibase depends on the workspace-hack crate by version; rust/Cargo.toml
 # patches it to the local copy and a patch only applies from the root in use.

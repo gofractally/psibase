@@ -70,6 +70,22 @@ pub fn with_costs(wasm: &[u8], costs: &[u32]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// Returns `wasm` as an unmetered module (`with_costs(wasm, None)` of the
+/// shim): every function costs nothing and the start function runs at
+/// instantiation as usual. The node never compiles one; `psitest` compiles
+/// its test module this way (`programs/psitest/main.cpp`, `test_module`).
+pub fn unmetered(wasm: &[u8]) -> Result<Vec<u8>, String> {
+    let mut functions = 0usize;
+    for payload in Parser::new(0).parse_all(wasm) {
+        if let Payload::FunctionSection(section) = payload.map_err(|e| e.to_string())? {
+            functions += section.count() as usize;
+        }
+    }
+    let mut out = wasm.to_vec();
+    append_custom(&mut out, COSTS_SECTION, &vec![0u8; functions * 4]);
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,6 +116,19 @@ mod tests {
             })
             .collect();
         assert_eq!(names, [COSTS_SECTION, DEFER_START_SECTION]);
+    }
+
+    #[test]
+    fn an_unmetered_module_has_zero_costs_and_no_deferred_start() {
+        let mut wasm = EMPTY.to_vec();
+        wasm.extend_from_slice(&[
+            1, 4, 1, 0x60, 0, 0, 3, 3, 2, 0, 0, 10, 7, 2, 2, 0, 11, 2, 0, 11,
+        ]);
+        let out = unmetered(&wasm).unwrap();
+        let mut expected = vec![0, 27, 18];
+        expected.extend_from_slice(b"psizam.stack-costs");
+        expected.extend_from_slice(&[0; 8]);
+        assert_eq!(&out[wasm.len()..], &expected[..]);
     }
 
     #[test]
