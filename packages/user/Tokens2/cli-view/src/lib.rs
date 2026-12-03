@@ -142,7 +142,40 @@ pub enum Mode {
     /// Another app's request that the user decides here: the client
     /// brought this view forward for it (or the user opened it from the
     /// Permissions screen). The whole screen is this.
-    Asking(api::Asking),
+    Asking(Box<Approval>),
+}
+
+/// The approval screen: the request AS THE PLUGIN RECORDED IT (nothing of
+/// it comes from anywhere else), and the limits the user is setting, if
+/// they chose "and in future".
+pub struct Approval {
+    pub request: api::Requested,
+    /// The token's label ("PSI", "#7").
+    pub token: String,
+    /// The limits of a standing permission, being set: each, total, days.
+    pub limits: Option<Form>,
+}
+
+/// The amber caution ("anyone can make an account with a name close to one
+/// you know") on an approval screen for a request the wallet has ON
+/// RECORD: off. Such a request is identified by the client's stamp, not by
+/// a name somebody typed; the name is the largest thing on the screen and
+/// on the approve key either way. One switch, here, until the owner says
+/// whether a FIRST approval shows it.
+pub const CAUTION_FOR_A_KNOWN_REQUEST: bool = false;
+
+/// A day as it is written: 2026-12-02 (UTC), from seconds since 1970.
+pub fn day(seconds: u64) -> String {
+    // Days to a civil date (the proleptic Gregorian calendar).
+    let z = (seconds / 86_400) as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!("{y:04}-{m:02}-{d:02}")
 }
 
 pub struct Wallet {
@@ -311,7 +344,27 @@ macro_rules! reader {
 reader!(load_balances, BALANCES, balances, |page| plugin().balances(page));
 reader!(load_waiting, WAITING, waiting, |page| plugin().waiting(page));
 reader!(load_requests, REQUESTS, requests, |page| plugin().requests(page));
-reader!(load_permissions, PERMISSIONS, permissions, |page| plugin().permissions(page));
+async fn load_permissions() -> Result<()> {
+    let watcher = PERMISSIONS.with(Watcher::clone);
+    watcher
+        .run(|| async {
+            let page = with(|w| {
+                let size = w.page_size();
+                w.permissions.again(size)
+            });
+            let rows = plugin().permissions(page).await?;
+            let whole = !rows.page_info.has_next_page;
+            with(|w| w.permissions.set(rows));
+            // Those given on a payment request (each for one destination):
+            // after the others, once those are all here.
+            if whole {
+                let to = plugin().payment_permissions(Page::first(pcp::page::MAX_PAGE)).await?;
+                with(|w| w.permissions.rows.extend(to.edges.into_iter().map(|e| e.node)));
+            }
+            Ok(())
+        })
+        .await
+}
 reader!(load_held, HELD, held, |page| plugin().held_for_me(page));
 reader!(load_subs, SUBS, subs, |page| plugin().sub_accounts(page));
 
@@ -506,7 +559,16 @@ async fn load_decisions() -> Result<()> {
     watcher
         .run(|| async {
             let rows = plugin().decisions(Page::first(20)).await?;
-            with(|w| w.asked = rows.edges.into_iter().map(|e| e.node).filter(|a| a.status == api::decision::WAITING).collect());
+            let mut asked: Vec<api::Asking> = rows.edges.into_iter().map(|e| e.node).filter(|a| a.status == api::decision::WAITING).collect();
+            // The oldest first (an id is random and says nothing of when):
+            // of the same second, what moves tokens before what reads.
+            let rank = |what: &str| match what {
+                api::what::PAYMENT => 0,
+                api::what::PERMISSION => 1,
+                _ => 2,
+            };
+            asked.sort_by(|a, b| (a.asked_at, rank(&a.what), &a.id).cmp(&(b.asked_at, rank(&b.what), &b.id)));
+            with(|w| w.asked = asked);
             Ok(())
         })
         .await
@@ -522,6 +584,10 @@ enum Act {
     Details(u32),
     /// The user's decision of another app's request.
     Decide(String, bool),
+    /// The same, approved with a standing permission of these limits.
+    DecideStanding(String, String, String, String),
+    /// A request that waits, opened from the Permissions screen.
+    Open(String),
     /// Whose name to show in the send form.
     Name(String),
 }
@@ -748,6 +814,12 @@ async fn line(text: String) -> Result<String> {
             plugin().allow(app.to_string(), token.id, each.to_string(), total.to_string(), days).await?;
             Ok(format!("{app} may take up to {each} {} a payment, {total} in any {days} days", token.label()))
         }
+        ["revokepay", app, token, trustee, beneficiary, kind, tag] => {
+            let token = token_named(token).await?;
+            let to = api::Address { trustee: trustee.to_string(), beneficiary: beneficiary.to_string(), kind: kind_of(kind)?, tag: word(tag), name: String::new() };
+            plugin().revoke_payment(app.to_string(), token.id, to.clone()).await?;
+            Ok(format!("{app} may no longer pay {} to {} without asking", token.label(), api::Address { name: api::name_of_tag(&to.tag).unwrap_or_default(), ..to }.words()))
+        }
         ["revoke", app, token] => {
             let token = token_named(token).await?;
             plugin().revoke(app.to_string(), token.id).await?;
@@ -789,25 +861,10 @@ async fn run(act: Act) {
             redraw();
             say(&line(text).await);
         }
-        Act::Decide(id, allow) => {
-            let asking = with(|w| match std::mem::replace(&mut w.mode, Mode::Normal) {
-                Mode::Asking(asking) => Some(asking),
-                other => {
-                    w.mode = other;
-                    None
-                }
-            });
-            let result = plugin().decide(id, allow).await;
-            let app = asking.as_ref().map(|a| a.app.clone()).unwrap_or_default();
-            let what = match asking.as_ref().map(|a| a.what.as_str()) {
-                Some(api::what::BALANCES) => "see your balances",
-                _ => "take payments",
-            };
-            say(&result.map(|_| match allow {
-                true => format!("{app} may {what}"),
-                false => format!("{app} may not {what}"),
-            }));
-            let _ = load_decisions().await;
+        Act::Decide(id, allow) => decide(id, allow, None).await,
+        Act::DecideStanding(id, each, total, days) => decide(id, true, Some((each, total, days))).await,
+        Act::Open(id) => {
+            open_request(id).await;
             redraw();
         }
         Act::Details(id) => {
@@ -840,6 +897,78 @@ async fn run(act: Act) {
             redraw();
         }
     }
+}
+
+/// Shows the request `id` for the user's decision, from what the plugin
+/// recorded; or says why there is nothing to decide.
+async fn open_request(id: String) {
+    match plugin().request(id).await {
+        Ok(request) if request.state == api::request_state::PENDING => {
+            // The token's name, for the amounts; a request without a token has none.
+            let token = match request.token {
+                0 => String::new(),
+                id => plugin().token(id).await.ok().flatten().map(|t| t.label()).unwrap_or_else(|| format!("#{id}")),
+            };
+            with(|w| {
+                w.mode = Mode::Asking(Box::new(Approval { request, token, limits: None }));
+                w.message.clear();
+                w.failed = false;
+            });
+        }
+        Ok(_) => say(&Ok("That request was decided already.".to_string())),
+        Err(error) if api::is_no_request(&error) => {
+            say(&Ok("No such request waits here: it was decided, withdrawn, or ran out of time.".to_string()))
+        }
+        Err(error) => say(&Err(error)),
+    }
+}
+
+/// The user's decision, to the plugin. Decided, the client goes back to
+/// where the user was by itself; where to go is the plugin's answer, which
+/// a terminal has no use for.
+async fn decide(id: String, allow: bool, limits: Option<(String, String, String)>) {
+    // The screen is left BEFORE the plugin is asked: the plugin says
+    // "what waits has changed" while it decides, and a request still on
+    // the screen then would be taken for one decided elsewhere. If the
+    // decision fails (limits that cannot be given), the screen comes back.
+    let shown = with(|w| match std::mem::replace(&mut w.mode, Mode::Normal) {
+        Mode::Asking(approval) => Some(approval),
+        other => {
+            w.mode = other;
+            None
+        }
+    });
+    let result = match limits {
+        Some((each, total, days)) => match days.trim().parse::<u32>() {
+            Ok(days) => plugin().decide_standing(id, each, total, days).await,
+            Err(_) => Err(pcp::Error::new("days: a number from 1 to 366")),
+        },
+        None => plugin().decide(id, allow).await,
+    };
+    let Some(approval) = shown else {
+        say(&result.map(|_| String::new()));
+        return;
+    };
+    let (request, token) = (approval.request.clone(), approval.token.clone());
+    if result.as_ref().is_err_and(|e| !api::is_no_request(e)) {
+        with(|w| w.mode = Mode::Asking(approval));
+    }
+    // (A status line is plain text: a name in it has its @ and no colour.)
+    let (asker, sender) = (format!("@{}", request.asker), format!("@{}", request.sender));
+    let to = match request.to.is_own() {
+        true => format!("@{}", request.to.trustee),
+        false => request.to.words(),
+    };
+    say(&result.map(|_| match (request.what.as_str(), allow) {
+        (api::what::PAYMENT, true) => format!("Approved for {asker}: {} {token} to {to}", request.amount),
+        (api::what::PAYMENT, false) => format!("Declined: {asker} moves nothing"),
+        (api::what::BALANCES, true) => format!("{sender} may see your balances"),
+        (api::what::BALANCES, false) => format!("{sender} may not see your balances"),
+        (_, true) => format!("{sender} may take payments"),
+        (_, false) => format!("{sender} may not take payments"),
+    }));
+    let _ = load_decisions().await;
+    redraw();
 }
 
 // ---------------------------------------------------------------------
@@ -942,11 +1071,48 @@ impl Wallet {
                 }
                 _ => Act::Nothing,
             },
-            Mode::Asking(asking) => match code {
-                "a" => Act::Decide(asking.id.clone(), true),
-                "d" => Act::Decide(asking.id.clone(), false),
-                _ => Act::Nothing,
-            },
+            Mode::Asking(approval) => {
+                let id = approval.request.id.clone();
+                let payment = approval.request.what == api::what::PAYMENT;
+                let known = matches!(approval.request.what.as_str(), api::what::PAYMENT | api::what::PERMISSION | api::what::BALANCES);
+                // The limits of "and in future", being set: three fields.
+                if let Some(form) = &mut approval.limits {
+                    let last = form.fields.len() - 1;
+                    match code {
+                        "Esc" => approval.limits = None,
+                        "Tab" | "Down" => form.focus = (form.focus + 1) % (last + 1),
+                        "BackTab" | "Up" => form.focus = (form.focus + last) % (last + 1),
+                        "Enter" if form.focus < last => form.focus += 1,
+                        "Enter" => {
+                            let f = form.fields.clone();
+                            return Act::DecideStanding(id, f[0].trim().to_string(), f[1].trim().to_string(), f[2].trim().to_string());
+                        }
+                        _ => {
+                            let focus = form.focus;
+                            Self::typed(&mut form.fields[focus], key);
+                        }
+                    }
+                    return Act::Nothing;
+                }
+                match code {
+                    "a" if known => Act::Decide(id, true),
+                    "d" => Act::Decide(id, false),
+                    // A payment, and whatever like it comes later: the
+                    // limits are the user's to set, from what was proposed.
+                    "f" if payment => {
+                        let asked = approval.request.standing.clone().unwrap_or_else(|| api::Limits {
+                            each: approval.request.amount.clone(),
+                            total: approval.request.amount.clone(),
+                            days: 30,
+                        });
+                        let mut form = Form::new(" Without asking, in future ", "", &["Each", "Total", "Days"], "");
+                        form.fields = vec![asked.each, asked.total, asked.days.to_string()];
+                        approval.limits = Some(form);
+                        Act::Nothing
+                    }
+                    _ => Act::Nothing,
+                }
+            }
             Mode::Token(token) => {
                 let id = token.id.to_string();
                 let held = self.held.rows.iter().find(|h| h.token_id == token.id && h.withdrawable).cloned();
@@ -1024,7 +1190,7 @@ impl Wallet {
                                 " A new sub-account ",
                                 "sub new",
                                 &["Name", "Token", "Amount", "Keep"],
-                                "Amount: what to put in it now. Keep: y keeps it at 0 when emptied (it then stays for good); n: gone when empty",
+                                "Name: up to 16 bytes, kept on the chain as written. Amount: what to put in it now. Keep: y stays at 0 when emptied; n: gone when empty",
                             ),
                             ("d", Some(s)) => Form::new(" Into the sub-account ", "sub in", &["Name", "Token", "Amount"], "From your balance").with(0, s.name.clone()).with(1, token(&s)),
                             ("w", Some(s)) => Form::new(" Out of the sub-account ", "sub out", &["Name", "Token", "Amount"], "Back to your balance").with(0, s.name.clone()).with(1, token(&s)),
@@ -1032,9 +1198,9 @@ impl Wallet {
                                 .with(0, s.name.clone())
                                 .with(2, token(&s)),
                             ("r", Some(s)) if !s.named => {
-                                Form::new(" Its name ", "sub name", &["Name", "Token"], "A sub-account made on another device: say the name it was given there").with(1, token(&s))
+                                Form::new(" Its name ", "sub name", &["Name", "Token"], "Made by an older wallet, which kept names on the device: say the name it was given").with(1, token(&s))
                             }
-                            ("r", Some(_)) => return self.refuse("This one has its name"),
+                            ("r", Some(_)) => return self.refuse("This one has its name: it is read from the chain"),
                             ("d" | "w" | "m" | "r", None) => return self.refuse("You have no sub-account yet: n makes one"),
                             _ => return Act::Nothing,
                         };
@@ -1054,12 +1220,19 @@ impl Wallet {
                         "r" => {
                             // A request that waited (it could not be
                             // presented when it was made): decide it now.
-                            if let Some(asking) = self.asked.first().cloned() {
-                                self.mode = Mode::Asking(asking);
+                            match self.asked.first() {
+                                Some(asking) => Act::Open(asking.id.clone()),
+                                None => Act::Nothing,
                             }
-                            Act::Nothing
                         }
                         "x" => match self.permissions.current() {
+                            Some(api::StandingPermission { app, token_id, to: Some(to), .. }) => Act::Line(format!(
+                                "revokepay {app} {token_id} {} {} {} {}",
+                                to.trustee,
+                                to.beneficiary,
+                                to.kind,
+                                if to.tag.is_empty() { "-" } else { to.tag.as_str() }
+                            )),
                             Some(p) => Act::Line(format!("revoke {} {}", p.app, p.token_id)),
                             None => Act::Nothing,
                         },
@@ -1120,6 +1293,8 @@ impl Wallet {
             (Mode::Form(_), _) => "Tab next field   Enter next, and on the last field: do it   Esc cancel",
             (Mode::Command(_), _) => "Enter run   Esc cancel",
             (Mode::Confirm { .. }, _) => "Enter: buy   Esc: no",
+            (Mode::Asking(approval), _) if approval.limits.is_some() => "Tab next field   Enter on the last field: approve with these limits   Esc back",
+            (Mode::Asking(approval), _) if approval.request.what == api::what::PAYMENT => "a approve once   f approve and allow in future   d decline",
             (Mode::Asking(_), _) => "a allow   d decline",
             (Mode::Token(_), _) => "s send  d deposit  w withdraw  b burn  a accept deposits  k ask first  r reject  Esc back",
             (_, Tab::Balances) => "1-6 screens   ↑↓ move   Enter token   s send   : command   q quit",
@@ -1184,17 +1359,7 @@ impl ViewHandler for View {
     async fn present(&self, _route: String, request: String) -> Result<()> {
         // The client brought this view to the front for a request of
         // another app's: what it is, the plugin recorded when it was asked.
-        match plugin().decision(request).await {
-            Ok(Some(asking)) if asking.status == api::decision::WAITING => {
-                with(|w| {
-                    w.mode = Mode::Asking(asking);
-                    w.message.clear();
-                    w.failed = false;
-                });
-            }
-            Ok(_) => say(&Ok("That request was decided already.".to_string())),
-            Err(error) => say(&Err(error)),
-        }
+        open_request(request).await;
         term::client().hint(with(|w| w.hint()).to_string());
         redraw();
         Ok(())
@@ -1379,17 +1544,17 @@ impl EventsHandler for View {
         // decided elsewhere (another terminal, a browser's tab), withdrawn
         // by its asker, or ran out of time: the screen says so and is left.
         let shown = with(|w| match &w.mode {
-            Mode::Asking(asking) => Some(asking.id.clone()),
+            Mode::Asking(approval) => Some(approval.request.id.clone()),
             _ => None,
         });
         if let Some(id) = shown {
-            let state = plugin().decision(id).await?.map(|asking| asking.status);
-            if state.as_deref() != Some(api::decision::WAITING) {
-                let what = match state.as_deref() {
-                    Some(api::decision::EXPIRED) => "That request was not decided in time.",
-                    Some(api::decision::OVERTAKEN) => "The app withdrew that request.",
-                    _ => "That request was decided elsewhere.",
-                };
+            let what = match plugin().request(id).await {
+                Ok(request) if request.state == api::request_state::PENDING => None,
+                Ok(_) => Some("That request was decided elsewhere."),
+                Err(error) if api::is_no_request(&error) => Some("That request is no longer waiting: it was withdrawn, or its time ran out."),
+                Err(error) => return Err(error),
+            };
+            if let Some(what) = what {
                 with(|w| w.mode = Mode::Normal);
                 say(&Ok(what.to_string()));
                 term::client().hint(with(|w| w.hint()).to_string());
