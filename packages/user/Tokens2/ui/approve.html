@@ -1,0 +1,255 @@
+<!doctype html>
+<!--
+    The wallet's approval page: https://<wallet>.<root>/approve.html?request=<id>
+
+    Another app asked the wallet to move the user's tokens and the user has
+    not allowed it yet. The app sent the user here with the id of the
+    request and nothing else. This page reads the request from the wallet's
+    own client plugin by that id, shows who is asking and exactly what, and
+    tells the plugin what the user decided; then it sends the user back to
+    the address the PLUGIN kept. (The owner's flow: .claude/skills/
+    psibase-app/SKILL.md, "Asking another app for something".)
+
+    It is a view of the client plugin and nothing else: it holds no
+    credential, makes no request of its own, and has no part of the wallet's
+    older page in it (no legacy supervisor), so it is small and is ready as
+    soon as the plugin answers. Everything for the first paint is in this
+    file.
+
+    Nothing here comes from the address but the id: not an amount, not a
+    name, not where to go afterwards.
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="referrer" content="no-referrer" />
+        <meta name="color-scheme" content="light dark" />
+        <title>Approve · Wallet</title>
+        <link rel="modulepreload" href="/common/common-lib.js" />
+        <style>
+            :root {
+                --bg: #f5f6f8;
+                --panel: #ffffff;
+                --ink: #151922;
+                --muted: #5b6474;
+                --line: #e2e5eb;
+                --accent: #1f6f43;
+                --accent-ink: #ffffff;
+                --warn-bg: #fff4e5;
+                --warn-ink: #8a4b00;
+                --warn-line: #f0c27a;
+                --bad: #b42318;
+            }
+            @media (prefers-color-scheme: dark) {
+                :root {
+                    --bg: #0f1115;
+                    --panel: #181b21;
+                    --ink: #eceef2;
+                    --muted: #9aa3b2;
+                    --line: #272b33;
+                    --accent: #58c48a;
+                    --accent-ink: #0f1115;
+                    --warn-bg: #3a2a10;
+                    --warn-ink: #ffcf8a;
+                    --warn-line: #7a5a20;
+                    --bad: #ff8a7a;
+                }
+            }
+            * {
+                box-sizing: border-box;
+            }
+            body {
+                margin: 0;
+                background: var(--bg);
+                color: var(--ink);
+                font:
+                    16px/1.5 system-ui,
+                    -apple-system,
+                    "Segoe UI",
+                    sans-serif;
+            }
+            main {
+                max-width: 30rem;
+                margin: 0 auto;
+                padding: 1.25rem 1rem 4rem;
+            }
+            header {
+                display: flex;
+                align-items: baseline;
+                justify-content: space-between;
+                gap: 1rem;
+                margin-bottom: 1rem;
+            }
+            header .app {
+                font-weight: 600;
+            }
+            #who {
+                color: var(--muted);
+                font-size: 0.9rem;
+            }
+            section {
+                background: var(--panel);
+                border: 1px solid var(--line);
+                border-radius: 14px;
+                padding: 1.25rem 1.1rem 1.3rem;
+            }
+            h1 {
+                font-size: 1.05rem;
+                font-weight: 500;
+                color: var(--muted);
+                margin: 0;
+            }
+            /* Who is asking: the largest thing on the page. */
+            #asker {
+                font-size: 2.1rem;
+                line-height: 1.15;
+                font-weight: 700;
+                margin: 0.1rem 0 0;
+                overflow-wrap: anywhere;
+            }
+            #through {
+                color: var(--muted);
+                font-size: 0.9rem;
+                margin: 0.15rem 0 0;
+            }
+            #asks {
+                font-size: 1.15rem;
+                margin: 1.1rem 0 0.2rem;
+            }
+            #meaning,
+            #memo,
+            #left,
+            #history,
+            #time,
+            .note {
+                color: var(--muted);
+                font-size: 0.92rem;
+                margin: 0.2rem 0 0;
+            }
+            #memo {
+                font-style: italic;
+            }
+            #left.bad {
+                color: var(--bad);
+            }
+            #caution {
+                background: var(--warn-bg);
+                color: var(--warn-ink);
+                border: 1px solid var(--warn-line);
+                border-radius: 10px;
+                padding: 0.7rem 0.9rem;
+                margin: 1rem 0 0;
+                font-size: 0.95rem;
+            }
+            .actions {
+                display: flex;
+                flex-direction: column;
+                gap: 0.6rem;
+                margin-top: 1.3rem;
+            }
+            button,
+            a.button {
+                font: inherit;
+                border: 1px solid var(--line);
+                background: var(--panel);
+                color: var(--ink);
+                border-radius: 10px;
+                padding: 0.7rem 1rem;
+                cursor: pointer;
+                text-align: center;
+                text-decoration: none;
+                display: block;
+                width: 100%;
+            }
+            button.primary,
+            a.button.primary {
+                background: var(--accent);
+                color: var(--accent-ink);
+                border-color: var(--accent);
+                font-weight: 600;
+            }
+            button:disabled {
+                opacity: 0.55;
+                cursor: default;
+            }
+            #status {
+                min-height: 1.4rem;
+                margin-top: 0.6rem;
+                font-size: 0.92rem;
+                color: var(--muted);
+            }
+            #status.bad {
+                color: var(--bad);
+            }
+            .title {
+                font-size: 1.3rem;
+                font-weight: 650;
+                margin: 0 0 0.4rem;
+            }
+            [hidden] {
+                display: none !important;
+            }
+        </style>
+    </head>
+    <body>
+        <main>
+            <header>
+                <span class="app">Wallet</span>
+                <span id="who" aria-live="polite">Connecting</span>
+            </header>
+
+            <!-- Before the plugin has answered. -->
+            <section id="wait" aria-live="polite">
+                <p class="title">Reading the request</p>
+                <p class="note" id="wait-note">One moment.</p>
+            </section>
+
+            <!-- A payment to decide. -->
+            <section id="decide" hidden aria-labelledby="asker">
+                <h1>This app asks to move your tokens</h1>
+                <p id="asker" data-testid="approve-asker"></p>
+                <p id="through" hidden></p>
+                <p id="asks" data-testid="approve-asks"></p>
+                <p id="meaning"></p>
+                <p id="memo" hidden></p>
+                <p id="left" data-testid="approve-left" hidden></p>
+                <p id="history" data-testid="approve-history"></p>
+                <p
+                    id="caution"
+                    role="note"
+                    data-testid="approve-caution"
+                    hidden
+                ></p>
+                <div class="actions">
+                    <button
+                        class="primary"
+                        id="approve"
+                        data-testid="approve-yes"
+                    ></button>
+                    <button id="decline" data-testid="approve-no">
+                        Decline
+                    </button>
+                </div>
+                <p id="time"></p>
+                <p id="status" role="status" aria-live="polite"></p>
+            </section>
+
+            <!-- Everything else: one title, a few words, at most two ways on. -->
+            <section id="other" hidden aria-live="polite">
+                <p
+                    class="title"
+                    id="other-title"
+                    data-testid="approve-title"
+                ></p>
+                <p class="note" id="other-text"></p>
+                <div class="actions">
+                    <button class="primary" id="other-act" hidden></button>
+                    <a class="button" id="other-link" hidden></a>
+                </div>
+                <p class="note" id="other-note"></p>
+            </section>
+        </main>
+        <script type="module" src="/src/approve/main.ts"></script>
+    </body>
+</html>
