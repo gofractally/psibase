@@ -1063,6 +1063,8 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
     //   VERIFY_WASM=<build>/VerifyMirror.wasm VERIFY_SCHEMA=<build>/VerifyMirror-schema.json
     // the test packages' verify service (packages/psibase_tests/src/VerifyMirror.cpp; the `wasm` build's
     // target VerifyMirror). Without them the evidence steps hold what is PUSHED and expect the node's refusal.
+    // A NOTE line then says that the applied-evidence checks were skipped. Either way the Supervisor package
+    // of the chain must carry THIS tree's supervisor.wasm (the broker): an older one refuses every evidence.
     const SHOP = "echo";
     const cli = process.env.PSIBASE;
     const socket = process.env.CHAIN_DIR && path.join(process.env.CHAIN_DIR, "socket");
@@ -1375,6 +1377,23 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 pushedBy(() => shopTab.evaluate((args) => window.plugin.call("prove", args), { method, arguments: [], verify, claim, proof }));
             const verifyWasm = process.env.VERIFY_WASM;
             const accepting = !!verifyWasm && fs.existsSync(verifyWasm) && !!process.env.VERIFY_SCHEMA && fs.existsSync(process.env.VERIFY_SCHEMA);
+            // What these steps do NOT hold without the verify service, said where it is read: the count of steps is the same either way.
+            if (!accepting)
+                console.log(
+                    `     NOTE EVIDENCE: ${verifyWasm || process.env.VERIFY_SCHEMA ? "VERIFY_WASM or VERIFY_SCHEMA names no file" : "VERIFY_WASM and VERIFY_SCHEMA are not set"}: the APPLIED-evidence checks are SKIPPED (no verify service is deployed on ${SHOP}: that the chain applies a right proof and that its verify service refuses a wrong one is not held). The steps below hold what is pushed and expect the node's refusal.`,
+                );
+            // Every evidence step needs the broker THIS tree builds: one from before evidence was wired has no
+            // `host_lists_verifiers`, the host is never asked for an app's verify services, and every evidence is
+            // refused before anything is pushed ("no verify service is known to be <app>'s"). That is the chain's
+            // Supervisor package being older than the tree, not a refusal to hold a step to: it is said here.
+            const brokerExports = await context.request
+                .get(`https://supervisor.${root}/supervisor.wasm`)
+                .then(async (r) => WebAssembly.Module.exports(await WebAssembly.compile(await r.body())).map((e) => e.name))
+                .catch(() => undefined);
+            if (brokerExports && !["host_lists_verifiers", "set_verifiers"].every((name) => brokerExports.includes(name)))
+                console.log(
+                    `     NOTE EVIDENCE: the supervisor.wasm this chain serves is OLDER than this tree's broker (rust/psibase_broker: it exports no host_lists_verifiers/set_verifiers), so it refuses every evidence: the EVIDENCE steps below will FAIL with "no verify service is known to be ${SHOP}'s" until the chain's Supervisor package carries the tree's supervisor.wasm.`,
+                );
             const SIGNERS = ["verify-sig", "verify-k1", "verify-r1", "verify-br1"].map(accountNumber);
             const hexOf = (bytes) => Buffer.from(bytes).toString("hex");
             // A claim the mirror service accepts with this proof: the proof is the claim's bytes in reverse.
