@@ -26,6 +26,7 @@
 // provider sign-in to it. It ends (the token is forgotten) when the account
 // is made, when the sign-up is left, when the visitor signs out, and with
 // the tab.
+import { enterParams } from "./enter";
 import { secp256k1 } from "@noble/curves/secp256k1";
 import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex, concatBytes, utf8ToBytes } from "@noble/hashes/utils";
@@ -183,7 +184,7 @@ export const nameShapeProblem = (name: string): string | undefined => {
 };
 
 const signupUrl = (env: SignupEnv) =>
-    `${window.location.pathname}?${new URLSearchParams({ app: env.app(), path: env.path, signup: "1" })}`;
+    `${window.location.pathname}?${new URLSearchParams({ app: env.app(), path: env.path, ...enterParams(), signup: "1" })}`;
 
 /**
  * "Continue with <provider>" on the first screen: the throwaway session is
@@ -200,7 +201,7 @@ export const beginSignup = async (env: SignupEnv, provider: { name: string; labe
         body: JSON.stringify({
             provider: provider.name,
             browser: sha256Hex(secret),
-            resume: new URLSearchParams({ app: env.app(), path: env.path, signup: "1" }).toString(),
+            resume: new URLSearchParams({ app: env.app(), path: env.path, ...enterParams(), signup: "1" }).toString(),
         }),
     });
     const reply = (await res.json().catch(() => ({}))) as { url?: string; error?: string };
