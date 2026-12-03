@@ -595,6 +595,11 @@ Every host follows the same rule: the browser host checks the same export.
     elsewhere), the host asks its frames for it again, at most once in five seconds. A
     frame that states a DIFFERENT token (somebody signed in again, in any tab) is believed:
     the host's socket is made again as that token says and every plugin subscribes again.
+    That is a renewal, not a loss: the new connection is made at once (no pause, and it does
+    not count as a failure of the connection), a page is `starting` until it speaks and is
+    never told `stale` for it, and a page whose plugin's file the node refused for the old
+    token stays `starting` while the frames are asked (it is told of the refusal only if
+    neither a token nor the session's end followed within four seconds).
     If none does within three seconds the session is OVER: every page is told so (its state
     says nobody is signed in, with a reason that begins `signed-out:`; `onSession` fires
     and what was open is rejected), the socket is closed, and the refused token is

@@ -88,13 +88,21 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
         want.sent = true;
     };
 
+    // Every subscription ends with `reason`. The list is emptied BEFORE anybody is told: whoever is told
+    // may ask again in the same turn (a plugin may ask again at once), and what it asks then is of the
+    // next connection, not of the list being ended.
+    const endAll = (reason: string) => {
+        const ending = [...wanted.keys()];
+        wanted.clear();
+        for (const sub of ending) on.ended(sub, reason);
+    };
+
     const lost = (reason: string, notLive: boolean) => {
         if (stopped) return;
         socket = undefined;
         open = false;
         live = false;
-        for (const sub of [...wanted.keys()]) on.ended(sub, reason);
-        wanted.clear();
+        endAll(reason);
         failures += 1;
         const random = (deps.random ?? Math.random)();
         const pause = notLive
@@ -258,17 +266,30 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
                 }
             }, PREPARED_MS);
         },
-        /** Drops the connection and makes it again (a new token): what was subscribed ends as lost. */
+        /**
+         * The token was replaced: the connection that was told the old one is closed and another is
+         * made AT ONCE, which says the new one. What was subscribed ends as lost (it was read as the
+         * old token's user) and is asked for again by whoever made it; that goes with the new
+         * connection. THIS IS NOT A FAILURE: nothing dropped, so there is no pause before the new
+         * connection, the count of failures (which lengthens the pause after a real one) is as it
+         * was, and the state told is "connecting", not "stale": no page is told that something was
+         * lost. A connection that has not said who it is yet (not open, or none before the next
+         * attempt) is left alone: it reads the token when it opens.
+         */
         reconnect(why: string) {
             const mine = socket;
-            if (!mine || stopped) return;
+            if (!mine || !open || stopped) return;
             mine.onclose = null;
             try {
                 mine.close();
             } catch {
                 /* already gone */
             }
-            lost(failure("lost", why), false);
+            socket = undefined;
+            open = false;
+            live = false;
+            endAll(failure("lost", why));
+            connect();
         },
         stop() {
             stopped = true;

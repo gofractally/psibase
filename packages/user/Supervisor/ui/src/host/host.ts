@@ -152,6 +152,14 @@ export type HostDeps = {
     log(line: string): void;
 };
 
+/** How a failure begins when the node refused the user's token (deps.ts: `failure("not-signed-in", ...)`). */
+const REFUSED_SIGN_IN = "not-signed-in: ";
+/**
+ * How long a page whose plugin's file was refused for the token stays "starting" before it is told so,
+ * if the token was neither renewed nor the session ended by then: a little more than the frames are
+ * given to state a token (remote.ts, TOKEN_WAIT_MS 3000).
+ */
+export const TOKEN_ASKED_MS = 4000;
 /** The service that keeps the network's name, and its query for it. */
 const BRANDING = "branding";
 const NETWORK_NAME_QUERY = "{ networkName }";
@@ -239,11 +247,17 @@ export class ClientHost {
         this.serve(channel);
     }
 
+    /** How often each attached page has been served: what an earlier serving of a page finds out is not told after a later one began. */
+    private served = new Map<Channel, number>();
+
     /** Starts the plugin of an attached page's app, if it is not started, and tells the page what came of it. */
     private serve(channel: Channel) {
+        const turn = (this.served.get(channel) ?? 0) + 1;
+        this.served.set(channel, turn);
+        const mine = () => this.channels.has(channel) && this.served.get(channel) === turn;
         channel.send({ kind: "state", state: this.stateFor(channel.app, false) });
         void this.plugin(channel.app).then((there) => {
-            if (!this.channels.has(channel)) return;
+            if (!mine()) return;
             if (!there)
                 return channel.send({
                     kind: "state",
@@ -255,16 +269,25 @@ export class ClientHost {
             // The plugin could not be started (its file could not be had, or it
             // was refused: not a client plugin, or of a contract this host does
             // not run). The page is told why; the next page that asks tries again.
-            if (!this.channels.has(channel)) return;
-            channel.send({
-                kind: "state",
-                state: { ...this.stateFor(channel.app, false), status: "stale", reason: String((e as Error)?.message ?? e) },
-            });
+            const reason = String((e as Error)?.message ?? e);
+            const tell = () => {
+                if (mine()) channel.send({ kind: "state", state: { ...this.stateFor(channel.app, false), status: "stale", reason } });
+            };
+            // THE NODE REFUSED THE TOKEN the file was asked for with (deps.ts `loadPlugin`, which has
+            // asked the frames for the token again): that is not yet something to tell a page. What
+            // follows is one of two things, and each tells the page itself: a frame states a token
+            // the node takes (`renewed`: the page is served again, and is "starting" until then, as
+            // it is now), or none does and the session is over (remote.ts: every page is told to
+            // sign in again). Only if neither has happened by then is the page told of this refusal
+            // (the frames were asked a moment ago and are not asked again so soon).
+            if (reason.startsWith(REFUSED_SIGN_IN)) this.deps.setTimeout(tell, TOKEN_ASKED_MS);
+            else tell();
         });
     }
 
     detach(channel: Channel) {
         this.channels.delete(channel);
+        this.served.delete(channel);
         for (const [request, open] of this.open) if (open.channel === channel) this.open.delete(request);
     }
 
@@ -317,6 +340,7 @@ export class ClientHost {
      * says. Every subscription ends as `lost` and its plugin asks again.
      */
     renewed() {
+        // (Not a loss: the socket tells "connecting", so a page is "starting" until the new connection speaks. events.ts.)
         this.socket?.reconnect("the sign-in was renewed");
         // A page whose app's plugin could not be had while the node refused the old token (deps.ts,
         // `loadPlugin`: that load failed, and a failed load is forgotten) is served again now, with
@@ -334,6 +358,7 @@ export class ClientHost {
             channel.send({ kind: "reply", id, ok: false, source: "host", code: "session-ended", message: "the session ended" });
         this.open.clear();
         this.channels.clear();
+        this.served.clear();
     }
 
     // --------------------------------------------------------- plugins
