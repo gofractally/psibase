@@ -26,6 +26,11 @@ secp256k1 = { version = "0.27", features = ["global-context"] }
 # dependents); no TLS, no async runtime.
 tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 
+[dev-dependencies]
+# Reads the shared vector file (tests/peer_vectors.rs). Already in the
+# workspace lock file.
+serde_json.workspace = true
+
 [[bin]]
 name = "p2p-tap"
 path = "src/bin/p2p_tap.rs"

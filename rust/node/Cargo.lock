@@ -2702,6 +2702,7 @@ dependencies = [
  "psinode-net",
  "psio",
  "secp256k1",
+ "serde_json",
  "tungstenite",
 ]
 
@@ -2751,6 +2752,8 @@ dependencies = [
  "psibase",
  "psio",
  "rand 0.9.4",
+ "secp256k1",
+ "serde_json",
  "tempfile",
  "tokio",
  "tokio-tungstenite",

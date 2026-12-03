@@ -1,190 +1,346 @@
-//! Frames a C++ psinode 0.29.0 sent, one of each message type: the
-//! smallest of a capture made by `psinode-difftest` (cluster scenario; see
-//! `rust/node/psinode-difftest/NOTES.md`), listed by `p2p-dump samples`.
+//! The shared peer and consensus vectors,
+//! `doc/consensus/vectors/peer-messages.json`: frames a C++ psinode 0.29.0
+//! sent, one of each message type (the smallest of a capture made by
+//! `psinode-difftest`, cluster scenario; see
+//! `rust/node/psinode-difftest/NOTES.md`), and what was signed in them.
 //!
-//! For each: the Rust codec decodes it, encodes it back to the same bytes,
-//! and prints it the way the C++ node logged it. The larger tests, over
-//! whole captures, are in `psinode-difftest`.
+//! The C++ tests read the same file (`libraries/net/test/test_vectors.cpp`),
+//! so the two nodes are held to the same bytes. The file is written by
+//! `psinode-difftest/tests/peer_vectors.rs`; its format and the rule for
+//! changing it are in `doc/consensus/vectors/README.md`.
+//!
+//! For each frame: the Rust codec decodes it, encodes it back to the same
+//! bytes, finds the members the vector lists, and prints it the way the C++
+//! node logged it. For each signed message: the bytes that were signed are
+//! the type byte and the PSSZ of the unsigned message, and the captured
+//! signature verifies over them. The larger tests, over whole captures, are
+//! in `psinode-difftest`.
+#![allow(non_snake_case)]
 
+mod vectors;
+
+use psibase::snapshot::StateSignatureInfo;
+use psibase::{block_id, sha256, AccountNumber, BlockHeader, BlockSignatureInfo, Claim, StateChecksum};
 use psinode_net::*;
+use serde_json::Value;
+use vectors::{hex, unhex, verify_k1};
 
-fn unhex(text: &str) -> Vec<u8> {
-    (0..text.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+fn load() -> Vec<Value> {
+    let path = vectors::path();
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("{}: {}", path.display(), e));
+    serde_json::from_str(&text).unwrap()
+}
+
+fn of_kind(kind: &str) -> Vec<Value> {
+    let all: Vec<Value> = load().into_iter().filter(|v| v["kind"] == kind).collect();
+    assert!(!all.is_empty(), "no vector of kind {}", kind);
+    all
+}
+
+fn text<'a>(vector: &'a Value, member: &str) -> &'a str {
+    vector[member]
+        .as_str()
+        .unwrap_or_else(|| panic!("{}: no text member {}", vector["name"], member))
+}
+
+fn bytes(vector: &Value, member: &str) -> Vec<u8> {
+    unhex(text(vector, member))
+}
+
+fn claim(value: &Value) -> Claim {
+    Claim {
+        service: AccountNumber::from_exact(text(value, "service")).unwrap(),
+        rawData: bytes(value, "rawData"),
+    }
+}
+
+/// A `frame` vector.
+struct FrameVector {
+    name: String,
+    /// The C++ struct name.
+    message: String,
+    type_: u8,
+    /// Whether the frame was the content of a routing envelope.
+    enveloped: bool,
+    signed: bool,
+    frame: Vec<u8>,
+    /// The C++ log text, or "" for service messages.
+    log: String,
+    fields: Value,
+    signature: Option<Vec<u8>>,
+}
+
+fn frames() -> Vec<FrameVector> {
+    of_kind("frame")
+        .iter()
+        .map(|v| FrameVector {
+            name: text(v, "name").to_string(),
+            message: text(v, "message").to_string(),
+            type_: v["type"].as_u64().unwrap() as u8,
+            enveloped: v["enveloped"].as_bool().unwrap(),
+            signed: v["signed"].as_bool().unwrap(),
+            frame: bytes(v, "frame"),
+            log: text(v, "log").to_string(),
+            fields: v["fields"].clone(),
+            signature: v.get("signature").map(|_| bytes(v, "signature")),
+        })
         .collect()
 }
 
-/// (C++ struct name, whether the frame was the content of a routing
-/// envelope, the frame in hex, the C++ log text or "" for service messages)
-const FRAMES: &[(&str, bool, &str, &str)] = &[
-    (
-        "BlockHeaderMessage",
-        false,
-        "2c04000000040000000800000008000000b40000000800000008000000a80000009c0000000000000d0a102589d51b1dda20a73498558cbbadc93308fdac94547c68835ba70e00000000c1e805a2610600005bb9fde21e9804010000000c00000045553709372916884f06e37c53d7fc1a55cc1cc78c2abc5fc03008fea9e5cc19be631d99d5a5d1bfe7ff07ad1ed2b833f376948b0afe2786b6abf1c0a6fb2cd30000000000000000000000000000000000000000000000000000000000000000",
-        "block header: term=1 leader=a id=0000000EBBFD0F101DB279D00B7159DBCC2ECF9D6C05657C14F952F58805D4B5 blocknum=14 irreversible=12",
-    ),
-    (
-        "BlockMessage",
-        false,
-        "2204000000040000000800000008000000090100000800000008000000a80000009c00000000000009aba5c91ac883a665908d81e3d9ccd7f7397931ddb56e5d80f6b010270a00000000b8ab05a2610600005bb9fde21e9804010000000a00000002c86e92fad3b7629c52aec21a354f02bc97da3c1b4652113aff1e6e256be79ec8d93e2e92f3047b7db8c3581cd6949644b68dd2fd7055470a59121fef9890300000000000000000000000000000000000000000000000000000000000000000040000000c0000000c0000004c0000004c00000017000000e1cf0f6b0000000000000000000000170000003c000000040000001c0000000000000000000000008c95ac26bcac0d607e5fed5fe000001c0000000001",
-        "block: term=1 leader=a id=0000000A914DE485A14F1423809F58E86D5C640CF9F9C6838EE38D287FE3B6AB blocknum=10 irreversible=10",
-    ),
-    (
-        "CheckDuplicatesMessage",
-        false,
-        "4300",
-        "",
-    ),
-    (
-        "CommitMessage",
-        false,
-        "27080000007c000000000000260f0564ef2052ac8bba8263454cffd002cb4488ffb7f4f602098bf936006dde96435883052c0000000c00000000fc0547810e700e0c0000003036301006072a8648ce3d020106052b8104000a03220002a9691bfe6a026158226b03d949bbeff43070975d814197af1016031553e1a3e1b6e0f552359ea461f080cc658918d82539c26739d781a600ca6c127444672188029e3dc158efb5cf366b6e981f633387311a83a4029c6d3310855d1bcf83dcc9",
-        "commit: id=000000260F0564EF2052AC8BBA8263454CFFD002CB4488FFB7F4F602098BF936 producer=c",
-    ),
-    (
-        "CommitMessage",
-        true,
-        "27080000007c00000000000015cade28c21d22348bf089cb300cf8aeaefb76cf587e9c0d7a614e7590005bb9fde21e98042c0000000c00000000fc0547810e700e0c0000003036301006072a8648ce3d020106052b8104000a032200026e2993b707e49801046bb9fb3641dae7befe1e2f80cace0b78b2b89e1acb91cac92167f6d214994b490796f4a995421f2004d69e79567a5a14e83f11752dd2071ed708c681ee72a62063e70f00d3397f4565f1d4c6c3ac686d53f6cacb254495",
-        "commit: id=00000015CADE28C21D22348BF089CB300CF8AEAEFB76CF587E9C0D7A614E7590 producer=a",
-    ),
-    (
-        "ConfirmMessage",
-        true,
-        "230800000068000000140000000100000000e44b4a93bb0d050c000000140000000c00000000fc0547810e700e0c0000003036301006072a8648ce3d020106052b8104000a0322000299e1cd646a2f359afb258c67acf7e6ba6c04a469615951de98d7da7144329d75a3713e56d179fb9753ad5bbbddf97c8ea4d6ec93beb235ff9568d53b3dda7b087add14d9e41d781aa45ea6f7d1ba1f38da095f8459a51519b97a82ee99fd0567",
-        "confirm: term=1 follower=b blocknum=12",
-    ),
-    (
-        "HelloRequest",
-        false,
-        "2002020124000000000000000000000000000000000000000000000000000000000000000001000000",
-        "hello: id=0000000000000000000000000000000000000000000000000000000000000000 blocknum=1",
-    ),
-    (
-        "HostnamesMessage",
-        false,
-        "420400000004000000080000000900000062707369626173652e6c6f63616c686f7374",
-        "",
-    ),
-    (
-        "IdMessage",
-        false,
-        "400c63fedf26190104dd03000000",
-        "",
-    ),
-    (
-        "InitMessage",
-        false,
-        "010400000000",
-        "init: version=0",
-    ),
-    (
-        "PrepareMessage",
-        false,
-        "2608000000800000002c00000000000015cade28c21d22348bf089cb300cf8aeaefb76cf587e9c0d7a614e759000e44b4a93bb0d052c0000000c00000000fc0547810e700e0c0000003036301006072a8648ce3d020106052b8104000a0322000299e1cd646a2f359afb258c67acf7e6ba6c04a469615951de98d7da7144329d756daeb41b66ac627b4579d1d0e1fdbe8a2727badfeb61668ffdc1ffb65eefbed431376bd421bf1c6881abebbf06b069f330945097193a7c2becf9a2d5957ec0a0",
-        "prepare: id=00000015CADE28C21D22348BF089CB300CF8AEAEFB76CF587E9C0D7A614E7590 producer=b",
-    ),
-    (
-        "PrepareMessage",
-        true,
-        "2608000000800000002c00000000000015cade28c21d22348bf089cb300cf8aeaefb76cf587e9c0d7a614e759000e44b4a93bb0d052c0000000c00000000fc0547810e700e0c0000003036301006072a8648ce3d020106052b8104000a0322000299e1cd646a2f359afb258c67acf7e6ba6c04a469615951de98d7da7144329d756daeb41b66ac627b4579d1d0e1fdbe8a2727badfeb61668ffdc1ffb65eefbed431376bd421bf1c6881abebbf06b069f330945097193a7c2becf9a2d5957ec0a0",
-        "prepare: id=00000015CADE28C21D22348BF089CB300CF8AEAEFB76CF587E9C0D7A614E7590 producer=b",
-    ),
-    (
-        "RequestRoutesMessage",
-        false,
-        "0600",
-        "request routes",
-    ),
-    (
-        "RequestViewMessage",
-        false,
-        "2900",
-        "request view",
-    ),
-    (
-        "RequestVoteRequest",
-        true,
-        "24080000006c0000001800000002000000006dde96435883053200000001000000180000000c00000000fc0547810e700e0c0000003036301006072a8648ce3d020106052b8104000a03220002a9691bfe6a026158226b03d949bbeff43070975d814197af1016031553e1a3e186329544e98f19cac83a31953407d4120596b726ab4edc8e989a143a30dbc2593f315fa4a833ac7482a6c0bcb6dbff2ee38fb2cc89e1fa15f28fe60a4b33f2a0",
-        "request vote: term=2 candidate=c",
-    ),
-    (
-        "RequestVoteResponse",
-        true,
-        "25080000006d0000001900000002000000006dde9643588305005bb9fde21e980401190000000c00000000fc0547810e700e0c0000003036301006072a8648ce3d020106052b8104000a032200026e2993b707e49801046bb9fb3641dae7befe1e2f80cace0b78b2b89e1acb91ca223daa80fbd72e03a5ba93f1be1bfe9f2f3d417cb7f664b623c11bd026b5aaf521d03b174d0195824ba13109c6134795d0894d71033a7dc49678d1333fbb01ac",
-        "vote: term=2 candidate=c voter=a vote granted=1",
-    ),
-    (
-        "RouteSeqnoRequest",
-        false,
-        "050c00f670e3f3f4f80501004000",
-        "seqno request: d seqno=1 ttl=64",
-    ),
-    (
-        "RouteUpdateMessage",
-        false,
-        "0414005bb9fde21e9804000000007f011a7f47db72cc",
-        "route update: a seqno=0 metric=0",
-    ),
-    (
-        "RoutingEnvelope",
-        false,
-        "030c000000005bb9fde21e98040c000000230800000068000000140000000100000000e44b4a93bb0d050c000000140000000c00000000fc0547810e700e0c0000003036301006072a8648ce3d020106052b8104000a0322000299e1cd646a2f359afb258c67acf7e6ba6c04a469615951de98d7da7144329d75a3713e56d179fb9753ad5bbbddf97c8ea4d6ec93beb235ff9568d53b3dda7b087add14d9e41d781aa45ea6f7d1ba1f38da095f8459a51519b97a82ee99fd0567",
-        "to a: confirm: term=1 follower=b blocknum=12",
-    ),
-    (
-        "SnapshotVerifyMessage",
-        false,
-        "2d2800000000000037b0cee7c2a5407c22c2ca2fdae81b772955b85fa8055482c1c454d593280000006900000040916335aaef51a73df9fcf7402b2161d8dd7a05d059c6206eccd08b49237508db4e627c194d62b0bc0fb7abf0d7c24fab2af6e0c79c24c11ad8a83f8dd91add9f08000000a400000010000000006dde964358830510000000580000000c00000000fc0547810e700e0c0000003036301006072a8648ce3d020106052b8104000a03220002a9691bfe6a026158226b03d949bbeff43070975d814197af1016031553e1a3e100427f51950c9581a9440759a0c6c20861519c222de4a5c663cfbc613ba8ddc531919491ba3929ffb1995258b96ffd4c881d1eeff62ed92e537786c04e4f2bec10000000005bb9fde21e980410000000580000000c00000000fc0547810e700e0c0000003036301006072a8648ce3d020106052b8104000a032200026e2993b707e49801046bb9fb3641dae7befe1e2f80cace0b78b2b89e1acb91ca2fcf066d7d0a136d824e28ce00b25d907c43d919dd239674da3e9a597bd9eae46915fc7040f2e4942e6ecb88834bfe261f7998240827dd1971f90045f9ba16da",
-        "snapshot verify: block=00000037B0CEE7C2A5407C22C2CA2FDAE81B772955B85FA8055482C1C454D593 nsig=2",
-    ),
-    (
-        "StateChecksumMessage",
-        false,
-        "2a2800000000000016855c475ec073b288a5b421c36d234f288cc635fb2e029b066a9d8cb0280000006900000040a2006a30d41cc70a10247f273f077cc97219b484293a3803d0529f8b60b08245d1fce156702e4ce20157444d0d42c331e8d341214a12483ffba1e1404d8cdf3010000000005bb9fde21e980410000000580000000c00000000fc0547810e700e0c0000003036301006072a8648ce3d020106052b8104000a032200026e2993b707e49801046bb9fb3641dae7befe1e2f80cace0b78b2b89e1acb91ca01911d7549029b93e08a31a4211c3d10ed1967dd506d23f09ef94c70465d1cd67b7b5a25982636b9551fe586464b8f90f3101cec13f53eb40773feb3044ec29d",
-        "state checksum: id=00000016855C475EC073B288A5B421C36D234F288CC635FB2E029B066A9D8CB0 producer=a service=A2006A30D41CC70A10247F273F077CC97219B484293A3803D0529F8B60B08245 native=D1FCE156702E4CE20157444D0D42C331E8D341214A12483FFBA1E1404D8CDF30",
-    ),
-    (
-        "ViewChangeMessage",
-        false,
-        "28080000008c0000003800000001000000005bb9fde21e980438000000000000000000000000000000000000000000000000000000000000000000000000000000800000000c00000000fc0547810e700e0c0000003036301006072a8648ce3d020106052b8104000a032200026e2993b707e49801046bb9fb3641dae7befe1e2f80cace0b78b2b89e1acb91ca006abae93508b2f24d65e01d0339bb0b715803fe1b6681ab5a5bfdb68c35b75d19389e9f80bdf5074d89633c423dac1da2cb356a5ce2856043cea32d19159e01",
-        "view change: term=1 producer=a prepared=0000000000000000000000000000000000000000000000000000000000000000",
-    ),
-    (
-        "WasmProducerMessage",
-        true,
-        "4008000000dc0000001000000010000000005bb9fde21e9804880000001c00000000549c8fba633108018c95ac26bcac0d51f7fb20000000001c000000040000000400000008000000080000004c00000017000000f5cf0f6b00000000b4235ead0000141700000040000000040000001c000000008c95ac26bcac0d008c95ac26bcac0d5bb0a45bcf5fdc001c00000004020000000c00000000fc0547810e700e0c0000003036301006072a8648ce3d020106052b8104000a032200026e2993b707e49801046bb9fb3641dae7befe1e2f80cace0b78b2b89e1acb91ca4a930adddf9750bc1a4edeeb237889a0fdb211a649de3189b07d9d31b97be4980fced4e4dc8da8c0e09babc7f44fe9a9c8a9493b0d86cfc5a74d35c7843c61b5",
-        "wasm prod: producer=a",
-    ),
-];
+#[test]
+fn every_vector_has_a_known_kind_and_its_own_name() {
+    let mut names = std::collections::BTreeSet::new();
+    for vector in load() {
+        let kind = text(&vector, "kind");
+        assert!(
+            ["frame", "signed-preimage", "block-signature", "state-signature", "bft-proof"]
+                .contains(&kind),
+            "{}: kind {}",
+            vector["name"],
+            kind
+        );
+        assert!(names.insert(text(&vector, "name").to_string()), "{} twice", vector["name"]);
+    }
+}
 
 #[test]
 fn golden_frames_round_trip() {
-    for (name, enveloped, hex, text) in FRAMES {
-        let frame = unhex(hex);
-        if *enveloped {
+    let frames = frames();
+    assert_eq!(frames.len(), 23);
+    for vector in &frames {
+        let name = &vector.name;
+        let frame = &vector.frame;
+        if vector.enveloped {
             // The content of an envelope goes through the native table
             // whatever its type.
-            let message = decode_native(&frame).unwrap().unwrap();
-            assert_eq!(message.name(), *name);
-            assert_eq!(message.encode(), frame, "{}", name);
-            assert_eq!(message.to_log_string(), *text, "{}", name);
+            let message = decode_native(frame).unwrap().unwrap();
+            assert_eq!(message.name(), vector.message);
+            assert_eq!(message.encode(), *frame, "{}", name);
+            assert_eq!(message.to_log_string(), vector.log, "{}", name);
             assert_eq!(message.type_(), frame[0]);
-            continue;
+        } else {
+            match decode_frame(frame).unwrap() {
+                Frame::Native(message) => {
+                    assert_eq!(message.name(), vector.message);
+                    assert_eq!(message.encode(), *frame, "{}", name);
+                    assert_eq!(message.to_log_string(), vector.log, "{}", name);
+                    assert_eq!(message.type_(), frame[0]);
+                }
+                Frame::Service(message) => {
+                    assert_eq!(message.name(), vector.message);
+                    assert_eq!(message.encode(), *frame, "{}", name);
+                    assert_eq!(message.type_(), frame[0]);
+                    assert_eq!(vector.log, "", "{}", name);
+                }
+                Frame::Ignored(type_) => panic!("{}: type {} ignored", name, type_),
+            }
         }
-        match decode_frame(&frame).unwrap() {
-            Frame::Native(message) => {
-                assert_eq!(message.name(), *name);
-                assert_eq!(message.encode(), frame, "{}", name);
-                assert_eq!(message.to_log_string(), *text, "{}", name);
-                assert_eq!(message.type_(), frame[0]);
+        // What the vector says the frame holds.
+        let decoded = vectors::decode(frame, vector.enveloped);
+        assert_eq!(decoded.type_, vector.type_, "{}", name);
+        assert_eq!(decoded.fields.to_value(), vector.fields, "{}", name);
+        assert_eq!(decoded.signed.is_some(), vector.signed, "{}", name);
+        assert_eq!(
+            decoded.signed.map(|s| s.signature),
+            vector.signature,
+            "{}",
+            name
+        );
+    }
+}
+
+/// The messages that travel signed, each with a vector.
+const SIGNED_TYPES: [(&str, u8); 7] = [
+    ("ConfirmMessage", 35),
+    ("RequestVoteRequest", 36),
+    ("RequestVoteResponse", 37),
+    ("PrepareMessage", 38),
+    ("CommitMessage", 39),
+    ("ViewChangeMessage", 40),
+    ("WasmProducerMessage", 64),
+];
+
+/// The preimage of a signed frame, rebuilt from the frame two ways: `data`
+/// as carried behind the type byte (what a receiver verifies) and the
+/// decoded message packed again (what a sender signs).
+fn preimages(frame: &[u8]) -> (Vec<u8>, Vec<u8>, Claim, Vec<u8>) {
+    fn of<T: NeedsSignature>(m: &SignedMessage<T>) -> (Vec<u8>, Vec<u8>, Claim, Vec<u8>) {
+        let value = m.unpack().unwrap();
+        (
+            m.signed_bytes(),
+            signature_preimage(&value),
+            value.signer().clone(),
+            m.signature.clone(),
+        )
+    }
+    match decode_native(frame).unwrap().unwrap() {
+        Message::Confirm(m) => of(&m),
+        Message::RequestVoteRequest(m) => of(&m),
+        Message::RequestVoteResponse(m) => of(&m),
+        Message::Prepare(m) => {
+            let v = m.unpack().unwrap();
+            assert_eq!(prepare_signed_bytes(&v.block_id, v.producer, &v.signer), m.signed_bytes());
+            of(&m)
+        }
+        Message::Commit(m) => {
+            let v = m.unpack().unwrap();
+            assert_eq!(commit_signed_bytes(&v.block_id, v.producer, &v.signer), m.signed_bytes());
+            of(&m)
+        }
+        Message::ViewChange(m) => of(&m),
+        Message::WasmProducer(m) => of(&m),
+        other => panic!("{} is not signed", other.name()),
+    }
+}
+
+#[test]
+fn signed_preimages_are_the_type_byte_and_the_unsigned_message() {
+    let mut seen = std::collections::BTreeSet::new();
+    for vector in of_kind("signed-preimage") {
+        let name = text(&vector, "name");
+        let frame = bytes(&vector, "frame");
+        let preimage = bytes(&vector, "preimage");
+        let type_ = vector["type"].as_u64().unwrap() as u8;
+        assert_eq!(frame[0], type_, "{}", name);
+        assert_eq!(preimage[0], type_, "{}", name);
+        let (carried, packed, signer, signature) = preimages(&frame);
+        assert_eq!(carried, preimage, "{}: data as carried", name);
+        assert_eq!(packed, preimage, "{}: the message packed", name);
+        assert_eq!(hex(&sha256(&preimage)), text(&vector, "sha256"), "{}", name);
+        assert_eq!(signer, claim(&vector["signer"]), "{}", name);
+        assert_eq!(signature, bytes(&vector, "signature"), "{}", name);
+        assert_eq!(
+            verify_k1(&signer, &preimage, &signature),
+            Some(true),
+            "{}: the signature verifies over the preimage",
+            name
+        );
+        // And over nothing else: one bit of the preimage changed.
+        let mut other = preimage.clone();
+        other[1] ^= 1;
+        assert_eq!(verify_k1(&signer, &other, &signature), Some(false), "{}", name);
+        let message = text(&vector, "message").to_string();
+        assert!(SIGNED_TYPES.contains(&(message.as_str(), type_)), "{}", name);
+        seen.insert(message);
+    }
+    for (message, _) in SIGNED_TYPES {
+        assert!(seen.contains(message), "no signed-preimage vector for {}", message);
+    }
+    // Every signed frame vector has its preimage vector.
+    let with_preimage: Vec<Vec<u8>> = of_kind("signed-preimage")
+        .iter()
+        .map(|v| bytes(v, "frame"))
+        .collect();
+    for frame in frames().iter().filter(|f| f.signed) {
+        assert!(with_preimage.contains(&frame.frame), "{}", frame.name);
+    }
+}
+
+/// A block is signed as `00 ce a8 'B'` then its id.
+#[test]
+fn block_signature_preimage() {
+    for vector in of_kind("block-signature") {
+        let name = text(&vector, "name");
+        let packed = bytes(&vector, "header");
+        let header: BlockHeader = psio::from_pssz(&packed).unwrap();
+        assert_eq!(psio::to_pssz(&header), packed, "{}", name);
+        assert_eq!(header.blockNum as u64, vector["blockNum"].as_u64().unwrap());
+        assert_eq!(header.producer.to_string(), text(&vector, "producer"));
+        let id = block_id(&header);
+        assert_eq!(hex(&id), text(&vector, "blockId"), "{}", name);
+        let preimage = BlockSignatureInfo::new(&id);
+        assert_eq!(preimage.as_ref(), bytes(&vector, "preimage"), "{}", name);
+        assert_eq!(&preimage.as_ref()[..4], &[0x00, 0xce, 0xa8, b'B']);
+        assert_eq!(hex(&sha256(preimage.as_ref())), text(&vector, "sha256"), "{}", name);
+        assert_eq!(
+            verify_k1(&claim(&vector["signer"]), preimage.as_ref(), &bytes(&vector, "signature")),
+            Some(true),
+            "{}",
+            name
+        );
+    }
+}
+
+/// A state checksum is signed as `00 ce a8 'C'` then the SHA-256 of its
+/// PSSZ.
+#[test]
+fn state_signature_preimage() {
+    for vector in of_kind("state-signature") {
+        let name = text(&vector, "name");
+        let frame = bytes(&vector, "frame");
+        let Ok(Frame::Native(Message::StateChecksum(message))) = decode_frame(&frame) else {
+            panic!("{}: not a StateChecksumMessage", name);
+        };
+        assert_eq!(hex(&message.blockId), text(&vector, "blockId"), "{}", name);
+        let state = StateChecksum {
+            serviceRoot: bytes(&vector, "serviceRoot").try_into().unwrap(),
+            nativeRoot: bytes(&vector, "nativeRoot").try_into().unwrap(),
+        };
+        assert_eq!(message.state, state, "{}", name);
+        let packed = psio::to_pssz(&state);
+        assert_eq!(packed, bytes(&vector, "state"), "{}", name);
+        assert_eq!(hex(&sha256(&packed)), text(&vector, "stateSha256"), "{}", name);
+        let preimage = StateSignatureInfo::new(&state);
+        assert_eq!(preimage.as_ref(), bytes(&vector, "preimage"), "{}", name);
+        assert_eq!(&preimage.as_ref()[..4], &[0x00, 0xce, 0xa8, b'C']);
+        assert_eq!(hex(&sha256(preimage.as_ref())), text(&vector, "sha256"), "{}", name);
+        assert_eq!(message.signature.account.to_string(), text(&vector, "account"));
+        assert_eq!(message.signature.claim, claim(&vector["signer"]), "{}", name);
+        assert_eq!(message.signature.rawData, bytes(&vector, "signature"), "{}", name);
+        assert_eq!(
+            verify_k1(&message.signature.claim, preimage.as_ref(), &message.signature.rawData),
+            Some(true),
+            "{}",
+            name
+        );
+    }
+}
+
+/// An irreversibility proof holds `(producer, signature)` pairs; each
+/// signature is over the `CommitMessage` rebuilt from the block's id, the
+/// producer and the producer's claim (C++ `bft.hpp`, `verifyMsig`).
+#[test]
+fn bft_proof_commits() {
+    for vector in of_kind("bft-proof") {
+        let name = text(&vector, "name");
+        let aux = bytes(&vector, "auxConsensusData");
+        let proof: BlockConfirm = psio::from_pssz(&aux).unwrap();
+        assert_eq!(psio::to_pssz(&proof), aux, "{}", name);
+        assert_eq!(proof.blockNum as u64, vector["blockNum"].as_u64().unwrap(), "{}", name);
+        let packed = bytes(&vector, "header");
+        let header: BlockHeader = psio::from_pssz(&packed).unwrap();
+        assert_eq!(header.blockNum, proof.blockNum, "{}", name);
+        let id = block_id(&header);
+        assert_eq!(hex(&id), text(&vector, "blockId"), "{}", name);
+        let check = |confirms: &[ProducerConfirm], expected: &Value| {
+            let expected = expected.as_array().unwrap();
+            assert_eq!(confirms.len(), expected.len(), "{}", name);
+            for pair in confirms.windows(2) {
+                assert!(pair[0].producer < pair[1].producer, "{}: commits out of order", name);
             }
-            Frame::Service(message) => {
-                assert_eq!(message.name(), *name);
-                assert_eq!(message.encode(), frame, "{}", name);
-                assert_eq!(message.type_(), frame[0]);
+            for (confirm, expected) in confirms.iter().zip(expected) {
+                assert_eq!(confirm.producer.to_string(), text(expected, "producer"), "{}", name);
+                assert_eq!(confirm.signature, bytes(expected, "signature"), "{}", name);
+                let signer = claim(&expected["signer"]);
+                let preimage = commit_signed_bytes(&id, confirm.producer, &signer);
+                assert_eq!(preimage, bytes(expected, "preimage"), "{}", name);
+                assert_eq!(preimage[0], 39);
+                assert_eq!(hex(&sha256(&preimage)), text(expected, "sha256"), "{}", name);
+                assert_eq!(
+                    verify_k1(&signer, &preimage, &confirm.signature),
+                    Some(true),
+                    "{}: commit by {}",
+                    name,
+                    confirm.producer
+                );
             }
-            Frame::Ignored(type_) => panic!("{}: type {} ignored", name, type_),
+        };
+        assert!(!proof.commits.is_empty(), "{}", name);
+        check(&proof.commits, &vector["commits"]);
+        match &proof.nextCommits {
+            Some(next) => check(next, &vector["nextCommits"]),
+            None => assert!(vector["nextCommits"].is_null(), "{}", name),
         }
     }
 }
@@ -193,9 +349,9 @@ fn golden_frames_round_trip() {
 /// snapshot part (the smallest captured is a megabyte), which is built here.
 #[test]
 fn every_native_type_is_covered() {
-    let mut seen: Vec<u8> = FRAMES
+    let mut seen: Vec<u8> = frames()
         .iter()
-        .map(|(_, _, hex, _)| unhex(hex)[0])
+        .map(|f| f.frame[0])
         .filter(|t| NATIVE_MESSAGE_TYPES.contains(t))
         .collect();
     let part = Message::SnapshotPart(SnapshotPartMessage {
@@ -225,16 +381,17 @@ fn every_native_type_is_covered() {
 /// give for the simplest messages.
 #[test]
 fn simplest_frames_by_hand() {
+    let frames = frames();
     // type 1; an extensible record: fixed size 4 in one byte... as captured.
     let init = Message::Init(InitMessage { version: 0 }).encode();
-    let captured = FRAMES.iter().find(|f| f.0 == "InitMessage").unwrap();
-    assert_eq!(init, unhex(captured.2));
+    let captured = frames.iter().find(|f| f.message == "InitMessage").unwrap();
+    assert_eq!(init, captured.frame);
     let routes = Message::RequestRoutes(RequestRoutesMessage {}).encode();
-    let captured = FRAMES.iter().find(|f| f.0 == "RequestRoutesMessage").unwrap();
-    assert_eq!(routes, unhex(captured.2));
+    let captured = frames.iter().find(|f| f.message == "RequestRoutesMessage").unwrap();
+    assert_eq!(routes, captured.frame);
     let view = Message::RequestView(RequestViewMessage {}).encode();
-    let captured = FRAMES.iter().find(|f| f.0 == "RequestViewMessage").unwrap();
-    assert_eq!(view, unhex(captured.2));
+    let captured = frames.iter().find(|f| f.message == "RequestViewMessage").unwrap();
+    assert_eq!(view, captured.frame);
     // A node with no chain says hello with a zero id and block number 1.
     let hello = Message::Hello(HelloRequest {
         xid: ExtendedBlockId {

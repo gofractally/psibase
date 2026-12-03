@@ -30,3 +30,8 @@ rand = "0.9"
 [dev-dependencies]
 tokio = { version = "1.49", features = ["rt-multi-thread", "test-util"] }
 tempfile = "3.10"
+# The shared vectors (doc/consensus/vectors/peer-messages.json) are JSON, and
+# the signatures in them are checked natively. Both crates are already in the
+# workspace lock file at these versions (psibase uses them).
+serde_json.workspace = true
+secp256k1 = { version = "0.27", features = ["global-context"] }

@@ -32,7 +32,8 @@ evidence, not proof.
 | `rust/node/psinode-difftest/capture/capture_chain.py` | the capture: boots chains with the C++ binaries, runs the workloads, records |
 | `rust/node/psinode-difftest/tests/{chain,p2p}.rs` | the differential tests |
 | `rust/node/psinode-difftest/fixtures/` | the stored (reduced) fixtures |
-| `rust/node/psinode-net/tests/golden.rs` | one captured frame of each message type, as hex |
+| `rust/node/psinode-net/tests/golden.rs` | one captured frame of each message type, read from `doc/consensus/vectors/peer-messages.json` (shared with the C++ test `libraries/net/test/test_vectors.cpp`) |
+| `rust/node/psinode-difftest/tests/peer_vectors.rs` | writes that file (`PSIBASE_WRITE_PEER_VECTORS=1`) and fails when it is not current |
 
 ## How to run
 
@@ -286,7 +287,7 @@ scheduledSnapshot 2,172; `nativeSubjective` code 170, codeByHash 100, notify
 | Prepares inside view changes verified over the rebuilt `PrepareMessage` | 92 | 184 |
 | Log string = a line a C++ node logged, for every native frame | 2,662 | 5,393 |
 | Mutated frames (truncations, byte and bit flips, type swaps, junk, splices), no panic | 465,937 | 465,937 |
-| Golden frames in `psinode-net/tests/golden.rs` | 23 frames, 18 native types + 3 service types; the 19th (snapshot part) is built by hand | |
+| Golden frames in `doc/consensus/vectors/peer-messages.json` (`psinode-net/tests/golden.rs`) | 23 frames, 18 native types + 3 service types; the 19th (snapshot part) is built by hand | |
 
 `psinode-net` and `psinode-difftest`: `cargo clippy --no-deps --all-targets`
 is clean. `rust/psibase`: no clippy finding in the five new files; `cargo test
