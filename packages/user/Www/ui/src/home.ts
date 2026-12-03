@@ -392,7 +392,21 @@ const openMenu = (button: HTMLButtonElement, user: string) => {
         themeRow,
         h("hr"),
         item("Switch account", ICON.users, go(accountLinks.switch)),
-        item("Log out", ICON.logOut, go(accountLinks.logOut)),
+        item("Log out", ICON.logOut, () => {
+            // The page that comes back is the landing page: said now, so that it is drawn at once
+            // (a page begun as the home page on the last visit's word is loaded a second time when
+            // the node says nobody is signed in: main.ts).
+            // And the visitor asked to be signed out here: the landing page does not then send
+            // this tab to be entered by itself again (main.ts `enterIfSignedIn`), which was two
+            // more loads to come back to the same page.
+            try {
+                localStorage.setItem("www.view", "landing");
+                sessionStorage.setItem("www.entered", "1");
+            } catch {
+                // Not kept: the page corrects itself, with one more load.
+            }
+            location.assign(accountLinks.logOut());
+        }),
     );
 
     const items = () => [...menu.querySelectorAll<HTMLElement>(".menu-item")];
