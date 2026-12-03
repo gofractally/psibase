@@ -149,11 +149,11 @@ const prepare = async (context) => {
                 const framed = request.frame().parentFrame() !== null;
                 const url = new URL(request.url());
                 // (Asked first without following a redirect: a session cookie may be there and no longer be taken.)
-                const reply = await route.fetch({ maxRedirects: 0, timeout: 15000 }).catch(() => undefined);
+                // (By a request of the script's own, with the browser's cookies and headers: the browser's
+                // own request is then let go as it is, or answered here.)
+                const reply = await context.request.get(request.url(), { maxRedirects: 0, timeout: 15000, headers: request.headers() }).catch(() => undefined);
                 const to = reply?.headers()["location"] ?? "";
                 // (Anything else is the node's to answer, asked again as the browser asks it.)
-                // (Another redirect of the node's is handed to the browser as it came.)
-                if (reply && reply.status() >= 300 && reply.status() < 400 && !to.startsWith("/common/enter?")) return route.fulfill({ response: reply });
                 if (!reply || reply.status() !== 302 || !to.startsWith("/common/enter?")) return route.continue();
                 // The redirect, made by the page instead of by the answer: the
                 // address it leads to is then asked for as a request of its own,
