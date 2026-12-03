@@ -40,6 +40,7 @@ namespace UserService
 
       // Read-only:
       std::optional<NftRecord>    getNft(NID nftId);
+      /// Answered to the account itself and to nobody else.
       NftHolderRecord             getNftHolder(psibase::AccountNumber account);
       std::optional<CreditRecord> getCredRecord(NID nftId);
       bool                        exists(NID nftId);

@@ -168,7 +168,13 @@ SCENARIO("Transferring NFTs")
       }
       THEN("A service account has auto-debit disabled by default")
       {
-         CHECK(a.getNftHolder(Nft::service).returnVal().autodebit == false);
+         // (An account's settings are told to the account itself.)
+         CHECK(t.from(Nft::service).to<Nft>().getNftHolder(Nft::service).returnVal().autodebit == false);
+      }
+      THEN("An account's settings are told to nobody else")
+      {
+         CHECK(a.getNftHolder(bob).failed("not authorized"));
+         CHECK(a.getNftHolder(Nft::service).failed("not authorized"));
       }
       THEN("Bob is able to set auto-debit")
       {
