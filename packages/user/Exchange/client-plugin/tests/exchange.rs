@@ -288,3 +288,92 @@ fn the_services_refusal_is_said_in_its_words() {
     broker::reply(plugin, request, OK, psio::to_pssz(&refused));
     assert!(reply_to::<Connection<api::Market>>(&sent(), 3).unwrap_err().contains("not both"));
 }
+
+/// A request from `from` (another app's plugin or view), answered from
+/// what the plugin holds: its reply.
+fn asked_by<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>>(from: &str, request: u64, method: &str, args: Vec<u8>) -> T {
+    broker::request(plugin, from, request, method, args);
+    reply_to(&sent(), request).unwrap()
+}
+
+#[test]
+fn what_another_app_is_answered_says_nothing_of_the_user() {
+    // The market is held (its figures are public); the signed-in user has
+    // an armed SELL stop at 60,000 in it, as her lists were read.
+    let hold_the_market = || {
+        open(&[(64_990, 194_970)], &[(65_010, 30_000)], false, 40);
+    };
+    let a_stop_of_hers = || {
+        let none = serde_json::json!({"edges": [], "pageInfo": {"hasNextPage": false}});
+        exchange_client_plugin::own::OWN.with(|o| {
+            o.borrow_mut().take(
+                &serde_json::json!({
+                    "orders": none, "loans": none, "lenders": none, "liquidity": none,
+                    "stops": {"edges": [{"node": {"generation": "21", "market": "7", "sellBase": true, "trigger": "60000", "status": "armed",
+                        "claimableInput": "0", "claimableOutput": "0", "originalInput": "30000"}}], "pageInfo": {"hasNextPage": false}},
+                }),
+                40,
+            )
+        });
+        assert!(exchange_client_plugin::own::OWN.with(|o| o.borrow().joins_a_stop(7, true, 60_000)));
+    };
+    let nothing_of_hers = || exchange_client_plugin::own::OWN.with(|o| *o.borrow_mut() = Default::default());
+    // A sell stop of one unit (far below a lot) at `ticks`: sendable only where it joins a stop she has.
+    let probe = |ticks: u64| psio::to_pssz(&(api::Draft { kind: "stop".into(), market: 7, side: false, ticks, amount: "0.00000001".into(), ..Default::default() },));
+    let others = ["shop", "shop/view", "tokens2", "homepage/view"];
+
+    // What another app is answered when she has NO stop anywhere: the reference.
+    start("alice");
+    hold_the_market();
+    nothing_of_hers();
+    let reference: Vec<(api::Estimate, api::Estimate)> = others.iter().map(|from| (asked_by(from, 20, "estimate", probe(60_000)), asked_by(from, 21, "estimate", probe(59_000)))).collect();
+    for (at, elsewhere) in &reference {
+        assert!(at.problem.starts_with("Minimum amount at this stop price") && elsewhere.problem == at.problem, "{at:?} {elsewhere:?}");
+        assert!(at.available.is_empty() && at.lines.is_empty());
+    }
+
+    // Now she has the stop at 60,000. Another app is answered EXACTLY what it was answered before,
+    // at her trigger and beside it: nothing in the answer depends on her position (it was one
+    // bit a question: "does she hold a stop at this market, side and trigger?").
+    a_stop_of_hers();
+    for (from, was) in others.iter().zip(&reference) {
+        let at: api::Estimate = asked_by(from, 22, "estimate", probe(60_000));
+        let elsewhere: api::Estimate = asked_by(from, 23, "estimate", probe(59_000));
+        assert_eq!((&at, &elsewhere), (&was.0, &was.1), "{from} learned of her stop");
+        assert_eq!(at.problem, elsewhere.problem, "{from} can tell her trigger from another");
+        // ... and nobody but this app's own view is told who is signed in.
+        let summary: api::Summary = asked_by(from, 24, "summary", psio::to_pssz(&()));
+        assert_eq!((summary.user.as_str(), summary.market), ("", 7), "{from}");
+    }
+    // Nothing was asked of the node or the host for any of it.
+    assert!(sent().iter().all(|e| e.to != HOST || e.method == "table_get"), "{:?}", sent());
+
+    // This app's own view IS told who is signed in.
+    let summary: api::Summary = reply_to(&ask(30, "summary", psio::to_pssz(&())), 30).unwrap();
+    assert_eq!(summary.user, "alice");
+    // And for this app's own view the ticket IS read against her position: at her trigger one
+    // unit joins her stop, beside it the minimum is a lot. (The host's answers are played: what
+    // the plugin keeps of her balance is not there, so it is read, once.)
+    let mut own_view_estimate = |request: u64, ticks: u64| -> api::Estimate {
+        let mut out = ask(request, "estimate", probe(ticks));
+        for _ in 0..8 {
+            if out.iter().any(|e| e.in_reply_to == Some(request)) {
+                break;
+            }
+            let asked = out.iter().find(|e| e.to == HOST && e.request != 0).unwrap_or_else(|| panic!("the estimate waits for nothing: {out:?}")).clone();
+            out = match asked.method.as_str() {
+                "table_get" => {
+                    broker::reply(plugin, asked.request, OK, psio::to_pssz(&None::<Vec<u8>>));
+                    sent()
+                }
+                "read" => answer(asked.request, r#"{"funds":[{"token":2,"held":"100000000"}],"t2":{"id":2,"precision":8,"symbol":"BTC"}}"#.to_string(), 41),
+                other => panic!("the estimate asked the host for {other}: {asked:?}"),
+            };
+        }
+        reply_to(&out, request).unwrap()
+    };
+    let at = own_view_estimate(31, 60_000);
+    assert!(at.problem.is_empty() && at.lines.iter().any(|l| l.label == "Minimum amount at this stop price"), "{at:?}");
+    let elsewhere = own_view_estimate(32, 59_000);
+    assert!(elsewhere.problem.starts_with("Minimum amount at this stop price"), "{elsewhere:?}");
+}

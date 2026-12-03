@@ -359,10 +359,17 @@ pub(crate) fn signed_in() -> Result<String> {
 
 /// The user's own lists are for this app's own view.
 pub(crate) fn own_view() -> Result<String> {
-    if host::origin() != host::service() || !pcp::envelope::is_view(&host::sender()) {
+    if !own_caller() {
         return Err(Error::new("a user's positions are shown by the exchange's own view"));
     }
     signed_in()
+}
+
+/// The caller is this app's own view, with no other app in the chain of
+/// calls: the only caller that is told anything of the user's (who they
+/// are, what they hold, what a ticket would be for THEM).
+fn own_caller() -> bool {
+    host::origin() == host::service() && pcp::envelope::is_view(&host::sender())
 }
 
 /// The user's lists as held and kept by events: read first where they
@@ -486,8 +493,14 @@ async fn gather(draft: &Draft) -> Result<Gathered> {
             None => act::funds(vec![spent.id]).await.ok().and_then(|found| found.first().map(|f| f.held as u128)),
         };
     }
+    // Whether the user already has a stop there changes the minimum: it is
+    // the user's position, so it is looked at for this app's own view
+    // only. To any other caller a ticket is read as for somebody with no
+    // position and no balance: what it answers says nothing of the user
+    // (asked a stop at each trigger, another app would otherwise learn
+    // where the user's stops are, one answer at a time).
     let joins_a_stop = match (&market, draft.kind.as_str()) {
-        (Some(m), "stop") => {
+        (Some(m), "stop") if own_caller() => {
             let trigger = if draft.ticks > 0 { Some(draft.ticks) } else { ticket::price_ticks(&draft.price, m).ok() };
             trigger.is_some_and(|trigger| own::OWN.with(|o| o.borrow().joins_a_stop(m.id, !draft.side, trigger)))
         }
@@ -542,7 +555,10 @@ impl ApiHandler for Exchange {
             let s = s.borrow();
             (s.market, s.block)
         });
-        Ok(Summary { user: host::user(), market, block, live: STATE.with(|s| s.borrow().live) })
+        // Who is signed in is said to this app's own view, and to no other
+        // app that calls this plugin.
+        let user = if own_caller() { host::user() } else { String::new() };
+        Ok(Summary { user, market, block, live: STATE.with(|s| s.borrow().live) })
     }
 
     async fn markets(&self, page: Page) -> Result<Connection<Market>> {
