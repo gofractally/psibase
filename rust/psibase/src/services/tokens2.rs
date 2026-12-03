@@ -9,8 +9,8 @@
 //! them between addresses. An account's own balance is the address with
 //! the account as both parties, kind 0 and no tag ([`Address::own`]).
 //!
-//! Amounts are [`Quantity`](crate::services::tokens::Quantity), a token's
-//! decimal places a [`Precision`](crate::services::tokens::Precision) (at
+//! Amounts are [`Quantity`](crate::services::token_types::Quantity), a token's
+//! decimal places a [`Precision`](crate::services::token_types::Precision) (at
 //! most 8) and a memo a [`Memo`](crate::Memo) (at most 80 bytes), as in the
 //! service it replaces. There is no token of the network's here: a service
 //! that takes payment names the token it takes in its own settings.
@@ -108,7 +108,7 @@ pub const STATE_REJECT: u8 = 2;
 #[allow(unused_variables)]
 pub mod Service {
     use super::{Address, TokenRow};
-    use crate::services::tokens::{Precision, Quantity};
+    use crate::services::token_types::{Precision, Quantity};
     use crate::{AccountNumber, Checksum256, Memo};
 
     /// Declares the indexes of the stored history. Run once at install.

@@ -1,7 +1,7 @@
 use crate::tables::tables::*;
 
 use async_graphql::ComplexObject;
-use psibase::services::tokens::{Precision, TID};
+use psibase::services::token_types::{Precision, TID};
 use psibase::services::tokens2::{TokenRow, Wrapper as Tokens2};
 use psibase::*;
 

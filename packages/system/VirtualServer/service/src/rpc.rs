@@ -13,7 +13,7 @@ use psibase::{
     AccountNumber, EventConnection, EventQuery, MethodNumber, RawKey, Table,
     TableQuery, is_auth,
     services::{
-        tokens::{Decimal, Quantity},
+        token_types::{Decimal, Quantity},
         transact::ServiceMethod,
     },
 };

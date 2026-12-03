@@ -75,7 +75,7 @@ pub mod service {
         nft::Wrapper as Nft,
         producers::{self, Wrapper as Producers},
         symbol::Wrapper as Symbol,
-        tokens::{Precision, Quantity},
+        token_types::{Precision, Quantity},
         tokens2::{Address, Wrapper as Tokens2, STATE_ACCEPT},
         virtual_server::{fuel_address, Wrapper as VirtualServer},
     };

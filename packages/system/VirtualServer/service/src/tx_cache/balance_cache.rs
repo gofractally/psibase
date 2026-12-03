@@ -18,7 +18,7 @@
 use crate::fuel;
 use crate::tables::tables::{BillingConfig, UserSettings};
 use crate::tx_cache::{drain_cache, with_cache};
-use psibase::services::tokens::Quantity;
+use psibase::services::token_types::Quantity;
 use psibase::{AccountNumber, abort_message};
 use std::cell::RefCell;
 use std::collections::HashMap;

@@ -86,7 +86,7 @@ fn a_billed_transfer_is_settled_in_one_movement(chain: psibase::Chain) -> Result
 
     // Billing off: the same transfer, for comparison.
     let created = Tokens2::push_from(&chain, alice).create(
-        psibase::services::tokens::Precision::new(2).unwrap(),
+        psibase::services::token_types::Precision::new(2).unwrap(),
         1_000_000u64.into(),
     );
     let create_off = measure("tokens2.create, billing off", &created.trace);
@@ -110,7 +110,7 @@ fn a_billed_transfer_is_settled_in_one_movement(chain: psibase::Chain) -> Result
     // Creating a token writes more rows than a transfer does: every one of
     // them is a call from the node to `transact` and on to this service.
     let created = Tokens2::push_from(&chain, alice).create(
-        psibase::services::tokens::Precision::new(2).unwrap(),
+        psibase::services::token_types::Precision::new(2).unwrap(),
         1_000_000u64.into(),
     );
     let create = measure("tokens2.create, billing on", &created.trace);
