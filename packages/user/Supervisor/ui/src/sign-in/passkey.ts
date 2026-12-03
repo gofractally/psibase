@@ -298,7 +298,8 @@ const toVaultPage = async (params: Record<string, string>, resume: Resume): Prom
     const back = new URL(window.location.href);
     for (const name of ["pk", "pk_error", "pk_message"]) back.searchParams.delete(name);
     back.searchParams.set("pk_state", state);
-    window.location.assign(
+    // (In place of this page: the vault's page has its own way back, and Back from the app is not to land here.)
+    window.location.replace(
         `${siblingUrl(null, "vault", null)}${PASSKEY_PAGE}?${new URLSearchParams({ ...params, return: back.href })}`,
     );
     return new Promise<never>(() => undefined);

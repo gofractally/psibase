@@ -56,6 +56,13 @@ export interface PageContext {
      * account was just signed in to the app and need not be again.
      */
     enterApp: (account?: string, signedIn?: boolean) => Promise<void>;
+    /**
+     * The ways to make a new account through a sign-in provider, as the
+     * first screen offers them ("Continue with GitHub"): for the chooser,
+     * beside the accounts this browser already knows. `start` leaves for
+     * the provider.
+     */
+    signupOptions: () => Promise<{ label: string; start: () => Promise<void> }[]>;
     isCancelled: (e: unknown) => boolean;
     /** Opens another step of this page, keeping the destination. */
     go: (step: "account" | "manage", extra?: Record<string, string>) => void;

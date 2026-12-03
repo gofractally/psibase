@@ -365,6 +365,9 @@ const start = async () => {
                 `Pages of ${appHost} will be able to sign as ${account} on this device, until you sign out.` +
                     (first ? ` ${appHost} has not been given this on this device before.` : ""),
             );
+            // Nobody asked to be signed in to this app (a public page sent a signed-in browser
+            // here by itself: `quiet`): nothing is asked, and nothing is handed over.
+            if (query.get("quiet") === "1") return leave({ vg_error: "quiet" });
             if (!(await ask(`Let ${appHost} use ${account}`, "Not now"))) return leave({ vg_error: "declined" });
         }
         screen("One moment", `Preparing ${account}'s keys for ${appHost}.`, true);

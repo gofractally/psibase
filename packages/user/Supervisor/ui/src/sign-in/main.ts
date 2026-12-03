@@ -11,6 +11,7 @@
 // handle for what a passkey unlocked and asks the vault for public keys
 // and signatures (passkey.ts), and is handed one private key, the
 // account's active key, for the supervisor's key store.
+import { leaveBy, submitting } from "./last-step";
 import {
     type GuestSession,
     clearGuestSession,
@@ -646,7 +647,8 @@ const submitSession = async (session: GuestSession, visitorOnly = false, account
         for (const name of ["vg", "vg_error"]) back.searchParams.delete(name);
         back.hash = "";
         const handle = heldHandle() ?? lastHandle();
-        window.location.assign(
+        // (In place of this page: Back from the app is not to land in the middle of the round.)
+        window.location.replace(
             vaultPageAddress(siblingOrigin("vault"), query, {
                 account,
                 app: destination.app,
@@ -655,12 +657,35 @@ const submitSession = async (session: GuestSession, visitorOnly = false, account
                 owner: record ? String(record.owner.seq) : undefined,
                 active: record ? String(record.active.seq) : undefined,
                 keyFile: loadDevice().accounts.find((a) => a.name === account)?.source === "imported",
+                quiet: isQuiet(),
             }),
         );
         return new Promise<void>(() => undefined);
     }
     await postSession(session, visitorOnly);
 };
+
+/**
+ * "quiet": an app that serves visitors sent a signed-in browser here by itself (`quiet=1`), to be
+ * entered with no question. The round goes by the app's entering page, which does not carry the
+ * word, so it is noted for this tab and this app for a minute.
+ */
+const QUIET_KEY = "psibase.sign-in.quiet.v1";
+const isQuiet = (): boolean => {
+    try {
+        if (query.get("quiet") === "1") {
+            window.sessionStorage.setItem(QUIET_KEY, JSON.stringify({ app: destination.app, at: Date.now() }));
+            return true;
+        }
+        const kept = JSON.parse(window.sessionStorage.getItem(QUIET_KEY) ?? "null") as { app?: string; at?: number } | null;
+        return !!kept && kept.app === destination.app && Date.now() - (kept.at ?? 0) < 60_000;
+    } catch {
+        return query.get("quiet") === "1";
+    }
+};
+
+/** Set while a sign-up through the provider is under way that someone signed in began from the chooser (account.ts). */
+const SIGNUP_BESIDE_KEY = "psibase.sign-up.beside.v1";
 
 /** What is kept, for this tab, while the visitor is on the vault's own page on the way into the app. */
 const HAND_OVER_KEY = "psibase.sign-in.hand-over.v1";
@@ -694,6 +719,14 @@ const resumeHandOver = async (): Promise<boolean> => {
         kept = undefined;
     }
     window.sessionStorage.removeItem(HAND_OVER_KEY);
+    if (error === "quiet") {
+        // The app sent the visitor here by itself and the vault's page would have had to ask:
+        // nothing was asked or given, and the visitor goes back to the page they opened.
+        window.sessionStorage.removeItem(BOUNCE_KEY);
+        window.sessionStorage.removeItem(QUIET_KEY);
+        window.location.replace(`${await resolveAppOrigin(destination.app)}${destination.path}`);
+        return true;
+    }
     if (error) {
         // The visitor did not let the app use the account (or the vault's
         // page could not): nobody is signed in to the app. The accounts are
@@ -720,25 +753,17 @@ const postSession = async (session: Pick<GuestSession, "token" | "exp">, visitor
     rememberApp(destination.app);
     const appOrigin = await resolveAppOrigin(destination.app);
     const maxAge = Math.max(0, session.exp - Math.floor(Date.now() / 1000));
-    const form = document.createElement("form");
-    form.method = "POST";
     const last = lastStep(appOrigin, query, sealedGrant);
-    form.action = last.action;
-    form.hidden = true;
-    const field = (name: string, value: string) => {
-        const input = document.createElement("input");
-        input.type = "hidden";
-        input.name = name;
-        input.value = value;
-        form.append(input);
-    };
-    field("token", session.token);
-    field("path", destination.path);
-    field("maxAge", String(maxAge));
-    if (visitorOnly) field("visitorOnly", "1");
-    if (last.again) field("again", "1");
-    document.body.append(form);
-    form.submit();
+    // In place of this page's entry in the history (last-step.ts).
+    leaveBy(last.action, {
+        token: session.token,
+        path: destination.path,
+        maxAge: String(maxAge),
+        ...(visitorOnly ? { visitorOnly: "1" } : {}),
+        ...(last.again ? { again: "1" } : {}),
+    });
+    // (This page is being replaced: nothing after this is to run.)
+    await new Promise<never>(() => undefined);
 };
 
 /** Whether the node still honours this session. */
@@ -884,7 +909,7 @@ const goToDestination = async (session: GuestSession, celebrate: boolean) => {
     const account = accountFor(destination.app) || undefined;
     if (!account) {
         // Sent here by the app itself ("quiet", below): no question.
-        if (query.get("quiet") === "1") {
+        if (isQuiet()) {
             window.location.replace(`${await resolveAppOrigin(destination.app)}${destination.path}`);
             return;
         }
@@ -912,7 +937,7 @@ const goToDestination = async (session: GuestSession, celebrate: boolean) => {
         // sent a signed-in browser here by itself, to be entered with no
         // question. Nobody asked for anything, so nothing is asked: the
         // visitor goes back to the page they opened, as a visitor.
-        if (query.get("quiet") === "1") {
+        if (isQuiet()) {
             window.location.replace(`${await resolveAppOrigin(destination.app)}${destination.path}`);
             return;
         }
@@ -1467,6 +1492,14 @@ const pageContext = (session: GuestSession): PageContext => ({
         }
         return unlocked;
     },
+    signupOptions: async () =>
+        (await signupProviders()).map((provider) => ({
+            label: providerButtonLabel(provider),
+            start: () => {
+                window.sessionStorage.setItem(SIGNUP_BESIDE_KEY, "1");
+                return beginSignup(signupEnv(), provider);
+            },
+        })),
     // `signedIn`: the account step has just signed the visitor in as the account they made,
     // recovered or brought in there (account.ts): their act, which the vault's page is told of.
     enterApp: async (account, signedIn) => {
@@ -1562,6 +1595,10 @@ const verifyRemembered = async () => {
 };
 
 const start = async () => {
+    // This load is the round's last step and has already left for the app (last-step.ts).
+    if (submitting) return;
+    // (Noted now: the round may leave this page before anything asks. See `isQuiet`.)
+    isQuiet();
     $("network").textContent = rootName;
     // The network's name is the way home from any step of this page.
     $<HTMLAnchorElement>("network").href = `${window.location.protocol}//${root}/`;
@@ -1746,12 +1783,18 @@ const start = async () => {
     // made for it, or come back to after the page was left. It has a
     // session of its own, and there is none of a passkey's.
     if (loadSignUp()) {
-        if (!session && (query.get("signup") === "1" || !step)) {
+        // (`beside`: begun from the chooser by someone signed in, for a further account through
+        // the provider. The session that is here is then no sign that the sign-up was left.)
+        const beside = window.sessionStorage.getItem(SIGNUP_BESIDE_KEY) === "1";
+        if ((!session || beside) && (query.get("signup") === "1" || !step)) {
             await runSignupStep(signupEnv(), back?.resume.kind === "signup" ? back : undefined);
             return;
         }
         // Someone signed in here since, or came for something else.
+        window.sessionStorage.removeItem(SIGNUP_BESIDE_KEY);
         if (session) await endSignUp();
+    } else {
+        window.sessionStorage.removeItem(SIGNUP_BESIDE_KEY);
     }
     if (back?.resume.kind === "signup") {
         // The sign-up it was for is gone (its session ran out).

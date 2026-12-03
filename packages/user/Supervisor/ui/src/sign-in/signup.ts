@@ -209,7 +209,8 @@ export const beginSignup = async (env: SignupEnv, provider: { name: string; labe
         throw new Error(reply.error ?? "Something went wrong. Try again.");
     }
     // A provider that answers at once (the development one) has no page.
-    window.location.assign(reply.url ?? signupUrl(env));
+    // (In place of this page: the provider sends the visitor on to a new load of it.)
+    window.location.replace(reply.url ?? signupUrl(env));
 };
 
 /** The steps of a sign-up after the provider: `?signup=1`, with the throwaway session. */

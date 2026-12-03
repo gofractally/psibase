@@ -187,10 +187,36 @@ export const runAccountStep = async (ctx: PageContext) => {
         const fresh = document.createElement("button");
         fresh.type = "button";
         fresh.className = "si-btn si-provider";
-        fresh.textContent = "Create a new account for this app";
+        fresh.textContent = "Create another account from one of yours";
         fresh.addEventListener("click", () => ctx.go("account", { intent: "new" }));
         list.append(fresh);
         list.hidden = false;
+        // A new account through the sign-in provider, as on the first screen: the same way in
+        // for someone new on a browser that already knows somebody's accounts. (The provider
+        // gives each of its identities one account; a further account of the same person is
+        // made from one they have, above.)
+        const drawn = list;
+        void ctx.signupOptions().then(
+            (options) => {
+                if (!drawn.isConnected || drawn.hidden || !drawn.contains(fresh)) return;
+                for (const option of options) {
+                    const button = document.createElement("button");
+                    button.type = "button";
+                    button.className = "si-btn si-provider";
+                    button.dataset.signup = "provider";
+                    button.textContent = `New account: ${option.label}`;
+                    button.addEventListener("click", () => {
+                        ctx.working("One moment");
+                        void option.start().catch((e) => {
+                            console.warn(e);
+                            showChooser();
+                        });
+                    });
+                    drawn.insertBefore(button, fresh);
+                }
+            },
+            (e) => console.warn(e),
+        );
         links(guestLink, { label: "Manage accounts", run: () => ctx.go("manage") });
         setLinks($("acct-more"), [
             { label: "Recover an account", run: () => ctx.go("account", { intent: "recover" }) },
