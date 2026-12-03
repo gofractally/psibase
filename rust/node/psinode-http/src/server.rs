@@ -66,8 +66,8 @@
 //!
 //! TCP with `SO_REUSEADDR`; a unix socket whose path is probed first: in
 //! use, it is left alone and the listener fails; stale, it is removed.
-//! TLS is a trait the caller fills ([`TlsAcceptor`]); this crate links no
-//! TLS library.
+//! TLS is a trait ([`TlsAcceptor`]); [`crate::tls::Acceptor`] fills it with
+//! rustls.
 //!
 //! Who accepts: on Linux each service thread has a listener of its own on
 //! every TCP address (`SO_REUSEPORT`: the kernel spreads connections over
@@ -120,8 +120,8 @@ pub trait AsyncStream: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> AsyncStream for T {}
 pub type BoxStream = Box<dyn AsyncStream>;
 
-/// The server side of TLS, filled by the caller (as `psinode-net` leaves
-/// the client side to its caller).
+/// The server side of TLS. [`crate::tls::Acceptor`] is the node's (rustls);
+/// a test may give another.
 pub trait TlsAcceptor: Send + Sync {
     fn accept(
         &self,
@@ -1056,7 +1056,20 @@ impl Svc {
         if secure {
             tokio::task::spawn_local(async move {
                 let Some(tls) = self.shared.tls.clone() else { return };
-                let Ok(stream) = tls.accept(stream).await else { return };
+                // The handshake has the idle time of a connection to
+                // finish in: a client that connects and says nothing is
+                // dropped like one that never sends a request. (The C++
+                // session starts its timer after the handshake.)
+                let usec = self.shared.limits.idle_timeout_us.load(Ordering::Relaxed);
+                let stream = if usec >= 0 {
+                    match tokio::time::timeout(Duration::from_micros(usec as u64), tls.accept(stream)).await {
+                        Ok(Ok(stream)) => stream,
+                        _ => return,
+                    }
+                } else {
+                    let Ok(stream) = tls.accept(stream).await else { return };
+                    stream
+                };
                 session(self, stream, peer).await;
             });
         } else {

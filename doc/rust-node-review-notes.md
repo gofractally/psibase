@@ -226,6 +226,16 @@ Details and the capture that shows each are in `rust/psinode/NOTES.md` and
   `scrypt`, `cryptoki` for PKCS #11); OpenSSL is not linked. Rust signs
   deterministically (RFC 6979) where OpenSSL does not, so signatures are
   checked by verification both ways, not byte equality.
+- **TLS listeners use rustls with the `ring` provider** (`tokio-rustls`
+  0.26.6, `rustls` 0.23.46, `ring` 0.17.14, pinned exactly; all three were
+  in the lock file through reqwest). TLS 1.3 only, no ALPN, no client
+  certificate, as the C++ context. Two deliberate differences: a TLS
+  listener without `tls-cert` stops the start (the C++ node listens and
+  fails every handshake), and a client has the HTTP idle time to finish
+  the handshake (the C++ has no timer there). Error texts for unusable
+  files start with the C++ call's name; the rest is not OpenSSL's.
+  `tls-trustfile` and outgoing TLS are not there.
+  `rust/node/psinode-http/NOTES.md`, "TLS listeners".
 - **Config and logging are in a new crate, `psinode-config`.**
 - **The first milestone used a native outgoing-only peer connector.** In C++
   the `/p2p` handshake is done by the `x-peers` wasm service; since T20 the

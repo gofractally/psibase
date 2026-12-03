@@ -205,7 +205,17 @@ fn run() -> Result<(), String> {
         }
     }
 
-    let serving = psinode_http::start(node, listen_specs(&options), None, threads)?;
+    // C++ `main.cpp`: the context is given the certificate when `tls-cert`
+    // is set, whether or not anything listens with it.
+    let tls: Option<std::sync::Arc<dyn psinode_http::server::TlsAcceptor>> = if options.tls_cert.is_empty() {
+        None
+    } else {
+        Some(psinode_http::tls::Acceptor::from_pem_files(
+            &env.current_dir.join(&options.tls_cert),
+            &env.current_dir.join(&options.tls_key),
+        )?)
+    };
+    let serving = psinode_http::start(node, listen_specs(&options), tls, threads)?;
     // SAFETY: the handler only stores to an atomic.
     unsafe {
         signal(15, on_signal);

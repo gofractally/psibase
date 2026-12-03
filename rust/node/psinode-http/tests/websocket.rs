@@ -12,61 +12,14 @@ use psibase::{SocketInfo, SocketRow};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
-use support::{missing, post, prefix, read_reply, Setup, TestNode, ROOT};
+use support::{read_reply, Setup, TestNode, ROOT};
 
 const KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
 /// RFC 6455's own example: the accept value of `KEY`.
 const ACCEPT: &str = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=";
 
 fn echo_node(name: &str) -> Option<TestNode> {
-    let Some(prefix) = prefix() else {
-        missing(&format!(
-            "{name}: no share/psibase/packages/index.json; PSINODE_CPP_BUILD (or PSINODE_HTTP_PREFIX) must name the C++ build directory"
-        ));
-        return None;
-    };
-    let package = prefix.join("test-packages/WSEcho.psi");
-    if !package.exists() {
-        missing(&format!(
-            "{name}: {} not found; PSINODE_CPP_BUILD (or PSINODE_HTTP_PREFIX) must name a C++ build directory with test-packages/",
-            package.display()
-        ));
-        return None;
-    }
-    let node = TestNode::start(name, Setup::default())?;
-    let mut archive = zip::ZipArchive::new(std::fs::File::open(&package).unwrap()).unwrap();
-    let mut read = |name: &str| {
-        let mut out = Vec::new();
-        archive.by_name(name).unwrap().read_to_end(&mut out).unwrap();
-        out
-    };
-    let code = read("service/x-echo.wasm");
-    let info: serde_json::Value = serde_json::from_slice(&read("service/x-echo.json")).unwrap();
-    if let Some(server) = info["server"].as_str() {
-        let body = format!(r#"{{"service":"x-echo","server":"{server}"}}"#);
-        let reply = node
-            .exchange(&post("x-http", "/register_server", "application/json", body.as_bytes()))
-            .unwrap();
-        assert_eq!(reply.status, 200, "{}", reply.text());
-    }
-    let flags: Vec<String> = info["flags"]
-        .as_array()
-        .map(|f| f.iter().map(|f| format!("{}=1", f.as_str().unwrap())).collect())
-        .unwrap_or_default();
-    let query = if flags.is_empty() {
-        String::new()
-    } else {
-        format!("?{}", flags.join("&"))
-    };
-    let mut raw = format!(
-        "PUT /services/x-echo{query} HTTP/1.1\r\nHost: x-admin.{ROOT}\r\nContent-Type: application/wasm\r\nContent-Length: {}\r\n\r\n",
-        code.len()
-    )
-    .into_bytes();
-    raw.extend_from_slice(&code);
-    let reply = node.exchange(&raw).unwrap();
-    assert_eq!(reply.status, 200, "{}", reply.text());
-    Some(node)
+    support::echo_node(name, Setup::default())
 }
 
 struct Ws {

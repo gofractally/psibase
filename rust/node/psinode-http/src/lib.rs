@@ -28,6 +28,7 @@ pub mod ring;
 pub mod send_request;
 pub mod server;
 pub mod threads;
+pub mod tls;
 pub mod websocket;
 
 use handle_request::{proxy_service, HttpConfig};

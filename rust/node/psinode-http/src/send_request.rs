@@ -23,9 +23,9 @@
 //! closing (`Sockets::asyncClose`); the service hears of it through
 //! `x-http::close`, which is `errP2P` for a peer connection.
 //!
-//! Not here: TLS (this crate links no TLS library; a request that asks for
-//! it fails like a connection that was refused, with a warning that says
-//! why).
+//! Not here: TLS (the crate's TLS is the listeners', `crate::tls`; a
+//! request that asks for it fails like a connection that was refused, with
+//! a warning that says why).
 
 use crate::handle_request::{call_close, proxy_service};
 use crate::node::{Level, Node};
