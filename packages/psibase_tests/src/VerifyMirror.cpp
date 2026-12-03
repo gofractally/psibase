@@ -1,0 +1,38 @@
+#include <services/test/VerifyMirror.hpp>
+
+#include <psibase/dispatch.hpp>
+
+#include <algorithm>
+
+using namespace psibase;
+using namespace TestService;
+
+void VerifyMirror::verifySys(Checksum256 transactionHash, Claim claim, std::vector<char> proof)
+{
+   check(!claim.rawData.empty(), "VerifyMirror: an empty claim proves nothing");
+   check(proof.size() == claim.rawData.size() &&
+             std::equal(proof.begin(), proof.end(), claim.rawData.rbegin()),
+         "VerifyMirror: the proof is not the claim's bytes in reverse order");
+}
+
+#ifndef PSIBASE_GENERATE_SCHEMA
+
+// `verifySys` is dispatched as any service's action is. Every other action
+// is accepted and does nothing (see the header: a test app's account runs
+// this and still takes that app's own action).
+extern "C" void called(AccountNumber receiver, AccountNumber sender)
+{
+   if (getCurrentAction().method == MethodNumber{"verifySys"})
+      dispatch<VerifyMirror>(sender, receiver);
+}
+extern "C" void __wasm_call_ctors();
+extern "C" void start(AccountNumber thisService)
+{
+   __wasm_call_ctors();
+}
+
+#else
+
+PSIBASE_DISPATCH(VerifyMirror)
+
+#endif
