@@ -24,10 +24,10 @@ import { describe, expect, it, vi } from "vitest";
 
 import { Actions } from "@/components/actions";
 import { ActivityEntry } from "@/components/activity-entry";
-import { HeldRow } from "@/components/held-row";
+import { HeldRow, ownWithdrawal } from "@/components/held-row";
 import { LiveIndicator } from "@/components/live-indicator";
 import { NOT_SIGNED_IN, SignInCard } from "@/components/sign-in-card";
-import { TokenFigures } from "@/components/token-figures";
+import { ARRIVAL, TokenFigures } from "@/components/token-figures";
 import {
     Banner,
     Summary,
@@ -131,6 +131,126 @@ const NOT_OFFERED_YET = ["New account", "Put in", "Take out", "Say its name"];
 //   forms, link reader (lib/request-link.ts) and toasts.
 const WRITES = ["receipt", "not-known"];
 
+describe("what the page keeps of its own until its layout has the accounts", () => {
+    const balances = cases.rows.filter((c) => isBalance(c.row));
+
+    it("the three figures of a token are the plugin's three totals, by these words and in this order", () => {
+        const all = balances.find((c) => (c.row.totals ?? []).length === 3)!;
+        expect(all, "a case with all three").toBeDefined();
+        expect(all.row.totals!.map((total) => total.what)).toEqual([
+            "waiting for you",
+            "waiting for others to accept",
+            "held for you by others",
+        ]);
+        // Each only when there is some: a balance with none has no chip
+        // but the arrival's.
+        const none = balances.find((c) => !c.row.totals?.length)!;
+        const html = draw(
+            <TokenFigures
+                totals={none.row.totals ?? []}
+                arrival={none.row.shown.detail}
+                onChange={() => {}}
+            />,
+        );
+        expect(html.match(/bg-muted\/60/g)).toHaveLength(1);
+        expect(read(html)).not.toMatch(/waiting|held/);
+    });
+
+    it("a token the plugin does not list still says how what the user is sent arrives, with Change: the default with no record of it", () => {
+        // The page's three sentences are the plugin's for the same states.
+        const of = (state: string) =>
+            balances.find((c) =>
+                state === "accept"
+                    ? c.name.includes("chosen to accept")
+                    : c.name === "a balance",
+            )!.row.shown.detail;
+        expect(ARRIVAL.ask).toBe(of("ask"));
+        expect(ARRIVAL.accept).toBe(of("accept"));
+        expect(ARRIVAL.reject).toBe("Refused: a transfer to you fails");
+        const html = draw(
+            <TokenFigures
+                totals={[]}
+                arrival={ARRIVAL.ask}
+                onChange={() => {}}
+            />,
+        );
+        expect(html).toContain('data-testid="token-figures"');
+        expect(read(html)).toContain("Arrives after you accept");
+        expect(html).toMatch(/<button[^>]*>Change<\/button>/);
+        expect(html.match(/bg-muted\/60/g)).toHaveLength(1);
+    });
+
+    it("a sub-account the user made keeps its one action: Withdraw, all of it, now; a keeper's row and an empty one get no second button", () => {
+        const sub = cases.rows.find(
+            (c) => c.name === "a sub-account that stays when empty",
+        )!.row;
+        const held = (over: object = {}) => ({
+            custodian: "alice",
+            account: "alice",
+            tokenId: sub.token.id,
+            amount: sub.amount,
+            kind: sub.address.kind,
+            tag: sub.address.tag,
+            withdrawable: true,
+            wholeOnly: false,
+            ...over,
+        });
+        expect(ownWithdrawal(sub, [held()])).toEqual(held());
+        // Not without its raw row, not another tag's, token's or type's.
+        expect(ownWithdrawal(sub, [])).toBeNull();
+        expect(ownWithdrawal(sub, [held({ tag: "00" })])).toBeNull();
+        expect(ownWithdrawal(sub, [held({ tokenId: 99 })])).toBeNull();
+        expect(ownWithdrawal(sub, [held({ kind: 17 })])).toBeNull();
+        expect(
+            ownWithdrawal(sub, [held({ custodian: "exchange" })]),
+        ).toBeNull();
+        // Not what cannot be taken back, and not nothing.
+        expect(ownWithdrawal(sub, [held({ withdrawable: false })])).toBeNull();
+        expect(ownWithdrawal(sub, [held({ amount: "0.0000" })])).toBeNull();
+        // A keeper's row has the plugin's own "Withdraw": never two.
+        for (const c of cases.rows.filter((c) => c.row.keeper)) {
+            const { row } = c;
+            expect(
+                ownWithdrawal(row, [
+                    held({
+                        custodian: row.keeper,
+                        kind: row.address.kind,
+                        tag: row.address.tag,
+                        amount: row.amount,
+                    }),
+                ]),
+                c.name,
+            ).toBeNull();
+        }
+        // The button, as it always was on this row; none without the way.
+        const buttons = (html: string) =>
+            [...html.matchAll(/<button[^>]*>([^<]*)</g)].map((m) => m[1]);
+        expect(
+            buttons(
+                draw(<HeldRow row={sub} showToken onTakeBack={() => {}} />),
+            ),
+        ).toEqual(["Withdraw"]);
+        expect(buttons(draw(<HeldRow row={sub} showToken />))).toEqual([]);
+        expect(
+            draw(<HeldRow row={sub} showToken onTakeBack={() => {}} />),
+        ).toContain('data-testid="held"');
+    });
+
+    it("the user's own name in the empty state is an account's name: with @, in the one style", () => {
+        const home = {
+            empty: "You hold no tokens yet.",
+            user: "alice",
+        } as Home;
+        const html = draw(<TokenList home={home} rows={[]} />);
+        expect(html).toMatch(
+            /<span data-account="alice" class="account-name[^"]*">@alice<\/span>/,
+        );
+        expect(read(html)).toContain(
+            "give the sender your account name, @alice, or send them a request",
+        );
+    });
+});
+
 describe("the page says what the plugin says (client-plugin/tests/view-cases.json)", () => {
     it("of each of the user's accounts: on the token list and the token's screen (a balance), among what is kept elsewhere (the others)", () => {
         const rows = cases.rows;
@@ -139,22 +259,64 @@ describe("the page says what the plugin says (client-plugin/tests/view-cases.jso
             const { row } = c;
             if (isBalance(row)) {
                 const home = { empty: "", user: "alice" } as Home;
+                const drawnFigures = draw(
+                    <TokenFigures
+                        totals={row.totals ?? []}
+                        arrival={row.shown.detail}
+                        onChange={() => {}}
+                    />,
+                );
                 const html =
                     draw(<TokenList home={home} rows={tokenRows([row])} />) +
-                    draw(<TokenFigures balance={row} onChange={() => {}} />) +
+                    drawnFigures +
                     draw(<Actions tokenId={row.token.id} />);
                 // The list is of every token: the token's name is on it.
                 shows(html, c, c.says_among_tokens, NOT_OFFERED_YET);
                 // Its totals stand on the token's own screen, each as a
                 // figure and what it is a total of.
-                const figures = read(
-                    draw(<TokenFigures balance={row} onChange={() => {}} />),
-                );
+                const figures = read(drawnFigures);
                 // (The figure is a line of its own above its words.)
                 for (const total of row.totals ?? [])
                     expect(figures, c.name).toContain(
                         `${total.figure}${total.what}`,
                     );
+                // THE CHIPS, as the page always drew them: a bold figure
+                // over what it is a figure of, one for each total and in
+                // the totals' order, then how what the user is sent
+                // arrives, with "Change". Nothing else is a chip: not the
+                // row's status sentence.
+                const chips = [
+                    ...drawnFigures.matchAll(
+                        /<div class="bg-muted\/60 [^"]*"><b class="([^"]*)">([^<]*)<\/b><(span|button)[^>]*>([^<]*)</g,
+                    ),
+                ].map((m) => [unescape(m[2]), m[3], unescape(m[4])]);
+                expect(chips, c.name).toEqual([
+                    ...(row.totals ?? []).map((total) => [
+                        total.figure,
+                        "span",
+                        total.what,
+                    ]),
+                    [row.shown.detail, "button", "Change"],
+                ]);
+                expect(drawnFigures, c.name).toContain(
+                    'data-testid="token-figures"',
+                );
+                // A balance row's status is what waits for the user, and
+                // nothing else: the first total as one sentence, or none.
+                const waits = (row.totals ?? []).find(
+                    (total) => total.what === "waiting for you",
+                );
+                expect(row.shown.status, c.name).toBe(
+                    waits ? `${waits.figure} ${waits.what}` : "",
+                );
+                expect(read(html), c.name).not.toMatch(
+                    /you hold|for others\b(?! to accept)/,
+                );
+                // The page's own copy of the arrival sentences (for a
+                // token the plugin does not list) is the plugin's.
+                expect(Object.values(ARRIVAL), c.name).toContain(
+                    row.shown.detail,
+                );
                 expect(html, c.name).toContain(`href="/token/${row.token.id}"`);
                 continue;
             }
@@ -308,7 +470,21 @@ describe("the page says what the plugin says (client-plugin/tests/view-cases.jso
                     `${home.banner_hint}. ${home.banner_more}`,
                 );
             shows(html, { name, says: c.says });
-            marks(html, home.names, name);
+            // The user's own name at the top is an account's name as every
+            // other: with "@", in the one style.
+            if (home.user) {
+                expect(read(draw(<Summary home={home} />)), name).toContain(
+                    `@${home.user}`,
+                );
+                expect(draw(<Summary home={home} />), name).toContain(
+                    `data-account="${home.user}"`,
+                );
+            }
+            marks(
+                html,
+                home.user ? [...home.names, home.user] : home.names,
+                name,
+            );
         }
         // Nothing of `said` is left out but what a write says.
         expect([...new Set(said.map((c) => c.what))].sort()).toEqual(

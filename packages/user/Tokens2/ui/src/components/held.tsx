@@ -1,8 +1,9 @@
 import type { AccountRow } from "@/lib/plugin";
+import type { Wallet } from "@/lib/schemas";
 
 import { siblingUrl } from "@psibase/common-lib";
 
-import { HeldRow } from "@/components/held-row";
+import { HeldRow, ownWithdrawal } from "@/components/held-row";
 import { isBalance } from "@/components/token-list";
 
 import { tokens2, usePluginFunctionMutation } from "@shared/lib/plugins";
@@ -19,9 +20,12 @@ import { tokens2, usePluginFunctionMutation } from "@shared/lib/plugins";
  */
 export const HeldForYou = ({
     accounts,
+    wallet,
     tokenId,
 }: {
     accounts: readonly AccountRow[];
+    /** The raw rows: what of the user's own keeping can be taken back. */
+    wallet: Wallet;
     tokenId?: number;
 }) => {
     // The write is the legacy plugin's, as before, with what the row's
@@ -41,32 +45,49 @@ export const HeldForYou = ({
     if (rows.length === 0) return null;
     return (
         <section className="space-y-2.5 px-3.5 pb-3" data-testid="held-for-you">
-            {rows.map((row) => (
-                <HeldRow
-                    key={row.route}
-                    row={row}
-                    showToken={tokenId === undefined}
-                    sites={
-                        // A keeper is an app: its name leads to its site.
-                        row.keeper
-                            ? { [row.keeper]: siblingUrl(null, row.keeper) }
-                            : undefined
-                    }
-                    busy={withdraw.isPending}
-                    onWithdraw={
-                        row.keeper
-                            ? ({ draft }) =>
-                                  withdraw.mutate([
-                                      draft.token,
-                                      draft.account,
-                                      Number(draft.type_text),
-                                      draft.tag,
-                                      draft.amount,
-                                  ])
-                            : undefined
-                    }
-                />
-            ))}
+            {rows.map((row) => {
+                // The user's own sub-account: all of it back into the
+                // balance, with the same write as before the port.
+                const own = ownWithdrawal(row, wallet.heldForMe);
+                return (
+                    <HeldRow
+                        key={row.route}
+                        row={row}
+                        showToken={tokenId === undefined}
+                        sites={
+                            // A keeper is an app: its name leads to its site.
+                            row.keeper
+                                ? { [row.keeper]: siblingUrl(null, row.keeper) }
+                                : undefined
+                        }
+                        busy={withdraw.isPending}
+                        onWithdraw={
+                            row.keeper
+                                ? ({ draft }) =>
+                                      withdraw.mutate([
+                                          draft.token,
+                                          draft.account,
+                                          Number(draft.type_text),
+                                          draft.tag,
+                                          draft.amount,
+                                      ])
+                                : undefined
+                        }
+                        onTakeBack={
+                            own
+                                ? () =>
+                                      withdraw.mutate([
+                                          own.tokenId,
+                                          own.custodian,
+                                          own.kind,
+                                          own.tag,
+                                          own.amount,
+                                      ])
+                                : undefined
+                        }
+                    />
+                );
+            })}
         </section>
     );
 };

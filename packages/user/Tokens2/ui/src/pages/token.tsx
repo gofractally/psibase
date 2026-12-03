@@ -12,7 +12,7 @@ import {
 } from "@/components/pending-transfers";
 import { Back, Panel } from "@/components/screen";
 import { TokenFacts } from "@/components/token-facts";
-import { TokenFigures } from "@/components/token-figures";
+import { ARRIVAL, TokenFigures } from "@/components/token-figures";
 import { TokenIcon } from "@/components/token-icon";
 import { isBalance } from "@/components/token-list";
 
@@ -300,8 +300,21 @@ export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
                     <Actions tokenId={tokenId} />
                 </div>
             </div>
-            {desktop && listed && (
-                <TokenFigures balance={listed} onChange={() => setOpen(true)} />
+            {/* The figures of a token the plugin lists are its balance's;
+                of one it does not list (the user holds none of it) there
+                are none, and the rule for what they are sent is still
+                said, with the way to where it is changed: from the
+                record the forms' data has of it, the default with none. */}
+            {desktop && (
+                <TokenFigures
+                    totals={listed?.totals ?? []}
+                    arrival={
+                        listed
+                            ? listed.shown.detail
+                            : ARRIVAL[stateOf(wallet, tokenId)]
+                    }
+                    onChange={() => setOpen(true)}
+                />
             )}
             {open && <Details token={token} balance={balance} />}
             <WaitingForYou
@@ -310,7 +323,11 @@ export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
                 tokenId={tokenId}
             />
             <AwaitingAcceptance waiting={view.waiting} tokenId={tokenId} />
-            <HeldForYou accounts={view.accounts} tokenId={tokenId} />
+            <HeldForYou
+                accounts={view.accounts}
+                wallet={wallet}
+                tokenId={tokenId}
+            />
             <Panel>
                 <ActivityList user={user} tokenId={tokenId} />
             </Panel>

@@ -2,7 +2,7 @@ import type { AccountRow, Home, WaitingRow } from "@/lib/plugin";
 
 import { Link } from "react-router-dom";
 
-import { Said } from "@/components/said";
+import { AccountName, Said } from "@/components/said";
 import { TokenIcon } from "@/components/token-icon";
 
 import { cn } from "@shared/lib/utils";
@@ -42,7 +42,9 @@ export const waitingTokens = (waiting: readonly WaitingRow[]) =>
 /** The account, how many tokens it has, and how many transfers wait. */
 export const Summary = ({ home }: { home: Home }) => (
     <div className="px-5 pb-3.5 pt-1.5">
-        <div className="text-muted-foreground text-[13px]">{home.user}</div>
+        <div className="text-[13px]">
+            <AccountName name={home.user} />
+        </div>
         <div className="my-1 text-3xl font-bold tracking-tight">
             {home.title}
         </div>
@@ -118,8 +120,7 @@ export const TokenList = ({
                 <p className="font-medium">{home.empty}</p>
                 <p className="text-muted-foreground mx-auto mt-1 max-w-sm text-sm">
                     To receive some, give the sender your account name,{" "}
-                    <span className="font-mono">{home.user}</span>, or send them
-                    a request.
+                    <AccountName name={home.user} />, or send them a request.
                 </p>
             </div>
         )

@@ -261,6 +261,68 @@ describe("the wallet's store", () => {
         expect([history, owned]).toEqual([1, 1]);
     });
 
+    it("asked again, it answers only once a read begun after the question is answered, and for the session that is current then: not with the answer of a session that ended meanwhile", async () => {
+        const { plugin, asked, world, newSession } = standIn();
+        const store = new WalletStore(plugin);
+        store.start();
+        await settled();
+        const reads = () => asked.filter((what) => what === "home").length;
+        expect(reads()).toBe(1);
+
+        // Asked again: a read goes out, and until it is answered the
+        // question is open.
+        let letGo = () => {};
+        world.gate = new Promise((resolve) => (letGo = resolve));
+        let answers = 0;
+        void store.asked().then(() => answers++);
+        expect(reads()).toBe(2);
+        await settled();
+        expect(answers).toBe(0);
+        world.gate = undefined;
+        letGo();
+        await settled();
+        expect(answers).toBe(1);
+        expect(store.user()).toBe("alice");
+
+        // Asked while a read is out: the answer is the NEXT read's.
+        world.gate = new Promise((resolve) => (letGo = resolve));
+        void store.asked().then(() => answers++);
+        void store.asked().then(() => answers++);
+        expect(reads()).toBe(3);
+        world.gate = undefined;
+        letGo();
+        await settled();
+        expect(reads()).toBe(4);
+        expect(answers).toBe(3);
+
+        // Asked, and the session ends before the answer: alice's answer
+        // comes and is void; the question stays open until bob's.
+        let letOld = () => {};
+        world.gate = new Promise((resolve) => (letOld = resolve));
+        void store.asked().then(() => answers++);
+        let letNew = () => {};
+        world.gate = new Promise((resolve) => (letNew = resolve));
+        world.home = home("bob");
+        newSession();
+        expect(store.user()).toBeUndefined();
+        letOld();
+        await settled();
+        expect(answers).toBe(3);
+        expect(store.user()).toBeUndefined();
+        world.gate = undefined;
+        letNew();
+        await settled();
+        expect(answers).toBe(4);
+        expect(store.user()).toBe("bob");
+
+        // A read that fails has answered too: nothing waits for ever.
+        world.gate = Promise.reject(new Error("the host is gone"));
+        void store.asked().then(() => answers++);
+        world.gate = undefined;
+        await settled();
+        expect(answers).toBe(5);
+    });
+
     it("reads every list as far as the plugin's tables hold it, for the forms' checks too: past a hundred rows, and never on at the node", async () => {
         const { plugin, pages, world } = standIn();
         // 150 balances in the tables (they started with a hundred and

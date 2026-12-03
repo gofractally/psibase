@@ -133,6 +133,8 @@ export class WalletStore {
     private epoch = 0;
     /** Counts what `liveness_changed` said: it is newer than a read begun before it. */
     private said = 0;
+    /** Those who asked again (`asked`) and wait for the answer. */
+    private waiters: Listener[] = [];
 
     constructor(
         private readonly plugin: WalletPlugin,
@@ -167,6 +169,21 @@ export class WalletStore {
         this.ownedListeners.add(listener);
         return () => this.ownedListeners.delete(listener);
     };
+
+    /**
+     * Asks the plugin again, and resolves once a read begun AFTER this
+     * call has been answered (or has failed) for the session that is
+     * current then: an answer asked for in a session that ended since is
+     * not it, and the new session's first answer is waited for. Until it
+     * resolves, whose wallet the plugin answers for is still being asked.
+     */
+    asked(): Promise<void> {
+        const answered = new Promise<void>((resolve) =>
+            this.waiters.push(resolve),
+        );
+        void this.read();
+        return answered;
+    }
 
     /** Subscribes, then reads. Once: later calls do nothing. */
     start(): void {
@@ -246,6 +263,11 @@ export class WalletStore {
             }
         } while (this.again);
         this.reading = false;
+        // Every read asked for before now has been answered, in the
+        // session that is current.
+        const waiters = this.waiters;
+        this.waiters = [];
+        tell(new Set(waiters));
     }
 
     private async readOnce(): Promise<StoreState> {

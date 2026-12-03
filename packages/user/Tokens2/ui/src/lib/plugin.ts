@@ -83,14 +83,15 @@ export type AccountRow = {
     spendable: boolean;
     shown: Shown;
     /**
-     * Of a balance: what of the token is the user's and is neither in the
-     * balance nor said by `shown.status` (what they sent that waits, what
-     * others keep for them), each only where there is some.
+     * Of a balance: what of the token is the user's and is not in the
+     * balance, each only where there is some, in this order: what waits
+     * for them (the figure `shown.status` says as a sentence), what they
+     * sent that waits, what others keep for them.
      */
     totals?: Total[] | null;
 };
 
-/** A total beside a balance: "3.0000", "waiting for others to accept". */
+/** A total beside a balance: "5.0000", "waiting for you". */
 export type Total = { figure: string; what: string };
 
 export type Liveness = {

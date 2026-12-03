@@ -1,4 +1,5 @@
 import { Actions } from "@/components/actions";
+import { AccountName } from "@/components/said";
 import { Panel, PanelHeading } from "@/components/screen";
 import {
     Banner,
@@ -42,8 +43,8 @@ export const Home = () => {
                     </h1>
                     <p className="text-muted-foreground mt-1 max-w-md text-sm">
                         To receive tokens, give the sender your account name,{" "}
-                        <span className="font-mono">{user}</span>, or send them
-                        a request. To make your own, go to Issue.
+                        <AccountName name={user} />, or send them a request. To
+                        make your own, go to Issue.
                     </p>
                 </div>
                 <div className="max-w-md">

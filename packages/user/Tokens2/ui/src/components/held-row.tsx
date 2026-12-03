@@ -1,4 +1,5 @@
 import type { AccountRow, RowAction } from "@/lib/plugin";
+import type { Held } from "@/lib/schemas";
 
 import { Link } from "react-router-dom";
 
@@ -30,13 +31,46 @@ const formOf = (action: RowAction): { to: string; testid: string } | null => {
     return null;
 };
 
-/** One account that is not the balance. `onWithdraw`: takes all of it back, now. */
+/**
+ * What the user set apart themselves (a sub-account: they are its keeper)
+ * and can take back: the raw row of it, from which all of it goes back
+ * into the balance, now. `null`: the row is somebody else's keeping (its
+ * actions are the plugin's), it is empty, or it cannot be taken back.
+ *
+ * The plugin offers a sub-account its forms ("Put in", "Take out"), which
+ * this page does not have yet; until it has them (slice 3) the row keeps
+ * the one action it always had here.
+ */
+export const ownWithdrawal = (
+    row: AccountRow,
+    held: readonly Held[],
+): Held | null => {
+    const { address } = row;
+    if (row.keeper || address.trustee !== address.beneficiary) return null;
+    const found = held.find(
+        (h) =>
+            h.custodian === address.trustee &&
+            h.tokenId === row.token.id &&
+            h.kind === address.kind &&
+            h.tag === address.tag,
+    );
+    return found && found.withdrawable && /[1-9]/.test(found.amount)
+        ? found
+        : null;
+};
+
+/**
+ * One account that is not the balance. `onWithdraw`: takes all of it
+ * back, now, as the row's action says. `onTakeBack`: the same for the
+ * user's own sub-account, which has no such action of the plugin's.
+ */
 export const HeldRow = ({
     row,
     showToken,
     sites,
     busy,
     onWithdraw,
+    onTakeBack,
 }: {
     row: AccountRow;
     /** Name the token: off on a token's own screen. */
@@ -45,6 +79,7 @@ export const HeldRow = ({
     sites?: Readonly<Record<string, string>>;
     busy?: boolean;
     onWithdraw?: (action: RowAction) => void;
+    onTakeBack?: () => void;
 }) => {
     const { shown } = row;
     // The second thing said of it. Of what a KEEPER holds, the plugin's
@@ -97,6 +132,17 @@ export const HeldRow = ({
                         {action.label}
                     </Button>
                 ))}
+            {onTakeBack && (
+                <Button
+                    size="sm"
+                    variant="secondary"
+                    className="mt-2 rounded-xl"
+                    disabled={busy}
+                    onClick={onTakeBack}
+                >
+                    Withdraw
+                </Button>
+            )}
             {forms.length > 0 && (
                 <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
                     {forms.map(({ action, to, testid }) => (

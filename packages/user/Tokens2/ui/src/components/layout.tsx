@@ -26,6 +26,7 @@ import {
     WalletContext,
     type WalletContextValue,
     useWalletStore,
+    walletStore,
 } from "@/hooks/use-wallet";
 import { formatAmount } from "@/lib/decimal";
 import { tokenName } from "@/lib/wallet";
@@ -238,13 +239,22 @@ export const differ = (
 
 /**
  * What the page's main part is, from who is signed in on each side.
- * `answered`: the legacy side was asked again about this very difference
- * and has answered. `ready`: the wallet of `user` has arrived.
+ * `answered`: BOTH sides were asked again about this very difference and
+ * both have answered (the legacy side who is signed in; the store whose
+ * wallet the plugin answers for, in the session that is current then).
+ * `asking`: the legacy side is being asked who is signed in right now.
+ * `ready`: the wallet of `user` has arrived.
  * - `unknown`: who is signed in is not known yet; nothing is drawn.
  * - `visitor`: nobody; the sign-in card.
- * - `unconfirmed`: the two differ and asking again did not settle it:
- *   said in words, with the way out. Never a silent wait.
- * - `waiting`: the wallet is on its way (or the one re-ask is).
+ * - `unconfirmed`: the two differ, both were asked again and have
+ *   answered, and neither is being asked: said in words, with the way
+ *   out. NEVER while either side is still being asked (an account that
+ *   was just switched is such a moment, and the words must not flash):
+ *   the store's side is pending while `shown` is `undefined` (a session
+ *   ended and the new one has not answered) and until `answered`; the
+ *   legacy side while `asking` and until `answered`.
+ * - `waiting`: the wallet is on its way, or one of the two is being
+ *   asked: the skeleton.
  * - `wallet`: the pages.
  */
 export const standing = (is: {
@@ -252,17 +262,29 @@ export const standing = (is: {
     user: string | null | undefined;
     shown: string | undefined;
     answered: boolean;
+    asking: boolean;
     ready: boolean;
 }) =>
     is.pending
         ? "unknown"
         : !is.user
           ? "visitor"
-          : differ(is.user, is.shown) && is.answered
+          : differ(is.user, is.shown) && is.answered && !is.asking
             ? "unconfirmed"
             : is.ready && !differ(is.user, is.shown)
               ? "wallet"
               : "waiting";
+
+/**
+ * Asks both sides again who the page is open as: the legacy side who is
+ * signed in, and the store whose wallet the plugin answers for. Resolves
+ * when BOTH have answered (a failure is an answer).
+ */
+export const askBothAgain = (
+    legacy: () => Promise<unknown>,
+    store: { asked: () => Promise<void> },
+): Promise<void> =>
+    Promise.allSettled([legacy(), store.asked()]).then(() => undefined);
 
 /**
  * The shell of every page.
@@ -281,24 +303,26 @@ export const standing = (is: {
  * does; the wallet shown is the plugin's, of the account its host runs
  * as. Only a wallet of that same account is shown. When the two differ
  * (an account was switched in another tab) the host starts the plugin
- * for the new account and the store reads again, and who is signed in is
- * asked once more; if they still differ after that answer, the page says
- * so in words and offers to sign in again, until they agree.
+ * for the new account and the store reads again, and BOTH are asked once
+ * more; if they still differ after both answers, the page says so in
+ * words and offers to sign in again, until they agree. While either is
+ * still being asked the page waits (the skeleton), and says nothing.
  *
  * For NOBODY the store is not started at all: a visitor's page loads no
  * client plugin and attaches to no host.
  */
 export const Layout = () => {
-    const { data: user, isPending } = useCurrentUser();
+    const { data: user, isPending, isFetching } = useCurrentUser();
     // The store, and with it the wallet's client plugin, only for
     // somebody: a visitor's page attaches to no host.
     const { home, liveness, view } = useWalletStore(!!user);
     const desktop = useIsDesktop();
     const queryClient = useQueryClient();
 
-    // The two views of who is signed in differ: the legacy side is asked
-    // again, ONCE for each such pair. `asked`: the pair that answer was
-    // for. If they still differ then, the page says so (`NotConfirmed`).
+    // The two views of who is signed in differ: BOTH sides are asked
+    // again, ONCE for each such pair. `asked`: the pair those two answers
+    // were for. If they still differ then, and neither is being asked,
+    // the page says so (`NotConfirmed`); until then it waits.
     const shown = home?.user;
     const differs = !isPending && differ(user, shown);
     const pair = `${user ?? ""}\n${shown ?? ""}`;
@@ -306,11 +330,16 @@ export const Layout = () => {
     useEffect(() => {
         if (!differs) return;
         let current = true;
-        void queryClient
-            .invalidateQueries({ queryKey: SharedQueryKey.currentUser() })
-            .finally(() => {
-                if (current) setAsked(pair);
-            });
+        void askBothAgain(
+            () =>
+                queryClient.invalidateQueries({
+                    queryKey: SharedQueryKey.currentUser(),
+                }),
+            // (There is somebody signed in, so the store is made.)
+            walletStore(),
+        ).then(() => {
+            if (current) setAsked(pair);
+        });
         return () => {
             current = false;
         };
@@ -328,6 +357,7 @@ export const Layout = () => {
         user,
         shown,
         answered: asked === pair,
+        asking: isFetching,
         ready: value !== null,
     });
     // The mark on the Wallet place: something waits for the user.

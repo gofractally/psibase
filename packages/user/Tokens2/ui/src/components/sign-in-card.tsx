@@ -23,11 +23,12 @@ export const NOT_SIGNED_IN = "Sign in to see what you hold.";
 /**
  * In place of every page while the wallet cannot be shown as the account
  * the page is signed in as: the plugin's host runs as another account or
- * as nobody, and asking again who is signed in did not settle it. It says
- * so and offers the way out. PROPOSED WORDS (the page's owner rewords).
+ * as nobody, and asking both again did not settle it. It says so and
+ * offers the way out. (The page owner's words.) Never drawn while either
+ * side is still being asked: see `standing` in ./layout.tsx.
  */
 export const notConfirmed = (user: string) =>
-    `This page could not confirm it is open as @${user}. Sign in again to continue.`;
+    `Your wallet could not be opened as @${user} here. Sign in again to continue.`;
 
 export const NotConfirmed = ({ user }: { user: string }) => {
     const { mutate: login, isPending } = useConnectAccount();
