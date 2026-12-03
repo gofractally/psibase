@@ -19,7 +19,9 @@ struct HostAccounts;
 /// active app, and which accounts are connected to which apps.
 impl Api for HostAccounts {
     fn is_logged_in() -> bool {
-        Self::get_current_user().is_some()
+        AppsTable::new(&Client::get_active_app())
+            .get_logged_in_user()
+            .is_some()
     }
 
     fn get_current_user() -> Option<String> {
@@ -36,6 +38,11 @@ impl Admin for HostAccounts {
     fn set_current_user(user: String, app: String) {
         check_caller(&[HOST_APP], "set-current-user@host:accounts/admin");
         AppsTable::new(&app).set_logged_in_user(&user);
+    }
+
+    fn get_current_user(app: String) -> Option<String> {
+        check_caller(&[HOST_APP], "get-current-user@host:accounts/admin");
+        AppsTable::new(&app).get_logged_in_user()
     }
 
     fn clear_current_user(app: String) -> Option<String> {
@@ -59,10 +66,7 @@ impl Admin for HostAccounts {
     }
 
     fn get_connected_accounts(app: String) -> Vec<String> {
-        check_caller(
-            &[HOST_APP, "accounts"],
-            "get-connected-accounts@host:accounts/admin",
-        );
+        check_caller(&[HOST_APP], "get-connected-accounts@host:accounts/admin");
         AppsTable::new(&app).get_connected_accounts()
     }
 

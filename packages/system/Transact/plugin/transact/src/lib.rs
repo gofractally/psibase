@@ -10,13 +10,12 @@ mod open_tx_table;
 use open_tx_table::OpenTx;
 
 use transact::plugin::hook_handlers::*;
-use transact::plugin::types::Action as ImportAction;
 
 use host::client::api as Client;
 use host::http::api::post_graphql_get_json;
 use host::types::types::{self as HostTypes, PluginRef};
 
-use exports::transact::plugin::types::{Action as ExportAction, Claim as ExportClaim};
+use exports::transact::plugin::types::{Action, Claim};
 use exports::transact::plugin::{
     api::Guest as Api, authorized::Guest as Authorized, hooks::Guest as Hooks,
     network::Guest as Network,
@@ -100,7 +99,7 @@ fn schedule_action(
     validate_action_name(&method_name)?;
     let sender = get_action_sender(service.as_str(), method_name.as_str())?;
 
-    let action = psibase::Action::from(ImportAction {
+    let action = psibase::Action::from(Action {
         sender,
         service,
         method: method_name,
@@ -116,7 +115,7 @@ fn schedule_action(
     Ok(())
 }
 
-fn pack_staged_propose(actions: Vec<ImportAction>, auto_exec: bool) -> (String, String, Vec<u8>) {
+fn pack_staged_propose(actions: Vec<Action>, auto_exec: bool) -> (String, String, Vec<u8>) {
     let inner: Vec<psibase::Action> = actions.into_iter().map(Into::into).collect();
     (
         psibase::services::staged_tx::SERVICE.to_string(),
@@ -134,8 +133,8 @@ fn flush_propose_latch() -> Result<(), HostTypes::Error> {
         .map_err(|_| NotLoggedIn("flush_propose_latch").into())
 }
 
-impl From<ImportAction> for psibase::Action {
-    fn from(action: ImportAction) -> Self {
+impl From<Action> for psibase::Action {
+    fn from(action: Action) -> Self {
         psibase::Action {
             sender: action.sender.parse().unwrap(),
             service: action.service.parse().unwrap(),
@@ -178,7 +177,7 @@ impl Api for TransactPlugin {
         schedule_action(Client::get_sender(), method_name, packed_args)
     }
 
-    fn add_signature(claim: ExportClaim) -> Result<(), HostTypes::Error> {
+    fn add_signature(claim: Claim) -> Result<(), HostTypes::Error> {
         OpenTx::add_claim(psibase::Claim {
             service: claim.verify_service.parse().unwrap(),
             rawData: psibase::Hex::from(claim.raw_data),
@@ -207,18 +206,9 @@ impl Api for TransactPlugin {
         Ok(())
     }
 
-    fn propose(actions: Vec<ExportAction>, auto_exec: bool) -> Result<(), HostTypes::Error> {
+    fn propose(actions: Vec<Action>, auto_exec: bool) -> Result<(), HostTypes::Error> {
         assert_authorized_with_whitelist(FunctionName::propose, vec!["packages".into()])?;
 
-        let actions: Vec<ImportAction> = actions
-            .into_iter()
-            .map(|a| ImportAction {
-                sender: a.sender,
-                service: a.service,
-                method: a.method,
-                raw_data: a.raw_data,
-            })
-            .collect();
         let (service, method, packed) = pack_staged_propose(actions, auto_exec);
         schedule_action(service, method, packed)
     }

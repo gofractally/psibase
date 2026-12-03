@@ -17,10 +17,11 @@ interface api {
 
 /// Host-only mutators and cross-app inventory.
 interface admin {
-    use host:types/types.{error};
-
     /// Record `user` as logged into `app`.
     set-current-user: func(user: string, app: string);
+
+    /// The user logged into `app`, if any.
+    get-current-user: func(app: string) -> option<string>;
 
     /// Take-and-clear the logged-in user for `app`. Returns the previous user, if any.
     clear-current-user: func(app: string) -> option<string>;
