@@ -115,5 +115,23 @@ Branch `rust-node-threads`, worktree `~/psibase-rust-threads`, from
   first request of each thread was away 24 to 125 ms loading them);
   per-thread run-time histogram; the default budget raised to 4 ms on the
   measured distribution; idle WebSocket memory (133 kB to 2.7 kB).
-* 03:30 onwards: measurements (the machine at load 25 to 55 throughout:
-  other sessions compile and run nodes), live phases, notes.
+* 03:30 to 04:15: measurements (the machine at load 15 to 55, once 106:
+  other sessions compile and run nodes): the scaling curve, locks and
+  allocations by thread and site, requests under transfer load, the
+  budget mix, idle sockets, transfers. The per-thread module cache's
+  mutex removed on what the lock counter showed.
+* 04:15 to 06:40: the final binary through every live phase at 4, 1 and
+  16 service threads and `compare.py` (results: `NOTES.md`, "Phase 2:
+  measured", section 7); then, the machine quieter (load 7 to 12), the
+  scaling series, the budget run and one pair of transfer runs again.
+* State at the end: everything committed on `rust-node-threads2` (not
+  pushed); no process of the session left. Raw results (JSON and logs,
+  with the node directories of each run, 26 GB in all; removing them was
+  not permitted to this session):
+  `/tmp/psinode-rs-threads2-m1` and `-m1q` (scaling, two series), `-m2`
+  (under transfers), `-m3` and `-m3b` (transfers), `-m4` and `-m4q`
+  (budget), `-m5` (locks; the counter's table is
+  `/tmp/psinode-rs-threads2-scratch/m5.locks.keep`), `-m6` and `-m6b`
+  (idle sockets), `-live` (the phases), `-cmp` (`compare.py`),
+  `-scratch` (the scripts that ran them: `sb.sh`, `m1.sh`, `m2.sh`,
+  `m3.sh`, `final.sh`, `live.sh`).

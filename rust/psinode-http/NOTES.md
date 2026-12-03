@@ -1502,3 +1502,480 @@ whose reference count the owner changes at every instantiation and whose
 24-byte allocation is not aligned; and a ring's slots, which are the
 hand-over itself.
 
+## Phase 2: measured (2026-12-03)
+
+Everything below was measured on the shared Mac (18 cores: 6 performance,
+12 efficiency) **while other sessions compiled and ran nodes: the load
+average was between 13 and 55 for most of it** (once 79 to 106; each
+table says what it was; before each series the 1-minute average was waited
+for to fall under 20, for at most ten minutes, and the series then ran
+whatever it was). Three hours in the machine became quieter (7 to 12) and
+the scaling series, the budget run and one pair of transfer runs were
+repeated; both are reported. Two runs of the same thing on the loaded
+machine differ by up to a factor of 1.6 (the two C++ runs of the first
+table): read those tables for their shape, not their last digit. Release
+builds; the dev chain of `tps_bench.py` (70 packages), the node producing
+a block a second throughout; requests over the unix socket from
+`psibase-sockload` (closed loop); the two nodes alternating.
+
+```sh
+(cd rust/psinode-vm && cargo build --release --offline -p psinode -p psinode-http -p psinode-replay -p psitest)
+(cd rust && cargo build --release --offline -p psibase-load)
+S="python3 rust/psinode-http/live/sock_bench.py --cache /tmp/psinode-rs-threads2-cache"
+# the curve (one fresh node per row)
+for t in 1 2 4 8 16; do perl -e 'alarm 600; exec @ARGV' $S --work /tmp/psinode-rs-threads2-m1/r$t --impl rust --label r$t --service-threads $t --do get --connections-list 1,64 --get-seconds 8; done
+perl -e 'alarm 600; exec @ARGV' $S --work /tmp/psinode-rs-threads2-m1/c --impl cpp --label c --do get --connections-list 1,64 --get-seconds 8
+# the same while the node takes transfers; short queries beside long ones; idle sockets
+perl -e 'alarm 800; exec @ARGV' $S --work W --impl rust --service-threads 4 --do getload --connections-list 16 --get-seconds 8 --load-connections 16 --accounts 16
+perl -e 'alarm 800; exec @ARGV' $S --work W --impl rust --service-threads 4 --rs-extra "--query-inline-budget 700" --do budget --connections-list 4 --get-seconds 8
+perl -e 'alarm 1500; exec @ARGV' $S --work W --impl rust --service-threads 4 --do idle --idle-list 2000,100000 --hold 8
+# mutex acquisitions and allocations by thread and call site
+cc -O2 -dynamiclib -o /tmp/count_locks.dylib rust/psinode-http/live/count_locks.c
+COUNT_LOCKS_FILE=/tmp/x.locks COUNT_LOCKS_SITES=http- perl -e 'alarm 900; exec @ARGV' $S --work W --impl rust --service-threads 4 --count-calls /tmp/count_locks.dylib --do get --connections-list 1,4 --get-seconds 6
+```
+
+### 1. Requests per second against the number of service threads
+
+`GET /common/tapos/head` (`transact`) and a GraphQL query (`explorer`: the
+last block), 8 s per point, 1 and 64 keep-alive connections. Every request
+was answered `200`; none went to the node thread after a local attempt;
+blocks kept their interval in every run (worst 1.02 s).
+
+| node | threads | `GET`, 1 connection: req/s, p50 / p99 ms | `GET`, 64 connections: req/s, p50 / p99 ms, node cores | GraphQL, 1 connection | GraphQL, 64 connections | runs cut off and repeated at 64 connections (`GET`, GraphQL) | load average |
+|---|---|---|---|---|---|---|---|
+| Rust | 1 | 1,287, 0.73 / 1.7 | 2,144, 28.67 / 49.2, 0.96 | 944, 0.99 / 2.3 | 992, 65.53 / 98.3, 0.95 | 22 of 20,306, 9 of 10,277 | 17 to 18 |
+| Rust | 2 | 1,980, 0.41 / 1.2 | 2,654, 24.57 / 45.1, 1.79 | 856, 1.15 / 2.2 | 1,764, 34.81 / 55.3, 1.88 | 41 of 26,560, 30 of 18,151 | 24 to 30 |
+| Rust | 4 | 2,199, 0.40 / 1.2 | 3,146, 19.45 / 36.9, 2.79 | 1,024, 0.90 / 1.9 | 2,472, 25.60 / 38.9, 3.39 | 98 of 32,656, 83 of 25,235 | 20 to 25 |
+| Rust | 8 | 1,892, 0.45 / 1.5 | 2,338, 22.53 / 122.9, 3.88 | 466, 1.28 / 21.5 | 1,670, 19.45 / 229.4, 3.72 | 2,889 of 23,372, 2,379 of 16,980 | 18 to 25 |
+| Rust | 16 | 2,350, 0.38 / 1.0 | 2,192, 4.35 / 180.2, 4.40 | 1,183, 0.80 / 1.5 | 1,963, 4.09 / 155.6, 6.10 | 5,539 of 21,992, 5,390 of 20,149 | 31 to 40 |
+| C++, first run | 4 HTTP threads | 1,250, 0.77 / 1.9 | 2,353, 25.60 / 51.2, 2.63 | 350, 2.69 / 9.2 | 934, 69.63 / 98.3, 3.25 | none (it has no budget) | 21 to 27 |
+| C++, second run | 4 HTTP threads | 1,549, 0.46 / 4.6 | 3,825, 15.87 / 34.8, 2.98 | 386, 2.30 / 10.2 | 807, 73.73 / 172.0, 2.81 | none (it has no budget) | 15 to 17 |
+
+**What the curve says** (this series, taken at a load average of 17 to
+40; the quieter series is below). From 1 to 4 threads requests per second
+rise by 1.5 times (`GET`) and 2.5 times (GraphQL) while the node uses 2.9
+and 3.5 times the CPU; beyond 4 threads they fall. The reason is in the
+second table: **a query's own run time grows with the number of threads
+that are running queries**, from 0.4 ms alone to 1 to 2 ms with four and
+2 to 8 ms with eight or sixteen:
+
+| service threads | `GET` runs under 0.5 ms | 0.5 to 1 | 1 to 2 | 2 to 4 | 4 to 8 | over 8 ms | GraphQL runs under 1 ms | 1 to 2 | 2 to 4 | 4 to 8 | over 8 ms |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 63.0 % | 34.7 % | 1.9 % | 0.2 % | 0.1 % | 0.0 % | 63.1 % | 36.1 % | 0.7 % | 0.1 % | 0.0 % |
+| 2 | 15.4 % | 72.7 % | 11.5 % | 0.2 % | 0.2 % | 0.0 % | 46.5 % | 52.6 % | 0.7 % | 0.2 % | 0.0 % |
+| 4 | 0.2 % | 30.6 % | 66.2 % | 2.6 % | 0.3 % | 0.0 % | 0.4 % | 90.0 % | 9.2 % | 0.3 % | 0.1 % |
+| 8 | 0.5 % | 2.1 % | 5.5 % | 72.3 % | 19.0 % | 0.5 % | 0.3 % | 26.2 % | 53.8 % | 16.8 % | 2.9 % |
+| 16 | 0.1 % | 0.3 % | 1.2 % | 59.2 % | 38.8 % | 0.4 % | 0.0 % | 0.8 % | 58.3 % | 40.6 % | 0.3 % |
+
+**The same series three hours later, with the machine quieter** (load average in the table):
+
+| node | threads | `GET`, 1 connection: req/s, p50 / p99 ms | `GET`, 64 connections: req/s, p50 / p99 ms, node cores | GraphQL, 1 connection | GraphQL, 64 connections | runs cut off and repeated at 64 connections (`GET`, GraphQL) | load average |
+|---|---|---|---|---|---|---|---|
+| Rust | 1 | 3,179, 0.30 / 0.6 | 3,784, 17.41 / 27.6, 0.99 | 1,401, 0.67 / 1.3 | 1,505, 40.96 / 61.4, 0.99 | 2 of 37,501, 7 of 15,251 | 8 to 12 |
+| Rust | 2 | 3,300, 0.30 / 0.5 | 5,749, 11.26 / 19.5, 1.95 | 1,442, 0.67 / 1.3 | 2,694, 23.55 / 36.9, 1.95 | 8 of 57,712, 14 of 27,068 | 8 to 10 |
+| Rust | 4 | 3,108, 0.30 / 0.7 | 5,978, 10.24 / 20.5, 3.19 | 1,428, 0.67 / 1.2 | 3,326, 19.45 / 28.7, 3.58 | 36 of 59,259, 40 of 33,535 | 10 to 10 |
+| Rust | 8 | 3,099, 0.32 / 0.6 | 3,963, 15.87 / 27.6, 4.41 | 1,307, 0.70 / 1.7 | 3,300, 19.45 / 38.9, 5.89 | 169 of 39,984, 303 of 33,446 | 9 to 11 |
+| C++, first run | 4 HTTP threads | 2,856, 0.34 / 0.6 | 4,972, 11.78 / 24.6, 3.21 | 601, 1.66 / 2.3 | 1,507, 43.01 / 51.2, 3.66 | none (it has no budget) | 8 to 10 |
+| C++, second run | 4 HTTP threads | 2,789, 0.34 / 0.7 | 5,364, 11.26 / 22.5, 3.27 | 605, 1.66 / 2.4 | 1,492, 43.01 / 53.2, 3.63 | none (it has no budget) | 9 to 10 |
+
+| service threads | `GET` runs under 0.5 ms | 0.5 to 1 | 1 to 2 | 2 to 4 | 4 to 8 | over 8 ms | GraphQL runs under 1 ms | 1 to 2 | 2 to 4 | 4 to 8 | over 8 ms |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 99.3 % | 0.6 % | 0.1 % | 0.0 % | 0.0 % | 0.0 % | 98.0 % | 1.8 % | 0.1 % | 0.1 % | 0.0 % |
+| 2 | 96.7 % | 3.1 % | 0.1 % | 0.1 % | 0.0 % | 0.0 % | 95.6 % | 4.1 % | 0.1 % | 0.1 % | 0.0 % |
+| 4 | 10.3 % | 84.5 % | 5.0 % | 0.1 % | 0.1 % | 0.0 % | 11.7 % | 87.6 % | 0.6 % | 0.1 % | 0.0 % |
+| 8 | 0.3 % | 0.2 % | 56.5 % | 42.4 % | 0.4 % | 0.1 % | 0.2 % | 18.1 % | 80.3 % | 1.2 % | 0.2 % |
+
+On the quieter machine the same shape is clearer and every number is
+higher: **one service thread answers 3,780 `GET`s or 1,500 GraphQL
+queries a second, two answer 5,750 and 2,690 (1.5 and 1.8 times), four
+5,980 and 3,330, eight fewer `GET`s again**; the C++ node's four HTTP
+threads answer 4,970 to 5,360 `GET`s and 1,500 GraphQL queries. With one
+connection a `GET` takes 0.30 ms here against 0.34 ms on the C++ node
+(3,100 to 3,300 a second against 2,800) and a GraphQL query 0.67 ms
+against 1.66 (1,400 against 600). Two threads run their queries as fast as
+one (97 % under half a millisecond); with four, a query takes twice as
+long; with eight, four to eight times.
+
+
+So the threads do not wait for each other in this code (they share
+nothing on this path; next sections) and still slow each other down. A
+profile of the node (`sample`, 5 s, 4 service threads, 8 connections) says
+where: of one service thread's samples, **39 % are `memmove` called from
+wasm code** (the first touch of a fresh instance's memory: page faults),
+**23 % `mmap`** (an instance's memory wiped when it ends) and **7 %
+`mprotect`** (its size set when it starts); 5 % are waiting for I/O and
+the rest, a quarter, is everything else (the services, the database, this
+crate). A `GET` makes 7.7 instances (measured below). `mmap`, `mprotect`
+and a page fault each take the process's address-space lock in the kernel,
+the first two exclusively, and the engine's pool takes six of its own
+mutexes per instance. That is the same engine and the same cost in the C++
+node (`../psinode/PERF.md`: instance creation and end are 58 % of a
+transfer on both), whose four HTTP threads give 2,350 to 3,830 `GET`s a
+second here against this node's 3,150 with four service threads; for
+GraphQL this node gives 2.6 to 3 times the C++ node's (2,470 against 810
+to 930).
+
+**Past four threads restarts add to it**: a run that takes longer than
+the inline budget is thrown away and repeated on a worker, and with every
+run slowed to 2 to 8 ms a fifth (8 threads) to two fifths (16) of them
+were. The budget is wall-clock time; under contention it punishes exactly
+the queries that are already slow. An operator sets `service-threads` to
+what the machine has free (here: 2 to 4), and the next lever for scaling is the
+engine's (an instance's memory reset without `mmap`; fewer instances per
+request), not this crate's. One experiment in that direction was run and
+is not conclusive: `linear_memory_keep_resident` at 8 MiB instead of 256
+KiB gave 2,030 and 2,350 `GET`s a second at 4 and 8 threads (load average
+21 to 50) against 3,230 at 8 threads with the default in the same series;
+the switch was not kept.
+
+**Why the inline budget's default is 4 ms and not 2.** A query that runs
+over the budget is thrown away and run again, so the budget has to sit
+above what a healthy query takes *while the other threads are busy*:
+
+| share of runs longer than | 2 ms: `GET`, GraphQL | 4 ms: `GET`, GraphQL |
+|---|---|---|
+| 4 threads, loaded machine | 2.9 %, 9.6 % (an earlier series: 4 %, 12 to 17 %) | 0.4 %, 0.4 % |
+| 4 threads, quieter machine | 0.2 %, 0.7 % | 0.1 %, 0.1 % |
+| 8 threads, quieter machine | 42.9 %, 81.7 % | 0.5 %, 1.4 % |
+| 8 threads, loaded machine | 91.8 %, 73.5 % | 19.5 %, 19.7 % |
+
+At 2 ms the node is fine with up to four service threads on a machine
+that has the cores, and repeats a tenth to most of its work otherwise; at
+4 ms it repeats under 2 % in every case but the last. It is an option
+(`query-inline-budget`), and for phase 4, whose loop wants the threads
+back quickly, the better answer than a small budget is fewer service
+threads than performance cores, where runs stay under a millisecond.
+
+### 2. Mutex acquisitions and allocations per request
+
+`live/count_locks.c` (dyld interposition of `pthread_mutex_lock`,
+`pthread_mutex_trylock`, `pthread_rwlock_*lock`, `malloc`, `calloc`,
+`realloc`, counted per thread by name, mutexes also by call site for the
+service threads) under the release node; `std::sync::Mutex` of this
+toolchain is a `pthread_mutex_t`. Four service threads, `GET
+/common/tapos/head`, per request the service threads executed (14,832 at
+4 connections; the same within 4 % at 1 connection and for GraphQL):
+
+| thread | mutex acquisitions per request | allocations per request |
+|---|---|---|
+| service threads (`http-*`) | **113.4** | 996 |
+| query workers (`query-*`): the restarted queries only | 1.8 | 16 |
+| node thread (`main`): its own loop and blocks, not the requests | 0.4 | 1.8 |
+| storage compactor | 1.1 | 1.1 |
+| acceptor | 0 | 0 |
+
+By the function that takes the lock, on the service threads:
+
+| per request | where | whose | shared between threads |
+|---|---|---|---|
+| 59.6 | `psitri::engines::big::Gate::enter` (cursor `lower_bound`, `is_subtree`, `get_value_range`) | the storage engine's: the mutex of the thread's own read session, one per cursor operation | no (never contended) |
+| 15.4 | `ModuleAffinityIndexAllocator::alloc` (memory and table slot) | wasmtime's instance pool | **yes** |
+| 15.4 | `ModuleAffinityIndexAllocator::free_many` (two call sites) | wasmtime's instance pool | **yes** |
+| 15.4 | `MemoryPool::take_memory_image_slot`, `return_memory_image_slot` | wasmtime's instance pool | **yes** |
+| 7.7 | `psinode_vm::cache::ModuleCache::get` | this workspace's: the thread's own module cache | no; **removed after this measurement** (a `RefCell`: the cache is one thread's) |
+| 0 | `psinode-http`, `psinode-native`, tokio, the logger | | |
+
+So: **no mutex of this node's own code on the inline path** (after the
+module cache's was removed), 7.7 instantiations per `GET` at six pool
+mutexes each, and the storage engine's per-session gate. What the brief
+asked to be said about the two named parties: **wasmtime** takes 46
+mutexes per request, all of them the instance pool's and all shared by
+every thread; **the logger** takes none for these requests, because
+there is no record: the node logs a served request only when its reply
+was not sent inside the call to `serve` (`handle_request`), as the C++
+does. (The logger has a mutex, `psinode::logging`'s, taken once per
+record: a service that writes to the log socket, or a failed `serve`,
+costs one acquisition per record, after the run, when the thread writes
+the run's records out.)
+tokio is built with `parking_lot` here, whose mutexes are not calls into
+a library and are not in these counts: from reading, a request touches
+one of them, the readiness registration of the connection
+(`ScheduledIo::waiters`) when the connection goes back to waiting for
+bytes; the per-request timer and watch-channel locks are gone
+("A connection").
+
+**Allocations.** `tests/alloc.rs` (a counting global allocator with a
+counter per thread; the test node, which has no chain: `GET
+/common/rootdomain` of `x-admin`): **452.0 allocations per request on the
+thread that owns the connection, the same in two windows of 10,000
+requests, 0 bytes kept; no other thread allocates per request** (the node
+thread's own loop allocates a few hundred times a second whatever
+arrives). The test fails above 500. By crate, from a backtrace per
+allocation over 30 more requests (the test prints every site):
+
+| per request | where |
+|---|---|
+| 138 | psitri (cursor seek 52, `Batch::push` 50, `get_value` 13, `is_subtree` 12, the delta store 11) |
+| 112 | psinode-native (`Bucket::key` 36, the native functions' call frames 13, `set_retval` 9, `BucketSet::add` 8, handles 12, contexts and rows the rest) |
+| 88 | wasmtime (instance, store, registry and pool bookkeeping of 4 instances) |
+| 53 | psio (encoding and decoding actions, rows and keys) |
+| 36 | psinode-http (the request's and the reply's fields and bodies, the reply builder, the socket object) |
+| 14 | psibase (`Action::clone` 10, header and reply decoding) |
+| 11 | psinode-vm, psinode-storage |
+
+On the dev chain a `GET /common/tapos/head` is 996 allocations (the table
+above; more services run). **The requirement "nothing allocated after
+warm-up" is not met and was not attempted in this phase**: every site but
+the 36 of this crate is the execution path the node thread has always
+used (contexts, the engine, the storage cursor); what this phase did is
+make the count a tested number that does not grow, and keep the new code
+out of it (the thread's rings, table, pool, budget and counters allocate
+nothing per request; the one allocation `LocalExec::run` adds is the box
+of the held-back reply's closure).
+
+### 3. The same requests while the node takes transfers
+
+`tps_bench.py`'s transfer load (16 accounts, 16 connections, signed,
+waiting for each to be applied) for the whole time, and beside it the
+closed-loop requests on 16 connections, 8 s per point (load average 14 to
+20). Block interval: worst 1.03 s on either node.
+
+| node | `GET` req/s, p50 / p99 ms | GraphQL req/s, p50 / p99 ms | transfers accepted per second meanwhile, p50 / p99 ms | node cores |
+|---|---|---|---|---|
+| Rust, 4 service threads | 3,416, 4.6 / 7.9 | 2,428, 6.7 / 9.2 | 199, 55 / 194 | 3.5 to 3.9 |
+| Rust, 1 service thread | 1,219, 12.8 / 28.7 | 620, 24.6 / 69.6 | 162, 97 / 191 | 1.7 to 1.8 |
+| C++ (4 HTTP threads) | 1,698, 9.2 / 25.6 | 766, 19.5 / 51.2 | 260, 53 / 140 | 3.5 to 4.2 |
+
+With four service threads the Rust node answers twice the `GET`s and three
+times the GraphQL queries of the C++ node at a third of the latency, and
+takes fewer transfers meanwhile (199 against 260 a second): a pushed
+transaction still runs whole on the node thread (phase 3), and the four
+service threads take the address-space lock it needs (section 1). No
+request failed on either node.
+
+### 4. Away from the loop: short queries beside long ones
+
+Four service threads, two workers, **`query-inline-budget 700`** (so that
+the two kinds of query fall on either side of it: a `GET` takes 0.4 to 1
+ms here, the GraphQL query 1 to 2), clock tick 87 microseconds; `GET`s on
+4 connections for the whole time and beside them, 8 s each, the GraphQL
+query on 4 connections without a hint, with `Psibase-Query-Budget: 50`
+and with `Psibase-Query-Budget: 0.3` (load average 20 to 21):
+
+| GraphQL beside the `GET`s | what happened to the GraphQL queries | their rate, p50 / p99 ms |
+|---|---|---|
+| no hint | cut off inline and run again on a worker (17,846 restarts in the window, `GET`s that ran over included) | 768/s, 4.9 / 11.8; all `200` |
+| hint 50 ms | straight to a worker, no inline attempt | 1,038/s, 3.8 / 7.9; all `200` |
+| hint 0.3 ms | run inline, cut off at 0.3 ms: 31,637 answered `500 transaction timed out`, 17 finished in time | 3,956/s, 0.8 / 2.6 |
+
+The `GET`s beside them: 1,783 a second, p50 1.9 ms, p99 7.7 ms, all
+`200`. No request reached the node thread (7 in the whole run: the
+harness's own readings), no `503`.
+
+**How long a service thread was away from its loop** (the length of every
+inline run, 127,422 of them, cut off or not):
+
+| a run took | share of the runs (load average 20 to 21; 127,422 runs) | the same three hours later (load average 9 to 10; 203,056 runs) |
+|---|---|---|
+| under 0.5 ms | 7.7 % | 15.3 % |
+| 0.5 to 1 ms | 68.6 % | 77.5 % |
+| 1 to 2 ms | 23.4 % | 7.2 % |
+| 2 to 4 ms | 0.27 % | 0.064 % |
+| 4 to 8 ms | 0.12 % | 0.013 % |
+| over 8 ms | 0.013 % (16 runs); the longest 23.7 ms | 4 runs; the longest 9.1 ms |
+
+(In the quieter run the `GET`s beside the long queries ran at 3,481 a
+second, p50 0.70 ms, p99 5.1 ms; the GraphQL rows were 1,013, 1,240 and
+3,594 a second, the last all `500`.)
+
+**The requirement (at most the inline budget plus one hand-over) is met
+for three quarters of the runs on the loaded machine and nine tenths on
+the quieter one, and is not a bound**: with a budget of 0.7 ms, 23.4 %
+(loaded) and 7.2 % (quieter) of the runs came back between 1 and 2 ms,
+and 0.4 % and 0.08 % later than 2 ms. The hand-over itself is not in
+these times at all (a ring push; the thread looks at its rings after every
+run). What makes a run overstay, from the construction and the counters
+(not separately measured):
+
+* **the clock's own lateness.** It sleeps a tick at a time
+  (`std::thread::sleep(87 us)`); on a machine at load 20 the clock thread
+  waits for a core like everybody else, and macOS rounds short sleeps. 98,555
+  runs were cut off in this run; each waited for the clock to look;
+* **the end of the run after the flag.** The instance stops at its next
+  loop iteration or function entry, a host function in progress (a
+  database read) finishes first, and then the run's instances are torn
+  down: the same `mmap` per instance that section 1 found to be the
+  contended part (a `GET` has 7.7);
+* **the thread itself losing its core**, which is what the tail is: 16
+  runs in 127,422 over 8 ms, the same order as with no budget at all
+  (section 1's tables have the same tail at every thread count).
+
+With the default budget (4 ms, tick 500 microseconds) the same table reads:
+99.6 % of runs within 4 ms at four threads (section 1). What phase 4 can
+rely on: a service thread is back at its loop within the budget plus a
+millisecond or two almost always, and within tens of milliseconds in the
+worst case seen, on a machine with twice as many runnable threads as
+cores; a hard bound needs a clock that is not at the mercy of the
+scheduler (a real-time thread, or the loop's own timer checked by the
+engine at every epoch tick), which this phase did not build.
+
+**Without workers** (`--query-threads 0`, same run): a query cut off at
+the budget runs again on the node thread (48,618 requests there in the
+run; GraphQL 523 to 560 a second, the `GET`s 1,378), and a module is
+loaded on the service thread that first needs it.
+
+### 5. Memory per connection
+
+**Where the 110 kB of phase 0 went** (`tests/alloc.rs`,
+`an_idle_websocket_holds_a_small_fixed_amount`: every allocation of 20
+sockets that is still there while they are idle, by the site that made
+it; the same test before the changes of this phase):
+
+| before, bytes | what | after |
+|---|---|---|
+| 131,072 | tungstenite's read buffer (`WebSocketConfig::read_buffer_size`, default 128 KiB, allocated when the socket is made) | 256 (`connection-idle-buffer`, at least 256; a larger frame grows it by what it needs) |
+| 2,336 | the tokio channel from the node thread to the connection (its first block of 32 commands and the channel) | 160 (`websocket::Commands`: an `Arc`, a mutex, an empty queue) |
+| 1,408 | the request's task, kept for the life of the WebSocket | 0 (the WebSocket is a task of its own and the request's ends) |
+| 960 + 456 | the WebSocket's future and tungstenite's state | 1,280 + 456 (the future is now the task) |
+| about 500 | the handshake reply and its serialized bytes, alive in the request's task | 0 |
+| 16,384 | (HTTP: the connection's read buffer, reserved before every read) | 0 while idle (the thread's pool) |
+| 256 | tokio's registration of the stream | 256 |
+| 248 | the socket object on the node thread | 248 |
+
+In that test (a debug build): **an idle keep-alive HTTP connection holds
+1,745 bytes, an idle WebSocket 2,736** (limits in the test: 2,048 and
+3,072), and everything is returned when they close. The target of the
+brief (about 2 kB) is met for HTTP and, in a release build, for a
+WebSocket:
+
+**The node's footprint with idle WebSockets** (`sock_bench.py --do idle`,
+release, four service threads, sockets opened at 2,000 a second through
+the echo service and held; `footprint`'s figure, which counts dirty and
+compressed memory: on this machine resident size alone misses what the
+system compressed; load average 13 to 23; blocks on time throughout, worst
+interval 1.01 s):
+
+| | Rust, phase 0 (resident) | Rust now | C++ (same day) |
+|---|---|---|---|
+| 100,000 sockets held: footprint | about 11 GB more than before | **+159 MB** (193 to 351 MB) | +848 MB (228 to 1,076 MB) |
+| per socket | about 110 kB | **1.6 kB** | 8.5 kB |
+| per socket, by resident size | 110 kB | 2.2 kB | 8.9 kB |
+| 2,000 sockets held | about 220 MB more | not separable: the node's footprint was still falling after boot (324 to 290 MB while they were held); at 1.6 kB each it is 3.2 MB | +17 MB (8.7 kB per socket) |
+| after they closed | | 224 MB (32 MB above before) | 852 MB (624 MB above before) |
+
+These are user-space bytes. The kernel's socket buffers are not in a
+process's footprint; they hold bytes in flight only, and their limits are
+now set (`connection-send-buffer` 65,536, `connection-recv-buffer`
+16,384: "A connection" above has what that bounds at 2,000 and 100,000).
+**Not done:** the buffers of a WebSocket that is active are tungstenite's
+own (its read buffer keeps the size of the largest frame it has seen, its
+write buffer what was queued); they are not borrowed from the thread's
+pool. That is phase 4's connection, which does not use tungstenite's
+buffers at all.
+
+### 6. Transfers per second (the measurement of `../psinode/PERF.md`, again)
+
+`tps_bench.py run --connections 16 --seconds 60 --warmup 15 --followers ''
+--gets 0`, the two nodes alternating, `service-threads = 4` in the config
+file (so the Rust node has four service threads and two workers):
+
+| pair | node | accepted | failed | accepted per second in the window | p50 / p99 ms | node cores | block interval: median, worst s | load average before / at the start / at the end |
+|---|---|---|---|---|---|---|---|---|
+| 1 (invalid: the machine) | C++ | 6,899 | 1,646 | 45 | 76 / 727 | 0.40 | 1.01, 1.23 | 26 / 33 / 79 |
+| 1 (invalid: the machine) | Rust | 4,456 | 1,428 | 64 | 184 / 992 | 0.32 | 1.00, 1.15 | 92 / 106 / 101 |
+| 2 | C++ | 25,062 | 0 | 357 | 43 / 154 | 2.23 | 1.00, 1.02 | 53 / 56 / 32 |
+| 2 | Rust | 23,238 | 0 | 298 | 48 / 100 | 0.99 | 1.00, 1.04 | 17 / 18 / 15 |
+| 3 | C++ | 32,783 | 0 | 422 | 34 / 94 | 2.34 | 1.00, 1.02 | 14 / 14 / 17 |
+| 3 | Rust | 25,647 | 0 | 332 | 46 / 86 | 1.01 | 1.00, 1.03 | 17 / 23 / 14 |
+| 4 | C++ | 46,163 | 0 | 594 | 25 / 67 | 2.53 | 1.00, 1.04 | 10 / 12 / 10 |
+| 4 | Rust | 33,205 | 0 | 428 | 36 / 63 | 1.02 | 1.00, 1.01 | 7 / 6 / 8 |
+
+**What moving `serve` off the node thread did to the transfer rate:
+nothing measurable.** Before (PERF.md): Rust 341 a second against the
+C++ node's 433, a ratio of 0.79. Now, in the three pairs that count: Rust
+298, 332, 428 against C++ 357, 422, 594, ratios 0.83, 0.79 and 0.72 (the last pair on a
+quiet machine, load average 7 to 10, which is why both are faster there).
+The first pair ran while another session took the machine to a load
+average of 79 to 106; both nodes dropped a fifth of the transfers as
+expired, and those two rows say nothing; pair 4 was run in its place. The
+reason nothing moved is what phase 3 is for: a pushed transaction is
+still executed whole on the node thread, which is the one core this load
+saturates (node CPU 1.0 core on the Rust node against 2.2 to 2.5 on the
+C++, which runs the speculative first execution on its HTTP threads); the
+only thing that left the node thread is the `GET /common/tapos/head`
+before each push. Block interval: 1.00 s median on both, worst 1.04 s on
+either in the valid runs.
+
+### 7. Same answers, at 1, 4 and 16 service threads
+
+```sh
+# the HTTP crate's own tests (recorded exchanges of a C++ node, robustness, WebSockets, peers, threads)
+cd rust/psinode-vm
+for t in 1 4 16; do PSINODE_HTTP_TEST_THREADS=$t cargo test --offline -p psinode-http; done
+PSINODE_HTTP_TEST_THREADS=4 PSINODE_HTTP_REUSEPORT=1 cargo test --offline -p psinode-http   # a listener per thread
+PSINODE_HTTP_TEST_LOCAL=0 cargo test --offline -p psinode-http                              # everything on the node thread
+# live, against the frozen C++ build
+for t in 4 1 16; do for phase in http peers produce single; do
+  PSINODE_RS_EXTRA="--service-threads $t" perl -e 'alarm 1700; exec @ARGV' python3 rust/psinode/live/sync_live.py \
+     --build $B --state-dump $SD --psinode-rs $R/psinode-rs --tools $R --time-limit 1450 --phase $phase
+done; done
+PSINODE_RS_EXTRA="--service-threads 4" ... --phase kill
+```
+
+* `psinode-http`'s tests: all pass at 1, 2 (the default of the test
+  node), 4 (also with a listener per thread) and 16 service threads, and
+  with local execution off. `tests/recorded.rs` (the recorded exchanges
+  of a C++ node) is among them. One failure was seen once in five full
+  runs, with local execution off and the machine at load 35:
+  `clients_that_hang_up_leave_nothing_behind` got `ECONNREFUSED` from the
+  unix socket (200 connects in a row against a listen backlog of 128
+  while nine tests ran at once); alone it passed twice.
+* Live phases (`sync_live.py`, release build, the final binary):
+
+  | phase | 1 thread | 4 threads | 16 threads |
+  |---|---|---|---|
+  | `http` | 4 checks, 0 failed (720 of 726 answers equal) | 4 checks, 1 failed: 718 of 726 answers equal; the 2 others are `GET /config` (below) | 4 checks, 1 failed: 718 of 726 answers equal; the 2 others are `GET /config` (below) |
+  | `peers` | 105 checks, 0 failed | 102 checks, 0 failed | 102 checks, 0 failed |
+  | `produce` | 39 checks, 0 failed | 39 checks, 0 failed | 39 checks, 0 failed |
+  | `single` | 37 checks, 0 failed | 37 checks, 0 failed | 37 checks, 0 failed |
+  | `kill` | not run | 22 checks, 0 failed | not run |
+
+  With `--service-threads` other than 1 the `http` phase reports **2 more
+  different answers, both `GET /config` of `x-admin`**: the document says
+  `"service_threads":4` (or 16) on the Rust node, which was started with
+  that option, and `1` on the C++ follower, which was not. That is the
+  option, not an answer; with 1 the phase is as before phase 2 (720 of 726
+  equal, the 6 others the known PSSZ error wording).
+* `rust/psitest/compare.py`: **25 modules, 180 cases, 180 equal, 0 different** (release `psitest-rs` of this build against the frozen reference; the command of `../psitest/NOTES.md`).
+
+### 8. Requirements, one by one
+
+| requirement | state | how it was verified, or why it is not met |
+|---|---|---|
+| service threads: a runtime, connections, read session, `SystemContext`, instance cache, buffers of their own; a read-only request executes on its thread against the published head | met | `tests/threads.rs`, `a_query_runs_on_the_thread_that_owns_its_connection`: 200 requests on one connection are 200 runs on its thread, none on the node thread; section 1 (requests spread evenly over the threads) |
+| one listener per thread with `SO_REUSEPORT` where the platform allows, else one acceptor round-robin | built; the Linux path **not run on Linux** | on macOS the acceptor (every live run); the per-thread listeners pass the tests when forced (`PSINODE_HTTP_REUSEPORT=1`), where the kernel gives all connections to one of them |
+| query workers with the same equipment and no sockets; bounded hand-over both ways without allocation or mutex per operation; reply written by the owning thread; a full queue is a `503` | met | `src/ring.rs` and `tests/ring.rs`; `tests/threads.rs`, `a_full_queue_is_a_503_and_nothing_grows` (24 clients against one place: every reply `200` or `503`, the count of `503`s equal to the thread's counter); a pop and a push are a few atomic operations by reading, and a worker's wake is a load unless it is parked |
+| the inline budget, the hint header, limits enforced by epoch interruption, restart of a query cut off without a hint, restarts counted, the timeout answer, the thread serves on | met | `tests/threads.rs`, `the_budget_decides_where_a_query_runs_and_when_it_is_cut_off`; section 4 |
+| a restart is safe: nothing of the cut-off run is visible outside the thread | met | `psinode-native/tests/threads.rs` (the database: no row, no publication, the same head); `tests/threads.rs` (the node: the node thread's request count, section counts, publications and head version are identical before and after 20 or more restarts; no socket or socket row left) |
+| what must reach the node thread does, through a bounded queue per service thread and direction | met, with the judgment call that the direction to the node thread is a bound on its existing job queue | `tests/threads.rs` (a native endpoint without a local attempt; `PUT /config` after one); section 3 (pushed transactions) |
+| node-local write lock and publications per read request: from 6 and 3 to 0 | **met** | `tests/threads.rs`: the service threads' own counts of locked sections, published sections and direct writes are 0 and the node thread's do not move; live, section 1: "node thread: 1 request" per window (the harness's reading) |
+| idle connection: about 2 kB of user space, buffers borrowed while a request or frame is in flight; before and after at 2,000 and 100,000 | met for an idle connection (1.6 kB per WebSocket at 100,000; 1.7 kB per HTTP connection in the test); **not met for an active WebSocket's buffers** | section 5 |
+| options, not constants; the host configuration document; the `--help` test; the review notes | met | `psinode-options` tests (`thread_options_are_read_from_the_command_line_and_the_config_file`; `--help` is still the C++ text, the options are in `PSINODE_RS_HELP=1`'s), `psinode/tests/{cli,settings}.rs`; `doc/rust-node-review-notes.md`. Constants that remain, each a property of the design: the acceptor's ring (1,024 connections per thread), the thread timer's period (50 ms), the read chunk and the buffer pool (16 kB; 64 buffers per thread), the clock tick's derivation from the budget, the modules per thread cache (128), the block of socket numbers per thread (2^20) |
+| the transport behind a session/stream interface | as before: `BoxStream` and `Peer` | "Transport seam" |
+| same answers at 1, 4, 16 threads; `compare.py` 180 of 180 | section 7 | |
+| allocation: nothing on the service thread after warm-up, or every site listed and the count held | **listed and held** (452 per request in the test, 996 on the dev chain) | section 2; `tests/alloc.rs` |
+| locks: zero on the inline path, with what wasmtime and the logger do | **zero of this node's own; 46 of wasmtime's and 60 of psitri's per request** | section 2 |
+| false sharing: what a thread writes per request is in 128-byte-aligned memory nobody else writes; counters per thread | met by construction, with the two exceptions named | "False sharing"; not measured (no tool here that shows cache-line contention) |
+| away from the loop at most the inline budget plus one hand-over, exposed on `/native/admin/rs/threads` | **exposed; met for most runs, not as a bound** | section 4 (`maxAwayNs`, `times`, `overruns` per thread) |
+| scaling curve at 1, 2, 4, 8 threads against the C++; the same under transfer load; block interval 1 s | measured; **the curve flattens at 4 threads and falls after** | sections 1 and 3 |
+| the transfer measurement, three runs alternating | measured (one pair invalid, one more run in its place) | section 6 |
+| SIGTERM closes every thread's connections, exit within 5 s; the `kill` phase | met | `http` phase: "SIGTERM with 5 open HTTP connections (one with half a request) and requests in flight" |
+
+### 9. Not verified
+
+* Nothing ran on Linux or x86: the `SO_REUSEPORT` listeners, the ring's
+  orderings on a strongly ordered machine (the stress test ran on arm64
+  only), the budget clock's timing.
+* No sanitizer or Miri run (stable toolchain only), as in phase 1; the
+  ring's argument is at the code and in its stress test.
+* The budget under a host function that runs long (a large scan): the
+  flag is seen when the function returns. No test has such a query.
+* A query that needs the node thread *after* a worker ran it under a hint
+  runs on the node thread without the hint's limit.
+* The `503` for a full node queue (`node-queue-size`): by reading; no
+  test fills it.
+* More than one acceptor-fed listener under connection storms beyond the
+  2,000 a second of the idle run; the acceptor's ring overflowing.
+* What the numbers are on an idle machine. The quietest series here ran
+  at a load average of 7 to 12 on 18 cores of two kinds; most ran at 13
+  to 55.
