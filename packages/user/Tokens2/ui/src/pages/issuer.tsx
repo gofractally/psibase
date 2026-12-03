@@ -12,6 +12,7 @@ import { useWallet } from "@/hooks/use-wallet";
 import {
     MAX_ICON_BYTES,
     MAX_PRECISION,
+    commaHint,
     exampleAmount,
     formatAmount,
     formatBytes,
@@ -97,9 +98,11 @@ const CreateToken = ({ user }: { user: string }) => {
     let maxError: string | null = null;
     if (precisionOk && maxIssued.trim() !== "") {
         if (normalized === null) {
-            maxError = `Enter a number no larger than ${formatAmount(
-                largestAmount(precision),
-            )}, with at most ${precision} decimal places.`;
+            maxError =
+                commaHint(maxIssued) ??
+                `Enter a number no larger than ${formatAmount(
+                    largestAmount(precision),
+                )}, with at most ${precision} decimal places.`;
         } else if (isZero(normalized)) {
             maxError = "Enter more than zero.";
         }
