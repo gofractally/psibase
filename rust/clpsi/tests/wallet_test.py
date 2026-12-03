@@ -53,12 +53,19 @@ Usage:
   wallet_test.py [--keep] [--tcp]
 
 Environment (defaults in brackets):
-  CLPSI        the clpsi binary        [~/psibase-clpsi-target/rust/release/clpsi]
-  CLPSI_NODE   psinode, rust/release/psibase, share/psibase/packages   [~/psibase-clpsi-node]
+  CLPSI        the clpsi binary (dev-build.sh says where it is)        [none: must be given]
+  CLPSI_NODE   psinode, rust/release/psibase, share/psibase/packages   [none: must be given]
   CLPSI_DEV    a directory with client-plugin.wasm and cli.view.wasm of tokens2   [/tmp/clpsi-dev/tokens2]
   CLPSI_ECHO   a directory with the echo test plugin's client-plugin.wasm        [/tmp/clpsi-dev/echo]
   CLPSI_APPS   a directory with symbol/, nft/, sites/, profiles/, shop/ (each a client-plugin.wasm; shop/ also the echo view)   [/tmp/clpsi-dev]
   CLPSI_PORT   [8693]      CLPSI_CHAIN  [/tmp/clpsi-test-chain]
+  CLPSI_OLD          a clpsi built before hit regions existed            [none]
+  CLPSI_OLD_MODULES  a directory with tokens2/cli.view.wasm built then   [none]
+
+Nothing under a home directory is used unless it is named: without
+CLPSI_OLD / CLPSI_OLD_MODULES the two checks of C14 that an older client
+and an older view still work are SKIPPED, a NOTE line says so, and the
+last line counts them ("N checks passed, M skipped").
 
 --keep leaves the node running when the script ends.
 --from <phase> (c3b, c5 or c6) runs from that phase on the chain and the vaults
@@ -80,8 +87,18 @@ import time
 HOME = os.path.expanduser('~')
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, '..', '..', '..'))
-CLPSI = os.environ.get('CLPSI', HOME + '/psibase-clpsi-target/rust/release/clpsi')
-NODE = os.environ.get('CLPSI_NODE', HOME + '/psibase-clpsi-node')
+
+
+def given(name, what):
+    """A path with no default: nothing in anybody's home directory is used unless it is named."""
+    value = os.environ.get(name)
+    if not value:
+        sys.exit('%s is not set: %s (see the head of rust/clpsi/tests/wallet_test.py)' % (name, what))
+    return value
+
+
+CLPSI = given('CLPSI', 'the clpsi binary to test')
+NODE = given('CLPSI_NODE', 'a directory with psinode, rust/release/psibase and share/psibase/packages')
 DEV = os.environ.get('CLPSI_DEV', '/tmp/clpsi-dev/tokens2')
 ECHO = os.environ.get('CLPSI_ECHO', '/tmp/clpsi-dev/echo')
 APPS = os.environ.get('CLPSI_APPS', '/tmp/clpsi-dev')
@@ -92,6 +109,7 @@ API = ['-a', 'http://psibase.localhost/', '--proxy', 'unix:' + CHAIN + '/socket'
 PASSPHRASE = 'not a secret: a test'
 
 checks = 0
+skipped = 0
 
 
 def check(condition, what):
@@ -100,6 +118,17 @@ def check(condition, what):
         raise AssertionError(what)
     checks += 1
     print('  ok  ' + what)
+
+
+def skip(count, what, how):
+    """Checks that were not run: said in one line, and counted on the last one."""
+    global skipped
+    skipped += count
+    print('  NOTE: %d check%s SKIPPED: %s. To run %s: %s' % (count, '' if count == 1 else 's', what, 'it' if count == 1 else 'them', how))
+
+
+def counted():
+    return '%d checks passed' % checks + (', %d skipped' % skipped if skipped else '')
 
 
 def psibase(*args, stdin=None):
@@ -1857,9 +1886,13 @@ def c14_contract(alice):
         alice.dev = dev
     # Additive changes: a clpsi built BEFORE hit regions existed runs the
     # views of now, and the clpsi of now runs views built before.
-    old = os.environ.get('CLPSI_OLD', HOME + '/clpsi-demo/bin3/clpsi')
-    before = os.environ.get('CLPSI_OLD_MODULES', HOME + '/clpsi-demo/modules2')
-    if os.path.exists(old):
+    # Both are somebody's kept builds: used only when named, never looked for.
+    old = os.environ.get('CLPSI_OLD')
+    before = os.environ.get('CLPSI_OLD_MODULES')
+    missing = []
+    if old:
+        if not os.path.exists(old):
+            raise AssertionError('CLPSI_OLD names no file: %s' % old)
         node = alice.node
         result = subprocess.run([old, *node, '--dev', 'tokens2=' + DEV, '--dev', 'profiles=' + APPS + '/profiles', 'open', 'tokens2', '--headless',
                                  '--size', '110x30', '--keys', 'until:PSI 6 until:EACH_PAYMENT dump'], env=alice.env, capture_output=True, text=True, timeout=120)
@@ -1867,8 +1900,10 @@ def c14_contract(alice):
               'a clpsi built before hit regions (%s) shows the wallet\'s view of now: it reads the frames and skips what it does not know %s'
               % (old.replace(HOME, '~'), result.stderr.strip()[-120:]))
     else:
-        print('  (no older clpsi at %s: that half is not checked)' % old)
-    if os.path.exists(before + '/tokens2/cli.view.wasm'):
+        missing.append(('a clpsi built before hit regions shows the wallet\'s view of now', 'CLPSI_OLD=<that clpsi>'))
+    if before:
+        if not os.path.exists(before + '/tokens2/cli.view.wasm'):
+            raise AssertionError('CLPSI_OLD_MODULES has no tokens2/cli.view.wasm: %s' % before)
         dev = alice.dev
         alice.dev = dev + ['--dev', 'tokens2=' + before + '/tokens2']
         try:
@@ -1877,7 +1912,9 @@ def c14_contract(alice):
         finally:
             alice.dev = dev
     else:
-        print('  (no older modules at %s: that half is not checked)' % before)
+        missing.append(('the clpsi of now shows a view built before hit regions', 'CLPSI_OLD_MODULES=<a directory with tokens2/cli.view.wasm built then>'))
+    if missing:
+        skip(len(missing), 'C14, ' + '; '.join(what for what, _ in missing), 'set ' + ' and '.join(how for _, how in missing))
 
 
 def c15_resources(alice):
@@ -2487,11 +2524,11 @@ def main():
             return
         if phase == 'pay':
             c21_payment_requests(alice, bob)
-            print('\n%d checks passed (pay only)' % checks)
+            print('\n%s (pay only)' % counted())
             return
         if phase == 'c13':
             c13_sub_accounts(alice)
-            print('\n%d checks passed (c13 only)' % checks)
+            print('\n%s (c13 only)' % counted())
             return
         if phase == 'c10':
             c10_browser_sign_in(alice)
@@ -2539,12 +2576,12 @@ def main():
             c3b_profiles(alice, bob)
         if token is None:
             # The run before did not get as far as the issuer's phase.
-            print('\n%d checks passed (%s only)' % (checks, phase))
+            print('\n%s (%s only)' % (counted(), phase))
             return
         if phase in ('c3b', 'c5'):
             c5_terminal(alice, bob, token)
         c6_shell(alice)
-        print('\n%d checks passed (from %s)' % (checks, phase))
+        print('\n%s (from %s)' % (counted(), phase))
         return
     boot()
     try:
@@ -2592,7 +2629,7 @@ def main():
         served(alice)
         if '--tcp' in sys.argv:
             tcp('carol')
-        print('\nall %d checks passed' % checks)
+        print('\nall ' + counted())
     finally:
         # The vault processes of this run's users end with it.
         for user in USERS:
