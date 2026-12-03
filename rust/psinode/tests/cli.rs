@@ -105,7 +105,9 @@ fn help_and_version_are_the_cpp_nodes() {
     let mut command = Command::new(env!("CARGO_BIN_EXE_psinode-rs"));
     command.arg("-V");
     let (code, stdout, stderr) = finish(command, Duration::from_secs(20));
-    assert_eq!((code, stdout.as_str(), stderr.as_str()), (Some(1), "", "psinode 0.29.0\n"));
+    // The number is held to the C++ sources by psinode-options/tests/version.rs.
+    let version = format!("psinode {}\n", psinode_options::options::VERSION);
+    assert_eq!((code, stdout.as_str(), stderr.as_str()), (Some(1), "", version.as_str()));
 }
 
 fn unhex(s: &str) -> Vec<u8> {

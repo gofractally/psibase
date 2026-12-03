@@ -28,8 +28,10 @@ use std::sync::Arc;
 
 pub const USAGE: &str = "USAGE: psinode database [OPTIONS]";
 
-/// The version this port follows (`PSIBASE_VERSION_*`): the reference
-/// build's
+/// The version this port follows: the C++ node's `PSIBASE_VERSION_*`
+/// (`libraries/psibase/common/include/psibase/version.hpp`), which is what
+/// its `--version` prints. `tests/version.rs` reads that header and the
+/// top-level `CMakeLists.txt` and fails when this constant differs.
 pub const VERSION: &str = "0.29.0";
 
 /// The execution engines of this node (`psibase::vm::engines()`). The plan
