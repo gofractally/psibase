@@ -1687,21 +1687,22 @@ class Live(cc.Capture):
             node.shutdown()
 
     def start_node(self, node, hub, dialers=(), targets=()):
-        """Starts a node again. With a hub: a C++ node is connected to it
-        (a Rust node dials it: `--peer`). In a mesh: a Rust node dials its
-        `--peer`s itself, a C++ node is told to dial its `targets` (`POST
-        /connect`, as the C++ tests connect nodes); and the running nodes
-        that dial this one (`dialers`) are told to do so now, because
-        x-peers would only try again at the URL's retry time (30 s and
-        more), or, for a connection made with `POST /connect`, not at
-        all."""
+        """Starts a node again. A Rust node dials its `--peer`s itself. A
+        C++ node is told to dial (`POST /connect`, as the C++ tests
+        connect nodes): the hub if there is one, and its `targets` (in a
+        mesh). The running nodes that dial this one (`dialers`: in a mesh
+        by the plan of the mesh; with a hub the Rust producers, which have
+        every C++ node as `--peer`) are told to do so now: x-peers dials a
+        `--peer` that went away again at once, which fails while the node
+        is down, and then only after 30 s (and 60 s, ...), and a
+        connection made with `POST /connect` not at all. (Until the Rust
+        node's peers were x-peers' its own connector tried every second,
+        and these phases relied on that.)"""
         node.start()
-        if hub is not None:
-            if not getattr(node, 'is_rust', False):
-                node.connect(hub)
-            return
         pairs = [(other, node) for other in dialers]
         if not getattr(node, 'is_rust', False):
+            if hub is not None:
+                node.connect(hub)
             pairs += [(node, other) for other in targets]
         for d, acc in pairs:
             if self.running(d) and self.running(acc):
@@ -1814,6 +1815,9 @@ class Live(cc.Capture):
             for name in names:
                 if name.startswith('r'):
                     nodes[name] = self.rs_producer(cluster, name, peers=[hub.socketpath] + [nodes[n].socketpath for n in names if n.startswith('c')])
+            for name in names:
+                if name.startswith('c'):
+                    dialled_by[name] = [n for n in names if n.startswith('r')]
             ref = hub
             everyone = [hub] + [nodes[n] for n in names]
         cpp_sockets = [nodes[n].socketpath for n in names if n.startswith('c')]

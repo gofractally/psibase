@@ -724,6 +724,24 @@ Scratch: `/tmp/psinode-rs-merge2-*` (build and run logs in
    runs with binary 1 the check names exactly rb's and rc's connection in
    both mesh runs.
 
+9. **`produce-bft` (the hub phase) failed 2 of 75 with binary 2, and why
+   it is the script that changed.** In the last set a transaction pushed
+   to C++ producer ca 12 s after ca had been restarted was not applied
+   (HTTP read timed out after 10 s): the Rust leader ra was not ca's
+   neighbour at that moment. ra has ca as `--peer`; when ca was stopped
+   ra's x-peers dialled at once (refused, 00:47:14) and would dial again
+   30 s later (00:47:44); ca was back at 00:47:26 and the push came at
+   00:47:38, so ca's forwarded transaction went to the hub, which does
+   not relay it. On the production branch the Rust node's own connector
+   retried every second (`--reconnect-seconds 1`), and the phase relied
+   on that without saying so. The node now does what a C++ node with
+   `--peer` does (the same wasm decides; T20 measured the same schedule
+   on both), so the phase was changed, not the node: when a C++ producer
+   is restarted the Rust producers that have it as `--peer` are told to
+   connect at once (`POST /connect`), in the hub phases as in the mesh
+   phases. `produce-cft` passed (48 of 48) before that change by timing;
+   both hub phases are run again with it.
+
 ## Runs
 
 Binary 1 (the merge commit `8112277e4`; logs in
@@ -742,3 +760,8 @@ Binary 2, as they finish (`/tmp/psinode-rs-merge2-build/live-A-*.log`,
   "Wrong message type" on any C++ node).
 * `produce-cft-mesh`: 64 checks, 0 failed.
 * `through`: 6 of 6. `single --no-through`: 32 of 32.
+* `produce-peers`: 52 checks, 0 failed. `produce-cft` (hub): 48 of 48.
+* `bad` 34 of 34, `cluster` 17 of 17, `kill` 22 of 22 (20 SIGKILLs),
+  `http` 4 of 4.
+* `produce-bft` (hub): **73 of 75** (finding 9); to be run again with the
+  changed script.
