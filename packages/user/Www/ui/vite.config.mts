@@ -31,6 +31,9 @@ verifyViteCache(appDirectory);
 // refused by the browser, silently, on a deployed page: the build stops
 // instead and says what the policy must name.
 const COMMON_LIB = "/common/common-lib.js";
+// The account module, which the first script imports: who is signed in and
+// the rounds of signing in. The node's own file too, and a small one.
+const ACCOUNT_LIB = "/common/account.js";
 
 const declaredUpFront = (appDirectory: string): Plugin => ({
     name: "www-declared-up-front",
@@ -56,7 +59,7 @@ const declaredUpFront = (appDirectory: string): Plugin => ({
             const chunks = Object.values(bundle ?? {})
                 .filter((file) => file.type === "chunk" && !file.isEntry)
                 .map((file) => `/${file.fileName}`);
-            return [...chunks, COMMON_LIB].map((href) => ({
+            return [...chunks, ACCOUNT_LIB, COMMON_LIB].map((href) => ({
                 tag: "link",
                 attrs: { rel: "modulepreload", crossorigin: true, href },
                 injectTo: "head" as const,

@@ -9,6 +9,7 @@
 // once per block. The page's first paint waits for none of this: the
 // scripts are modules, run once the document has been read.
 import type { LiveApp, LiveFeed, LiveNotice } from "@psibase/common-lib";
+import { account } from "@psibase/common-lib/account";
 
 type Supervisor = ReturnType<
     (typeof import("@psibase/common-lib"))["getSupervisor"]
@@ -34,14 +35,6 @@ const originOf = (app: string) => `${location.protocol}//${app}.${ROOT}`;
 const linkInto = (app: string, path = "/") =>
     // eslint-disable-next-line no-control-regex
     originOf(app) + (/^\/(?!\/)[^\x00-\x20\x7f\\]*$/.test(path) ? path : "/");
-
-/** The network's standard sign-in, which returns the visitor here. */
-const signInUrl = () =>
-    `${originOf("supervisor")}/sign-in.html?${new URLSearchParams({
-        step: "account",
-        app: SELF,
-        path: location.pathname + location.search,
-    })}`;
 
 // ---------------------------------------------------------------------
 // Small tools
@@ -248,19 +241,12 @@ const renderClock = () => {
 // name is what the feed gives, and its picture is its initial (the page
 // fetches no image).
 
-/** A page of the network's sign-in app that returns the visitor to `path` here. */
-const signInStep = (params: Record<string, string>, path: string) =>
-    `${originOf("supervisor")}/sign-in.html?${new URLSearchParams({ ...params, app: SELF, path })}`;
-
-const here = () => location.pathname + location.search;
-
-// As shared-ui components/account-menu/links.ts.
-const accountLinks = {
-    profile: () => `${originOf("homepage")}/?account=profile`,
-    keys: () => signInStep({ step: "manage" }, here()),
-    switch: () => signInStep({ step: "account" }, here()),
-    logOut: () => signInStep({ step: "account", intent: "guest" }, "/"),
-};
+/**
+ * Where the visitor comes back to after a round of the network's sign-in
+ * page. The rounds themselves are the account module's (common-lib,
+ * account.ts), as in every app.
+ */
+const here = () => ({ path: location.pathname + location.search });
 
 const SVG = "http://www.w3.org/2000/svg";
 
@@ -341,8 +327,6 @@ const openMenu = (button: HTMLButtonElement, user: string) => {
         el.addEventListener("click", run);
         return el;
     };
-    const go = (url: () => string) => () => location.assign(url());
-
     const choices = h("span", { class: "seg", role: "radiogroup", "aria-label": "Theme" });
     const themes: [Theme, string, string[]][] = [
         ["light", "Light", ICON.sun],
@@ -386,26 +370,24 @@ const openMenu = (button: HTMLButtonElement, user: string) => {
             h("div", {}, h("strong", { class: "who" }, user), h("span", {}, `@${user}`)),
         ),
         h("hr"),
-        item("Profile", ICON.user, go(accountLinks.profile)),
-        item("Accounts & keys", ICON.key, go(accountLinks.keys)),
+        item("Profile", ICON.user, () => location.assign(account.links.profile())),
+        item("Accounts & keys", ICON.key, () => void account.manage(here())),
         h("hr"),
         themeRow,
         h("hr"),
-        item("Switch account", ICON.users, go(accountLinks.switch)),
+        item("Switch account", ICON.users, () => void account.switchTo(undefined, here())),
         item("Log out", ICON.logOut, () => {
             // The page that comes back is the landing page: said now, so that it is drawn at once
             // (a page begun as the home page on the last visit's word is loaded a second time when
             // the node says nobody is signed in: main.ts).
-            // And the visitor asked to be signed out here: the landing page does not then send
-            // this tab to be entered by itself again (main.ts `enterIfSignedIn`), which was two
-            // more loads to come back to the same page.
+            // (That the visitor asked to be signed out here, so that the landing page does not
+            // send this tab to be entered by itself again, is the account module's to note.)
             try {
                 localStorage.setItem("www.view", "landing");
-                sessionStorage.setItem("www.entered", "1");
             } catch {
                 // Not kept: the page corrects itself, with one more load.
             }
-            location.assign(accountLinks.logOut());
+            void account.signOut();
         }),
     );
 
@@ -878,7 +860,8 @@ document.addEventListener("click", (event) => {
     const app = target.closest<HTMLElement>("[data-app]")?.dataset.app;
     switch (target.dataset.act) {
         case "sign-in":
-            return location.assign(signInUrl());
+            // The accounts, to choose one or make one; back to this page.
+            return void account.switchTo(undefined, here());
         case "install":
         case "remove":
             return void (app && change(target.dataset.act, app));
