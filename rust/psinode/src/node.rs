@@ -126,6 +126,19 @@ impl Node {
         Ok(node)
     }
 
+    /// A node that is started as producer `producer`, as `new_producer`
+    /// starts it, without keys or the producer socket (the tests of the
+    /// consensus record: the name a node is started with is not a name it
+    /// is given while it runs). `configure` runs before the name is given,
+    /// as `main` handles its options first.
+    pub fn new_as(chain: ForkDb, producer: psibase::AccountNumber, configure: impl FnOnce(&mut Node)) -> ForkResult<Node> {
+        let mut node = Node::unloaded(chain);
+        configure(&mut node);
+        node.set_producer_id(producer)?;
+        node.load_producers()?;
+        Ok(node)
+    }
+
     /// The node before `load_producers` (T23: a producer is given its keys
     /// and its name first, `main.cpp:1949-1959`; see
     /// `producer.rs`, `Node::new_producer`).

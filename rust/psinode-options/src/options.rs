@@ -456,9 +456,10 @@ fn command_only_options() -> Vec<OptionDescription> {
     ]
 }
 
-/// `--skip-consensus-record-wait` (C++ `psinode`, `add_cmdonly`): a
-/// producer that finds no consensus record on an existing chain signs at
-/// once instead of waiting 5 to 10 minutes. Command line only: it is the
+/// `--skip-consensus-record-wait` (C++ `psinode`, `add_cmdonly`): the
+/// producer this node is started as signs at once if it has no consensus
+/// record on its chain, instead of waiting 5 to 10 minutes. Command line
+/// only: it is the
 /// operator's word about one start, and left in a config file it would
 /// skip the wait after a record that is lost later. (The C++ shows it in
 /// `--help`; here it is not in the help text, which is compared with the
@@ -468,7 +469,7 @@ fn consensus_record_options() -> Vec<OptionDescription> {
         "skip-consensus-record-wait",
         "",
         switch(None),
-        "A producer that finds no consensus record on an existing chain signs at once instead of waiting 5 to 10 minutes. Only if it has signed nothing that is still undecided. Command line only",
+        "The producer this node is started as signs at once if it has no consensus record on its chain, instead of waiting 5 to 10 minutes. Only if it has signed nothing that is still undecided. Command line only",
     );
     // (by its whole name only, so that no abbreviation of another option
     // changes its meaning against the C++ build of the fixtures)

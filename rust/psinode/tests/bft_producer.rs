@@ -156,8 +156,11 @@ fn script() -> (Script, Checksum256) {
         Box::new(|prev, _block| Ok(prev.revision.clone().expect("the block before was executed"))),
     )
     .unwrap();
-    let mut node = Node::new(chain).unwrap();
-    node.set_producer_id(account("b")).unwrap();
+    // (Started as producer `b` with the operator's word that it has signed
+    // nothing: the directory and the chain are new. Without it a producer
+    // that learns its chain from a peer and has no consensus record waits,
+    // `consensus_record.rs`.)
+    let mut node = Node::new_as(chain, account("b"), |node| node.cft.record.skip_wait = true).unwrap();
     node.connect(PEER).unwrap();
     let mut script = Script { _dir: dir, node };
 

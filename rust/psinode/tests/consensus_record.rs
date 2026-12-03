@@ -10,6 +10,14 @@
 //! (`ForkDb::new_for_test`), so nothing of it is in the database: after a
 //! restart the test sends the blocks again. What survives the restart is
 //! exactly the record file, which is the point.
+//!
+//! So every start of the node here is a start on an empty database that
+//! learns its chain from a peer, and a producer name without a record then
+//! waits (`RecordState`). The first start of a script is given the
+//! operator's override, as an operator who knew what the test knows would
+//! give it: the directory and the chain are new, `b` has never signed
+//! anything. The tests of the wait itself start without it and choose the
+//! length of the wait and the clock.
 
 mod common;
 
@@ -24,10 +32,39 @@ use psinode::node::Node;
 use psinode_native::fork_db::ForkDb;
 use psinode_net::{
     BlockMessage, CommitMessage, Message, PrepareMessage, ProducerConfirm, RequestVoteRequest,
-    SignedMessage, ViewChangeMessage,
+    RequestVoteResponse, SignedMessage, ViewChangeMessage,
 };
 use psinode_storage::OpenMode;
-use std::path::PathBuf;
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+thread_local! {
+    /// How far the clock of this test's node is ahead (each test runs on
+    /// its own thread).
+    static AHEAD: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+    /// The wait that the node of this test draws, if the test chooses it.
+    static WAIT: Cell<Option<Duration>> = const { Cell::new(None) };
+}
+
+/// The steady clock of the node: one that a test can move.
+fn test_now() -> Instant {
+    static BASE: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    *BASE.get_or_init(Instant::now) + AHEAD.with(Cell::get)
+}
+
+/// Time passes on the node's clock.
+fn pass(d: Duration) {
+    AHEAD.with(|ahead| ahead.set(ahead.get() + d));
+}
+
+fn secs(n: u64) -> Duration {
+    Duration::from_secs(n)
+}
+
+fn peek(file: &Path) -> ConsensusRecordStore {
+    ConsensusRecordStore::peek(file).unwrap()
+}
 
 const PEER: psinode_net::PeerId = 0;
 
@@ -102,11 +139,37 @@ struct Script {
     skip_wait: bool,
 }
 
+/// What `main` does with its options before the node is named, and the
+/// test's clock and draw.
+fn configure(node: &mut Node, skip_wait: bool) {
+    node.cft.record.skip_wait = skip_wait;
+    node.cft.record.now = test_now;
+    if WAIT.with(Cell::get).is_some() {
+        node.cft.record.draw_wait = |_, _| WAIT.with(Cell::get).unwrap();
+    }
+}
+
+fn new_chain(dir: &Path, mode: OpenMode) -> ForkDb {
+    let (system_context, _shared) = open(dir, mode);
+    ForkDb::new_for_test(
+        system_context,
+        Box::new(|prev, _block| Ok(prev.revision.clone().expect("the block before was executed"))),
+    )
+    .unwrap()
+}
+
 impl Script {
     /// The node as producer `name` on an empty database directory, with
     /// the chain's first block.
     fn new(genesis: SignedBlock) -> Script {
-        Script::new_in(genesis, tempfile::tempdir().unwrap())
+        Script::new_in(genesis, tempfile::tempdir().unwrap(), true)
+    }
+
+    /// The same without the operator's word: `b` has no record on a chain
+    /// it learns from a peer, and waits `wait`.
+    fn new_waiting(genesis: SignedBlock, wait: Duration) -> Script {
+        WAIT.with(|w| w.set(Some(wait)));
+        Script::new_in(genesis, tempfile::tempdir().unwrap(), false)
     }
 
     /// A node whose record file cannot be made: every update fails. (The
@@ -114,31 +177,29 @@ impl Script {
     fn new_unwritable(genesis: SignedBlock) -> Script {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("consensus-record.tmp")).unwrap();
-        Script::new_in(genesis, dir)
+        Script::new_in(genesis, dir, true)
     }
 
-    fn new_in(genesis: SignedBlock, dir: tempfile::TempDir) -> Script {
+    fn new_in(genesis: SignedBlock, dir: tempfile::TempDir, skip_wait: bool) -> Script {
         common::record_log();
         let mut script = Script {
             dir,
             node: None,
             genesis,
-            skip_wait: false,
+            skip_wait,
         };
         script.start(OpenMode::CreateNew, "b");
+        // (the operator's word is about one start)
+        script.skip_wait = false;
         script
     }
 
+    /// The node is started as producer `name` (`Node::new_as`: the name it
+    /// is started with, not one it is given while it runs).
     fn start(&mut self, mode: OpenMode, name: &str) {
-        let (system_context, _shared) = open(self.dir.path(), mode);
-        let chain = ForkDb::new_for_test(
-            system_context,
-            Box::new(|prev, _block| Ok(prev.revision.clone().expect("the block before was executed"))),
-        )
-        .unwrap();
-        let mut node = Node::new(chain).unwrap();
-        node.cft.record.skip_wait = self.skip_wait;
-        node.set_producer_id(account(name)).unwrap();
+        let chain = new_chain(self.dir.path(), mode);
+        let skip_wait = self.skip_wait;
+        let mut node = Node::new_as(chain, account(name), |node| configure(node, skip_wait)).unwrap();
         node.connect(PEER).unwrap();
         self.node = Some(node);
         let genesis = self.genesis.clone();
@@ -164,6 +225,40 @@ impl Script {
 
     fn node(&mut self) -> &mut Node {
         self.node.as_mut().unwrap()
+    }
+
+    fn waiting(&self) -> bool {
+        self.node.as_ref().unwrap().cft.record.abstain_until.is_some()
+    }
+
+    /// The node's timers that are due run (the wait of a producer without
+    /// a record is one of them).
+    fn deadline(&mut self) {
+        let node = self.node();
+        node.on_deadline().unwrap();
+        node.actions.clear();
+    }
+
+    /// Ends the wait of the node now.
+    fn end_wait(&mut self) {
+        self.node().cft.record.abstain_until = Some(test_now());
+        self.deadline();
+        assert!(!self.waiting());
+    }
+
+    fn signed(&self) -> usize {
+        common::logged().iter().filter(|(_, _, text)| text.starts_with("Signed ")).count()
+    }
+
+    fn vote_response(&mut self, voter: &str, term: u32) {
+        let msg = RequestVoteResponse {
+            term,
+            candidate_id: self.node.as_ref().unwrap().self_,
+            voter_id: account(voter),
+            vote_granted: true,
+            signer: Claim::default(),
+        };
+        self.recv(Message::RequestVoteResponse(SignedMessage::new(&msg, Vec::new())));
     }
 
     fn recv(&mut self, message: Message) {
@@ -358,11 +453,11 @@ fn cft_the_record_belongs_to_the_producer_name() {
     script.restart_as("c");
     assert_eq!(script.node().current_term, 0);
     assert_eq!(script.node().cft.voted_for, AccountNumber::default());
-    assert!(script.node().cft.record.abstain_until.is_some());
+    assert!(script.waiting());
     script.request_vote("b", 5);
-    assert!(ConsensusRecordStore::open(&script.record_file()).unwrap().find(account("c")).is_none());
+    assert!(peek(&script.record_file()).find(account("c")).is_none());
     // Later it does, and what it then votes as "c" is the record of "c"
-    script.node().cft.record.abstain_until = Some(std::time::Instant::now());
+    script.end_wait();
     script.request_vote("b", 6);
     assert_eq!(script.node().current_term, 6);
     assert_eq!(script.node().cft.voted_for, account("b"));
@@ -372,7 +467,7 @@ fn cft_the_record_belongs_to_the_producer_name() {
     assert_eq!(script.node().current_term, 5);
     assert_eq!(script.node().cft.voted_for, account("a"));
 
-    let store = ConsensusRecordStore::open(&script.record_file()).unwrap();
+    let store = peek(&script.record_file());
     assert_eq!(store.records().len(), 2);
     assert_eq!(store.find(account("c")).unwrap().voted_for, account("b"));
 }
@@ -384,17 +479,19 @@ fn cft_a_name_given_at_run_time_finds_its_record() {
     let mut script = Script::new(cft_genesis());
     script.request_vote("a", 5);
     script.restart_as("c");
-    script.node().cft.record.abstain_until = Some(std::time::Instant::now());
+    script.end_wait();
     script.request_vote("b", 6);
     assert_eq!(script.node().cft.voted_for, account("b"));
     script.restart_as("c");
     assert_eq!(script.node().current_term, 6);
 
     // Renamed to b while in term 6: b's record is of term 5, an earlier
-    // term, so nothing of it applies now, and the record is not lost
+    // term, so nothing of it applies now, and the record is not lost. A
+    // name that brings its record does not wait
     script.node().set_producer_id(account("b")).unwrap();
+    assert!(!script.waiting());
     assert_eq!(script.node().current_term, 6);
-    let store = ConsensusRecordStore::open(&script.record_file()).unwrap();
+    let store = peek(&script.record_file());
     assert_eq!(store.find(account("b")).unwrap().term, 5);
     assert_eq!(store.find(account("b")).unwrap().voted_for, account("a"));
 }
@@ -410,6 +507,71 @@ fn cft_no_vote_without_a_record_of_it() {
     assert_ne!(script.node().state, ProducerState::Leader);
     assert_eq!(script.writes(), 0);
     assert!(!script.record_file().exists());
+    // Leading is signing: it is no candidate, in no new term, and the
+    // answers to a request it made in an earlier life do not make it
+    // leader (the votes of `a` and `c` with its own would be all three)
+    assert_eq!(script.node().state, ProducerState::Follower);
+    assert_eq!(script.node().current_term, 5);
+    assert!(script.node().cft.votes_for_me[0].is_empty());
+    for term in [5, 6] {
+        script.vote_response("a", term);
+        script.vote_response("c", term);
+    }
+    assert_ne!(script.node().state, ProducerState::Leader);
+    assert_eq!(script.signed(), 0);
+}
+
+/// A producer that may not sign is no candidate: it does not move to a new
+/// term, does not vote for itself, and an answer to a request it made before
+/// it was restarted does not make it leader.
+#[test]
+fn cft_a_producer_that_waits_for_its_record_is_not_elected() {
+    let mut script = Script::new_waiting(cft_genesis(), secs(60));
+    assert!(script.waiting());
+    // Its election timer expires, more than once
+    for _ in 0..3 {
+        script.node().request_vote().unwrap();
+    }
+    assert_eq!(script.node().current_term, 0);
+    assert_eq!(script.node().cft.voted_for, AccountNumber::default());
+    assert_eq!(script.node().state, ProducerState::Follower);
+    assert!(script.node().cft.votes_for_me[0].is_empty());
+    // The answers to what it asked in its earlier life: for the term it is
+    // in, and for the next
+    let term = script.node().current_term;
+    for term in [term, term + 1] {
+        script.vote_response("a", term);
+        script.vote_response("c", term);
+    }
+    assert_ne!(script.node().state, ProducerState::Leader);
+    assert_eq!(script.signed(), 0);
+    assert!(!script.record_file().exists());
+
+    // After the wait it stands for election when its timer expires, as any
+    // follower does, and with a vote it leads
+    pass(secs(61));
+    script.deadline();
+    assert!(!script.waiting());
+    assert_eq!(script.node().state, ProducerState::Follower);
+    script.node().request_vote().unwrap();
+    assert_eq!(script.node().state, ProducerState::Candidate);
+    assert_eq!(script.node().cft.voted_for, account("b"));
+    let term = script.node().current_term;
+    // (Leading needs services to start a block, which this test chain does
+    // not have; what is tested is the decision.)
+    let _ = {
+        let msg = RequestVoteResponse {
+            term,
+            candidate_id: account("b"),
+            voter_id: account("a"),
+            vote_granted: true,
+            signer: Claim::default(),
+        };
+        script
+            .node()
+            .recv(PEER, Message::RequestVoteResponse(SignedMessage::new(&msg, Vec::new())))
+    };
+    assert_eq!(script.node().state, ProducerState::Leader);
 }
 
 // ---- BFT ----
@@ -511,7 +673,7 @@ fn bft_an_announced_view_is_kept_across_a_restart() {
     script.enter_view(7);
     assert_eq!(script.node().current_term, 7);
     {
-        let store = ConsensusRecordStore::open(&script.record_file()).unwrap();
+        let store = peek(&script.record_file());
         assert_eq!(store.find(account("b")).unwrap().term, 7);
     }
 
@@ -541,7 +703,9 @@ fn bft_a_leader_whose_database_lost_its_block_does_not_lead_the_view_again() {
         let mut script = Script::new(bft_genesis());
         let root = id_of(&script.genesis.clone());
         {
-            let mut store = ConsensusRecordStore::open(&script.record_file()).unwrap();
+            // (the node of the script holds the file; this is the test
+            // putting a record there behind its back)
+            let mut store = peek(&script.record_file());
             let confirmed = if lost { (1, 3, [7u8; 32]) } else { (0, 2, root) };
             store.store(&record(confirmed)).unwrap();
         }
@@ -617,7 +781,7 @@ fn bft_the_record_is_written_once_for_each_decision() {
     assert_eq!(script.writes(), writes + 5);
 
     // The record is what the C++ node would have written
-    let store = ConsensusRecordStore::open(&script.record_file()).unwrap();
+    let store = peek(&script.record_file());
     let record = store.find(account("b")).unwrap();
     assert_eq!(record.term, 2);
     assert_eq!(record.best_confirm, (2, 4, id_of(&b2)));
@@ -631,52 +795,110 @@ fn bft_the_record_is_written_once_for_each_decision() {
 /// A record that is missing on a chain that exists: the producer cannot
 /// know what it signed. It signs nothing at first.
 #[test]
-fn a_producer_without_a_record_on_an_existing_chain_signs_nothing_at_first() {
-    common::record_log();
-    let dir = tempfile::tempdir().unwrap();
-    let (system_context, _shared) = open(dir.path(), OpenMode::CreateNew);
-    let chain = ForkDb::new_for_test(
-        system_context,
-        Box::new(|prev, _block| Ok(prev.revision.clone().expect("the block before was executed"))),
-    )
-    .unwrap();
-    // The node has the chain before it has its producer name (the test
-    // chain is not stored, so this is how it comes to have one at the
-    // moment the record is looked for)
-    let mut node = Node::new(chain).unwrap();
-    node.connect(PEER).unwrap();
-    let mut script = Script {
-        dir,
-        node: Some(node),
-        genesis: bft_genesis(),
-        skip_wait: false,
-    };
-    let genesis = script.genesis.clone();
-    let root = script.block(&genesis);
-    script.node().set_producer_id(account("b")).unwrap();
-    assert!(script.node().cft.record.abstain_until.is_some());
-    // (the file is there, for this chain, without a record of "b")
-    let no_record = |script: &Script| {
-        let store = ConsensusRecordStore::open(&script.record_file()).unwrap();
-        assert_eq!(*store.chain_id(), root);
-        store.find(account("b")).is_none()
-    };
-    assert!(no_record(&script));
-
-    let (b1, _) = siblings(&root);
+fn a_producer_whose_record_is_lost_signs_nothing_at_first() {
+    let mut script = Script::new(bft_genesis());
+    let root = id_of(&script.genesis.clone());
+    let (b1, b2) = siblings(&root);
     script.enter_view(2);
     let id1 = script.block(&b1);
-    assert_eq!(*script.node().chain.get_head_state().block_id(), id1);
-    assert!(!script.prepared_by_me(&id1));
-    assert_eq!(common::logged().iter().filter(|(_, _, text)| text.starts_with("Signed ")).count(), 0);
-    assert!(no_record(&script));
+    assert!(script.prepared_by_me(&id1));
+    let signed = script.signed();
 
-    // After the wait it takes part again
-    script.node().cft.record.abstain_until = Some(std::time::Instant::now());
-    let b2 = block(&id1, 4, 2, "c", 0);
+    std::fs::remove_file(script.record_file()).unwrap();
+    WAIT.with(|w| w.set(Some(secs(60))));
+    script.restart();
+    assert!(script.waiting());
+    assert_eq!(script.node().bft.best_confirm.2, Checksum256::default());
+    // The block that conflicts with the one it prepared, which it no
+    // longer knows about. The view is ready (the three others are in it)
+    // and the block is the head: only the missing record keeps the node
+    // from preparing it.
+    script.enter_view(2);
     let id2 = script.block(&b2);
-    assert!(script.prepared_by_me(&id2));
-    assert!(!no_record(&script));
+    assert_eq!(*script.node().chain.get_head_state().block_id(), id2);
+    assert!(!script.prepared_by_me(&id2));
+    // nor does it commit it when the others have prepared it
+    for producer in ["a", "c", "d"] {
+        script.prepare(producer, &id2);
+    }
+    assert!(!script.committed_by_me(&id2));
+    assert_eq!(script.signed(), signed);
+    assert!(!script.record_file().exists());
+
+    // After the wait it takes part again: it announces its view, and signs
+    pass(secs(59));
+    script.deadline();
+    assert!(script.waiting());
+    pass(secs(2));
+    script.deadline();
+    assert!(!script.waiting());
+    assert!(common::logged()
+        .iter()
+        .any(|(level, _, text)| *level == log::Level::Info && text == "The wait is over: starting a consensus record for b"));
+    assert_eq!(script.my_view_change().term, 2);
+    assert!(peek(&script.record_file()).find(account("b")).is_some());
+    let b3 = block(&id2, 4, 2, "c", 0);
+    let id3 = script.block(&b3);
+    assert!(script.prepared_by_me(&id3));
+}
+
+/// Leading is signing. The peers of a restarted producer send it the view
+/// changes they hold, its own from before the restart among them: it finds
+/// the view ready and itself its leader. It must not lead.
+#[test]
+fn bft_a_producer_that_waits_for_its_record_does_not_lead() {
+    // `b` is the leader of view 1 (1 % 4)
+    let mut script = Script::new_waiting(bft_genesis(), secs(60));
+    assert!(script.waiting());
+    let others_and_own = |script: &mut Script| {
+        for producer in ["a", "c", "d", "b"] {
+            let msg = ViewChangeMessage {
+                term: 1,
+                producer: account(producer),
+                signer: Claim::default(),
+                best_prepared: Checksum256::default(),
+                best_prepared_term: 0,
+                prepares: Vec::new(),
+                nextPrepares: None,
+            };
+            // (Leading needs services to start a block, which this test
+            // chain does not have; what is tested is the decision.)
+            let _ = script
+                .node()
+                .recv(PEER, Message::ViewChange(SignedMessage::new(&msg, Vec::new())));
+        }
+    };
+    others_and_own(&mut script);
+    assert_eq!(script.node().current_term, 1);
+    assert_eq!(script.node().state, ProducerState::Follower);
+    assert_eq!(script.signed(), 0);
+    assert!(!script.record_file().exists());
+
+    // When the wait is over it announces its view, and that makes it lead
+    pass(secs(61));
+    let _ = script.node().on_deadline();
+    assert!(!script.waiting());
+    assert_eq!(script.node().current_term, 1);
+    assert_eq!(script.node().state, ProducerState::Leader);
+    assert!(peek(&script.record_file()).find(account("b")).is_some());
+
+    // A leader that may no longer sign (the node was given another name
+    // while it led, and that name has no record) stands down when the
+    // block is due
+    script.node().cft.record.abstain_until = Some(test_now() + secs(60));
+    let due = Instant::now() + secs(5);
+    while script.node().state == ProducerState::Leader && Instant::now() < due {
+        std::thread::sleep(Duration::from_millis(50));
+        let _ = script.node().on_deadline();
+    }
+    assert_eq!(script.node().state, ProducerState::Follower);
+
+    // The same when the record cannot be written: no view change, no leader
+    let mut script = Script::new_unwritable(bft_genesis());
+    others_and_own(&mut script);
+    assert_eq!(script.node().current_term, 1);
+    assert_eq!(script.node().state, ProducerState::Follower);
+    assert_eq!(script.signed(), 0);
 }
 
 /// The record is that of one chain. A node directory that is used for
@@ -690,7 +912,7 @@ fn the_record_of_another_chain_is_set_aside() {
     script.enter_view(7);
     assert_eq!(script.node().current_term, 7);
     {
-        let store = ConsensusRecordStore::open(&script.record_file()).unwrap();
+        let store = peek(&script.record_file());
         assert_eq!(*store.chain_id(), first);
         assert_eq!(store.find(account("b")).unwrap().term, 7);
     }
@@ -708,7 +930,7 @@ fn the_record_of_another_chain_is_set_aside() {
         .dir
         .path()
         .join(format!("consensus-record.chain-{}", psio::hex::to_hex(&first[..8]).to_uppercase()));
-    let old = ConsensusRecordStore::open(&aside).unwrap();
+    let old = peek(&aside);
     assert_eq!(*old.chain_id(), first);
     assert_eq!(old.find(account("b")).unwrap().term, 7);
     let warned = common::logged().into_iter().any(|(level, _, text)| {
@@ -719,118 +941,166 @@ fn the_record_of_another_chain_is_set_aside() {
     assert!(warned);
     // On this chain the producer has no record: it signs nothing at first,
     // and then keeps a record of this chain
-    assert!(script.node().cft.record.abstain_until.is_some());
+    assert!(script.waiting());
     script.request_vote("a", 9);
-    script.node().cft.record.abstain_until = Some(std::time::Instant::now());
+    assert!(!script.record_file().exists());
+    script.end_wait();
     script.request_vote("a", 10);
-    let store = ConsensusRecordStore::open(&script.record_file()).unwrap();
-    assert_eq!(*store.chain_id(), second);
-    assert_eq!(store.find(account("b")).unwrap().term, 10);
-    assert_eq!(store.find(account("b")).unwrap().voted_for, account("a"));
+    {
+        let store = peek(&script.record_file());
+        assert_eq!(*store.chain_id(), second);
+        assert_eq!(store.find(account("b")).unwrap().term, 10);
+        assert_eq!(store.find(account("b")).unwrap().voted_for, account("a"));
+    }
 
     // The same chain again (a database that was removed to sync again):
     // the record holds
     script.restart();
+    assert!(!script.waiting());
     assert_eq!(script.node().current_term, 10);
     assert_eq!(script.node().cft.voted_for, account("a"));
 }
 
-/// A producer that starts on an empty database has a record from before it
-/// had a chain; it becomes the record of the chain it gets. Until a node
-/// that has a record of some chain has its chain, it signs nothing.
+/// A chain that is learned from peers is not a chain the node booted, also
+/// when the node started with an empty directory: that is what a lost disk
+/// looks like, or a new machine under the name of an old producer. (The
+/// one start without a record that does not wait is the process that boots
+/// the chain, `push_boot`; this test chain cannot be booted, it has no
+/// services: `sync_live.py` has that case, with real nodes.)
 #[test]
-fn a_record_is_matched_to_the_chain_when_there_is_one() {
+fn a_producer_that_learns_its_chain_from_peers_waits() {
     common::record_log();
+    WAIT.with(|w| w.set(Some(secs(30))));
     let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(FILE_NAME);
+    let genesis = bft_genesis();
+    let root = id_of(&genesis);
     let start = |mode| {
-        let (system_context, _shared) = open(dir.path(), mode);
-        let chain = ForkDb::new_for_test(
-            system_context,
-            Box::new(|prev, _block| Ok(prev.revision.clone().expect("the block before was executed"))),
-        )
-        .unwrap();
-        let mut node = Node::new(chain).unwrap();
-        node.set_producer_id(account("b")).unwrap();
+        let mut node = Node::new_as(new_chain(dir.path(), mode), account("b"), |node| configure(node, false)).unwrap();
         node.connect(PEER).unwrap();
         node
     };
-    let file = dir.path().join(FILE_NAME);
-    let genesis = cft_genesis();
-    let send_genesis = |node: &mut Node| {
+    let send = |node: &mut Node, block: &SignedBlock| {
         node.recv(
             PEER,
             Message::Block(BlockMessage {
-                block: psio::pssz::Nested::unchecked(psio::to_pssz(&genesis)),
+                block: psio::pssz::Nested::unchecked(psio::to_pssz(block)),
             }),
         )
         .unwrap();
+        node.actions.clear();
     };
+    let signed = || common::logged().iter().filter(|(_, _, text)| text.starts_with("Signed ")).count();
     {
         let mut node = start(OpenMode::CreateNew);
-        // Written at once, for no chain
-        let store = ConsensusRecordStore::open(&file).unwrap();
-        assert_eq!(*store.chain_id(), [0u8; 32]);
-        assert!(store.find(account("b")).is_some());
-        send_genesis(&mut node);
-        assert_eq!(*ConsensusRecordStore::open(&file).unwrap().chain_id(), id_of(&genesis));
+        // Before there is a chain there is nothing to record, and nothing
+        // is written (a record is of a chain)
+        assert!(!node.cft.record.applied);
+        assert!(node.cft.record.saved.is_none());
+        assert!(!file.exists());
+        // Time passes before it finds a peer; the wait counts from the
+        // start
+        pass(secs(4));
+        send(&mut node, &genesis);
         assert!(node.cft.record.applied);
+        assert!(node.is_producer(account("b")));
+        assert_eq!(node.cft.record.abstain_until, Some(test_now() + secs(26)));
+        assert!(node.cft.record.saved.is_none());
+        assert!(!file.exists());
+        // It signs nothing
+        let (b1, _) = siblings(&root);
+        for producer in ["a", "c", "d"] {
+            let msg = ViewChangeMessage {
+                term: 2,
+                producer: account(producer),
+                signer: Claim::default(),
+                best_prepared: Checksum256::default(),
+                best_prepared_term: 0,
+                prepares: Vec::new(),
+                nextPrepares: None,
+            };
+            node.recv(PEER, Message::ViewChange(SignedMessage::new(&msg, Vec::new()))).unwrap();
+        }
+        send(&mut node, &b1);
+        assert_eq!(*node.chain.get_head_state().block_id(), id_of(&b1));
+        assert_eq!(signed(), 0);
+        assert!(!file.exists());
+        pass(secs(27));
+        node.on_deadline().unwrap();
         assert!(node.cft.record.abstain_until.is_none());
+        assert!(signed() > 0);
+        let store = peek(&file);
+        assert_eq!(*store.chain_id(), root);
+        assert!(store.find(account("b")).is_some());
     }
     // Started again without a chain: the record is of a chain, and it is
-    // not known yet whether this node gets that one
+    // not known yet whether this node gets that one. Nothing is signed
+    // until it is
+    {
+        let mut node = start(OpenMode::ReadWrite);
+        assert!(!node.cft.record.applied);
+        let writes = node.cft.record.store.as_ref().unwrap().writes();
+        let before = signed();
+        node.sync_current_term().unwrap();
+        assert_eq!(node.cft.record.store.as_ref().unwrap().writes(), writes);
+        assert_eq!(signed(), before);
+        send(&mut node, &genesis);
+        assert!(node.cft.record.applied);
+        assert!(node.cft.record.abstain_until.is_none());
+        assert!(node.cft.record.saved.is_some());
+    }
+    // A record file from before any chain (an earlier build wrote one at
+    // the first start on an empty database) changes nothing: what it says
+    // of the chain to come is not known
+    std::fs::remove_file(&file).unwrap();
+    {
+        let mut store = peek(&file);
+        store
+            .store(&ConsensusRecord {
+                producer: account("b"),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(*store.chain_id(), [0u8; 32]);
+    }
     let mut node = start(OpenMode::ReadWrite);
-    assert!(!node.cft.record.applied);
-    let writes = node.cft.record.store.as_ref().unwrap().writes();
-    node.request_vote().unwrap();
-    assert_eq!(node.cft.record.store.as_ref().unwrap().writes(), writes);
-    assert!(common::logged().iter().all(|(_, _, text)| !text.starts_with("Signed ")));
-    send_genesis(&mut node);
-    assert!(node.cft.record.applied);
+    assert!(node.cft.record.saved.is_none());
+    send(&mut node, &genesis);
+    assert!(node.cft.record.abstain_until.is_some());
+    assert!(node.cft.record.saved.is_none());
+    assert!(warnings()
+        .iter()
+        .any(|text| text.starts_with("The consensus record file names no chain: its 1 record(s)")));
 }
 
-/// A name that is not a producer of the chain has nothing to wait out: a
-/// node that synced or loaded a snapshot and is made a producer afterwards
-/// takes part at once.
+/// The wait does not ask whether the name is a producer at this node's
+/// head. (An earlier rule gave a name that was not one its record at once.
+/// It got wrong a database from an old backup, or a sync from genesis: the
+/// head there says that the name is not a producer, the chain has since
+/// made it one, and the node syncs forward into signing.)
 #[test]
-fn a_name_that_is_not_a_producer_gets_its_record_at_once() {
+fn a_name_that_is_not_a_producer_at_the_head_waits_like_any_other() {
     let mut script = Script::new(cft_genesis());
+    WAIT.with(|w| w.set(Some(secs(20))));
     script.restart_as("x");
-    assert!(script.node().cft.record.abstain_until.is_none());
+    assert!(!script.node().is_producer(account("x")));
+    assert!(script.waiting());
+    assert!(script.node().cft.record.saved.is_none());
+    assert!(peek(&script.record_file()).find(account("x")).is_none());
+    // When the wait is over the record is started, producer or not, so
+    // that the next start finds it: a node that has synced for that long
+    // and is made a producer afterwards signs at once
+    pass(secs(19));
+    script.deadline();
+    assert!(script.waiting());
+    pass(secs(2));
+    script.deadline();
+    assert!(!script.waiting());
     assert!(script.node().cft.record.saved.is_some());
-    let store = ConsensusRecordStore::open(&script.record_file()).unwrap();
-    assert!(store.find(account("x")).is_some());
-    // while a name that is one waits
-    script.restart_as("c");
-    assert!(script.node().cft.record.abstain_until.is_some());
-}
-
-/// A node that has the chain before it has its producer name `b`, which is
-/// a producer of the chain and has no record: what `prepare` does with the
-/// node's record state before the name is given (the test chain is not
-/// stored, so this is how a producer comes to look for its record on a
-/// chain that exists).
-fn producer_without_a_record(prepare: impl FnOnce(&mut Node)) -> (Script, Checksum256) {
-    common::record_log();
-    let dir = tempfile::tempdir().unwrap();
-    let (system_context, _shared) = open(dir.path(), OpenMode::CreateNew);
-    let chain = ForkDb::new_for_test(
-        system_context,
-        Box::new(|prev, _block| Ok(prev.revision.clone().expect("the block before was executed"))),
-    )
-    .unwrap();
-    let mut node = Node::new(chain).unwrap();
-    node.connect(PEER).unwrap();
-    let mut script = Script {
-        dir,
-        node: Some(node),
-        genesis: bft_genesis(),
-        skip_wait: false,
-    };
-    let genesis = script.genesis.clone();
-    let root = script.block(&genesis);
-    prepare(script.node());
-    script.node().set_producer_id(account("b")).unwrap();
-    (script, root)
+    assert!(peek(&script.record_file()).find(account("x")).is_some());
+    script.restart_as("x");
+    assert!(!script.waiting());
+    assert!(script.node().cft.record.saved.is_some());
 }
 
 fn warnings() -> Vec<String> {
@@ -849,36 +1119,59 @@ fn the_wait_of_a_producer_without_a_record() {
     // As the node draws it: in the range, and not the same at every start
     let mut waits = Vec::new();
     for _ in 0..6 {
-        let before = std::time::Instant::now();
-        let (mut script, _) = producer_without_a_record(|_| {});
-        let wait = script.node().cft.record.abstain_until.unwrap() - before;
-        assert!(wait >= std::time::Duration::from_secs(300), "{wait:?}");
-        assert!(wait <= std::time::Duration::from_secs(601), "{wait:?}");
-        waits.push(wait.as_secs());
+        common::record_log();
+        let dir = tempfile::tempdir().unwrap();
+        let mut node = Node::new_as(new_chain(dir.path(), OpenMode::CreateNew), account("b"), |node| {
+            node.cft.record.now = test_now;
+        })
+        .unwrap();
+        node.connect(PEER).unwrap();
+        node.recv(
+            PEER,
+            Message::Block(BlockMessage {
+                block: psio::pssz::Nested::unchecked(psio::to_pssz(&bft_genesis())),
+            }),
+        )
+        .unwrap();
+        let wait = node.cft.record.abstain_until.unwrap() - test_now();
+        assert!(wait >= secs(300), "{wait:?}");
+        assert!(wait <= secs(600), "{wait:?}");
+        assert_eq!(node.cft.record.wait, Some(wait));
+        waits.push(wait);
     }
     assert!(waits.iter().any(|w| *w != waits[0]), "{waits:?}");
 
     // With the draw and the bounds chosen
-    let before = std::time::Instant::now();
-    let (mut script, root) = producer_without_a_record(|node| {
-        node.cft.record.wait_min = std::time::Duration::from_millis(400);
-        node.cft.record.wait_max = std::time::Duration::from_millis(800);
+    common::record_log();
+    let dir = tempfile::tempdir().unwrap();
+    let mut node = Node::new_as(new_chain(dir.path(), OpenMode::CreateNew), account("b"), |node| {
+        node.cft.record.now = test_now;
+        node.cft.record.wait_min = secs(5);
+        node.cft.record.wait_max = secs(10);
         node.cft.record.draw_wait = |min, max| {
-            assert_eq!((min.as_millis(), max.as_millis()), (400, 800));
+            assert_eq!((min.as_secs(), max.as_secs()), (5, 10));
             min + (max - min) / 4
         };
-    });
-    let until = script.node().cft.record.abstain_until.unwrap();
-    assert!(until >= before + std::time::Duration::from_millis(500));
-    assert!(until <= std::time::Instant::now() + std::time::Duration::from_millis(500));
+    })
+    .unwrap();
+    node.connect(PEER).unwrap();
+    let mut script = Script {
+        dir,
+        node: Some(node),
+        genesis: bft_genesis(),
+        skip_wait: false,
+    };
+    let genesis = script.genesis.clone();
+    let root = script.block(&genesis);
+    assert_eq!(script.node().cft.record.abstain_until, Some(test_now() + Duration::from_millis(6250)));
     let warned = warnings();
     let text = warned
         .iter()
-        .find(|text| text.starts_with("No consensus record for b on an existing chain: "))
+        .find(|text| text.starts_with("No consensus record for b on this chain: "))
         .unwrap();
-    assert!(text.contains("It signs nothing for 0 s, until 20"), "{text}");
+    assert!(text.contains("It signs nothing for another 6 s, until about 20"), "{text}");
     assert!(
-        text.ends_with("Z, and then starts a record. If this producer has signed nothing that is still undecided, restart the node with --skip-consensus-record-wait to end the wait now"),
+        text.ends_with("Z (6 s after it took the name), and then starts a record. If this producer has signed nothing that is still undecided and the node was started with this name, restart it with --skip-consensus-record-wait to end the wait"),
         "{text}"
     );
 
@@ -887,28 +1180,71 @@ fn the_wait_of_a_producer_without_a_record() {
     script.enter_view(2);
     let id1 = script.block(&b1);
     assert!(!script.prepared_by_me(&id1));
-    assert_eq!(common::logged().iter().filter(|(_, _, text)| text.starts_with("Signed ")).count(), 0);
-    assert_eq!(script.writes(), 1, "the file was given its chain, and nothing else");
-    // and then a record is started and the producer signs
-    std::thread::sleep(until.saturating_duration_since(std::time::Instant::now()) + std::time::Duration::from_millis(20));
+    assert_eq!(script.signed(), 0);
+    assert_eq!(script.writes(), 0);
+    assert!(!script.record_file().exists());
+    pass(secs(6));
+    script.deadline();
+    assert!(script.waiting());
+    script.prepare("a", &id1);
+    assert_eq!(script.signed(), 0);
+    // and then a record is started and the producer signs. (What wants to
+    // sign finds the wait over, also before the timer does.)
+    pass(secs(1));
     let b2 = block(&id1, 4, 2, "c", 0);
     let id2 = script.block(&b2);
     assert!(script.prepared_by_me(&id2));
-    assert!(script.node().cft.record.abstain_until.is_none());
+    assert!(!script.waiting());
     assert!(common::logged()
         .iter()
         .any(|(level, _, text)| *level == log::Level::Info && text == "The wait is over: starting a consensus record for b"));
+    // The timer then does what follows the wait: the view is announced
+    assert!(script.node().cft.record.wait_over_pending);
+    script.deadline();
+    assert!(!script.node().cft.record.wait_over_pending);
+    assert_eq!(script.my_view_change().term, 2);
+}
+
+/// The wait is measured on the node's steady clock (`RecordState::now`,
+/// `Instant`), which does not follow the system time: nothing that the wall
+/// clock does ends it, and only time on that clock does.
+#[test]
+fn the_wait_is_measured_on_the_steady_clock() {
+    let mut script = Script::new_waiting(bft_genesis(), secs(300));
+    let root = id_of(&script.genesis.clone());
+    let until = script.node().cft.record.abstain_until.unwrap();
+    assert_eq!(until, test_now() + secs(300));
+    // The node asks for a deadline that far ahead, in the time of
+    // `Instant::now`, by which the loop sleeps
+    let deadline = script.node().next_deadline().unwrap();
+    assert!(deadline <= Instant::now() + secs(300));
+    // A second passes
+    pass(secs(1));
+    script.deadline();
+    assert!(script.waiting());
+    let (b1, _) = siblings(&root);
+    script.enter_view(2);
+    let id1 = script.block(&b1);
+    assert!(!script.prepared_by_me(&id1));
+    assert_eq!(script.signed(), 0);
+    // The time passes on the steady clock: the wait is over
+    pass(secs(299));
+    script.deadline();
+    assert!(!script.waiting());
+    assert!(script.node().cft.record.saved.is_some());
 }
 
 /// The operator's word that the producer has signed nothing that is still
 /// undecided ends the wait; with a record there is nothing to skip.
 #[test]
 fn the_wait_of_a_producer_without_a_record_can_be_skipped() {
-    let (mut script, root) = producer_without_a_record(|node| node.cft.record.skip_wait = true);
-    assert!(script.node().cft.record.abstain_until.is_none());
+    // (`Script::new` is a start with the option)
+    let mut script = Script::new(bft_genesis());
+    let root = id_of(&script.genesis.clone());
+    assert!(!script.waiting());
     assert!(script.node().cft.record.saved.is_some());
     assert!(warnings().contains(
-        &"No consensus record for b on an existing chain. --skip-consensus-record-wait was given: it signs without waiting, on its operator's word that it has signed nothing that is still undecided"
+        &"No consensus record for b on this chain. --skip-consensus-record-wait was given: it signs without waiting, on its operator's word that it has signed nothing that is still undecided"
             .to_string()
     ));
     let (b1, b2) = siblings(&root);
@@ -928,4 +1264,117 @@ fn the_wait_of_a_producer_without_a_record_can_be_skipped() {
     script.enter_view(2);
     let id2 = script.block(&b2);
     assert!(!script.prepared_by_me(&id2));
+
+    // Without it, and without a record, the same start waits
+    std::fs::remove_file(script.record_file()).unwrap();
+    script.skip_wait = false;
+    script.restart();
+    assert!(script.waiting());
+}
+
+/// A name the node is given while it runs. The wait counts from that
+/// moment, however long the process has been up: a standby that takes over
+/// the name of a producer whose machine has just died must wait out what
+/// that producer signed seconds ago. And the operator's word at the start
+/// was about the name the node was started with.
+#[test]
+fn a_name_taken_while_the_node_runs_waits_from_then() {
+    // Started with the override, as "b"
+    let mut script = Script::new(bft_genesis());
+    let root = id_of(&script.genesis.clone());
+    script.skip_wait = true;
+    script.restart();
+    assert!(script.node().cft.record.skip_wait);
+    assert!(!script.waiting());
+    // The process has been up for longer than any wait
+    pass(secs(601));
+    script.deadline();
+    script.node().cft.record.draw_wait = |min, max| {
+        assert_eq!((min.as_secs(), max.as_secs()), (300, 600));
+        min + secs(7)
+    };
+    let taken = test_now();
+    script.node().set_producer_id(account("c")).unwrap();
+    script.node().actions.clear();
+    // A fresh wait, of the full length, from now
+    assert_eq!(script.node().cft.record.wait, Some(secs(307)));
+    assert_eq!(script.node().cft.record.abstain_until, Some(taken + secs(307)));
+    assert!(script.node().cft.record.saved.is_none());
+    assert!(warnings().contains(
+        &"--skip-consensus-record-wait is about the producer this node was started as. It does not end the wait of c, a name it was given later"
+            .to_string()
+    ));
+    // It signs nothing as "c" (`a`, `b` and `d` are in view 3, whose
+    // leader is `d`)
+    let signed = script.signed();
+    for producer in ["a", "b", "d"] {
+        script.view_change(producer, 3);
+    }
+    assert_eq!(script.node().current_term, 3);
+    let b1 = block(&root, 3, 3, "d", 0);
+    let id1 = script.block(&b1);
+    assert_eq!(*script.node().chain.get_head_state().block_id(), id1);
+    assert!(!script.prepared_by_me(&id1));
+    assert_eq!(script.signed(), signed);
+    assert!(peek(&script.record_file()).find(account("c")).is_none());
+    pass(secs(306));
+    script.deadline();
+    assert!(script.waiting());
+    assert!(peek(&script.record_file()).find(account("c")).is_none());
+    pass(secs(2));
+    script.deadline();
+    assert!(!script.waiting());
+    assert!(peek(&script.record_file()).find(account("c")).is_some());
+    assert!(script.signed() > signed);
+
+    // Back to "b": its record is there, no wait
+    script.node().set_producer_id(account("b")).unwrap();
+    assert!(!script.waiting());
+}
+
+/// A block this producer confirmed that is at or below the last
+/// irreversible block binds it to nothing (`is_confirmed_in_chain`),
+/// whether or not the node can find the block. Here it cannot be on the
+/// irreversible chain at all: the leader of the view made two blocks at one
+/// height, the node prepared one, and the three others committed the other.
+/// (The case this was found in is a producer that loads a snapshot beyond
+/// the block it confirmed and has no block log behind it; the test chain
+/// cannot start from a snapshot. Both take the same path: the confirmed
+/// block is not above the irreversible one and is not found.) The node must
+/// go on signing in the same view: nothing forces a view change in a
+/// network that makes progress.
+#[test]
+fn bft_a_confirmed_block_behind_the_irreversible_block_binds_nothing() {
+    let mut script = Script::new(bft_genesis());
+    let root = id_of(&script.genesis.clone());
+    let (b1, b2) = siblings(&root);
+    script.enter_view(2);
+    let id1 = script.block(&b1);
+    assert!(script.prepared_by_me(&id1));
+    assert_eq!(script.node().bft.best_confirm, (2, 3, id1));
+
+    // The other three prepare the sibling. The node signs nothing for it:
+    // the block it confirmed is not behind an irreversible block, and the
+    // view is the same
+    let id2 = script.block(&b2);
+    for producer in ["a", "c", "d"] {
+        script.prepare(producer, &id2);
+    }
+    assert!(!script.prepared_by_me(&id2));
+    assert!(!script.committed_by_me(&id2));
+    // and they commit it
+    for producer in ["a", "c", "d"] {
+        script.commit(producer, &id2);
+    }
+    assert_eq!(*script.node().chain.get_head_state().block_id(), id2);
+    assert_eq!(script.node().chain.commit_index(), 3);
+
+    // The next block of the same view, on the irreversible one
+    let b3 = block(&id2, 4, 2, "c", 0);
+    let id3 = script.block(&b3);
+    assert_eq!(*script.node().chain.get_head_state().block_id(), id3);
+    assert!(script.prepared_by_me(&id3));
+    script.prepare("a", &id3);
+    script.prepare("c", &id3);
+    assert!(script.committed_by_me(&id3));
 }

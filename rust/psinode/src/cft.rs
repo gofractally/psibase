@@ -443,7 +443,9 @@ impl Node {
         let p1_ok = self.active_producers[1]
             .as_ref()
             .is_none_or(|p| self.cft.votes_for_me[1].len() >= p.threshold());
-        if self.cft.votes_for_me[0].len() > p0 / 2 && p1_ok {
+        // (The leader signs blocks: not without the record, see
+        // request_vote.)
+        if self.cft.votes_for_me[0].len() > p0 / 2 && p1_ok && self.save_consensus_record() {
             self.state = ProducerState::Leader;
             self.cft.match_index[0] = vec![0; p0];
             if let Some(p1) = &self.active_producers[1] {
@@ -482,7 +484,8 @@ impl Node {
     /// C++ `randomize_timer`.
     pub(crate) fn randomize_timer(&mut self) -> ForkResult<()> {
         // Don't bother waiting if we're the only producer
-        if self.is_sole_producer() && self.state == ProducerState::Follower {
+        // (one that may sign: otherwise the timer, which looks again)
+        if self.is_sole_producer() && self.state == ProducerState::Follower && self.save_consensus_record() {
             self.request_vote()?;
         } else if self.active_producers[1]
             .as_ref()
@@ -511,6 +514,14 @@ impl Node {
         if self.state == ProducerState::Leader && self.is_sole_producer() {
             return self.randomize_timer();
         }
+        // A producer that may not sign now starts no election
+        // (request_vote), and its timeout is not that of a network that
+        // failed to elect: it is left as it is.
+        if (self.state == ProducerState::Follower || self.state == ProducerState::Candidate)
+            && !self.save_consensus_record()
+        {
+            return self.request_vote();
+        }
         if self.is_quorum_reachable() {
             self.cft.timeout.increase();
         }
@@ -528,6 +539,22 @@ impl Node {
 
     /// C++ `request_vote`. (Public for the tests, which have no timer.)
     pub fn request_vote(&mut self) -> ForkResult<()> {
+        // A candidate signs (its request, and its blocks if it wins), so a
+        // producer that may not sign now is not one: it has no record yet
+        // and waits, or its record cannot be written. It stays a follower
+        // in the term it is in and does not count a vote for itself; an
+        // answer to a request it made in an earlier life of this process's
+        // producer finds no candidate. The timer comes back here, and when
+        // it may sign again it starts an election like any follower whose
+        // timer expires.
+        if !self.save_consensus_record() {
+            if self.state == ProducerState::Candidate {
+                self.state = ProducerState::Follower;
+            }
+            self.cft.votes_for_me[0].clear();
+            self.cft.votes_for_me[1].clear();
+            return self.randomize_timer();
+        }
         self.current_term += 1;
         self.chain.set_term(self.current_term);
         self.cft.voted_for = self.self_;
@@ -549,9 +576,14 @@ impl Node {
         self.randomize_timer()?;
         // The new term and this producer's vote for itself are recorded
         // before anybody is asked for a vote, and before it can become
-        // leader on its own vote. If that fails it stays a candidate that
-        // has asked nobody; the timer starts the next election.
+        // leader on its own vote. If that fails it has asked nobody and is
+        // no candidate: no vote counts for it, and no answer makes it
+        // leader. (In memory it has voted for itself in this term, and
+        // votes for nobody else in it.) The timer tries again.
         if !self.save_consensus_record() {
+            self.state = ProducerState::Follower;
+            self.cft.votes_for_me[0].clear();
+            self.cft.votes_for_me[1].clear();
             return Ok(());
         }
         for k in self.for_each_key() {
