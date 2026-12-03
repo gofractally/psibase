@@ -69,3 +69,9 @@ wat = "=1.263.0"
 [profile.dev.package."*"]
 opt-level = 3
 debug = false
+
+# A process of its own: which thread gets a signal sent to the process
+# depends on the masks of all its threads.
+[[test]]
+name = "signals_process"
+harness = false

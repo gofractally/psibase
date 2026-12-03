@@ -190,6 +190,29 @@ pub fn engine_config(options: &EngineOptions) -> Config {
     c
 }
 
+/// Runs `f` with every signal blocked on this thread, so that a thread `f`
+/// starts never receives one (a thread starts with its creator's mask).
+///
+/// The first engine of a process starts wasmtime's trap-handling thread,
+/// which on macOS waits on a Mach port. A Unix signal that has a handler
+/// and is sent to the process may be given to any thread that does not
+/// block it; given to that thread, it interrupts the wait and the next
+/// trap kills the process (gofractally/psizam#9; tests/signals_process.rs
+/// dies with SIGBUS without this). The node handles SIGINT and SIGTERM.
+pub fn with_signals_blocked<R>(f: impl FnOnce() -> R) -> R {
+    // SAFETY: the sets are initialised by sigfillset and pthread_sigmask
+    // before they are read, and the old mask is put back on this thread.
+    unsafe {
+        let mut all: libc::sigset_t = std::mem::zeroed();
+        let mut old: libc::sigset_t = std::mem::zeroed();
+        libc::sigfillset(&mut all);
+        libc::pthread_sigmask(libc::SIG_SETMASK, &all, &mut old);
+        let result = f();
+        libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut());
+        result
+    }
+}
+
 /// An engine and what it was made with.
 #[derive(Clone)]
 pub struct EngineHandle {
@@ -199,7 +222,7 @@ pub struct EngineHandle {
 
 impl EngineHandle {
     pub fn new(options: EngineOptions) -> Result<EngineHandle, String> {
-        match Engine::new(&engine_config(&options)) {
+        match with_signals_blocked(|| Engine::new(&engine_config(&options))) {
             Ok(engine) => Ok(EngineHandle { engine, options }),
             Err(e) => Err(format!("{e:#}")),
         }

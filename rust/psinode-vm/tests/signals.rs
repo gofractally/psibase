@@ -21,6 +21,8 @@ extern "C" {
     fn pthread_self() -> usize;
     fn pthread_kill(thread: usize, signal: i32) -> i32;
     fn signal(signal: i32, handler: extern "C" fn(i32)) -> usize;
+    fn kill(pid: i32, signal: i32) -> i32;
+    fn getpid() -> i32;
 }
 
 #[cfg(target_os = "macos")]
@@ -74,8 +76,12 @@ fn a_handled_signal_on_a_trapping_thread_does_not_end_the_process() {
     let thread = receive.recv().unwrap();
     let mut sent = 0u64;
     while !DONE.load(Ordering::Relaxed) {
+        // One to the trapping thread, one to the process: the kernel gives
+        // the second to any thread that does not block it, which includes
+        // a thread the engine made for itself.
         assert_eq!(unsafe { pthread_kill(thread, SIGUSR1) }, 0);
-        sent += 1;
+        assert_eq!(unsafe { kill(getpid(), SIGUSR1) }, 0);
+        sent += 2;
         std::thread::sleep(Duration::from_micros(50));
     }
     let traps = trapping.join().unwrap();
