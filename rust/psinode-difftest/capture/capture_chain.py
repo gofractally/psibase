@@ -889,7 +889,11 @@ class Capture:
                   lambda: self.snapshot(source, os.path.join(out, source.hostname + '.snapshot')))
         e = self.node(cluster, 'e', start=False)
         self.step('load-snapshot into e', lambda: e.run_psibase(['load-snapshot', e.dir, snap]), required=True)
-        self.step('start e', lambda: e.start(), required=True)
+        # (e is a name of this capture, on a database that was loaded a
+        # moment ago: nothing was ever signed as e. The harness does not say
+        # so by itself for a directory that is not empty, psinode.py
+        # new_producer.)
+        self.step('start e', lambda: e.start(skip_record_wait=True), required=True)
         g = self.node(cluster)
         path = self.relay(scenario, g, e, 'relay-g-e')
         self.step('g connects to e through a relay', lambda: self.connect_via(g, path), required=True)
