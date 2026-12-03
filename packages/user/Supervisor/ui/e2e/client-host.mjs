@@ -154,9 +154,6 @@ await context.addInitScript(
         window.changes = 0;
         plugin.onSessionChanged?.(() => (window.changes += 1));
         window.page1 = { page: { first: 20, after: null, last: null, before: null } };
-        // Every state this page is told, in order, with the reason: a step reads what was said between two moments.
-        window.states = [];
-        plugin.onState((s) => window.states.push(`${s.status}${s.reason ? ": " + s.reason : ""}`));
         window.live = () => new Promise((resolve) => {
             const stop = plugin.onState((s) => { if (s.status !== "starting") { resolve(s); setTimeout(() => stop(), 0); } });
         });
@@ -1264,7 +1261,9 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 // What the node answers from here on (its own log, where this script is told the chain's directory).
                 const nodeLog = process.env.CHAIN_DIR ? path.join(process.env.CHAIN_DIR, "node.log") : undefined;
                 const logged = nodeLog ? fs.readFileSync(nodeLog, "utf8").length : 0;
+                // (Every state a page is told is kept by the harness, in order: `window.states`.)
                 const told = await Promise.all([walletTab, shopTab].map((tab) => tab.evaluate(() => window.states.length)));
+                const inWords = () => window.states.map((s) => `${s.status}${s.reason ? ": " + s.reason : ""}`);
                 otherTab = await context.newPage();
                 watch(otherTab);
                 await harness(OTHER, otherTab);
@@ -1272,9 +1271,9 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 // (Time for anything that would still be said: the socket's pause after a failure is a second.)
                 await otherTab.waitForTimeout(2500);
                 const states = {
-                    wallet: (await walletTab.evaluate(() => window.states)).slice(told[0]),
-                    shop: (await shopTab.evaluate(() => window.states)).slice(told[1]),
-                    [OTHER]: await otherTab.evaluate(() => window.states),
+                    wallet: (await walletTab.evaluate(inWords)).slice(told[0]),
+                    shop: (await shopTab.evaluate(inWords)).slice(told[1]),
+                    [OTHER]: await otherTab.evaluate(inWords),
                 };
                 const answers = nodeLog
                     ? [...fs.readFileSync(nodeLog, "utf8").slice(logged).matchAll(new RegExp(`GET ${OTHER}\\.[^ ]*/client-plugin\\.wasm (\\d+) `, "g"))].map((m) => m[1])
