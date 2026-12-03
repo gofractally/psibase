@@ -277,6 +277,8 @@ fn redraw() {
 /// need it, what it means.
 fn words(error: &pcp::Error) -> String {
     match error.kind() {
+        // One of the wallet's commands: the plugin's sentence is all of it.
+        pcp::kind::UNKNOWN_OUTCOME if error.text().contains(api::NOT_KNOWN) => error.text().to_string(),
         pcp::kind::UNKNOWN_OUTCOME => {
             format!("No word came back ({}): it may still have happened. See Requests and your balance.", error.text())
         }

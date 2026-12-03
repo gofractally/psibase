@@ -691,6 +691,24 @@ fn what_the_plugin_says_of_the_wallet_the_liveness_and_a_command_is_shown_as_it_
                 let (frame, _) = reply(&asked[0], &of::<api::Receipt>(&case["record"]));
                 shows(&frame.unwrap(), case);
             }
+            "not-known" => {
+                // A command the host gave up hearing of: the failure's
+                // sentence is the plugin's, shown as it is and never as
+                // done; the view adds no words of its own to it.
+                let waits = cases["waiting"][0].clone();
+                open_with(WIDE, &home(), vec![], false);
+                let (_, asked) = key("2");
+                let (_, asked) = reply(&asked[0], &page(vec![of::<api::WaitingRow>(&waits["row"])], false));
+                no_names(asked);
+                let (_, asked) = key("a");
+                assert_eq!(asked[0].method, "place");
+                let failure = format!("{}: {}", case["record"]["kind"].as_str().unwrap(), case["record"]["error"].as_str().unwrap());
+                client::reply(view, asked[0].request, psibase_client_plugin::envelope::ERROR, psio::to_pssz(&failure));
+                let screen = sent().0.unwrap();
+                shows(&screen, case);
+                let said = words(&screen);
+                assert!(!said.contains("No word came back") && !said.contains(": applied"), "{screen}");
+            }
             other => panic!("a case this view does not draw: {other}"),
         });
     }

@@ -281,7 +281,7 @@ fn requests(frame: &mut Frame, area: Rect, w: &Wallet) {
             };
             let outcome = if r.error.is_empty() {
                 r.transaction.chars().take(16).collect()
-            } else if r.kind == "unknown-outcome" {
+            } else if r.kind == "unknown-outcome" && !r.error.contains(api::NOT_KNOWN) {
                 format!("no word came back; it may still have happened ({})", r.error)
             } else {
                 r.error.clone()

@@ -293,5 +293,12 @@ fn liveness_is_said_from_what_was_heard_and_when() {
     assert!(show::liveness(api::sync::FAILED, "refused", 0, 0, 0, 2).text.contains("cannot be read now: refused"));
     assert_eq!(show::liveness(api::sync::STARTING, "", 0, 0, 0, 2).label, "Connecting");
     assert_eq!(show::receipt_text("Sent 5.0000 PSI to @bob", Some(12)), "Sent 5.0000 PSI to @bob: applied in block 12");
-    assert_eq!(show::receipt_text("Saved", None), "Saved: applied (the host did not say in which block)");
+    // Applied, and the host named no block (it can: the node's reply had no `Psibase-In-Block`).
+    assert_eq!(show::receipt_text("Saved", None), "Saved: applied");
+    assert_eq!(show::receipt_text("Saved", Some(0)), "Saved: applied");
+    // Not known to be applied is never "applied".
+    let not_known = show::not_known_text("Sent 5.0000 PSI to @bob");
+    assert_eq!(not_known, "Sent 5.0000 PSI to @bob; it is not known whether it was applied. Look at the token's activity before sending it again.");
+    assert!(not_known.contains(tokens2_client_plugin::api::NOT_KNOWN));
+    assert_eq!(show::waiting_text("Sent 5.0000 PSI to @bob"), "Sent 5.0000 PSI to @bob; waiting to hear that it was applied");
 }

@@ -2119,7 +2119,7 @@ def c11_fuel(alice, bob):
     parched = made('arid' + tail, False)
     # (Not a send: the wallet's form refuses one of a token there is none of, before anything is signed.)
     screen = parched.headless('until:hold_no_tokens : text:send_alice_1_psi Enter until:You_have_0.0000 dump : text:accept_psi Enter until:Out_of_fuel dump', size='130x30')
-    check('Amount: You have 0.0000.' in screen.split('----\n')[0], 'a send of what there is none of is refused by the form, in the plugin\'s words')
+    check(re.search(r'Amount: You have 0\.0000 as of block \d+\.', screen.split('----\n')[0]), 'a send of what there is none of is refused by the form, in the plugin\'s words, with the block they are as of')
     check('Out of fuel: %s is out of fuel' % parched.name in screen, 'the terminal wallet says "Out of fuel", and whose')
     show('F1. out of fuel, in the wallet', screen.split('----\n')[1])
     for user in (wet, dry, parched):
