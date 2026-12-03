@@ -61,6 +61,14 @@ add_executable(joint_bft_fuzz joint_bft_fuzz.cpp test_util.cpp fuzz.cpp)
 target_include_directories(joint_bft_fuzz PUBLIC ../include)
 target_link_libraries(joint_bft_fuzz PUBLIC Catch2::Catch2WithMain psibase services_system)
 
+# What the fuzzers check (that no two nodes commit different blocks, that
+# all nodes end on one head) is written with assert, and so are the
+# invariants of the consensus code they drive. A Release build defines
+# NDEBUG, and the fuzzers would then only find crashes.
+foreach(target bft_fuzz joint_bft_fuzz)
+    target_compile_options(${target} PRIVATE -UNDEBUG)
+endforeach()
+
 set(PSIBASE_FUZZER "None" CACHE STRING "The fuzzer framework to use. Possible values: AFL None")
 
 if (${PSIBASE_FUZZER} STREQUAL "AFL")

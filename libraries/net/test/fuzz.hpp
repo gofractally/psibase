@@ -318,7 +318,7 @@ struct NetworkBase
             if (min_commit > 1)
             {
                assert(node1->node.chain().get_block_id(min_commit) ==
-                      node1->node.chain().get_block_id(min_commit));
+                      node2->node.chain().get_block_id(min_commit));
             }
          }
       }
