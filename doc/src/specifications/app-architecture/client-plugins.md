@@ -264,6 +264,15 @@ A transaction for a page of `p` as `u` is signed if and only if every action's s
 The branches are exclusive on the broker's fields: `under` with `confirm` true is refused,
 not resolved.
 
+*Group trust is about entry only.* The vault may let every app of a trusted group (a named
+set of apps with an owner; the network's own apps are the first) be entered without a
+question at the vault. That is a rule of ENTRY, decided by the vault. It does not make one
+member's request to another member's service pass without confirmation, creates no standing
+permission and touches no spending: STANDING is still the record
+`vouch[chain][u][s][p]` for that one pair of apps, made by the user in `s`'s own view.
+Whether a group should ever be the unit of a standing permission is an open question of this
+design, to be decided once for both, by the owner.
+
 *A limit on WebKit (Safari), and it is one of function, not of speed:* who an app is entered
 as is read from the key store's sealed record, which a frame cannot read there (the client
 key is in a cookie). For the page's own app the legacy key store is asked instead, so OWN
