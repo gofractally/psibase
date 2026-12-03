@@ -12,6 +12,48 @@ const DIM: Style = Style::new().fg(Color::DarkGray);
 const HEAD: Style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
 const PICK: Style = Style::new().add_modifier(Modifier::REVERSED);
 
+/// How an ACCOUNT NAME is shown, everywhere in this view: `@name`, whole
+/// and exact, in a colour and weight nothing else here has. Only for a
+/// name the program knows to be an account's (a stamp, an address, the
+/// signed-in user): NEVER for text a person or another app wrote (a memo
+/// is shown as it is and is not searched for names).
+pub const NAME: Style = Style::new().fg(Color::LightMagenta).add_modifier(Modifier::BOLD);
+
+pub fn name(account: &str) -> Span<'static> {
+    Span::styled(format!("@{account}"), NAME)
+}
+
+/// A tokens2 address in words, its accounts as names: "@bob", or "what
+/// @exchange holds for @alice (type 16)".
+fn place(address: &api::Address) -> Vec<Span<'static>> {
+    let tag = match (address.tag.is_empty(), address.name.is_empty()) {
+        (true, _) => String::new(),
+        (false, false) => format!(" \"{}\"", address.name),
+        (false, true) => format!(" tag {}", address.tag),
+    };
+    if address.is_own() {
+        vec![name(&address.trustee)]
+    } else if address.trustee == address.beneficiary {
+        vec![name(&address.trustee), Span::raw(format!("'s own holding of type {}{tag}", address.kind))]
+    } else {
+        vec![
+            Span::raw("what "),
+            name(&address.trustee),
+            Span::raw(" holds for "),
+            name(&address.beneficiary),
+            Span::raw(format!(" (type {}{tag})", address.kind)),
+        ]
+    }
+}
+
+/// A line of plain text and names: `says![ "  text ", name(x), " more" ]`.
+macro_rules! says {
+    ($($part:expr),* $(,)?) => {
+        Line::from(vec![$(Span::from($part)),*])
+    };
+}
+
+
 fn tab_title(w: &Wallet, tab: Tab) -> String {
     let summary = w.summary.as_ref();
     match tab {
@@ -297,7 +339,7 @@ fn subs(frame: &mut Frame, area: Rect, w: &Wallet) {
         .iter()
         .map(|s| {
             Row::new(vec![
-                Cell::from(if s.named { s.name.clone() } else { format!("{} (name unknown here)", s.name) }),
+                Cell::from(if s.named { s.name.clone() } else { format!("{} (its tag is not a name)", s.name) }),
                 Cell::from(s.token.clone()),
                 right(&s.amount),
                 Cell::from(if s.keep_when_empty { "stays when empty" } else { "gone when empty" }),
@@ -324,7 +366,14 @@ fn permissions(frame: &mut Frame, area: Rect, w: &Wallet) {
         .iter()
         .map(|p| {
             Row::new(vec![
-                Cell::from(p.app.clone()).style(Style::new().add_modifier(Modifier::BOLD)),
+                Cell::from(Line::from(match &p.to {
+                    Some(to) => {
+                        let mut spans = vec![name(&p.app), Span::raw(" → ")];
+                        spans.extend(place(to));
+                        spans
+                    }
+                    None => vec![name(&p.app)],
+                })),
                 Cell::from(p.token.clone()),
                 right(&p.each),
                 right(&p.total),
@@ -335,7 +384,7 @@ fn permissions(frame: &mut Frame, area: Rect, w: &Wallet) {
         })
         .collect();
     let widths = [
-        Constraint::Length(14),
+        Constraint::Length(24),
         Constraint::Length(8),
         Constraint::Length(14),
         Constraint::Length(14),
@@ -352,10 +401,13 @@ fn permissions(frame: &mut Frame, area: Rect, w: &Wallet) {
         let [above, below] = Layout::vertical([Constraint::Min(1), Constraint::Length(height)]).areas(area);
         let mut lines = vec![Line::styled("Waiting for your decision", HEAD)];
         for ask in &w.asked {
-            lines.push(Line::from(match ask.what.as_str() {
-                api::what::BALANCES => format!("  {} asks to see your balances   (r: decide)", ask.app),
-                _ => format!("  {} asks to take payments in {}   (r: decide)", ask.app, ask.token),
-            }));
+            lines.push(match ask.what.as_str() {
+                api::what::BALANCES => says!["  ", name(&ask.app), " asks to see your balances   (r: decide)"],
+                api::what::PAYMENT => {
+                    says!["  ", name(&ask.origin), format!(" asks to move {} {}   (r: decide)", ask.amount.clone().unwrap_or_default(), ask.token)]
+                }
+                _ => says!["  ", name(&ask.app), format!(" asks to take payments in {}   (r: decide)", ask.token)],
+            });
         }
         frame.render_widget(Paragraph::new(lines), below);
         above
@@ -369,39 +421,134 @@ fn permissions(frame: &mut Frame, area: Rect, w: &Wallet) {
     );
 }
 
-fn asking(frame: &mut Frame, area: Rect, ask: &api::Asking, w: &Wallet) {
-    let app = ask.app.as_str();
+/// The approval screen. WHO ASKS is the largest thing on it and is on the
+/// approve key; everything else is the request as the plugin recorded it.
+fn asking(frame: &mut Frame, area: Rect, approval: &crate::Approval, w: &Wallet) {
+    let ask = &approval.request;
+    let (asker, app, token) = (ask.asker.as_str(), ask.sender.as_str(), approval.token.as_str());
     let bold = Style::new().add_modifier(Modifier::BOLD);
+    let key = |text: String| Span::styled(text, bold);
+    // The name, in a box of its own, reversed: nothing else on the screen
+    // is as large.
+    let width = (asker.chars().count() as u16 + 12).min(area.width);
+    let [banner, rest] = Layout::vertical([Constraint::Length(3), Constraint::Min(1)]).areas(area);
+    let boxed = Rect::new(banner.x + 1.min(banner.width.saturating_sub(width)), banner.y, width, 3);
+    let block = Block::default().borders(Borders::ALL).border_style(NAME);
+    let inner = block.inner(boxed);
+    frame.render_widget(block, boxed);
+    frame.render_widget(Paragraph::new(format!("@{asker}")).style(NAME.add_modifier(Modifier::REVERSED)).centered(), inner);
+
     let mut lines = Vec::new();
-    if ask.what == api::what::BALANCES {
-        lines.push(Line::styled(format!("{app} asks to see your balances"), HEAD));
-        lines.push(Line::from(""));
-        lines.push(Line::from(format!("  The app {app} asks the wallet which tokens you hold and how much of each.")));
-        lines.push(Line::from("  It can read them whenever you use it; it cannot move anything."));
-        lines.push(Line::from(format!("  It asked while you were in the app {}.", ask.origin)));
-        lines.push(Line::from(""));
-        lines.push(Line::from("  The wallet remembers your answer on this device, either way:"));
-        lines.push(Line::from(format!("  {app} is not asked about again until you have the wallet forget it.")));
-        lines.push(Line::from(""));
-        lines.push(Line::styled(format!("  a   Let {app} see your balances"), bold));
-    } else {
-        let token = ask.token.as_str();
-        lines.push(Line::styled(format!("{app} asks to take payments in {token}"), HEAD));
-        lines.push(Line::from(""));
-        lines.push(Line::from(format!("  The app {app} asks to take {token} from your balance without asking each time:")));
-        lines.push(Line::from(format!("    at most {} {token} a payment", ask.each)));
-        lines.push(Line::from(format!("    at most {} {token} in any {} days", ask.total, ask.days)));
-        lines.push(Line::from(format!("  Payments go to the account {app} only. It asked while you were in the app {}.", ask.origin)));
-        lines.push(Line::from(""));
-        lines.push(Line::from("  The wallet counts what it takes and refuses what is over these limits."));
-        lines.push(Line::from("  You can take this back here, in the wallet (Permissions), at any time."));
-        lines.push(Line::from(""));
-        lines.push(Line::styled(format!("  a   Allow {app} these payments"), bold));
+    let first = match ask.first_approved {
+        Some(at) if !ask.first_time => {
+            Line::from(vec![Span::styled("  You first approved ", DIM), name(asker), Span::styled(format!(" here on {}.", crate::day(at)), DIM)])
+        }
+        _ => says!["  You have not approved anything for ", name(asker), " on this device before."],
+    };
+    let via = (app != asker).then(|| says!["  The request was sent by the plugin of ", name(app), ", while you were in the app ", name(asker), "."]);
+    match ask.what.as_str() {
+        api::what::PAYMENT => {
+            let me = ask.user.as_str();
+            lines.push(Line::from(vec![name(asker), Span::styled(" asks the wallet to move your tokens", HEAD)]));
+            lines.push(Line::from(""));
+            lines.push(says!["  Pay     ", key(format!("{} {token}", ask.amount))]);
+            let mut from = vec![Span::raw("  From    ")];
+            if ask.from.is_own() && ask.from.trustee == me {
+                from.extend([Span::raw("your balance ("), name(me), Span::raw(")")]);
+            } else {
+                from.extend(place(&ask.from));
+            }
+            lines.push(Line::from(from));
+            let mut to = vec![Span::raw("  To      ")];
+            to.extend(place(&ask.to));
+            lines.push(Line::from(to));
+            if !ask.memo.is_empty() {
+                // As it was written: not a place where a name is marked.
+                lines.push(Line::from(format!("  Memo    {}", ask.memo)));
+            }
+            lines.push(says!["  It is one step of a transaction ", name(asker), " is building: all of it happens, or none."]);
+            lines.extend(via);
+            if let Some(limits) = &ask.standing {
+                lines.push(says![
+                    "  ",
+                    name(asker),
+                    format!(
+                        " also asks to do the like in future without asking: {} {token} a payment, {} {token} in any {} days.",
+                        limits.each, limits.total, limits.days
+                    )
+                ]);
+            }
+            lines.push(Line::from(""));
+            lines.push(first);
+            if crate::CAUTION_FOR_A_KNOWN_REQUEST && ask.first_time {
+                lines.push(Line::from(vec![
+                    Span::styled("  Read the name before you approve: ", Style::new().fg(Color::Yellow)),
+                    name(asker),
+                    Span::styled(". Anyone can make an account with a name close to one you know.", Style::new().fg(Color::Yellow)),
+                ]));
+            }
+            lines.push(Line::from(""));
+            match &approval.limits {
+                None => {
+                    lines.push(says![key(format!("  a   Approve {} {token} for ", ask.amount)), name(asker)]);
+                    lines.push(says![key("  f   Approve, and let ".to_string()), name(asker), key(" do the like in future (you set the limits)".to_string())]);
+                }
+                Some(form) => {
+                    lines.push(Line::from(vec![Span::styled("  What ", HEAD), name(asker), Span::styled(" may pay there without asking, from now on:", HEAD)]));
+                    let labels = [format!("At most, a payment ({token})"), format!("At most, in all ({token})"), "In any (days)".to_string()];
+                    for (i, label) in labels.iter().enumerate() {
+                        let cursor = if i == form.focus { "▏" } else { "" };
+                        let style = if i == form.focus { bold } else { Style::new() };
+                        lines.push(Line::styled(format!("  {} {label:<28} {}{cursor}", if i == form.focus { "›" } else { " " }, form.fields[i]), style));
+                    }
+                    lines.push(Line::from("  The wallet counts what is paid and refuses what is over. You take it back in Permissions."));
+                    lines.push(says![key(format!("  Enter   Approve {} {token} and these limits for ", ask.amount)), name(asker)]);
+                }
+            }
+        }
+        api::what::BALANCES => {
+            lines.push(Line::from(vec![name(app), Span::styled(" asks to see your balances", HEAD)]));
+            lines.push(Line::from(""));
+            lines.push(says!["  The app ", name(app), " asks the wallet which tokens you hold and how much of each."]);
+            lines.push(Line::from("  It can read them whenever you use it; it cannot move anything."));
+            lines.push(says!["  It asked while you were in the app ", name(asker), "."]);
+            lines.push(Line::from(""));
+            lines.push(Line::from("  The wallet remembers your answer on this device, either way:"));
+            lines.push(says!["  ", name(app), " is not asked about again until you have the wallet forget it."]);
+            lines.push(Line::from(""));
+            lines.push(says![key("  a   Let ".to_string()), name(app), key(" see your balances".to_string())]);
+        }
+        api::what::PERMISSION => {
+            let limits = ask.standing.clone().unwrap_or_default();
+            lines.push(Line::from(vec![name(app), Span::styled(format!(" asks to take payments in {token}"), HEAD)]));
+            lines.push(Line::from(""));
+            lines.push(says!["  The app ", name(app), format!(" asks to take {token} from your balance without asking each time:")]);
+            lines.push(Line::from(format!("    at most {} {token} a payment", limits.each)));
+            lines.push(Line::from(format!("    at most {} {token} in any {} days", limits.total, limits.days)));
+            lines.push(says!["  Payments go to the account ", name(app), " only. It asked while you were in the app ", name(asker), "."]);
+            lines.push(Line::from(""));
+            lines.push(Line::from("  The wallet counts what it takes and refuses what is over these limits."));
+            lines.push(Line::from("  You can take this back here, in the wallet (Permissions), at any time."));
+            lines.push(Line::from(""));
+            lines.push(says![key("  a   Allow ".to_string()), name(app), key(" these payments".to_string())]);
+        }
+        // A kind this wallet does not know: never shown as a payment.
+        _ => {
+            lines.push(Line::from(vec![name(asker), Span::styled(" asks for something this wallet cannot show", HEAD)]));
+            lines.push(Line::from(""));
+            lines.push(Line::from("  It cannot be approved here. Update the wallet, or decline."));
+            lines.extend(via);
+            lines.push(Line::from(""));
+        }
     }
-    lines.push(Line::styled("  d   Decline", bold));
+    if approval.limits.is_none() {
+        lines.push(Line::styled("  d   Decline", bold));
+    }
     lines.push(Line::from(""));
     lines.push(Line::styled(format!("  {}", w.message), Style::new().fg(if w.failed { Color::LightRed } else { Color::Green })));
-    frame.render_widget(Paragraph::new(lines), area);
+    // (A line too long for the screen goes on below, between words: a
+    // name, which has no space in it, is never cut or split.)
+    frame.render_widget(Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }), rest);
 }
 
 fn form(frame: &mut Frame, area: Rect, form: &crate::Form, w: &Wallet) {
