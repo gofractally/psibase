@@ -1271,7 +1271,7 @@ namespace
    {
       return asked.status != HttpStatus::ok && asked.body.find(words) != std::string::npos;
    }
-   using Members = std::vector<std::vector<std::uint8_t>>;
+   using Members = std::vector<std::vector<std::uint16_t>>;
    const Members addressMembers{{2, 3, 6, 8}, {4, 5, 7, 9}};
    void fillEscrow(DefaultTestChain& chain, auto& testService)
    {
@@ -1292,7 +1292,7 @@ TEST_CASE("events: one address of a table with two is read from a group's indexe
    auto testService = chain.from(chain.addService<TestService>("Events-TestService.wasm"));
    expect(testService.to<Packages>().setSchema(ServiceSchema::make<TestService>()).trace());
    const MethodNumber escrow{"escrow"};
-   auto declare = [&](std::string name, std::vector<std::vector<std::uint8_t>> members,
+   auto declare = [&](std::string name, Members members,
                       std::uint8_t second)
    {
       return testService.to<Events>().addGroupIndex(EventDb::historyEvent, TestService::service,
@@ -1308,7 +1308,8 @@ TEST_CASE("events: one address of a table with two is read from a group's indexe
    CHECK(declare("g", {{}}, 0).failed("from 1 to 6 columns"));
    CHECK(declare("g", {{2, 3, 4, 5, 6, 7, 8}}, 0).failed("from 1 to 6 columns"));
    CHECK(declare("g", {{2, 3}, {4}}, 0).failed("of one length"));
-   CHECK(declare("g", {{2, 12}}, 0).failed("Unknown column"));
+   CHECK(declare("g", {{2, 12}}, 0).failed("Unknown column 12: the event has 12"));
+   CHECK(declare("g", {{2, 300}}, 0).failed("Unknown column 300"));
    CHECK(declare("g", {{2, 3}}, 12).failed("Unknown column"));
    CHECK(declare("g", {{2, 0}}, 0).failed("in none of its members"));
    CHECK(declare("g", {{2, 2}}, 0).failed("a column twice"));

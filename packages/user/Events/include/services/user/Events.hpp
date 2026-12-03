@@ -138,6 +138,10 @@ namespace UserService
       /// Every component and `second` are asked with `=`; asked any other
       /// way the query is refused and says so.
       ///
+      /// - A member is a list of column NUMBERS (the first column is 0),
+      ///   and so it is written in a package's install script:
+      ///   `"members": [[2, 3, 6, 8], [4, 5, 7, 9]]`. A number that is not
+      ///   a column of the event is refused.
       /// - Limits: at most 4 members of at most 6 columns each, any of
       ///   the event's columns; at most 15 members in all the groups of
       ///   one event. The columns, and `second`, are integers of at most
@@ -171,8 +175,8 @@ namespace UserService
                          psibase::AccountNumber                 service,
                          psibase::MethodNumber                  event,
                          std::string                            name,
-                         std::vector<std::vector<std::uint8_t>> members,
-                         std::uint8_t                           second);
+                         std::vector<std::vector<std::uint16_t>> members,
+                         std::uint8_t                            second);
 
       /// Writes an event to the event log
       psibase::EventNumber event(EventDb db, psibase::MethodNumber type, std::vector<char> rawData);
