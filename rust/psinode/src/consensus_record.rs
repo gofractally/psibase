@@ -55,7 +55,24 @@ use std::path::{Path, PathBuf};
 pub const FILE_NAME: &str = "consensus-record";
 
 const MAGIC: &[u8; 8] = b"psibcons";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
+
+/// What the operator is told when the file cannot be read back. The same
+/// text as the C++ node's (`ConsensusRecordStore::unreadable`).
+pub fn unreadable(file: &Path, why: &str) -> String {
+    format!(
+        "The consensus record {} cannot be read ({why}). It holds what this node's producers \
+         have voted for and signed, and without it this node cannot know what it must not sign \
+         again, so it does not start. If you have an intact copy of the file that is at least \
+         as new as the last time this node ran as a producer, put it back. Otherwise move the \
+         file away and start the node: it then signs nothing for its first 30 seconds on this \
+         chain and keeps a new record. That is safe only if nothing this producer signed in \
+         the current term (CFT) or view (BFT) is still undecided; if you cannot tell, keep the \
+         node stopped until the chain has moved to a later term or view (an election or a view \
+         change has happened without it) and then move the file away.",
+        file.display()
+    )
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConsensusRecord {
@@ -76,9 +93,10 @@ fn invalid(text: &str) -> String {
 ///
 /// ```text
 /// "psibcons"                 8 bytes
-/// version = 1                u32
+/// version = 2                u32
 /// size of the payload        u32
 /// payload:
+///   chain id                 32 bytes (zero: no chain yet)
 ///   number of records        u32
 ///   for each record:
 ///     producer               u64
@@ -92,7 +110,15 @@ fn invalid(text: &str) -> String {
 ///     nextPrepares           as prepares, if present
 /// sha256(payload)            32 bytes
 /// ```
-pub fn encode(records: &[ConsensusRecord]) -> Vec<u8> {
+///
+/// The file is that of one chain, named by its id (the id of its first
+/// block, `StatusRow::chainId`). A node directory that is used for another
+/// chain must not take over the record: the terms and blocks in it mean
+/// nothing there, and a BFT producer would sit in the old chain's view. A
+/// file can be written before the node has a chain (a producer that starts
+/// on an empty database); it then carries the zero id, and is given the
+/// chain's id as soon as there is one.
+pub fn encode(chain: &Checksum256, records: &[ConsensusRecord]) -> Vec<u8> {
     fn put_block(out: &mut Vec<u8>, block: &BlockOrder) {
         out.extend_from_slice(&block.0.to_le_bytes());
         out.extend_from_slice(&block.1.to_le_bytes());
@@ -106,7 +132,7 @@ pub fn encode(records: &[ConsensusRecord]) -> Vec<u8> {
             out.extend_from_slice(&confirm.signature);
         }
     }
-    let mut payload = Vec::new();
+    let mut payload = chain.to_vec();
     payload.extend_from_slice(&(records.len() as u32).to_le_bytes());
     for record in records {
         payload.extend_from_slice(&record.producer.value.to_le_bytes());
@@ -172,15 +198,16 @@ impl<'a> Reader<'a> {
 }
 
 /// Anything that is not exactly a record file is an error.
-pub fn decode(data: &[u8]) -> Result<Vec<ConsensusRecord>, String> {
+pub fn decode(data: &[u8]) -> Result<(Checksum256, Vec<ConsensusRecord>), String> {
     if data.len() < MAGIC.len() || &data[..MAGIC.len()] != MAGIC {
         return Err(invalid("not a consensus record file"));
     }
     let mut header = Reader {
         data: &data[MAGIC.len()..],
     };
-    if header.u32()? != VERSION {
-        return Err(invalid("unknown version"));
+    let version = header.u32()?;
+    if version != VERSION {
+        return Err(invalid(&format!("version {version}, this node reads version {VERSION}")));
     }
     let size = header.u32()? as usize;
     if header.data.len() != size + 32 {
@@ -191,6 +218,7 @@ pub fn decode(data: &[u8]) -> Result<Vec<ConsensusRecord>, String> {
         return Err(invalid("checksum does not match"));
     }
     let mut input = Reader { data: payload };
+    let chain: Checksum256 = input.take(32)?.try_into().expect("32 bytes");
     let mut result = Vec::new();
     let count = input.u32()?;
     for _ in 0..count {
@@ -218,7 +246,7 @@ pub fn decode(data: &[u8]) -> Result<Vec<ConsensusRecord>, String> {
     if !input.data.is_empty() {
         return Err(invalid("invalid"));
     }
-    Ok(result)
+    Ok((chain, result))
 }
 
 /// C++ `ConsensusRecordStore`: the file, with one record for each producer
@@ -228,6 +256,7 @@ pub fn decode(data: &[u8]) -> Result<Vec<ConsensusRecord>, String> {
 #[derive(Debug)]
 pub struct ConsensusRecordStore {
     file: PathBuf,
+    chain: Checksum256,
     records: Vec<ConsensusRecord>,
     writes: u64,
 }
@@ -237,16 +266,46 @@ impl ConsensusRecordStore {
     /// exactly is an error, not an empty record: the node cannot know what
     /// it promised.
     pub fn open(file: &Path) -> Result<ConsensusRecordStore, String> {
-        let records = match std::fs::read(file) {
-            Ok(data) => decode(&data).map_err(|e| format!("{}: {e}", file.display()))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(format!("cannot read {}: {e}", file.display())),
+        let (chain, records) = match std::fs::read(file) {
+            Ok(data) => decode(&data).map_err(|e| unreadable(file, &e))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Checksum256::default(), Vec::new()),
+            Err(_) => return Err(unreadable(file, "the file cannot be opened")),
         };
         Ok(ConsensusRecordStore {
             file: file.to_path_buf(),
+            chain,
             records,
             writes: 0,
         })
+    }
+
+    /// The chain the records are of; zero if they were written before the
+    /// node had a chain.
+    pub fn chain_id(&self) -> &Checksum256 {
+        &self.chain
+    }
+
+    /// Gives the file the id of the chain. Fails if that could not be made
+    /// durable.
+    pub fn set_chain(&mut self, chain: &Checksum256) -> Result<(), String> {
+        self.write(&encode(chain, &self.records))?;
+        self.chain = *chain;
+        self.writes += 1;
+        Ok(())
+    }
+
+    /// The file is of another chain: it is renamed, not removed (the
+    /// operator may have pointed the node at the wrong database), and this
+    /// store starts empty for `chain`. Returns the new name.
+    pub fn set_aside(&mut self, chain: &Checksum256) -> Result<PathBuf, String> {
+        let mut aside = self.file.clone().into_os_string();
+        aside.push(format!(".chain-{}", psio::hex::to_hex(&self.chain[..8]).to_uppercase()));
+        let aside = PathBuf::from(aside);
+        std::fs::rename(&self.file, &aside).map_err(|e| format!("cannot rename {}: {e}", self.file.display()))?;
+        self.sync_directory()?;
+        self.records.clear();
+        self.chain = *chain;
+        Ok(aside)
     }
 
     pub fn path(&self) -> &Path {
@@ -274,7 +333,7 @@ impl ConsensusRecordStore {
             Some(existing) => *existing = record.clone(),
             None => next.push(record.clone()),
         }
-        self.write(&encode(&next))?;
+        self.write(&encode(&self.chain, &next))?;
         self.records = next;
         self.writes += 1;
         Ok(())
@@ -300,14 +359,18 @@ impl ConsensusRecordStore {
         file.sync_all().map_err(|e| failed("sync", &tmp, e))?;
         drop(file);
         std::fs::rename(&tmp, &self.file).map_err(|e| failed("replace", &self.file, e))?;
-        // The rename is only durable when the directory is
+        self.sync_directory()
+    }
+
+    /// A rename is only durable when the directory is.
+    fn sync_directory(&self) -> Result<(), String> {
         let dir = match self.file.parent() {
             Some(dir) if !dir.as_os_str().is_empty() => dir,
             _ => Path::new("."),
         };
         std::fs::File::open(dir)
             .and_then(|dir| dir.sync_all())
-            .map_err(|e| failed("sync", dir, e))
+            .map_err(|e| format!("cannot sync {}: {e}", dir.display()))
     }
 }
 
@@ -320,8 +383,12 @@ pub struct RecordState {
     pub store: Option<ConsensusRecordStore>,
     /// The record of the producer as it is in the file.
     pub saved: Option<ConsensusRecord>,
-    /// The producer name whose record was read back last.
+    /// The producer name whose record was looked for last.
     pub loaded_for: AccountNumber,
+    /// C++ `_record_applied`: whether the file has been matched to this
+    /// node's chain and the record of the producer read back. It cannot be
+    /// while the node has no chain.
+    pub applied: bool,
     /// The prepares of `best_prepared` as they were last recorded or read
     /// back (C++ `_recorded_proof`): after a restart `confirmations` is
     /// empty, and a view change of the leader is only accepted with them.
@@ -345,6 +412,7 @@ impl Default for RecordState {
             store: None,
             saved: None,
             loaded_for: AccountNumber::default(),
+            applied: false,
             proof_id: Checksum256::default(),
             proof_prepares: Vec::new(),
             proof_next_prepares: None,
@@ -404,28 +472,28 @@ pub(crate) fn crash_point(what: &str) {
 pub(crate) fn crash_point(_what: &str) {}
 
 impl Node {
-    /// C++ `load_consensus_record`, called where the C++ calls it: when the
-    /// node has learnt its chain (`load_producers`, after the term was set
-    /// from the head block and before `set_producers`, which can already
-    /// send a view change) and when its producer name changes. Here both
-    /// are the start of `set_producers`.
+    /// C++ `load_consensus_record` and `match_consensus_record`, called
+    /// where the C++ calls them: when the node has learnt its chain
+    /// (`load_producers`, after the term was set from the head block and
+    /// before `set_producers`, which can already send a view change), when
+    /// its producer name changes, and whenever the producers are set (the
+    /// chain may have got its first block just now). Here all of them are
+    /// the start of `set_producers`.
     ///
-    /// A producer name without a record:
-    /// * The chain is empty (the node starts with the chain, or will get it
-    ///   from its peers): this producer has signed nothing. That is
-    ///   recorded at once, so that every later start finds a record.
-    /// * The chain exists: this is a node that ran before records were
-    ///   kept, a node that was given its producer name after it had
-    ///   synced, or a node whose record was lost (a restored backup, a
-    ///   deleted file). They cannot be told apart, and the last one may
-    ///   have signed things it no longer knows. Nothing makes that safe;
-    ///   what is done is to sign nothing for `missing_record_wait`, so that
-    ///   a vote or a prepare it gave just before it stopped has been
-    ///   counted or has timed out before it signs again. Whether such a
-    ///   producer should rather stay silent until its operator says so is a
-    ///   decision for the operator of the network.
+    /// Without a chain (an empty database) the file cannot be matched to
+    /// one yet:
+    /// * No file, or a file from before any chain: this producer has
+    ///   signed nothing on the chain to come. A record that says so is
+    ///   written at once, so that every later start finds one.
+    /// * A file of some chain: whether it is the chain this node is about
+    ///   to get (its database was removed to sync again: the record must
+    ///   hold) or another is not known. Nothing is signed until it is.
     pub(crate) fn load_consensus_record(&mut self) -> ForkResult<()> {
-        if self.self_ == AccountNumber::default() || self.cft.record.loaded_for == self.self_ {
+        if self.self_ == AccountNumber::default() {
+            return Ok(());
+        }
+        if self.cft.record.loaded_for == self.self_ {
+            self.match_consensus_record();
             return Ok(());
         }
         if self.cft.record.store.is_none() {
@@ -436,6 +504,120 @@ impl Node {
         self.cft.record.loaded_for = self.self_;
         self.cft.record.saved = None;
         self.cft.record.abstain_until = None;
+        self.cft.record.applied = false;
+        let chain = self.chain.chain_id().map_err(|e| other(e.to_string()))?;
+        let file_chain = *self.cft.record.store.as_ref().expect("opened").chain_id();
+        if chain != Checksum256::default() {
+            if self.resolve_record_chain(&chain) {
+                self.apply_consensus_record();
+            }
+        } else if file_chain == Checksum256::default() {
+            let found = self
+                .cft
+                .record
+                .store
+                .as_ref()
+                .and_then(|store| store.find(self.self_))
+                .cloned();
+            match found {
+                Some(record) => self.restore_record_of_self(record),
+                None => {
+                    log::info!(target: "consensus", "New consensus record for {}", self.self_);
+                    self.save_consensus_record();
+                }
+            }
+        } else {
+            log::info!(
+                target: "consensus",
+                "The consensus record is of chain {} and this node has no chain yet: it is used if that is the chain it gets",
+                crate::node::hex(&file_chain)
+            );
+        }
+        Ok(())
+    }
+
+    /// C++ `resolve_record_chain`: matches the record file to the chain
+    /// this node has, which it can do once the node has a block of it (its
+    /// own boot block, a block from a peer, the state of a snapshot).
+    /// * A file written before there was a chain is this chain's.
+    /// * A file of another chain is not used. It is renamed, not removed,
+    ///   and said so: the node directory was used for another chain
+    ///   before, or the node was pointed at the wrong database.
+    ///
+    /// Returns false if the file could not be brought in line (nothing is
+    /// signed then).
+    fn resolve_record_chain(&mut self, id: &Checksum256) -> bool {
+        let Some(store) = &mut self.cft.record.store else {
+            return false;
+        };
+        let other_chain = *store.chain_id();
+        let result = if other_chain == Checksum256::default() {
+            store.set_chain(id)
+        } else if other_chain != *id {
+            store.set_aside(id).map(|aside| {
+                log::warn!(
+                    target: "consensus",
+                    "The consensus record is of another chain ({}; this chain is {}). It is not used, and was renamed to {}",
+                    crate::node::hex(&other_chain),
+                    crate::node::hex(id),
+                    aside.display()
+                );
+            })
+        } else {
+            Ok(())
+        };
+        match result {
+            Ok(()) => true,
+            Err(e) => {
+                log::error!(target: "consensus", "Cannot match the consensus record to the chain, nothing is signed: {e}");
+                false
+            }
+        }
+    }
+
+    /// C++ `match_consensus_record`: the record once the node has its
+    /// chain, if it had none when the record was looked for. Returns false
+    /// if the record cannot be used yet.
+    fn match_consensus_record(&mut self) -> bool {
+        if self.cft.record.applied || self.cft.record.store.is_none() || self.self_ == AccountNumber::default() {
+            return true;
+        }
+        let Ok(chain) = self.chain.chain_id() else {
+            return false;
+        };
+        if chain != Checksum256::default() {
+            if !self.resolve_record_chain(&chain) {
+                return false;
+            }
+            self.apply_consensus_record();
+            return true;
+        }
+        // No chain yet. A record from before any chain can be added to; a
+        // record of some chain cannot be used until it is known whether
+        // this node gets that chain.
+        self.cft
+            .record
+            .store
+            .as_ref()
+            .is_some_and(|store| *store.chain_id() == Checksum256::default())
+    }
+
+    /// C++ `apply_consensus_record`: the record of this producer on this
+    /// chain, now that the file is known to be this chain's.
+    ///
+    /// A producer name without a record on a chain that exists is a node
+    /// that ran before records were kept, a node that was given its
+    /// producer name after it had synced, or a node whose record was lost
+    /// (a restored backup, a deleted file, a record of another chain).
+    /// They cannot be told apart, and the third may have signed things it
+    /// no longer knows. Nothing makes that safe; what is done is to sign
+    /// nothing for `missing_record_wait`, so that a vote or a prepare it
+    /// gave just before it stopped has been counted or has timed out
+    /// before it signs again. Whether such a producer should rather stay
+    /// silent until its operator says so is a decision for the operator of
+    /// the network.
+    fn apply_consensus_record(&mut self) {
+        self.cft.record.applied = true;
         let found = self
             .cft
             .record
@@ -443,11 +625,9 @@ impl Node {
             .as_ref()
             .and_then(|store| store.find(self.self_))
             .cloned();
-        let Some(record) = found else {
-            if *self.chain.get_head_state().block_id() == Checksum256::default() {
-                log::info!(target: "consensus", "New consensus record for {}", self.self_);
-                self.save_consensus_record();
-            } else {
+        match found {
+            Some(record) => self.restore_record_of_self(record),
+            None => {
                 let wait = self.cft.record.missing_record_wait;
                 self.cft.record.abstain_until = Some(std::time::Instant::now() + wait);
                 log::warn!(
@@ -457,8 +637,10 @@ impl Node {
                     wait.as_secs()
                 );
             }
-            return Ok(());
-        };
+        }
+    }
+
+    fn restore_record_of_self(&mut self, record: ConsensusRecord) {
         if record.term > self.current_term {
             self.current_term = record.term;
             self.chain.set_term(record.term);
@@ -489,7 +671,6 @@ impl Node {
             crate::node::hex(&record.best_prepared.2)
         );
         self.cft.record.saved = Some(record);
-        Ok(())
     }
 
     /// C++ `save_consensus_record`: makes what this producer is about to
@@ -500,6 +681,9 @@ impl Node {
     pub(crate) fn save_consensus_record(&mut self) -> bool {
         if self.self_ == AccountNumber::default() || self.cft.record.store.is_none() {
             return true;
+        }
+        if !self.match_consensus_record() {
+            return false;
         }
         if let Some(until) = self.cft.record.abstain_until {
             if std::time::Instant::now() < until {
@@ -583,12 +767,14 @@ mod tests {
             }]),
         };
         let records = vec![cft, bft];
-        let bytes = encode(&records);
-        assert_eq!(decode(&bytes).unwrap(), records);
+        let chain = [0xee; 32];
+        let bytes = encode(&chain, &records);
+        assert_eq!(decode(&bytes).unwrap(), (chain, records));
         let expected = concat!(
             "70736962636F6E73", // "psibcons"
-            "01000000",         // version
-            "02010000",         // size of the payload
+            "02000000",         // version
+            "22010000",         // size of the payload
+            "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE", // chain id
             "02000000",         // two records
             "00B82A1B83AEDF04", // alice: term 7, voted for bob, nothing else
             "07000000",
@@ -609,7 +795,7 @@ mod tests {
             "01000000",
             "0023359CC3B7A80501000000FF",
             // sha256 of the payload
-            "A0F16E5B9CA201DDBF4127CFFAD7EC068056321FEE06D881AED3B91FD7AFC5F2",
+            "AF7D7C84059087E6367DD3719208E14E5DCCCB20AF4AA461A95D68B0525285A3",
         );
         assert_eq!(psio::hex::to_hex(&bytes).to_uppercase(), expected);
 
@@ -658,9 +844,53 @@ mod tests {
             assert_eq!(store.find(bob.producer), Some(&bob));
             assert_eq!(store.find(account("carol")), None);
         }
-        // A file that cannot be read back is not an empty record
-        std::fs::write(&file, b"psibcons").unwrap();
-        assert!(ConsensusRecordStore::open(&file).is_err());
+        // The chain the file is of
+        {
+            let mut store = ConsensusRecordStore::open(&file).unwrap();
+            assert_eq!(*store.chain_id(), [0u8; 32]);
+            store.set_chain(&[0x5a; 32]).unwrap();
+            let again = ConsensusRecordStore::open(&file).unwrap();
+            assert_eq!(*again.chain_id(), [0x5a; 32]);
+            assert_eq!(again.find(bob.producer), Some(&bob));
+            // A file of another chain is renamed, not removed
+            let aside = store.set_aside(&[0x77; 32]).unwrap();
+            assert_eq!(aside, dir.path().join("consensus-record.chain-5A5A5A5A5A5A5A5A"));
+            assert!(!file.exists());
+            let old = ConsensusRecordStore::open(&aside).unwrap();
+            assert_eq!(*old.chain_id(), [0x5a; 32]);
+            assert_eq!(old.find(bob.producer), Some(&bob));
+            assert!(store.records().is_empty());
+            store.store(&bob).unwrap();
+            assert_eq!(*ConsensusRecordStore::open(&file).unwrap().chain_id(), [0x77; 32]);
+        }
+        // A file that cannot be read back is not an empty record, and the
+        // operator is told what can be done about it and at what risk (the
+        // same words as the C++ node's)
+        let mut version1 = b"psibcons\x01\0\0\0\x04\0\0\0\0\0\0\0".to_vec();
+        version1.extend_from_slice(&[b'x'; 32]);
+        for content in [b"psibcons".to_vec(), b"something else".to_vec(), version1] {
+            std::fs::write(&file, content).unwrap();
+            let message = ConsensusRecordStore::open(&file).unwrap_err();
+            assert!(
+                message.starts_with(&format!("The consensus record {} cannot be read (", file.display())),
+                "{message}"
+            );
+            assert!(
+                message.ends_with(
+                    "). It holds what this node's producers have voted for and signed, and without it \
+                     this node cannot know what it must not sign again, so it does not start. If you \
+                     have an intact copy of the file that is at least as new as the last time this node \
+                     ran as a producer, put it back. Otherwise move the file away and start the node: it \
+                     then signs nothing for its first 30 seconds on this chain and keeps a new record. \
+                     That is safe only if nothing this producer signed in the current term (CFT) or view \
+                     (BFT) is still undecided; if you cannot tell, keep the node stopped until the chain \
+                     has moved to a later term or view (an election or a view change has happened \
+                     without it) and then move the file away."
+                ),
+                "{message}"
+            );
+        }
+        std::fs::remove_file(&file).unwrap();
         // A record that cannot be written is reported
         let mut nowhere = ConsensusRecordStore::open(&dir.path().join("missing").join(FILE_NAME)).unwrap();
         assert!(nowhere.store(&alice).is_err());

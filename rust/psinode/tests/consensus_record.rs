@@ -338,11 +338,16 @@ fn cft_the_record_belongs_to_the_producer_name() {
     script.request_vote("a", 5);
     assert_eq!(script.node().cft.voted_for, account("a"));
 
-    // Under another name it has made no promise
+    // Under another name it has made no promise, and no record: on a chain
+    // that exists it signs nothing at first
     script.restart_as("c");
     assert_eq!(script.node().current_term, 0);
     assert_eq!(script.node().cft.voted_for, AccountNumber::default());
-    // What it then votes as "c" is the record of "c"
+    assert!(script.node().cft.record.abstain_until.is_some());
+    script.request_vote("b", 5);
+    assert!(ConsensusRecordStore::open(&script.record_file()).unwrap().find(account("c")).is_none());
+    // Later it does, and what it then votes as "c" is the record of "c"
+    script.node().cft.record.abstain_until = Some(std::time::Instant::now());
     script.request_vote("b", 6);
     assert_eq!(script.node().current_term, 6);
     assert_eq!(script.node().cft.voted_for, account("b"));
@@ -364,6 +369,7 @@ fn cft_a_name_given_at_run_time_finds_its_record() {
     let mut script = Script::new(cft_genesis());
     script.request_vote("a", 5);
     script.restart_as("c");
+    script.node().cft.record.abstain_until = Some(std::time::Instant::now());
     script.request_vote("b", 6);
     assert_eq!(script.node().cft.voted_for, account("b"));
     script.restart_as("c");
@@ -641,7 +647,13 @@ fn a_producer_without_a_record_on_an_existing_chain_signs_nothing_at_first() {
     let root = script.block(&genesis);
     script.node().set_producer_id(account("b")).unwrap();
     assert!(script.node().cft.record.abstain_until.is_some());
-    assert!(!script.record_file().exists());
+    // (the file is there, for this chain, without a record of "b")
+    let no_record = |script: &Script| {
+        let store = ConsensusRecordStore::open(&script.record_file()).unwrap();
+        assert_eq!(*store.chain_id(), root);
+        store.find(account("b")).is_none()
+    };
+    assert!(no_record(&script));
 
     let (b1, _) = siblings(&root);
     script.enter_view(2);
@@ -649,12 +661,121 @@ fn a_producer_without_a_record_on_an_existing_chain_signs_nothing_at_first() {
     assert_eq!(*script.node().chain.get_head_state().block_id(), id1);
     assert!(!script.prepared_by_me(&id1));
     assert_eq!(common::logged().iter().filter(|(_, _, text)| text.starts_with("Signed ")).count(), 0);
-    assert!(!script.record_file().exists());
+    assert!(no_record(&script));
 
     // After the wait it takes part again
     script.node().cft.record.abstain_until = Some(std::time::Instant::now());
     let b2 = block(&id1, 4, 2, "c", 0);
     let id2 = script.block(&b2);
     assert!(script.prepared_by_me(&id2));
-    assert!(script.record_file().exists());
+    assert!(!no_record(&script));
+}
+
+/// The record is that of one chain. A node directory that is used for
+/// another chain does not take it over: the file is renamed, with a
+/// warning, and the producer starts on the new chain as one without a
+/// record.
+#[test]
+fn the_record_of_another_chain_is_set_aside() {
+    let mut script = Script::new(bft_genesis());
+    let first = id_of(&script.genesis.clone());
+    script.enter_view(7);
+    assert_eq!(script.node().current_term, 7);
+    {
+        let store = ConsensusRecordStore::open(&script.record_file()).unwrap();
+        assert_eq!(*store.chain_id(), first);
+        assert_eq!(store.find(account("b")).unwrap().term, 7);
+    }
+
+    // The same directory, another chain (the chain of the test is not
+    // stored, so the database is empty at every start)
+    script.genesis = cft_genesis();
+    let second = id_of(&script.genesis.clone());
+    assert_ne!(first, second);
+    script.restart();
+    // Nothing of the other chain's record applies
+    assert!(script.node().current_term < 7);
+    // It was renamed, not removed, and the log says so
+    let aside = script
+        .dir
+        .path()
+        .join(format!("consensus-record.chain-{}", psio::hex::to_hex(&first[..8]).to_uppercase()));
+    let old = ConsensusRecordStore::open(&aside).unwrap();
+    assert_eq!(*old.chain_id(), first);
+    assert_eq!(old.find(account("b")).unwrap().term, 7);
+    let warned = common::logged().into_iter().any(|(level, _, text)| {
+        level == log::Level::Warn
+            && text.starts_with("The consensus record is of another chain (")
+            && text.ends_with(&format!("It is not used, and was renamed to {}", aside.display()))
+    });
+    assert!(warned);
+    // On this chain the producer has no record: it signs nothing at first,
+    // and then keeps a record of this chain
+    assert!(script.node().cft.record.abstain_until.is_some());
+    script.request_vote("a", 9);
+    script.node().cft.record.abstain_until = Some(std::time::Instant::now());
+    script.request_vote("a", 10);
+    let store = ConsensusRecordStore::open(&script.record_file()).unwrap();
+    assert_eq!(*store.chain_id(), second);
+    assert_eq!(store.find(account("b")).unwrap().term, 10);
+    assert_eq!(store.find(account("b")).unwrap().voted_for, account("a"));
+
+    // The same chain again (a database that was removed to sync again):
+    // the record holds
+    script.restart();
+    assert_eq!(script.node().current_term, 10);
+    assert_eq!(script.node().cft.voted_for, account("a"));
+}
+
+/// A producer that starts on an empty database has a record from before it
+/// had a chain; it becomes the record of the chain it gets. Until a node
+/// that has a record of some chain has its chain, it signs nothing.
+#[test]
+fn a_record_is_matched_to_the_chain_when_there_is_one() {
+    common::record_log();
+    let dir = tempfile::tempdir().unwrap();
+    let start = |mode| {
+        let (system_context, _shared) = open(dir.path(), mode);
+        let chain = ForkDb::new_for_test(
+            system_context,
+            Box::new(|prev, _block| Ok(prev.revision.clone().expect("the block before was executed"))),
+        )
+        .unwrap();
+        let mut node = Node::new(chain).unwrap();
+        node.set_producer_id(account("b")).unwrap();
+        node.connect(PEER).unwrap();
+        node
+    };
+    let file = dir.path().join(FILE_NAME);
+    let genesis = cft_genesis();
+    let send_genesis = |node: &mut Node| {
+        node.recv(
+            PEER,
+            Message::Block(BlockMessage {
+                block: psio::pssz::Nested::unchecked(psio::to_pssz(&genesis)),
+            }),
+        )
+        .unwrap();
+    };
+    {
+        let mut node = start(OpenMode::CreateNew);
+        // Written at once, for no chain
+        let store = ConsensusRecordStore::open(&file).unwrap();
+        assert_eq!(*store.chain_id(), [0u8; 32]);
+        assert!(store.find(account("b")).is_some());
+        send_genesis(&mut node);
+        assert_eq!(*ConsensusRecordStore::open(&file).unwrap().chain_id(), id_of(&genesis));
+        assert!(node.cft.record.applied);
+        assert!(node.cft.record.abstain_until.is_none());
+    }
+    // Started again without a chain: the record is of a chain, and it is
+    // not known yet whether this node gets that one
+    let mut node = start(OpenMode::ReadWrite);
+    assert!(!node.cft.record.applied);
+    let writes = node.cft.record.store.as_ref().unwrap().writes();
+    node.request_vote().unwrap();
+    assert_eq!(node.cft.record.store.as_ref().unwrap().writes(), writes);
+    assert!(common::logged().iter().all(|(_, _, text)| !text.starts_with("Signed ")));
+    send_genesis(&mut node);
+    assert!(node.cft.record.applied);
 }
