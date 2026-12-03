@@ -141,7 +141,10 @@ const go: PageContext["go"] = (next, extra = {}) => {
         ...(destination.explicit ? { app: destination.app, path: destination.path, ...enterParams() } : {}),
         ...extra,
     });
-    window.location.assign(`${window.location.pathname}?${params}`);
+    // In place of this page: the sign-in page's steps are one entry in the tab's history, which
+    // the app takes the place of at the end. A step that added an entry stayed behind the app,
+    // and Back from the app landed on it, in the middle of a round that was over.
+    window.location.replace(`${window.location.pathname}?${params}`);
 };
 
 // ------------------------------------------------------------------ views
@@ -2004,7 +2007,8 @@ const start = async () => {
             $("lede").textContent =
                 "Pick a name for it. It gets a passkey of its own. Or enter the name of an account you already have, to sign in to it here.";
             setButton(neutralButton());
-            setBelow("", { label: "Back", run: () => window.history.back() });
+            // (To the accounts: the step before this one is not an entry of its own to go back to.)
+            setBelow("", { label: "Back", run: () => go("account") });
             return;
         }
 // Sent from the account step: this account's key is not in the
