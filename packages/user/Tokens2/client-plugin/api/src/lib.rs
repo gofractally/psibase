@@ -1140,9 +1140,12 @@ interface! {
         fn waiting_rows(page: Page, from_now_on: bool) -> Connection<WaitingRow>;
         /// The user's movements as sentences, newest first (`first` +
         /// `after`): of every token (`token` 0) or one; of everything or
-        /// of one account (`address`: until the node has an index by
-        /// address these are the rows of a page of the whole history that
-        /// touch it, so a page may be short or empty with more to follow);
+        /// of one account (`address`; of one token it is read from the
+        /// service's index of addresses, a full page of that account's
+        /// own movements; of every token at once, or from a service
+        /// without that index, these are the rows of a page of the whole
+        /// history that touch it, so a page may be short or empty with
+        /// more to follow);
         /// `fuel_use`: with what the user's own fuel was used for, which
         /// is left out otherwise.
         fn activity(token: u32, address: Option<Address>, fuel_use: bool, page: Page) -> Connection<ActivityRow>;

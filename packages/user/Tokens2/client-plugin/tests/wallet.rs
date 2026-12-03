@@ -1254,11 +1254,30 @@ fn activity_is_sentences_and_the_fuel_switch_is_the_services() {
     assert_eq!((rows.edges[0].node.day.as_str(), rows.edges[0].node.clock.as_str()), ("2026-12-03", "10:00:02"));
     let (query, _) = read(961, None, true);
     assert!(query.contains("history(fuelUse: true, user: \"alice\""), "{query}");
-    // One account's: the rows that touch it.
-    let (_, rows) = read(962, Some(api::Address::held("exchange", "alice", 16)), false);
+    // One account's, of every token: the rows of the page that touch it.
+    let (query, rows) = read(962, Some(api::Address::held("exchange", "alice", 16)), false);
+    assert!(!query.contains("trustee"), "{query}");
     assert_eq!(rows.edges.iter().map(|e| e.node.title.as_str()).collect::<Vec<_>>(), ["Deposited with @exchange"]);
     let (_, rows) = read(963, Some(api::Address::own("alice")), false);
     assert_eq!(rows.edges.len(), 2);
+    // One account's, of ONE token: asked of the service by the account's
+    // address (its index of addresses), with the user's session.
+    broker::request(plugin, VIEW, 964, "activity", psio::to_pssz(&(1u32, Some(api::Address::held("exchange", "alice", 16)), false, Page::first(10))));
+    let asked = one(sent(), "read_at");
+    let query = String::from_utf8(psio::from_pssz::<args::read_at>(&asked.body).unwrap().request.body).unwrap();
+    assert!(query.contains(r#"history(trustee: "exchange", beneficiary: "alice", kind: 16, tag: "", user: "alice", last: 10, tokenId: 1)"#), "{query}");
+    // A service that does not know those arguments refuses the query: the
+    // whole history of the token is read instead, and filtered.
+    let refusal = psibase_client_plugin::stamp::Stamped { body: br#"{"errors":[{"message":"Unknown argument \"trustee\" on field \"history\""}]}"#.to_vec(), block: None };
+    broker::reply(plugin, asked.request, OK, psio::to_pssz(&refusal));
+    let again = one(sent(), "read_at");
+    let query = String::from_utf8(psio::from_pssz::<args::read_at>(&again.body).unwrap().request.body).unwrap();
+    assert!(query.contains(r#"history(user: "alice", last: 10, tokenId: 1)"#), "{query}");
+    let answer = psibase_client_plugin::stamp::Stamped { body: history.as_bytes().to_vec(), block: None };
+    broker::reply(plugin, again.request, OK, psio::to_pssz(&answer));
+    let reply = sent().into_iter().find(|e| e.in_reply_to == Some(964)).unwrap();
+    let rows: Connection<api::ActivityRow> = psio::from_pssz(&reply.body).unwrap();
+    assert_eq!(rows.edges.iter().map(|e| e.node.title.as_str()).collect::<Vec<_>>(), ["Deposited with @exchange"]);
 }
 
 #[test]

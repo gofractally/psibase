@@ -986,7 +986,7 @@ type Places = BTreeMap<String, ((u8, u8), (String, String))>;
 /// A page of the user's history, newest first, with the tokens it
 /// mentions and each row's places (by cursor). `fuel_use`: with what the
 /// user's own fuel was used for.
-async fn history_page(token: u32, page: Page, fuel_use: bool) -> Result<(Connection<api::Activity>, BTreeMap<u32, api::TokenInfo>, Places)> {
+async fn history_page(token: u32, page: Page, fuel_use: bool, of: Option<&api::Address>) -> Result<(Connection<api::Activity>, BTreeMap<u32, api::TokenInfo>, Places)> {
     {
         let (size, forward) = page.size()?;
         if !forward {
@@ -999,6 +999,16 @@ async fn history_page(token: u32, page: Page, fuel_use: bool) -> Result<(Connect
         state::ready().await?;
         let after = page.after.clone().unwrap_or_default();
         let mut query = logic::history_query(&user, token, size as u32, &after)?;
+        if let Some(address) = of {
+            // Each part is what it should be before it is written into a query.
+            let (trustee, beneficiary) = (logic::account(&address.trustee)?, logic::account(&address.beneficiary)?);
+            let tag = logic::tag_value(&address.tag).map(logic::tag_text).ok_or_else(|| Error::new("not an escrow's tag"))?;
+            query = query.replacen(
+                "history(",
+                &format!("history(trustee: \"{trustee}\", beneficiary: \"{beneficiary}\", kind: {}, tag: \"{tag}\", ", address.kind),
+                1,
+            );
+        }
         if fuel_use {
             // The service leaves the user's own fuel use out unless asked.
             query = query.replacen("history(", "history(fuelUse: true, ", 1);
@@ -1431,13 +1441,27 @@ impl ApiHandler for Tokens2 {
     // ---- display-ready: the same words in every view (`show`, `ticket`) ----
 
     async fn history(&self, token: u32, page: Page) -> Result<Connection<api::Activity>> {
-        Ok(history_page(token, page, false).await?.0)
+        Ok(history_page(token, page, false, None).await?.0)
     }
 
     async fn activity(&self, token: u32, address: Option<api::Address>, fuel_use: bool, page: Page) -> Result<Connection<api::ActivityRow>> {
         own_view_only()?;
         let user = host::user();
-        let (rows, tokens, places) = history_page(token, page, fuel_use).await?;
+        // One account's, of one token: the service reads it from its index
+        // of addresses (`history(... trustee, beneficiary, kind, tag)`), a
+        // full page of that account's own movements. A service that does
+        // not know those arguments (an older one), or all tokens at once
+        // (the index is by token): a page of the whole history, of which
+        // the rows that touch the account are kept, so that a page may be
+        // short or empty with more to follow.
+        let indexed = match (&address, token) {
+            (Some(address), 1..) => history_page(token, page.clone(), fuel_use, Some(address)).await.ok(),
+            _ => None,
+        };
+        let (rows, tokens, places) = match indexed {
+            Some(found) => found,
+            None => history_page(token, page, fuel_use, None).await?,
+        };
         let mut out = Connection { edges: Vec::new(), page_info: rows.page_info, block: rows.block };
         for edge in rows.edges {
             // One account's: the rows of this page that touch it (the
