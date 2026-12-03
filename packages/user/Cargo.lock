@@ -5160,6 +5160,7 @@ dependencies = [
  "psibase_client_plugin",
  "psio",
  "ratatui",
+ "serde_json",
  "tokens2-client-api",
 ]
 
