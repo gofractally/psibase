@@ -132,8 +132,8 @@ void Events::addGroupIndex(psibase::EventDb                       db,
                            psibase::AccountNumber                 service,
                            psibase::MethodNumber                  event,
                            std::string                            name,
-                           std::vector<std::vector<std::uint8_t>> members,
-                           std::uint8_t                           second)
+                           std::vector<std::vector<std::uint16_t>> asked,
+                           std::uint8_t                            second)
 {
    check(getSender() == service, "Wrong sender");
    const EventSchema* type = SchemaCache::instance().getSchemaType({}, db, service, event);
@@ -156,8 +156,24 @@ void Events::addGroupIndex(psibase::EventDb                       db,
       check(!column.name.starts_with(name + "_"),
             "The event has a column named as the group's would be: " + column.name);
 
-   check(!members.empty() && members.size() <= ColumnGroup::maxMembers,
+   check(!asked.empty() && asked.size() <= ColumnGroup::maxMembers,
          "A group has from 1 to 4 members");
+   // The columns are numbers in the declaration (a list of bytes is hex
+   // text in JSON, where a reader expects column numbers); a record and
+   // a key have a byte for each
+   std::vector<std::vector<std::uint8_t>> members;
+   for (const auto& member : asked)
+   {
+      auto& out = members.emplace_back();
+      for (auto column : member)
+      {
+         check(column < columns.size(),
+               "Unknown column " + std::to_string(column) + ": the event has " +
+                   std::to_string(columns.size()));
+         check(column <= 0xff, "A group's column is one of an event's first 256");
+         out.push_back(static_cast<std::uint8_t>(column));
+      }
+   }
    const auto k = members[0].size();
    check(k >= 1 && k <= ColumnGroup::maxComponents, "A group's member is from 1 to 6 columns");
    check(second < columns.size(), "Unknown column");
