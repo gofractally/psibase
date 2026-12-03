@@ -50,6 +50,11 @@ pub struct HttpStatusFlags {
     pub startup: bool,
     pub shutdown: bool,
     pub needgenesis: bool,
+    /// The node's producer has no consensus record on its chain and signs
+    /// nothing until its wait is over (psinode `consensus_record.rs`,
+    /// "The wait is visible"). How long is in the node's log, once a
+    /// minute.
+    pub record_wait: bool,
 }
 
 impl HttpStatusFlags {
@@ -70,6 +75,9 @@ impl HttpStatusFlags {
         }
         if self.needgenesis {
             result.push("needgenesis");
+        }
+        if self.record_wait {
+            result.push("consensus-record-wait");
         }
         result
     }
@@ -154,6 +162,7 @@ impl HttpConfig {
                 startup: true,
                 shutdown: false,
                 needgenesis: true,
+                record_wait: false,
             }),
             push_boot: None,
             get_perf: None,

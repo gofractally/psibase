@@ -45,6 +45,13 @@ thread_local! {
     static AHEAD: Cell<Duration> = const { Cell::new(Duration::ZERO) };
     /// The wait that the node of this test draws, if the test chooses it.
     static WAIT: Cell<Option<Duration>> = const { Cell::new(None) };
+    /// What the node of this test wrote to standard error about its wait
+    /// (`RecordState::notice`): kept here instead.
+    static NOTICES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn notices() -> Vec<String> {
+    NOTICES.with(|n| n.borrow().clone())
 }
 
 /// The steady clock of the node: one that a test can move.
@@ -144,6 +151,7 @@ struct Script {
 fn configure(node: &mut Node, skip_wait: bool) {
     node.cft.record.skip_wait = skip_wait;
     node.cft.record.now = test_now;
+    node.cft.record.notice = |text| NOTICES.with(|n| n.borrow_mut().push(text.to_string()));
     if WAIT.with(Cell::get).is_some() {
         node.cft.record.draw_wait = |_, _| WAIT.with(Cell::get).unwrap();
     }
@@ -834,7 +842,8 @@ fn a_producer_whose_record_is_lost_signs_nothing_at_first() {
     assert!(!script.waiting());
     assert!(common::logged()
         .iter()
-        .any(|(level, _, text)| *level == log::Level::Info && text == "The wait is over: starting a consensus record for b"));
+        .any(|(level, _, text)| *level == log::Level::Warn
+            && text == "The wait is over: starting a consensus record for b, which signs as b from now on"));
     assert_eq!(script.my_view_change().term, 2);
     assert!(peek(&script.record_file()).find(account("b")).is_some());
     let b3 = block(&id2, 4, 2, "c", 0);
@@ -1171,7 +1180,7 @@ fn the_wait_of_a_producer_without_a_record() {
         .unwrap();
     assert!(text.contains("It signs nothing for another 6 s, until about 20"), "{text}");
     assert!(
-        text.ends_with("Z (6 s after it took the name), and then starts a record. If this producer has signed nothing that is still undecided and the node was started with this name, restart it with --skip-consensus-record-wait to end the wait"),
+        text.ends_with("Z (6 s after it took the name), and then starts a record. If this producer has signed nothing that is still undecided and the node was started with this name, restart it with --skip-consensus-record-wait to end the wait. (The wait is drawn between 5 and 10 s: consensus-record-wait-min, consensus-record-wait-max)"),
         "{text}"
     );
 
@@ -1197,7 +1206,8 @@ fn the_wait_of_a_producer_without_a_record() {
     assert!(!script.waiting());
     assert!(common::logged()
         .iter()
-        .any(|(level, _, text)| *level == log::Level::Info && text == "The wait is over: starting a consensus record for b"));
+        .any(|(level, _, text)| *level == log::Level::Warn
+            && text == "The wait is over: starting a consensus record for b, which signs as b from now on"));
     // The timer then does what follows the wait: the view is announced
     assert!(script.node().cft.record.wait_over_pending);
     script.deadline();
@@ -1330,6 +1340,457 @@ fn a_name_taken_while_the_node_runs_waits_from_then() {
     // Back to "b": its record is there, no wait
     script.node().set_producer_id(account("b")).unwrap();
     assert!(!script.waiting());
+}
+
+// ---- What a producer signed before, as its peers hold it (bft.rs, cft.rs) ----
+
+/// The node's own signed view change as it holds it (and as its peers do).
+fn my_signed_view_change(script: &Script) -> SignedMessage<ViewChangeMessage> {
+    let node = script.node.as_ref().unwrap();
+    let idx = node.active_producers[0].as_ref().unwrap().get_index(node.self_).unwrap();
+    node.bft.producer_views[0][idx].best_message.clone().unwrap().0
+}
+
+/// The producer announced view 3 and then lost its record. Its head and the
+/// others put it in view 2 again (they stayed there, or so they say now).
+/// The others still hold its view change for view 3 and send it back; it
+/// counts toward view 3 whatever the producer does now. It must not sign in
+/// view 2, which it has left.
+#[test]
+fn bft_a_producer_without_a_record_is_in_the_view_it_announced() {
+    let mut script = Script::new(bft_genesis());
+    let root = id_of(&script.genesis.clone());
+    let (b1, b2) = siblings(&root);
+    script.enter_view(2);
+    let id1 = script.block(&b1);
+    script.prepare("a", &id1);
+    script.prepare("c", &id1);
+    assert!(script.committed_by_me(&id1));
+    script.enter_view(3);
+    assert_eq!(script.node().current_term, 3);
+    let announced = my_signed_view_change(&script);
+    {
+        let data = script.my_view_change();
+        assert_eq!((data.term, data.best_prepared, data.prepares.len()), (3, id1, 3));
+    }
+
+    std::fs::remove_file(script.record_file()).unwrap();
+    WAIT.with(|w| w.set(Some(secs(60))));
+    script.restart();
+    assert!(script.waiting());
+    script.enter_view(2);
+    assert_eq!(script.node().current_term, 2);
+    assert_eq!(script.node().bft.best_prepared.2, Checksum256::default());
+    let signed = script.signed();
+
+    // What its peers send it when it connects
+    script.recv(Message::ViewChange(announced));
+    assert_eq!(script.node().current_term, 3);
+    assert_eq!(script.node().bft.best_prepared.2, id1);
+    assert_eq!(script.node().bft.best_prepared.0, 2);
+    // (still nothing signed, nothing written)
+    assert_eq!(script.signed(), signed);
+    assert!(!script.record_file().exists());
+    // A replay of an older view change of its own takes nothing back
+    script.view_change("b", 1);
+    assert_eq!(script.node().current_term, 3);
+    assert_eq!(script.node().bft.best_prepared.2, id1);
+
+    pass(secs(61));
+    script.deadline();
+    assert!(!script.waiting());
+    // The first record names the view it announced
+    {
+        let store = peek(&script.record_file());
+        let record = store.find(account("b")).unwrap();
+        assert_eq!(record.term, 3);
+        assert_eq!(record.best_prepared.2, id1);
+        assert_eq!(record.prepares.len(), 3);
+    }
+    // and the view change it signs for that view says no less than the one
+    // the others hold
+    let again = script.my_view_change();
+    assert_eq!((again.term, again.best_prepared, again.best_prepared_term), (3, id1, 2));
+    // In view 2, where the others still are, it signs nothing: a block of
+    // view 2 at the height of the block it committed
+    let id2 = script.block(&b2);
+    for producer in ["a", "c", "d"] {
+        script.prepare(producer, &id2);
+    }
+    assert_eq!(script.node().current_term, 3);
+    assert!(!script.prepared_by_me(&id2));
+    assert!(!script.committed_by_me(&id2));
+}
+
+/// Its own prepares and commits come back with the blocks. A prepare of its
+/// own for a block of a view above the one it is in puts it in that view,
+/// and the block is one it confirmed: it prepares no other block at that
+/// height in that view.
+#[test]
+fn bft_a_producer_without_a_record_is_bound_by_its_own_prepare_and_commit() {
+    let mut script = Script::new(bft_genesis());
+    let root = id_of(&script.genesis.clone());
+    let (b1, b2) = siblings(&root);
+    script.enter_view(2);
+    let id1 = script.block(&b1);
+    script.prepare("a", &id1);
+    script.prepare("c", &id1);
+    assert!(script.committed_by_me(&id1));
+    let (own_prepare, own_commit) = {
+        let node = script.node.as_ref().unwrap();
+        let info = node.bft.confirmations.get(&id1).unwrap();
+        let mine = |producer: AccountNumber| producer == node.self_;
+        (
+            info.prepares.iter().find(|m| m.unpack().is_ok_and(|p| mine(p.producer))).unwrap().clone(),
+            info.commits.iter().find(|m| m.unpack().is_ok_and(|p| mine(p.producer))).unwrap().clone(),
+        )
+    };
+
+    std::fs::remove_file(script.record_file()).unwrap();
+    WAIT.with(|w| w.set(Some(secs(60))));
+    script.restart();
+    assert!(script.waiting());
+    assert!(script.node().current_term < 2);
+    // The block, and with it what was signed for it (post_send_block). The
+    // node is not in view 2: it does not come to prepare the block itself.
+    script.block(&b1);
+    assert_eq!(script.node().bft.best_confirm.2, Checksum256::default());
+    script.recv(Message::Prepare(own_prepare));
+    assert_eq!(script.node().current_term, 2);
+    assert_eq!(script.node().bft.best_confirm.2, id1);
+    assert_eq!(script.node().bft.best_prepared.2, Checksum256::default());
+    script.recv(Message::Commit(own_commit));
+    assert_eq!(script.node().bft.best_prepared.2, id1);
+
+    script.enter_view(2);
+    pass(secs(61));
+    script.deadline();
+    assert!(!script.waiting());
+    assert_eq!(script.node().current_term, 2);
+    {
+        let store = peek(&script.record_file());
+        let record = store.find(account("b")).unwrap();
+        assert_eq!(record.term, 2);
+        assert_eq!(record.best_confirm.2, id1);
+        assert_eq!(record.best_prepared.2, id1);
+    }
+    // The leader's other block at that height in view 2
+    let id2 = script.block(&b2);
+    for producer in ["a", "c", "d"] {
+        script.prepare(producer, &id2);
+    }
+    assert!(!script.prepared_by_me(&id2));
+    assert!(!script.committed_by_me(&id2));
+}
+
+/// CFT has no such store of old messages: the one thing that tells a
+/// producer of a term it was in is a late answer to its own request for
+/// votes. It is in that term then, and has voted in it: for itself.
+#[test]
+fn cft_a_producer_without_a_record_has_voted_for_itself_in_the_term_it_asked_in() {
+    let mut script = Script::new_waiting(cft_genesis(), secs(600));
+    assert!(script.waiting());
+    let term = script.node().current_term + 3;
+    script.vote_response("a", term);
+    assert_eq!(script.node().current_term, term);
+    assert_eq!(script.node().cft.voted_for, account("b"));
+    assert_eq!(script.node().state, ProducerState::Follower);
+    // The wait is over, and another candidate asks for its vote in that
+    // term: it has none to give
+    script.node().cft.record.abstain_until = Some(test_now());
+    script.request_vote("c", term);
+    assert_eq!(script.node().current_term, term);
+    assert_eq!(script.node().cft.voted_for, account("b"));
+    let store = peek(&script.record_file());
+    let record = store.find(account("b")).unwrap();
+    assert_eq!((record.term, record.voted_for), (term, account("b")));
+}
+
+// ---- A leader that may not sign stands down ----
+
+fn stood_down() -> bool {
+    common::logged()
+        .iter()
+        .any(|(_, _, text)| text.starts_with("Stopping block production: this producer may not sign now"))
+}
+
+/// The store begins to fail while the node leads, and there is something
+/// new to record (the others have prepared a block): the leader stands
+/// down when its block is due. (This test chain has no services and
+/// produces no block; that the same happens after a block was produced,
+/// with the block out, is tested where blocks can be produced: the C++
+/// `bft: a leader whose record cannot be written after a block stands
+/// down`.)
+#[test]
+fn bft_a_leader_whose_record_cannot_be_written_stands_down() {
+    // `b` is the leader of view 1 (1 % 4)
+    let mut script = Script::new(bft_genesis());
+    let root = id_of(&script.genesis.clone());
+    for producer in ["a", "c", "d"] {
+        let msg = ViewChangeMessage {
+            term: 1,
+            producer: account(producer),
+            signer: Claim::default(),
+            best_prepared: Checksum256::default(),
+            best_prepared_term: 0,
+            prepares: Vec::new(),
+            nextPrepares: None,
+        };
+        let _ = script.node().recv(PEER, Message::ViewChange(SignedMessage::new(&msg, Vec::new())));
+    }
+    assert_eq!(script.node().state, ProducerState::Leader);
+    assert!(script.node().may_sign_now());
+    assert_eq!(script.node().state_checksum_signer(), account("b"));
+    assert_eq!(script.node().chain.me(), account("b"));
+    // Nothing new to record: its block timer finds nothing wrong
+    for _ in 0..3 {
+        let _ = script.node().on_block_timer();
+    }
+    assert_eq!(script.node().state, ProducerState::Leader);
+    assert!(!stood_down());
+
+    // From here on every write fails (the directory of this file does not
+    // exist)
+    let missing = script.dir.path().join("missing").join(FILE_NAME);
+    script.node().cft.record.store = Some(ConsensusRecordStore::peek(&missing).unwrap());
+    let _ = script.node().on_block_timer();
+    assert_eq!(script.node().state, ProducerState::Leader);
+    // Something to record: a block of the view before, which the others
+    // have prepared
+    let before = script.node().bft.best_prepared;
+    let earlier = block(&root, 3, 0, "a", 0);
+    let id = id_of(&earlier);
+    let _ = script.node().recv(
+        PEER,
+        Message::Block(BlockMessage {
+            block: psio::pssz::Nested::unchecked(psio::to_pssz(&earlier)),
+        }),
+    );
+    assert_eq!(script.node().state, ProducerState::Leader);
+    for producer in ["a", "c", "d"] {
+        let msg = PrepareMessage {
+            block_id: id,
+            producer: account(producer),
+            signer: Claim::default(),
+        };
+        let _ = script.node().recv(PEER, Message::Prepare(SignedMessage::new(&msg, Vec::new())));
+    }
+    assert_eq!(script.node().state, ProducerState::Leader);
+    assert_ne!(script.node().bft.best_prepared, before, "the test has nothing new to record");
+    let _ = script.node().on_block_timer();
+    assert_eq!(script.node().state, ProducerState::Follower);
+    assert!(stood_down());
+    assert!(!script.node().may_sign_now());
+    assert_eq!(script.node().state_checksum_signer(), AccountNumber::default());
+    assert_eq!(script.node().chain.me(), AccountNumber::default());
+}
+
+/// A CFT leader that is given the name of another producer of the set stays
+/// the leader (the hand-over is the node's own). That name has no record:
+/// it waits, and the node produces nothing as it.
+#[test]
+fn cft_a_leader_that_may_not_sign_stands_down() {
+    let mut script = Script::new(cft_genesis());
+    script.node().request_vote().unwrap();
+    assert_eq!(script.node().state, ProducerState::Candidate);
+    let term = script.node().current_term;
+    let msg = RequestVoteResponse {
+        term,
+        candidate_id: account("b"),
+        voter_id: account("a"),
+        vote_granted: true,
+        signer: Claim::default(),
+    };
+    // (Leading needs services to start a block, which this test chain does
+    // not have; what is tested is the decision.)
+    let _ = script.node().recv(PEER, Message::RequestVoteResponse(SignedMessage::new(&msg, Vec::new())));
+    assert_eq!(script.node().state, ProducerState::Leader);
+    let _ = script.node().on_block_timer();
+    assert_eq!(script.node().state, ProducerState::Leader);
+    assert!(!stood_down());
+
+    let _ = script.node().set_producer_id(account("a"));
+    assert!(script.waiting());
+    assert_eq!(script.node().state, ProducerState::Leader);
+    assert_eq!(script.node().chain.me(), AccountNumber::default());
+    let _ = script.node().on_block_timer();
+    assert_eq!(script.node().state, ProducerState::Follower);
+    assert!(stood_down());
+    assert!(peek(&script.record_file()).find(account("a")).is_none());
+}
+
+/// The state checksum of a snapshot is signed as the producer only while
+/// it may sign: the chain is told who signs whenever that can have changed.
+#[test]
+fn the_state_checksum_is_not_signed_while_the_producer_may_not_sign() {
+    let mut script = Script::new_waiting(bft_genesis(), secs(60));
+    assert!(script.waiting());
+    assert!(!script.node().may_sign_now());
+    assert_eq!(script.node().state_checksum_signer(), AccountNumber::default());
+    assert_eq!(script.node().chain.me(), AccountNumber::default());
+    pass(secs(61));
+    script.deadline();
+    assert!(!script.waiting());
+    assert_eq!(script.node().chain.me(), account("b"));
+    // With its record it signs from the start
+    script.restart();
+    assert_eq!(script.node().chain.me(), account("b"));
+    // and not when the record cannot be written
+    let mut script = Script::new_unwritable(bft_genesis());
+    assert!(!script.node().may_sign_now());
+    assert_eq!(script.node().chain.me(), AccountNumber::default());
+}
+
+// ---- The wait is visible ----
+
+fn reminders() -> Vec<String> {
+    common::logged()
+        .into_iter()
+        .filter(|(level, _, text)| *level == log::Level::Warn && text.starts_with("Still waiting to start the consensus record of "))
+        .map(|(_, _, text)| text)
+        .collect()
+}
+
+/// A producer that waits looks hung. Its operator is told when the wait
+/// starts (also on standard error, whatever the loggers are), about once a
+/// minute while it lasts, and when it ends; and no longer when the node
+/// does not wait any more.
+#[test]
+fn the_wait_of_a_producer_without_a_record_is_told_to_its_operator() {
+    let mut script = Script::new_waiting(bft_genesis(), secs(200));
+    assert!(script.waiting());
+    assert!(script.node().record_waiting());
+    // Once, on standard error: the delay, the reason, and the option
+    let told = notices();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+        told[0].starts_with("No consensus record for b on this chain: what it signed before, if anything, is not known. It signs nothing for another 200 s, until about "),
+        "{}",
+        told[0]
+    );
+    assert!(
+        told[0].ends_with("restart it with --skip-consensus-record-wait to end the wait. (The wait is drawn between 300 and 600 s: consensus-record-wait-min, consensus-record-wait-max)"),
+        "{}",
+        told[0]
+    );
+    // (the log has the same line)
+    assert!(common::logged().iter().any(|(level, _, text)| *level == log::Level::Warn && *text == told[0]));
+
+    // About once a minute, with the time that is left
+    pass(secs(59));
+    script.deadline();
+    assert!(reminders().is_empty());
+    pass(secs(2));
+    script.deadline();
+    assert_eq!(
+        reminders(),
+        ["Still waiting to start the consensus record of b: it signs nothing for another 139 s. Restarting the node with --skip-consensus-record-wait ends the wait (only if this producer has signed nothing that is still undecided)"]
+    );
+    // (a timer that runs more often says it no more often)
+    script.deadline();
+    pass(secs(30));
+    script.deadline();
+    assert_eq!(reminders().len(), 1);
+    pass(secs(30));
+    script.deadline();
+    pass(secs(60));
+    script.deadline();
+    assert_eq!(reminders().len(), 3);
+    assert!(reminders()[2].contains("for another 19 s"), "{}", reminders()[2]);
+    assert_eq!(notices().len(), 1);
+    assert!(script.node().record_waiting());
+
+    // The wait ends: said once, and nothing after that
+    pass(secs(20));
+    script.deadline();
+    assert!(!script.waiting());
+    assert!(!script.node().record_waiting());
+    let over = |logged: &[(log::Level, String, String)]| {
+        logged
+            .iter()
+            .filter(|(level, _, text)| {
+                *level == log::Level::Warn && text == "The wait is over: starting a consensus record for b, which signs as b from now on"
+            })
+            .count()
+    };
+    assert_eq!(over(&common::logged()), 1);
+    pass(secs(180));
+    script.deadline();
+    assert_eq!(reminders().len(), 3);
+    assert_eq!(notices().len(), 1);
+
+    // A node that is given a name with a record while it waits is told no
+    // more; nor one that is shutting down
+    script.node().set_producer_id(account("c")).unwrap();
+    assert!(script.waiting());
+    assert_eq!(notices().len(), 2);
+    assert!(notices()[1].starts_with("No consensus record for c on this chain"));
+    pass(secs(61));
+    script.deadline();
+    assert_eq!(reminders().len(), 4);
+    script.node().set_producer_id(account("b")).unwrap();
+    assert!(!script.waiting());
+    assert!(!script.node().record_waiting());
+    pass(secs(180));
+    script.deadline();
+    assert_eq!(reminders().len(), 4);
+    script.node().set_producer_id(account("d")).unwrap();
+    assert!(script.waiting());
+    pass(secs(61));
+    script.deadline();
+    assert_eq!(reminders().len(), 5);
+    script.node().async_shutdown();
+    assert!(!script.node().record_waiting());
+    // (within the wait of d, 200 s)
+    pass(secs(100));
+    script.deadline();
+    assert!(script.waiting());
+    assert_eq!(reminders().len(), 5);
+    assert_eq!(notices().len(), 3);
+    assert_eq!(over(&common::logged()), 1);
+}
+
+/// Every message that asks for a signature tries the store again. The
+/// failure is reported once, and then once a minute.
+#[test]
+fn a_record_that_cannot_be_written_is_reported_once_a_minute() {
+    let mut script = Script::new_unwritable(bft_genesis());
+    let reports = || {
+        common::logged()
+            .into_iter()
+            .filter(|(level, _, text)| *level == log::Level::Error && text.starts_with("Cannot record consensus state, nothing is signed: "))
+            .map(|(_, _, text)| text)
+            .collect::<Vec<_>>()
+    };
+    // (the start has tried, and reported)
+    assert_eq!(reports().len(), 1);
+    assert!(!reports()[0].contains("more time(s)"));
+    let held = script.node().cft.record.errors_held;
+    for _ in 0..5 {
+        script.node().sync_current_term().unwrap();
+    }
+    assert_eq!(reports().len(), 1);
+    assert_eq!(script.node().cft.record.errors_held, held + 5);
+    pass(secs(61));
+    script.node().sync_current_term().unwrap();
+    assert_eq!(reports().len(), 2);
+    assert!(
+        reports()[1].ends_with(&format!(" (failed {} more time(s) since this was last reported)", held + 5)),
+        "{}",
+        reports()[1]
+    );
+    for _ in 0..3 {
+        script.node().sync_current_term().unwrap();
+    }
+    assert_eq!(reports().len(), 2);
+    // When it works again that is said, and the node signs
+    std::fs::remove_dir(script.dir.path().join("consensus-record.tmp")).unwrap();
+    script.node().sync_current_term().unwrap();
+    assert!(common::logged()
+        .iter()
+        .any(|(_, _, text)| text == "The consensus record can be written again (3 failure(s) were not reported)"));
+    assert!(script.node().may_sign_now());
+    assert!(script.node().cft.record.error_at.is_none());
 }
 
 /// A block this producer confirmed that is at or below the last

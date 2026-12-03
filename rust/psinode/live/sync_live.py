@@ -1012,7 +1012,8 @@ class Live(cc.Capture):
         node = psinode.Node(executable=self.psinode_rs, dir=os.path.join(cluster.dir, name), hostname=name,
                             producer=name if producer else None, listen=list(listen),
                             log_filter=cc.LOG_FILTER, log_format=LOG_FORMAT,
-                            env={'PSINODE_RS_PREFIX': self.build}, extra_args=argv, start=start)
+                            env={'PSINODE_RS_PREFIX': self.build}, extra_args=argv, start=start,
+                            started_producers=cluster.started_producers)
         cluster.nodes[name] = node
         node.psibase = self.psibase
         node.is_rust = True
@@ -2815,12 +2816,12 @@ class Live(cc.Capture):
         # rb. A producer without a consensus record on a chain it did not
         # boot waits 5 to 10 minutes; the harness gives the first start of
         # a node in an empty directory --skip-consensus-record-wait
-        # (psinode.py, new_producer), and this directory is not empty. So
-        # it is said here, for this one start, as an operator who had
-        # loaded a snapshot for a new producer would say it.
+        # (psinode.py, new_producer; it looks when the node is started),
+        # and this directory is not empty. So it is said here, for this
+        # one start, as an operator who had loaded a snapshot for a new
+        # producer would say it.
         rb = self.rs_producer(cluster, 'rb', peers=[ra.socketpath], start=False)
-        rb.skip_record_wait_once = True
-        rb.start()
+        rb.start(skip_record_wait=True)
         activity(4)
         h = wait(rb, self.head(ra)['blockNum'])
         self.check(h is not None, 'c: rb (-p rb, on the loaded database) dialled ra and follows (block %s)' % (h and h['blockNum']))
@@ -4377,7 +4378,10 @@ class Live(cc.Capture):
 
         # ---- the nodes ----
         # e: the C++ node loaded from the file; follows a. Serves snapshots.
-        e.start()
+        # (e is a name of this test, on a database that was loaded a moment
+        # ago: nothing was ever signed as e. The harness does not say so by
+        # itself for a directory that is not empty, psinode.py new_producer.)
+        e.start(skip_record_wait=True)
         e.connect(a)
         # rsf: the Rust node loaded from the file; follows a.
         rsf.start()
@@ -4771,7 +4775,8 @@ class Live(cc.Capture):
             self.check(False, 'file: the snapshot has no block data row (no BFT proof): %s' % sorted(counts.items()))
 
         # ---- the nodes ----
-        e.start()
+        # (as in the snapshot phase: e is a new name on a loaded database)
+        e.start(skip_record_wait=True)
         e.connect(b)
         e.connect(c)
         rsf.start()

@@ -234,7 +234,7 @@ impl PsinodeConfig {
     /// service option with such a name is written in the `[service]`
     /// section.
     pub fn is_native(name: &str) -> bool {
-        const OPTS: [&str; 15] = [
+        const OPTS: [&str; 17] = [
             "producer",
             "pkcs11-modules",
             "listen",
@@ -250,6 +250,8 @@ impl PsinodeConfig {
             "database-sync",
             "database-max-size",
             "database-min-free-space",
+            "consensus-record-wait-min",
+            "consensus-record-wait-max",
         ];
         OPTS.contains(&name) || name.starts_with("logger.") || name.starts_with("service.")
     }
@@ -321,6 +323,8 @@ impl PsinodeConfig {
             "database-min-free-space",
             "mount",
             "passphrase-file",
+            "consensus-record-wait-min",
+            "consensus-record-wait-max",
         ] {
             file.keep("", key);
         }
@@ -485,4 +489,39 @@ pub fn add_keys(
         held.add(std::sync::Arc::new(prover));
     }
     Ok((rewrite_keys(existing, held)?, added))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The bounds of the wait of a producer without a consensus record are
+    /// read when the node starts and are not part of the host
+    /// configuration: when a service changes that and the node writes its
+    /// config file again, their lines stay.
+    #[test]
+    fn the_wait_bounds_stay_in_a_config_file_that_is_written_again() {
+        let config = CombinedConfig {
+            host: PsinodeConfig {
+                producer: "prod".parse().unwrap(),
+                pkcs11_modules: Vec::new(),
+                listen: Vec::new(),
+                tls: TlsConfig::default(),
+                http_timeout: Timeout::NONE,
+                service_threads: 3,
+                loggers: Default::default(),
+            },
+            service: ServiceConfig::default(),
+        };
+        let existing = b"producer = old\nconsensus-record-wait-min = 11\nconsensus-record-wait-max = 12\nservice-threads = 1\n";
+        let written = String::from_utf8(config.rewrite_config_file(existing).unwrap()).unwrap();
+        assert!(written.contains("\nconsensus-record-wait-min = 11\n"), "{written}");
+        assert!(written.contains("\nconsensus-record-wait-max = 12\n"), "{written}");
+        assert!(written.contains("producer = prod"), "{written}");
+        assert!(written.contains("service-threads = 3"), "{written}");
+        // (the node's own names: a service option of that name would go
+        // to the [service] section)
+        assert!(PsinodeConfig::is_native("consensus-record-wait-min"));
+        assert!(PsinodeConfig::is_native("consensus-record-wait-max"));
+    }
 }

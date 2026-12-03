@@ -469,12 +469,39 @@ fn consensus_record_options() -> Vec<OptionDescription> {
         "skip-consensus-record-wait",
         "",
         switch(None),
-        "The producer this node is started as signs at once if it has no consensus record on its chain, instead of waiting 5 to 10 minutes. Only if it has signed nothing that is still undecided. Command line only",
+        "The producer this node is started as signs at once if it has no consensus record on its chain, instead of waiting 5 to 10 minutes (consensus-record-wait-min, consensus-record-wait-max). Only if it has signed nothing that is still undecided. Command line only",
     );
     // (by its whole name only, so that no abbreviation of another option
     // changes its meaning against the C++ build of the fixtures)
     o.exact_only = true;
     vec![o]
+}
+
+/// `consensus-record-wait-min`, `consensus-record-wait-max` (C++ `psinode`,
+/// in its common options): the bounds of the wait of a producer without a
+/// consensus record, in seconds. Options like the others, of the command
+/// line and of the config file, read when the node starts; not part of the
+/// host configuration that x-admin shows and edits. (The C++ shows them in
+/// `--help`; here they are not in the help text, which is compared with
+/// the help of the C++ build the fixtures were taken from, and that build
+/// is older than the options.)
+pub const DEFAULT_CONSENSUS_RECORD_WAIT_MIN: u64 = 300;
+pub const DEFAULT_CONSENSUS_RECORD_WAIT_MAX: u64 = 600;
+fn consensus_record_wait_options() -> Vec<OptionDescription> {
+    vec![
+        option(
+            "consensus-record-wait-min",
+            "",
+            with_default(value("seconds", validate_u32), "300", "300"),
+            "A producer that finds no consensus record on its chain (and did not boot the chain itself) signs nothing for a time drawn at random between this and consensus-record-wait-max, from its start, so that what it signed before is decided or has timed out",
+        ),
+        option(
+            "consensus-record-wait-max",
+            "",
+            with_default(value("seconds", validate_u32), "600", "600"),
+            "The longest wait of a producer without a consensus record; not below consensus-record-wait-min. A maximum below the default minimum (0: no wait) lets a producer that lost its record sign before what it signed earlier is decided",
+        ),
+    ]
 }
 
 /// The options of this node only, not of the chain: every engine computes
@@ -576,6 +603,7 @@ pub fn command_line_options() -> OptionsDescription {
     let mut d = common_options();
     d.options.extend(command_only_options());
     d.options.extend(consensus_record_options());
+    d.options.extend(consensus_record_wait_options());
     d.add_all(&engine_options());
     d.options.extend(legacy_options());
     d.add_all(&rust_only_options());
@@ -585,6 +613,7 @@ pub fn command_line_options() -> OptionsDescription {
 /// Everything the config file knows (C++ `cfg_opts`)
 pub fn config_file_options() -> OptionsDescription {
     let mut d = common_options();
+    d.options.extend(consensus_record_wait_options());
     d.add(option("logger.*", "", value("arg", any), "Log configuration"));
     d.options.extend(legacy_options());
     d
@@ -686,6 +715,10 @@ pub struct Options {
     /// `--skip-consensus-record-wait` was given (on the command line: the
     /// config file does not have it)
     pub skip_consensus_record_wait: bool,
+    /// `consensus-record-wait-min`, `consensus-record-wait-max`: the bounds
+    /// of the wait of a producer without a consensus record, in seconds
+    pub consensus_record_wait_min: u64,
+    pub consensus_record_wait_max: u64,
     /// `logger.<name>.<option>` of the config file, in order of name
     pub loggers: Vec<(String, String)>,
     /// What the node does not know and the services get
@@ -935,6 +968,8 @@ fn notify(vm: &VariablesMap, env: &Environment, out: &mut Options) -> Result<(),
         }
         match name {
             "skip-consensus-record-wait" => out.skip_consensus_record_wait = true,
+            "consensus-record-wait-min" => out.consensus_record_wait_min = cast(name, 32),
+            "consensus-record-wait-max" => out.consensus_record_wait_max = cast(name, 32),
             "artifacts" => out.rust.artifacts = Some(text(name)),
             "dump-dbs" => out.rust.dump_dbs = parse_dbs(&text(name)).unwrap_or_default(),
             "dump-state" => out.rust.dump_state = Some(text(name)),
@@ -1032,6 +1067,13 @@ fn notify(vm: &VariablesMap, env: &Environment, out: &mut Options) -> Result<(),
             _ => {}
         }
     }
+    // The wait of a producer without a consensus record (C++ `main`)
+    if out.consensus_record_wait_max < out.consensus_record_wait_min {
+        return Err(format!(
+            "consensus-record-wait-max ({} s) is less than consensus-record-wait-min ({} s): the wait of a producer without a consensus record is drawn between the two. The node does not start",
+            out.consensus_record_wait_max, out.consensus_record_wait_min
+        ));
+    }
     // After the notifiers (C++ parse_args)
     for prefix in &out.usage_trusted_proxy {
         if crate::ip::parse_ip_address_prefix(prefix).is_none() {
@@ -1077,6 +1119,8 @@ fn new_options(database: String) -> Options {
         vm_engine: None,
         debug_services: false,
         skip_consensus_record_wait: false,
+        consensus_record_wait_min: DEFAULT_CONSENSUS_RECORD_WAIT_MIN,
+        consensus_record_wait_max: DEFAULT_CONSENSUS_RECORD_WAIT_MAX,
         loggers: Vec::new(),
         service: ServiceConfig::default(),
         command_line: Vec::new(),
@@ -1243,6 +1287,56 @@ mod tests {
             Outcome::Error(message) => Err(message),
             Outcome::Help => Err("<help>".into()),
             Outcome::Version => Err("<version>".into()),
+        }
+    }
+
+    /// `consensus-record-wait-min`, `consensus-record-wait-max`: the
+    /// command line, the config file, the defaults, and what is refused.
+    #[test]
+    fn the_wait_of_a_producer_without_a_consensus_record_is_configured() {
+        let o = read(&["db-wait"]).unwrap();
+        assert_eq!((o.consensus_record_wait_min, o.consensus_record_wait_max), (300, 600));
+        assert_eq!(
+            (DEFAULT_CONSENSUS_RECORD_WAIT_MIN, DEFAULT_CONSENSUS_RECORD_WAIT_MAX),
+            (300, 600)
+        );
+        let o = read(&["db-wait", "--consensus-record-wait-min", "5", "--consensus-record-wait-max=7"]).unwrap();
+        assert_eq!((o.consensus_record_wait_min, o.consensus_record_wait_max), (5, 7));
+        // (the node knows them: they are not handed to the services)
+        assert!(o.service.config.is_empty(), "{:?}", o.service.config);
+        assert!(o.service.argv.as_ref().is_none_or(|argv| argv.is_empty()), "{:?}", o.service.argv);
+        // No wait at all can be configured
+        let o = read(&["db-wait", "--consensus-record-wait-min", "0", "--consensus-record-wait-max", "0"]).unwrap();
+        assert_eq!((o.consensus_record_wait_min, o.consensus_record_wait_max), (0, 0));
+
+        // The config file, and the command line over it
+        let dir = std::env::temp_dir().join(format!("psinode-rs-integ-options-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("db-wait-file")).unwrap();
+        std::fs::write(
+            dir.join("db-wait-file/config"),
+            "consensus-record-wait-min = 11\nconsensus-record-wait-max = 12\n",
+        )
+        .unwrap();
+        let o = read(&["db-wait-file"]).unwrap();
+        assert_eq!((o.consensus_record_wait_min, o.consensus_record_wait_max), (11, 12));
+        assert!(o.service.config.is_empty(), "{:?}", o.service.config);
+        let o = read(&["db-wait-file", "--consensus-record-wait-max", "20"]).unwrap();
+        assert_eq!((o.consensus_record_wait_min, o.consensus_record_wait_max), (11, 20));
+
+        // The maximum is not below the minimum
+        assert_eq!(
+            read(&["db-wait", "--consensus-record-wait-min", "10", "--consensus-record-wait-max", "9"]).err().unwrap(),
+            "consensus-record-wait-max (9 s) is less than consensus-record-wait-min (10 s): the wait of a producer without a consensus record is drawn between the two. The node does not start"
+        );
+        assert!(read(&["db-wait-file", "--consensus-record-wait-max", "10"]).is_err());
+        assert!(read(&["db-wait", "--consensus-record-wait-min", "x"]).is_err());
+
+        // Not in the help text, which is the reference build's
+        assert!(!help_text().contains("consensus-record-wait"));
+        // Both the command line and the config file know them
+        for name in ["consensus-record-wait-min", "consensus-record-wait-max"] {
+            assert!(command_line_options().options.iter().any(|o| o.long_name == name));
+            assert!(config_file_options().options.iter().any(|o| o.long_name == name));
         }
     }
 
