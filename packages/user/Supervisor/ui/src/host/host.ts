@@ -226,6 +226,8 @@ export class ClientHost {
     private timer: unknown;
     private timerAt = 0;
     private ended = false;
+    /** The apps whose list of verify services is being read for the broker now (the host call `verifiers`). */
+    private listing = new Set<string>();
     /** The apps whose plugin has subscribed to its service in this host. */
     private subscribers = new Set<string>();
     /** Subscriptions that came to nothing, by app: how many, and when last. */
@@ -612,11 +614,22 @@ export class ClientHost {
                 return void (call.notification ? done.catch((e) => this.deps.log(`${call.method}: ${e}`)) : settle(done.then(() => null)));
             }
             case "verifiers": {
-                // The broker asks which verify services `args.app`'s plugin may name in evidence; a
+                // The broker asks which verify services an app's plugin may name in evidence; a
                 // transaction waits for the answer. It is read from the chain, with nothing of the
                 // plugin's in it (verifiers.ts); unreadable is said as that, and what waited is refused.
-                const app = String(args.app ?? "");
+                // WHOSE LIST: the app the BROKER stamped on the call (`call.app`), never a name in the
+                // call's arguments. The broker's own call is a notification from "host" for the app
+                // that needs its list. A PLUGIN can send a host call of this name too (the broker hands
+                // on what it does not keep for itself): it is then stamped with the plugin's own app,
+                // so all it obtains is a new read of ITS OWN app's list, which is the chain's word
+                // whoever asked; as a request it is refused (the answer is the broker's, not a plugin's);
+                // and while a read for an app is under way another is not started (`listing`).
+                if (!call.notification) return this.fail(id, failure("host", "verifiers: the host's list of verify services is not a plugin's to ask for"));
+                const app = call.app;
+                if (this.listing.has(app)) return;
+                this.listing.add(app);
                 return void this.verifiers(app).then((list) => {
+                    this.listing.delete(app);
                     if (list === undefined) this.deps.log(`${app}: which verify services are its own could not be read: evidence is refused`);
                     if (!this.ended) this.process(this.broker!.setVerifiers(app, list, this.deps.now()));
                 });
@@ -743,13 +756,13 @@ export class ClientHost {
         return answer;
     }
 
-    /** The check's stores as this host has them. */
     /** The verify services `app`'s plugin may name in evidence, as the chain says now; undefined: it could not be read. */
     private verifiers(app: string): Promise<string[] | undefined> {
         if (!validApp(app)) return Promise.resolve(undefined);
         return readVerifiers(app, async (service, query) => new TextDecoder().decode(await this.deps.query(service, GRAPHQL, new TextEncoder().encode(query))));
     }
 
+    /** The check's stores as this host has them. */
     private stores(): ConsentStores {
         const { deps } = this;
         return {
