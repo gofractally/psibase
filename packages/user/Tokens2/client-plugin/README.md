@@ -88,7 +88,8 @@ plugins: `balances_of_user` and `request_permission` (each decided by the user
 IN THE WALLET'S OWN VIEW: the request is a row of the persistent table `Asked`,
 the caller is answered `needs-user`, the client brings the wallet's view
 forward and the broker delivers the call again when `decide` was given; the
-view's `decisions`, `decision`, `decide`, `readers`, `forget_reader`), `pay`,
+view's `decisions`, `request`, `decide`, `readers`, `forget_reader`), `request_payment`
+(below), `pay`,
 `my_permission`, `give_up`,
 `to_units`, `to_decimal`, `deposit_into`, `withdraw_from`, `balance_of_user`.
 
@@ -98,6 +99,46 @@ until the host's consent work lands. `withdraw_from` leaves the whole-only rule 
 service (a part leaves an escrow only under an offer with the partial bit); the plugin
 checks only the caller, the kind (16 or more) and the amount.
 
+### A payment another app asks for (`request_payment`)
+
+The flow of `.claude/skills/psibase-app/SKILL.md`, "Asking another app for something", for a
+movement of the user's tokens. The plugin does not know which host it runs under: what
+differs between a terminal and a browser is in the views and the hosts.
+
+`request_payment(tx, token, amount, from, to, memo, standing, back) -> bool`, for another
+app's PLUGIN. The asker is the broker's stamps (`sender` = the plugin's app, `asker` = the
+app whose view started it), never an argument. `from` is the user's (all empty: their
+balance; else an address whose beneficiary is the user); `to` any address; `standing`: "may
+I do the like in future" with proposed limits (only when asker = sender); `back`: a PATH on
+the asker's own origin (begins with one `/`, at most 512 characters; empty in a terminal),
+so it cannot name another origin whatever the network's domain is. In this order:
+
+1. This very request, decided since: approved → the approval is used up (a conditional
+   erase) and the wallet adds ITS `transfer` to `tx`, answers `true`; declined → `false`,
+   heard once. "This very request" = same sender, asker, user, token, units, from, to, memo
+   and standing asked; `back` is not part of it.
+2. A standing permission for (sender, token, `to`) covers it (asker = sender, from the
+   user's balance, within the limits): counted as `pay` counts, the action added, `true`.
+   `to` = the app's own balance is today's permission (`Standing`, shared with `pay`); any
+   other destination has its own row (`StandingTo`).
+3. Otherwise a row of `Asked` (`what: payment`, 15 minutes: `PAYMENT_WITHIN`, which also
+   bounds an approval nobody came back for), `host::present("request", id)`, and the failure
+   `needs-user: tokens2 <id>: ...` (the form the broker holds the caller's request for).
+   At most 8 waiting per app and user (`MAX_WAITING`): the ninth is refused in words; rows
+   that ran out leave when the app next asks. The same request asked again is the same row.
+
+`request(id)` → `Requested { id, asker, sender, user, what, token, amount, units (digits in a
+string), from, to (each {trustee, beneficiary, kind, tag, name}), memo, standing, made,
+expires, state (pending | approved | declined), first_time, first_approved, back }`. `back`
+is given only once decided. `first_time` / `first_approved` come from the table `Approved`,
+keyed (user, asker, sender, destination) and written ONLY by an approval, in the same write
+as the decision. A decided request answers until its asker used it or it expired.
+
+What the asking app's VIEW needs to send a browser to the wallet's page: the id (from the
+`needs-user` failure: `Error::needed()`) and the user (`host::user()` of the asking plugin:
+the same account the wallet's plugin recorded, since both serve the same page). The address
+is the views' and the hosts' affair; the plugin gives no address.
+
 ### Requests another app made that the user decides
 
 One persistent table (`Asked`), and what a view may show of it and nothing else:
@@ -105,19 +146,26 @@ One persistent table (`Asked`), and what a view may show of it and nothing else:
 | Method | Who | What |
 |---|---|---|
 | `decisions(page)` | the wallet's own view | the requests asked of the account the wallet is entered as |
-| `decision(id)` | the wallet's own view | one; `None` for an id nothing is under; for a request asked of ANOTHER account, `status: "asked-of-another"` with `asked_of` and nothing else |
-| `decide(id, allow)` | the wallet's own view | allow as asked, or decline |
-| `decide_standing(id, each, total, days)` | the wallet's own view | allow a standing permission with limits no wider than asked (`each`, `total` no more; `days` no fewer) |
+| `request(id)` | the wallet's own view (stamped sender a view AND stamped origin tokens2) | the record, of any kind (`Requested`, below). Everybody else: one refusal, the same words whatever the id |
+| `decide(id, allow)` → `{back}` | the same | allow as asked, or decline; answers where to go back |
+| `decide_standing(id, each, total, days)` → `{back}` | the same | the limits are the USER's, whatever was asked (what the app named is a proposal). A `permission` request: a permission for (asking app, token). A `payment` request: this payment as asked AND a permission for (asking app, token, that destination) |
+| `payment_permissions(page)`, `revoke_payment(app, token, to)` | the wallet's own view | the permissions given on payment requests (each has `to`), and taking one back |
 | `cancel_request(id)` | the plugin of the app that asked | withdraws its own waiting request (`overtaken`) |
 
 An `Asking` says: `app` and `origin` (as the broker gave them when it was asked), `what`
-(`permission`, `balances`; `deposit` and `payment` are reserved names that nothing
-records today), `token_id` and `token` (its label), `each` / `total` / `days` as asked,
-`amount` (for the reserved kinds), `asked_of`, `asked_at`, `decide_by` (asked +
+(`permission`, `balances`, `payment`; `deposit` is a reserved name that nothing
+records), `token_id` and `token` (its label), `each` / `total` / `days` as asked (a
+proposal: the limits given are the user's), `amount` (for a payment), `asked_of`, `asked_at`, `decide_by` (asked +
 `DECIDE_WITHIN`, one day) and `status`: `waiting`, `allowed`, `declined`, `expired`,
 `overtaken`. Nothing a view passes but the id is believed. A request is decided at most
 once; the failures have kinds of their own (`decide_failure`): `decided`, `expired`,
-`wider-than-asked`, `another-account`, `not-the-asker`. The event `decisions_changed`
+`not-the-asker`. An id nothing can be shown or decided under here (never
+asked, used, expired, withdrawn, asked of ANOTHER account, nobody signed in) is ONE failure,
+the same sentence for all: `no-request: there is no such request to decide here`
+(`api::NO_REQUEST`, `api::is_no_request`; a page tests the beginning `no-request: `). Nothing
+says whose a request was. Every id is 128 random bits (32 hex digits) from the host's
+randomness (`random_get` of WASI, which both hosts give a wasm32-wasip1 module); it says
+nothing of who asked or when. The event `decisions_changed`
 comes when a request appears or changes state (also when it is found expired), so a
 screen left open says "decided elsewhere". A decided `balances` request is taken off the
 record at once (the answer is in `readers`); a decided `permission` request stays until
@@ -228,12 +276,16 @@ an amount the user sets apart under a name is an escrow `user.user.<type>.<tag>`
 The wallet uses two types of its own: 16, kept at 0 when emptied (offer:
 partial + keep at zero), and 17, gone with its last unit (offer: partial);
 neither is offered with auto-deposit, so nobody else can open one in the
-user's name. The tag is the first 16 bytes of SHA-256("psibase sub-account"
-|| name): the same name is the same sub-account on every device. The service
-keeps no names: the name is a row of the persistent table `SubName` on this
-device, so a second device lists the sub-account by its tag's first digits
-until its name is said once (`name_sub_account(token, name)`, which looks it
-up by its address). A kept sub-account that is empty stays: no action of the
+user's name. THE NAME IS THE TAG (`api::tag_of_name` / `name_of_tag`): the name's UTF-8
+bytes, 1 to 16 of them, padded with zero bytes at the END; no zero byte inside,
+printable characters only, no space at either end, compared exactly. No hash:
+the name is read back from the ledger on any device, and a name that does not
+fit is refused in words (it says how many bytes it is). A tag that is not such
+a name is listed by its first hex digits (`named` false): that is what an older
+wallet made (the first 16 bytes of SHA-256("psibase sub-account" || name));
+such a one is still found by its name (`sub_address` tries both) and can be
+told its name once (`name_sub_account`, kept in the persistent table
+`SubName`, which also remembers the type of an emptied sub-account). A kept sub-account that is empty stays: no action of the
 service removes it. The service has no list of a user's own escrows alone:
 `sub_accounts(page)` is what is held for the user, a page at a time, with the
 others left out (pages can be sparse), and one sub-account is found by its

@@ -144,9 +144,11 @@ pub struct Reader {
 }
 table!(Reader, persistent, String, |row| row.app.clone());
 
-/// The name of a sub-account, by its tag (which is derived from the name:
-/// see `plugin::sub_tag`), and its type. Kept by the host, on this device:
-/// the chain keeps tags only.
+/// What this device recorded of a sub-account when it was made or named
+/// here, by its tag: its type (the chain forgets an emptied one), and its
+/// name. The name is needed only for a tag that is not the name itself
+/// (one an older wallet made by hashing the name): today the name IS the
+/// tag (`api::tag_of_name`) and is read back from the ledger.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct SubName {
     pub tag: String,
@@ -178,8 +180,78 @@ pub struct Asked {
     pub user: Option<String>,
     /// Until when it can be decided, seconds since 1970.
     pub decide_by: Option<u64>,
+    /// For `what::PAYMENT`: exactly what was asked.
+    pub payment: Option<PaymentAsked>,
 }
 table!(Asked, persistent, String, |row| row.id.clone());
+
+/// An address as a row keeps it: the chain's text for each part.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Place {
+    pub trustee: String,
+    pub beneficiary: String,
+    pub kind: u8,
+    pub tag: String,
+}
+
+impl Place {
+    /// One text for a key: "trustee.beneficiary.kind.tag".
+    pub fn key(&self) -> String {
+        format!("{}.{}.{}.{}", self.trustee, self.beneficiary, self.kind, self.tag)
+    }
+}
+
+/// A payment another app asked for: what the user is shown, what an
+/// approval covers, and what the wallet's action will carry.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct PaymentAsked {
+    /// With the token's places, and in the smallest unit.
+    pub amount: String,
+    pub units: u64,
+    pub from: Place,
+    pub to: Place,
+    pub memo: String,
+    /// The standing permission asked for with it.
+    pub standing: Option<api::Limits>,
+    /// Where the user returns: a path on the asker's origin, or empty.
+    pub back: String,
+}
+
+/// A standing permission given on a payment request: for one app, one
+/// token and one destination (`to`: `Place::key`). The rules and the
+/// packing are `StandingRow`'s (`standing.rs`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct StandingTo {
+    pub app: String,
+    pub token_id: u32,
+    pub to: String,
+    pub place: Place,
+    pub permission: Vec<u8>,
+}
+table!(StandingTo, persistent, (String, u32, String), |row| (row.app.clone(), row.token_id, row.to.clone()));
+
+/// That the user approved something here for (asker, sender, destination),
+/// and when they first did. Written ONLY by an approval given in the
+/// wallet's own view, in the same write as the decision: never by a
+/// request, a decline, or a screen being opened. It is what an approval
+/// screen's "you have not approved anything for <name> on this device
+/// before" is read from.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Approved {
+    pub user: String,
+    pub asker: String,
+    pub sender: String,
+    /// `Place::key` of the destination; empty for a request without one.
+    pub to: String,
+    /// Seconds since 1970.
+    pub first: u64,
+}
+table!(Approved, persistent, (String, String, String, String), |row| (
+    row.user.clone(),
+    row.asker.clone(),
+    row.sender.clone(),
+    row.to.clone()
+));
 
 pub fn decisions_changed() {
     emit().decisions_changed();
