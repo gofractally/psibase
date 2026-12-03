@@ -323,7 +323,7 @@ class TestSites(unittest.TestCase):
 
         gate(False)
         vault = TestPackage('Vault', '1.0.0').depends('Sites')
-        vault.service('vault', data={'enter.html': 'the frame'})
+        vault.service('vault', data={'enter.html': 'the frame', 'frame.html': 'the own frame', 'other.html': 'another page'})
         with tempfile.TemporaryDirectory() as dir:
             make_package_repository(dir, [vault])
             a.install(['Vault'], sources=[dir])
@@ -361,6 +361,20 @@ class TestSites(unittest.TestCase):
         with a.get('/enter.html', 'vault', headers=dict(framed, **{'Sec-Fetch-Dest': 'script'})) as reply:
             self.assertEqual(reply.status_code, 403)
         with a.get('/index.html', 'foo', headers=dict(framed, Origin=origin('vault'), Referer=origin('vault') + '/')) as reply:
+            self.assertEqual(reply.status_code, 403)
+        # The vault's own frame, which the supervisor's frame holds: Safari names no source for it when
+        # the supervisor's frame is itself under an app's page. As a frame's document it loads, named
+        # source or none; as anything else, or any other page of the vault's site, it does not
+        unnamed = {'Sec-Fetch-Site': 'same-site', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'iframe'}
+        for headers in [unnamed, framed]:
+            with a.get('/frame.html', 'vault', headers=headers) as reply:
+                self.assertEqual(reply.status_code, 200, reply.text)
+                self.assertEqual(reply.text, 'the own frame')
+        with a.get('/frame.html', 'vault', headers=dict(framed, **{'Sec-Fetch-Dest': 'script', 'Sec-Fetch-Mode': 'no-cors'})) as reply:
+            self.assertEqual(reply.status_code, 403)
+        with a.get('/frame.html', 'vault', headers=dict(unnamed, **{'Sec-Fetch-Dest': 'image', 'Sec-Fetch-Mode': 'no-cors'})) as reply:
+            self.assertEqual(reply.status_code, 403)
+        with a.get('/other.html', 'vault', headers=unnamed) as reply:
             self.assertEqual(reply.status_code, 403)
         gate(True)
         # On a port that is not the scheme's own, the page, its policy and the own-host check carry it
