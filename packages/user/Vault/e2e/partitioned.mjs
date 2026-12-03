@@ -152,6 +152,8 @@ const prepare = async (context) => {
                 const reply = await route.fetch({ maxRedirects: 0, timeout: 15000 }).catch(() => undefined);
                 const to = reply?.headers()["location"] ?? "";
                 // (Anything else is the node's to answer, asked again as the browser asks it.)
+                // (Another redirect of the node's is handed to the browser as it came.)
+                if (reply && reply.status() >= 300 && reply.status() < 400 && !to.startsWith("/common/enter?")) return route.fulfill({ response: reply });
                 if (!reply || reply.status() !== 302 || !to.startsWith("/common/enter?")) return route.continue();
                 // The redirect, made by the page instead of by the answer: the
                 // address it leads to is then asked for as a request of its own,
