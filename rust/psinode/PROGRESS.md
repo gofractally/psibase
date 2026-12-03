@@ -645,7 +645,59 @@ Scratch: `/tmp/psinode-rs-merge2-*` (build and run logs in
 |---|---|---|
 | 1 | merge: textual conflicts (`lib.rs`, `sync_live.py`, three notes files) | done |
 | 2 | one owner of the database callbacks (`psinode-http` `Node::new`; `HttpConfig::next_transaction`); `producer::watch_next_transaction` and the thread-local hooks removed; the production flush after the services' and the peers' turn; the node lent to HTTP jobs during shutdown too | done, builds (`cargo build --workspace --all-targets` in `rust/psinode-vm`) |
-| 3 | offline tests, clippy | pending |
-| 4 | the 13 existing live phases with the merged binary | pending |
-| 5 | new live phases: `produce-peers`, `produce-cft-mesh`, `produce-bft-mesh` | pending |
+| 3 | offline tests, clippy | first pass done (code of the merge commit): `rust/psinode-vm` workspace 161 passed, 0 failed, 1 ignored; `rust/` node crates 159 passed, 0 failed, 12 ignored; clippy `-D warnings` clean for psinode, psinode-native, psinode-http. To be repeated on the final code |
+| 4 | the 13 existing live phases with the merged binary | `through` 6 of 6 (smoke run); the others pending |
+| 5 | new live phases: `produce-peers`, `produce-cft-mesh`, `produce-bft-mesh` | `produce-peers` run t2: **48 checks, 0 failed** (`/tmp/psinode-rs-merge2-build/live-t2-produce-peers.log`); the mesh phases written, not run yet |
 | 6 | notes, review notes | pending |
+
+## Judgment calls and findings (merge)
+
+1. **Owner of the database callbacks: `psinode_http::node::Node::new`.**
+   It builds the whole `DatabaseCallbacks` and calls `set_callbacks` once.
+   The node's two (`nextTransaction`, `socketP2P`) are given in the
+   `HttpConfig` (`next_transaction` is new, beside `socket_p2p`).
+   `producer::watch_next_transaction` (which re-installed a wrapped copy
+   and would have dropped `socket_open` / `socket_p2p`) is gone. A node
+   without local services has no HTTP side: `run.rs` installs a set with
+   `next_transaction` alone there.
+2. **The thread-local `HTTP_HOOKS` is gone**: `Http::prepare` takes the
+   `producer::HttpHooks` (it existed only so that the production branch
+   did not have to touch `http.rs`). `Http` keeps the loan and lends the
+   node around every job, also the jobs it runs while the node stops.
+3. **`Node::flush_production` runs after the services' turn and the
+   peers' turn** of a pass (it ran before them): a posted run of
+   r-transact or a block from a peer is where "transactions available",
+   socket-0 messages and state signatures come from.
+4. **Acceptance 3d as worded cannot pass, in the C++ either.** A
+   transaction pushed to a node that is not in the producer set is not
+   forwarded: C++ `ProducerMulticastSocket::send` (`blocknet.hpp:260-277`)
+   sends only when the node is leader, follower or candidate. Shown live
+   with two C++ nodes (`/tmp/psinode-rs-merge2-build/scripts/fwd_ref.py`):
+   HTTP 200 with `"error":"Transaction expired"` after 10.7 s. The
+   `produce-peers` phase pushes to a C++ and to a Rust node that do not
+   produce, with a Rust and with a C++ producer, and checks that all four
+   do what the C++ pair does (run t1: all four "Transaction expired", not
+   included). What is forwarded is a transaction pushed to a *producer
+   that is not the leader*: the mesh phases check that in all four
+   pairings between direct neighbours.
+5. **A C++ node that dialled over TCP does not dial again** when its peer
+   is killed and restarted; one that dialled a unix socket does (at once,
+   then after 30 s). Shown with C++ nodes only
+   (`scripts/tcp_reconnect_ref.py`: unix back after 30 s, TCP not in
+   140 s). `produce-peers` therefore runs the kill on a reference chain
+   with a C++ producer first and compares who comes back by itself; a
+   peer that does not is told to connect (`POST /connect`).
+6. **Restart cost with checkpoints every second** (not from the merge):
+   on start a node reads back from the head while the store has the
+   previous block's revision (C++ `ForkDb` constructor, the same loop),
+   and with `setSnapTime 1` that is every block since the first
+   checkpoint; the first commit then computes every one of those state
+   checksums again. The C++ does the same (`scripts/restart_ref.py`:
+   "Read last committed block" 13 at head ~150) and produces 0.7 s after
+   the start; the Rust debug build needs 0.07 to 0.3 s per checksum on
+   the chain thread (290 checkpoints: 80 s before the next block; run
+   t1). Open issue, reported.
+7. **Mesh phases: C++ diallers are connected with `POST /connect`** (as
+   the C++ tests do), Rust diallers have `--peer`. A C++ node with live
+   `--peer`s may not shut down (T20 notes, "In the C++"), and the mesh
+   phases stop and restart leaders.
