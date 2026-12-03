@@ -218,7 +218,7 @@ fn nothing_another_apps_view_started_gives_a_permission_or_vouches() {
     let asked = host
         .call("shop", 21, "request_permission", psio::to_pssz(&(1u32, "5".to_string(), "12".to_string(), 30u32)))
         .unwrap_err();
-    assert!(asked.starts_with("needs-user: tokens2 shop-"), "{asked}");
+    assert!(asked.starts_with("needs-user: tokens2 "), "{asked}");
     assert_eq!(host.standing(), 0);
     assert_eq!(host.told(), vec![]);
     let id = asked.split(' ').nth(2).unwrap().trim_end_matches(':').to_string();

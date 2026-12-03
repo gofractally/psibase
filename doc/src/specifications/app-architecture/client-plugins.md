@@ -1213,6 +1213,16 @@ tests):
   the broker delivering the caller's request once more). The wallet's view explains the limits
   and takes the decision; a request can be decided in another run of the program; a decision
   waits on record until the app that asked has heard it. Nothing of tokens2 uses `host.ask`.
+- tokens2's `request_payment` is the same redirect for a movement of the user's tokens into a
+  transaction the ASKING app opened (`tx_open` / `tx_add` / `tx_submit`): approved once (the
+  approval covers exactly the recorded request and is used up by the asker's retry) or with a
+  standing permission scoped to (app, token, destination), the wallet's plugin adds its own
+  `transfer` and the asker submits one transaction. The record is read by its id, which is
+  128 random bits, by the wallet's own view only (`request(id)`; one refusal, `no-request`,
+  for every id nothing is under). *What is not yet so:* the host's check knows nothing of an
+  approval given in the owning app's view, so `clpsi` still asks its own question ("Sign this
+  transaction?") for such a transaction, after the wallet's screen; and a browser host
+  refuses it (CONFIRMED is not built). See `packages/user/Tokens2/client-plugin/README.md`.
 - The landing page as an app: `packages/user/Www/client-plugin` and `cli-view`; `card()` in
   the tokens2, profiles and symbol client plugins; `clpsi` with no app opens `www`, F1 comes
   back to it, Enter on a card opens the app; the head block ticks with nobody signed in. The
