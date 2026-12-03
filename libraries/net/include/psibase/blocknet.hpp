@@ -14,6 +14,9 @@
 #include <cstdint>
 #include <deque>
 #include <filesystem>
+#include <random>
+#include <functional>
+#include <format>
 #include <memory>
 #include <optional>
 #include <set>
@@ -294,11 +297,33 @@ namespace psibase::net
       // The record of `self` as it is in the file.
       std::optional<ConsensusRecord> _saved_record;
       // Set when this producer has no record although the chain exists:
-      // until then it signs nothing (load_consensus_record).
+      // until then it signs nothing (apply_consensus_record).
       std::optional<typename Timer::time_point> _abstain_until;
-      // Longer than the election timeout (cft, 3 to 6 s) and the view
-      // timeout (bft, 10 s) as they start out.
-      std::chrono::milliseconds _missing_record_wait = std::chrono::seconds(30);
+      // How long: a time drawn once for each start and producer, uniformly
+      // between these two. Minutes, so that an operator has the time to
+      // look and decide (and to end the wait, see below); random, so that
+      // producers that were restarted together do not all resume at one
+      // instant.
+      static constexpr std::chrono::seconds missing_record_wait_min{300};
+      static constexpr std::chrono::seconds missing_record_wait_max{600};
+      std::chrono::milliseconds             _missing_record_wait_min = missing_record_wait_min;
+      std::chrono::milliseconds             _missing_record_wait_max = missing_record_wait_max;
+      // (a member so that a test can choose the draw)
+      std::function<std::chrono::milliseconds(std::chrono::milliseconds, std::chrono::milliseconds)>
+          _draw_record_wait = [](std::chrono::milliseconds min, std::chrono::milliseconds max)
+      {
+         std::random_device rng;
+         return std::chrono::milliseconds{
+             std::uniform_int_distribution<std::chrono::milliseconds::rep>{min.count(),
+                                                                          max.count()}(rng)};
+      };
+      // psinode --skip-consensus-record-wait: the operator asserts that
+      // this producer has signed nothing that is still undecided, and the
+      // wait is not made. Command line only, so that it holds for the start
+      // it was given on and cannot be left in a config file to skip the
+      // wait after a record that is lost later.
+      bool _skip_record_wait = false;
+      static constexpr const char* skip_record_wait_option = "--skip-consensus-record-wait";
       // Whether the record file has been matched to this node's chain and
       // the record of `self` read back. It cannot be while the node has no
       // chain (resolve_record_chain).
@@ -742,18 +767,30 @@ namespace psibase::net
       //   were kept, or a node whose record was lost (a restored backup, a
       //   deleted file, a record of another chain). They cannot be told
       //   apart, and the second may have signed things it no longer knows.
-      //   Nothing makes that safe; what is done is to sign nothing for
-      //   _missing_record_wait, so that a vote or a prepare it gave just
-      //   before it stopped has been counted or has timed out before it
-      //   signs again. Whether such a producer should rather stay silent
-      //   until its operator says so is a decision for the operator of the
-      //   network (see the notes).
+      //   It signs nothing for a while (see _abstain_until), so that what
+      //   it signed just before it stopped has been counted or has timed
+      //   out, and so that its operator can look. While it waits it
+      //   follows the chain as any node does. Then it starts a record and
+      //   signs. The operator can end the wait at once
+      //   (_skip_record_wait).
+      //
+      // What this does not make safe: more than a third of the producers
+      // of a BFT set, or a majority of a CFT set, restarted together
+      // without records. While they all wait the view (the term) does not
+      // advance, so what they signed before is as undecided at the end of
+      // the wait as it was at the start.
       void apply_consensus_record()
       {
          _record_applied = true;
          if (auto* record = _consensus_record->find(self))
          {
             restore_record_of_self(*record);
+            if (_skip_record_wait)
+            {
+               PSIBASE_LOG(logger, warning)
+                   << skip_record_wait_option << " was given, but " << self.str()
+                   << " has a consensus record: there is no wait to skip, and the record holds";
+            }
          }
          else if (!is_producer_of_chain())
          {
@@ -761,14 +798,30 @@ namespace psibase::net
                 << "New consensus record for " << self.str() << ": it is not a producer now";
             save_consensus_record();
          }
+         else if (_skip_record_wait)
+         {
+            PSIBASE_LOG(logger, warning)
+                << "No consensus record for " << self.str() << " on an existing chain. "
+                << skip_record_wait_option
+                << " was given: it signs without waiting, on its operator's word that it has "
+                   "signed nothing that is still undecided";
+            save_consensus_record();
+         }
          else
          {
-            _abstain_until = Timer::clock_type::now() + _missing_record_wait;
+            auto wait      = _draw_record_wait(_missing_record_wait_min, _missing_record_wait_max);
+            _abstain_until = Timer::clock_type::now() + wait;
+            auto end       = std::chrono::floor<std::chrono::seconds>(
+                std::chrono::system_clock::now() + wait);
             PSIBASE_LOG(logger, warning)
                 << "No consensus record for " << self.str()
                 << " on an existing chain: what it signed before, if anything, is not known. "
                    "It signs nothing for "
-                << _missing_record_wait.count() / 1000 << " s";
+                << std::chrono::duration_cast<std::chrono::seconds>(wait).count() << " s, until "
+                << std::format("{:%FT%TZ}", end)
+                << ", and then starts a record. If this producer has signed nothing that is "
+                   "still undecided, restart the node with "
+                << skip_record_wait_option << " to end the wait now";
          }
       }
 
@@ -855,7 +908,8 @@ namespace psibase::net
             if (Timer::clock_type::now() < *_abstain_until)
                return false;
             _abstain_until.reset();
-            PSIBASE_LOG(logger, info) << "Starting a consensus record for " << self.str();
+            PSIBASE_LOG(logger, info)
+                << "The wait is over: starting a consensus record for " << self.str();
          }
          ConsensusRecord record{.producer = self, .term = current_term};
          consensus().fill_consensus_record(record);

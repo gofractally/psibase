@@ -28,6 +28,7 @@ from psinode import Cluster
 from predicates import *
 from name import number_to_account
 import testutil
+import hashlib
 import os
 import random
 import re
@@ -35,6 +36,7 @@ import struct
 import subprocess
 import time
 import unittest
+from datetime import datetime, timezone
 
 DEBUG = 'Severity >= debug'
 KILLS = 3
@@ -49,10 +51,20 @@ def read_record(node):
     with open(path, 'rb') as f:
         data = f.read()
     assert data[:8] == b'psibcons', data[:8]
-    (version, size) = struct.unpack_from('<II', data, 8)
-    assert version == 2, version
-    payload = data[16:16 + size]
-    assert len(data) == 16 + size + 32
+    (version, header_size, slot_size, slots) = struct.unpack_from('<IIII', data, 8)
+    assert (version, header_size, slot_size, slots) == (3, 65536, 65536, 2), (version, header_size, slot_size, slots)
+    assert len(data) == header_size + slots * slot_size
+    # The state: the slot with a right checksum and the higher sequence
+    payload = None
+    best = -1
+    for i in range(slots):
+        slot = data[header_size + i * slot_size:header_size + (i + 1) * slot_size]
+        (sequence, size) = struct.unpack_from('<QI', slot, 32)
+        if size <= slot_size - 44 and hashlib.sha256(slot[32:44 + size]).digest() == slot[:32] and sequence > best:
+            best = sequence
+            payload = slot[44:44 + size]
+    if payload is None:
+        return None
     chain = payload[:32].hex().upper()
     (count,) = struct.unpack_from('<I', payload, 32)
     pos = 36
@@ -285,16 +297,75 @@ class TestConsensusRecord(unittest.TestCase):
         self.assertIn('Otherwise move the file away and start the node: it then signs nothing for its first 30 seconds on this chain and keeps a new record. '
                       'That is safe only if nothing this producer signed in the current term (CFT) or view (BFT) is still undecided', output)
 
-        # The operator moves it away: the node starts, signs nothing at
-        # first, and then goes on (it is the only producer)
+        # The operator moves it away: the node starts, and signs nothing
+        # for 5 to 10 minutes. The warning says how long, until when, and
+        # how to end the wait
         os.rename(path, path + '.unreadable')
         offset = os.path.getsize(a.logpath)
         a.start()
-        self.assertIn('No consensus record for %s on an existing chain' % a.producer, read_log(a, offset))
+        m = re.search(r'No consensus record for %s on an existing chain: what it signed before, if anything, is not known\. '
+                      r'It signs nothing for (\d+) s, until (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ), and then starts a record\. '
+                      r'If this producer has signed nothing that is still undecided, restart the node with --skip-consensus-record-wait to end the wait now'
+                      % a.producer, read_log(a, offset))
+        self.assertIsNotNone(m, read_log(a, offset)[-2000:])
+        wait = int(m.group(1))
+        self.assertGreaterEqual(wait, 300)
+        self.assertLessEqual(wait, 600)
+        end = datetime.strptime(m.group(2), '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc)
+        self.assertLess(abs((end - datetime.now(timezone.utc)).total_seconds() - wait), 30)
         with self.assertRaises(TimeoutError):
             a.wait(new_block(), timeout=10)
-        a.wait(new_block(), timeout=60)
+        self.assertIsNone(read_record(a)[1])
+        a.shutdown()
+
+        # The option is the operator's word about one start, on the command
+        # line. In the config file it is not an option of the node: the
+        # wait is not skipped
+        config = os.path.join(a.dir, 'config')
+        with open(config) as f:
+            saved = f.read()
+        with open(config, 'w') as f:
+            f.write('skip-consensus-record-wait = on\n' + saved)
+        offset = os.path.getsize(a.logpath)
+        try:
+            a.start()
+            started = True
+        except Exception as e:
+            # (a node that refuses the file altogether has not skipped it either)
+            print('with the option in the config file the node did not start: %s' % e)
+            started = False
+        if started:
+            self.assertIn('No consensus record for %s on an existing chain: what it signed before' % a.producer, read_log(a, offset))
+            self.assertNotIn('was given: it signs without waiting', read_log(a, offset))
+            with self.assertRaises(TimeoutError):
+                a.wait(new_block(), timeout=5)
+            a.shutdown()
+        elif hasattr(a, 'child'):
+            a.child.kill()
+            a.child.wait()
+            del a.child
+        with open(config, 'w') as f:
+            f.write(saved)
+
+        # On the command line it ends the wait: this producer is the only
+        # one of the chain and has been stopped all along, so it has signed
+        # nothing that is still undecided
+        a.extra_args.append('--skip-consensus-record-wait')
+        offset = os.path.getsize(a.logpath)
+        a.start()
+        self.assertIn('No consensus record for %s on an existing chain. --skip-consensus-record-wait was given: it signs without waiting, '
+                      "on its operator's word that it has signed nothing that is still undecided" % a.producer, read_log(a, offset))
+        a.wait(new_block(), timeout=30)
         self.assertIsNotNone(read_record(a)[1])
+        a.shutdown()
+
+        # Given again when there is a record, it does nothing, and says so
+        offset = os.path.getsize(a.logpath)
+        a.start()
+        log = read_log(a, offset)
+        self.assertIn('--skip-consensus-record-wait was given, but %s has a consensus record: there is no wait to skip, and the record holds' % a.producer, log)
+        self.assertIsNotNone(RESTORED.search(log))
+        a.wait(new_block(), timeout=30)
 
 if __name__ == '__main__':
     testutil.main()

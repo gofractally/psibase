@@ -1604,6 +1604,7 @@ void run(const std::string&              db_path,
          const psibase::UsageSettings&   usage_settings,
          bool                            ui_events,
          bool                            transaction_traces,
+         bool                            skip_consensus_record_wait,
          RestartInfo&                    runResult)
 {
    ExecutionContext::registerHostFunctions();
@@ -1967,6 +1968,7 @@ void run(const std::string&              db_path,
        db_conf.sync == psibase::storage::durability::full    ? psibase::net::ConsensusRecordSync::full
        : db_conf.sync == psibase::storage::durability::flush ? psibase::net::ConsensusRecordSync::flush
                                                              : psibase::net::ConsensusRecordSync::none);
+   node._skip_record_wait = skip_consensus_record_wait;
    node.set_producer_id(producer);
    node.load_producers();
 
@@ -2602,8 +2604,20 @@ int main(int argc, char* argv[])
    desc.add(common_opts);
    opt = desc.add_options();
    // These should be usable on the command line and shown in help
-   auto add_cmdonly = [](auto& opts)
-   { opts.add_options()("help,h", "Show this message")("version,V", "Print version information"); };
+   // (A producer that finds no record of what it signed on an existing
+   // chain signs nothing for 5 to 10 minutes. This ends that wait. It is
+   // not an option of the config file: it is the operator's word about
+   // one start, and left in a file it would skip the wait after a record
+   // that is lost later.)
+   bool skip_consensus_record_wait = false;
+   auto add_cmdonly = [&skip_consensus_record_wait](auto& opts)
+   {
+      opts.add_options()("help,h", "Show this message")("version,V", "Print version information")(
+          "skip-consensus-record-wait", po::bool_switch(&skip_consensus_record_wait),
+          "A producer that finds no consensus record on an existing chain signs at once instead "
+          "of waiting 5 to 10 minutes. Only if it has signed nothing that is still undecided. "
+          "Command line only");
+   };
    add_cmdonly(desc);
    po::options_description engine_opts("Execution engine");
    {
@@ -2759,7 +2773,10 @@ int main(int argc, char* argv[])
          run(db_path, db_template, dbConfig, AccountNumber{producer}, keys,
              passphrase, pkcs11_modules, listen, mountpoints, http_timeout, service_threads,
              proof_timeout_ms, root_ca, tls_cert, tls_key, extra_options, usage_settings,
-             ui_events, transaction_traces, restart);
+             ui_events, transaction_traces, skip_consensus_record_wait, restart);
+         // (a soft restart, which runs this again in the same process, is
+         // another start too)
+         skip_consensus_record_wait = false;
          if (!restart.args || !restart.args->restart)
          {
             PSIBASE_LOG(psibase::loggers::generic::get(), info) << "Shutdown";
@@ -2776,6 +2793,10 @@ int main(int argc, char* argv[])
             {
                if (opt.string_key == "key")
                   return !restart.keysChanged;
+               // The operator's word about the start it was given on: a
+               // restart the node makes itself is another start.
+               else if (opt.string_key == "skip-consensus-record-wait")
+                  return false;
                else
                   return !restart.configChanged && !opt.unregistered;
             };
