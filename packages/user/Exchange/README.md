@@ -30,6 +30,19 @@ plugin is gone, and so are the REST paths the page read before (`/markets`,
 `/api/` spellings) and the `snapshot` action: the page asks its client
 plugin, the plugin asks GraphQL.
 
+## An account's history
+
+Every action that is an account's own doing stores one `activity` event
+for it (sent to that account alone), with the account as a column: the
+query service's `history(user, market, first, after)` reads an account's
+rows by that column's index, the newest first, at most 100 a page, for that
+account only. The kinds and what is not recorded (a maker's fill at the
+moment it happens, deposits and withdrawals) are in
+[client-plugin/README.md](client-plugin/README.md). A service that was
+installed before the event existed asks for its indexes by running `init`
+once more (`init` asks every time; asking twice changes nothing); rows from
+before the upgrade do not exist.
+
 ## A book's funds, and what the check of them does not see
 
 A user's trading balance is the escrow `exchange.<user>.16` of the token

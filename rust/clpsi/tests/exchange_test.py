@@ -743,7 +743,7 @@ def x8_tickets(alice, market, base, quote):
     screen = alice.headless(book + '5 until:trading_balances wait:500 dump l until:Amount_to_lend text:1000 until:You_lend Enter until:Lend:_applied dump')
     frames = screen.split('----')
     show('her funds', frames[0])
-    check('what the exchange holds for you' in frames[0] and '#%d' % base in frames[0] and 'not in your wallet' in frames[0] and 'Lending vaults' in frames[0],
+    check('what @exchange holds for @alice' in frames[0] and '#%d' % base in frames[0] and 'not in your wallet' in frames[0] and 'Lending vaults' in frames[0],
           'Funds: her two trading balances, said to be what the exchange holds (not her wallet), and the market\'s vaults')
     check(applied_block(frames[1], 'Lend') > 0, 'lend ticket (l): 1,000 of the quote token to its vault, applied in block %d' % applied_block(frames[1], 'Lend'))
     loan_at = relay - 3000
@@ -891,6 +891,69 @@ def x9_cascade(alice, market, base, quote):
     check('Nothing to collect' in frames[1], 'collecting again finds nothing, and sends nothing')
 
 
+def x10_history(alice, bob, market, base, quote):
+    print('X10 the history, the escrow types, the news of the chain')
+    do = lambda method, args, yes=False: alice.call_applied('exchange', method, args, yes=yes)  # noqa: E731
+    page = lambda user, first=100, after=None, of=0: user.call('exchange', 'history', {'market': of, 'page': {'first': first, 'after': after}})  # noqa: E731
+    rows = lambda found: [(e['node']['title'], e['node']['role'], e['node']['paid'], e['node']['received']) for e in found['edges']]  # noqa: E731
+    before = page(alice)
+    check(len(before['edges']) > 3 and all(e['node']['pair'] and e['node']['when'] and e['node']['block'] > 0 for e in before['edges']),
+          'alice has a history of what the earlier phases did (%d rows on the first page), each with its market, time and block' % len(before['edges']))
+    ids = [int(e['cursor']) for e in before['edges']]
+    check(ids == sorted(ids, reverse=True) and len(set(ids)) == len(ids), 'newest first, no row twice')
+    # A trade, an order placed and taken back.
+    _, block = do('trade', {'market': market, 'sell_base': True, 'amount': LOT * 2, 'min_output': 1, 'max_events': 64})
+    do('limit', {'market': market, 'bid': False, 'price': 69_000, 'amount': LOT * 3})
+    _, block = do('cancel', {'market': market, 'bid': False, 'price': 69_000})
+    found = alice.call('exchange', 'history', {'market': 0, 'page': {'first': 3}}, at_least=block)
+    got = rows(found)
+    check([r[0] for r in got] == ['Limit sell cancelled', 'Limit sell placed', 'Sold'] and got[2][1] == 'taker' and got[2][2] == '0.0002 #%d' % base
+          and got[2][3].endswith('#%d' % quote) and got[1][2] == '0.0003 #%d' % base and got[0][3] == '0.0003 #%d' % base,
+          'after a trade, a limit order and its cancel: the three on top, with what was paid and received: %s' % got)
+    trade = found['edges'][2]['node']
+    check(trade['trade'] is True and trade['price'] and trade['market'] == market and found['pageInfo']['hasNextPage'],
+          'the trade says its average price (%s) and its market; older rows follow' % trade['price'])
+    older = page(alice, 2, found['pageInfo']['endCursor'])
+    check(len(older['edges']) == 2 and int(older['edges'][0]['cursor']) < int(found['pageInfo']['endCursor']), 'the page after the cursor is of older rows')
+    check(rows(page(alice, 3, None, market)) == got and page(alice, 3, None, 9999)['edges'] == [], 'one market\'s history; none of a market she never used')
+    # A deposit and a withdrawal are her own transfers in the token ledger:
+    # the exchange is not told of them, and they are in the WALLET's history.
+    top = page(alice, 1)['edges'][0]['cursor']
+    do('deposit', {'token': base, 'amount': 1_111, 'memo': 'history'}, yes=True)
+    _, block = do('withdraw', {'token': base, 'amount': 1_111, 'memo': 'history'}, yes=True)
+    check(alice.call('exchange', 'history', {'market': 0, 'page': {'first': 1}}, at_least=block)['edges'][0]['cursor'] == top,
+          'a deposit and a withdrawal add no row here: they are the wallet\'s record (the exchange is not told of them)')
+    wallet = alice.call('tokens2', 'history', {'token': base, 'page': {'first': 4}}, at_least=block)
+    check(len(wallet['edges']) >= 2, 'and the wallet\'s history of the token has them (%d rows read)' % len(wallet['edges']))
+    # Nobody else's.
+    theirs = rows(page(bob))
+    check(all(r not in theirs for r in got[:2]) or theirs == [], 'bob is answered his own history: %d rows, alice\'s order rows not among them' % len(theirs))
+    reply = graphql(bob, 'exchange', 'query{history(user:"alice", first:5){edges{cursor}}}', raw=True)
+    check('permission denied' in reply and '"edges"' not in reply, 'the query service answers alice\'s history to alice only: bob is refused')
+    check('"edges"' not in anonymous('query{history(user:"alice", first:5){edges{cursor}}}')[1], 'and nobody with no session')
+    # The escrow types, for any caller.
+    kinds = bob.call('exchange', 'account_kinds', {})
+    check([(k['kind'], k['name'], k['users']) for k in kinds] == [(16, 'Trading balance', True), (17, "A book's funds", False)], 'the exchange names its two escrow types: %s' % [(k['kind'], k['name']) for k in kinds])
+    # The terminal: Funds, h.
+    pair = '#%d/#%d' % (base, quote)
+    screen = alice.headless('until:%s Enter until:spread 5 until:trading wait:300 h until:newest until:head_block wait:300 dump' % pair)
+    show('the history screen', screen)
+    check('what @alice did at @exchange' in screen and 'Limit sell cancelled' in screen and 'Sold (taker)' in screen, 'the terminal\'s history screen (Funds, h): her rows, the names with their mark')
+    check('head block' in screen and 'data at block' in screen, 'the terminal\'s footer says the head block it heard of and the block its data is as of')
+    session = alice.session('exchange')
+    try:
+        session.call('open', {'market': market})
+        time.sleep(3)
+        news = session.call('liveness', {})
+        check(news['state'] == 'fresh' and news['head'] > 0 and news['block'] > 0 and news['head'] - news['block'] <= 3 and news['quiet_ms'] < 5000,
+              'the news of the chain, from the subscription\'s block notices: fresh, head %d, data at %d, heard %d ms ago' % (news['head'], news['block'], news['quiet_ms']))
+        time.sleep(2)
+        later = session.call('liveness', {})
+        check(later['head'] > news['head'], 'the head it heard of advances by itself (%d -> %d) with no request for it' % (news['head'], later['head']))
+    finally:
+        session.close()
+
+
 def main():
     resume = sys.argv[sys.argv.index('--from') + 1] if '--from' in sys.argv else ''
     for path in (wt.CLPSI, PSI, DEV + '/client-plugin.wasm', DEV + '/cli.view.wasm', wt.NODE + '/psinode'):
@@ -912,20 +975,22 @@ def main():
         else:
             kept = json.load(open(state))
             base, quote, market = kept['base'], kept['quote'], kept['market']
-        if resume not in ('x4', 'x6', 'x7', 'x8', 'live', 'x9'):
+        if resume not in ('x4', 'x6', 'x7', 'x8', 'live', 'x9', 'x10'):
             x5_no_session(market)
-        if resume not in ('x6', 'x7', 'x8', 'live', 'x9'):
+        if resume not in ('x6', 'x7', 'x8', 'live', 'x9', 'x10'):
             x4_view(alice, market, base, quote)
-        if resume not in ('x7', 'x8', 'live', 'x9'):
+        if resume not in ('x7', 'x8', 'live', 'x9', 'x10'):
             x6_commands(alice, bob, market, base, quote)
             x6_figures(alice, market, base, quote)
-        if resume not in ('x8', 'live', 'x9'):
+        if resume not in ('x8', 'live', 'x9', 'x10'):
             x7_funds(alice, bob, base, quote)
-        if resume not in ('live', 'x9'):
+        if resume not in ('live', 'x9', 'x10'):
             x8_tickets(alice, market, base, quote)
-        if resume != 'x9':
+        if resume not in ('x9', 'x10'):
             x8_live(alice, market, base, quote)
-        x9_cascade(alice, market, base, quote)
+        if resume != 'x10':
+            x9_cascade(alice, market, base, quote)
+        x10_history(alice, bob, market, base, quote)
         # THE LAST STEP: whatever phases ran, the exchange's host is as
         # the package leaves it. (X5 alone ever changes it, and restores it.)
         check(is_public('exchange') is False, 'at the end of the test http.isPublic(exchange) is false')

@@ -523,3 +523,161 @@ mod tests {
         assert_eq!(reserved(&m, [].into_iter(), false)[0].text, "");
     }
 }
+
+/// Seconds since 1970 as `YYYY-MM-DD HH:MM:SS` (UTC); empty for 0.
+pub fn date_time(seconds: u64) -> String {
+    if seconds == 0 {
+        return String::new();
+    }
+    let (y, m, d) = civil((seconds / 86_400) as i64);
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}", seconds % 86_400 / 3600, seconds % 3600 / 60, seconds % 60)
+}
+
+/// A stored `activity` row as the node gave it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RawActivity {
+    pub id: String,
+    pub kind: u8,
+    pub side: bool,
+    pub price: u64,
+    pub amount: u64,
+    pub other: u64,
+    pub item: u64,
+    pub time: u64,
+    pub block: u32,
+}
+
+fn both(a: String, b: String) -> String {
+    match (a.is_empty(), b.is_empty()) {
+        (false, false) => format!("{a} + {b}"),
+        (false, true) => a,
+        _ => b,
+    }
+}
+
+/// An average price: quote per base, as people read it.
+fn average(base: u128, quote: u128, market: &Market) -> String {
+    if base == 0 {
+        return String::new();
+    }
+    decimal(quote * 10u128.pow(market.base.precision as u32) / base, market.quote.precision, market.quote.precision.min(6))
+}
+
+/// One row of the user's history: what the kind's figures are
+/// (exchange-core's `events::activity`), as texts.
+pub fn history_row(market: &Market, raw: &RawActivity) -> crate::api::HistoryRow {
+    use exchange_core::events::activity as kind;
+    let (base, quote) = (&market.base, &market.quote);
+    let (b, q) = (|n: u64| with_symbol(n as u128, base), |n: u64| with_symbol(n as u128, quote));
+    let (amount, other) = (raw.amount, raw.other);
+    let limit = if raw.price == 0 { String::new() } else { price_text(raw.price as u128, market) };
+    // What `n` of one token is at the row's price in the other.
+    let lot_value = raw.price as u128 * market.quote_tick as u128;
+    let in_quote = |n: u64| if market.base_lot == 0 { 0 } else { (n as u128 * lot_value / market.base_lot as u128) as u64 };
+    let in_base = |n: u64| if lot_value == 0 { 0 } else { (n as u128 * market.base_lot as u128 / lot_value) as u64 };
+    let buy_sell = |sell: bool| if sell { "sell" } else { "buy" };
+    let mut row = crate::api::HistoryRow {
+        id: raw.id.clone(),
+        market: market.id,
+        pair: market.pair.clone(),
+        kind: raw.kind,
+        time: raw.time,
+        when: date_time(raw.time),
+        block: raw.block,
+        ..Default::default()
+    };
+    let (title, price, paid, received, note, role): (String, String, String, String, String, &str) = match raw.kind {
+        // `side`: base was sold.
+        kind::TRADE if raw.side => ("Sold".into(), average(amount as u128, other as u128, market), b(amount), q(other), if limit.is_empty() { "market order".into() } else { format!("limit {limit}") }, "taker"),
+        kind::TRADE => ("Bought".into(), average(other as u128, amount as u128, market), q(amount), b(other), if limit.is_empty() { "market order".into() } else { format!("limit {limit}") }, "taker"),
+        // `side`: a bid. A bid offers quote and earns base.
+        kind::ORDER_PLACED => (format!("Limit {} placed", buy_sell(!raw.side)), limit, if raw.side { q(amount) } else { b(amount) }, String::new(), format!("for {}", if raw.side { b(in_base(amount)) } else { q(in_quote(amount)) }), ""),
+        kind::ORDER_CANCELLED => (
+            format!("Limit {} cancelled", buy_sell(!raw.side)),
+            limit,
+            String::new(),
+            if raw.side { both(q(amount), b(other)) } else { both(b(amount), q(other)) },
+            if other == 0 { "nothing of it was filled since it was last collected".into() } else { format!("with the proceeds of its fills: {}", if raw.side { b(other) } else { q(other) }) },
+            "",
+        ),
+        kind::ORDER_PROCEEDS => (
+            format!("Limit {} filled", buy_sell(!raw.side)),
+            limit,
+            String::new(),
+            if raw.side { b(other) } else { q(other) },
+            format!("your resting order was filled for {}; proceeds collected now", if raw.side { q(in_quote(other)) } else { b(in_base(other)) }),
+            "maker",
+        ),
+        // `side`: it sells base.
+        kind::STOP_PLACED => (format!("Stop {} armed", buy_sell(raw.side)), limit, if raw.side { b(amount) } else { q(amount) }, String::new(), format!("stop #{}", raw.item), ""),
+        kind::STOP_CANCELLED => (format!("Stop {} cancelled", buy_sell(raw.side)), limit, String::new(), if raw.side { b(amount) } else { q(amount) }, format!("stop #{}", raw.item), ""),
+        kind::STOP_CLAIMED if raw.side => ("Stop sell executed".into(), average(amount as u128, other as u128, market), String::new(), q(other), format!("stop #{} sold {}; claimed now", raw.item, b(amount)), "taker"),
+        kind::STOP_CLAIMED => ("Stop buy executed".into(), average(other as u128, amount as u128, market), String::new(), b(other), format!("stop #{} spent {}; claimed now", raw.item, q(amount)), "taker"),
+        // `side`: the base token's vault.
+        kind::LENT => ("Lent".into(), String::new(), if raw.side { b(amount) } else { q(amount) }, String::new(), String::new(), ""),
+        kind::UNLENT => ("Lending taken back".into(), String::new(), String::new(), if raw.side { b(other) } else { q(other) }, String::new(), ""),
+        // `side`: long. A long pledges base and is advanced quote.
+        kind::BORROWED => (format!("Margin {} opened", if raw.side { "long" } else { "short" }), limit, if raw.side { b(amount) } else { q(amount) }, if raw.side { q(other) } else { b(other) }, "collateral pledged, loan advanced; liquidated at the price".into(), ""),
+        kind::REPAID => ("Loan repaid".into(), limit, if raw.side { q(amount) } else { b(amount) }, if raw.side { b(other) } else { q(other) }, "debt paid, collateral returned".into(), ""),
+        kind::LOAN_CLAIMED => ("Liquidated loan claimed".into(), limit, String::new(), if raw.side { q(other) } else { b(other) }, "the loan was liquidated; this is what was left of its collateral".into(), ""),
+        kind::LIQUIDITY_ADDED => ("Liquidity added".into(), String::new(), both(b(amount), q(other)), String::new(), String::new(), ""),
+        kind::LIQUIDITY_REMOVED => ("Liquidity removed".into(), String::new(), String::new(), both(b(amount), q(other)), String::new(), ""),
+        kind::MARKET_CREATED => ("Market created".into(), String::new(), both(b(amount), q(other)), String::new(), String::new(), ""),
+        other => (format!("Activity of kind {other}"), limit, String::new(), String::new(), String::new(), ""),
+    };
+    row.title = title;
+    row.price = price;
+    row.paid = paid;
+    row.received = received;
+    row.note = note;
+    row.role = role.to_string();
+    row.trade = !role.is_empty();
+    row
+}
+
+/// The escrow types the exchange holds funds under (the service's
+/// `custody`: 16 and 17).
+pub fn account_kinds() -> Vec<crate::api::AccountKind> {
+    vec![
+        crate::api::AccountKind {
+            kind: 16,
+            name: "Trading balance".to_string(),
+            users: true,
+            about: "What the exchange holds for you to trade with: you deposit into it and withdraw from it, and everything the exchange pays you lands here.".to_string(),
+        },
+        crate::api::AccountKind {
+            kind: 17,
+            name: "A book's funds".to_string(),
+            users: false,
+            about: "What one market has committed (resting orders, the relay, collateral, lending cash, stops), held by the exchange for the exchange, one for each market and token. Never a user's account.".to_string(),
+        },
+    ]
+}
+
+/// Nothing heard for this long is a stall.
+pub const STALL_MS: u64 = 5_000;
+/// What is held is behind when it is more than this many blocks below
+/// the head heard of.
+pub const BEHIND_BLOCKS: u32 = 3;
+
+/// The state of the news: `off` where nothing is followed, `stalled`
+/// where nothing was heard for longer than [`STALL_MS`], `behind` where
+/// what is held is more than [`BEHIND_BLOCKS`] below the head, `fresh`
+/// otherwise.
+pub fn liveness_state(following: bool, head: u32, block: u32, quiet_ms: u64) -> &'static str {
+    if !following || head == 0 {
+        "off"
+    } else if quiet_ms > STALL_MS {
+        "stalled"
+    } else if head > block.saturating_add(BEHIND_BLOCKS) {
+        "behind"
+    } else {
+        "fresh"
+    }
+}
+
+/// Milliseconds since 1970 as `HH:MM:SS` (UTC).
+pub fn clock_of_ms(ms: u64) -> String {
+    let s = ms / 1000;
+    format!("{:02}:{:02}:{:02}", s % 86_400 / 3600, s % 3600 / 60, s % 60)
+}

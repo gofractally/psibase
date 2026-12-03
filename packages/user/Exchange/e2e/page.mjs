@@ -18,7 +18,7 @@
 // and prints PASS or FAIL. Another account's trades are made with the
 // `psibase` tool, outside the browser.
 import { execFileSync } from "node:child_process";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -39,7 +39,8 @@ const exe =
     path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
 const browser = await chromium.launch({ executablePath: exe, headless: true, args: ["--disable-features=LocalNetworkAccessChecks"] });
 const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
-// Every timer the PAGE (not a frame) sets that repeats is recorded: there must be none.
+// Every timer the PAGE (not a frame) sets that repeats is recorded: there must be ONE, the display clock by which the
+// footer's liveness line counts an age up (1000 ms; it asks nothing of anybody).
 await context.addInitScript(() => {
     if (window.top !== window) return;
     window.repeatingTimers = [];
@@ -214,7 +215,7 @@ await step(`${A}: an account made in the browser with a passkey, entering the ex
 });
 
 let details;
-await step("FAST PATH: exactly one frame, the host-only /host.html; no legacy bundle, no legacy plugin; the page itself asks its service for nothing; no repeating timer", async () => {
+await step("FAST PATH: exactly one frame, the host-only /host.html; no legacy bundle, no legacy plugin; the page itself asks its service for nothing; its one repeating timer is the liveness line's display clock", async () => {
     requests.length = 0;
     refusals.length = 0; // from here on the visitor is signed in
     await page.goto(home + `?market=${market}`);
@@ -230,7 +231,7 @@ await step("FAST PATH: exactly one frame, the host-only /host.html; no legacy bu
     expect(asked.length === 0, `the page itself asked its service for ${asked.join(" ")}`);
     expect((await page.evaluate(() => document.querySelector('meta[name="psibase-plugins"]')?.content)) === "host-only", "index.html does not say host-only");
     const timers = await page.evaluate(() => window.repeatingTimers);
-    expect(timers.length === 0, `the page set repeating timers: ${JSON.stringify(timers)}`);
+    expect(JSON.stringify(timers) === "[1000]", `the page set repeating timers: ${JSON.stringify(timers)} (only the liveness line's display clock, 1000 ms, may repeat)`);
     details = await plugin("market", { id: Number(market) });
     return `${own.length} requests to the exchange's own host, all files: ${[...new Set(own)].join(" ")}`;
 });
@@ -553,7 +554,7 @@ await step("LIVE with no reload and no timer: another account's trade moves the 
     expect(price.replace(/,/g, "") === timesStep(rest, fresh.price_step), `the level's price in the ticket is ${price}`);
     push([exchange("maker", "cancel", { market: Number(market), bid: true, price: Number(rest) })]);
     await page.waitForFunction((t) => !document.querySelector(`#bids .book-row[data-ticks="${t}"]`), String(rest), { timeout: 30000 }).catch((e) => { throw new Error("wait 5: " + e.message.slice(0, 80)); });
-    expect((await page.evaluate(() => window.repeatingTimers.length)) === 0, "a repeating timer was set");
+    expect(JSON.stringify(await page.evaluate(() => window.repeatingTimers)) === "[1000]", `the page's repeating timers are ${JSON.stringify(await page.evaluate(() => window.repeatingTimers))}: only the liveness line's display clock may repeat`);
     return `price ${before} -> ${after}; the maker's level "${level}" appeared and left; tape ${prints} prints, then a new first print ${tape}`;
 });
 function timesStep(n, step) {
@@ -643,6 +644,56 @@ await step("the account dialog: positions by kind (a connection), the history ta
     return `reserved ${reserved}; ${note}; ${accounts.length} connected account(s)`;
 });
 
+await step("/account: the trading balances, the history with a trade in it and a new row by its event, account names with their mark, the wallet link's exact shape", async () => {
+    await page.click('nav [data-view="account"]');
+    expect(new URL(page.url()).pathname === "/account", `the address is ${page.url()}`);
+    await page.waitForFunction((n) => document.querySelectorAll("#account-balances tr[data-account-token]").length >= n, 2, { timeout: 30000 });
+    await page.waitForFunction((id) => /\d/.test(document.querySelector(`#account-balances tr[data-account-token="${id}"] td:nth-child(2)`)?.textContent ?? ""), String(base()), { timeout: 30000 });
+    const held = await page.evaluate((id) => document.querySelector(`#account-balances tr[data-account-token="${id}"] td:nth-child(2)`).textContent, String(base()));
+    // The wallet's route for this account: https://tokens2.<root>/token/<id>/<trustee>/<type>
+    const link = await page.getAttribute(`#account-balances tr[data-account-token="${base()}"] a[data-wallet-account]`, "href");
+    expect(link === `https://tokens2.${root}/token/${base()}/exchange/16`, `the wallet link is ${link}`);
+    // Names: @name in the one style; the app's is a link to its site, the user's is not a link.
+    const names = await page.evaluate(() => ({
+        app: [...document.querySelectorAll("#account-view-app a.account-name")].map((a) => [a.textContent, a.getAttribute("href")]),
+        user: [...document.querySelectorAll("#account-view-user .account-name")].map((a) => [a.textContent, a.tagName]),
+        top: document.querySelector("#account-name .account-name")?.textContent,
+        wallet: [...document.querySelectorAll("#account-balances-note a.account-name")].map((a) => [a.textContent, a.getAttribute("href")]),
+    }));
+    expect(JSON.stringify(names.app) === JSON.stringify([["@exchange", `https://exchange.${root}`]]), `the app's name: ${JSON.stringify(names.app)}`);
+    expect(JSON.stringify(names.user) === JSON.stringify([[`@${A}`, "SPAN"]]) && names.top === `@${A}`, `the user's name: ${JSON.stringify(names.user)} / ${names.top}`);
+    expect(names.wallet.some(([t, h]) => t === "@tokens2" && h === `https://tokens2.${root}`), `the wallet's name: ${JSON.stringify(names.wallet)}`);
+    // The history: what the steps before did, the newest first, a trade among it.
+    await page.waitForFunction(() => [...document.querySelectorAll("#history-rows tr[data-kind]")].some((r) => /Sold|Bought/.test(r.textContent)), null, { timeout: 30000 });
+    const before = await page.evaluate(() => [...document.querySelectorAll("#history-rows tr[data-kind]")].map((r) => r.children[2].textContent));
+    // LIVE: a market sale made now (the plugin's command, as the ticket sends it) appears on top by its event.
+    // (That nothing is read for it is the plugin's native test: the page's worker's requests are not seen from here.)
+    await plugin("trade", { market: Number(market), sell_base: true, amount: Number(details.base_lot), min_output: 1, max_events: 64 });
+    await page.waitForFunction((n) => document.querySelectorAll("#history-rows tr[data-kind]").length === n + 1, before.length, { timeout: 30000 });
+    const top = await page.evaluate(() => { const r = document.querySelector("#history-rows tr[data-kind]"); return { text: r.children[2].textContent, fresh: r.classList.contains("fresh-row"), cells: [...r.children].map((c) => c.textContent) }; });
+    expect(top.fresh && top.text.startsWith("Sold") && top.text.includes("taker"), `the new top row is ${JSON.stringify(top)}`);
+    // The address with a token: that account marked.
+    await page.goto(home + `account?market=${market}&token=${quote()}`);
+    await page.waitForFunction((id) => document.querySelector(`#account-balances tr[data-account-token="${id}"]`)?.classList.contains("asked-for"), String(quote()), { timeout: 60000 });
+    await page.waitForFunction(() => document.querySelectorAll("#history-rows tr[data-kind]").length > 0, null, { timeout: 30000 });
+    const after = await page.evaluate(() => document.querySelectorAll("#history-rows tr[data-kind]").length);
+    expect(after === before.length + 1, `read again from the node the history has ${after} rows, the page had ${before.length + 1}`);
+    await page.click('nav [data-view="trade"]');
+    expect(new URL(page.url()).pathname === "/", `back at ${page.url()}`);
+    await ready();
+    return `trading balance ${held}; wallet link ${link}; history ${before.length} rows, then "${top.cells.slice(2, 6).join(" | ")}" on top by its event; /account?token=${quote()} marks that account and reads the same ${after} rows from the node`;
+});
+
+await step("the liveness line: the head block it heard of advances by itself, and says the block the data is as of", async () => {
+    const read = () => page.evaluate(() => { const el = document.querySelector("#liveness"); return { state: el.dataset.state, head: Number(el.dataset.head || 0), text: el.textContent }; });
+    await page.waitForFunction(() => document.querySelector("#liveness")?.dataset.state === "fresh", null, { timeout: 30000 });
+    const first = await read();
+    await page.waitForFunction((h) => Number(document.querySelector("#liveness").dataset.head) >= h + 3, first.head, { timeout: 30000 });
+    const later = await read();
+    expect(/^Head block \d+ · heard \d+ s ago \(\d\d:\d\d:\d\d UTC\) · data at block \d+$/.test(later.text), `the line reads "${later.text}"`);
+    return `"${first.text}" then "${later.text}"`;
+});
+
 await step("collect proceeds: an explicit, bounded claim (settle_all), saying what it looked at", async () => {
     await page.click("#collect");
     await page.waitForFunction(() => (document.querySelector("#toast")?.textContent ?? "").startsWith("Looked at"), null, { timeout: 60000 });
@@ -665,14 +716,33 @@ await step("a draft is kept across the visit to the sign-in page", async () => {
     return `limit sell ${kept[1]} at ${kept[0]}, as left`;
 });
 
-await step("the signed-in flow had no 401, no page error, and the page set no repeating timer", async () => {
+await step("the signed-in flow had no 401, no page error, and the page's one repeating timer is the liveness line's display clock", async () => {
     const errors = log.filter((l) => l.startsWith("[pageerror]"));
     expect(errors.length === 0, errors.slice(0, 3).join(" "));
     expect(refusals.length === 0, `401 from ${[...new Set(refusals)].slice(0, 5).join(" ")}`);
-    expect((await page.evaluate(() => window.repeatingTimers.length)) === 0, "a repeating timer was set");
+    expect(JSON.stringify(await page.evaluate(() => window.repeatingTimers)) === "[1000]", `the page's repeating timers are ${JSON.stringify(await page.evaluate(() => window.repeatingTimers))}: only the liveness line's display clock may repeat`);
     // Every command, in order: ms from the click to the receipt on the page, and (in brackets) how long after the receipt before it the click came.
     const timed = times.map((t) => `${t.label} ${t.took}${t.afterLast != null && t.afterLast < 3000 ? ` [${t.afterLast} after]` : ""} b${t.block}`).join("; ");
     return `0 responses with status 401 while the exchange's page was open; receipts naming their block: ${receipts.withBlock}, receipts for which the host did not say the block: ${receipts.without}; click to receipt, ms: ${timed}`;
+});
+
+// The hung-stream case: the TEST CHAIN's own node (started by this gate) is paused with SIGSTOP, then continued.
+await step("STALLED: with the test chain's node paused the line says so within seconds, in the warning style; continued, it is fresh again by itself", async () => {
+    const pid = Number(readFileSync(path.join(chain, "psinode.pid"), "utf8").trim());
+    await page.waitForFunction(() => document.querySelector("#liveness")?.dataset.state === "fresh", null, { timeout: 30000 });
+    process.kill(pid, "SIGSTOP");
+    let stalled;
+    try {
+        await page.waitForFunction(() => document.querySelector("#liveness")?.dataset.state === "stalled", null, { timeout: 20000 });
+        stalled = await text("#liveness");
+        expect(/^STALLED · no news from the node for \d+ s · last block heard \d+/.test(stalled), `the line reads "${stalled}"`);
+        const colours = await page.evaluate(() => { const p = document.createElement("i"); p.style.color = "var(--red)"; document.body.append(p); const c = getComputedStyle(p).color; p.remove(); return [getComputedStyle(document.querySelector("#liveness")).color, c]; });
+        expect(colours[0] === colours[1], `the stalled line's colour is ${colours[0]}, the warning colour ${colours[1]}`);
+    } finally {
+        process.kill(pid, "SIGCONT");
+    }
+    await page.waitForFunction(() => document.querySelector("#liveness")?.dataset.state === "fresh", null, { timeout: 60000 });
+    return `"${stalled}"; after the node continued: "${await text("#liveness")}"`;
 });
 
 // The node's identity gate, off and back to what it was: the test chain's own setting (on since the chain's boot: tools/page-load/boot-chain.sh).

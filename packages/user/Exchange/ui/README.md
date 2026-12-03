@@ -177,3 +177,21 @@ separate facts: the app's own choice on chain (`http.isPublic(exchange)` is
 false: the exchange does not make itself public), and the node's identity
 gate, whose 401 is asserted only where the node has the gate on. Each
 command's time from the click to its receipt is printed at the end.
+
+## The account view, account names, the liveness line
+
+- `/account[?token=<id>]` is "your account at this app": the route the wallet
+  links to from an account it shows that the exchange holds. It lists the
+  trading balances (with what is reserved in the open market, Deposit /
+  Withdraw, and "this account in your wallet":
+  `https://tokens2.<root>/token/<id>/exchange/16`) and, below, the history
+  (the plugin's `history`; "Load older"; a new row by `history_added`, with
+  no read). The site serves the page for that path (`sites.enablespa`).
+- An account's name is drawn by ONE function, `account(name)` in
+  `src/links.js`: `@name`, whole, class `account`; an app's is a link to its
+  site (`https://<account>.<root>`), a person's is not a link. It is never
+  applied to text somebody else wrote (`foreignText`). A unit test holds the
+  page's templates to it.
+- The footer's liveness line is the plugin's `liveness()` (asked when
+  `head_changed` arrives) and an age that counts up by the page's ONE
+  repeating timer, a display clock: it asks nothing of anybody.

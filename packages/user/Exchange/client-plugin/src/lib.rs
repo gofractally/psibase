@@ -94,6 +94,66 @@ pub(crate) struct State {
     /// The latest block an event or an own transaction was of: a read
     /// made after it must be of at least this block.
     pub(crate) floor: u32,
+    /// The highest block heard of (a block notice, an answer's stamp).
+    pub(crate) head: u32,
+    /// The last block the subscription delivered: what is held is as of it.
+    pub(crate) applied: u32,
+    /// When the node was last heard from, by this device's clock (ms).
+    pub(crate) heard_ms: u64,
+    /// Nothing was heard for longer than `logic::STALL_MS`, and the views
+    /// were told so.
+    pub(crate) stalled: bool,
+    /// The task that waits for a silence is running.
+    pub(crate) watching: bool,
+}
+
+/// News of the chain: a block the subscription delivered (`applied`), or
+/// the block an answer was of. The views are told when the head rose or
+/// a silence ended; a silence is waited for by ONE sleeping task (a local
+/// clock: nothing is asked of the node), which ends when it has told of
+/// one and starts again with the next news.
+pub(crate) fn heard(block: u32, applied: bool) {
+    let (tell, watch, head) = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let rose = block > s.head;
+        s.head = s.head.max(block);
+        if applied {
+            s.applied = s.applied.max(block);
+        }
+        s.heard_ms = pcp::now_ms();
+        let was_stalled = std::mem::take(&mut s.stalled);
+        let watch = !s.watching && s.market != 0 && !host::user().is_empty();
+        s.watching |= watch;
+        (rose || was_stalled, watch, s.head)
+    });
+    if tell {
+        emit().head_changed(head, false);
+    }
+    if watch {
+        pcp::spawn(watch_for_silence());
+    }
+}
+
+async fn watch_for_silence() -> Result<()> {
+    loop {
+        let quiet = STATE.with(|s| pcp::now_ms().saturating_sub(s.borrow().heard_ms));
+        if quiet > logic::STALL_MS {
+            let head = STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                s.stalled = true;
+                s.watching = false;
+                s.head
+            });
+            emit().head_changed(head, true);
+            return Ok(());
+        }
+        if let Err(error) = host::sleep((logic::STALL_MS - quiet + 100) as u32).await {
+            pcp::log(&format!("the wait for a silence: {error}"));
+            // A host without a clock to wait by: a view's own clock says.
+            STATE.with(|s| s.borrow_mut().watching = false);
+            return Ok(());
+        }
+    }
 }
 
 thread_local! {
@@ -124,6 +184,9 @@ pub(crate) async fn read(text: String) -> Result<(Value, Option<stamp::Stamp>)> 
         }
         Err(error) => return Err(error),
     };
+    if let Some(block) = &answer.block {
+        heard(block.number, false);
+    }
     let body = String::from_utf8(answer.body).map_err(|_| Error::new("the exchange's answer is not text"))?;
     Ok((query::data(&body).map_err(failed)?, answer.block))
 }
@@ -874,6 +937,38 @@ impl ApiHandler for Exchange {
     }
     async fn offer(&self, token: u32) -> Result<Receipt> {
         act::one("offer", psio::to_pssz(&(token,))).await
+    }
+
+    async fn history(&self, market: u64, page: Page) -> Result<Connection<api::HistoryRow>> {
+        let user = own_view()?;
+        let (first, after) = reach(&page)?;
+        let text = query::history(&user, market, &Reach { first, after: after.as_deref() }).map_err(failed)?;
+        let (data, block) = read(text).await?;
+        let markets = markets_of(query::rows(&data["history"]).rows.iter().map(|(_, node)| query::num(&node["market"]) as u64)).await?;
+        Ok(connection_of(&data["history"], number(&block), after.is_some(), |node| {
+            markets.get(&(query::num(&node["market"]) as u64)).map(|market| logic::history_row(market, &query::activity_of(node)))
+        }))
+    }
+
+    async fn account_kinds(&self) -> Result<Vec<api::AccountKind>> {
+        Ok(logic::account_kinds())
+    }
+
+    async fn liveness(&self) -> Result<api::Liveness> {
+        Ok(STATE.with(|s| {
+            let s = s.borrow();
+            let quiet_ms = if s.heard_ms == 0 { 0 } else { pcp::now_ms().saturating_sub(s.heard_ms) };
+            api::Liveness {
+                head: s.head,
+                block: s.applied,
+                quiet_ms,
+                heard: if s.heard_ms == 0 { String::new() } else { logic::clock_of_ms(s.heard_ms) },
+                state: logic::liveness_state(s.market != 0 && !host::user().is_empty(), s.head, s.applied, quiet_ms).to_string(),
+                live: s.live,
+                stall_ms: logic::STALL_MS,
+                behind_blocks: logic::BEHIND_BLOCKS,
+            }
+        }))
     }
 }
 

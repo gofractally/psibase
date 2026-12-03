@@ -525,7 +525,7 @@ fn funds_are_shown_from_the_plugin_and_everything_else_is_asked_for_there() {
     let held = |id: u32, symbol: &str, text: &str| api::Funds { token: api::Token { id, symbol: symbol.to_string(), precision: 4 }, held: 5, held_text: text.to_string(), block: 41 };
     let (frame, _) = reply(one(&asked, "funds"), &vec![held(2, "BTC", "4.9995 BTC"), held(3, "USD", "50,000 USD")]);
     let (screen, frame) = frame.unwrap();
-    assert!(screen.contains("what the exchange holds for you") && screen.contains("4.9995 BTC") && screen.contains("50,000 USD") && screen.contains("as of block 41"), "{screen}");
+    assert!(screen.contains("what @exchange holds for @alice") && screen.contains("4.9995 BTC") && screen.contains("50,000 USD") && screen.contains("as of block 41"), "{screen}");
     assert!(screen.contains("not in your wallet"), "{screen}");
     let keys = keys_of(&frame);
     assert!(["d", "w", "e", "l", "a", "x", "L", "P", "R"].iter().all(|key| keys.iter().any(|k| k == key)), "{keys:?}");
@@ -605,4 +605,86 @@ fn a_new_market_is_a_ticket_of_two_tokens_and_four_figures() {
     let (frame, _) = reply(one(&asked, "place"), &receipt(95));
     let screen = frame.unwrap().0;
     assert!(screen.contains("Create market: applied in block 95") && screen.contains("▸ 7      BTC/USD"), "{screen}");
+}
+
+fn history_row(id: &str, title: &str, role: &str, price: &str, paid: &str, received: &str) -> api::HistoryRow {
+    api::HistoryRow {
+        id: id.to_string(),
+        market: 7,
+        pair: "BTC/USD".to_string(),
+        title: title.to_string(),
+        role: role.to_string(),
+        trade: !role.is_empty(),
+        price: price.to_string(),
+        paid: paid.to_string(),
+        received: received.to_string(),
+        when: "2026-12-03 00:00:00".to_string(),
+        block: 77,
+        ..api::HistoryRow::default()
+    }
+}
+
+#[test]
+fn the_history_is_a_screen_of_funds_with_older_rows_and_a_new_row_comes_by_its_event() {
+    start("alice");
+    let (_, asked) = key("5");
+    let (frame, _) = reply(one(&asked, "funds"), &Vec::<api::Funds>::new());
+    let (_, frame) = frame.unwrap();
+    assert!(keys_of(&frame).iter().any(|k| k == "h"));
+    let (_, asked) = key("h");
+    let (market, page_asked) = psio::from_pssz::<(u64, psibase_client_plugin::Page)>(&one(&asked, "history").body).unwrap();
+    assert_eq!((market, page_asked.first, page_asked.after), (0, Some(50), None));
+    let rows = vec![history_row("900", "Sold", "taker", "65,000", "0.0003 BTC", "19.5 USD"), history_row("800", "Limit buy filled", "maker", "64,990", "", "0.0001 BTC")];
+    let (frame, asked) = reply(one(&asked, "history"), &page(rows, true, false));
+    assert!(asked.is_empty());
+    let (screen, frame) = frame.unwrap();
+    // Whose and where: names through the one helper, with their mark.
+    assert!(screen.contains("what @alice did at @exchange"), "{screen}");
+    assert!(screen.lines().any(|l| l.contains("2026-12-03 00:00:00") && l.contains("BTC/USD") && l.contains("Sold (taker)") && l.contains("65,000") && l.contains("77")), "{screen}");
+    assert!(screen.lines().any(|l| l.contains("paid 0.0003 BTC · received 19.5 USD")), "{screen}");
+    assert!(screen.lines().any(|l| l.contains("Limit buy filled (maker)")) && screen.lines().any(|l| l.trim() == "received 0.0001 BTC"), "{screen}");
+    assert!(keys_of(&frame).iter().any(|k| k == "o"), "older ones can be asked for");
+    // LIVE: a new row, whole, on top; the plugin is asked nothing.
+    client::request(view, PLUGIN, 0, "history_added", psio::to_pssz(&(history_row("", "Bought", "taker", "65,010", "13 USD", "0.0002 BTC"),)));
+    let (frame, asked) = sent();
+    assert!(asked.is_empty(), "{asked:?}");
+    let screen = frame.unwrap().0;
+    let at = |what: &str| screen.lines().position(|l| l.contains(what)).unwrap_or_else(|| panic!("no {what} in {screen}"));
+    assert!(at("Bought (taker)") < at("Sold (taker)"));
+    // Older: the rows after the last one's cursor, under those shown.
+    let (_, asked) = key("o");
+    let (_, page_asked) = psio::from_pssz::<(u64, psibase_client_plugin::Page)>(&one(&asked, "history").body).unwrap();
+    assert_eq!(page_asked.after.as_deref(), Some("c1"));
+    let (frame, _) = reply(one(&asked, "history"), &page(vec![history_row("700", "Limit buy placed", "", "64,990", "19.497 USD", "")], false, false));
+    let (screen, frame) = frame.unwrap();
+    assert!(screen.lines().position(|l| l.contains("Limit buy placed")).unwrap() > screen.lines().position(|l| l.contains("Limit buy filled")).unwrap(), "{screen}");
+    assert!(!keys_of(&frame).iter().any(|k| k == "o"), "the list was read to its end");
+    // Back to the funds.
+    let (frame, _) = key("h");
+    assert!(frame.unwrap().0.contains("Your trading balances"));
+}
+
+#[test]
+fn the_footer_says_whether_news_of_the_chain_is_arriving() {
+    let screen = start("alice");
+    assert!(screen.contains("no block heard of yet"), "{screen}");
+    let heard = |state: &str, head: u32, block: u32, live: bool| api::Liveness { head, block, quiet_ms: 0, heard: "21:40:05".to_string(), state: state.to_string(), live, stall_ms: 5_000, behind_blocks: 3 };
+    let told = |stalled: bool, answer: &api::Liveness| {
+        client::request(view, PLUGIN, 0, "head_changed", psio::to_pssz(&(answer.head, stalled)));
+        let (_, asked) = sent();
+        // The plugin is asked what it heard: the node is asked nothing.
+        assert_eq!(asked.iter().map(|e| e.method.as_str()).collect::<Vec<_>>(), ["liveness"]);
+        reply(one(&asked, "liveness"), answer).0.unwrap().0
+    };
+    let screen = told(false, &heard("fresh", 120, 120, true));
+    assert!(screen.contains("● head block 120 heard 21:40:05 UTC · data at block 120"), "{screen}");
+    let screen = told(false, &heard("behind", 127, 120, true));
+    assert!(screen.contains("▲ BEHIND: data at block 120, head 127"), "{screen}");
+    let screen = told(true, &heard("stalled", 127, 127, true));
+    assert!(screen.contains("✖ STALLED: no news for over 5 s (last block 127 heard 21:40:05 UTC): the chain or this connection stopped"), "{screen}");
+    let screen = told(true, &heard("stalled", 127, 127, false));
+    assert!(screen.contains("the stream ended; asking again"), "{screen}");
+    // News again: fresh by itself.
+    let screen = told(false, &heard("fresh", 128, 128, true));
+    assert!(screen.contains("● head block 128") && !screen.contains("STALLED"), "{screen}");
 }
