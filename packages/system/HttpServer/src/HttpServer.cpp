@@ -542,9 +542,11 @@ namespace SystemService
          {
             headers.push_back(
                 {"Access-Control-Allow-Origin", std::string{*req.getHeader("origin")}});
-            headers.push_back({"Access-Control-Allow-Credentials", "true"});
+            // No credentials: the page attaches the account's token itself.
+            // This host's cookie, sent from another origin's page, is not
+            // taken for the account (see `crossOrigin` in serve).
             headers.push_back({"Access-Control-Allow-Methods", "POST, OPTIONS"});
-            headers.push_back({"Access-Control-Allow-Headers", "content-type"});
+            headers.push_back({"Access-Control-Allow-Headers", "authorization, content-type"});
          }
          return HttpReply{.status      = status,
                           .contentType = std::string{type},

@@ -306,8 +306,12 @@ class TestSites(unittest.TestCase):
             a.install(['Apps'], sources=[dir])
         a.wait(new_block())
         transact = Transact(a)
-        alice = {'Cookie': '__Host-SESSION=' + transact.login('alice')}
-        bob = {'Cookie': '__Host-SESSION=' + transact.login('bob')}
+        # The supervisor's page attaches the token itself. This host's cookie,
+        # which a browser sends for any page that asks, is not the account speaking.
+        token = transact.login('alice')
+        alice = {'Authorization': 'Bearer ' + token}
+        bob = {'Authorization': 'Bearer ' + transact.login('bob')}
+        cookie = {'Cookie': '__Host-SESSION=' + token}
         sup = {'Origin': 'https://supervisor.%s' % a.hostname}
         name = lambda n: hashlib.sha256(('name %d' % n).encode()).hexdigest()
         b64 = lambda data: base64.b64encode(data).decode()
@@ -326,6 +330,8 @@ class TestSites(unittest.TestCase):
 
         # Nothing there; then written, read back, and only by its own account under its own app
         self.assertEqual(read([name(1), name(2)]), [None, None])
+        with ask('read', {'scope': 'app', 'names': [name(1)]}, who=cookie) as reply:
+            self.assertEqual(reply.status_code, 401, reply.text)
         self.assertEqual(write([{'name': name(1), 'value': b64(b'sealed one'), 'absent': True}]), 204)
         self.assertEqual(read([name(2), name(1)]), [None, b'sealed one'])
         self.assertEqual(read([name(1)], who=bob), [None])
