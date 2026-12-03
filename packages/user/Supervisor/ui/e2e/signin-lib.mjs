@@ -198,9 +198,12 @@ export const carryOn = async (p, name, { password, host = `${app}.${root}`, crea
     for (;;) {
         if (Date.now() > end) throw new Error(`did not reach ${host}; did: ${did.join(", ") || "nothing"}`);
         const at = new URL(page.url());
-        if (at.host === host && !(await visible(page, "#signin"))) {
+        // (The app's host also serves the entering page, which a visitor passes on the way in and
+        // out: gofractally/psibase#2380. That is not the app.)
+        const arrived = (u) => u.host === host && !u.pathname.startsWith("/common/enter");
+        if (arrived(at) && !(await visible(page, "#signin"))) {
             await page.waitForTimeout(400);
-            if (new URL(page.url()).host === host) return did;
+            if (arrived(new URL(page.url()))) return did;
         }
         if (await visible(page, "#fb-keep:not([hidden]) #fb-kept")) {
             // A passkey that gives no secret: its password, shown once.

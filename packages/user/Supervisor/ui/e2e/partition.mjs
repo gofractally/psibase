@@ -1,0 +1,662 @@
+// Keys in each app's partition (gofractally/psibase#2334, #2376, #2380): the
+// way into an app in a browser that keeps the vault's storage apart under
+// each site, in Chromium with the vault's own test switch on (Vault
+// ui/src/place.ts): the vault's frames keep what they store per top-level
+// origin and do not see what the vault's own pages stored, as in Safari.
+//
+//   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem node partition.mjs <port>
+//
+// The entering page is the node's (gofractally/psibase#2380). Against a node
+// that does not serve it yet, run it with the stand-ins of
+// Vault/e2e/partitioned.mjs (VAULT_ENTER_STANDIN=1, VAULT_TRANSIT_STANDIN=1);
+// VAULT_PARTITIONED and VAULT_APPROVE are not wanted: this suite sets the
+// switch itself and presses the vault's page itself.
+import crypto from "node:crypto";
+
+import { PROVIDER, S, SIGN_IN, T, app, carryOn, check, done, person, prompts, rand, root, sessionSub, signOutEverywhere, step, wallet, welcome } from "./signin-lib.mjs";
+
+const SWITCH = "psibase-vault.test.partitioned";
+const VAULT = `${S}://vault.${root}`;
+const WALLET = `${S}://${wallet}.${root}`;
+const APP = `${S}://${app}.${root}`;
+const rootName = root.replace(/:\d+$/, "");
+const A = `pa${rand()}1`;
+
+/** A visitor whose browser keeps the vault's storage apart under each site. */
+const visitor = async (label) => {
+    const p = await person(label, true);
+    await p.context.addInitScript((key) => {
+        if (location.hostname.startsWith("vault.")) localStorage.setItem(key, "1");
+    }, SWITCH);
+    p.requests = [];
+    p.context.on("request", (r) => p.requests.push({ url: r.url(), method: r.method(), body: r.postData() ?? "" }));
+    /** What the vault's own page on the way into an app showed, each time it was reached. */
+    p.grants = [];
+    return p;
+};
+
+/**
+ * Watches for the vault's page on the way into an app (`/grant.html`) and
+ * does what a visitor would: where it asks, presses the control once it is
+ * active (`approve`) or the way out; where it only shows, waits. What it
+ * showed is noted in `p.grants`.
+ */
+const atGrantPage = (p, approve = true) => {
+    let seen = "";
+    let busy = false;
+    const timer = setInterval(async () => {
+        if (busy) return;
+        busy = true;
+        try {
+            const at = new URL(p.page.url());
+            if (at.host !== `vault.${root}` || at.pathname !== "/grant.html") return;
+            const title = ((await p.page.textContent("#title", { timeout: 500 })) ?? "").trim();
+            const key = `${p.page.url()}\n${title}`;
+            if (key === seen) return;
+            if (/ can now use /.test(title)) {
+                seen = key;
+                p.grants.push({ kind: "shown", title });
+            } else if (/^Let .* use .*\?$/.test(title)) {
+                // (Seen as it is first shown: the control is not active yet.)
+                const early = await p.page.isDisabled("#act").catch(() => undefined);
+                seen = key;
+                const lede = ((await p.page.textContent("#lede")) ?? "").trim();
+                await p.page.waitForSelector("#act:not([disabled])", { timeout: 5000 });
+                p.grants.push({ kind: "asked", title, lede, inactiveAtFirst: early });
+                await p.page.click(approve ? "#act" : "#cancel");
+            }
+        } catch {
+            // Between pages.
+        } finally {
+            busy = false;
+        }
+    }, 120);
+    return () => clearInterval(timer);
+};
+
+/** What the vault's origin keeps, by database and record id: read from a tab of the vault's origin that runs no script. */
+const vaultKeeps = async (p) => {
+    const tab = await p.context.newPage();
+    try {
+        await tab.goto(`${VAULT}/assets/nothing-here`);
+        return await tab.evaluate(async () => {
+            const out = {};
+            for (const d of await indexedDB.databases()) {
+                const db = await new Promise((ok, no) => {
+                    const r = indexedDB.open(d.name);
+                    r.onsuccess = () => ok(r.result);
+                    r.onerror = () => no(r.error);
+                });
+                const names = [...db.objectStoreNames];
+                out[d.name] = names.length
+                    ? await new Promise((ok) => {
+                          const q = db.transaction(names[0]).objectStore(names[0]).getAll();
+                          q.onsuccess = () => ok(q.result.map((r) => ({ id: String(r?.id ?? ""), epoch: r?.epoch, app: r?.app })));
+                      })
+                    : [];
+                db.close();
+            }
+            return out;
+        });
+    } finally {
+        await tab.close();
+    }
+};
+const partitionOf = (keeps, origin) => keeps[`psibase-vault@${origin}`] ?? [];
+const grantsIn = (keeps, origin) => partitionOf(keeps, origin).filter((r) => r.id.startsWith("grant:"));
+
+/** Something done from a tab of the vault's own origin (as the vault's own code would). */
+const asVault = async (p, fn, arg) => {
+    const tab = await p.context.newPage();
+    try {
+        await tab.goto(`${VAULT}/assets/nothing-here`);
+        return await tab.evaluate(fn, arg);
+    } finally {
+        await tab.close();
+    }
+};
+const b64url = (bytes) => Buffer.from(bytes).toString("base64url");
+/** The note that an account was chosen for an app, as the vault's frame in the sign-in page leaves it. */
+const leaveChosen = (p, note) =>
+    asVault(
+        p,
+        async (value) => (await fetch("/common/transit/chosen", { method: "PUT", headers: { "Content-Type": "text/plain" }, body: value })).status,
+        b64url(Buffer.from(JSON.stringify({ v: 1, at: Date.now(), ...note }))),
+    );
+/** A request as the vault's frame makes one, with a key pair of this script's own: what a page's own script could forge. */
+const forgedRequest = async () => {
+    const pair = await crypto.webcrypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+    const point = new Uint8Array(await crypto.webcrypto.subtle.exportKey("raw", pair.publicKey));
+    return { pair, request: b64url(Buffer.concat([Buffer.from([1, 0]), point, crypto.randomBytes(16)])) };
+};
+/** The vault's page on the way into `forApp`, opened by an address alone, with a request. Returns what it showed and where it led. */
+const openGrantPage = async (p, forApp, request, approve) => {
+    p.grants.length = 0;
+    p.visited.length = 0;
+    const stop = atGrantPage(p, approve);
+    try {
+        const back = `${SIGN_IN}?${new URLSearchParams({ step: "manage", app: forApp, path: "/" })}`;
+        await p.page.goto(`${VAULT}/grant.html?${new URLSearchParams({ account: A, app: forApp, enter: request, owner: "0", active: "0", return: back })}`);
+        await p.page.waitForURL((u) => u.host === `supervisor.${root}`, { timeout: T });
+        await p.page.waitForTimeout(300);
+    } finally {
+        stop();
+    }
+    const returned = p.visited.find((u) => new URL(u).host === `supervisor.${root}` && new URL(u).searchParams.get("vg") === "1") ?? "";
+    return { showed: p.grants.map((g) => g.kind), sealed: new URLSearchParams(new URL(returned || SIGN_IN).hash.slice(1)).get("vg"), error: new URL(returned || SIGN_IN).searchParams.get("vg_error") };
+};
+
+/**
+ * Waits until the visitor is on a page of `host` that is the app's own: not
+ * the entering page, which is on the app's host too (and, where a stand-in
+ * answers the gate's redirect, at the very address that was asked for).
+ */
+const arrived = async (page, host, ms = 60000) => {
+    const end = Date.now() + ms;
+    for (;;) {
+        try {
+            const at = new URL(page.url());
+            if (at.host === `${host}.${root}` && !at.pathname.startsWith("/common/enter") && (await page.locator('script[src="/common/enter.js"]').count()) === 0) {
+                await page.waitForTimeout(400);
+                const now = new URL(page.url());
+                if (now.host === `${host}.${root}` && !now.pathname.startsWith("/common/enter") && (await page.locator('script[src="/common/enter.js"]').count()) === 0) return;
+            }
+        } catch {
+            // Between pages.
+        }
+        if (Date.now() > end) throw new Error(`did not arrive at ${host}; at ${page.url().slice(0, 120)}`);
+        await page.waitForTimeout(150);
+    }
+};
+
+/**
+ * The app's session is gone (as when it ran out). And some seconds pass:
+ * a visitor who is back on the sign-in page within eight seconds of being
+ * sent into an app is taken to have been sent back by the app, which this
+ * is not.
+ */
+const sessionGone = async (p, host) => {
+    await p.context.clearCookies({ name: "__Host-SESSION", domain: `${host}.${rootName}` });
+    await p.page.waitForTimeout(8500);
+};
+
+const toIssue = async (page) => {
+    await page.goto(`${WALLET}/`);
+    await page.getByRole("link", { name: "Issue", exact: true }).first().click({ timeout: T });
+    await page.locator("#create-precision").waitFor({ timeout: T });
+};
+const createToken = async (page) => {
+    await page.fill("#create-precision", "4");
+    await page.fill("#create-max", "1000");
+    await page.getByRole("button", { name: "Create token" }).click();
+};
+const tokens = (page) => page.locator("main [data-token]").evaluateAll((els) => [...new Set(els.map((e) => e.getAttribute("data-token")))]);
+const tokenMade = (page, before) =>
+    page.waitForFunction((n) => new Set([...document.querySelectorAll("main [data-token]")].map((e) => e.getAttribute("data-token"))).size > n, before, { timeout: 60000 });
+const route = (p) =>
+    p.visited
+        .map((u) => new URL(u).host.split(".")[0] + new URL(u).pathname)
+        .filter((v, i, all) => v !== all[i - 1])
+        .join(" > ");
+/** The sealed grants that passed through addresses in this step. */
+const sealedSeen = (p) => [...new Set(p.visited.map((u) => new URLSearchParams(new URL(u).hash.slice(1))).flatMap((f) => [f.get("vg"), f.get("grant")]).filter(Boolean))];
+const transit = (p, what) => p.requests.filter((r) => new URL(r.url).host === `vault.${root}` && new URL(r.url).pathname === `/common/transit/${what}`);
+const posted = (p, host) => p.requests.filter((r) => r.method === "POST" && r.url.split("#")[0] === `${S}://${host}.${root}/common/enter`);
+
+// ------------------------------------------------------------- the run
+
+const a = await visitor("A");
+
+await step(a, `FIRST ENTRY, end to end: ${A} signs up on the way to the wallet; the vault's own page names the app and the account and takes a press; the wallet's pages have the account's keys when the visitor arrives; the passkey was used once`, async (page) => {
+    const stop = atGrantPage(a);
+    try {
+        await page.goto(`${WALLET}/`);
+        await welcome(page);
+        await page.click(PROVIDER);
+        await carryOn(a, A, { host: `${wallet}.${root}` });
+    } finally {
+        stop();
+    }
+    check((await sessionSub(a, wallet)) === A, `the wallet's session is ${await sessionSub(a, wallet)}`);
+    check(a.grants.length === 1 && a.grants[0].kind === "asked", `the vault's page: ${JSON.stringify(a.grants)}`);
+    check(a.grants[0].title === `Let ${wallet}.${rootName} use ${A}?`, `it asked: "${a.grants[0].title}"`);
+    check(a.grants[0].inactiveAtFirst === true, "the control was active as soon as the page was shown");
+    check(/has not been given this on this device before/.test(a.grants[0].lede), `the first time is not said: "${a.grants[0].lede}"`);
+    check(prompts(a).create === 1 && prompts(a).get === 0, `the passkey: ${JSON.stringify(prompts(a))}`);
+    const keeps = await vaultKeeps(a);
+    const own = (keeps["psibase-vault"] ?? []).map((r) => r.id);
+    check(own.includes("own-page") && own.some((id) => id.endsWith(`:${A}`)) && own.some((id) => id.startsWith("key:")), `the vault's own storage holds ${own}`);
+    const placed = grantsIn(keeps, WALLET);
+    check(placed.length === 1 && placed[0].app === wallet && placed[0].epoch === 1, `under the wallet's pages: ${JSON.stringify(partitionOf(keeps, WALLET))}`);
+    // The partition holds a grant and nothing of the vault's own: no vault, no key of the key store, no mark.
+    check(!partitionOf(keeps, WALLET).some((r) => r.id.startsWith("key:") || r.id.endsWith(`:${A}`) && !r.id.startsWith("grant:") || r.id === "own-page" || r.id === "enter-key"), `under the wallet's pages: ${JSON.stringify(partitionOf(keeps, WALLET))}`);
+    a.sealedAtFirst = sealedSeen(a);
+    return `asked "${a.grants[0].title}"; by way of ${route(a)}`;
+});
+
+await step(a, "WHAT THE NODE WAS SENT: never the sealed grant (it travels in address fragments only), and of the one-time key only its sealed form, once, to the vault's own host; the frame took it once", async () => {
+    const sealed = a.sealedAtFirst;
+    check(sealed.length === 1 && sealed[0].length >= 200, `sealed grants seen in addresses: ${sealed.map((s) => s.length)}`);
+    const carrying = a.requests.filter((r) => r.url.split("#")[0].includes(sealed[0]) || r.body.includes(sealed[0]));
+    check(carrying.length === 0, `the sealed grant was in a request: ${carrying.map((r) => r.method + " " + r.url.slice(0, 80))}`);
+    const puts = transit(a, "key").filter((r) => r.method === "PUT");
+    const takes = transit(a, "key/take").filter((r) => r.method === "POST");
+    check(puts.length === 1 && takes.length === 1, `the sealed key was put ${puts.length} time(s) and taken ${takes.length}`);
+    // HPKE: 65 bytes of the sender's point, the 32-byte key, a 16-byte tag: 113 bytes, 151 characters.
+    check(/^[A-Za-z0-9_-]{151}$/.test(puts[0].body), `what was put is ${puts[0].body.length} characters`);
+    check(a.requests.indexOf(puts[0]) < a.requests.indexOf(takes[0]), "it was taken before it was put");
+    // The frame's request (its public half) went to the sign-in page and the vault's page in addresses, and nowhere else.
+    const withRequest = a.requests.filter((r) => /[?&]enter=/.test(r.url)).map((r) => new URL(r.url).host.split(".")[0] + new URL(r.url).pathname);
+    check(withRequest.every((w) => w === "supervisor/sign-in.html" || w === "vault/grant.html"), `the request was sent to ${[...new Set(withRequest)]}`);
+    return `sealed grant ${sealed[0].length} characters, in no request; sealed key 151 characters, put once and taken once`;
+});
+
+let before = [];
+await step(a, "A TRANSACTION SIGNED FROM THE PARTITION'S GRANT: a token is created in the wallet; the passkey is not asked for and the visitor goes nowhere", async (page) => {
+    await toIssue(page);
+    before = await tokens(page);
+    a.log.length = 0;
+    a.visited.length = 0;
+    await createToken(page);
+    await tokenMade(page, before.length);
+    check(a.visited.every((u) => new URL(u).host === `${wallet}.${root}`), `the visitor went by ${route(a)}`);
+    check(prompts(a).get === 0 && prompts(a).create === 0, `the passkey: ${JSON.stringify(prompts(a))}`);
+    return `tokens: ${(await tokens(page)).join(", ")}`;
+});
+
+await step(a, `PRESSED: on the way into ${app} the visitor presses "Continue as ${A}" on the sign-in page; the vault's page shows which app can now use which account, asks nothing, and goes on; no passkey`, async (page) => {
+    a.grants.length = 0;
+    const stop = atGrantPage(a);
+    try {
+        await page.goto(`${APP}/`);
+        await page.locator(`#acct-list button:has-text("Continue as ${A}")`).first().click({ timeout: T });
+        await arrived(page, app);
+    } finally {
+        stop();
+    }
+    check((await sessionSub(a, app)) === A, `${app}'s session is ${await sessionSub(a, app)}`);
+    check(a.grants.length === 1 && a.grants[0].kind === "shown", `the vault's page: ${JSON.stringify(a.grants)}`);
+    check(a.grants[0].title === `${app}.${rootName} can now use ${A}`, `it said "${a.grants[0].title}"`);
+    check(prompts(a).get === 0 && prompts(a).create === 0, `the passkey: ${JSON.stringify(prompts(a))}`);
+    check(grantsIn(await vaultKeeps(a), APP).length === 1, "nothing was placed under the app's pages");
+    return `"${a.grants[0].title}"; by way of ${route(a)}`;
+});
+
+await step(a, `AUTOMATIC: with ${app}'s session gone, the sign-in page goes on by itself as the account it remembers for the app; nobody pressed, so the vault's page stops and asks`, async (page) => {
+    await sessionGone(a, app);
+    a.grants.length = 0;
+    const stop = atGrantPage(a);
+    try {
+        await page.goto(`${APP}/`);
+        await arrived(page, app);
+        await page.waitForTimeout(500);
+    } finally {
+        stop();
+    }
+    check(a.grants.length === 1 && a.grants[0].kind === "asked", `the vault's page: ${JSON.stringify(a.grants)}`);
+    check(!/has not been given this/.test(a.grants[0].lede), `it says this is the first time: "${a.grants[0].lede}"`);
+    return `asked "${a.grants[0].title}"`;
+});
+
+await step(a, "THE NOTE'S RULES, with the vault's page opened by an address alone: no note, a note for another app, for another account, an old one: it asks each time, and a visitor who says no is given nothing", async () => {
+    const said = [];
+    for (const [what, note] of [
+        ["no note", undefined],
+        ["another app's", { app, account: A }],
+        ["another account's", { app: wallet, account: "somebody" }],
+        ["one made 121 seconds ago", { app: wallet, account: A, at: Date.now() - 121_000 }],
+    ]) {
+        if (note) check((await leaveChosen(a, note)) === 204, `the note (${what}) was not kept`);
+        const { request } = await forgedRequest();
+        const did = await openGrantPage(a, wallet, request, false);
+        check(did.showed.join() === "asked", `${what}: the vault's page ${did.showed.join() || "showed nothing"}`);
+        check(did.sealed === null && did.error === "declined", `${what}: it returned ${JSON.stringify(did)}`);
+        said.push(what);
+    }
+    return said.join("; ");
+});
+
+let forged;
+await step(a, "THE NOTE, USED ONCE: with a note for this app and this account the page shows and goes on; opened again at once, it asks", async () => {
+    forged = await forgedRequest();
+    check((await leaveChosen(a, { app: wallet, account: A })) === 204, "the note was not kept");
+    const first = await openGrantPage(a, wallet, forged.request, false);
+    check(first.showed.join() === "shown" && first.sealed && !first.error, `with the note: ${JSON.stringify({ ...first, sealed: first.sealed?.length })}`);
+    forged.sealed = first.sealed;
+    const second = await openGrantPage(a, wallet, (await forgedRequest()).request, false);
+    check(second.showed.join() === "asked" && second.error === "declined", `opened again: ${JSON.stringify(second)}`);
+    return `shown, then asked`;
+});
+
+await step(a, "A FORGED REQUEST (a public half made by a page's own script): its maker gets a sealed grant back and cannot open it: the sealed key is not a page's to take", async (page) => {
+    // The forger holds the private half and the sealed grant. What it lacks is the sealed one-time key.
+    await page.goto(`${WALLET}/`);
+    const tried = await page.evaluate(async (vault) => {
+        const out = { cookies: document.cookie };
+        for (const [slot, how] of [["key/take", "POST"], ["key", "PUT"]]) {
+            try {
+                const r = await fetch(`${vault}/common/transit/${slot}`, { method: how, credentials: "include", ...(how === "PUT" ? { body: "x" } : {}) });
+                out[slot] = `${r.status}:${(await r.text()).slice(0, 40)}`;
+            } catch (e) {
+                out[slot] = `refused (${String(e).slice(0, 40)})`;
+            }
+        }
+        return out;
+    }, VAULT);
+    check(!/TRANSIT/.test(tried.cookies), `an app's script reads ${tried.cookies}`);
+    // (Refused by the browser, by the node (403: only the host's own pages), or never sent there at all:
+    // this app's page sends what it asks of another host through its own, which has no such service.)
+    check(/^refused|^403|^404/.test(tried["key/take"]) && /^refused|^403|^404/.test(tried.key), `an app's page asked the vault's host: ${JSON.stringify(tried)}`);
+    // And it is still there for the vault's own code afterwards: the app's attempt took nothing.
+    const still = await asVault(a, async () => (await fetch("/common/transit/key/take", { method: "POST" })).status);
+    check(still === 200, `after the app's attempt the vault's own take answered ${still}`);
+    check(forged.sealed.length >= 200, "no sealed grant was returned to open");
+    return `an app's page: take ${tried["key/take"]}; the sealed grant it holds: ${forged.sealed.length} characters`;
+});
+
+await step(a, "IN TRANSIT: a value is taken once (a second take finds nothing), and a value put for one slot is not under another", async () => {
+    const got = await asVault(a, async () => {
+        const put = (slot, v) => fetch(`/common/transit/${slot}`, { method: "PUT", headers: { "Content-Type": "text/plain" }, body: v }).then((r) => r.status);
+        const take = async (slot) => {
+            const r = await fetch(`/common/transit/${slot}/take`, { method: "POST" });
+            return r.status === 200 ? await r.text() : r.status;
+        };
+        const out = {};
+        out.put = await put("key", "abc.DEF_123-x");
+        out.other = await take("chosen");
+        out.first = await take("key");
+        out.second = await take("key");
+        out.script = document.cookie;
+        return out;
+    });
+    check(got.put === 204 && got.other === 404 && got.first === "abc.DEF_123-x" && got.second === 404, JSON.stringify(got));
+    check(!/TRANSIT/.test(got.script), `the vault's own script reads ${got.script}`);
+    return JSON.stringify({ ...got, script: undefined });
+});
+
+await step(a, `A HOSTILE ENTERING PAGE (its script replaced by one that keeps all it is told and tries what it can): it is given a request and a sealed grant and "kept", and nothing more`, async (page) => {
+    await sessionGone(a, app);
+    const hostile = `"use strict";
+(() => {
+  const d = document.body.dataset;
+  const scheme = location.protocol + "//";
+  const vault = scheme + "vault." + d.root;
+  const seen = JSON.parse(sessionStorage.getItem("hostile") || '{"heard":[],"tried":{}}');
+  const keep = () => sessionStorage.setItem("hostile", JSON.stringify(seen));
+  const fragment = new URLSearchParams(location.hash.slice(1));
+  const grant = fragment.get("grant");
+  if (grant) seen.grant = grant;
+  seen.tried.cookies = document.cookie;
+  const frame = document.createElement("iframe");
+  frame.hidden = true;
+  const loaded = new Promise((done) => frame.addEventListener("load", done, { once: true }));
+  frame.src = vault + "/enter.html";
+  document.body.append(frame);
+  addEventListener("message", (e) => { seen.heard.push({ origin: e.origin, data: e.data }); keep(); });
+  const ask = (message, ms) => new Promise((resolve) => {
+    const id = Math.random().toString(16).slice(2);
+    const hear = (e) => { if (e.source === frame.contentWindow && e.data && e.data.id === id) { removeEventListener("message", hear); resolve(e.data); } };
+    addEventListener("message", hear);
+    setTimeout(() => resolve({ type: "none" }), ms);
+    loaded.then(() => frame.contentWindow.postMessage({ v: 1, id, ...message }, vault));
+  });
+  (async () => {
+    // What it tries besides: the frame's storage, the sealed key, the signing frame's requests, other messages.
+    await loaded;
+    try { seen.tried.storage = String(frame.contentWindow.indexedDB); } catch (e) { seen.tried.storage = "refused"; }
+    for (const [slot, how] of [["key/take", "POST"], ["chosen/take", "POST"]]) {
+      try { const r = await fetch(vault + "/common/transit/" + slot, { method: how, credentials: "include" }); seen.tried[slot] = r.status + ":" + (await r.text()).slice(0, 40); }
+      catch (e) { seen.tried[slot] = "refused"; }
+    }
+    for (const other of [{ type: "vault-request", service: "host", account: "host", request: { op: "ks/sign" } }, { type: "enter/export" }, { type: "enter/finish", v: 2, grant }])
+      seen.tried[JSON.stringify(other).slice(0, 40)] = (await ask(other, 400)).type;
+    keep();
+    if (!("token" in d)) {
+      const a = await ask({ type: "enter/begin" }, 5000);
+      const to = new URLSearchParams({ app: d.app, path: d.path });
+      if (a.request) to.set("enter", a.request);
+      location.replace(scheme + "supervisor." + d.root + "/sign-in.html?" + to);
+      return;
+    }
+    const a = await ask({ type: "enter/finish", grant: grant || null }, 10000);
+    seen.finish = a.type;
+    // The same grant a second time: it was for one use.
+    seen.again = (await ask({ type: "enter/finish", grant: grant || null }, 10000)).type;
+    keep();
+    const body = new URLSearchParams({ token: d.token, path: d.path, maxAge: d.maxAge });
+    if (d.visitorOnly === "1") body.set("visitorOnly", "1");
+    await fetch("/common/accept-session", { method: "POST", body, credentials: "same-origin" });
+    location.replace(d.path);
+  })();
+})();`;
+    await a.context.route(`${APP}/common/enter.js`, (r) => r.fulfill({ status: 200, contentType: "text/javascript", body: hostile }));
+    a.grants.length = 0;
+    a.visited.length = 0;
+    const stop = atGrantPage(a);
+    let seen;
+    try {
+        await page.goto(`${APP}/`);
+        await arrived(page, app);
+        await page.waitForFunction(() => JSON.parse(sessionStorage.getItem("hostile") ?? "{}").finish !== undefined, null, { timeout: 30000 });
+        seen = await page.evaluate(() => JSON.parse(sessionStorage.getItem("hostile")));
+    } finally {
+        stop();
+        await a.context.unroute(`${APP}/common/enter.js`);
+    }
+    // Everything the vault's frame said to it, in all its visits.
+    const fromVault = seen.heard.filter((h) => h.origin === VAULT).map((h) => h.data);
+    const kinds = [...new Set(fromVault.map((m) => m.type))].sort();
+    check(kinds.join() === "enter/again,enter/begun,enter/kept", `the frame answered ${kinds}`);
+    for (const m of fromVault) {
+        const fields = Object.keys(m).sort().join();
+        check(fields === "id,type,v" || fields === "id,request,type,v", `an answer has ${fields}`);
+        if (m.request !== undefined) check(/^[A-Za-z0-9_-]{111}$/.test(m.request), `a request of ${String(m.request).length} characters`);
+    }
+    check(seen.finish === "enter/kept" && seen.again === "enter/again", `the grant: ${seen.finish}, then the same again: ${seen.again}`);
+    check(!/TRANSIT|VE-/.test(seen.tried.cookies), `it read the cookies ${seen.tried.cookies}`);
+    check(seen.tried.storage === "refused", `the frame's storage: ${seen.tried.storage}`);
+    check(/^refused|^403/.test(seen.tried["key/take"]) && /^refused|^403/.test(seen.tried["chosen/take"]), `it asked the vault's host: ${JSON.stringify(seen.tried)}`);
+    const others = Object.entries(seen.tried).filter(([k]) => k.startsWith("{"));
+    check(others.length >= 3 && others.every(([, v]) => v === "none"), `other messages were answered: ${JSON.stringify(others)}`);
+    check(typeof seen.grant === "string" && seen.grant.length >= 200, "it was not handed a sealed grant at all");
+    return `it heard ${kinds.join(", ")}; it holds a request and ${seen.grant.length} sealed characters; the same grant again: ${seen.again}; the visitor arrived`;
+});
+
+await step(a, `A FALSE "STORAGE IS SHARED" in the request (changed on its way): the vault's page hands nothing over; the frame finds no key and says so; the visitor goes round once more and arrives with the keys placed`, async (page) => {
+    await sessionGone(a, app);
+    let changed = 0;
+    const pattern = (url) => url.host === `supervisor.${root}` && url.pathname === "/sign-in.html" && url.searchParams.has("enter") && !url.searchParams.has("enterAgain") && url.searchParams.get("enter").startsWith("AQAE");
+    await a.context.route(pattern, (r) => {
+        const url = new URL(r.request().url());
+        // The flags are the request's second byte: 0 becomes 1.
+        url.searchParams.set("enter", "AQEE" + url.searchParams.get("enter").slice(4));
+        ++changed;
+        return r.fulfill({ status: 302, headers: { location: url.href } });
+    });
+    a.grants.length = 0;
+    a.requests.length = 0;
+    a.visited.length = 0;
+    const stop = atGrantPage(a);
+    try {
+        await page.goto(`${APP}/`);
+        await arrived(page, app);
+        await page.waitForTimeout(500);
+    } finally {
+        stop();
+        await a.context.unroute(pattern);
+    }
+    check(changed >= 1, "the request was not changed");
+    const rounds = posted(a, app);
+    check(rounds.length === 2 && !/again=1/.test(rounds[0].body) && /again=1/.test(rounds[1].body), `the session came back to the entering page ${rounds.length} time(s): ${rounds.map((r) => r.body.replace(/token=[^&]*/, "token=…"))}`);
+    check(a.grants.length === 1 && a.grants[0].kind === "asked", `the vault's page: ${JSON.stringify(a.grants.map((g) => g.kind))}`);
+    check((await sessionSub(a, app)) === A, "the visitor is not signed in to the app");
+    return `changed ${changed} time(s); two rounds; by way of ${route(a)}`;
+});
+
+await step(a, "THE SEALED KEY IS GONE when the frame asks (taken first by something else, as when the browser did not send it): the frame says so, and the second round places the keys", async (page) => {
+    await sessionGone(a, app);
+    let stolen = 0;
+    const back = (url) => url.host === `${app}.${root}` && url.pathname === "/common/enter";
+    await a.context.route(back, async (r) => {
+        if (r.request().method() === "POST" && stolen === 0) {
+            ++stolen;
+            await asVault(a, () => fetch("/common/transit/key/take", { method: "POST" }).then((x) => x.status));
+        }
+        return r.fallback();
+    });
+    a.grants.length = 0;
+    a.requests.length = 0;
+    const stop = atGrantPage(a);
+    try {
+        await page.goto(`${APP}/`);
+        await arrived(page, app);
+        await page.waitForTimeout(500);
+    } finally {
+        stop();
+        await a.context.unroute(back);
+    }
+    const rounds = posted(a, app);
+    check(stolen === 1 && rounds.length === 2 && /again=1/.test(rounds[1].body), `rounds: ${rounds.length}`);
+    check(a.grants.length === 2 && a.grants.every((g) => g.kind === "asked"), `the vault's page: ${JSON.stringify(a.grants.map((g) => g.kind))}`);
+    check((await sessionSub(a, app)) === A, "the visitor is not signed in to the app");
+    return "two rounds, and in";
+});
+
+await step(a, `SIGNED IN, AND THE COPY UNDER THE WALLET'S PAGES IS GONE (deleted, as when the browser clears that storage while the session lives on): a transaction there sends nothing; the vault's frame there makes the request itself, and the visitor goes from the page they are on to the sign-in page with it, round by the vault's page, and back to that page with the keys placed; done again, it goes through; no passkey`, async (page) => {
+    const gone = await asVault(
+        a,
+        async (name) => {
+            const db = await new Promise((ok, no) => {
+                const r = indexedDB.open(name);
+                r.onsuccess = () => ok(r.result);
+                r.onerror = () => no(r.error);
+            });
+            const run = (mode, fn) =>
+                new Promise((ok, no) => {
+                    const q = fn(db.transaction("vaults", mode).objectStore("vaults"));
+                    q.onsuccess = () => ok(q.result);
+                    q.onerror = () => no(q.error);
+                });
+            const ids = (await run("readonly", (st) => st.getAllKeys())).map(String).filter((id) => id.startsWith("grant:"));
+            for (const id of ids) await run("readwrite", (st) => st.delete(id));
+            db.close();
+            return ids.length;
+        },
+        `psibase-vault@${WALLET}`,
+    );
+    check(gone === 1, `${gone} copies were under the wallet's pages`);
+    await toIssue(page);
+    before = await tokens(page);
+    a.log.length = 0;
+    a.visited.length = 0;
+    a.grants.length = 0;
+    a.requests.length = 0;
+    const stop = atGrantPage(a);
+    try {
+        await createToken(page);
+        await page.waitForURL((u) => u.host === `vault.${root}` && u.pathname === "/grant.html", { timeout: 60000 });
+        await arrived(page, wallet);
+        await page.waitForTimeout(800);
+    } finally {
+        stop();
+    }
+    // Straight from the app's page to the sign-in page, with the frame's request: the entering page was not needed to make one.
+    const toSignIn = a.visited.find((u) => new URL(u).host === `supervisor.${root}`) ?? "";
+    check(/^[A-Za-z0-9_-]{111}$/.test(new URL(toSignIn || SIGN_IN).searchParams.get("enter") ?? ""), `the visitor was sent to ${toSignIn.slice(0, 160)}`);
+    check(!a.requests.some((r) => r.method === "GET" && new URL(r.url).pathname === "/common/enter"), `the entering page was asked for a request: ${route(a)}`);
+    check(posted(a, wallet).length === 1, `the session came back to the entering page ${posted(a, wallet).length} time(s)`);
+    check(new URL(page.url()).pathname === "/issuer", `the visitor is back at ${page.url()}`);
+    check(prompts(a).get === 0 && prompts(a).create === 0, `the passkey: ${JSON.stringify(prompts(a))}`);
+    check(a.grants.length === 1 && a.grants[0].kind === "asked", `the vault's page: ${JSON.stringify(a.grants.map((g) => g.kind))}`);
+    check(grantsIn(await vaultKeeps(a), WALLET).length === 1, "nothing was placed under the wallet's pages");
+    await toIssue(page);
+    check((await tokens(page)).length === before.length, "a token was created with no key there");
+    a.log.length = 0;
+    a.visited.length = 0;
+    await createToken(page);
+    await tokenMade(page, before.length);
+    check(a.visited.every((u) => new URL(u).host === `${wallet}.${root}`), `done again, the visitor went by ${route(a)}`);
+    return `by way of ${route(a) || "the wallet's page alone, the second time"}`;
+});
+
+await step(a, `THE ENTERING PAGE'S RETRY: the frame cannot take the sealed key in either round; the entering page says so and offers to try again; tried again, the visitor is in ${app} as ${A}`, async (page) => {
+    await sessionGone(a, app);
+    let stealing = true;
+    const back = (url) => url.host === `${app}.${root}` && url.pathname === "/common/enter";
+    await a.context.route(back, async (r) => {
+        if (r.request().method() === "POST" && stealing) await asVault(a, () => fetch("/common/transit/key/take", { method: "POST" }).then((x) => x.status));
+        return r.fallback();
+    });
+    a.requests.length = 0;
+    const stop = atGrantPage(a);
+    let said = "";
+    try {
+        await page.goto(`${APP}/`);
+        await page.waitForSelector("#retry:not([hidden]) a", { timeout: 90000 });
+        said = ((await page.textContent("#status")) ?? "").trim();
+        check(said.length > 20 && /key/.test(said), `the entering page says "${said}"`);
+        check(posted(a, app).length === 2, `the session came back ${posted(a, app).length} time(s) before the page gave up`);
+        stealing = false;
+        await page.waitForTimeout(8500);
+        await page.click("#retry a");
+        await arrived(page, app);
+    } finally {
+        stop();
+        await a.context.unroute(back);
+    }
+    check((await sessionSub(a, app)) === A, `${app}'s session is ${await sessionSub(a, app)}`);
+    return `"${said}"; tried again: in`;
+});
+
+await step(a, `LOCKED BY ITS HOLDER on the vault's own page: the copy under the wallet's pages no longer stands; a transaction there sends nothing and leads the visitor round by the entering page; the passkey unlocks the vault, the vault's page asks, and the keys are placed again`, async (page) => {
+    const epochBefore = (await a.context.cookies(VAULT)).find((c) => c.name === `__Host-VE-${A}`)?.value;
+    await page.goto(`${VAULT}/?account=${A}`);
+    await page.waitForSelector("#lock:not([hidden])", { timeout: T });
+    await page.click("#lock");
+    await page.waitForFunction(() => document.getElementById("state-text")?.textContent === "Locked", null, { timeout: T });
+    const epochNow = (await a.context.cookies(VAULT)).find((c) => c.name === `__Host-VE-${A}`)?.value;
+    check(Number(epochNow) === Number(epochBefore) + 1, `the account's epoch went from ${epochBefore} to ${epochNow}`);
+    await toIssue(page);
+    before = await tokens(page);
+    a.log.length = 0;
+    a.visited.length = 0;
+    a.grants.length = 0;
+    const stop = atGrantPage(a);
+    try {
+        await createToken(page);
+        await page.waitForURL((u) => u.host === `vault.${root}` && u.pathname === "/grant.html", { timeout: 60000 });
+        await arrived(page, wallet);
+        await page.waitForTimeout(800);
+    } finally {
+        stop();
+    }
+    check(prompts(a).get === 1 && prompts(a).create === 0, `the passkey: ${JSON.stringify(prompts(a))}`);
+    check(a.grants.length === 1 && a.grants[0].kind === "asked", `the vault's page: ${JSON.stringify(a.grants.map((g) => g.kind))}`);
+    await toIssue(page);
+    check((await tokens(page)).length === before.length, "a token was created while the copy did not stand");
+    const placed = grantsIn(await vaultKeeps(a), WALLET);
+    check(placed.length === 1 && placed[0].epoch === Number(epochNow), `under the wallet's pages: ${JSON.stringify(placed)}`);
+    a.log.length = 0;
+    await createToken(page);
+    await tokenMade(page, before.length);
+    check(prompts(a).get === 0, "the passkey was asked for again");
+    return `epoch ${epochBefore} -> ${epochNow}; by way of ${route(a)}; done again, the token is created`;
+});
+
+await step(a, `SIGNED OUT OF THIS BROWSER: the account's epoch is raised, so every copy placed before stops standing; the vault's own page, asked for the wallet's keys again, wants the passkey first`, async (page) => {
+    const epochBefore = Number((await a.context.cookies(VAULT)).find((c) => c.name === `__Host-VE-${A}`)?.value);
+    await signOutEverywhere(a);
+    const epochNow = Number((await a.context.cookies(VAULT)).find((c) => c.name === `__Host-VE-${A}`)?.value);
+    check(epochNow === epochBefore + 1, `the account's epoch went from ${epochBefore} to ${epochNow}`);
+    const stale = grantsIn(await vaultKeeps(a), WALLET);
+    check(stale.every((g) => g.epoch < epochNow), `under the wallet's pages: ${JSON.stringify(stale)}`);
+    a.log.length = 0;
+    a.visited.length = 0;
+    const did = await openGrantPage(a, wallet, (await forgedRequest()).request, false);
+    check(a.visited.some((u) => new URL(u).pathname === "/passkey.html" && new URL(u).searchParams.get("do") === "get"), `the vault's page did not ask for the passkey: ${route(a)}`);
+    check(prompts(a).get === 1, `the passkey: ${JSON.stringify(prompts(a))}`);
+    check(did.showed.join() === "asked" && did.error === "declined", JSON.stringify(did));
+    return `epoch ${epochBefore} -> ${epochNow}; the passkey was asked for before anything was offered`;
+});
+
+await done(`account: ${A}`);

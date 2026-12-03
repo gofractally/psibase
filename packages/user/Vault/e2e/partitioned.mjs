@@ -1,0 +1,172 @@
+// Runs any of the browser suites AS IN A BROWSER THAT KEEPS THE VAULT'S
+// STORAGE APART UNDER EACH SITE (Safari: gofractally/psibase#2376), in
+// Chromium, which does not. It is loaded before the suite:
+//
+//   VAULT_PARTITIONED=1 node --import ./partitioned.mjs <suite>.mjs <port>
+//
+// and changes nothing in the suite's file. What it does, to every browser
+// context a suite makes:
+//
+// - VAULT_PARTITIONED=1: before any script of a page or frame of the
+//   vault's origin runs, the vault's own test switch is set in that
+//   origin's localStorage (Vault ui/src/place.ts `SWITCH`). The vault's
+//   frames then keep what they store per top-level origin, as Safari makes
+//   them, and do not see what the vault's own pages stored.
+// - VAULT_APPROVE=1: where the vault's own page stops and asks whether an
+//   app may use an account (`/grant.html`: it asks whenever the sign-in
+//   page went on by itself), the control is pressed once it is active. The
+//   suites written before that page existed do not know of it; the suite
+//   that is about it (Supervisor ui/e2e/partition.mjs) does not use this.
+// - VAULT_TRANSIT_STANDIN=1: `/common/transit/<slot>` on the vault's host
+//   is answered here, from memory, per context: FOR A NODE THAT DOES NOT
+//   HAVE THE ROUTES YET (gofractally/psibase#2380). It keeps the value
+//   where no page's script can read it and gives it up once, as the node's
+//   cookie does; it is not the node's code and proves nothing about it.
+//
+// - VAULT_ENTER_STANDIN=1: for the node's ENTERING PAGE on a test network
+//   that is on a port of its own, where the node's does not work yet. The
+//   page and its script are the node's own answers; what is put right in
+//   them is said where it is done, below: the network's host with its
+//   port, and the vault's frame's document, which the node refuses a page
+//   of an app's host.
+//
+// It has to be beside a `node_modules` that holds the same `playwright-core`
+// the suite uses.
+import { chromium } from "playwright-core";
+
+const SWITCH = "psibase-vault.test.partitioned";
+const on = (name) => process.env[name] === "1";
+
+const prepare = async (context) => {
+    if (on("VAULT_PARTITIONED"))
+        await context.addInitScript((key) => {
+            if (!location.hostname.startsWith("vault.")) return;
+            try {
+                localStorage.setItem(key, "1");
+            } catch {
+                // No storage here.
+            }
+        }, SWITCH);
+    if (on("VAULT_APPROVE")) {
+        const watch = (page) =>
+            page.on("framenavigated", (frame) => {
+                if (frame !== page.mainFrame()) return;
+                let at;
+                try {
+                    at = new URL(frame.url());
+                } catch {
+                    return;
+                }
+                if (!at.hostname.startsWith("vault.") || at.pathname !== "/grant.html") return;
+                page.locator("#act:not([hidden]):not([disabled])")
+                    .click({ timeout: 20000 })
+                    .catch(() => undefined);
+            });
+        context.pages().forEach(watch);
+        context.on("page", watch);
+    }
+    if (on("VAULT_TRANSIT_STANDIN")) {
+        const kept = new Map();
+        await context.route(/^https:\/\/vault\.[^/]+\/common\/transit\/[a-z]{1,16}(\/take)?$/, async (route) => {
+            const request = route.request();
+            const url = new URL(request.url());
+            const [, , , slot, take] = url.pathname.split("/");
+            if (request.headers()["origin"] !== url.origin) return route.fulfill({ status: 403, body: "" });
+            if (!take && request.method() === "PUT") {
+                kept.set(slot, request.postData() ?? "");
+                return route.fulfill({ status: 204, body: "" });
+            }
+            if (take && request.method() === "POST") {
+                const value = kept.get(slot);
+                kept.delete(slot);
+                return value === undefined
+                    ? route.fulfill({ status: 404, body: "" })
+                    : route.fulfill({ status: 200, contentType: "text/plain", headers: { "Cache-Control": "no-store" }, body: value });
+            }
+            return route.fulfill({ status: 405, body: "" });
+        });
+    }
+    if (on("VAULT_ENTER_STANDIN")) {
+        // What the node gets wrong on a network that is not on the default
+        // port, put right in its own answer: the network's host in the page
+        // (`data-root`, from which the page's script makes the vault's and
+        // the sign-in page's addresses) and in its content policy
+        // (`frame-src`) lack the port.
+        const attr = (v) => v.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        const parts = (url) => {
+            const [app, ...rest] = url.host.split(".");
+            return { app, root: rest.join(".") };
+        };
+        const withPort = async (reply, root) => {
+            const bare = root.replace(/:\d+$/, "");
+            const headers = {};
+            for (const h of reply.headersArray()) {
+                const name = h.name.toLowerCase();
+                if (name === "content-length" || name === "content-encoding") continue;
+                const value = name === "content-security-policy" ? h.value.replace(`frame-src vault.${bare};`, `frame-src vault.${root};`) : h.value;
+                headers[name] = name in headers ? `${headers[name]}\n${value}` : value;
+            }
+            const body = (await reply.text()).replace(`data-root="${attr(bare)}"`, `data-root="${attr(root)}"`);
+            return { status: reply.status(), headers, body };
+        };
+        // The entering page, asked for by its address (the page's own "Try
+        // again", the sign-in page sending a visitor round) or posted to (the
+        // sign-in page's last step): the node's answer, with the port.
+        await context.route(/^https:\/\/[a-z][a-z0-9-]*\.[^/]+\/common\/enter(\?.*)?$/, async (route) => {
+            const url = new URL(route.request().url());
+            const reply = await route.fetch({ maxRedirects: 0 });
+            if (reply.status() !== 200) return route.fulfill({ response: reply });
+            return route.fulfill(await withPort(reply, parts(url).root));
+        });
+        // The vault's frame in the entering page. The node refuses a page of
+        // one subdomain asking another's host (gofractally/psibase#2328), and
+        // the entering page is on the app's: the frame's document is asked
+        // for here without the label that says where the request came from.
+        await context.route(/^https:\/\/vault\.[^/]+\/enter\.html$/, async (route) => {
+            const headers = { ...route.request().headers() };
+            delete headers["sec-fetch-site"];
+            return route.fulfill({ response: await route.fetch({ headers }) });
+        });
+        // The gate's redirect to the entering page. (A request that follows a
+        // redirect is not offered to a route, so the redirect is taken here
+        // and the page it points at is answered in its place: the address
+        // stays the one that was asked for, which the page's script does not
+        // mind.)
+        await context.route(
+            (url) => /^[a-z][a-z0-9-]*\./.test(url.host) && !/^(vault|supervisor)\./.test(url.host) && !url.pathname.startsWith("/common/"),
+            async (route) => {
+                const request = route.request();
+                if (!request.isNavigationRequest() || request.method() !== "GET" || request.frame().parentFrame()) return route.fallback();
+                const url = new URL(request.url());
+                // (A browser with a session on this host is not sent to the entering page: nothing to stand in for.)
+                if ((await context.cookies(url.origin)).some((c) => c.name === "__Host-SESSION" && c.value)) return route.continue();
+                const reply = await route.fetch({ maxRedirects: 0 });
+                const to = reply.headers()["location"] ?? "";
+                // (Anything else is the node's to answer, asked again as the browser asks it.)
+                if (reply.status() !== 302 || !to.startsWith("/common/enter?")) return route.continue();
+                const page = await context.request.get(`${url.origin}${to}`, { maxRedirects: 0 });
+                const answer = await withPort(page, parts(url).root);
+                const cookies = reply.headersArray().filter((h) => h.name.toLowerCase() === "set-cookie").map((h) => h.value);
+                if (cookies.length) answer.headers["set-cookie"] = [answer.headers["set-cookie"], ...cookies].filter(Boolean).join("\n");
+                return route.fulfill(answer);
+            },
+        );
+    }
+};
+
+const launch = chromium.launch.bind(chromium);
+chromium.launch = async (...args) => {
+    // (A page answered by this file has no network address for the browser
+    // to place: its frame of the vault, on this computer, would be refused
+    // as a public page reaching into a local network. Only for the stand-in.)
+    if (on("VAULT_ENTER_STANDIN"))
+        args[0] = { ...(args[0] ?? {}), args: [...(args[0]?.args ?? []), "--disable-features=LocalNetworkAccessChecks,BlockInsecurePrivateNetworkRequests"] };
+    const browser = await launch(...args);
+    const newContext = browser.newContext.bind(browser);
+    browser.newContext = async (...options) => {
+        const context = await newContext(...options);
+        await prepare(context);
+        return context;
+    };
+    return browser;
+};
