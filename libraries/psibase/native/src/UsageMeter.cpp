@@ -537,4 +537,10 @@ namespace psibase
          return;
       meter->setRunOrigin(row.run, meter->find(identity));
    }
+
+   void checkSocketIdentityWriter(AccountNumber writer, bool writerIsLocal)
+   {
+      check(writerIsLocal && writer == proxyServiceNum,
+            "Only x-http may say whose a socket's requests are");
+   }
 }  // namespace psibase
