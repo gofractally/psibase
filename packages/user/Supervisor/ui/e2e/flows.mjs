@@ -1,0 +1,1337 @@
+// EVERY WAY IN AND OUT OF AN ACCOUNT, walked as a person walks it, with the
+// page loads counted (gofractally/psibase#2376).
+//
+// The other suites each prove one thing about a round of signing in. This
+// one enumerates the rounds: where a visitor starts, what their browser
+// already knows, and what they choose. It walks each in a real browser and
+// holds each to five things:
+//
+//   ROUTE     every top-level document that was loaded, in order, and how
+//             many: from the visitor's first action to resting on the page
+//             they were on their way to. A reload is a load; an answer that
+//             only redirects is shown in the route and not counted.
+//   ASKED     how often the passkey was asked for, how many presses the
+//             visitor made on pages that are not where they were going (the
+//             sign-in page, the provider's form, the vault's question), and
+//             how often the vault's own page stopped and asked.
+//   END       the session the app's host has, WHAT THE PAGE SHOWS, and both
+//             again after a reload.
+//   BACK      the browser's Back, once and twice: where it rests and what
+//             is shown there. The page from before the round and the
+//             provider's own page are places to rest. A sign-in, vault or
+//             entering page in the middle of a round, a question, a failure
+//             or a round that starts again by itself are not.
+//   MINIMUM   the number of loads the design needs for the round, with the
+//             reason in a line, held as an upper bound: a change that adds a
+//             hop fails here.
+//
+// A flow that fails does not end the run: it is noted, the next one is
+// walked, and the run ends with a table of all of them and a non-zero exit
+// if any failed.
+//
+//   as any browser (the vault's frames see the vault's own storage):
+//     PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=<ca.pem> node flows.mjs <port>
+//   as Safari (every framed origin's storage kept apart under each site):
+//     VAULT_PARTITIONED=1 FRAMES_PARTITIONED=1 node --import <dir>/partitioned.mjs flows.mjs <port>
+//     (Vault/e2e/partitioned.mjs. NOT with VAULT_APPROVE: this suite presses
+//     the vault's question itself, and fails a flow where one is put that
+//     the table does not expect.)
+//
+//   FLOWS=<id>,<id>   walks only those (a flow that needs a signed-in
+//                     browser makes itself one). `targets`: the pages
+//                     that are asked for and not built (see TARGETS).
+//   FLOWS_ADDRESSES=1 prints each load's address in full.
+//   FLOWS_JSON=<file> writes what was found, for a report.
+//
+// Needs the wallet and the home page installed, and a sign-in provider with
+// a page of its own (#login, #approve: demo/local-node/oauth-stub.py).
+import fs from "node:fs";
+
+import { PROVIDER, S, SIGN_IN, T, browser, carryOn, person, rand, root, sessionSub, shots, wallet, welcome } from "./signin-lib.mjs";
+
+if (process.env.VAULT_APPROVE === "1") {
+    console.error("flows.mjs presses the vault's question itself: run it without VAULT_APPROVE");
+    process.exit(2);
+}
+const SAFARI = process.env.VAULT_PARTITIONED === "1" && process.env.FRAMES_PARTITIONED === "1";
+const MODE = SAFARI ? "safari" : "normal";
+/** A pair `[as any browser, as Safari]`, or one value for both. */
+const mode = (v) => (Array.isArray(v) ? v[SAFARI ? 1 : 0] : v);
+const home = process.env.HOME_APP ?? "www";
+const WALLET = `${S}://${wallet}.${root}`;
+const HOME = `${S}://${home}.${root}`;
+const ROOT = `${S}://${root}`;
+const DEEP = "/issuer";
+
+// ---------------------------------------------------------------- the table
+//
+// start   a  a page of an app that is not public (the wallet), signed out
+//         b  the public home page: its "Sign in" / "Create your account"
+//         c  the network's own host
+//         d  the app's menu: Switch account
+//         e  the app's menu: Log out
+//         f  a page inside the app (the path has to survive the round)
+//         g  the home page, opened by a browser that is signed in elsewhere
+//         m  the app's menu: Accounts & keys
+// state   1  the browser knows nothing
+//         2  signed in on this browser; this app was never entered
+//         3  signed in; the app was entered before and its session is gone
+//         4  the app has a session
+//         5  signed out of this browser after having had an account (the
+//            passkey is still on the device)
+// max     loads, [as any browser, as Safari]; `why` says what they are.
+// passkey / presses / asked: as above; `asked` is the vault's own question.
+//
+// The parts of a round, named in `why`:
+//   E   the app's entering page, which gets the request the app's keys are sealed to (#2380)
+//   S   the sign-in page
+//   P   the provider's page
+//   K   the vault's passkey page (a passkey is made, or used, on the vault's own origin)
+//   G   the vault's page that gives the app's pages their keys (Safari only)
+//   L   the sign-in page loaded once more to post the session in place of itself (last-step.ts);
+//       not where the round comes back from G: that return is a fresh load and posts at once
+//   R   the return: the session is posted to the app's host (its entering page, or /common/accept-session), which the node answers with a page
+//   A   the app
+const FLOWS = [
+    // ---- a visitor the browser does not know
+    { id: "a1-signup", start: "a", state: 1, choice: "sign up through the provider", end: "the wallet, as the new account", max: 9, why: "E S P S K S L R A", passkey: 1, presses: 3, asked: 0 },
+    { id: "f1-signup-deep", start: "f", state: 1, choice: "sign up through the provider", end: "the page that was asked for, as the new account", max: 9, why: "E S P S K S L R A; the path rides with the round", passkey: 1, presses: 3, asked: 0 },
+    { id: "a1-name-taken", start: "a", state: 1, choice: "sign up; the first name typed is taken", end: "the wallet, as the second name", max: 9, why: "as a1-signup: a taken name is said on the name's own screen", passkey: 1, presses: 3, asked: 0 },
+    { id: "a1-passkey-cancelled", start: "a", state: 1, choice: "sign up; the passkey prompt is cancelled once, then made", end: "the username screen again, and then the wallet", max: 11, why: "as a1-signup, and K S once more for the prompt that was cancelled", passkey: 2, presses: 4, asked: 0 },
+    { id: "a1-provider-has-account", start: "a", state: 1, choice: "the provider identity already has an account", end: "the first screen, which says so; nobody is signed in", max: 5, why: "E S P S, and S again: the sign-up's page gives way to the first screen", passkey: 0, presses: 2, asked: 0 },
+    { id: "a1-not-now", start: "a", state: 1, choice: "through the provider, then \"Not now\" at the username", end: "the public home page; nobody is signed in", max: 3, why: "P S, and the home page", passkey: 0, presses: 3, asked: 0 },
+    { id: "b1-signin-button", start: "b", state: 1, choice: "\"Sign in\", then sign up through the provider", end: "the home page, as the new account", max: 8, why: "S P S K S L R A: the home page asks the vault's frame for the request as its button is pressed", passkey: 1, presses: 3, asked: 0 },
+    { id: "c1-create-button", start: "c", state: 1, choice: "\"Create your account\", then sign up through the provider", end: "the home page, as the new account", max: 9, why: "the home page itself, then as b1-signin-button", passkey: 1, presses: 3, asked: 0 },
+    // ---- signed in on this browser
+    { id: "a4-open", start: "a", state: 4, choice: "none", end: "the wallet", max: 1, why: "A", passkey: 0, presses: 0, asked: 0 },
+    { id: "b4-open", start: "b", state: 4, choice: "none", end: "the home page, as the account", max: 1, why: "A", passkey: 0, presses: 0, asked: 0 },
+    { id: "a2-open", start: "a", state: 2, choice: "none: the wallet is entered as whoever is signed in", end: "the wallet, as the account", max: [5, 6], why: ["E S L R A", "E S G S R A: nobody pressed on the sign-in page, so the vault's page asks"], passkey: 0, presses: [0, 1], asked: [0, 1] },
+    { id: "g2-home-quiet", start: "g", state: 2, choice: "none", end: ["the home page, as the account, with no question", "the public home page, with no question"], max: 5, why: ["A S L R A", "A S G S A: the vault's page is reached and, having to ask, gives nothing"], passkey: 0, presses: 0, asked: 0 },
+    { id: "a3-declined", start: "a", state: 3, only: "safari", choice: "\"Not now\" to the vault's question", end: "the accounts; nobody is signed in to the wallet", max: 5, why: "E S G S, and S once more for the accounts", passkey: 0, presses: 1, asked: 1 },
+    { id: "b2-signin-button", start: "b", state: 2, only: "safari", choice: "\"Sign in\" on the public home page", end: "the home page, as the account", max: 5, why: "S G S R A, and the vault's page asks", passkey: 0, presses: 1, asked: 1 },
+    // ---- from the app's menu
+    { id: "d4-chooser-back", start: "d", state: 4, choice: "none: the browser's Back from the accounts", end: "the wallet, as before", max: 2, why: "S, and the wallet again", passkey: 0, presses: 0, asked: 0 },
+    { id: "d4-continue-same", start: "d", state: 4, choice: "\"Continue as\" the account the app already has", end: "the wallet, as the same account", max: [4, 7], why: ["S L R A", "S E S G S R A: the request is fetched after the press"], passkey: 0, presses: 1, asked: 0 },
+    { id: "d4-new-provider", start: "d", state: 4, choice: "\"New account: Continue with <provider>\"", end: "the wallet, as the new account", max: [8, 10], why: ["S P S K S L R A", "S, E for the request, S P S K S L R A"], passkey: 1, presses: 3, asked: 0 },
+    { id: "d4-switch-listed", start: "d", state: 4, choice: "another account, from the menu's own list", end: "the wallet, as that account", max: [4, 7], why: ["S L R A", "S E S G S R A; the press was on the app's page, so the vault's page asks"], passkey: 0, presses: [0, 1], asked: [0, 1] },
+    { id: "d4-switch-back", start: "d", state: 4, choice: "back again: \"Continue as\" the other account on the sign-in page", end: "the wallet, as the other account", max: [4, 7], why: ["S L R A", "S E S G S R A"], passkey: 0, presses: 1, asked: 0 },
+    { id: "d4-create-another", start: "d", state: 4, choice: "\"Create another account from one of yours\"", end: "the wallet, as the further account", max: [8, 11], why: ["S S K S S L R A (the name; its passkey; which account creates it)", "the same, and E S G S before R A"], passkey: 1, presses: 3, asked: 0 },
+    { id: "m4-accounts-and-keys", start: "m", state: 4, choice: "\"Return to\" the app", end: "the wallet, as before", max: 2, why: "S A", passkey: 0, presses: 1, asked: 0 },
+    { id: "f3-open-deep", start: "f", state: 3, choice: "none", end: "the page that was asked for, as the account", max: [5, 6], why: ["E S L R A", "E S G S R A, and the vault's page asks"], passkey: 0, presses: [0, 1], asked: [0, 1] },
+    { id: "e4-logout", start: "e", state: 4, choice: "none", end: "the accounts, to choose again; nobody is signed in to the wallet", max: 3, why: "S, the wallet's own answer (E), S", passkey: 0, presses: 0, asked: 0 },
+    { id: "a-after-logout-open", start: "a", state: "logged out of the app", choice: "none", end: "the accounts again: not signed back in", max: 2, why: "E S", passkey: 0, presses: 0, asked: 0 },
+    { id: "a-after-logout-continue", start: "a", state: "logged out of the app", choice: "\"Continue as\" the account", end: "the wallet, as the account", max: [3, 4], why: ["L R A", "G S R A"], passkey: 0, presses: 1, asked: 0 },
+    { id: "a-after-logout-not-now", start: "a", state: "logged out of the app", choice: "\"Not now\"", end: ["the home page, entered by itself as the account", "the public home page"], max: 5, why: "the home page, and what g2-home-quiet does from there", passkey: 0, presses: 1, asked: 0 },
+    { id: "e4-logout-home", start: "e", state: 4, choice: "none (the home page is public)", end: "the public home page, and it stays so", max: 2, why: "S A", passkey: 0, presses: 0, asked: 0 },
+    // ---- signed out of this browser; the passkey is still on the device
+    { id: "a5-login", start: "a", state: 5, choice: "log in by typing the name", end: "the wallet, as the account", max: [7, 8], why: ["E S K S L R A", "E S K S G S R A"], passkey: 1, presses: 1, asked: 0 },
+    { id: "c5-login", start: "c", state: 5, choice: "\"Sign in\" on the home page, then the name", end: "the home page, as the account", max: [8, 9], why: ["A, and A once more (begun as the home page on the last visit's word, it loads itself anew as the landing page), S K S L R A", "A A S K S G S R A"], passkey: 1, presses: 1, asked: 0 },
+    { id: "a5-login-cancelled", start: "a", state: 5, choice: "log in by name; the passkey prompt is cancelled once, then used", end: "the first screen, which says no passkey was used, and then the wallet", max: [9, 10], why: "as a5-login, and K S once more for the prompt that was cancelled", passkey: 2, presses: 2, asked: 0 },
+];
+
+// ------------------------------------------------------------- the targets
+//
+// PAGES THE OWNER HAS ASKED FOR THAT ARE NOT BUILT (3 December 2026). Each
+// row says what is wanted (`spec`); the suite walks what a visitor gets
+// TODAY in its place and prints it beside, so the table shows the gap.
+// These rows assert nothing and fail nothing. When a page is built, its
+// row becomes a flow above, with an end and a minimum.
+//
+// The pattern wanted for every host:
+//   www.<net>         a public landing page (pitch, featured apps, sign in /
+//                     sign up); its links go to the PUBLIC landing pages of
+//                     the apps listed; sign up goes to the supervisor.
+//   supervisor.<net>  a public landing page that pitches signing in and up and
+//                     outlines the process; signed in, the visitor's active
+//                     sessions (account and app, grouped either way), logging
+//                     out of one without going to the app, and usage.
+//   <app>.<net>       a public landing page that introduces the app, with
+//                     sign in / sign up; signed in, the app. /about is that
+//                     public page even when signed in, reachable from the
+//                     menu, with link-preview cards for sharing.
+// And "sign out of this browser" is something a visitor should not have to
+// think about: `t-sign-out-of-browser` notes where the control is met today.
+const TARGETS = [
+    { id: "t-www-out", who: "signed out", at: "www.<net>/", spec: "the public landing page: pitch, featured apps, sign in / sign up" },
+    { id: "t-www-app-link", who: "signed out", at: "an app listed on www's landing page", spec: "the app's own PUBLIC landing page" },
+    { id: "t-www-in", who: "signed in", at: "www.<net>/", spec: "(not said: today it is the visitor's home page)" },
+    { id: "t-supervisor-out", who: "signed out", at: "supervisor.<net>/", spec: "a public landing page: the pitch for signing in and up, and the process in outline" },
+    { id: "t-supervisor-in", who: "signed in", at: "supervisor.<net>/", spec: "the visitor's active sessions (account and app, grouped by either), log out of one from here, usage" },
+    { id: "t-app-out", who: "signed out", at: "<app>.<net>/", spec: "a public landing page that introduces the app, with sign in / sign up" },
+    { id: "t-app-about-out", who: "signed out", at: "<app>.<net>/about", spec: "the app's public page, with link-preview cards (Open Graph / Twitter)" },
+    { id: "t-app-about-in", who: "signed in", at: "<app>.<net>/about", spec: "the same public page, though signed in; reachable from the app's menu" },
+    { id: "t-sign-out-of-browser", who: "signed in", at: "the sign-in page", spec: "nothing a visitor has to think about" },
+];
+
+// ------------------------------------------------------------ the visitor
+
+const label = (address) => {
+    if (address === "about:blank") return "(empty tab)";
+    const u = new URL(address);
+    if (u.host === root) return `root${u.pathname}`;
+    if (!u.host.endsWith(`.${root}`)) return `provider${u.pathname}`;
+    return u.host.split(".")[0] + u.pathname;
+};
+/** A round's own pages: the sign-in page, the vault's, an app's entering page. */
+const ofTheRound = (address) => {
+    if (address === "about:blank") return false;
+    const u = new URL(address);
+    return u.host === `supervisor.${root}` || u.host === `vault.${root}` || (u.host.endsWith(`.${root}`) && u.pathname.startsWith("/common/enter"));
+};
+
+/** A visitor, with every top-level load noted and the vault's question answered as a person would. */
+const visitor = async (name) => {
+    const p = await person(name, true);
+    p.nav = [];
+    p.presses = 0;
+    p.grants = [];
+    p.cancel = 0;
+    p.lastNav = Date.now();
+    p.accounts = [];
+    p.before = new Set();
+    const main = (request) => {
+        try {
+            return request.isNavigationRequest() && request.frame() === p.page.mainFrame();
+        } catch {
+            return false;
+        }
+    };
+    p.page.on("request", (q) => main(q) && (p.lastNav = Date.now()));
+    p.page.on("requestfailed", (q) => main(q) && (p.lastNav = Date.now()));
+    p.page.on("response", (r) => {
+        const q = r.request();
+        if (!main(q)) return;
+        p.lastNav = Date.now();
+        p.nav.push({ url: q.url(), method: q.method(), redirect: r.status() >= 300 && r.status() < 400, status: r.status() });
+    });
+    // A passkey prompt the visitor closes: refused a moment after it was put (at once would be a
+    // browser that wants a touch first, which the vault's page answers with a button).
+    await p.context.exposeFunction("__flowsCancel", () => (p.cancel > 0 ? p.cancel-- > 0 : false));
+    await p.context.addInitScript(() => {
+        if (!navigator.credentials) return;
+        for (const m of ["get", "create"]) {
+            const orig = navigator.credentials[m].bind(navigator.credentials);
+            navigator.credentials[m] = async (o) => {
+                if (o && o.publicKey && o.uiMode !== "immediate" && typeof window.__flowsCancel === "function" && (await window.__flowsCancel())) {
+                    console.log(`PASSKEY_PROMPT ${m} cancelled at=${location.host}`);
+                    await new Promise((r) => setTimeout(r, 700));
+                    throw new DOMException("The visitor closed the prompt.", "NotAllowedError");
+                }
+                return orig(o);
+            };
+        }
+    });
+    // The vault's own page on the way into an app: where it asks, the visitor lets it (once the
+    // control is active); what it showed is noted, and the flow says whether a question was due.
+    let seen = "";
+    let busy = false;
+    p.watch = setInterval(async () => {
+        if (busy) return;
+        busy = true;
+        try {
+            const at = new URL(p.page.url());
+            if (at.host !== `vault.${root}` || at.pathname !== "/grant.html") return;
+            const title = ((await p.page.textContent("#title", { timeout: 500 })) ?? "").trim();
+            const key = `${p.page.url()}\n${title}`;
+            if (key === seen) return;
+            if (/ can now use /.test(title)) {
+                seen = key;
+                p.grants.push({ kind: "shown", title });
+            } else if (/^Let .* use .*\?$/.test(title)) {
+                seen = key;
+                p.grants.push({ kind: "asked", title });
+                // (A quiet visit shows the question for an instant and leaves by itself.)
+                await p.page.waitForSelector("#act:not([hidden]):not([disabled])", { timeout: 5000 });
+                p.grants[p.grants.length - 1].pressed = p.decline ? "no" : "yes";
+                ++p.presses;
+                await p.page.click(p.decline ? "#cancel" : "#act");
+            }
+        } catch {
+            // Between pages.
+        } finally {
+            busy = false;
+        }
+    }, 120);
+    return p;
+};
+
+const begin = async (p) => {
+    // What the tab's history holds before this round: where the visitor has been, and may go back to.
+    const history = await p.cdp.send("Page.getNavigationHistory").catch(() => ({ entries: [] }));
+    // (Not the round's own page the visitor may be resting on as it begins: the round takes its place.)
+    p.before = new Set([p.page.url(), ...history.entries.map((e) => e.url)].filter((u) => !(u === p.page.url() && ofTheRound(u))));
+    p.nav.length = 0;
+    p.log.length = 0;
+    p.grants.length = 0;
+    p.presses = 0;
+};
+const press = async (p, target, options = {}) => {
+    const at = typeof target === "string" ? p.page.locator(target).first() : target;
+    await at.click({ timeout: T, ...options });
+    ++p.presses;
+};
+const passkeyAsked = (p) => p.log.filter((l) => l.includes("PASSKEY_PROMPT")).length;
+/** Waits until no top-level load has begun or ended for a while. */
+const settle = async (p, quiet = 1500, most = 30000) => {
+    const end = Date.now() + most;
+    let was = p.page.url();
+    for (;;) {
+        await p.page.waitForTimeout(250);
+        const now = p.page.url();
+        if (now !== was) {
+            was = now;
+            p.lastNav = Date.now();
+        }
+        if (Date.now() - p.lastNav >= quiet) return;
+        if (Date.now() > end) throw new Error(`the tab never came to rest: at ${label(now)}`);
+    }
+};
+const routeOf = (nav) =>
+    nav
+        .map((n) => {
+            const u = new URL(n.url);
+            const marks = [n.method === "POST" ? "POST" : "", u.host === `supervisor.${root}` && u.searchParams.has("last") ? "last" : ""].filter(Boolean);
+            const said = label(n.url) + (marks.length ? `[${marks.join(",")}]` : "");
+            return n.redirect ? `(${said} redirects)` : said;
+        })
+        .join(" > ");
+
+/** Waits until the visitor is on a page of `host` that is the app's own (the entering page is on the app's host too). */
+const arrived = async (p, host, ms = 90000) => {
+    const end = Date.now() + ms;
+    const there = async () => {
+        const at = new URL(p.page.url());
+        return at.host === `${host}.${root}` && !at.pathname.startsWith("/common/enter") && (await p.page.locator('script[src="/common/enter.js"]').count()) === 0;
+    };
+    for (;;) {
+        try {
+            if (await there()) {
+                await p.page.waitForTimeout(400);
+                if (await there()) return;
+            }
+        } catch {
+            // Between pages.
+        }
+        if (Date.now() > end) throw new Error(`did not arrive at ${host}: at ${label(p.page.url())}, which shows "${await textOf(p, 160)}"`);
+        await p.page.waitForTimeout(150);
+    }
+};
+const textOf = async (p, most = 200) => (await p.page.locator("body").innerText({ timeout: 2000 }).catch(() => "")).replace(/\s+/g, " ").trim().slice(0, most);
+const visible = (p, selector) => p.page.locator(selector).first().isVisible().catch(() => false);
+/** Whom the node takes this browser for on `host`. */
+const sessionAt = async (p, host) => {
+    const r = await p.context.request.get(`${S}://${host}.${root}/common/whoami`, { maxRedirects: 0, timeout: 10000 }).catch(() => undefined);
+    if (r && r.ok()) {
+        const said = await r.json().catch(() => undefined);
+        if (said && "account" in said) return said.account ?? undefined;
+    }
+    return sessionSub(p, host);
+};
+
+/**
+ * WHAT THE PAGE SHOWS: where the tab rests and, in a word, what a person
+ * sees there. `who`: the account the page names, where it names one.
+ */
+const where = async (p) => {
+    const address = p.page.url();
+    const at = { address, label: label(address) };
+    if (address === "about:blank") return { ...at, kind: "empty", says: "an empty tab" };
+    const u = new URL(address);
+    if (u.host !== root && !u.host.endsWith(`.${root}`)) return { ...at, kind: "provider", says: "the provider's own page" };
+    if (u.host === `supervisor.${root}`) {
+        for (const [view, kind] of [["welcome", "first-screen"], ["manage", "manage"], ["refused", "refused"], ["unsupported", "unsupported"], ["working", "working"], ["done", "working"]])
+            if (await visible(p, `#view-${view}:not([hidden])`)) return { ...at, kind, says: `the sign-in page: ${kind === "first-screen" ? "its first screen" : kind}`, notice: await p.page.locator("#notice").innerText().catch(() => "") };
+        if (await visible(p, "#view-account:not([hidden])")) {
+            if (await visible(p, '#acct-list:not([hidden]) button:has-text("Continue as")')) return { ...at, kind: "chooser", says: "the sign-in page: the accounts to choose from" };
+            if (await visible(p, "#acct-name-form:not([hidden])")) return { ...at, kind: "name", says: "the sign-in page: a name is asked for" };
+            return { ...at, kind: "account-step", says: `the sign-in page: "${await p.page.locator("#acct-title").innerText().catch(() => "")}"` };
+        }
+        return { ...at, kind: "working", says: "the sign-in page, showing nothing to choose" };
+    }
+    if (u.host === `vault.${root}`) {
+        const title = (await p.page.locator("#title").innerText().catch(() => "")).trim();
+        return { ...at, kind: /^Let .*\?$/.test(title) ? "question" : "vault", says: `the vault's page: "${title}"` };
+    }
+    if (u.pathname.startsWith("/common/enter") || (await p.page.locator('script[src="/common/enter.js"]').count().catch(() => 0)) > 0)
+        return { ...at, kind: "entering", says: `an entering page: "${await textOf(p, 80)}"` };
+    if (u.host === `${home}.${root}`) {
+        if (await visible(p, "#account-button")) {
+            // The home page names the account in its menu.
+            await p.page.click("#account-button").catch(() => undefined);
+            const who = (await p.page.locator("#account-menu .who").innerText({ timeout: 3000 }).catch(() => "")).trim();
+            await p.page.keyboard.press("Escape").catch(() => undefined);
+            return { ...at, kind: "app", who, says: `the home page, as ${who || "nobody it names"}` };
+        }
+        if (await visible(p, "#landing")) return { ...at, kind: "public", says: "the public home page" };
+        return { ...at, kind: "app", who: "", says: `the home page, naming nobody yet: "${await textOf(p, 80)}"` };
+    }
+    const text = await textOf(p, 4000);
+    if (/^\s*(404|Not Found|Error)/i.test(text) || text.length === 0) return { ...at, kind: "failure", says: `a page that shows "${text.slice(0, 80)}"` };
+    // An app's page names the account in its account menu ("@name"; "Guest" for nobody).
+    let who = "";
+    if (await visible(p, '[aria-label="Account menu"]')) {
+        if (!(await visible(p, '[role="menu"]'))) await p.page.click('[aria-label="Account menu"]', { timeout: 3000 }).catch(() => undefined);
+        const menu = await p.page.locator('[role="menu"]').first().innerText({ timeout: 3000 }).catch(() => "");
+        who = /@([a-z][a-z0-9-]*)/.exec(menu)?.[1] ?? "";
+        await p.page.keyboard.press("Escape").catch(() => undefined);
+        await p.page.locator('[role="menu"]').first().waitFor({ state: "hidden", timeout: 3000 }).catch(() => undefined);
+    }
+    return { ...at, kind: "app", who, says: `${u.host.split(".")[0]}${u.pathname}, as ${who || "nobody it names"}` };
+};
+/** Waits for the page to show `name` (an app's page draws who is signed in a moment after it loads). */
+const showsAccount = async (p, name, ms = T) => {
+    const end = Date.now() + ms;
+    for (;;) {
+        const at = await where(p).catch(() => ({ kind: "between", says: "between pages" }));
+        if (at.kind === "app" && at.who === name) return at;
+        if (Date.now() > end) return at;
+        await p.page.waitForTimeout(400);
+    }
+};
+const showsKind = async (p, kind, ms = T) => {
+    const end = Date.now() + ms;
+    for (;;) {
+        const at = await where(p).catch(() => ({ kind: "between", says: "between pages" }));
+        if (at.kind === kind || Date.now() > end) return at;
+        await p.page.waitForTimeout(400);
+    }
+};
+
+// ------------------------------------------------------- what a person does
+
+const newName = (prefix) => `${prefix}${rand()}1`;
+/** The provider's button was pressed: the provider's form, the username, its passkey, and on to `host`. */
+const throughProvider = async (p, name, host) => {
+    p.handle = name;
+    p.accounts.push(name);
+    const did = await carryOn({ ...p, handle: name }, name, { host: `${host}.${root}` });
+    p.presses += did.length;
+    await arrived(p, host);
+};
+const signUpAtWallet = async (p, name, path = "/") => {
+    await p.page.goto(`${WALLET}${path}`);
+    await welcome(p.page);
+    await press(p, PROVIDER);
+    await throughProvider(p, name, wallet);
+};
+const landing = async (p, from = HOME) => {
+    await p.page.goto(`${from}/`);
+    await p.page.waitForSelector("#landing a[data-sign-in]", { state: "visible", timeout: T });
+};
+const openMenu = async (p) => {
+    await p.page.click('[aria-label="Account menu"]', { timeout: T });
+    await p.page.waitForSelector('[role="menu"]', { timeout: T });
+};
+const menuItem = (p, text) => p.page.locator(`[role="menuitem"]:has-text("${text}")`).first();
+/** The wallet's menu, Switch account: to the accounts on the sign-in page. With other accounts listed in the menu, by "Another account". */
+const toChooser = async (p) => {
+    await openMenu(p);
+    await menuItem(p, "Switch account").click();
+    const other = menuItem(p, "Another account");
+    if (await other.isVisible({ timeout: 1500 }).catch(() => false)) await other.click();
+    await p.page.waitForSelector('#view-account:not([hidden]) #acct-list button:has-text("Continue as")', { timeout: T });
+};
+const continueAs = (p, name) => press(p, `#acct-list button:has-text("Continue as ${name}")`);
+const logOutByMenu = async (p) => {
+    await openMenu(p);
+    await menuItem(p, "Log out").click();
+};
+const typeAndLogIn = async (p, name) => {
+    await welcome(p.page);
+    await p.page.fill("#start-name", name);
+    await p.page.waitForSelector("#btn-create:not([disabled])", { timeout: T });
+    await press(p, "#btn-create");
+};
+/** Signs out of this browser on the sign-in page's own step, as "Sign out" there does. */
+const signOutOfBrowser = async (p) => {
+    await p.page.goto(`${SIGN_IN}?step=manage&app=${wallet}&path=/`);
+    await p.page.waitForSelector("#btn-forget:not([hidden])", { timeout: T });
+    await p.page.click("#btn-forget");
+    await welcome(p.page);
+    await p.page.goto("about:blank");
+};
+/** The app's session is gone, as when it ran out; and the sign-in page's eight seconds of "sent straight back" pass. */
+const sessionGone = async (p, host) => {
+    await p.context.clearCookies({ name: "__Host-SESSION", domain: `${host}.${root.replace(/:\d+$/, "")}` });
+    await p.page.goto("about:blank");
+    await p.page.waitForTimeout(8500);
+};
+
+// -------------------------------------------------------------- the visitors
+//
+// Flows that follow from one another share a visitor. One that finds its
+// visitor missing or left somewhere unknown by a flow that failed makes a
+// new one and brings it to the state it needs, unmeasured.
+
+const V = {};
+let made = 0;
+const fresh = async (key) => (V[key] = await visitor(`${key}-${++made}`));
+/** A visitor signed up on the way to the wallet (or already there), resting on the wallet as their account. */
+const walletMember = async (key) => {
+    let p = V[key];
+    if (!p || p.broken || !p.name) {
+        p = await fresh(key);
+        p.name = newName("fm");
+        await signUpAtWallet(p, p.name);
+    }
+    await p.page.goto(`${WALLET}/`);
+    await arrived(p, wallet);
+    const at = await showsAccount(p, p.name);
+    if (at.who !== p.name) throw new Error(`to begin with, the wallet shows ${at.says} and not ${p.name}`);
+    return p;
+};
+/** A visitor signed up from the home page's button, resting on the home page as their account. */
+const homeMember = async (key) => {
+    let p = V[key];
+    if (!p || p.broken || !p.name) {
+        p = await fresh(key);
+        p.name = newName("fh");
+        await landing(p);
+        await p.page.click("#landing a[data-sign-in] >> visible=true");
+        await welcome(p.page);
+        await press(p, PROVIDER);
+        await throughProvider(p, p.name, home);
+    }
+    await p.page.goto(`${HOME}/`);
+    const at = await showsAccount(p, p.name);
+    if (at.who !== p.name) throw new Error(`to begin with, the home page shows ${at.says} and not ${p.name}`);
+    return p;
+};
+/** A second account made from the wallet's menu through the provider: the wallet is then entered as it. */
+const secondThroughProvider = async (p, name) => {
+    await toChooser(p);
+    await press(p, '#acct-list button[data-signup="provider"]');
+    await throughProvider(p, name, wallet);
+};
+/** A visitor with two accounts on the browser, resting on the wallet as the second. */
+const pairMember = async (key) => {
+    let p = V[key];
+    if (!p || p.broken || !p.name || !p.second) {
+        p = await walletMember(key);
+        p.second = newName("fs");
+        await secondThroughProvider(p, p.second);
+    }
+    await p.page.goto(`${WALLET}/`);
+    await arrived(p, wallet);
+    return p;
+};
+/** A visitor logged out of the wallet by its menu, resting on the accounts. */
+const loggedOutOfWallet = async (key) => {
+    const p = V[key];
+    if (p && !p.broken && p.loggedOut) {
+        await p.page.goto(`${WALLET}/`);
+    } else {
+        const q = await walletMember(key);
+        await logOutByMenu(q);
+        q.loggedOut = true;
+    }
+    await V[key].page.waitForSelector('#view-account:not([hidden]) #acct-list button:has-text("Continue as")', { timeout: T });
+    return V[key];
+};
+/** A visitor who had an account here and signed out of this browser. */
+const signedOutMember = async (key) => {
+    let p = V[key];
+    if (!p || p.broken || !p.name) {
+        p = await fresh(key);
+        p.name = newName("fo");
+        await signUpAtWallet(p, p.name);
+    }
+    await signOutOfBrowser(p);
+    return p;
+};
+
+// ------------------------------------------------------------- the measures
+
+const rows = [];
+const expect = (r, ok, what) => {
+    if (!ok) r.fails.push(what);
+    return ok;
+};
+
+/**
+ * THE END: the session of `host`, what the page shows, and both again after a reload.
+ * `end`: { host, as } an app's page as an account; { host, public } the public page with nobody
+ * signed in; { signIn: kind, host } a screen of the sign-in page, with nobody signed in to `host`.
+ */
+const endState = async (r, p, end) => {
+    const once = async (when) => {
+        let ok = true;
+        if (end.signIn) {
+            const at = await showsKind(p, end.signIn);
+            ok = expect(r, at.kind === end.signIn, `${when}: the tab rests on ${at.says}, not on the sign-in page's ${end.signIn}`) && ok;
+            if (end.says && when === "the end") ok = expect(r, end.says.test(at.notice ?? ""), `${when}: the first screen says "${at.notice ?? ""}"`) && ok;
+            const who = await sessionAt(p, end.host);
+            ok = expect(r, !who, `${when}: ${end.host}'s session is ${who}, and nobody chose an account`) && ok;
+            return { ok, says: at.says };
+        }
+        if (end.public) {
+            const at = await showsKind(p, "public");
+            ok = expect(r, at.kind === "public", `${when}: the tab rests on ${at.says}, not on the public page`) && ok;
+            const who = await sessionAt(p, end.host);
+            ok = expect(r, !who, `${when}: ${end.host}'s session is ${who} and the page is the public one`) && ok;
+            return { ok, says: at.says };
+        }
+        const who = await sessionAt(p, end.host);
+        ok = expect(r, who === end.as, `${when}: ${end.host}'s session is ${who ?? "nobody's"}, not ${end.as}'s`) && ok;
+        const at = await showsAccount(p, end.as);
+        ok = expect(r, at.kind === "app" && at.who === end.as, `${when}: the session is ${who ?? "nobody's"} and the page shows ${at.says}`) && ok;
+        if (end.path) ok = expect(r, new URL(p.page.url()).pathname === end.path, `${when}: the visitor is at ${new URL(p.page.url()).pathname}, not ${end.path}`) && ok;
+        return { ok, says: at.says };
+    };
+    const first = await once("the end");
+    const before = passkeyAsked(p);
+    await p.page.reload().catch(() => undefined);
+    await settle(p);
+    const again = await once("after a reload");
+    expect(r, passkeyAsked(p) === before, "a reload asked for the passkey");
+    r.end = first.ok && again.ok ? "ok" : "WRONG";
+    r.endSays = first.says + (again.says === first.says ? "" : ` / reloaded: ${again.says}`);
+};
+
+/**
+ * BACK, once and twice. Each time: where the tab rests, what it shows, and what was loaded on the
+ * way there. `allow`: kinds of the sign-in page that are a place to rest for this flow (the accounts,
+ * for a visitor who is logged out of the app the entry was for). `names`: whom an app's page may
+ * name. `never`: whom it must not (an account that logged out of it: a page of the app that the
+ * browser kept, shown again, is not to be signed back in by the keys that were placed for it).
+ */
+const backWalk = async (r, p, { allow = [], names = [], never = [] } = {}) => {
+    const found = [];
+    let ok = true;
+    for (const n of [1, 2]) {
+        const from = p.page.url();
+        p.nav.length = 0;
+        const asked = passkeyAsked(p);
+        const questions = p.grants.length;
+        await p.page.goBack({ waitUntil: "commit", timeout: 15000 }).catch(() => undefined);
+        await settle(p, 2000).catch(() => undefined);
+        // (An app's page names who is signed in a moment after it loads.)
+        let at = await where(p);
+        if (at.kind === "app" && !at.who && names.length) at = await showsAccount(p, names[0], 8000);
+        const through = p.nav.filter((v) => !v.redirect && ofTheRound(v.url));
+        let bad = "";
+        if (passkeyAsked(p) > asked) bad = "the passkey was asked for";
+        else if (p.grants.length > questions) bad = "the vault's page was reached";
+        else if (["empty", "provider", "public"].includes(at.kind)) bad = "";
+        else if (at.kind === "app" && never.includes(at.who)) bad = `the page names ${at.who}, who logged out of it`;
+        else if (at.kind === "app") bad = through.length ? `a round ran again by itself (${routeOf(p.nav)})` : names.length && !names.includes(at.who) ? `the page names ${at.who || "nobody"}` : "";
+        else if (["question", "entering", "failure", "refused", "working"].includes(at.kind)) bad = "that is the middle of a round";
+        else if (at.address === from) bad = "Back does not leave this page";
+        else if (allow.includes(at.kind) || p.before.has(at.address)) bad = "";
+        else bad = "that is the middle of a round";
+        found.push(`${n}: ${at.says}${at.address === from ? " (the tab did not move)" : ""}${bad ? ` — NOT ACCEPTABLE: ${bad}` : ""}`);
+        if (bad) ok = false;
+        expect(r, !bad, `Back, ${n === 1 ? "once" : "twice"}: ${at.says}: ${bad}`);
+    }
+    r.back = ok ? "ok" : "WRONG";
+    r.backSays = found.join("; ");
+};
+
+/** One flow: the visitor's own actions (`act`), from the first to resting; then the end, a reload, and Back. */
+const measure = async (r, p, { act, end, back }) => {
+    r.p = p;
+    await begin(p);
+    await act();
+    await settle(p);
+    const def = r.def;
+    r.loads = p.nav.filter((n) => !n.redirect).length;
+    r.route = routeOf(p.nav);
+    // FLOWS_ADDRESSES=1: the addresses in full (long values cut short), to see what a load was for.
+    if (process.env.FLOWS_ADDRESSES === "1") for (const n of p.nav) console.log(`       ${n.method} ${n.status} ${n.url.replace(/=([^&#]{24})[^&#]*/g, "=$1…")}`);
+    r.passkey = passkeyAsked(p);
+    r.presses = p.presses;
+    const asked = p.grants.filter((g) => g.kind === "asked");
+    r.asked = asked.length;
+    expect(r, r.loads <= mode(def.max), `${r.loads} loads, and the design needs ${mode(def.max)} (${mode(def.why)})`);
+    expect(r, r.passkey === mode(def.passkey), `the passkey was asked for ${r.passkey} time(s), expected ${mode(def.passkey)}`);
+    expect(r, r.presses <= mode(def.presses), `${r.presses} presses on the way, expected ${mode(def.presses)}`);
+    expect(r, r.asked === mode(def.asked), `the vault's page asked ${r.asked} time(s) (${asked.map((g) => `"${g.title}"`).join(", ") || "nothing"}), expected ${mode(def.asked)}`);
+    await endState(r, p, end);
+    if (back !== false) await backWalk(r, p, back ?? {});
+};
+
+const ONLY = (process.env.FLOWS ?? "").split(",").filter(Boolean);
+const flow = async (id, walk) => {
+    const def = FLOWS.find((f) => f.id === id);
+    if (!def) throw new Error(`no such flow in the table: ${id}`);
+    const r = { id, def, fails: [], loads: "", route: "", passkey: "", presses: "", asked: "", end: "", back: "" };
+    rows.push(r);
+    if (ONLY.length && !ONLY.includes(id)) return void (r.skipped = "not asked for");
+    if (def.only && def.only !== MODE) return void (r.skipped = `only as ${def.only}`);
+    const began = Date.now();
+    try {
+        await Promise.race([walk(r), new Promise((_, no) => setTimeout(() => no(new Error("the flow took more than five minutes")), 300000))]);
+    } catch (e) {
+        r.fails.push(`STOPPED: ${String(e.message).split("\n")[0]}`);
+        if (r.p) {
+            r.p.broken = true;
+            r.stoppedAt = `${label(r.p.page.url())}, which shows "${await textOf(r.p, 200)}"`;
+            r.shot = `${shots}/flows-${MODE}-${id}.png`;
+            await r.p.page.screenshot({ path: r.shot, fullPage: true }).catch(() => undefined);
+            r.log = r.p.log.slice(-15);
+        }
+    }
+    const took = `${Math.round((Date.now() - began) / 1000)} s`;
+    if (!r.fails.length) console.log(`ok   ${id}: ${r.loads} loads (${mode(def.max)}), passkey ${r.passkey}, presses ${r.presses}; ${r.route}  [${took}]`);
+    else {
+        console.log(`FAIL ${id}: ${r.loads || "?"} loads (${mode(def.max)}); ${r.route}  [${took}]`);
+        for (const f of r.fails) console.log(`     - ${f}`);
+        if (r.stoppedAt) console.log(`     at ${r.stoppedAt}  (${r.shot})`);
+        for (const l of r.log ?? []) console.log(`       ${l}`);
+    }
+    if (r.backSays) console.log(`     Back ${r.backSays}`);
+};
+
+// ------------------------------------------------------------------ the run
+
+console.log(`flows, as ${SAFARI ? "Safari (every framed origin's storage kept apart)" : "any browser (storage shared)"}, on ${root}\n`);
+
+// ---- V1: signs up on the way to the wallet, and uses the wallet's menu.
+
+await flow("a1-signup", async (r) => {
+    const p = await fresh("one");
+    p.name = newName("fa");
+    await measure(r, p, {
+        act: () => signUpAtWallet(p, p.name),
+        end: { host: wallet, as: p.name },
+        back: { names: [p.name] },
+    });
+});
+
+await flow("a4-open", async (r) => {
+    const p = await walletMember("one");
+    await p.page.goto("about:blank");
+    await measure(r, p, {
+        act: async () => {
+            await p.page.goto(`${WALLET}/`);
+            await arrived(p, wallet);
+        },
+        end: { host: wallet, as: p.name },
+        back: false,
+    });
+});
+
+await flow("d4-chooser-back", async (r) => {
+    const p = await walletMember("one");
+    await measure(r, p, {
+        act: async () => {
+            await toChooser(p);
+            await p.page.goBack({ waitUntil: "commit" });
+            await arrived(p, wallet);
+        },
+        end: { host: wallet, as: p.name },
+        back: false,
+    });
+});
+
+await flow("d4-continue-same", async (r) => {
+    const p = await walletMember("one");
+    await measure(r, p, {
+        act: async () => {
+            await toChooser(p);
+            await continueAs(p, p.name);
+            await arrived(p, wallet);
+        },
+        end: { host: wallet, as: p.name },
+        back: { names: [p.name] },
+    });
+});
+
+await flow("m4-accounts-and-keys", async (r) => {
+    const p = await walletMember("one");
+    await measure(r, p, {
+        act: async () => {
+            await openMenu(p);
+            await menuItem(p, "Accounts & keys").click();
+            await p.page.waitForSelector("#view-manage:not([hidden])", { timeout: T });
+            await press(p, `#mg-below button:has-text("Return to ${wallet}")`);
+            await arrived(p, wallet);
+        },
+        end: { host: wallet, as: p.name },
+        back: { names: [p.name], allow: ["manage"] },
+    });
+});
+
+await flow("f3-open-deep", async (r) => {
+    // (This visitor has pressed an account on the sign-in page since signing up: no word of an
+    // earlier choice is left with the vault for this entry to use up.)
+    const p = await walletMember("one");
+    await sessionGone(p, wallet);
+    await measure(r, p, {
+        act: async () => {
+            await p.page.goto(`${WALLET}${DEEP}`);
+            await arrived(p, wallet);
+        },
+        end: { host: wallet, as: p.name, path: DEEP },
+        back: false,
+    });
+});
+
+await flow("e4-logout", async (r) => {
+    const p = await walletMember("one");
+    await measure(r, p, {
+        act: async () => {
+            await logOutByMenu(p);
+            await p.page.waitForSelector('#view-account:not([hidden]) #acct-list button:has-text("Continue as")', { timeout: T });
+        },
+        end: { signIn: "chooser", host: wallet },
+        // The wallet's own entries now lead to the accounts: nobody is signed in to it.
+        back: { allow: ["chooser"], never: [p.name] },
+    });
+    p.loggedOut = true;
+});
+
+await flow("a-after-logout-open", async (r) => {
+    const p = await loggedOutOfWallet("one");
+    await p.page.goto("about:blank");
+    await measure(r, p, {
+        act: async () => {
+            await p.page.goto(`${WALLET}/`);
+            await p.page.waitForSelector('#view-account:not([hidden]) #acct-list button:has-text("Continue as")', { timeout: T });
+        },
+        end: { signIn: "chooser", host: wallet },
+        back: false,
+    });
+});
+
+await flow("a-after-logout-continue", async (r) => {
+    const p = await loggedOutOfWallet("one");
+    await measure(r, p, {
+        act: async () => {
+            await continueAs(p, p.name);
+            await arrived(p, wallet);
+        },
+        end: { host: wallet, as: p.name },
+        back: { names: [p.name] },
+    });
+    p.loggedOut = false;
+});
+
+await flow("a-after-logout-not-now", async (r) => {
+    V.one && (V.one.loggedOut = false);
+    const p = await loggedOutOfWallet("one");
+    await measure(r, p, {
+        act: async () => {
+            await press(p, '#acct-below button:has-text("Not now")');
+            await p.page.waitForURL((u) => u.host === `${home}.${root}`, { timeout: T });
+            // The home page may enter a signed-in browser by itself: it rests when that is over.
+            await settle(p, 3000);
+        },
+        end: SAFARI ? { host: home, public: true } : { host: home, as: p.name },
+        back: { allow: ["chooser"], names: [p.name] },
+    });
+});
+
+// ---- V2: signs up on the way to a page inside the wallet; makes and switches between accounts.
+
+await flow("f1-signup-deep", async (r) => {
+    const p = await fresh("two");
+    p.name = newName("fb");
+    await measure(r, p, {
+        act: () => signUpAtWallet(p, p.name, DEEP),
+        end: { host: wallet, as: p.name, path: DEEP },
+        back: { names: [p.name] },
+    });
+});
+
+await flow("d4-new-provider", async (r) => {
+    const p = await walletMember("two");
+    const second = newName("fc");
+    await measure(r, p, {
+        act: () => secondThroughProvider(p, second),
+        end: { host: wallet, as: second },
+        back: { names: [second] },
+    });
+    p.second = second;
+});
+
+await flow("d4-switch-listed", async (r) => {
+    const p = await pairMember("two");
+    const at = await showsAccount(p, p.second);
+    if (at.who !== p.second) throw new Error(`to begin with, the wallet shows ${at.says} and not ${p.second}`);
+    await measure(r, p, {
+        act: async () => {
+            await openMenu(p);
+            await menuItem(p, "Switch account").click();
+            const listed = p.page.locator(`[data-testid="switch-account"] [role="menuitem"]:has-text("${p.name}")`).first();
+            if (!(await listed.isVisible({ timeout: 3000 }).catch(() => false))) {
+                const offered = await p.page.locator('[data-testid="switch-account"] [role="menuitem"]').allInnerTexts().catch(() => []);
+                throw new Error(`the wallet's menu does not list ${p.name} to switch to: it offers ${offered.join(" | ") || "the accounts page only"}`);
+            }
+            await listed.click();
+            await arrived(p, wallet);
+        },
+        end: { host: wallet, as: p.name },
+        back: { names: [p.name] },
+    });
+});
+
+await flow("d4-switch-back", async (r) => {
+    const p = await pairMember("two");
+    await measure(r, p, {
+        act: async () => {
+            await toChooser(p);
+            await continueAs(p, p.second);
+            await arrived(p, wallet);
+        },
+        end: { host: wallet, as: p.second },
+        back: { names: [p.second] },
+    });
+});
+
+await flow("d4-create-another", async (r) => {
+    const p = await pairMember("two");
+    const third = newName("fd");
+    p.accounts.push(third);
+    await measure(r, p, {
+        act: async () => {
+            await toChooser(p);
+            await press(p, '#acct-list button:has-text("Create another account from one of yours")');
+            await welcome(p.page);
+            await p.page.fill("#start-name", third);
+            await p.page.waitForFunction(() => document.getElementById("btn-create-label")?.textContent?.trim() === "Sign up", null, { timeout: T });
+            await press(p, "#btn-create");
+            const did = await carryOn(p, third, { host: `${wallet}.${root}`, creator: p.name });
+            p.presses += did.length;
+            await arrived(p, wallet);
+        },
+        end: { host: wallet, as: third },
+        back: { names: [third] },
+    });
+});
+
+// ---- V3: signs up from the public home page.
+
+await flow("b1-signin-button", async (r) => {
+    const p = await fresh("three");
+    p.name = newName("fe");
+    await landing(p);
+    await measure(r, p, {
+        act: async () => {
+            await p.page.click('#landing a[data-sign-in]:has-text("Sign in") >> visible=true');
+            await welcome(p.page);
+            await press(p, PROVIDER);
+            await throughProvider(p, p.name, home);
+        },
+        end: { host: home, as: p.name },
+        back: { names: [p.name] },
+    });
+});
+
+await flow("b4-open", async (r) => {
+    const p = await homeMember("three");
+    await p.page.goto("about:blank");
+    await measure(r, p, {
+        act: async () => {
+            await p.page.goto(`${HOME}/`);
+            await settle(p);
+        },
+        end: { host: home, as: p.name },
+        back: false,
+    });
+});
+
+await flow("a2-open", async (r) => {
+    const p = await homeMember("three");
+    await p.page.goto("about:blank");
+    await measure(r, p, {
+        act: async () => {
+            await p.page.goto(`${WALLET}/`);
+            await arrived(p, wallet);
+        },
+        end: { host: wallet, as: p.name },
+        back: { names: [p.name] },
+    });
+});
+
+await flow("a3-declined", async (r) => {
+    const p = await homeMember("three");
+    await sessionGone(p, wallet);
+    p.decline = true;
+    try {
+        await measure(r, p, {
+            act: async () => {
+                await p.page.goto(`${WALLET}/`);
+                await p.page.waitForURL((u) => u.host === `vault.${root}` && u.pathname === "/grant.html", { timeout: T });
+                await p.page.waitForSelector('#view-account:not([hidden]) #acct-list button:has-text("Continue as")', { timeout: T });
+            },
+            end: { signIn: "chooser", host: wallet },
+            back: { allow: ["chooser"], names: [p.name] },
+        });
+    } finally {
+        p.decline = false;
+    }
+});
+
+await flow("e4-logout-home", async (r) => {
+    const p = await homeMember("three");
+    await measure(r, p, {
+        act: async () => {
+            await p.page.click("#account-button");
+            await menuItem(p, "Log out").click();
+            await p.page.waitForSelector("#landing a[data-sign-in]", { state: "visible", timeout: T });
+            await settle(p, 3000);
+        },
+        end: { host: home, public: true },
+        back: { never: [p.name] },
+    });
+    // Opened again in the same tab: still the public page, and nobody was signed back in.
+    await p.page.goto(`${HOME}/`);
+    await settle(p, 3000);
+    const at = await where(p);
+    expect(r, at.kind === "public" && !(await sessionAt(p, home)), `opened again after logging out, the home page is ${at.says} (session: ${(await sessionAt(p, home)) ?? "nobody's"})`);
+    p.broken = true;
+});
+
+// ---- V4: signs up from the network's own host; later signs out of the browser and logs in by name.
+
+await flow("c1-create-button", async (r) => {
+    const p = await fresh("four");
+    p.name = newName("fg");
+    await measure(r, p, {
+        act: async () => {
+            await landing(p, ROOT);
+            await p.page.click('#landing a[data-sign-in]:has-text("Create your account") >> visible=true');
+            await welcome(p.page);
+            await press(p, PROVIDER);
+            await throughProvider(p, p.name, home);
+        },
+        end: { host: home, as: p.name },
+        back: { names: [p.name] },
+    });
+});
+
+await flow("c5-login", async (r) => {
+    const p = await signedOutMember("four");
+    await measure(r, p, {
+        act: async () => {
+            await landing(p, ROOT);
+            await p.page.click('#landing a[data-sign-in]:has-text("Sign in") >> visible=true');
+            await typeAndLogIn(p, p.name);
+            await p.page.waitForURL((u) => u.host === `${home}.${root}` && !u.pathname.startsWith("/common/enter"), { timeout: 90000 });
+            await arrived(p, home);
+        },
+        end: { host: home, as: p.name },
+        back: { names: [p.name] },
+    });
+});
+
+await flow("a5-login", async (r) => {
+    const p = await signedOutMember("four");
+    await measure(r, p, {
+        act: async () => {
+            await p.page.goto(`${WALLET}/`);
+            await typeAndLogIn(p, p.name);
+            await arrived(p, wallet);
+        },
+        end: { host: wallet, as: p.name },
+        back: { names: [p.name] },
+    });
+});
+
+await flow("a5-login-cancelled", async (r) => {
+    const p = await signedOutMember("four");
+    await measure(r, p, {
+        act: async () => {
+            await p.page.goto(`${WALLET}/`);
+            p.cancel = 1;
+            await typeAndLogIn(p, p.name);
+            // Somewhere sensible: the first screen, saying what happened, with the name still there.
+            await p.page.waitForFunction(() => /No passkey was used/.test(document.getElementById("notice")?.textContent ?? ""), null, { timeout: 60000 });
+            await settle(p);
+            const at = await where(p);
+            expect(r, at.kind === "first-screen", `after the prompt was closed the tab rests on ${at.says}`);
+            expect(r, (await p.page.inputValue("#start-name")) === p.name, `after the prompt was closed the name field holds "${await p.page.inputValue("#start-name")}"`);
+            expect(r, !(await sessionAt(p, wallet)), "after the prompt was closed somebody is signed in to the wallet");
+            r.midway = at.says;
+            // And again.
+            await p.page.waitForSelector("#btn-create:not([disabled])", { timeout: T });
+            await press(p, "#btn-create");
+            await arrived(p, wallet);
+        },
+        end: { host: wallet, as: p.name },
+        back: { names: [p.name] },
+    });
+});
+
+// ---- V5: a taken name at sign-up; then the public home page, signed in elsewhere.
+
+await flow("a1-name-taken", async (r) => {
+    const p = await fresh("five");
+    p.name = newName("fi");
+    // A name somebody has: one this run made, or one the network starts with.
+    const taken = V.one?.name ?? V.two?.name ?? "signupsvc";
+    await measure(r, p, {
+        act: async () => {
+            await p.page.goto(`${WALLET}/`);
+            await welcome(p.page);
+            await press(p, PROVIDER);
+            await p.page.waitForSelector("#login", { timeout: T });
+            await p.page.fill("#login", p.name);
+            await press(p, "#approve");
+            await p.page.waitForSelector("#acct-name-form:not([hidden]) #acct-name", { timeout: T });
+            await p.page.fill("#acct-name", taken);
+            await p.page.waitForFunction(() => /taken|use|reserved|characters/i.test(document.getElementById("acct-name-hint")?.textContent ?? "") && document.getElementById("acct-create")?.disabled, null, { timeout: T });
+            r.midway = `"${taken}": ${(await p.page.locator("#acct-name-hint").innerText()).trim()}`;
+            await p.page.fill("#acct-name", p.name);
+            await p.page.waitForSelector("#acct-create:not([disabled])", { timeout: T });
+            await press(p, "#acct-create");
+            p.accounts.push(p.name);
+            await arrived(p, wallet);
+        },
+        end: { host: wallet, as: p.name },
+        back: { names: [p.name] },
+    });
+});
+
+await flow("g2-home-quiet", async (r) => {
+    const p = await walletMember("five");
+    await p.page.goto("about:blank");
+    await measure(r, p, {
+        act: async () => {
+            await p.page.goto(`${HOME}/`);
+            // Entered by itself, or left as the public page: it rests when that is over.
+            await settle(p, 4000, 60000);
+        },
+        end: SAFARI ? { host: home, public: true } : { host: home, as: p.name },
+        back: false,
+    });
+});
+
+await flow("b2-signin-button", async (r) => {
+    const p = await walletMember("five");
+    await landing(p);
+    await settle(p, 4000, 60000);
+    await measure(r, p, {
+        act: async () => {
+            await p.page.click('#landing a[data-sign-in]:has-text("Sign in") >> visible=true');
+            await arrived(p, home);
+            await p.page.waitForFunction(() => document.documentElement.dataset.view === "home", null, { timeout: 60000 });
+        },
+        end: { host: home, as: p.name },
+        back: { names: [p.name] },
+    });
+});
+
+// ---- V6: closes the passkey prompt at sign-up, and tries again.
+
+await flow("a1-passkey-cancelled", async (r) => {
+    const p = await fresh("six");
+    p.name = newName("fj");
+    await measure(r, p, {
+        act: async () => {
+            await p.page.goto(`${WALLET}/`);
+            await welcome(p.page);
+            await press(p, PROVIDER);
+            await p.page.waitForSelector("#login", { timeout: T });
+            await p.page.fill("#login", p.name);
+            await press(p, "#approve");
+            await p.page.waitForSelector("#acct-name-form:not([hidden]) #acct-create:not([disabled])", { timeout: T });
+            p.cancel = 1;
+            await press(p, "#acct-create");
+            // Somewhere sensible: the username's screen again, with the name still there.
+            await p.page.waitForURL((u) => u.host === `vault.${root}`, { timeout: T });
+            await p.page.waitForSelector("#acct-name-form:not([hidden]) #acct-create:not([disabled])", { timeout: 60000 });
+            const at = await where(p);
+            expect(r, at.kind === "name", `after the prompt was closed the tab rests on ${at.says}`);
+            expect(r, (await p.page.inputValue("#acct-name")) === p.name, `after the prompt was closed the name field holds "${await p.page.inputValue("#acct-name")}"`);
+            r.midway = at.says;
+            await press(p, "#acct-create");
+            p.accounts.push(p.name);
+            await arrived(p, wallet);
+        },
+        end: { host: wallet, as: p.name },
+        back: { names: [p.name] },
+    });
+});
+
+// ---- V7: a provider identity that has an account already; then "Not now".
+
+await flow("a1-provider-has-account", async (r) => {
+    // The identity of an account some other browser made in this run (or makes now).
+    const owner = V.one?.name && !V.one.broken ? V.one : await walletMember("spare");
+    const p = await fresh("seven");
+    await measure(r, p, {
+        act: async () => {
+            await p.page.goto(`${WALLET}/`);
+            await welcome(p.page);
+            await press(p, PROVIDER);
+            await p.page.waitForSelector("#login", { timeout: T });
+            await p.page.fill("#login", owner.name);
+            await press(p, "#approve");
+            await p.page.waitForFunction(() => /has an account already/.test(document.getElementById("notice")?.textContent ?? ""), null, { timeout: 60000 });
+        },
+        end: { signIn: "first-screen", host: wallet, says: /has an account already\. Log in with its username/ },
+        back: { allow: ["first-screen"] },
+    });
+});
+
+await flow("a1-not-now", async (r) => {
+    let p = V.seven;
+    if (!p || p.broken) p = await fresh("seven");
+    await p.page.goto(`${WALLET}/`);
+    await welcome(p.page);
+    const handle = newName("fk");
+    await measure(r, p, {
+        act: async () => {
+            await press(p, PROVIDER);
+            await p.page.waitForSelector("#login", { timeout: T });
+            await p.page.fill("#login", handle);
+            await press(p, "#approve");
+            await p.page.waitForSelector("#acct-name-form:not([hidden]) #acct-name", { timeout: T });
+            await press(p, '#acct-below button:has-text("Not now")');
+            await p.page.waitForSelector("#landing a[data-sign-in]", { state: "visible", timeout: T });
+            await settle(p, 3000);
+        },
+        end: { host: home, public: true },
+        back: { allow: ["first-screen"] },
+    });
+    // And the wallet, opened after that, starts from the first screen: the sign-up was given up.
+    await p.page.goto(`${WALLET}/`);
+    const at = await showsKind(p, "first-screen");
+    expect(r, at.kind === "first-screen", `the wallet, opened after "Not now", leads to ${at.says}`);
+});
+
+// ------------------------------------------------- the targets, as they are today
+
+const today = [];
+/** What a visitor gets today where a page is wanted: the route, and what is shown. Asserts nothing. */
+const target = async (id, walk) => {
+    const def = TARGETS.find((t) => t.id === id);
+    if (!def) throw new Error(`no such target in the table: ${id}`);
+    const t = { id, def, loads: "", route: "", shows: "" };
+    today.push(t);
+    if (ONLY.length && !ONLY.includes(id) && !ONLY.includes("targets")) return void (t.shows = "(not asked for)");
+    try {
+        await Promise.race([walk(t), new Promise((_, no) => setTimeout(() => no(new Error("took more than three minutes")), 180000))]);
+    } catch (e) {
+        t.shows = `COULD NOT BE WALKED: ${String(e.message).split("\n")[0]}`;
+    }
+    console.log(`TARGET ${id} (${def.who}, ${def.at}): today ${t.loads} load(s), ${t.route || "-"}; shows ${t.shows}`);
+};
+/** Goes somewhere (or does `act`) and says what came of it. */
+const seen = async (t, p, act) => {
+    await begin(p);
+    await act();
+    await settle(p, 2500, 60000);
+    t.loads = p.nav.filter((n) => !n.redirect).length;
+    t.route = routeOf(p.nav);
+    const at = await where(p);
+    const title = await p.page.title().catch(() => "");
+    // A page of the round, or the home page, is named by what it is; any other by its own words.
+    t.shows = ["working", "app", "failure"].includes(at.kind) && !at.who ? `${at.label}: "${title}": "${await textOf(p, 140)}"` : at.says;
+    return at;
+};
+const cards = (p) =>
+    p.page.evaluate(() => [...document.querySelectorAll('meta[property^="og:"], meta[name^="twitter:"]')].map((m) => m.getAttribute("property") ?? m.getAttribute("name")));
+
+await target("t-www-out", async (t) => {
+    const p = await fresh("t-out");
+    await seen(t, p, () => p.page.goto(`${HOME}/`));
+    const calls = await p.page.locator("#landing a[data-sign-in] >> visible=true").allInnerTexts().catch(() => []);
+    const apps = await p.page.locator("#landing a[data-app-link]").evaluateAll((all) => all.map((a) => a.getAttribute("data-app-link"))).catch(() => []);
+    t.shows += `; calls to action: ${[...new Set(calls.map((c) => c.trim()))].join(" / ") || "none"}; apps linked: ${[...new Set(apps)].join(", ") || "none"}`;
+});
+
+await target("t-www-app-link", async (t) => {
+    const p = V["t-out"] ?? (await fresh("t-out"));
+    await p.page.goto(`${HOME}/`);
+    const link = p.page.locator("#landing a[data-app-link] >> visible=true").first();
+    if (!(await link.count())) return void (t.shows = "the landing page links to no app");
+    const app = await link.getAttribute("data-app-link");
+    await seen(t, p, () => link.click());
+    t.shows = `(the link to ${app}) ${t.shows}`;
+});
+
+await target("t-supervisor-out", async (t) => {
+    const p = V["t-out"] ?? (await fresh("t-out"));
+    await seen(t, p, () => p.page.goto(`${S}://supervisor.${root}/`));
+});
+
+await target("t-app-out", async (t) => {
+    const p = V["t-out"] ?? (await fresh("t-out"));
+    await p.page.goto("about:blank");
+    await seen(t, p, () => p.page.goto(`${WALLET}/`));
+});
+
+await target("t-app-about-out", async (t) => {
+    const p = V["t-out"] ?? (await fresh("t-out"));
+    await p.page.goto("about:blank");
+    await seen(t, p, () => p.page.goto(`${WALLET}/about`));
+});
+
+await target("t-www-in", async (t) => {
+    const p = await walletMember("t-in");
+    await seen(t, p, () => p.page.goto(`${HOME}/`));
+});
+
+await target("t-supervisor-in", async (t) => {
+    const p = await walletMember("t-in");
+    await seen(t, p, () => p.page.goto(`${S}://supervisor.${root}/`));
+    const text = await textOf(p, 4000);
+    t.shows += `; names the account: ${text.includes(p.name) ? "yes" : "no"}; a list of sessions: ${/session/i.test(text) ? "the word appears" : "no"}`;
+});
+
+await target("t-app-about-in", async (t) => {
+    const p = await walletMember("t-in");
+    await seen(t, p, () => p.page.goto(`${WALLET}/about`));
+    const meta = await cards(p).catch(() => []);
+    await p.page.goto(`${WALLET}/`);
+    await arrived(p, wallet);
+    await openMenu(p);
+    const menu = (await p.page.locator('[role="menu"]').first().innerText().catch(() => "")).replace(/\s+/g, " ");
+    await p.page.keyboard.press("Escape").catch(() => undefined);
+    t.shows += `; link-preview tags on it: ${meta.join(", ") || "none"}; "About" in the app's menu: ${/about/i.test(menu) ? "yes" : "no"}`;
+});
+
+await target("t-sign-out-of-browser", async (t) => {
+    // Where the control is met today. No flow above needs it to reach its end; the three that begin
+    // "signed out of this browser" (state 5) use it only to get to that state.
+    const p = await walletMember("t-in");
+    const met = [];
+    await begin(p);
+    await toChooser(p);
+    met.push(`the accounts (app menu > Switch account): ${(await visible(p, "#btn-forget:not([hidden])")) ? `shown, as "${(await p.page.locator("#btn-forget").innerText()).trim()}"` : "not shown"}`);
+    await p.page.goto(`${SIGN_IN}?step=manage&app=${wallet}&path=/`);
+    await p.page.waitForSelector("#view-manage:not([hidden])", { timeout: T });
+    met.push(`Accounts & keys: ${(await visible(p, "#btn-forget:not([hidden])")) ? `shown, as "${(await p.page.locator("#btn-forget").innerText()).trim()}"` : "not shown"}`);
+    await p.page.goto(`${SIGN_IN}?step=account&intent=new&app=${wallet}&path=/`);
+    await welcome(p.page);
+    met.push(`"Another account": ${(await visible(p, "#btn-forget:not([hidden])")) ? "shown" : "not shown"}`);
+    t.loads = "-";
+    t.shows = met.join("; ");
+});
+
+// ---------------------------------------------------------------- the table
+
+for (const p of Object.values(V)) clearInterval(p.watch);
+const walked = rows.filter((r) => !r.skipped);
+const failed = walked.filter((r) => r.fails.length);
+const cell = (v, n) => String(v ?? "").padEnd(n);
+console.log(`\n${SAFARI ? "AS SAFARI (storage kept apart under each site)" : "AS ANY BROWSER (storage shared)"}`);
+console.log(`${cell("flow", 26)}${cell("loads", 6)}${cell("expected", 9)}${cell("passkey", 8)}${cell("presses", 8)}${cell("end", 6)}${cell("Back", 6)}route`);
+for (const r of rows) {
+    if (r.skipped) {
+        console.log(`${cell(r.id, 26)}(${r.skipped})`);
+        continue;
+    }
+    console.log(`${cell(r.id, 26)}${cell(r.loads, 6)}${cell(mode(r.def.max), 9)}${cell(r.passkey, 8)}${cell(r.presses, 8)}${cell(r.end || "-", 6)}${cell(r.back || "-", 6)}${r.route}`);
+}
+console.log("\nTARGETS: pages asked for and not built; what a visitor gets there today");
+for (const t of today) console.log(`${cell(t.id, 26)}${cell(t.loads, 6)}WANTED (${t.def.who}, ${t.def.at}): ${t.def.spec}\n${cell("", 32)}TODAY: ${t.route ? `${t.route}; ` : ""}${t.shows}`);
+if (failed.length) {
+    console.log("\nwhat is wrong:");
+    for (const r of failed) for (const f of r.fails) console.log(`  ${r.id}: ${f}`);
+}
+if (process.env.FLOWS_JSON)
+    fs.writeFileSync(
+        process.env.FLOWS_JSON,
+        JSON.stringify(
+            [...today.map((t) => ({ id: t.id, target: true, who: t.def.who, at: t.def.at, spec: t.def.spec, loads: t.loads, route: t.route, shows: t.shows })), ...rows].map((r) => r.target ? r : ({ id: r.id, skipped: r.skipped, start: r.def.start, state: r.def.state, choice: r.def.choice, expectedEnd: mode(r.def.end), loads: r.loads, expected: mode(r.def.max), why: mode(r.def.why), passkey: r.passkey, presses: r.presses, asked: r.asked, end: r.end, endSays: r.endSays, back: r.back, backSays: r.backSays, midway: r.midway, route: r.route, fails: r.fails })),
+            null,
+            1,
+        ),
+    );
+console.log(`\n${walked.length - failed.length} passed, ${failed.length} failed${rows.length - walked.length ? `, ${rows.length - walked.length} not walked` : ""}`);
+await browser.close();
+process.exit(failed.length ? 1 : 0);
