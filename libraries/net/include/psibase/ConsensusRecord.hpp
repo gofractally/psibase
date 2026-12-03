@@ -20,6 +20,7 @@
 #include <vector>
 
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -115,9 +116,28 @@ namespace psibase::net
    // (StatusRow::chainId). A node directory that is used for another
    // chain must not take over the record: the terms and blocks in it mean
    // nothing there, and a BFT producer would sit in the old chain's view.
-   // A record can be written before the node has a chain (a producer that
-   // starts on an empty database); it then carries the zero id, and is
-   // given the chain's id as soon as there is one.
+   // Nothing is written before the node has a chain: a record is of a
+   // chain. (A file from an earlier build of this format can carry the zero
+   // id, "no chain yet", written by a producer that started on an empty
+   // database. What it says, that nothing was signed on the chain to come,
+   // is what cannot be known of a chain that is then learned from peers:
+   // such records are not taken over, see forChain.)
+   //
+   // Only one process uses a file: the store holds an exclusive advisory
+   // lock (flock) on `<file>.lock` for as long as it lives, and a second
+   // store on the same file fails to open. (The lock is a file of its own
+   // because the record file is replaced when it is set aside, and need not
+   // exist yet.) psinode's database has such a lock too, so that a second
+   // psinode on one directory stops before it gets here; this one also
+   // holds between the C++ and the Rust node, and for a record file that
+   // is not beside its database.
+   //
+   // The file's blocks are reserved when it is made (every byte of it is
+   // written, not left as a hole), so that a full disk is an error of the
+   // update that makes the file, which is reported and after which nothing
+   // is signed, and not a fault (SIGBUS) at the first write into a mapped
+   // page later. What that cannot cover: a file system that does not keep
+   // written blocks in place (copy-on-write with snapshots, compression).
    //
    // The file has a fixed size: a header that never changes once it is
    // written, and two slots. All integers are little-endian.
@@ -193,12 +213,12 @@ namespace psibase::net
                 "without it this node cannot know what it must not sign again, so it does not "
                 "start. If you have an intact copy of the file that is at least as new as the "
                 "last time this node ran as a producer, put it back. Otherwise move the file "
-                "away and start the node: it then signs nothing for its first 30 seconds on "
-                "this chain and keeps a new record. That is safe only if nothing this producer "
-                "signed in the current term (CFT) or view (BFT) is still undecided; if you "
-                "cannot tell, keep the node stopped until the chain has moved to a later term "
-                "or view (an election or a view change has happened without it) and then "
-                "move the file away.";
+                "away and start the node: its producer then signs nothing for a time between 5 "
+                "and 10 minutes, drawn at random, counted from the start, and then keeps a new "
+                "record. The wait is there so that whatever this producer signed before has "
+                "been decided or has timed out. Only if you know that nothing it signed in the "
+                "current term (CFT) or view (BFT) is still undecided, you can end the wait by "
+                "starting the node with --skip-consensus-record-wait.";
       }
 
       // What a file holds: see the layout above.
@@ -216,10 +236,23 @@ namespace psibase::net
       // (not this format, or both slots written and neither with a right
       // checksum) is an error, not an empty record: the node cannot know
       // what it promised.
-      explicit ConsensusRecordStore(std::filesystem::path   file,
-                                    ConsensusRecordSync sync = ConsensusRecordSync::none)
-          : _file(std::move(file)), _sync(sync)
+      //
+      // The store takes the lock of the file (see above) unless `locked`
+      // is false: that is for looking at a file (a test, a tool), never
+      // for a node. If the directory of the file does not exist yet the
+      // lock is taken with the first update.
+      explicit ConsensusRecordStore(std::filesystem::path file,
+                                    ConsensusRecordSync   sync   = ConsensusRecordSync::none,
+                                    bool                  locked = true)
+          : _file(std::move(file)), _sync(sync), _locked(locked)
       {
+         if (_locked)
+         {
+            std::error_code ec;
+            auto            dir = _file.parent_path();
+            if (dir.empty() || std::filesystem::is_directory(dir, ec))
+               lock();
+         }
          if (std::filesystem::exists(_file))
          {
             try
@@ -230,13 +263,27 @@ namespace psibase::net
             catch (std::exception& e)
             {
                unmap();
+               unlock();
                throw std::runtime_error(unreadable(_file, e.what()));
             }
          }
       }
+      // What a second process is told
+      static std::string inUse(const std::filesystem::path& file)
+      {
+         return "The consensus record " + file.string() +
+                " is in use by another process (its lock " + file.string() +
+                ".lock is held). Two nodes must not sign as the same producers from one "
+                "record: this one does not start with it. Stop the other node, or give this "
+                "one a database directory of its own.";
+      }
       ConsensusRecordStore(const ConsensusRecordStore&)            = delete;
       ConsensusRecordStore& operator=(const ConsensusRecordStore&) = delete;
-      ~ConsensusRecordStore() { unmap(); }
+      ~ConsensusRecordStore()
+      {
+         unmap();
+         unlock();
+      }
 
       const std::filesystem::path&        path() const { return _file; }
       const std::vector<ConsensusRecord>& records() const { return _image.records; }
@@ -273,17 +320,40 @@ namespace psibase::net
          update(_image.chain, std::move(next));
       }
 
-      // Gives the records the id of the chain (see above).
-      void setChain(const Checksum256& chain) { update(chain, _image.records); }
+      // The node has a chain and the file names none (there is no file, or
+      // it is from before any chain, see above): from now on the store is
+      // that chain's. Records from before any chain are not taken over.
+      // Nothing is written until a record is stored.
+      // Returns the number of records that were dropped.
+      std::size_t forChain(const Checksum256& chain)
+      {
+         auto dropped = _image.records.size();
+         _image.records.clear();
+         _image.chain = chain;
+         return dropped;
+      }
 
       // The file is of another chain: it is renamed, not removed (the
       // operator may have pointed the node at the wrong database), and
-      // this store starts empty for `chain`. Returns the new name.
+      // this store starts empty for `chain`. Returns the new name:
+      // <file>.chain-<the first 8 bytes of the other chain's id>, with .1,
+      // .2, ... appended if that name is taken.
       std::filesystem::path setAside(const Checksum256& chain)
       {
-         auto aside = _file;
-         aside += ".chain-" + psio::to_hex(std::span<const char>{
-                                  reinterpret_cast<const char*>(_image.chain.data()), 8});
+         auto base = _file;
+         base += ".chain-" + psio::to_hex(std::span<const char>{
+                                 reinterpret_cast<const char*>(_image.chain.data()), 8});
+         // An earlier file of that chain (or of one whose id starts alike)
+         // is not overwritten: .1, .2, ... (No other process makes names
+         // here meanwhile: this one holds the lock.)
+         auto aside = base;
+         for (unsigned n = 1; std::filesystem::exists(std::filesystem::symlink_status(aside)); ++n)
+         {
+            aside = base;
+            aside += "." + std::to_string(n);
+         }
+         if (_locked)
+            lock();
          unmap();
          if (::rename(_file.c_str(), aside.c_str()) != 0)
             throw std::runtime_error("cannot rename " + _file.string() + ": " +
@@ -293,6 +363,16 @@ namespace psibase::net
          _image       = {};
          _image.chain = chain;
          return aside;
+      }
+
+      // Makes the file now if there is none, with all its blocks (an
+      // update does this itself). Throws if it cannot be made.
+      void reserve()
+      {
+         if (_locked)
+            lock();
+         if (!_map)
+            create();
       }
 
       // The number of times the file has been updated by this object
@@ -557,6 +637,8 @@ namespace psibase::net
                                         std::to_string(payload.size()) + " bytes, at most " +
                                         std::to_string(maxPayload));
          }
+         if (_locked)
+            lock();
          if (!_map)
             create();
          std::uint32_t target   = _image.slot ? (*_image.slot + 1) % slotCount : 0;
@@ -579,21 +661,22 @@ namespace psibase::net
       }
 
       // A new file appears whole: made under another name, with its
-      // header, and renamed.
+      // header and all its blocks, and renamed.
       void create()
       {
          auto tmp = _file;
          tmp += ".tmp";
-         int fd = ::open(tmp.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0600);
+         int fd = ::open(tmp.c_str(), O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
          if (fd < 0)
             throw std::runtime_error("cannot create " + tmp.string() + ": " +
                                      std::strerror(errno));
          try
          {
-            if (::ftruncate(fd, fileSize) != 0)
-               throw std::runtime_error("cannot size " + tmp.string() + ": " +
-                                        std::strerror(errno));
-            auto        data   = header();
+            // Every byte is written: the blocks are the file's from here
+            // on, and a disk that has no room for them says so now (see
+            // "reserved" above). ftruncate alone would leave holes.
+            auto data = header();
+            data.resize(fileSize);
             std::size_t offset = 0;
             while (offset < data.size())
             {
@@ -611,12 +694,18 @@ namespace psibase::net
          catch (...)
          {
             ::close(fd);
+            // (what there is of it holds blocks that a full disk needs)
+            ::unlink(tmp.c_str());
             throw;
          }
          ::close(fd);
          if (::rename(tmp.c_str(), _file.c_str()) != 0)
+         {
+            auto error = errno;
+            ::unlink(tmp.c_str());
             throw std::runtime_error("cannot replace " + _file.string() + ": " +
-                                     std::strerror(errno));
+                                     std::strerror(error));
+         }
          if (_sync != ConsensusRecordSync::none)
             syncDirectory();
          map();
@@ -624,7 +713,7 @@ namespace psibase::net
 
       void map()
       {
-         int fd = ::open(_file.c_str(), O_RDWR);
+         int fd = ::open(_file.c_str(), O_RDWR | O_CLOEXEC);
          if (fd < 0)
             throw std::runtime_error(std::string("the file cannot be opened: ") +
                                      std::strerror(errno));
@@ -655,6 +744,41 @@ namespace psibase::net
             ::close(_fd);
          _map = nullptr;
          _fd  = -1;
+      }
+
+      // The exclusive lock of the file, held until the store goes.
+      void lock()
+      {
+         if (_lockfd >= 0)
+            return;
+         auto name = _file;
+         name += ".lock";
+         int fd = ::open(name.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+         if (fd < 0)
+            throw std::runtime_error("cannot open " + name.string() + ": " +
+                                     std::strerror(errno));
+         int result;
+         do
+         {
+            result = ::flock(fd, LOCK_EX | LOCK_NB);
+         } while (result != 0 && errno == EINTR);
+         if (result != 0)
+         {
+            auto error = errno;
+            ::close(fd);
+            if (error == EWOULDBLOCK)
+               throw std::runtime_error(inUse(_file));
+            throw std::runtime_error("cannot lock " + name.string() + ": " +
+                                     std::strerror(error));
+         }
+         _lockfd = fd;
+      }
+      void unlock()
+      {
+         // (closing the descriptor releases the lock; the file stays)
+         if (_lockfd >= 0)
+            ::close(_lockfd);
+         _lockfd = -1;
       }
 
       // fsync returns once the data has been handed to the drive. On macOS
@@ -705,6 +829,8 @@ namespace psibase::net
 
       std::filesystem::path _file;
       ConsensusRecordSync   _sync;
+      bool                  _locked;
+      int                   _lockfd = -1;
       Image                 _image;
       char*                 _map    = nullptr;
       int                   _fd     = -1;

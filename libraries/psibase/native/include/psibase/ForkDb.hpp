@@ -1748,34 +1748,6 @@ namespace psibase
          return in_best_chain(ExtendedBlockId{id, getBlockNum(id)});
       }
 
-      // Whether `t` is a block behind the last irreversible block, on that
-      // block's own chain: an ancestor of it. Every block this node can
-      // still switch to descends from the last irreversible block, so every
-      // such block descends from `t` too.
-      //
-      // It is read from the block log as of the irreversible block's own
-      // state, not as of the head's: the log is part of a block's state,
-      // and the head can for a moment be on another fork than the one the
-      // irreversible block was just moved along. A node that started from
-      // a snapshot has no log behind the snapshot; the answer is then no.
-      bool in_irreversible_chain(const ExtendedBlockId& t)
-      {
-         if (t.num() >= commitIndex)
-            return false;
-         auto pos = byBlocknumIndex.find(commitIndex);
-         if (pos == byBlocknumIndex.end())
-            return false;
-         auto* root = get_state(pos->second);
-         if (!root || !root->revision)
-            return false;
-         if (t.num() + 1 == commitIndex)
-            return root->info.header.previous == t.id();
-         Database db{systemContext->sharedDatabase, root->revision};
-         auto     session = db.startRead();
-         auto     next    = db.kvGet<Block>(DbId::blockLog, t.num() + 1);
-         return next && next->header.previous == t.id();
-      }
-
       // Block production:
       template <typename... A>
       void start_block(A&&... a)
