@@ -1,14 +1,18 @@
 <!doctype html>
 <!--
-    The wallet's approval page: https://<wallet>.<root>/approve.html?request=<id>
+    The wallet's approval page:
+    https://<wallet>.<root>/approve.html?request=<id>&user=<account>
 
     Another app asked the wallet to move the user's tokens and the user has
     not allowed it yet. The app sent the user here with the id of the
-    request and nothing else. This page reads the request from the wallet's
+    request and the account it ran as, and nothing else. The account is a
+    hint for one thing: which account to offer to switch the wallet to
+    before anything is read. This page reads the request from the wallet's
     own client plugin by that id, shows who is asking and exactly what, and
     tells the plugin what the user decided; then it sends the user back to
-    the address the PLUGIN kept. (The owner's flow: .claude/skills/
-    psibase-app/SKILL.md, "Asking another app for something".)
+    the PATH the plugin kept, on the asking app's own site. (The owner's
+    flow: .claude/skills/psibase-app/SKILL.md, "Asking another app for
+    something".)
 
     It is a view of the client plugin and nothing else: it holds no
     credential, makes no request of its own, and has no part of the wallet's
@@ -16,8 +20,8 @@
     soon as the plugin answers. Everything for the first paint is in this
     file.
 
-    Nothing here comes from the address but the id: not an amount, not a
-    name, not where to go afterwards.
+    Nothing of the REQUEST comes from the address but the id: not an
+    amount, not who asks, not where to go afterwards.
 -->
 <html lang="en">
     <head>
@@ -240,6 +244,11 @@
                         class="primary"
                         id="approve"
                         data-testid="approve-yes"
+                    ></button>
+                    <button
+                        id="approve-also"
+                        data-testid="approve-also"
+                        hidden
                     ></button>
                     <button id="decline" data-testid="approve-no">
                         Decline
