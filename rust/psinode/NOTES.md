@@ -98,7 +98,7 @@ name `psinode-options`, not `psinode`, in its `Cargo.toml`.
 | `tests/routing.rs`, unit tests in `shortest_path_routing.rs` | `test_shortest_path_routing.cpp`, ported | plan T16 acceptance |
 | `../psinode-native/tests/fork_db.rs` | fork choice, commit, pruning | plan T14 acceptance |
 | `../psinode-options/tests/cpp_corpus.rs`, `cpp_help.rs` | the corpus and the help through the library | plan T22 acceptance |
-| `live/sync_live.py` | the M1 gate against live C++ nodes, and SIGKILL recovery; the production phases `produce`, `produce-dev`, `produce-cft`, `produce-bft` | plan T17, T23, T24, T25 acceptance |
+| `live/sync_live.py` | the M1 gate against live C++ nodes, and SIGKILL recovery; the peers phase `peers`; the production phases `produce`, `produce-dev`, `produce-cft`, `produce-bft`; the phases of a producer with peers through services `produce-peers`, `produce-cft-mesh`, `produce-bft-mesh` | plan T17, T20, T23, T24, T25 acceptance |
 | `../psinode-options/capture/config_check.py`, `config_corpus.py`, `../psinode-options/fixtures/` | the differential check of the options against a running C++ node, its corpus, what one run recorded | plan T22 acceptance |
 | `../psinode-difftest/src/bin/ws_relay.rs` (extended) | mutate mode: `--corrupt KIND@N` | plan T17 acceptance 6 |
 
@@ -3315,9 +3315,9 @@ the producer.
 
 (Branch `rust-node-merge2`: `rust-node` at `32fdaa90b`, which had
 production, merged with `rust-node-peers` at `00367a7c3`, 2026-12-02. The
-two sections before this one describe each side as it was built and
-tested alone; this one says what had to change for them to be one node,
-and what was run that neither side could run.)
+sections "Production" and "Peers through services (T20)" describe each
+side as it was built and tested alone; this one says what had to change
+for them to be one node, and what was run that neither side could run.)
 
 **A Rust producer's peers are x-peers', in both directions.** It is
 started like a C++ producer (`-p name --p2p --peer ...`); x-peers dials
@@ -3416,7 +3416,7 @@ block's execution.
 |---|---|---|
 | `psinode-http/src/handle_request.rs`, `src/node.rs` | `HttpConfig::next_transaction`; `Node::new` forwards it as `DatabaseCallbacks::next_transaction` | one owner of the callbacks |
 | `psinode/src/producer.rs` | `watch_next_transaction`, `set_http_hooks`, `http_loan` and the thread-local `HTTP_HOOKS` removed; `HttpHooks` carries `transactions_available`; `install_native_endpoints(http, hooks)` | the production side reached `http.rs` around its signature because it was not to change it |
-| `psinode/src/http.rs` | `Http::prepare(.., hooks)` sets `push_boot`, the key endpoints, `next_transaction` and `socket_p2p` in one `HttpConfig`; `Http::run(chain, job)` lends the chain's node to the job (`NodeLoan`); `Http::stop(chain, ..)` lends it too | the jobs that `stop` runs while the node shuts down were run without the loan (a `push_boot` in that second answered "the node is not available") |
+| `psinode/src/http.rs` | `Http::prepare(.., hooks)` sets `push_boot`, the key endpoints, `next_transaction` and `socket_p2p` in one `HttpConfig`; `Http::run(chain, job)` lends the chain's node to the job (`NodeLoan`); `Http::stop(chain, ..)` lends it too | the jobs that `stop` runs while the node shuts down were run without the loan (a `push_boot` in that second would have been answered "the node is not available"; not provoked) |
 | `psinode/src/run.rs` | the callbacks comment and the no-services set; `flush_production` after the two turns; the loan is the `Http`'s | above |
 | `psinode-http/src/server.rs` | `websocket_session` reads while it writes (an outbox, one message in flight) | found by the mesh phases: "What the merge found" |
 | `psinode-http/tests/p2p.rs`, `tests/support/mod.rs` | the test of two large writes at once | |
@@ -3441,8 +3441,9 @@ What the two sides had assumed differently, and what became of it:
   mesh phases.
 * *"`push_boot` and the keys reach the node through a pointer the loop
   lends to each HTTP job."* Still so; the loan now belongs to the `Http`
-  and covers every place a job is run. The peers' turn does not need it
-  (it is given the node).
+  and covers every place a job is run (read from the code: no request was
+  sent to a stopping node). The peers' turn does not need it (it is given
+  the node).
 * *"The run loop drains the peer manager after every HTTP job."* Still
   so, and the producer's flush follows it.
 * *"The native connector is a fallback only without local services."*
@@ -3561,6 +3562,184 @@ mesh:
   at that moment (from its stop to 5 s after it was back);
 * no peer connection of a Rust node went silent.
 
-### Results
+### Results (2026-12-02, binary 2; logs `/tmp/psinode-rs-merge2-build/live-*.log`)
 
-(Being run: `PROGRESS.md`, "Runs".)
+Commands (from the repository root; a copy of the binaries in
+`/tmp/psinode-rs-merge2-build/bin`, each phase in a new
+`/tmp/psinode-rs-merge2-<stream>-<phase>` directory, two phases at a
+time; the wrapper is `/tmp/psinode-rs-merge2-build/live.sh`):
+
+```sh
+B=/Users/dlarimer/psibase-cpp-reference
+D=/tmp/psinode-rs-merge2-build     # bin/{psinode-rs,psinode-rs-load-snapshot,psinode-replay,ws-relay}, state-dump.wasm
+L="python3 rust/psinode/live/sync_live.py --build $B --state-dump $D/state-dump.wasm --psinode-rs $D/bin/psinode-rs --tools $D/bin --keep --time-limit 1450"
+perl -e 'alarm 1500; exec @ARGV' $L --phase produce-peers    --work /tmp/psinode-rs-merge2-A-produce-peers
+perl -e 'alarm 1500; exec @ARGV' $L --phase produce-cft-mesh --work /tmp/psinode-rs-merge2-A-produce-cft-mesh
+perl -e 'alarm 1500; exec @ARGV' $L --phase produce-bft-mesh --work /tmp/psinode-rs-merge2-A-produce-bft-mesh
+# the thirteen older phases: the commands of "How to run" with these --psinode-rs, --tools
+```
+
+"Binary 1" is the merge commit (`8112277e4`); "binary 2" has the
+`websocket_session` change and is the final code (`cmp` of the binary
+that ran against a build of the final tree: equal). Every number below is
+of binary 2 unless it says otherwise.
+
+**Offline** (final tree): `cargo test --offline --workspace --no-fail-fast`
+in `rust/psinode-vm`: 162 passed, 0 failed, 1 ignored (161 before the
+merge's new test); in `rust/`, `-p psinode-options -p psinode-config -p
+psinode-prover -p psinode-net -p psinode-storage -p psinode-difftest -p
+psinode-admission`: 159 passed, 0 failed, 12 ignored. `cargo clippy
+--offline --no-deps --all-targets -- -D warnings` clean for `psinode`,
+`psinode-native`, `psinode-http`.
+
+**The thirteen phases that existed** (acceptance 2):
+
+| Phase | Checks | Numbers |
+|---|---|---|
+| `single --no-through` | 32 of 32 | catch-up 188 blocks in 41.6 s (a second stream was running); follow 130 s, at most 1 block behind; 429 block ids and 1,552 rows byte-identical for both Rust nodes; `create-snapshot` of all four directories identical (39,530,597 bytes) |
+| `bad` | 34 of 34 | the five corruptions: the same reasons and actions as the C++ node |
+| `cluster` | 17 of 17 | 90 ids, 55 commits compared (worst +0.04 s), 1,058 rows |
+| `through --through-blocks 120` | 6 of 6 | a C++ node behind the Rust node: 172 blocks, 1,247 rows byte-identical |
+| `kill` | 22 of 22 | 20 SIGKILLs (none / flush, mid-sync and mid-follow), each start recovered; 329 ids and 1,400 rows for both nodes |
+| `http` | 4 of 4 | 720 of 726 requests alike while both follow (the 6: one PSSZ error text); SIGTERM with open connections 1.10 s |
+| `snapshot` | 64 of 64 | as before the merge |
+| `snapshot-cluster` | 34 of 34 | as before the merge |
+| `peers` | 102 of 102 | as on the T20 branch: C++ nodes dial the Rust node over a unix socket and TCP (block 94 in 10 s); reconnect at 30.0 s and 90.0 s on both kinds; duplicates (4, 2), (4, 2), (5, 2) in both trios; the snapshot to a C++ node that dials in; the 11 misbehaving clients; 18 nodes byte-identical to the producer (1,828 rows) |
+| `produce --follow-seconds 60` | 39 of 39 | (script: judgment call 5; 38 of 39 without it) two SIGKILLs mid-production (stored head 62 and 65, nothing produced is missing); the late C++ node synced 67 blocks from genesis in 4 s and verified its first checkpoint at the block it started at; both C++ nodes and the producer 1,254 rows byte-identical; `psinode-replay` of the produced chain equal; SIGTERM 0.15 s |
+| `produce-dev` | 13 of 13 | the dev packages (70) on a Rust and on a C++ producer, the same psibase commands and answers |
+| `produce-cft` (hub) | 49 of 49 | (48 of 48 before the script's change) five leaders stopped (Rust -> C++ elected, C++ -> C++, C++ -> Rust, Rust -> C++, Rust -> Rust); 6 nodes on block 114, 1,056 rows byte-identical to the hub's |
+| `produce-bft` (hub) | 75 of 75 | (script: judgment call 5; 73 of 75 without it) three SIGKILLs of a Rust producer mid-round, five leaders stopped (view changes to C++ and to Rust leaders); 7 nodes on block 155, 1,082 rows byte-identical; the three Rust producers signed 90 / 65 / 39 prepares and 86 / 65 / 35 commits, never two blocks at one height in one term |
+
+Every stop of a Rust node on a signal in these runs took 0.12 to 0.28 s
+(1.10 s in `http`, which waits for open connections).
+
+**The combinations neither side could test** (acceptance 3 and 4):
+
+| Item | Phase, what was run | Result |
+|---|---|---|
+| 3a. a C++ node dials a Rust producer and follows from genesis | `produce-peers` (52 checks, 0 failed): C++ node `1` with `--peer <ra's unix socket>`, started before the boot; C++ node `2` with `--peer psibase.localhost:<port>`, started at block 30 | `1` accepted every block from block 2; `2` synced from genesis in 10 s; `GET /peers` on both ends of each connection (and of the two Rust nodes' that dial `ra`) as a dialler and an acceptor; at the end both C++ nodes accepted 344 blocks with the ids the Rust producers logged, verified 506 and 104 state checksums against the Rust producers' signatures, logged nothing above info about a peer, a block or consensus, and are byte-identical to each other and to the four Rust nodes (1,650 rows) |
+| 3b. mixed CFT cluster without the hub | `produce-cft-mesh` (64 checks, 0 failed): 5 producers, 10 direct connections (C++ dials C++ 1, C++ dials Rust 3, Rust dials C++ 3, Rust dials Rust 3); sets [ra,ca,cb] -> [ra,rb,ca] -> [ra,rb,rc] | five leaders stopped and restarted (Rust -> C++ elected, C++ -> C++, Rust -> C++, C++ -> Rust, Rust -> Rust); every node committed the reference's chain; after the end all 5 on block 132, 1,084 rows byte-identical; blocks of the final chain by ra 36, ca 26, cb 17, rb 33, rc 19; the C++ nodes logged nothing above info about a peer, a block or consensus (no "Wrong message type" either); no connection of a Rust node silent |
+| 3b. mixed BFT cluster without the hub | `produce-bft-mesh` (129 checks, 0 failed): 6 producers, 15 direct connections (3, 4, 5, 3); CFT [ra,ca,cb] -> BFT [ra,ca,cb,cc] -> [ra,rb,ca,cb] -> [ra,rb,rc,ca] -> CFT [ra,rb,ca] | three SIGKILLs of a Rust producer mid-round, each caught up; nine leaders stopped (view changes: 14 s each; C++ -> C++, C++ -> Rust, Rust -> C++, C++ -> C++, C++ -> Rust, Rust -> Rust, Rust -> C++, C++ -> Rust; then the CFT election Rust -> C++); all 6 on block 241, 1,179 rows byte-identical; by producer ra 92, ca 71, cb 29, cc 14, rb 19, rc 15; the Rust producers signed 172 / 113 / 51 prepares and 160 / 111 / 45 commits, never two blocks at one height in one term; the C++ nodes: nothing above info about a peer, a block or consensus; no connection of a Rust node silent (73 looked at) |
+| 3c. a C++ node far behind gets a snapshot from a Rust producer | `produce-peers`: `rb` on a database loaded from a snapshot file (checkpoint signed by the Rust producer `ra`), made the producer at block 316; C++ node `3`, empty, `--peer <rb>` at block 328 | `3` logged "Receiving snapshot from peer"; `rb` sent 5 headers, 23 parts, 1,626 rows; the snapshot is of block 327, which `rb` produced and whose checkpoint `rb` signed; `3` then accepted blocks 328..345 from it, verified 15 checkpoints, and is byte-identical to the others |
+| 3d. transactions pushed to a node that is not the leader | between producers, direct neighbours, the mesh phases: pushed to -> leader, counted when applied | CFT mesh: C++ -> C++ 3, C++ -> Rust 4, Rust -> C++ 6, Rust -> Rust 8; BFT mesh: 11, 17, 18, 10. **To a node that does not produce: not forwarded, by either kind, to either kind**, as between two C++ nodes (judgment call 2): the four pushes of `produce-peers` were each answered with HTTP 200 and "Transaction expired" after 10.5 to 10.9 s and none was included |
+| 4. SIGTERM of a Rust producer with incoming peers | `produce-peers`: `ra` with 4 incoming peers; `rb` mid-production with 1 incoming and 1 outgoing | exit status 0 in 0.13 s, both |
+| 4. SIGKILL of a Rust producer with incoming peers | `produce-peers`: `ra` with 4 incoming peers (2 C++, 2 Rust; 2 unix, 2 TCP), at block 68 | the restart recovered its store and read head 68 (the last it had reported and produced), and it produced again. The two peers on the unix socket dialled again by themselves and followed 32.2 s (C++) and 34.0 s (Rust) after the restart; the two on TCP did not, which is what the same four kinds of peer did to the C++ producer of chain 2 (30.9 s, 30.9 s, not back, not back: "In the C++", 1); told to connect, they followed after 3.8 s and 11.2 s. The same after the SIGTERM and a restart (30.8 s, 32.6 s; then 3.6 s, 10.8 s); the restart produced again after 14 s ("In the C++", 3) |
+
+**Runs with binary 1** (before the `websocket_session` change; logs in
+`/tmp/psinode-rs-merge2-build/binary1/`): `through` 6 of 6, `single` 32 of
+32, `bad` 34 of 34, `cluster` 17 of 17, `produce-peers` 48 of 48 (and a
+first run of 33 of 38 that found "In the C++" 1 and 3 and judgment call
+4), `produce-cft-mesh` 66 of 66, `produce-bft-mesh` 126 of 126: the two
+mesh runs with the silent connection in them ("What the merge found").
+
+**Verified and assumed.** Verified by a run: everything in the two tables,
+and the three C++-only observations of "In the C++". Read from the code
+and not provoked: that the jobs `Http::stop` runs had no loan before the
+merge (no `push_boot` was sent to a stopping node); the bound on the time
+between a peer's message and the next deadline ("When the flush runs").
+The second mesh runs asked for by the brief's "prove the combination" are
+one run each with the final script, plus one each with binary 1.
+
+### Judgment calls (2026-12-02, nobody to ask)
+
+1. **The owner of the database callbacks is `psinode_http::node::Node::new`**,
+   with the node's two given in the `HttpConfig` (above). The alternative,
+   building the set in `run.rs`, would have had `psinode-http` export its
+   five closures and its own test binary install them a second way.
+2. **Acceptance 3d as worded ("transactions pushed to a non-producing
+   node are forwarded to the producer and included") is not what a C++
+   node does, and the Rust node does what the C++ node does.** A node
+   that is not in the producer set does not forward: C++
+   `ProducerMulticastSocket::send` (`blocknet.hpp:260-277`) sends only as
+   leader, follower or candidate, and so does `Node::send_producer_messages`.
+   With two C++ nodes the push is answered after 10 s with HTTP 200 and
+   `"error":"Transaction expired"`; `produce-peers` pushes to a C++ and to
+   a Rust node that do not produce, on a chain with a Rust producer and
+   on one with a C++ producer, and checks that all four answer as the
+   C++ pair does (they do: nothing is forwarded, nothing is included).
+   What *is* forwarded, a transaction pushed to a producer that is not
+   the leader, is checked in all four pairings between direct neighbours
+   by the mesh phases. No check was written that expects the C++ pair to
+   do what it does not.
+3. **In the mesh phases a C++ dialler is connected with `POST /connect`**
+   (as `programs/psinode/tests` connect nodes), a Rust dialler has
+   `--peer`. A C++ node with `--peer`s that are up may not shut down
+   ("Peers through services", "In the C++"), and these phases stop and
+   restart leaders. A C++ node that dials a Rust producer because of its
+   own `--peer` is `produce-peers`.
+4. **A peer that does not dial again by itself is told to connect.**
+   Which peers come back after their peer was killed is x-peers'
+   schedule, the same wasm in both kinds of node; `produce-peers` measures
+   it on a C++ producer first and requires the same of the Rust producer's
+   peers (below, "In the C++", 1). The peers that do not come back there
+   either get a `POST /connect`.
+5. **The phases of the production branch were changed in two places, not
+   the node**, where they had relied on the Rust node's own connector
+   trying its `--peer`s every second: `produce` (the Rust producer is told
+   to connect to the C++ node that starts late) and the hub phases (the
+   Rust producers are told to connect to a C++ producer that was
+   restarted). x-peers tries a `--peer` that went away at once, then after
+   30 s, 60 s, ..., on a Rust node as on a C++ node. With the binary of
+   the merge and the unchanged script `produce` failed 1 of 39 (the late
+   node verified its first checkpoint 25 blocks after its start: the
+   producer dialled it 25 s after it was up) and `produce-bft` 2 of 75 (a
+   transaction pushed to a C++ producer 12 s after its restart was not
+   forwarded to the Rust leader, which dialled it again 18 s after its
+   restart); both pass with the two connects.
+6. **`websocket_session` drains its outbox before it closes** a
+   connection the node closed, as before the change (then because the
+   commands were handled one after another) and as the C++ (`draining`).
+
+### In the C++ (found by the merge's phases; shown with C++ nodes only)
+
+The three scripts are `/tmp/psinode-rs-merge2-build/scripts/` (`fwd_ref.py`,
+`tcp_reconnect_ref.py`, `restart_ref.py`: C++ nodes of the frozen
+reference and nothing else).
+
+1. **A node that dialled its peer over TCP does not dial again** when the
+   peer is killed and started again; one that dialled a unix socket does
+   (at once, which fails, and 30 s later). C++ node to C++ producer: the
+   unix dialler is back after 30 s, the TCP dialler logs "End of file"
+   and nothing more (140 s watched; in `produce-peers` 75 s, on the Rust
+   producer's chain 100 s). A Rust node that dialled over TCP does the
+   same, to either kind of producer: it is x-peers' decision. Why it
+   decides so was not looked into.
+2. **A transaction pushed to a node that is not a producer is never
+   applied** (judgment call 2): accepted with 200, answered "Transaction
+   expired" when its expiration passes.
+3. **A producer that is started again computes the state checksum of
+   every checkpoint whose revision is still in its store.** The
+   constructor of `ForkDb` reads blocks back from the head for as long as
+   the previous block's revision exists (`ForkDb.hpp:2217-2257`), and with
+   a checkpoint in every block (`setSnapTime 1`) that is every block since
+   the first checkpoint; the first commit after the start then walks all
+   of them. C++ producer at block ~150: "Read last committed block" names
+   block 13, and its next block is produced 0.7 s after the start. The
+   Rust node does the same thing and computes each checksum on the chain
+   thread: 0.07 to 0.3 s each in a debug build, so a Rust producer that is
+   restarted with 290 such checkpoints produced one block and then nothing
+   for 80 s (first run of `produce-peers`, where the restart came late;
+   the phase now restarts it at about 110 blocks: 14 to 16 s). Not
+   changed (it is what the C++ does); the cost is the open issue below.
+
+### Not verified, and open
+
+* **Restart time of a Rust producer with many checkpoints** (above, 3):
+  linear in the number of checkpoints since the store last dropped a
+  revision, on the chain thread. A release build was not measured. Open.
+* **Two Rust nodes far apart where the one behind dials a Rust producer**
+  and is sent a snapshot: only a C++ node was served by a Rust producer.
+* **A mesh with more connections than one per pair**, peers that
+  reconnect by x-peers' own schedule in the middle of a round (the mesh
+  phases tell diallers to connect at once), duplicate connections between
+  producers.
+* **`produce-peers` and the mesh phases were each run a few times** (the
+  runs are listed below); no run produced a fork.
+* **TCP between producers**: the mesh phases use unix sockets;
+  `produce-peers` has a C++ node and a Rust node that follow a Rust
+  producer over loopback TCP, by name.
+* TLS, peer users instead of `--p2p`, `x-proxy`: as in the two sections
+  before.
+* The session change (`websocket_session`) on UI WebSockets and other
+  services' sockets: they go through the same loop; only the peers'
+  traffic and `psinode-http`'s tests exercised it.

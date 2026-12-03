@@ -645,10 +645,10 @@ Scratch: `/tmp/psinode-rs-merge2-*` (build and run logs in
 |---|---|---|
 | 1 | merge: textual conflicts (`lib.rs`, `sync_live.py`, three notes files) | done |
 | 2 | one owner of the database callbacks (`psinode-http` `Node::new`; `HttpConfig::next_transaction`); `producer::watch_next_transaction` and the thread-local hooks removed; the production flush after the services' and the peers' turn; the node lent to HTTP jobs during shutdown too | done, builds (`cargo build --workspace --all-targets` in `rust/psinode-vm`) |
-| 3 | offline tests, clippy | first pass done (code of the merge commit): `rust/psinode-vm` workspace 161 passed, 0 failed, 1 ignored; `rust/` node crates 159 passed, 0 failed, 12 ignored; clippy `-D warnings` clean for psinode, psinode-native, psinode-http. To be repeated on the final code |
-| 4 | the 13 existing live phases with the merged binary | `through` 6 of 6 (smoke run); the others pending |
-| 5 | new live phases: `produce-peers`, `produce-cft-mesh`, `produce-bft-mesh` | `produce-peers` run t2: **48 checks, 0 failed** (`/tmp/psinode-rs-merge2-build/live-t2-produce-peers.log`); the mesh phases written, not run yet |
-| 6 | notes, review notes | pending |
+| 3 | offline tests, clippy | done on the final tree: `rust/psinode-vm` workspace 162 passed, 0 failed, 1 ignored; `rust/` node crates 159 passed, 0 failed, 12 ignored; clippy `-D warnings` clean for psinode, psinode-native, psinode-http (`/tmp/psinode-rs-merge2-build/test-vm-final.log`, `test-rust-final.log`, `clippy-final.log`) |
+| 4 | the 13 existing live phases with the merged binary | done, all pass with binary 2: "Runs" below |
+| 5 | new live phases: `produce-peers`, `produce-cft-mesh`, `produce-bft-mesh` | done: 52, 64, 129 checks, 0 failed |
+| 6 | notes, review notes | done: `NOTES.md`, "Production with peers through services"; `../psinode-http/NOTES.md`; `doc/rust-node-review-notes.md` |
 
 ## Judgment calls and findings (merge)
 
@@ -765,3 +765,14 @@ Binary 2, as they finish (`/tmp/psinode-rs-merge2-build/live-A-*.log`,
   `http` 4 of 4.
 * `produce-bft` (hub): **73 of 75** (finding 9); to be run again with the
   changed script.
+* `snapshot` 64 of 64, `snapshot-cluster` 34 of 34, `peers` 102 of 102.
+* `produce`: 38 of 39 with the unchanged script (the late C++ node was
+  dialled 25 s after it started: x-peers' retry; the same reliance on the
+  old connector as finding 9); with the producer told to connect: **39 of
+  39** (`live-C-produce.log`). `produce-dev` 13 of 13.
+* With the changed script (finding 9): `produce-bft` **75 of 75**,
+  `produce-cft` **49 of 49** (`live-C-*.log`).
+
+Final state: every one of the 13 older phases and the 3 new ones passes
+with binary 2; offline tests and clippy on the final tree are clean; the
+binary that ran is byte-identical to a build of the final tree.

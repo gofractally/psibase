@@ -10,7 +10,8 @@ same command line, `--peer` for its peers); it connects to the C++ nodes,
 syncs, follows, is stopped and restarted, and is compared with them.
 
   sync_live.py --build <C++ build tree> --phase single|bad|cluster|through|kill|http|snapshot|snapshot-cluster|
-                                                produce|produce-dev|produce-cft|produce-bft [options]
+                                                peers|produce|produce-dev|produce-cft|produce-bft|
+                                                produce-peers|produce-cft-mesh|produce-bft-mesh [options]
 
 Phases (one chain each; run them one at a time, each under a time limit):
 
@@ -92,6 +93,28 @@ Phases (one chain each; run them one at a time, each under a time limit):
            restarted, and the leader is stopped (a view change). Also
            checked from the Rust producers' logs: what each signed (one
            block per height and term).
+
+  peers    (plan T20) The Rust node's peers are x-peers': C++ nodes dial a
+           Rust node (unix socket, TCP), `POST /connect` and `/disconnect`,
+           the reconnect schedule, duplicate connections, a snapshot for a
+           C++ node that dials in, clients that misbehave on /p2p.
+
+  produce-peers  (the merge of T20 with T23 to T25) A Rust producer with
+           incoming peers: C++ and Rust nodes dial it over its unix socket
+           and over TCP and follow from genesis; transactions pushed to
+           nodes that do not produce (compared with a C++ pair); SIGKILL
+           and SIGTERM of the producer with its peers connected (who
+           comes back, compared with a chain whose producer is a C++
+           node); a C++ node far behind that dials a Rust producer whose
+           block log starts at a snapshot and is sent one the Rust
+           producer signed.
+  produce-cft-mesh, produce-bft-mesh  produce-cft and produce-bft without
+           the hub: every two producers are direct neighbours, with
+           connections in both directions between the two kinds (C++
+           dials Rust, Rust dials C++, Rust dials Rust, C++ dials C++); a
+           transaction pushed to every producer that is not the leader
+           (all four pairings); no connection of a Rust node may go
+           silent.
 
 Every child is killed by PID however the script ends; at the end the script
 lists any process whose command line names the scratch directory and fails

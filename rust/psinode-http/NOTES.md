@@ -531,6 +531,20 @@ with `false` if it never will be) and are counted: a peer with 4,096
 unwritten messages is closed (`P2P_OUTBOX_CAPACITY`; the C++ queue has no
 bound).
 
+**A WebSocket reads while it writes** (`server.rs`, `websocket_session`;
+changed by the merge with production). The session has an outbox (C++
+`WebSocket::outbox`), gives the stream one message at a time and, in one
+wait, takes commands, flushes the message in flight and, when the
+execution side has asked for the next message, reads. Until the merge it
+wrote each message to its end before it looked at the connection again:
+two Rust nodes that wrote a message larger than the connection's buffers
+to each other at the same moment both waited for the other to read, for
+good (found live: two neighbouring Rust producers forwarding the boot
+block to each other; `../psinode/NOTES.md`, "What the merge found").
+A close from the execution side goes out when the outbox is empty.
+`tests/p2p.rs`,
+`two_nodes_that_write_a_large_message_to_each_other_at_once_both_get_it`.
+
 **Stopping**: `Node::closing` refuses `socketOpen` from the moment the node
 begins to stop (x-peers dials a peer again in its close handler); a
 WebSocket sends a close frame (code 1000, as the C++ always does) and waits
