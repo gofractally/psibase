@@ -43,6 +43,88 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
+/// One request that was answered: the attributes of the C++ record
+/// "Handled HTTP request" (`http_session_base.cpp`).
+pub struct RequestLog<'a> {
+    /// `RequestMethod`
+    pub method: &'a str,
+    /// `RequestHost`: the `Host` header.
+    pub host: &'a str,
+    /// `RequestTarget`: the target with the value of every query parameter
+    /// replaced by `*` (C++ `loggable_target`).
+    pub target: &'a str,
+    /// `ResponseStatus`
+    pub status: u16,
+    /// `ResponseBytes`: the size of the body. `None` for a `101`.
+    pub bytes: Option<u64>,
+    /// `ResponseTime`, microseconds: from the request being read to its
+    /// reply being ready. `None` for a native endpoint (the C++ sets it
+    /// where a service's reply is taken).
+    pub micros: Option<u64>,
+    /// `RemoteEndpoint`; empty for a local socket.
+    pub endpoint: &'a str,
+}
+
+/// What is told of every request that was answered (any thread).
+pub type RequestLogger = Box<dyn Fn(&RequestLog<'_>) + Send + Sync>;
+
+static REQUEST_LOGGER: std::sync::OnceLock<RequestLogger> = std::sync::OnceLock::new();
+
+/// Sets what is told of every answered request. Once per process; a second
+/// call is ignored.
+pub fn set_request_logger(logger: RequestLogger) {
+    let _ = REQUEST_LOGGER.set(logger);
+}
+
+pub(crate) fn request_logger() -> Option<&'static RequestLogger> {
+    REQUEST_LOGGER.get()
+}
+
+/// C++ `loggable_target`: the names of the query parameters are kept, their
+/// values (which may be secrets) are not.
+pub fn loggable_target(target: &str) -> String {
+    let Some((path, query)) = target.split_once('?') else {
+        return target.to_string();
+    };
+    let mut result = String::with_capacity(target.len());
+    result.push_str(path);
+    result.push('?');
+    let mut first = true;
+    let mut rest = query;
+    while !rest.is_empty() {
+        let (pair, next) = match rest.split_once('&') {
+            Some((pair, next)) => (pair, next),
+            None => (rest, ""),
+        };
+        if !first {
+            result.push('&');
+        }
+        first = false;
+        match pair.split_once('=') {
+            Some((name, _)) => {
+                result.push_str(name);
+                result.push_str("=*");
+            }
+            None => result.push_str(pair),
+        }
+        rest = next;
+    }
+    result
+}
+
+#[cfg(test)]
+mod request_log_tests {
+    use super::loggable_target;
+
+    #[test]
+    fn query_values_are_not_logged() {
+        assert_eq!(loggable_target("/a/b"), "/a/b");
+        assert_eq!(loggable_target("/a?"), "/a?");
+        assert_eq!(loggable_target("/a?x=1&y&z=secret=2"), "/a?x=*&y&z=*");
+        assert_eq!(loggable_target("/push_transaction?wait_for=final"), "/push_transaction?wait_for=*");
+    }
+}
+
 /// What a node needs before it serves, besides the database.
 pub struct Options {
     pub http: HttpConfig,

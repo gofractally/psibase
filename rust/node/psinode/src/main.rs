@@ -79,6 +79,17 @@ fn main() -> ExitCode {
         println!("{}", psinode::startup::effective_configuration_text(&options, &startup));
         return ExitCode::SUCCESS;
     }
+    // With no logger configured nothing is logged, as in the C++. That is
+    // what a database without a config file gets when the installation
+    // has no template to copy either (a build directory with only
+    // `share/psibase/packages`): said once, on standard error, so that a
+    // silent node is not a puzzle. (Not in the C++.)
+    if startup.config.host.loggers.sinks.is_empty() {
+        eprintln!(
+            "psinode: no logger is configured: nothing will be logged (no config file in the database directory, and no template at {})",
+            env.config_template_path().display()
+        );
+    }
     // C++ `loggers::set_path(db_path); loggers::configure(vm);`
     if let Err(e) = psinode::logging::configure(&startup.config.host.loggers, &startup.root) {
         eprintln!("{}", e.0);

@@ -87,6 +87,26 @@ pub struct Http {
     pub loan: crate::producer::NodeLoan,
 }
 
+/// C++ `PSIBASE_LOG(logger, info) << "Handled HTTP request"` with the
+/// request's and the reply's attributes (`http_session_base.cpp`).
+fn log_request(request: &psinode_http::RequestLog<'_>) {
+    use psinode_config::log::{Level as L, Record, Value};
+    let mut record = Record::new(L::Info, "Handled HTTP request");
+    record.set("Channel", "http");
+    record.set("RemoteEndpoint", request.endpoint);
+    record.set("RequestMethod", request.method);
+    record.set("RequestTarget", request.target);
+    record.set("RequestHost", request.host);
+    record.set("ResponseStatus", Value::Unsigned(u32::from(request.status)));
+    if let Some(bytes) = request.bytes {
+        record.set("ResponseBytes", Value::U64(bytes));
+    }
+    if let Some(micros) = request.micros {
+        record.set("ResponseTime", Value::Micros(micros as i64));
+    }
+    crate::logging::emit(&record);
+}
+
 fn log(level: Level, message: &str) {
     use psinode_config::log::Level as L;
     let severity = match level {
@@ -115,6 +135,7 @@ impl Http {
         hooks: &crate::producer::HttpHooks,
     ) -> Result<Http, String> {
         let packages = settings.packages.clone().ok_or("no package directory")?;
+        psinode_http::set_request_logger(Box::new(log_request));
         // C++ `main.cpp`, the `ssl::context`: the certificate and the key
         // are loaded before anything else of the node runs, and a file
         // that cannot be used ends the start.

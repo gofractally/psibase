@@ -383,6 +383,23 @@ rules), plain byte counts only for the database sizes.
 
 ### Status, stopping, logs
 
+**Logs (gofractally/psibase#2389).** As in the C++, a node logs through
+the `[logger.*]` sections of its config file and through nothing else; a
+database without a config file gets a copy of the installation's template
+(`<prefix>/share/psibase/config.in`, which has `[logger.stderr]`). A build
+directory that has only `share/psibase/packages` therefore gives a node
+that logs nothing, C++ or Rust: that was the "silent node" of 2026-12-03.
+`psinode-rs` now says so once on standard error (not in the C++). The
+console logger writes each record to standard error and flushes it
+(`psinode-config/src/log/core.rs`); standard error is never block-buffered,
+also when it is a file. Every answered request is logged as the C++ does:
+`Handled HTTP request` at `info`, channel `http`, with `RemoteEndpoint`,
+`RequestMethod`, `RequestHost`, `RequestTarget` (query values replaced by
+`*`), `ResponseStatus`, `ResponseBytes` (not for a `101`) and
+`ResponseTime` (not for `/native/` targets, as in the C++); the record is
+made on the service thread that answered (`psinode-http/src/server.rs`,
+`psinode_http::set_request_logger`).
+
 **Status interface.** Three, because each costs a few lines and tests want
 different ones:
 

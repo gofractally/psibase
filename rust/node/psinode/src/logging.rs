@@ -120,7 +120,7 @@ impl log::Log for Bridge {
     fn flush(&self) {}
 }
 
-fn emit(record: &Record) {
+pub(crate) fn emit(record: &Record) {
     // A panic while a record was being written must not silence the log.
     let mut core = bridge().core.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(core) = core.as_mut() {
