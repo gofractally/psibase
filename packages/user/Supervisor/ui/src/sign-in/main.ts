@@ -131,8 +131,9 @@ let servedAt = destination.app;
 
 // "step=account": choose, create or recover an account.
 // "step=manage": the accounts on this browser and their owner-key actions.
-const step = query.get("step");
-const accountStep = step === "account" || step === "manage";
+// (Not constant: the page can go on to its account step where it stands, see `toAccountStep`.)
+let step = query.get("step");
+let accountStep = step === "account" || step === "manage";
 
 const go: PageContext["go"] = (next, extra = {}) => {
     const params = new URLSearchParams({
@@ -1001,6 +1002,27 @@ const keyAgain = async (e: unknown, account: string): Promise<boolean> => {
     return true;
 };
 
+/**
+ * The account step, WHERE THE PAGE STANDS: no account is chosen for this app,
+ * and the visitor is to choose. The address becomes the step's own (so that a
+ * reload shows it again) and the step is run; the page is not loaded anew.
+ * Going there by its address cost a load and, worse, left the address that
+ * goes on by itself behind it in the tab's history: Back from the accounts
+ * came straight back to them, and Back from the app, once an account was
+ * chosen, ran the round again.
+ */
+const toAccountStep = async (session: GuestSession) => {
+    const params = new URLSearchParams({
+        step: "account",
+        ...(destination.explicit ? { app: destination.app, path: destination.path, ...enterParams() } : {}),
+    });
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}?${params}`);
+    step = "account";
+    accountStep = true;
+    const { runAccountStep } = await import("./account");
+    await runAccountStep(pageContext(session));
+};
+
 const goToDestination = async (session: GuestSession, celebrate: boolean) => {
     // An app is entered as the account chosen for it. A visitor who has not
     // chosen for this app is asked, so an app never learns of an account
@@ -1015,7 +1037,7 @@ const goToDestination = async (session: GuestSession, celebrate: boolean) => {
             window.location.replace(`${await resolveAppOrigin(destination.app)}${destination.path}`);
             return;
         }
-        go("account");
+        await toAccountStep(session);
         return;
     }
     if (celebrate) {
@@ -2032,7 +2054,7 @@ const start = async () => {
             const account = accountFor(destination.app) || undefined;
             if (window.location.protocol !== "http:" && (await sessionAccepted(session))) {
                 if (!account) {
-                    go("account");
+                    await toAccountStep(session);
                     return;
                 }
                 if (!retriedRecently()) {
