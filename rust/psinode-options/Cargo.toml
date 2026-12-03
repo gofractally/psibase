@@ -1,0 +1,34 @@
+[package]
+name = "psinode-options"
+version.workspace = true
+# Newer than the workspace's (1.64, which the service SDK keeps for services):
+# the node crates use let-else, OnceLock, is_some_and, ptr::addr_eq.
+rust-version = "1.80"
+repository.workspace = true
+homepage.workspace = true
+edition.workspace = true
+publish = false
+description = "What the psibase node reads before it starts (C++ programs/psinode/main.cpp): the command line (a port of the part of boost::program_options it uses), the option table, the host configuration and its JSON, and the rewriting of the config file. The node itself is rust/psinode"
+license.workspace = true
+
+[dependencies]
+psibase.workspace = true
+psio.workspace = true
+psinode-config = { path = "../psinode-config" }
+psinode-prover = { path = "../psinode-prover" }
+# inet_pton / inet_ntop for --listen, as Boost.Asio reads and prints addresses
+libc = "0.2"
+
+[dev-dependencies]
+# The recorded results of capture/config_check.py are JSON.
+serde_json.workspace = true
+
+[lib]
+name = "psinode_options"
+path = "src/lib.rs"
+
+# The node binary (psinode-rs) is rust/psinode, in the node workspace. This
+# one is for capture/config_check.py and is not installed.
+[[bin]]
+name = "psinode-config-tool"
+path = "src/bin/config_tool.rs"

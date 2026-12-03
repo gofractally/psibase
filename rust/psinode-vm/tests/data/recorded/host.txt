@@ -1,0 +1,319 @@
+### host | --mode service | host.wat | enter:called:1 enter:called:2:77 state action=cafebabe01 enter:called:3 enter:called:4 enter:called:5:65520 enter:called:5:65521 enter:called:5:4294967295 enter:called:6:4294967295 enter:called:6:65536 enter:called:6:65537 enter:called:7:65528 state enter:called:7:65529 enter:called:7:4294967295 enter:called:8 state enter:called:9:5 state enter:called:12 state enter:called:10:3 state enter:called:10:2 state enter:called:30 state enter:called:11 enter:called:12 state enter:called:13 state enter:called:14 enter:called:15 enter:called:16:0 state enter:called:16:2 state enter:called:16:5 state enter:called:16:6 state enter:called:17 enter:called:18 enter:called:19 enter:called:24 enter:called:20 state enter:called:21 enter:called:22:10 state enter:called:23 enter:called:25 enter:called:26 enter:called:28 enter:called:30 state enter:called:29 state enter:serve enter:processTransaction exec:callback exec:notvoid exec:nope exec:called exec:serve enter:called:99 enter:start:5 enter:called:13 remaining memory
+admit accept functions=9 costs=c6a2747e46430e25
+compile ok
+entries start=1 called=1 serve=1 processTransaction=1
+instantiate ok
+enter:called:1 -> ok
+enter:called:2:77 -> ok
+state console=68656c6c6f retval=4d00000000000000 calls=0
+enter:called:3 -> ok
+enter:called:4 -> host	abort!
+enter:called:5:65520 -> ok
+enter:called:5:65521 -> host	host span is outside linear memory
+enter:called:5:4294967295 -> host	host span is outside linear memory
+enter:called:6:4294967295 -> ok
+enter:called:6:65536 -> ok
+enter:called:6:65537 -> ok
+enter:called:7:65528 -> ok
+state console=68656c6c6fcafebabe0100000000000000000000000000000000 retval=f2cdab8967452301 calls=0
+enter:called:7:65529 -> host	host pointer is outside linear memory
+enter:called:7:4294967295 -> host	host pointer is outside linear memory
+enter:called:8 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65 retval=ffffffffffffffff calls=0
+enter:called:9:5 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e653132333435 retval=0600000000000000 calls=5
+enter:called:12 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e653132333435 retval=0600000000000000 calls=5
+enter:called:10:3 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e6531323334350400000000000000 retval=0600000000000000 calls=6
+enter:called:10:2 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000 retval=0600000000000000 calls=7
+enter:called:30 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000 retval=0700000000000000 calls=8
+enter:called:11 -> host	stack overflow
+enter:called:12 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000 retval=0301000000000000 calls=260
+enter:called:13 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000 retval=0100000000000000 calls=260
+enter:called:14 -> host	kvOpen: not implemented by the test double
+enter:called:15 -> host	Invalid call flags: 1
+enter:called:16:0 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000cafebabe retval=0500000000000000 calls=260
+enter:called:16:2 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000cafebabebabe01be retval=0500000000000000 calls=260
+enter:called:16:5 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000cafebabebabe01bebabe01be retval=0500000000000000 calls=260
+enter:called:16:6 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000cafebabebabe01bebabe01bebabe01be retval=0500000000000000 calls=260
+enter:called:17 -> host	abort!
+enter:called:18 -> trap:unreachable	wasm trap: wasm `unreachable` instruction executed
+enter:called:19 -> trap:unreachable	wasm trap: wasm `unreachable` instruction executed
+enter:called:24 -> host	host span is outside linear memory
+enter:called:20 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000cafebabebabe01bebabe01bebabe01be68692121 retval=0500000000000000 calls=262
+enter:called:21 -> ok
+enter:called:22:10 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000cafebabebabe01bebabe01bebabe01be6869212101080f161d242b32 retval=0700000000000000 calls=263
+enter:called:23 -> host	call: invalid data format
+enter:called:25 -> host	call: unknown target
+enter:called:26 -> host	call: no peer
+enter:called:28 -> host	stack overflow
+enter:called:30 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000cafebabebabe01bebabe01bebabe01be6869212101080f161d242b32 retval=0301000000000000 calls=267
+enter:called:29 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000cafebabebabe01bebabe01bebabe01be6869212101080f161d242b32 retval=0000000000000000 calls=267
+enter:serve -> ok
+enter:processTransaction -> ok
+exec:callback -> ok
+exec:notvoid -> no-export	export notvoid does not have the requested signature
+exec:nope -> no-export	no callable export named nope
+exec:called -> no-export	export called does not have the requested signature
+exec:serve -> ok
+enter:called:99 -> trap:unreachable	wasm trap: wasm `unreachable` instruction executed
+enter:start:5 -> ok
+enter:called:13 -> ok
+remaining 1048576
+memory bytes=131072 fnv=65be1e389f9a0505
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000cafebabebabe01bebabe01bebabe01be6869212101080f161d242b32736572766570747863627365727665 retval=0500000000000000 calls=267
+### host | --mode service --profile performance --pool 4 | host.wat | enter:called:1 enter:called:2:77 state action=cafebabe01 enter:called:3 enter:called:4 enter:called:5:65520 enter:called:5:65521 enter:called:5:4294967295 enter:called:6:4294967295 enter:called:6:65536 enter:called:6:65537 enter:called:7:65528 state enter:called:7:65529 enter:called:7:4294967295 enter:called:8 state enter:called:9:5 state enter:called:12 state enter:called:10:3 state enter:called:10:2 state enter:called:30 state enter:called:11 enter:called:12 state enter:called:13 state enter:called:14 enter:called:15 enter:called:16:0 state enter:called:16:2 state enter:called:16:5 state enter:called:16:6 state enter:called:17 enter:called:18 enter:called:19 enter:called:24 enter:called:20 state enter:called:21 enter:called:22:10 state enter:called:23 enter:called:25 enter:called:26 enter:called:28 enter:called:30 state enter:called:29 state enter:serve enter:processTransaction exec:callback exec:notvoid exec:nope exec:called exec:serve enter:called:99 enter:start:5 enter:called:13 remaining memory
+admit accept functions=9 costs=c6a2747e46430e25
+compile ok
+entries start=1 called=1 serve=1 processTransaction=1
+instantiate ok
+enter:called:1 -> ok
+enter:called:2:77 -> ok
+state console=68656c6c6f retval=4d00000000000000 calls=0
+enter:called:3 -> ok
+enter:called:4 -> host	abort!
+enter:called:5:65520 -> ok
+enter:called:5:65521 -> host	host span is outside linear memory
+enter:called:5:4294967295 -> host	host span is outside linear memory
+enter:called:6:4294967295 -> ok
+enter:called:6:65536 -> ok
+enter:called:6:65537 -> ok
+enter:called:7:65528 -> ok
+state console=68656c6c6fcafebabe0100000000000000000000000000000000 retval=f2cdab8967452301 calls=0
+enter:called:7:65529 -> host	host pointer is outside linear memory
+enter:called:7:4294967295 -> host	host pointer is outside linear memory
+enter:called:8 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65 retval=ffffffffffffffff calls=0
+enter:called:9:5 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e653132333435 retval=0600000000000000 calls=5
+enter:called:12 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e653132333435 retval=0600000000000000 calls=5
+enter:called:10:3 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e6531323334350400000000000000 retval=0600000000000000 calls=6
+enter:called:10:2 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000 retval=0600000000000000 calls=7
+enter:called:30 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000 retval=0700000000000000 calls=8
+enter:called:11 -> host	stack overflow
+enter:called:12 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000 retval=0301000000000000 calls=260
+enter:called:13 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000 retval=0100000000000000 calls=260
+enter:called:14 -> host	kvOpen: not implemented by the test double
+enter:called:15 -> host	Invalid call flags: 1
+enter:called:16:0 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000cafebabe retval=0500000000000000 calls=260
+enter:called:16:2 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000cafebabebabe01be retval=0500000000000000 calls=260
+enter:called:16:5 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000cafebabebabe01bebabe01be retval=0500000000000000 calls=260
+enter:called:16:6 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000cafebabebabe01bebabe01bebabe01be retval=0500000000000000 calls=260
+enter:called:17 -> host	abort!
+enter:called:18 -> trap:unreachable	wasm trap: wasm `unreachable` instruction executed
+enter:called:19 -> trap:unreachable	wasm trap: wasm `unreachable` instruction executed
+enter:called:24 -> host	host span is outside linear memory
+enter:called:20 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000cafebabebabe01bebabe01bebabe01be68692121 retval=0500000000000000 calls=262
+enter:called:21 -> ok
+enter:called:22:10 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000cafebabebabe01bebabe01bebabe01be6869212101080f161d242b32 retval=0700000000000000 calls=263
+enter:called:23 -> host	call: invalid data format
+enter:called:25 -> host	call: unknown target
+enter:called:26 -> host	call: no peer
+enter:called:28 -> host	stack overflow
+enter:called:30 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000cafebabebabe01bebabe01bebabe01be6869212101080f161d242b32 retval=0301000000000000 calls=267
+enter:called:29 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000cafebabebabe01bebabe01bebabe01be6869212101080f161d242b32 retval=0000000000000000 calls=267
+enter:serve -> ok
+enter:processTransaction -> ok
+exec:callback -> ok
+exec:notvoid -> no-export	export notvoid does not have the requested signature
+exec:nope -> no-export	no callable export named nope
+exec:called -> no-export	export called does not have the requested signature
+exec:serve -> ok
+enter:called:99 -> trap:unreachable	wasm trap: wasm `unreachable` instruction executed
+enter:start:5 -> ok
+enter:called:13 -> ok
+remaining 1048576
+memory bytes=131072 fnv=65be1e389f9a0505
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000cafebabebabe01bebabe01bebabe01be6869212101080f161d242b32736572766570747863627365727665 retval=0500000000000000 calls=267
+### host | --mode local --debug | host.wat | enter:called:1 enter:called:2:77 state action=cafebabe01 enter:called:3 enter:called:4 enter:called:5:65520 enter:called:5:65521 enter:called:5:4294967295 enter:called:6:4294967295 enter:called:6:65536 enter:called:6:65537 enter:called:7:65528 state enter:called:7:65529 enter:called:7:4294967295 enter:called:8 state enter:called:9:5 state enter:called:12 state enter:called:10:3 state enter:called:10:2 state enter:called:30 state enter:called:11 enter:called:12 state enter:called:13 state enter:called:14 enter:called:15 enter:called:16:0 state enter:called:16:2 state enter:called:16:5 state enter:called:16:6 state enter:called:17 enter:called:18 enter:called:19 enter:called:24 enter:called:20 state enter:called:21 enter:called:22:10 state enter:called:23 enter:called:25 enter:called:26 enter:called:28 enter:called:30 state enter:called:29 state enter:serve enter:processTransaction exec:callback exec:notvoid exec:nope exec:called exec:serve enter:called:99 enter:start:5 enter:called:13 remaining memory
+admit accept functions=9 costs=c6a2747e46430e25
+compile ok
+entries start=1 called=1 serve=1 processTransaction=1
+instantiate ok
+enter:called:1 -> ok
+enter:called:2:77 -> ok
+state console=68656c6c6f retval=4d00000000000000 calls=0
+enter:called:3 -> ok
+enter:called:4 -> host	abort!
+enter:called:5:65520 -> ok
+enter:called:5:65521 -> host	host span is outside linear memory
+enter:called:5:4294967295 -> host	host span is outside linear memory
+enter:called:6:4294967295 -> ok
+enter:called:6:65536 -> ok
+enter:called:6:65537 -> ok
+enter:called:7:65528 -> ok
+state console=68656c6c6fcafebabe0100000000000000000000000000000000 retval=f2cdab8967452301 calls=0
+enter:called:7:65529 -> host	host pointer is outside linear memory
+enter:called:7:4294967295 -> host	host pointer is outside linear memory
+enter:called:8 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65 retval=ffffffffffffffff calls=0
+enter:called:9:5 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e653132333435 retval=0600000000000000 calls=5
+enter:called:12 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e653132333435 retval=0600000000000000 calls=5
+enter:called:10:3 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e6531323334350400000000000000 retval=0600000000000000 calls=6
+enter:called:10:2 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000 retval=0600000000000000 calls=7
+enter:called:30 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000 retval=0700000000000000 calls=8
+enter:called:11 -> host	stack overflow
+enter:called:12 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000 retval=0301000000000000 calls=260
+enter:called:13 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000 retval=0100000000000000 calls=260
+enter:called:14 -> host	kvOpen: not implemented by the test double
+enter:called:15 -> host	Invalid call flags: 1
+enter:called:16:0 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000cafebabe retval=0500000000000000 calls=260
+enter:called:16:2 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000cafebabebabe01be retval=0500000000000000 calls=260
+enter:called:16:5 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000cafebabebabe01bebabe01be retval=0500000000000000 calls=260
+enter:called:16:6 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000cafebabebabe01bebabe01bebabe01be retval=0500000000000000 calls=260
+enter:called:17 -> host	abort!
+enter:called:18 -> trap:unreachable	wasm trap: wasm `unreachable` instruction executed
+enter:called:19 -> trap:unreachable	wasm trap: wasm `unreachable` instruction executed
+enter:called:24 -> host	host span is outside linear memory
+enter:called:20 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000cafebabebabe01bebabe01bebabe01be68692121 retval=0500000000000000 calls=262
+enter:called:21 -> ok
+enter:called:22:10 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000cafebabebabe01bebabe01bebabe01be6869212101080f161d242b32 retval=0700000000000000 calls=263
+enter:called:23 -> host	call: invalid data format
+enter:called:25 -> host	call: unknown target
+enter:called:26 -> host	call: no peer
+enter:called:28 -> host	stack overflow
+enter:called:30 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000cafebabebabe01bebabe01bebabe01be6869212101080f161d242b32 retval=0301000000000000 calls=267
+enter:called:29 -> ok
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000cafebabebabe01bebabe01bebabe01be6869212101080f161d242b32 retval=0000000000000000 calls=267
+enter:serve -> ok
+enter:processTransaction -> ok
+exec:callback -> ok
+exec:notvoid -> no-export	export notvoid does not have the requested signature
+exec:nope -> no-export	no callable export named nope
+exec:called -> no-export	export called does not have the requested signature
+exec:serve -> ok
+enter:called:99 -> trap:unreachable	wasm trap: wasm `unreachable` instruction executed
+enter:start:5 -> ok
+enter:called:13 -> ok
+remaining 1048576
+memory bytes=131072 fnv=65be1e389f9a0505
+state console=68656c6c6fcafebabe010000000000000000000000000000000076616c75652d6f6e65313233343504000000000000000700000000000000cafebabebabe01bebabe01bebabe01be6869212101080f161d242b32736572766570747863627365727665 retval=0500000000000000 calls=267
+### host | --mode module | host.wat | enter:called:1 enter:called:13 call:called:i64:2,i64:9 call:start:i64:8 enter:called:13
+admit accept functions=9 costs=c6a2747e46430e25
+compile ok
+entries start=1 called=1 serve=1 processTransaction=1
+instantiate ok
+enter:called:1 -> ok
+enter:called:13 -> ok
+call:called:i64:2,i64:9 -> ok
+call:start:i64:8 -> ok
+enter:called:13 -> ok
+state console=68656c6c6f retval=0800000000000000 calls=0
+### host | --mode service | not-a-service.wat | call:seven
+admit refuse native WASM imports env.notAHostFunction, which is not a host function
+### host |  | not-a-service.wat | call:seven
+admit accept functions=1 costs=cce586e3a852eac1
+compile ok
+instantiate instantiation	unknown import: `env::notAHostFunction` has not been defined
+### host |  | bad-entry.wat | call:serve
+admit accept functions=1 costs=cce586e3a852eac1
+compile error	export serve does not have the signature of that entry point
+### host | --mode service | bad-entry.wat | call:serve
+admit refuse native WASM export serve must be a function () -> ()
+### host | --mode service | host-memory16.wat | enter:called:1 enter:called:5:65520 enter:called:5:65521 enter:called:6:0 enter:called:6:65535 enter:called:6:65536 enter:called:6:65537 enter:called:6:4294967295 enter:called:7:0x100 state enter:called:7:65528 state enter:called:7:65529 enter:called:7:65535 enter:called:7:65536 enter:called:7:4294967288 enter:called:8:65528 enter:called:8:65529 enter:called:8:65536 enter:called:9 state memory
+admit accept functions=2 costs=8f4ae29b589c880d
+compile ok
+entries start=1 called=1 serve=0 processTransaction=0
+instantiate ok
+enter:called:1 -> ok
+enter:called:5:65520 -> ok
+enter:called:5:65521 -> host	host span is outside linear memory
+enter:called:6:0 -> ok
+enter:called:6:65535 -> ok
+enter:called:6:65536 -> ok
+enter:called:6:65537 -> host	host span is outside linear memory
+enter:called:6:4294967295 -> host	host span is outside linear memory
+enter:called:7:0x100 -> ok
+state console=7369787465656e00000000000000000000000000000000 retval=7369787465656e00 calls=0
+enter:called:7:65528 -> ok
+state console=7369787465656e00000000000000000000000000000000 retval=0000000000000000 calls=0
+enter:called:7:65529 -> ok
+enter:called:7:65535 -> ok
+enter:called:7:65536 -> ok
+enter:called:7:4294967288 -> ok
+enter:called:8:65528 -> ok
+enter:called:8:65529 -> ok
+enter:called:8:65536 -> ok
+enter:called:9 -> ok
+state console=7369787465656e00000000000000000000000000000000 retval=ffffffffffffffff calls=0
+memory bytes=65536 fnv=7aee413b63a30909
+state console=7369787465656e00000000000000000000000000000000 retval=ffffffffffffffff calls=0
+### host | --mode service --profile performance --debug | host-memory16.wat | enter:called:1 enter:called:5:65520 enter:called:5:65521 enter:called:6:0 enter:called:6:65535 enter:called:6:65536 enter:called:6:65537 enter:called:6:4294967295 enter:called:7:0x100 state enter:called:7:65528 state enter:called:7:65529 enter:called:7:65535 enter:called:7:65536 enter:called:7:4294967288 enter:called:8:65528 enter:called:8:65529 enter:called:8:65536 enter:called:9 state memory
+admit accept functions=2 costs=8f4ae29b589c880d
+compile ok
+entries start=1 called=1 serve=0 processTransaction=0
+instantiate ok
+enter:called:1 -> ok
+enter:called:5:65520 -> ok
+enter:called:5:65521 -> host	host span is outside linear memory
+enter:called:6:0 -> ok
+enter:called:6:65535 -> ok
+enter:called:6:65536 -> ok
+enter:called:6:65537 -> host	host span is outside linear memory
+enter:called:6:4294967295 -> host	host span is outside linear memory
+enter:called:7:0x100 -> ok
+state console=7369787465656e00000000000000000000000000000000 retval=7369787465656e00 calls=0
+enter:called:7:65528 -> ok
+state console=7369787465656e00000000000000000000000000000000 retval=0000000000000000 calls=0
+enter:called:7:65529 -> ok
+enter:called:7:65535 -> ok
+enter:called:7:65536 -> ok
+enter:called:7:4294967288 -> ok
+enter:called:8:65528 -> ok
+enter:called:8:65529 -> ok
+enter:called:8:65536 -> ok
+enter:called:9 -> ok
+state console=7369787465656e00000000000000000000000000000000 retval=ffffffffffffffff calls=0
+memory bytes=65536 fnv=7aee413b63a30909
+state console=7369787465656e00000000000000000000000000000000 retval=ffffffffffffffff calls=0
+### host | --mode service --pool 4 | host-memory16.wat | enter:called:1
+admit accept functions=2 costs=8f4ae29b589c880d
+compile error	memory16 is not supported by the pooling allocator
+### host | --mode module | host-memory16.wat | init-budget
+admit accept functions=2 costs=8f4ae29b589c880d
+compile ok
+entries start=1 called=1 serve=0 processTransaction=0
+instantiate ok
+init-budget 24
+state console= retval= calls=0

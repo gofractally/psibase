@@ -1,0 +1,3917 @@
+### stack |  | stack.wat | stack=1048576 call:reset call:bare call:depth stack=65536 call:reset call:bare call:depth stack=4096 call:reset call:bare call:depth stack=1000 call:reset call:bare call:depth stack=100 call:reset call:bare call:depth stack=64 call:reset call:bare call:depth stack=32 call:reset call:bare call:depth stack=24 call:reset call:bare call:depth stack=17 call:reset call:bare call:depth stack=16 call:reset call:bare call:depth stack=15 call:reset call:bare call:depth stack=1 call:reset call:bare call:depth stack=0 call:reset call:bare call:depth stack=16777216 call:reset call:bare call:depth
+admit accept functions=20 costs=1d7965579dc98f9e
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:43690
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2730
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:170
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:41
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> trap:stack_overflow	stack overflow
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:699050
+state console= retval= calls=0
+### stack |  | stack.wat | stack=1048576 call:reset call:locals call:depth stack=65536 call:reset call:locals call:depth stack=4096 call:reset call:locals call:depth stack=1000 call:reset call:locals call:depth stack=100 call:reset call:locals call:depth stack=64 call:reset call:locals call:depth stack=32 call:reset call:locals call:depth stack=24 call:reset call:locals call:depth stack=17 call:reset call:locals call:depth stack=16 call:reset call:locals call:depth stack=15 call:reset call:locals call:depth stack=1 call:reset call:locals call:depth stack=0 call:reset call:locals call:depth stack=16777216 call:reset call:locals call:depth
+admit accept functions=20 costs=1d7965579dc98f9e
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:15420
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:963
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:60
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:14
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> trap:stack_overflow	stack overflow
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:246723
+state console= retval= calls=0
+### stack |  | stack.wat | stack=1048576 call:reset call:vectors call:depth stack=65536 call:reset call:vectors call:depth stack=4096 call:reset call:vectors call:depth stack=1000 call:reset call:vectors call:depth stack=100 call:reset call:vectors call:depth stack=64 call:reset call:vectors call:depth stack=32 call:reset call:vectors call:depth stack=24 call:reset call:vectors call:depth stack=17 call:reset call:vectors call:depth stack=16 call:reset call:vectors call:depth stack=15 call:reset call:vectors call:depth stack=1 call:reset call:vectors call:depth stack=0 call:reset call:vectors call:depth stack=16777216 call:reset call:vectors call:depth
+admit accept functions=20 costs=1d7965579dc98f9e
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:reset -> ok
+call:vectors -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:14563
+call:reset -> ok
+call:vectors -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:910
+call:reset -> ok
+call:vectors -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:56
+call:reset -> ok
+call:vectors -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:13
+call:reset -> ok
+call:vectors -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:vectors -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:vectors -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:vectors -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> trap:stack_overflow	stack overflow
+call:vectors -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:vectors -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:vectors -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:vectors -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:vectors -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> ok
+call:vectors -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:233016
+state console= retval= calls=0
+### stack |  | stack.wat | stack=1048576 call:reset call:params call:depth stack=65536 call:reset call:params call:depth stack=4096 call:reset call:params call:depth stack=1000 call:reset call:params call:depth stack=100 call:reset call:params call:depth stack=64 call:reset call:params call:depth stack=32 call:reset call:params call:depth stack=24 call:reset call:params call:depth stack=17 call:reset call:params call:depth stack=16 call:reset call:params call:depth stack=15 call:reset call:params call:depth stack=1 call:reset call:params call:depth stack=0 call:reset call:params call:depth stack=16777216 call:reset call:params call:depth
+admit accept functions=20 costs=1d7965579dc98f9e
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:8737
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:545
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:33
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> trap:stack_overflow	stack overflow
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:139809
+state console= retval= calls=0
+### stack |  | stack.wat | stack=1048576 call:reset call:live call:depth stack=65536 call:reset call:live call:depth stack=4096 call:reset call:live call:depth stack=1000 call:reset call:live call:depth stack=100 call:reset call:live call:depth stack=64 call:reset call:live call:depth stack=32 call:reset call:live call:depth stack=24 call:reset call:live call:depth stack=17 call:reset call:live call:depth stack=16 call:reset call:live call:depth stack=15 call:reset call:live call:depth stack=1 call:reset call:live call:depth stack=0 call:reset call:live call:depth stack=16777216 call:reset call:live call:depth
+admit accept functions=20 costs=1d7965579dc98f9e
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:32768
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2048
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:128
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:31
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> trap:stack_overflow	stack overflow
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:524288
+state console= retval= calls=0
+### stack |  | stack.wat | stack=1048576 call:reset call:indirect call:depth stack=65536 call:reset call:indirect call:depth stack=4096 call:reset call:indirect call:depth stack=1000 call:reset call:indirect call:depth stack=100 call:reset call:indirect call:depth stack=64 call:reset call:indirect call:depth stack=32 call:reset call:indirect call:depth stack=24 call:reset call:indirect call:depth stack=17 call:reset call:indirect call:depth stack=16 call:reset call:indirect call:depth stack=15 call:reset call:indirect call:depth stack=1 call:reset call:indirect call:depth stack=0 call:reset call:indirect call:depth stack=16777216 call:reset call:indirect call:depth
+admit accept functions=20 costs=1d7965579dc98f9e
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:reset -> ok
+call:indirect -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:43690
+call:reset -> ok
+call:indirect -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2730
+call:reset -> ok
+call:indirect -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:170
+call:reset -> ok
+call:indirect -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:41
+call:reset -> ok
+call:indirect -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:indirect -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:indirect -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:indirect -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> trap:stack_overflow	stack overflow
+call:indirect -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:indirect -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:indirect -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:indirect -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:indirect -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> ok
+call:indirect -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:699050
+state console= retval= calls=0
+### stack |  | stack.wat | stack=1048576 call:reset call:mutual call:depth stack=65536 call:reset call:mutual call:depth stack=4096 call:reset call:mutual call:depth stack=1000 call:reset call:mutual call:depth stack=100 call:reset call:mutual call:depth stack=64 call:reset call:mutual call:depth stack=32 call:reset call:mutual call:depth stack=24 call:reset call:mutual call:depth stack=17 call:reset call:mutual call:depth stack=16 call:reset call:mutual call:depth stack=15 call:reset call:mutual call:depth stack=1 call:reset call:mutual call:depth stack=0 call:reset call:mutual call:depth stack=16777216 call:reset call:mutual call:depth
+admit accept functions=20 costs=1d7965579dc98f9e
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:reset -> ok
+call:mutual -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:18725
+call:reset -> ok
+call:mutual -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1170
+call:reset -> ok
+call:mutual -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:73
+call:reset -> ok
+call:mutual -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:17
+call:reset -> ok
+call:mutual -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:mutual -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:mutual -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:mutual -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> trap:stack_overflow	stack overflow
+call:mutual -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:mutual -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:mutual -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:mutual -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:mutual -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> ok
+call:mutual -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:299593
+state console= retval= calls=0
+### stack |  | stack.wat | stack=1048576 call:reset call:multi call:depth stack=65536 call:reset call:multi call:depth stack=4096 call:reset call:multi call:depth stack=1000 call:reset call:multi call:depth stack=100 call:reset call:multi call:depth stack=64 call:reset call:multi call:depth stack=32 call:reset call:multi call:depth stack=24 call:reset call:multi call:depth stack=17 call:reset call:multi call:depth stack=16 call:reset call:multi call:depth stack=15 call:reset call:multi call:depth stack=1 call:reset call:multi call:depth stack=0 call:reset call:multi call:depth stack=16777216 call:reset call:multi call:depth
+admit accept functions=20 costs=1d7965579dc98f9e
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:reset -> ok
+call:multi -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:29127
+call:reset -> ok
+call:multi -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1820
+call:reset -> ok
+call:multi -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:113
+call:reset -> ok
+call:multi -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:27
+call:reset -> ok
+call:multi -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:multi -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:multi -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:multi -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> trap:stack_overflow	stack overflow
+call:multi -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:multi -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:multi -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:multi -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:multi -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> ok
+call:multi -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:466033
+state console= retval= calls=0
+### stack |  | stack.wat | stack=1048576 call:reset call:biglocals call:depth stack=65536 call:reset call:biglocals call:depth stack=4096 call:reset call:biglocals call:depth stack=1000 call:reset call:biglocals call:depth stack=100 call:reset call:biglocals call:depth stack=64 call:reset call:biglocals call:depth stack=32 call:reset call:biglocals call:depth stack=24 call:reset call:biglocals call:depth stack=17 call:reset call:biglocals call:depth stack=16 call:reset call:biglocals call:depth stack=15 call:reset call:biglocals call:depth stack=1 call:reset call:biglocals call:depth stack=0 call:reset call:biglocals call:depth stack=16777216 call:reset call:biglocals call:depth
+admit accept functions=20 costs=1d7965579dc98f9e
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:reset -> ok
+call:biglocals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:645
+call:reset -> ok
+call:biglocals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:40
+call:reset -> ok
+call:biglocals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:biglocals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:biglocals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:biglocals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:biglocals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:biglocals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> trap:stack_overflow	stack overflow
+call:biglocals -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:biglocals -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:biglocals -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:biglocals -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:biglocals -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> ok
+call:biglocals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:10330
+state console= retval= calls=0
+### stack |  | stack.wat | stack=1048576 call:reset call:operands call:depth stack=65536 call:reset call:operands call:depth stack=4096 call:reset call:operands call:depth stack=1000 call:reset call:operands call:depth stack=100 call:reset call:operands call:depth stack=64 call:reset call:operands call:depth stack=32 call:reset call:operands call:depth stack=24 call:reset call:operands call:depth stack=17 call:reset call:operands call:depth stack=16 call:reset call:operands call:depth stack=15 call:reset call:operands call:depth stack=1 call:reset call:operands call:depth stack=0 call:reset call:operands call:depth stack=16777216 call:reset call:operands call:depth
+admit accept functions=20 costs=1d7965579dc98f9e
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:reset -> ok
+call:operands -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5957
+call:reset -> ok
+call:operands -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:372
+call:reset -> ok
+call:operands -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:23
+call:reset -> ok
+call:operands -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:operands -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:operands -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:operands -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:operands -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> trap:stack_overflow	stack overflow
+call:operands -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:operands -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:operands -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:operands -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:operands -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> ok
+call:operands -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:95325
+state console= retval= calls=0
+### stack |  | stack.wat | stack=1048576 call:reset call:vparams0 call:depth stack=65536 call:reset call:vparams0 call:depth stack=4096 call:reset call:vparams0 call:depth stack=1000 call:reset call:vparams0 call:depth stack=100 call:reset call:vparams0 call:depth stack=64 call:reset call:vparams0 call:depth stack=32 call:reset call:vparams0 call:depth stack=24 call:reset call:vparams0 call:depth stack=17 call:reset call:vparams0 call:depth stack=16 call:reset call:vparams0 call:depth stack=15 call:reset call:vparams0 call:depth stack=1 call:reset call:vparams0 call:depth stack=0 call:reset call:vparams0 call:depth stack=16777216 call:reset call:vparams0 call:depth
+admit accept functions=20 costs=1d7965579dc98f9e
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:reset -> ok
+call:vparams0 -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:13106
+call:reset -> ok
+call:vparams0 -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:818
+call:reset -> ok
+call:vparams0 -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:50
+call:reset -> ok
+call:vparams0 -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:11
+call:reset -> ok
+call:vparams0 -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:vparams0 -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:vparams0 -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:vparams0 -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> trap:stack_overflow	stack overflow
+call:vparams0 -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:vparams0 -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:vparams0 -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:vparams0 -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:vparams0 -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> ok
+call:vparams0 -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:209714
+state console= retval= calls=0
+### stack |  | stack.wat | stack=1048576 call:reset call:counted call:depth stack=65536 call:reset call:counted call:depth stack=4096 call:reset call:counted call:depth stack=1000 call:reset call:counted call:depth stack=100 call:reset call:counted call:depth stack=64 call:reset call:counted call:depth stack=32 call:reset call:counted call:depth stack=24 call:reset call:counted call:depth stack=17 call:reset call:counted call:depth stack=16 call:reset call:counted call:depth stack=15 call:reset call:counted call:depth stack=1 call:reset call:counted call:depth stack=0 call:reset call:counted call:depth stack=16777216 call:reset call:counted call:depth
+admit accept functions=20 costs=1d7965579dc98f9e
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:reset -> ok
+call:counted -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1272
+call:reset -> ok
+call:counted -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:79
+call:reset -> ok
+call:counted -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:counted -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:counted -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:counted -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:counted -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:counted -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> trap:stack_overflow	stack overflow
+call:counted -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:counted -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:counted -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:counted -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:counted -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> ok
+call:counted -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:20360
+state console= retval= calls=0
+### stack |  | stack.wat | stack=0 call:reset call:bare call:depth stack=1 call:reset call:bare call:depth stack=2 call:reset call:bare call:depth stack=3 call:reset call:bare call:depth stack=4 call:reset call:bare call:depth stack=5 call:reset call:bare call:depth stack=6 call:reset call:bare call:depth stack=7 call:reset call:bare call:depth stack=8 call:reset call:bare call:depth stack=9 call:reset call:bare call:depth stack=10 call:reset call:bare call:depth stack=11 call:reset call:bare call:depth stack=12 call:reset call:bare call:depth stack=13 call:reset call:bare call:depth stack=14 call:reset call:bare call:depth stack=15 call:reset call:bare call:depth stack=16 call:reset call:bare call:depth stack=17 call:reset call:bare call:depth stack=18 call:reset call:bare call:depth stack=19 call:reset call:bare call:depth stack=20 call:reset call:bare call:depth stack=21 call:reset call:bare call:depth stack=22 call:reset call:bare call:depth stack=23 call:reset call:bare call:depth stack=24 call:reset call:bare call:depth stack=25 call:reset call:bare call:depth stack=26 call:reset call:bare call:depth stack=27 call:reset call:bare call:depth stack=28 call:reset call:bare call:depth stack=29 call:reset call:bare call:depth stack=30 call:reset call:bare call:depth stack=31 call:reset call:bare call:depth stack=32 call:reset call:bare call:depth stack=33 call:reset call:bare call:depth stack=34 call:reset call:bare call:depth stack=35 call:reset call:bare call:depth stack=36 call:reset call:bare call:depth stack=37 call:reset call:bare call:depth stack=38 call:reset call:bare call:depth stack=39 call:reset call:bare call:depth stack=40 call:reset call:bare call:depth stack=41 call:reset call:bare call:depth stack=42 call:reset call:bare call:depth stack=43 call:reset call:bare call:depth stack=44 call:reset call:bare call:depth stack=45 call:reset call:bare call:depth stack=46 call:reset call:bare call:depth stack=47 call:reset call:bare call:depth stack=48 call:reset call:bare call:depth stack=49 call:reset call:bare call:depth stack=50 call:reset call:bare call:depth stack=51 call:reset call:bare call:depth stack=52 call:reset call:bare call:depth stack=53 call:reset call:bare call:depth stack=54 call:reset call:bare call:depth stack=55 call:reset call:bare call:depth stack=56 call:reset call:bare call:depth stack=57 call:reset call:bare call:depth stack=58 call:reset call:bare call:depth stack=59 call:reset call:bare call:depth stack=60 call:reset call:bare call:depth stack=61 call:reset call:bare call:depth stack=62 call:reset call:bare call:depth stack=63 call:reset call:bare call:depth stack=64 call:reset call:bare call:depth stack=65 call:reset call:bare call:depth stack=66 call:reset call:bare call:depth stack=67 call:reset call:bare call:depth stack=68 call:reset call:bare call:depth stack=69 call:reset call:bare call:depth stack=70 call:reset call:bare call:depth stack=71 call:reset call:bare call:depth stack=72 call:reset call:bare call:depth stack=73 call:reset call:bare call:depth stack=74 call:reset call:bare call:depth stack=75 call:reset call:bare call:depth stack=76 call:reset call:bare call:depth stack=77 call:reset call:bare call:depth stack=78 call:reset call:bare call:depth stack=79 call:reset call:bare call:depth stack=80 call:reset call:bare call:depth stack=81 call:reset call:bare call:depth stack=82 call:reset call:bare call:depth stack=83 call:reset call:bare call:depth stack=84 call:reset call:bare call:depth stack=85 call:reset call:bare call:depth stack=86 call:reset call:bare call:depth stack=87 call:reset call:bare call:depth stack=88 call:reset call:bare call:depth stack=89 call:reset call:bare call:depth stack=90 call:reset call:bare call:depth stack=91 call:reset call:bare call:depth stack=92 call:reset call:bare call:depth stack=93 call:reset call:bare call:depth stack=94 call:reset call:bare call:depth stack=95 call:reset call:bare call:depth stack=96 call:reset call:bare call:depth stack=97 call:reset call:bare call:depth stack=98 call:reset call:bare call:depth stack=99 call:reset call:bare call:depth stack=100 call:reset call:bare call:depth stack=101 call:reset call:bare call:depth stack=102 call:reset call:bare call:depth stack=103 call:reset call:bare call:depth stack=104 call:reset call:bare call:depth stack=105 call:reset call:bare call:depth stack=106 call:reset call:bare call:depth stack=107 call:reset call:bare call:depth stack=108 call:reset call:bare call:depth stack=109 call:reset call:bare call:depth stack=110 call:reset call:bare call:depth stack=111 call:reset call:bare call:depth stack=112 call:reset call:bare call:depth stack=113 call:reset call:bare call:depth stack=114 call:reset call:bare call:depth stack=115 call:reset call:bare call:depth stack=116 call:reset call:bare call:depth stack=117 call:reset call:bare call:depth stack=118 call:reset call:bare call:depth stack=119 call:reset call:bare call:depth stack=120 call:reset call:bare call:depth stack=121 call:reset call:bare call:depth stack=122 call:reset call:bare call:depth stack=123 call:reset call:bare call:depth stack=124 call:reset call:bare call:depth stack=125 call:reset call:bare call:depth stack=126 call:reset call:bare call:depth stack=127 call:reset call:bare call:depth stack=128 call:reset call:bare call:depth stack=129 call:reset call:bare call:depth stack=130 call:reset call:bare call:depth stack=131 call:reset call:bare call:depth stack=132 call:reset call:bare call:depth stack=133 call:reset call:bare call:depth stack=134 call:reset call:bare call:depth stack=135 call:reset call:bare call:depth stack=136 call:reset call:bare call:depth stack=137 call:reset call:bare call:depth stack=138 call:reset call:bare call:depth stack=139 call:reset call:bare call:depth stack=140 call:reset call:bare call:depth stack=141 call:reset call:bare call:depth stack=142 call:reset call:bare call:depth stack=143 call:reset call:bare call:depth stack=144 call:reset call:bare call:depth stack=145 call:reset call:bare call:depth stack=146 call:reset call:bare call:depth stack=147 call:reset call:bare call:depth stack=148 call:reset call:bare call:depth stack=149 call:reset call:bare call:depth stack=150 call:reset call:bare call:depth stack=151 call:reset call:bare call:depth stack=152 call:reset call:bare call:depth stack=153 call:reset call:bare call:depth stack=154 call:reset call:bare call:depth stack=155 call:reset call:bare call:depth stack=156 call:reset call:bare call:depth stack=157 call:reset call:bare call:depth stack=158 call:reset call:bare call:depth stack=159 call:reset call:bare call:depth stack=160 call:reset call:bare call:depth stack=161 call:reset call:bare call:depth stack=162 call:reset call:bare call:depth stack=163 call:reset call:bare call:depth stack=164 call:reset call:bare call:depth stack=165 call:reset call:bare call:depth stack=166 call:reset call:bare call:depth stack=167 call:reset call:bare call:depth stack=168 call:reset call:bare call:depth stack=169 call:reset call:bare call:depth stack=170 call:reset call:bare call:depth stack=171 call:reset call:bare call:depth stack=172 call:reset call:bare call:depth stack=173 call:reset call:bare call:depth stack=174 call:reset call:bare call:depth stack=175 call:reset call:bare call:depth stack=176 call:reset call:bare call:depth stack=177 call:reset call:bare call:depth stack=178 call:reset call:bare call:depth stack=179 call:reset call:bare call:depth stack=180 call:reset call:bare call:depth stack=181 call:reset call:bare call:depth stack=182 call:reset call:bare call:depth stack=183 call:reset call:bare call:depth stack=184 call:reset call:bare call:depth stack=185 call:reset call:bare call:depth stack=186 call:reset call:bare call:depth stack=187 call:reset call:bare call:depth stack=188 call:reset call:bare call:depth stack=189 call:reset call:bare call:depth stack=190 call:reset call:bare call:depth stack=191 call:reset call:bare call:depth stack=192 call:reset call:bare call:depth stack=193 call:reset call:bare call:depth stack=194 call:reset call:bare call:depth stack=195 call:reset call:bare call:depth stack=196 call:reset call:bare call:depth stack=197 call:reset call:bare call:depth stack=198 call:reset call:bare call:depth stack=199 call:reset call:bare call:depth stack=200 call:reset call:bare call:depth stack=201 call:reset call:bare call:depth stack=202 call:reset call:bare call:depth stack=203 call:reset call:bare call:depth stack=204 call:reset call:bare call:depth stack=205 call:reset call:bare call:depth stack=206 call:reset call:bare call:depth stack=207 call:reset call:bare call:depth stack=208 call:reset call:bare call:depth stack=209 call:reset call:bare call:depth stack=210 call:reset call:bare call:depth stack=211 call:reset call:bare call:depth stack=212 call:reset call:bare call:depth stack=213 call:reset call:bare call:depth stack=214 call:reset call:bare call:depth stack=215 call:reset call:bare call:depth stack=216 call:reset call:bare call:depth stack=217 call:reset call:bare call:depth stack=218 call:reset call:bare call:depth stack=219 call:reset call:bare call:depth stack=220 call:reset call:bare call:depth stack=221 call:reset call:bare call:depth stack=222 call:reset call:bare call:depth stack=223 call:reset call:bare call:depth stack=224 call:reset call:bare call:depth stack=225 call:reset call:bare call:depth stack=226 call:reset call:bare call:depth stack=227 call:reset call:bare call:depth stack=228 call:reset call:bare call:depth stack=229 call:reset call:bare call:depth stack=230 call:reset call:bare call:depth stack=231 call:reset call:bare call:depth stack=232 call:reset call:bare call:depth stack=233 call:reset call:bare call:depth stack=234 call:reset call:bare call:depth stack=235 call:reset call:bare call:depth stack=236 call:reset call:bare call:depth stack=237 call:reset call:bare call:depth stack=238 call:reset call:bare call:depth stack=239 call:reset call:bare call:depth stack=240 call:reset call:bare call:depth stack=241 call:reset call:bare call:depth stack=242 call:reset call:bare call:depth stack=243 call:reset call:bare call:depth stack=244 call:reset call:bare call:depth stack=245 call:reset call:bare call:depth stack=246 call:reset call:bare call:depth stack=247 call:reset call:bare call:depth stack=248 call:reset call:bare call:depth stack=249 call:reset call:bare call:depth stack=250 call:reset call:bare call:depth stack=251 call:reset call:bare call:depth stack=252 call:reset call:bare call:depth stack=253 call:reset call:bare call:depth stack=254 call:reset call:bare call:depth stack=255 call:reset call:bare call:depth
+admit accept functions=20 costs=1d7965579dc98f9e
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:reset -> trap:stack_overflow	stack overflow
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:8
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:8
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:8
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:8
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:8
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:8
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:8
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:8
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:8
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:8
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:8
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:8
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:8
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:8
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:8
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:8
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:8
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:8
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:8
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:8
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:8
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:8
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:8
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:8
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:9
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:9
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:9
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:9
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:9
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:9
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:9
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:9
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:9
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:9
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:9
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:9
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:9
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:9
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:9
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:9
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:9
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:9
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:9
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:9
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:9
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:9
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:9
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:9
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:10
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:10
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:10
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:10
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:10
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:10
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:10
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:10
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:10
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:10
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:10
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:10
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:10
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:10
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:10
+call:reset -> ok
+call:bare -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:10
+state console= retval= calls=0
+### stack |  | stack.wat | stack=0 call:reset call:locals call:depth stack=1 call:reset call:locals call:depth stack=2 call:reset call:locals call:depth stack=3 call:reset call:locals call:depth stack=4 call:reset call:locals call:depth stack=5 call:reset call:locals call:depth stack=6 call:reset call:locals call:depth stack=7 call:reset call:locals call:depth stack=8 call:reset call:locals call:depth stack=9 call:reset call:locals call:depth stack=10 call:reset call:locals call:depth stack=11 call:reset call:locals call:depth stack=12 call:reset call:locals call:depth stack=13 call:reset call:locals call:depth stack=14 call:reset call:locals call:depth stack=15 call:reset call:locals call:depth stack=16 call:reset call:locals call:depth stack=17 call:reset call:locals call:depth stack=18 call:reset call:locals call:depth stack=19 call:reset call:locals call:depth stack=20 call:reset call:locals call:depth stack=21 call:reset call:locals call:depth stack=22 call:reset call:locals call:depth stack=23 call:reset call:locals call:depth stack=24 call:reset call:locals call:depth stack=25 call:reset call:locals call:depth stack=26 call:reset call:locals call:depth stack=27 call:reset call:locals call:depth stack=28 call:reset call:locals call:depth stack=29 call:reset call:locals call:depth stack=30 call:reset call:locals call:depth stack=31 call:reset call:locals call:depth stack=32 call:reset call:locals call:depth stack=33 call:reset call:locals call:depth stack=34 call:reset call:locals call:depth stack=35 call:reset call:locals call:depth stack=36 call:reset call:locals call:depth stack=37 call:reset call:locals call:depth stack=38 call:reset call:locals call:depth stack=39 call:reset call:locals call:depth stack=40 call:reset call:locals call:depth stack=41 call:reset call:locals call:depth stack=42 call:reset call:locals call:depth stack=43 call:reset call:locals call:depth stack=44 call:reset call:locals call:depth stack=45 call:reset call:locals call:depth stack=46 call:reset call:locals call:depth stack=47 call:reset call:locals call:depth stack=48 call:reset call:locals call:depth stack=49 call:reset call:locals call:depth stack=50 call:reset call:locals call:depth stack=51 call:reset call:locals call:depth stack=52 call:reset call:locals call:depth stack=53 call:reset call:locals call:depth stack=54 call:reset call:locals call:depth stack=55 call:reset call:locals call:depth stack=56 call:reset call:locals call:depth stack=57 call:reset call:locals call:depth stack=58 call:reset call:locals call:depth stack=59 call:reset call:locals call:depth stack=60 call:reset call:locals call:depth stack=61 call:reset call:locals call:depth stack=62 call:reset call:locals call:depth stack=63 call:reset call:locals call:depth stack=64 call:reset call:locals call:depth stack=65 call:reset call:locals call:depth stack=66 call:reset call:locals call:depth stack=67 call:reset call:locals call:depth stack=68 call:reset call:locals call:depth stack=69 call:reset call:locals call:depth stack=70 call:reset call:locals call:depth stack=71 call:reset call:locals call:depth stack=72 call:reset call:locals call:depth stack=73 call:reset call:locals call:depth stack=74 call:reset call:locals call:depth stack=75 call:reset call:locals call:depth stack=76 call:reset call:locals call:depth stack=77 call:reset call:locals call:depth stack=78 call:reset call:locals call:depth stack=79 call:reset call:locals call:depth stack=80 call:reset call:locals call:depth stack=81 call:reset call:locals call:depth stack=82 call:reset call:locals call:depth stack=83 call:reset call:locals call:depth stack=84 call:reset call:locals call:depth stack=85 call:reset call:locals call:depth stack=86 call:reset call:locals call:depth stack=87 call:reset call:locals call:depth stack=88 call:reset call:locals call:depth stack=89 call:reset call:locals call:depth stack=90 call:reset call:locals call:depth stack=91 call:reset call:locals call:depth stack=92 call:reset call:locals call:depth stack=93 call:reset call:locals call:depth stack=94 call:reset call:locals call:depth stack=95 call:reset call:locals call:depth stack=96 call:reset call:locals call:depth stack=97 call:reset call:locals call:depth stack=98 call:reset call:locals call:depth stack=99 call:reset call:locals call:depth stack=100 call:reset call:locals call:depth stack=101 call:reset call:locals call:depth stack=102 call:reset call:locals call:depth stack=103 call:reset call:locals call:depth stack=104 call:reset call:locals call:depth stack=105 call:reset call:locals call:depth stack=106 call:reset call:locals call:depth stack=107 call:reset call:locals call:depth stack=108 call:reset call:locals call:depth stack=109 call:reset call:locals call:depth stack=110 call:reset call:locals call:depth stack=111 call:reset call:locals call:depth stack=112 call:reset call:locals call:depth stack=113 call:reset call:locals call:depth stack=114 call:reset call:locals call:depth stack=115 call:reset call:locals call:depth stack=116 call:reset call:locals call:depth stack=117 call:reset call:locals call:depth stack=118 call:reset call:locals call:depth stack=119 call:reset call:locals call:depth stack=120 call:reset call:locals call:depth stack=121 call:reset call:locals call:depth stack=122 call:reset call:locals call:depth stack=123 call:reset call:locals call:depth stack=124 call:reset call:locals call:depth stack=125 call:reset call:locals call:depth stack=126 call:reset call:locals call:depth stack=127 call:reset call:locals call:depth stack=128 call:reset call:locals call:depth stack=129 call:reset call:locals call:depth stack=130 call:reset call:locals call:depth stack=131 call:reset call:locals call:depth stack=132 call:reset call:locals call:depth stack=133 call:reset call:locals call:depth stack=134 call:reset call:locals call:depth stack=135 call:reset call:locals call:depth stack=136 call:reset call:locals call:depth stack=137 call:reset call:locals call:depth stack=138 call:reset call:locals call:depth stack=139 call:reset call:locals call:depth stack=140 call:reset call:locals call:depth stack=141 call:reset call:locals call:depth stack=142 call:reset call:locals call:depth stack=143 call:reset call:locals call:depth stack=144 call:reset call:locals call:depth stack=145 call:reset call:locals call:depth stack=146 call:reset call:locals call:depth stack=147 call:reset call:locals call:depth stack=148 call:reset call:locals call:depth stack=149 call:reset call:locals call:depth stack=150 call:reset call:locals call:depth stack=151 call:reset call:locals call:depth stack=152 call:reset call:locals call:depth stack=153 call:reset call:locals call:depth stack=154 call:reset call:locals call:depth stack=155 call:reset call:locals call:depth stack=156 call:reset call:locals call:depth stack=157 call:reset call:locals call:depth stack=158 call:reset call:locals call:depth stack=159 call:reset call:locals call:depth stack=160 call:reset call:locals call:depth stack=161 call:reset call:locals call:depth stack=162 call:reset call:locals call:depth stack=163 call:reset call:locals call:depth stack=164 call:reset call:locals call:depth stack=165 call:reset call:locals call:depth stack=166 call:reset call:locals call:depth stack=167 call:reset call:locals call:depth stack=168 call:reset call:locals call:depth stack=169 call:reset call:locals call:depth stack=170 call:reset call:locals call:depth stack=171 call:reset call:locals call:depth stack=172 call:reset call:locals call:depth stack=173 call:reset call:locals call:depth stack=174 call:reset call:locals call:depth stack=175 call:reset call:locals call:depth stack=176 call:reset call:locals call:depth stack=177 call:reset call:locals call:depth stack=178 call:reset call:locals call:depth stack=179 call:reset call:locals call:depth stack=180 call:reset call:locals call:depth stack=181 call:reset call:locals call:depth stack=182 call:reset call:locals call:depth stack=183 call:reset call:locals call:depth stack=184 call:reset call:locals call:depth stack=185 call:reset call:locals call:depth stack=186 call:reset call:locals call:depth stack=187 call:reset call:locals call:depth stack=188 call:reset call:locals call:depth stack=189 call:reset call:locals call:depth stack=190 call:reset call:locals call:depth stack=191 call:reset call:locals call:depth stack=192 call:reset call:locals call:depth stack=193 call:reset call:locals call:depth stack=194 call:reset call:locals call:depth stack=195 call:reset call:locals call:depth stack=196 call:reset call:locals call:depth stack=197 call:reset call:locals call:depth stack=198 call:reset call:locals call:depth stack=199 call:reset call:locals call:depth stack=200 call:reset call:locals call:depth stack=201 call:reset call:locals call:depth stack=202 call:reset call:locals call:depth stack=203 call:reset call:locals call:depth stack=204 call:reset call:locals call:depth stack=205 call:reset call:locals call:depth stack=206 call:reset call:locals call:depth stack=207 call:reset call:locals call:depth stack=208 call:reset call:locals call:depth stack=209 call:reset call:locals call:depth stack=210 call:reset call:locals call:depth stack=211 call:reset call:locals call:depth stack=212 call:reset call:locals call:depth stack=213 call:reset call:locals call:depth stack=214 call:reset call:locals call:depth stack=215 call:reset call:locals call:depth stack=216 call:reset call:locals call:depth stack=217 call:reset call:locals call:depth stack=218 call:reset call:locals call:depth stack=219 call:reset call:locals call:depth stack=220 call:reset call:locals call:depth stack=221 call:reset call:locals call:depth stack=222 call:reset call:locals call:depth stack=223 call:reset call:locals call:depth stack=224 call:reset call:locals call:depth stack=225 call:reset call:locals call:depth stack=226 call:reset call:locals call:depth stack=227 call:reset call:locals call:depth stack=228 call:reset call:locals call:depth stack=229 call:reset call:locals call:depth stack=230 call:reset call:locals call:depth stack=231 call:reset call:locals call:depth stack=232 call:reset call:locals call:depth stack=233 call:reset call:locals call:depth stack=234 call:reset call:locals call:depth stack=235 call:reset call:locals call:depth stack=236 call:reset call:locals call:depth stack=237 call:reset call:locals call:depth stack=238 call:reset call:locals call:depth stack=239 call:reset call:locals call:depth stack=240 call:reset call:locals call:depth stack=241 call:reset call:locals call:depth stack=242 call:reset call:locals call:depth stack=243 call:reset call:locals call:depth stack=244 call:reset call:locals call:depth stack=245 call:reset call:locals call:depth stack=246 call:reset call:locals call:depth stack=247 call:reset call:locals call:depth stack=248 call:reset call:locals call:depth stack=249 call:reset call:locals call:depth stack=250 call:reset call:locals call:depth stack=251 call:reset call:locals call:depth stack=252 call:reset call:locals call:depth stack=253 call:reset call:locals call:depth stack=254 call:reset call:locals call:depth stack=255 call:reset call:locals call:depth
+admit accept functions=20 costs=1d7965579dc98f9e
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:reset -> trap:stack_overflow	stack overflow
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+state console= retval= calls=0
+### stack |  | stack.wat | stack=0 call:reset call:live call:depth stack=1 call:reset call:live call:depth stack=2 call:reset call:live call:depth stack=3 call:reset call:live call:depth stack=4 call:reset call:live call:depth stack=5 call:reset call:live call:depth stack=6 call:reset call:live call:depth stack=7 call:reset call:live call:depth stack=8 call:reset call:live call:depth stack=9 call:reset call:live call:depth stack=10 call:reset call:live call:depth stack=11 call:reset call:live call:depth stack=12 call:reset call:live call:depth stack=13 call:reset call:live call:depth stack=14 call:reset call:live call:depth stack=15 call:reset call:live call:depth stack=16 call:reset call:live call:depth stack=17 call:reset call:live call:depth stack=18 call:reset call:live call:depth stack=19 call:reset call:live call:depth stack=20 call:reset call:live call:depth stack=21 call:reset call:live call:depth stack=22 call:reset call:live call:depth stack=23 call:reset call:live call:depth stack=24 call:reset call:live call:depth stack=25 call:reset call:live call:depth stack=26 call:reset call:live call:depth stack=27 call:reset call:live call:depth stack=28 call:reset call:live call:depth stack=29 call:reset call:live call:depth stack=30 call:reset call:live call:depth stack=31 call:reset call:live call:depth stack=32 call:reset call:live call:depth stack=33 call:reset call:live call:depth stack=34 call:reset call:live call:depth stack=35 call:reset call:live call:depth stack=36 call:reset call:live call:depth stack=37 call:reset call:live call:depth stack=38 call:reset call:live call:depth stack=39 call:reset call:live call:depth stack=40 call:reset call:live call:depth stack=41 call:reset call:live call:depth stack=42 call:reset call:live call:depth stack=43 call:reset call:live call:depth stack=44 call:reset call:live call:depth stack=45 call:reset call:live call:depth stack=46 call:reset call:live call:depth stack=47 call:reset call:live call:depth stack=48 call:reset call:live call:depth stack=49 call:reset call:live call:depth stack=50 call:reset call:live call:depth stack=51 call:reset call:live call:depth stack=52 call:reset call:live call:depth stack=53 call:reset call:live call:depth stack=54 call:reset call:live call:depth stack=55 call:reset call:live call:depth stack=56 call:reset call:live call:depth stack=57 call:reset call:live call:depth stack=58 call:reset call:live call:depth stack=59 call:reset call:live call:depth stack=60 call:reset call:live call:depth stack=61 call:reset call:live call:depth stack=62 call:reset call:live call:depth stack=63 call:reset call:live call:depth stack=64 call:reset call:live call:depth stack=65 call:reset call:live call:depth stack=66 call:reset call:live call:depth stack=67 call:reset call:live call:depth stack=68 call:reset call:live call:depth stack=69 call:reset call:live call:depth stack=70 call:reset call:live call:depth stack=71 call:reset call:live call:depth stack=72 call:reset call:live call:depth stack=73 call:reset call:live call:depth stack=74 call:reset call:live call:depth stack=75 call:reset call:live call:depth stack=76 call:reset call:live call:depth stack=77 call:reset call:live call:depth stack=78 call:reset call:live call:depth stack=79 call:reset call:live call:depth stack=80 call:reset call:live call:depth stack=81 call:reset call:live call:depth stack=82 call:reset call:live call:depth stack=83 call:reset call:live call:depth stack=84 call:reset call:live call:depth stack=85 call:reset call:live call:depth stack=86 call:reset call:live call:depth stack=87 call:reset call:live call:depth stack=88 call:reset call:live call:depth stack=89 call:reset call:live call:depth stack=90 call:reset call:live call:depth stack=91 call:reset call:live call:depth stack=92 call:reset call:live call:depth stack=93 call:reset call:live call:depth stack=94 call:reset call:live call:depth stack=95 call:reset call:live call:depth stack=96 call:reset call:live call:depth stack=97 call:reset call:live call:depth stack=98 call:reset call:live call:depth stack=99 call:reset call:live call:depth stack=100 call:reset call:live call:depth stack=101 call:reset call:live call:depth stack=102 call:reset call:live call:depth stack=103 call:reset call:live call:depth stack=104 call:reset call:live call:depth stack=105 call:reset call:live call:depth stack=106 call:reset call:live call:depth stack=107 call:reset call:live call:depth stack=108 call:reset call:live call:depth stack=109 call:reset call:live call:depth stack=110 call:reset call:live call:depth stack=111 call:reset call:live call:depth stack=112 call:reset call:live call:depth stack=113 call:reset call:live call:depth stack=114 call:reset call:live call:depth stack=115 call:reset call:live call:depth stack=116 call:reset call:live call:depth stack=117 call:reset call:live call:depth stack=118 call:reset call:live call:depth stack=119 call:reset call:live call:depth stack=120 call:reset call:live call:depth stack=121 call:reset call:live call:depth stack=122 call:reset call:live call:depth stack=123 call:reset call:live call:depth stack=124 call:reset call:live call:depth stack=125 call:reset call:live call:depth stack=126 call:reset call:live call:depth stack=127 call:reset call:live call:depth stack=128 call:reset call:live call:depth stack=129 call:reset call:live call:depth stack=130 call:reset call:live call:depth stack=131 call:reset call:live call:depth stack=132 call:reset call:live call:depth stack=133 call:reset call:live call:depth stack=134 call:reset call:live call:depth stack=135 call:reset call:live call:depth stack=136 call:reset call:live call:depth stack=137 call:reset call:live call:depth stack=138 call:reset call:live call:depth stack=139 call:reset call:live call:depth stack=140 call:reset call:live call:depth stack=141 call:reset call:live call:depth stack=142 call:reset call:live call:depth stack=143 call:reset call:live call:depth stack=144 call:reset call:live call:depth stack=145 call:reset call:live call:depth stack=146 call:reset call:live call:depth stack=147 call:reset call:live call:depth stack=148 call:reset call:live call:depth stack=149 call:reset call:live call:depth stack=150 call:reset call:live call:depth stack=151 call:reset call:live call:depth stack=152 call:reset call:live call:depth stack=153 call:reset call:live call:depth stack=154 call:reset call:live call:depth stack=155 call:reset call:live call:depth stack=156 call:reset call:live call:depth stack=157 call:reset call:live call:depth stack=158 call:reset call:live call:depth stack=159 call:reset call:live call:depth stack=160 call:reset call:live call:depth stack=161 call:reset call:live call:depth stack=162 call:reset call:live call:depth stack=163 call:reset call:live call:depth stack=164 call:reset call:live call:depth stack=165 call:reset call:live call:depth stack=166 call:reset call:live call:depth stack=167 call:reset call:live call:depth stack=168 call:reset call:live call:depth stack=169 call:reset call:live call:depth stack=170 call:reset call:live call:depth stack=171 call:reset call:live call:depth stack=172 call:reset call:live call:depth stack=173 call:reset call:live call:depth stack=174 call:reset call:live call:depth stack=175 call:reset call:live call:depth stack=176 call:reset call:live call:depth stack=177 call:reset call:live call:depth stack=178 call:reset call:live call:depth stack=179 call:reset call:live call:depth stack=180 call:reset call:live call:depth stack=181 call:reset call:live call:depth stack=182 call:reset call:live call:depth stack=183 call:reset call:live call:depth stack=184 call:reset call:live call:depth stack=185 call:reset call:live call:depth stack=186 call:reset call:live call:depth stack=187 call:reset call:live call:depth stack=188 call:reset call:live call:depth stack=189 call:reset call:live call:depth stack=190 call:reset call:live call:depth stack=191 call:reset call:live call:depth stack=192 call:reset call:live call:depth stack=193 call:reset call:live call:depth stack=194 call:reset call:live call:depth stack=195 call:reset call:live call:depth stack=196 call:reset call:live call:depth stack=197 call:reset call:live call:depth stack=198 call:reset call:live call:depth stack=199 call:reset call:live call:depth stack=200 call:reset call:live call:depth stack=201 call:reset call:live call:depth stack=202 call:reset call:live call:depth stack=203 call:reset call:live call:depth stack=204 call:reset call:live call:depth stack=205 call:reset call:live call:depth stack=206 call:reset call:live call:depth stack=207 call:reset call:live call:depth stack=208 call:reset call:live call:depth stack=209 call:reset call:live call:depth stack=210 call:reset call:live call:depth stack=211 call:reset call:live call:depth stack=212 call:reset call:live call:depth stack=213 call:reset call:live call:depth stack=214 call:reset call:live call:depth stack=215 call:reset call:live call:depth stack=216 call:reset call:live call:depth stack=217 call:reset call:live call:depth stack=218 call:reset call:live call:depth stack=219 call:reset call:live call:depth stack=220 call:reset call:live call:depth stack=221 call:reset call:live call:depth stack=222 call:reset call:live call:depth stack=223 call:reset call:live call:depth stack=224 call:reset call:live call:depth stack=225 call:reset call:live call:depth stack=226 call:reset call:live call:depth stack=227 call:reset call:live call:depth stack=228 call:reset call:live call:depth stack=229 call:reset call:live call:depth stack=230 call:reset call:live call:depth stack=231 call:reset call:live call:depth stack=232 call:reset call:live call:depth stack=233 call:reset call:live call:depth stack=234 call:reset call:live call:depth stack=235 call:reset call:live call:depth stack=236 call:reset call:live call:depth stack=237 call:reset call:live call:depth stack=238 call:reset call:live call:depth stack=239 call:reset call:live call:depth stack=240 call:reset call:live call:depth stack=241 call:reset call:live call:depth stack=242 call:reset call:live call:depth stack=243 call:reset call:live call:depth stack=244 call:reset call:live call:depth stack=245 call:reset call:live call:depth stack=246 call:reset call:live call:depth stack=247 call:reset call:live call:depth stack=248 call:reset call:live call:depth stack=249 call:reset call:live call:depth stack=250 call:reset call:live call:depth stack=251 call:reset call:live call:depth stack=252 call:reset call:live call:depth stack=253 call:reset call:live call:depth stack=254 call:reset call:live call:depth stack=255 call:reset call:live call:depth
+admit accept functions=20 costs=1d7965579dc98f9e
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:reset -> trap:stack_overflow	stack overflow
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:3
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:4
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:6
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+call:reset -> ok
+call:live -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:7
+state console= retval= calls=0
+### stack |  | stack.wat | stack=0 call:reset call:params call:depth stack=1 call:reset call:params call:depth stack=2 call:reset call:params call:depth stack=3 call:reset call:params call:depth stack=4 call:reset call:params call:depth stack=5 call:reset call:params call:depth stack=6 call:reset call:params call:depth stack=7 call:reset call:params call:depth stack=8 call:reset call:params call:depth stack=9 call:reset call:params call:depth stack=10 call:reset call:params call:depth stack=11 call:reset call:params call:depth stack=12 call:reset call:params call:depth stack=13 call:reset call:params call:depth stack=14 call:reset call:params call:depth stack=15 call:reset call:params call:depth stack=16 call:reset call:params call:depth stack=17 call:reset call:params call:depth stack=18 call:reset call:params call:depth stack=19 call:reset call:params call:depth stack=20 call:reset call:params call:depth stack=21 call:reset call:params call:depth stack=22 call:reset call:params call:depth stack=23 call:reset call:params call:depth stack=24 call:reset call:params call:depth stack=25 call:reset call:params call:depth stack=26 call:reset call:params call:depth stack=27 call:reset call:params call:depth stack=28 call:reset call:params call:depth stack=29 call:reset call:params call:depth stack=30 call:reset call:params call:depth stack=31 call:reset call:params call:depth stack=32 call:reset call:params call:depth stack=33 call:reset call:params call:depth stack=34 call:reset call:params call:depth stack=35 call:reset call:params call:depth stack=36 call:reset call:params call:depth stack=37 call:reset call:params call:depth stack=38 call:reset call:params call:depth stack=39 call:reset call:params call:depth stack=40 call:reset call:params call:depth stack=41 call:reset call:params call:depth stack=42 call:reset call:params call:depth stack=43 call:reset call:params call:depth stack=44 call:reset call:params call:depth stack=45 call:reset call:params call:depth stack=46 call:reset call:params call:depth stack=47 call:reset call:params call:depth stack=48 call:reset call:params call:depth stack=49 call:reset call:params call:depth stack=50 call:reset call:params call:depth stack=51 call:reset call:params call:depth stack=52 call:reset call:params call:depth stack=53 call:reset call:params call:depth stack=54 call:reset call:params call:depth stack=55 call:reset call:params call:depth stack=56 call:reset call:params call:depth stack=57 call:reset call:params call:depth stack=58 call:reset call:params call:depth stack=59 call:reset call:params call:depth stack=60 call:reset call:params call:depth stack=61 call:reset call:params call:depth stack=62 call:reset call:params call:depth stack=63 call:reset call:params call:depth stack=64 call:reset call:params call:depth stack=65 call:reset call:params call:depth stack=66 call:reset call:params call:depth stack=67 call:reset call:params call:depth stack=68 call:reset call:params call:depth stack=69 call:reset call:params call:depth stack=70 call:reset call:params call:depth stack=71 call:reset call:params call:depth stack=72 call:reset call:params call:depth stack=73 call:reset call:params call:depth stack=74 call:reset call:params call:depth stack=75 call:reset call:params call:depth stack=76 call:reset call:params call:depth stack=77 call:reset call:params call:depth stack=78 call:reset call:params call:depth stack=79 call:reset call:params call:depth stack=80 call:reset call:params call:depth stack=81 call:reset call:params call:depth stack=82 call:reset call:params call:depth stack=83 call:reset call:params call:depth stack=84 call:reset call:params call:depth stack=85 call:reset call:params call:depth stack=86 call:reset call:params call:depth stack=87 call:reset call:params call:depth stack=88 call:reset call:params call:depth stack=89 call:reset call:params call:depth stack=90 call:reset call:params call:depth stack=91 call:reset call:params call:depth stack=92 call:reset call:params call:depth stack=93 call:reset call:params call:depth stack=94 call:reset call:params call:depth stack=95 call:reset call:params call:depth stack=96 call:reset call:params call:depth stack=97 call:reset call:params call:depth stack=98 call:reset call:params call:depth stack=99 call:reset call:params call:depth stack=100 call:reset call:params call:depth stack=101 call:reset call:params call:depth stack=102 call:reset call:params call:depth stack=103 call:reset call:params call:depth stack=104 call:reset call:params call:depth stack=105 call:reset call:params call:depth stack=106 call:reset call:params call:depth stack=107 call:reset call:params call:depth stack=108 call:reset call:params call:depth stack=109 call:reset call:params call:depth stack=110 call:reset call:params call:depth stack=111 call:reset call:params call:depth stack=112 call:reset call:params call:depth stack=113 call:reset call:params call:depth stack=114 call:reset call:params call:depth stack=115 call:reset call:params call:depth stack=116 call:reset call:params call:depth stack=117 call:reset call:params call:depth stack=118 call:reset call:params call:depth stack=119 call:reset call:params call:depth stack=120 call:reset call:params call:depth stack=121 call:reset call:params call:depth stack=122 call:reset call:params call:depth stack=123 call:reset call:params call:depth stack=124 call:reset call:params call:depth stack=125 call:reset call:params call:depth stack=126 call:reset call:params call:depth stack=127 call:reset call:params call:depth stack=128 call:reset call:params call:depth stack=129 call:reset call:params call:depth stack=130 call:reset call:params call:depth stack=131 call:reset call:params call:depth stack=132 call:reset call:params call:depth stack=133 call:reset call:params call:depth stack=134 call:reset call:params call:depth stack=135 call:reset call:params call:depth stack=136 call:reset call:params call:depth stack=137 call:reset call:params call:depth stack=138 call:reset call:params call:depth stack=139 call:reset call:params call:depth stack=140 call:reset call:params call:depth stack=141 call:reset call:params call:depth stack=142 call:reset call:params call:depth stack=143 call:reset call:params call:depth stack=144 call:reset call:params call:depth stack=145 call:reset call:params call:depth stack=146 call:reset call:params call:depth stack=147 call:reset call:params call:depth stack=148 call:reset call:params call:depth stack=149 call:reset call:params call:depth stack=150 call:reset call:params call:depth stack=151 call:reset call:params call:depth stack=152 call:reset call:params call:depth stack=153 call:reset call:params call:depth stack=154 call:reset call:params call:depth stack=155 call:reset call:params call:depth stack=156 call:reset call:params call:depth stack=157 call:reset call:params call:depth stack=158 call:reset call:params call:depth stack=159 call:reset call:params call:depth stack=160 call:reset call:params call:depth stack=161 call:reset call:params call:depth stack=162 call:reset call:params call:depth stack=163 call:reset call:params call:depth stack=164 call:reset call:params call:depth stack=165 call:reset call:params call:depth stack=166 call:reset call:params call:depth stack=167 call:reset call:params call:depth stack=168 call:reset call:params call:depth stack=169 call:reset call:params call:depth stack=170 call:reset call:params call:depth stack=171 call:reset call:params call:depth stack=172 call:reset call:params call:depth stack=173 call:reset call:params call:depth stack=174 call:reset call:params call:depth stack=175 call:reset call:params call:depth stack=176 call:reset call:params call:depth stack=177 call:reset call:params call:depth stack=178 call:reset call:params call:depth stack=179 call:reset call:params call:depth stack=180 call:reset call:params call:depth stack=181 call:reset call:params call:depth stack=182 call:reset call:params call:depth stack=183 call:reset call:params call:depth stack=184 call:reset call:params call:depth stack=185 call:reset call:params call:depth stack=186 call:reset call:params call:depth stack=187 call:reset call:params call:depth stack=188 call:reset call:params call:depth stack=189 call:reset call:params call:depth stack=190 call:reset call:params call:depth stack=191 call:reset call:params call:depth stack=192 call:reset call:params call:depth stack=193 call:reset call:params call:depth stack=194 call:reset call:params call:depth stack=195 call:reset call:params call:depth stack=196 call:reset call:params call:depth stack=197 call:reset call:params call:depth stack=198 call:reset call:params call:depth stack=199 call:reset call:params call:depth stack=200 call:reset call:params call:depth stack=201 call:reset call:params call:depth stack=202 call:reset call:params call:depth stack=203 call:reset call:params call:depth stack=204 call:reset call:params call:depth stack=205 call:reset call:params call:depth stack=206 call:reset call:params call:depth stack=207 call:reset call:params call:depth stack=208 call:reset call:params call:depth stack=209 call:reset call:params call:depth stack=210 call:reset call:params call:depth stack=211 call:reset call:params call:depth stack=212 call:reset call:params call:depth stack=213 call:reset call:params call:depth stack=214 call:reset call:params call:depth stack=215 call:reset call:params call:depth stack=216 call:reset call:params call:depth stack=217 call:reset call:params call:depth stack=218 call:reset call:params call:depth stack=219 call:reset call:params call:depth stack=220 call:reset call:params call:depth stack=221 call:reset call:params call:depth stack=222 call:reset call:params call:depth stack=223 call:reset call:params call:depth stack=224 call:reset call:params call:depth stack=225 call:reset call:params call:depth stack=226 call:reset call:params call:depth stack=227 call:reset call:params call:depth stack=228 call:reset call:params call:depth stack=229 call:reset call:params call:depth stack=230 call:reset call:params call:depth stack=231 call:reset call:params call:depth stack=232 call:reset call:params call:depth stack=233 call:reset call:params call:depth stack=234 call:reset call:params call:depth stack=235 call:reset call:params call:depth stack=236 call:reset call:params call:depth stack=237 call:reset call:params call:depth stack=238 call:reset call:params call:depth stack=239 call:reset call:params call:depth stack=240 call:reset call:params call:depth stack=241 call:reset call:params call:depth stack=242 call:reset call:params call:depth stack=243 call:reset call:params call:depth stack=244 call:reset call:params call:depth stack=245 call:reset call:params call:depth stack=246 call:reset call:params call:depth stack=247 call:reset call:params call:depth stack=248 call:reset call:params call:depth stack=249 call:reset call:params call:depth stack=250 call:reset call:params call:depth stack=251 call:reset call:params call:depth stack=252 call:reset call:params call:depth stack=253 call:reset call:params call:depth stack=254 call:reset call:params call:depth stack=255 call:reset call:params call:depth
+admit accept functions=20 costs=1d7965579dc98f9e
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:reset -> trap:stack_overflow	stack overflow
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> trap:stack_overflow	stack overflow
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> trap:stack_overflow	stack overflow
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:0
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+call:reset -> ok
+call:params -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:1
+state console= retval= calls=0
+### stack |  | stack.wat | stack=4096 call:down:i32:100 call:down:i32:101 call:down:i32:102 call:down:i32:103 call:down:i32:104 call:down:i32:105 call:down:i32:106 call:down:i32:107 call:down:i32:108 call:down:i32:109 call:down:i32:110 call:down:i32:111 call:down:i32:112 call:down:i32:113 call:down:i32:114 call:down:i32:115 call:down:i32:116 call:down:i32:117 call:down:i32:118 call:down:i32:119 call:down:i32:120 call:down:i32:121 call:down:i32:122 call:down:i32:123 call:down:i32:124 call:down:i32:125 call:down:i32:126 call:down:i32:127 call:down:i32:128 call:down:i32:129 call:down:i32:130 call:down:i32:131 call:down:i32:132 call:down:i32:133 call:down:i32:134 call:down:i32:135 call:down:i32:136 call:down:i32:137 call:down:i32:138 call:down:i32:139 call:down:i32:140 call:down:i32:141 call:down:i32:142 call:down:i32:143 call:down:i32:144 call:down:i32:145 call:down:i32:146 call:down:i32:147 call:down:i32:148 call:down:i32:149 call:down:i32:150 call:down:i32:151 call:down:i32:152 call:down:i32:153 call:down:i32:154 call:down:i32:155 call:down:i32:156 call:down:i32:157 call:down:i32:158 call:down:i32:159 call:down:i32:160 call:down:i32:161 call:down:i32:162 call:down:i32:163 call:down:i32:164 call:down:i32:165 call:down:i32:166 call:down:i32:167 call:down:i32:168 call:down:i32:169 call:down:i32:170 call:down:i32:171 call:down:i32:172 call:down:i32:173 call:down:i32:174 call:down:i32:175 call:down:i32:176 call:down:i32:177 call:down:i32:178 call:down:i32:179 call:down:i32:180 call:down:i32:181 call:down:i32:182 call:down:i32:183 call:down:i32:184 call:down:i32:185 call:down:i32:186 call:down:i32:187 call:down:i32:188 call:down:i32:189 call:down:i32:190 call:down:i32:191 call:down:i32:192 call:down:i32:193 call:down:i32:194 call:down:i32:195 call:down:i32:196 call:down:i32:197 call:down:i32:198 call:down:i32:199
+admit accept functions=20 costs=1d7965579dc98f9e
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:down:i32:100 -> ok i32:100
+call:down:i32:101 -> ok i32:101
+call:down:i32:102 -> ok i32:102
+call:down:i32:103 -> ok i32:103
+call:down:i32:104 -> ok i32:104
+call:down:i32:105 -> ok i32:105
+call:down:i32:106 -> ok i32:106
+call:down:i32:107 -> ok i32:107
+call:down:i32:108 -> ok i32:108
+call:down:i32:109 -> ok i32:109
+call:down:i32:110 -> ok i32:110
+call:down:i32:111 -> ok i32:111
+call:down:i32:112 -> ok i32:112
+call:down:i32:113 -> ok i32:113
+call:down:i32:114 -> ok i32:114
+call:down:i32:115 -> ok i32:115
+call:down:i32:116 -> ok i32:116
+call:down:i32:117 -> ok i32:117
+call:down:i32:118 -> ok i32:118
+call:down:i32:119 -> ok i32:119
+call:down:i32:120 -> ok i32:120
+call:down:i32:121 -> ok i32:121
+call:down:i32:122 -> ok i32:122
+call:down:i32:123 -> ok i32:123
+call:down:i32:124 -> ok i32:124
+call:down:i32:125 -> ok i32:125
+call:down:i32:126 -> ok i32:126
+call:down:i32:127 -> ok i32:127
+call:down:i32:128 -> trap:stack_overflow	stack overflow
+call:down:i32:129 -> trap:stack_overflow	stack overflow
+call:down:i32:130 -> trap:stack_overflow	stack overflow
+call:down:i32:131 -> trap:stack_overflow	stack overflow
+call:down:i32:132 -> trap:stack_overflow	stack overflow
+call:down:i32:133 -> trap:stack_overflow	stack overflow
+call:down:i32:134 -> trap:stack_overflow	stack overflow
+call:down:i32:135 -> trap:stack_overflow	stack overflow
+call:down:i32:136 -> trap:stack_overflow	stack overflow
+call:down:i32:137 -> trap:stack_overflow	stack overflow
+call:down:i32:138 -> trap:stack_overflow	stack overflow
+call:down:i32:139 -> trap:stack_overflow	stack overflow
+call:down:i32:140 -> trap:stack_overflow	stack overflow
+call:down:i32:141 -> trap:stack_overflow	stack overflow
+call:down:i32:142 -> trap:stack_overflow	stack overflow
+call:down:i32:143 -> trap:stack_overflow	stack overflow
+call:down:i32:144 -> trap:stack_overflow	stack overflow
+call:down:i32:145 -> trap:stack_overflow	stack overflow
+call:down:i32:146 -> trap:stack_overflow	stack overflow
+call:down:i32:147 -> trap:stack_overflow	stack overflow
+call:down:i32:148 -> trap:stack_overflow	stack overflow
+call:down:i32:149 -> trap:stack_overflow	stack overflow
+call:down:i32:150 -> trap:stack_overflow	stack overflow
+call:down:i32:151 -> trap:stack_overflow	stack overflow
+call:down:i32:152 -> trap:stack_overflow	stack overflow
+call:down:i32:153 -> trap:stack_overflow	stack overflow
+call:down:i32:154 -> trap:stack_overflow	stack overflow
+call:down:i32:155 -> trap:stack_overflow	stack overflow
+call:down:i32:156 -> trap:stack_overflow	stack overflow
+call:down:i32:157 -> trap:stack_overflow	stack overflow
+call:down:i32:158 -> trap:stack_overflow	stack overflow
+call:down:i32:159 -> trap:stack_overflow	stack overflow
+call:down:i32:160 -> trap:stack_overflow	stack overflow
+call:down:i32:161 -> trap:stack_overflow	stack overflow
+call:down:i32:162 -> trap:stack_overflow	stack overflow
+call:down:i32:163 -> trap:stack_overflow	stack overflow
+call:down:i32:164 -> trap:stack_overflow	stack overflow
+call:down:i32:165 -> trap:stack_overflow	stack overflow
+call:down:i32:166 -> trap:stack_overflow	stack overflow
+call:down:i32:167 -> trap:stack_overflow	stack overflow
+call:down:i32:168 -> trap:stack_overflow	stack overflow
+call:down:i32:169 -> trap:stack_overflow	stack overflow
+call:down:i32:170 -> trap:stack_overflow	stack overflow
+call:down:i32:171 -> trap:stack_overflow	stack overflow
+call:down:i32:172 -> trap:stack_overflow	stack overflow
+call:down:i32:173 -> trap:stack_overflow	stack overflow
+call:down:i32:174 -> trap:stack_overflow	stack overflow
+call:down:i32:175 -> trap:stack_overflow	stack overflow
+call:down:i32:176 -> trap:stack_overflow	stack overflow
+call:down:i32:177 -> trap:stack_overflow	stack overflow
+call:down:i32:178 -> trap:stack_overflow	stack overflow
+call:down:i32:179 -> trap:stack_overflow	stack overflow
+call:down:i32:180 -> trap:stack_overflow	stack overflow
+call:down:i32:181 -> trap:stack_overflow	stack overflow
+call:down:i32:182 -> trap:stack_overflow	stack overflow
+call:down:i32:183 -> trap:stack_overflow	stack overflow
+call:down:i32:184 -> trap:stack_overflow	stack overflow
+call:down:i32:185 -> trap:stack_overflow	stack overflow
+call:down:i32:186 -> trap:stack_overflow	stack overflow
+call:down:i32:187 -> trap:stack_overflow	stack overflow
+call:down:i32:188 -> trap:stack_overflow	stack overflow
+call:down:i32:189 -> trap:stack_overflow	stack overflow
+call:down:i32:190 -> trap:stack_overflow	stack overflow
+call:down:i32:191 -> trap:stack_overflow	stack overflow
+call:down:i32:192 -> trap:stack_overflow	stack overflow
+call:down:i32:193 -> trap:stack_overflow	stack overflow
+call:down:i32:194 -> trap:stack_overflow	stack overflow
+call:down:i32:195 -> trap:stack_overflow	stack overflow
+call:down:i32:196 -> trap:stack_overflow	stack overflow
+call:down:i32:197 -> trap:stack_overflow	stack overflow
+call:down:i32:198 -> trap:stack_overflow	stack overflow
+call:down:i32:199 -> trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### stack |  | stack.wat | stack=5000 call:down:i32:100 call:down:i32:101 call:down:i32:102 call:down:i32:103 call:down:i32:104 call:down:i32:105 call:down:i32:106 call:down:i32:107 call:down:i32:108 call:down:i32:109 call:down:i32:110 call:down:i32:111 call:down:i32:112 call:down:i32:113 call:down:i32:114 call:down:i32:115 call:down:i32:116 call:down:i32:117 call:down:i32:118 call:down:i32:119 call:down:i32:120 call:down:i32:121 call:down:i32:122 call:down:i32:123 call:down:i32:124 call:down:i32:125 call:down:i32:126 call:down:i32:127 call:down:i32:128 call:down:i32:129 call:down:i32:130 call:down:i32:131 call:down:i32:132 call:down:i32:133 call:down:i32:134 call:down:i32:135 call:down:i32:136 call:down:i32:137 call:down:i32:138 call:down:i32:139 call:down:i32:140 call:down:i32:141 call:down:i32:142 call:down:i32:143 call:down:i32:144 call:down:i32:145 call:down:i32:146 call:down:i32:147 call:down:i32:148 call:down:i32:149 call:down:i32:150 call:down:i32:151 call:down:i32:152 call:down:i32:153 call:down:i32:154 call:down:i32:155 call:down:i32:156 call:down:i32:157 call:down:i32:158 call:down:i32:159 call:down:i32:160 call:down:i32:161 call:down:i32:162 call:down:i32:163 call:down:i32:164 call:down:i32:165 call:down:i32:166 call:down:i32:167 call:down:i32:168 call:down:i32:169 call:down:i32:170 call:down:i32:171 call:down:i32:172 call:down:i32:173 call:down:i32:174 call:down:i32:175 call:down:i32:176 call:down:i32:177 call:down:i32:178 call:down:i32:179 call:down:i32:180 call:down:i32:181 call:down:i32:182 call:down:i32:183 call:down:i32:184 call:down:i32:185 call:down:i32:186 call:down:i32:187 call:down:i32:188 call:down:i32:189 call:down:i32:190 call:down:i32:191 call:down:i32:192 call:down:i32:193 call:down:i32:194 call:down:i32:195 call:down:i32:196 call:down:i32:197 call:down:i32:198 call:down:i32:199
+admit accept functions=20 costs=1d7965579dc98f9e
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:down:i32:100 -> ok i32:100
+call:down:i32:101 -> ok i32:101
+call:down:i32:102 -> ok i32:102
+call:down:i32:103 -> ok i32:103
+call:down:i32:104 -> ok i32:104
+call:down:i32:105 -> ok i32:105
+call:down:i32:106 -> ok i32:106
+call:down:i32:107 -> ok i32:107
+call:down:i32:108 -> ok i32:108
+call:down:i32:109 -> ok i32:109
+call:down:i32:110 -> ok i32:110
+call:down:i32:111 -> ok i32:111
+call:down:i32:112 -> ok i32:112
+call:down:i32:113 -> ok i32:113
+call:down:i32:114 -> ok i32:114
+call:down:i32:115 -> ok i32:115
+call:down:i32:116 -> ok i32:116
+call:down:i32:117 -> ok i32:117
+call:down:i32:118 -> ok i32:118
+call:down:i32:119 -> ok i32:119
+call:down:i32:120 -> ok i32:120
+call:down:i32:121 -> ok i32:121
+call:down:i32:122 -> ok i32:122
+call:down:i32:123 -> ok i32:123
+call:down:i32:124 -> ok i32:124
+call:down:i32:125 -> ok i32:125
+call:down:i32:126 -> ok i32:126
+call:down:i32:127 -> ok i32:127
+call:down:i32:128 -> ok i32:128
+call:down:i32:129 -> ok i32:129
+call:down:i32:130 -> ok i32:130
+call:down:i32:131 -> ok i32:131
+call:down:i32:132 -> ok i32:132
+call:down:i32:133 -> ok i32:133
+call:down:i32:134 -> ok i32:134
+call:down:i32:135 -> ok i32:135
+call:down:i32:136 -> ok i32:136
+call:down:i32:137 -> ok i32:137
+call:down:i32:138 -> ok i32:138
+call:down:i32:139 -> ok i32:139
+call:down:i32:140 -> ok i32:140
+call:down:i32:141 -> ok i32:141
+call:down:i32:142 -> ok i32:142
+call:down:i32:143 -> ok i32:143
+call:down:i32:144 -> ok i32:144
+call:down:i32:145 -> ok i32:145
+call:down:i32:146 -> ok i32:146
+call:down:i32:147 -> ok i32:147
+call:down:i32:148 -> ok i32:148
+call:down:i32:149 -> ok i32:149
+call:down:i32:150 -> ok i32:150
+call:down:i32:151 -> ok i32:151
+call:down:i32:152 -> ok i32:152
+call:down:i32:153 -> ok i32:153
+call:down:i32:154 -> ok i32:154
+call:down:i32:155 -> ok i32:155
+call:down:i32:156 -> trap:stack_overflow	stack overflow
+call:down:i32:157 -> trap:stack_overflow	stack overflow
+call:down:i32:158 -> trap:stack_overflow	stack overflow
+call:down:i32:159 -> trap:stack_overflow	stack overflow
+call:down:i32:160 -> trap:stack_overflow	stack overflow
+call:down:i32:161 -> trap:stack_overflow	stack overflow
+call:down:i32:162 -> trap:stack_overflow	stack overflow
+call:down:i32:163 -> trap:stack_overflow	stack overflow
+call:down:i32:164 -> trap:stack_overflow	stack overflow
+call:down:i32:165 -> trap:stack_overflow	stack overflow
+call:down:i32:166 -> trap:stack_overflow	stack overflow
+call:down:i32:167 -> trap:stack_overflow	stack overflow
+call:down:i32:168 -> trap:stack_overflow	stack overflow
+call:down:i32:169 -> trap:stack_overflow	stack overflow
+call:down:i32:170 -> trap:stack_overflow	stack overflow
+call:down:i32:171 -> trap:stack_overflow	stack overflow
+call:down:i32:172 -> trap:stack_overflow	stack overflow
+call:down:i32:173 -> trap:stack_overflow	stack overflow
+call:down:i32:174 -> trap:stack_overflow	stack overflow
+call:down:i32:175 -> trap:stack_overflow	stack overflow
+call:down:i32:176 -> trap:stack_overflow	stack overflow
+call:down:i32:177 -> trap:stack_overflow	stack overflow
+call:down:i32:178 -> trap:stack_overflow	stack overflow
+call:down:i32:179 -> trap:stack_overflow	stack overflow
+call:down:i32:180 -> trap:stack_overflow	stack overflow
+call:down:i32:181 -> trap:stack_overflow	stack overflow
+call:down:i32:182 -> trap:stack_overflow	stack overflow
+call:down:i32:183 -> trap:stack_overflow	stack overflow
+call:down:i32:184 -> trap:stack_overflow	stack overflow
+call:down:i32:185 -> trap:stack_overflow	stack overflow
+call:down:i32:186 -> trap:stack_overflow	stack overflow
+call:down:i32:187 -> trap:stack_overflow	stack overflow
+call:down:i32:188 -> trap:stack_overflow	stack overflow
+call:down:i32:189 -> trap:stack_overflow	stack overflow
+call:down:i32:190 -> trap:stack_overflow	stack overflow
+call:down:i32:191 -> trap:stack_overflow	stack overflow
+call:down:i32:192 -> trap:stack_overflow	stack overflow
+call:down:i32:193 -> trap:stack_overflow	stack overflow
+call:down:i32:194 -> trap:stack_overflow	stack overflow
+call:down:i32:195 -> trap:stack_overflow	stack overflow
+call:down:i32:196 -> trap:stack_overflow	stack overflow
+call:down:i32:197 -> trap:stack_overflow	stack overflow
+call:down:i32:198 -> trap:stack_overflow	stack overflow
+call:down:i32:199 -> trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### stack | --profile performance | stack.wat | stack=65536 call:reset call:locals call:depth stack=4096 call:down:i32:120 call:down:i32:150
+admit accept functions=20 costs=1d7965579dc98f9e
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:963
+call:down:i32:120 -> ok i32:120
+call:down:i32:150 -> trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### stack | --pool 4 | stack.wat | stack=65536 call:reset call:locals call:depth stack=4096 call:down:i32:120 call:down:i32:150
+admit accept functions=20 costs=1d7965579dc98f9e
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:963
+call:down:i32:120 -> ok i32:120
+call:down:i32:150 -> trap:stack_overflow	stack overflow
+state console= retval= calls=0
+### stack | --debug | stack.wat | stack=65536 call:reset call:locals call:depth stack=4096 call:down:i32:120 call:down:i32:150
+admit accept functions=20 costs=1d7965579dc98f9e
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:reset -> ok
+call:locals -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:963
+call:down:i32:120 -> ok i32:120
+call:down:i32:150 -> trap:stack_overflow	stack overflow
+state console= retval= calls=0

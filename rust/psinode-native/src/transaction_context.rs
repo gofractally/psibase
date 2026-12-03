@@ -1,0 +1,753 @@
+//! One transaction, or one entry that is not a transaction
+//! (`TransactionContext.hpp`, `TransactionContext.cpp`): the execution
+//! contexts of the services it touches, the alternate (subjective) contexts,
+//! the stack budget, resource deltas, subjective data recorded or replayed,
+//! the abort protocol, and the compile policy.
+//!
+//! The context is shared (`Rc`) with the host objects of its services, which
+//! hold it weakly; its state is in cells because a host function runs while
+//! the code that entered wasm is still on the stack. It is single-threaded
+//! like everything above the storage layer today (`NOTES.md`, "Threads").
+
+use crate::action_context::ActionContext;
+use crate::block_context::BlockContext;
+use crate::bucket_set::{call_flags, Bucket, KvResourceMap};
+use crate::db_mode::DbMode;
+use crate::error::{check, Error, Result};
+use crate::execution_context::{ExecutionContext, CALLER_SUDO};
+use crate::native_functions::vm_options;
+use crate::socket::SocketAutoCloseSet;
+use crate::vm_engine::set_code;
+use crate::watchdog::Watchdog;
+use psibase as nt;
+use psibase::{
+    AccountNumber, Action, ActionTrace, Checksum256, Claim, CodeRow,
+    ConfigRow, GenesisActionData, MethodNumber, ProcessTransactionArgs, SignedTransaction,
+    TransactionTrace, VMOptions, VerifyArgs, WasmConfigRow,
+};
+use psinode_admission::Scope;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Nanoseconds on a monotonic clock (`steady_clock`), from an arbitrary
+/// start. Subjective: only `clockTimeGet` reads it.
+pub fn monotonic_nanos() -> u64 {
+    use std::sync::OnceLock;
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_nanos() as u64
+}
+
+/// What the watchdog's thread shares with the context it watches (C++
+/// `TransactionContextImpl::mutex`, `timedOut` and the interrupters of the
+/// execution contexts).
+#[derive(Default)]
+struct TimeoutState {
+    /// With a thread budget (`budget.rs`) this is the thread's flag, which
+    /// is also the interrupt flag of every instance: `interrupters` stays
+    /// empty and its mutex is never taken.
+    timed_out: Arc<AtomicBool>,
+    interrupters: Mutex<Vec<psinode_vm::Interrupter>>,
+}
+
+impl TimeoutState {
+    /// C++ `TransactionContextImpl::asyncTimeout`. Called on the watchdog's
+    /// thread, possibly more than once.
+    fn async_timeout(&self) {
+        let interrupters = self.interrupters.lock().unwrap_or_else(|e| e.into_inner());
+        self.timed_out.store(true, Ordering::SeqCst);
+        for interrupter in interrupters.iter() {
+            if !interrupter.fired() {
+                interrupter.fire();
+            }
+        }
+    }
+}
+
+/// C++ `TransactionContextImpl`.
+struct TransactionContextImpl {
+    wasm_config: RefCell<WasmConfigRow>,
+    execution_contexts: RefCell<BTreeMap<AccountNumber, Rc<ExecutionContext>>>,
+    /// Alt execution contexts are used when executing in a different run
+    /// mode. They are always run in a subjective mode, and may be reset when
+    /// not currently executing.
+    alt_mode: Cell<bool>,
+    alt_exec_contexts: RefCell<BTreeMap<AccountNumber, Rc<ExecutionContext>>>,
+    /// The time since the context was made, where there is no watchdog.
+    started: Instant,
+    timeout: Arc<TimeoutState>,
+    /// `None` where the system context has no watchdog manager (a tool
+    /// that only applies blocks).
+    watchdog: Option<Watchdog>,
+    /// The budget of the thread (`budget.rs`), where it has one.
+    budget: Option<Arc<crate::budget::ThreadBudget>>,
+}
+
+pub struct TransactionContext {
+    pub block_context: Rc<BlockContext>,
+    pub signed_transaction: Rc<SignedTransaction>,
+    pub transaction_trace: RefCell<TransactionTrace>,
+    pub config: RefCell<ConfigRow>,
+    pub kv_resource_deltas: RefCell<KvResourceMap>,
+    pub remaining_stack: Cell<u32>,
+    pub db_mode: Cell<DbMode>,
+    pub subjective_data: RefCell<Vec<Vec<u8>>>,
+    pub next_subjective_read: Cell<usize>,
+
+    pub imported_handles: RefCell<Vec<Bucket>>,
+    pub exported_handles: RefCell<Vec<Bucket>>,
+
+    /// Sockets that will be closed when the transaction context finishes.
+    pub owned_sockets: SocketAutoCloseSet,
+
+    /// What the block had emitted when this context began. If the context
+    /// ends by a failure, what it emitted is forgotten, like its writes.
+    pub event_start: [u32; 2],
+    event_log_start: usize,
+
+    /// Whether this context keeps a trace (`SystemContext::trace`).
+    pub tracing: bool,
+    /// `SystemContext::returnAborts`.
+    pub return_aborts: bool,
+    /// Set by `abortMessage` as it fails: the failure in flight is a
+    /// service's abort and not a failure of the node (a limit, a timeout, a
+    /// trap), which is never given to a caller.
+    pub service_abort: Cell<bool>,
+    /// What the service that aborted last passed to `abortMessage`.
+    pub abort_error: RefCell<Vec<u8>>,
+    /// A service has aborted and a caller was told. The transaction is
+    /// failed whatever happens next.
+    pub aborting: Cell<bool>,
+    /// The first abort, as the transaction's error reads today.
+    pub first_abort: RefCell<Option<String>>,
+
+    /// C++ `std::uncaught_exceptions() > uncaughtAtStart` in the
+    /// destructor: whoever used the context says that it failed.
+    failed: Cell<bool>,
+    imp: TransactionContextImpl,
+    this: Weak<TransactionContext>,
+}
+
+fn empty_trace() -> TransactionTrace {
+    TransactionTrace {
+        action_traces: Vec::new(),
+        error: None,
+    }
+}
+
+impl TransactionContext {
+    pub fn new(
+        block_context: &Rc<BlockContext>,
+        signed_transaction: Rc<SignedTransaction>,
+        db_mode: DbMode,
+    ) -> Rc<TransactionContext> {
+        debug_assert!(block_context.writer.is_some() || db_mode.is_read_only());
+        let system = &block_context.system_context;
+        let budget = system.thread_budget.borrow().clone();
+        let timeout = Arc::new(match &budget {
+            Some(budget) => TimeoutState {
+                timed_out: budget.flag().clone(),
+                interrupters: Mutex::new(Vec::new()),
+            },
+            None => TimeoutState::default(),
+        });
+        let watchdog = match &budget {
+            // The thread's budget limits the run; no watchdog besides.
+            Some(_) => None,
+            None => system.watchdog_manager.borrow().as_ref().map(|manager| {
+                let timeout = timeout.clone();
+                Watchdog::new(manager, Box::new(move || timeout.async_timeout()))
+            }),
+        };
+        Rc::new_cyclic(|this| TransactionContext {
+            block_context: block_context.clone(),
+            signed_transaction,
+            transaction_trace: RefCell::new(empty_trace()),
+            config: RefCell::new(ConfigRow::default()),
+            kv_resource_deltas: RefCell::new(Vec::new()),
+            remaining_stack: Cell::new(0),
+            db_mode: Cell::new(db_mode),
+            subjective_data: RefCell::new(Vec::new()),
+            next_subjective_read: Cell::new(0),
+            imported_handles: RefCell::new(Vec::new()),
+            exported_handles: RefCell::new(Vec::new()),
+            owned_sockets: SocketAutoCloseSet::new(),
+            event_start: block_context.event_count.get(),
+            event_log_start: block_context.events.borrow().len(),
+            tracing: system.trace,
+            return_aborts: system.return_aborts,
+            service_abort: Cell::new(false),
+            abort_error: RefCell::new(Vec::new()),
+            aborting: Cell::new(false),
+            first_abort: RefCell::new(None),
+            failed: Cell::new(false),
+            imp: TransactionContextImpl {
+                wasm_config: RefCell::new(WasmConfigRow::default()),
+                execution_contexts: RefCell::new(BTreeMap::new()),
+                alt_mode: Cell::new(false),
+                alt_exec_contexts: RefCell::new(BTreeMap::new()),
+                started: Instant::now(),
+                timeout,
+                watchdog,
+                budget,
+            },
+            this: this.clone(),
+        })
+    }
+
+    /// Says that what this context was made for failed: when it goes, what
+    /// it emitted is forgotten (the C++ destructor sees the exception in
+    /// flight).
+    pub fn set_failed(&self) {
+        self.failed.set(true);
+    }
+
+    /// Takes the trace out (C++: the caller's `TransactionTrace&`).
+    pub fn take_trace(&self) -> TransactionTrace {
+        std::mem::replace(&mut *self.transaction_trace.borrow_mut(), empty_trace())
+    }
+
+    fn rc(&self) -> Rc<TransactionContext> {
+        self.this.upgrade().expect("in use")
+    }
+
+    /// Throws the transaction's failure if a service has aborted: for
+    /// whatever would otherwise go on as if nothing had happened.
+    pub fn fail_if_aborting(&self) -> Result<()> {
+        if self.aborting.get() {
+            let first = self.first_abort.borrow();
+            return Err(Error::msg(match (&*first, self.tracing) {
+                (Some(first), true) => first.clone(),
+                _ => "the transaction was aborted".to_string(),
+            }));
+        }
+        Ok(())
+    }
+
+    /// The preparation every entry but `exec_called_action` starts with.
+    fn prepare(&self, wasm_config_table: nt::NativeTable) -> Result<()> {
+        let db = &self.block_context.db;
+        *self.config.borrow_mut() =
+            db.kv_get_or_default::<ConfigRow, _>(ConfigRow::DB, &nt::config_key())?;
+        self.load_wasm_config(wasm_config_table)?;
+        self.remaining_stack
+            .set(self.imp.wasm_config.borrow().vmOptions.max_stack_bytes);
+        Ok(())
+    }
+
+    fn load_wasm_config(&self, table: nt::NativeTable) -> Result<()> {
+        let db = &self.block_context.db;
+        let wasm_config =
+            db.kv_get_or_default::<WasmConfigRow, _>(WasmConfigRow::DB, &WasmConfigRow::key(table))?;
+        self.block_context
+            .system_context
+            .set_num_memories(wasm_config.numExecutionMemories as usize);
+        *self.imp.wasm_config.borrow_mut() = wasm_config;
+        Ok(())
+    }
+
+    /// Caution: each call to exec*(), except exec_called_action(), must be
+    /// in a fresh TransactionContext instance.
+    pub fn exec_transaction(&self) -> Result<()> {
+        // Prepare for execution
+        self.prepare(nt::TRANSACTION_WASM_CONFIG_TABLE)?;
+
+        if self.block_context.need_genesis_action.get() {
+            // The C++ reads the transaction through an unchecked view.
+            let trx = psio::pssz::try_from_pssz_trusted::<psibase::Transaction>(
+                self.signed_transaction.transaction.bytes(),
+            )
+            .map_err(|e| Error::msg(format!("invalid transaction: {e}")))?;
+            check(
+                trx.actions.len() == 1,
+                "genesis transaction must have exactly 1 action",
+            )?;
+            let action = trx.actions.into_iter().next().expect("one");
+            self.exec_genesis_action(action)?;
+            self.block_context.need_genesis_action.set(false);
+        } else {
+            self.exec_process_transaction()?;
+        }
+
+        // If the transaction adjusted numExecutionMemories too big for this
+        // node, then attempt to reject the transaction.
+        self.load_wasm_config(nt::TRANSACTION_WASM_CONFIG_TABLE)
+    }
+
+    fn exec_genesis_action(&self, action: Action) -> Result<()> {
+        let mut atrace = crate::action_context::empty_action_trace();
+        if self.tracing {
+            atrace.action = action.clone();
+        }
+        let result = (|| -> Result<()> {
+            let db = &self.block_context.db;
+            check(
+                psio::pssz::validate_strict::<psio::pssz::Pssz, GenesisActionData>(&action.rawData)
+                    .is_ok(),
+                "invalid genesis action data",
+            )?;
+            let data: GenesisActionData = psio::from_pssz_trusted(&action.rawData);
+            for service in &data.services {
+                check(service.service.value != 0, "account 0 is reserved")?;
+                check(
+                    db.kv_get::<CodeRow, _>(CodeRow::DB, &nt::code_key(service.service))?
+                        .is_none(),
+                    "account already created",
+                )?;
+                let account = CodeRow {
+                    codeNum: service.service,
+                    flags: service.flags,
+                    codeHash: [0u8; 32],
+                    vmType: 0,
+                    vmVersion: 0,
+                };
+                db.kv_put(CodeRow::DB, &account.key(), &account)?;
+                if service.flags & CodeRow::IS_VERIFY != 0 {
+                    self.block_context
+                        .modified_auth_accounts
+                        .borrow_mut()
+                        .insert(service.service);
+                }
+                if service.vmType == 0 {
+                    self.admit_code(
+                        &psibase::sha256(&service.code),
+                        &service.code,
+                        service.vmVersion,
+                        false,
+                    )?;
+                }
+                set_code(
+                    db,
+                    service.service,
+                    service.vmType,
+                    service.vmVersion,
+                    &service.code,
+                )?;
+            }
+            Ok(())
+        })();
+        if let Err(e) = &result {
+            atrace.error = Some(e.what().into());
+        }
+        self.transaction_trace.borrow_mut().action_traces.push(atrace);
+        result
+    }
+
+    // TODO (C++): eliminate extra copies
+    fn exec_process_transaction(&self) -> Result<()> {
+        let args = ProcessTransactionArgs {
+            transaction: self.signed_transaction.transaction.clone(),
+        };
+        let action = Action {
+            sender: AccountNumber::default(),
+            service: psibase::TRANSACTION_SERVICE,
+            method: MethodNumber::default(),
+            rawData: psio::to_pssz(&args),
+        };
+        let db = &self.block_context.db;
+        let ac = ActionContext::new(db, action, self.tracing);
+        let (ac, result) = match self.get_execution_context(psibase::TRANSACTION_SERVICE) {
+            Ok(ec) => {
+                let (ac, result) = ec.exec_process_transaction(self, ac);
+                // The root returned although a service below it aborted
+                (ac, result.and_then(|()| self.fail_if_aborting()))
+            }
+            Err(e) => (ac, Err(e)),
+        };
+        self.finish_root(ac, result)
+    }
+
+    /// The end of a root action: its trace, with its error, joins the
+    /// transaction's (C++: `atrace.error = e.what(); reportError(...)`).
+    fn finish_root(&self, ac: ActionContext, result: Result<()>) -> Result<()> {
+        let mut atrace = ac.finish(&self.block_context.db);
+        if let Err(e) = &result {
+            atrace.error = Some(e.what().into());
+            // C++ `reportError`: the sockets the context owns are closed
+            // with the error.
+            self.close_owned_sockets(Some(&e.what()));
+        }
+        self.transaction_trace.borrow_mut().action_traces.push(atrace);
+        result
+    }
+
+    pub fn exec_verify_proof_index(&self, i: usize) -> Result<()> {
+        // TODO (C++): PSSZ validation, allowing new fields in inner
+        // transaction. Might be redundant elsewhere?
+        let trx = psio::pssz::try_from_pssz_trusted::<psibase::Transaction>(
+            self.signed_transaction.transaction.bytes(),
+        )
+        .map_err(|e| Error::msg(format!("invalid transaction: {e}")))?;
+        check(
+            self.signed_transaction.proofs.len() == trx.claims.len(),
+            "proofs and claims must have same size",
+        )?;
+        let id = psibase::sha256(self.signed_transaction.transaction.bytes());
+        let claim = trx
+            .claims
+            .get(i)
+            .cloned()
+            .ok_or_else(|| Error::msg("proofs and claims must have same size"))?;
+        self.exec_verify_proof(&id, claim, self.signed_transaction.proofs[i].clone())
+    }
+
+    pub fn exec_verify_proof(&self, id: &Checksum256, claim: Claim, proof: Vec<u8>) -> Result<()> {
+        self.prepare(nt::PROOF_WASM_CONFIG_TABLE)?;
+        let data = VerifyArgs {
+            transactionHash: *id,
+            claim,
+            proof,
+        };
+        let action = Action {
+            sender: AccountNumber::default(),
+            service: data.claim.service,
+            method: MethodNumber::from("verifySys"),
+            rawData: psio::to_pssz(&data),
+        };
+        self.exec_root_called(0, action)
+    }
+
+    /// A root action entered through `called`.
+    fn exec_root_called(&self, caller_flags: u64, action: Action) -> Result<()> {
+        let db = &self.block_context.db;
+        let service = action.service;
+        let ac = ActionContext::new(db, action, self.tracing);
+        let (ac, result) = match self.get_execution_context(service) {
+            Ok(ec) => {
+                let (ac, result) = ec.exec_called(self, caller_flags, ac);
+                (ac, result.and_then(|()| self.fail_if_aborting()))
+            }
+            Err(e) => (ac, Err(e)),
+        };
+        self.finish_root(ac, result)
+    }
+
+    /// The action's trace is the last of the transaction trace's when this
+    /// returns (C++: the `ActionTrace&` the caller made there).
+    pub fn exec_non_trx_action(&self, caller_flags: u64, action: Action) -> Result<()> {
+        let table = if self.db_mode.get().verify_only {
+            nt::PROOF_WASM_CONFIG_TABLE
+        } else {
+            nt::TRANSACTION_WASM_CONFIG_TABLE
+        };
+        self.prepare(table)?;
+        self.exec_root_called(caller_flags, action)
+    }
+
+    /// A service calls a service. The trace comes back whether or not the
+    /// call failed; if it failed its `error` is set.
+    pub fn exec_called_action(&self, caller_flags: u64, action: Action) -> (ActionTrace, Result<()>) {
+        let db = &self.block_context.db;
+        let service = action.service;
+        let ac = ActionContext::new(db, action, self.tracing);
+        let (ac, result) = match self.get_execution_context(service) {
+            Ok(ec) => ec.exec_called(self, caller_flags, ac),
+            Err(e) => (ac, Err(e)),
+        };
+        let mut atrace = ac.finish(db);
+        if let Err(e) = &result {
+            atrace.error = Some(e.what().into());
+        }
+        (atrace, result)
+    }
+
+    /// C++ `execCalledAction(callerFlags, action, atrace, flags)`: a call
+    /// that may change the run mode (plan 2.4, "Subjective calls inside a
+    /// transaction").
+    pub fn exec_called_action_with_flags(
+        &self,
+        mut caller_flags: u64,
+        action: Action,
+        flags: u64,
+    ) -> (ActionTrace, Result<()>) {
+        if flags == call_flags::NONE {
+            return self.exec_called_action(caller_flags, action);
+        }
+        caller_flags |= CALLER_SUDO;
+        // C++ `scopedChangeMode`.
+        let in_changed_mode = |action: Action| {
+            debug_assert!(!self.imp.alt_mode.get());
+            let saved = self.db_mode.get();
+            debug_assert!(saved.is_sync && !saved.is_subjective);
+            self.imp.alt_mode.set(true);
+            self.db_mode.set(DbMode {
+                is_sync: flags == call_flags::RUN_MODE_CALLBACK,
+                is_subjective: true,
+                ..saved
+            });
+            let result = self.exec_called_action(caller_flags, action);
+            self.imp.alt_mode.set(false);
+            self.db_mode.set(DbMode {
+                is_sync: true,
+                is_subjective: false,
+                ..saved
+            });
+            result
+        };
+
+        self.exported_handles.borrow_mut().clear();
+        let mut atrace;
+        if self.block_context.is_producing.get() {
+            let (trace, result) = in_changed_mode(action);
+            atrace = trace;
+            if let Err(e) = result {
+                return (atrace, Err(e));
+            }
+            self.subjective_data
+                .borrow_mut()
+                .push(atrace.raw_retval.clone());
+        } else {
+            atrace = crate::action_context::empty_action_trace();
+            if flags == call_flags::RUN_MODE_CALLBACK {
+                let (trace, result) = in_changed_mode(action);
+                atrace = trace;
+                if result.is_err() {
+                    // These can be cleared safely, because none of them are
+                    // currently running. (C++ `catch (...)`: every failure
+                    // is swallowed; a timeout comes back out of the clear,
+                    // and there is none here.)
+                    self.clear_alt_execution_contexts();
+                    if matches!(result, Err(Error::Timeout)) || self.timed_out() {
+                        return (atrace, Err(Error::Timeout));
+                    }
+                }
+            }
+            let subjective = &self.signed_transaction.subjectiveData;
+            let next = self.next_subjective_read.get();
+            match subjective {
+                Some(subjective) if next < subjective.len() => {
+                    atrace.raw_retval = subjective[next].clone();
+                    self.next_subjective_read.set(next + 1);
+                }
+                _ => return (atrace, Err(Error::msg("missing subjective data"))),
+            }
+        }
+        self.imported_handles.borrow_mut().clear();
+        (atrace, Ok(()))
+    }
+
+    // TODO (C++): different wasmConfig, controlled by config file
+    pub fn exec_serve(&self, action: Action) -> Result<()> {
+        self.prepare(nt::TRANSACTION_WASM_CONFIG_TABLE)?;
+        let db = &self.block_context.db;
+        let service = action.service;
+        let ac = ActionContext::new(db, action, self.tracing);
+        let (ac, result) = match self.get_execution_context(service) {
+            Ok(ec) => {
+                let (ac, result) = ec.exec_serve(self, ac);
+                (ac, result.and_then(|()| self.fail_if_aborting()))
+            }
+            Err(e) => (ac, Err(e)),
+        };
+        self.finish_root(ac, result)
+    }
+
+    pub fn exec_export(&self, name: &str, action: Action) -> Result<()> {
+        self.prepare(nt::TRANSACTION_WASM_CONFIG_TABLE)?;
+        let db = &self.block_context.db;
+        let service = action.service;
+        let ac = ActionContext::new(db, action, self.tracing);
+        let (ac, result) = match self.get_execution_context(service) {
+            Ok(ec) => {
+                let (ac, result) = ec.exec(self, ac, name);
+                (ac, result.and_then(|()| self.fail_if_aborting()))
+            }
+            Err(e) => (ac, Err(e)),
+        };
+        self.finish_root(ac, result)
+    }
+
+    fn clear_alt_execution_contexts(&self) {
+        self.imp.alt_exec_contexts.borrow_mut().clear();
+    }
+
+    /// Releases the close locks of this context (C++ `ownedSockets.close`).
+    fn close_owned_sockets(&self, message: Option<&str>) {
+        if let (Some(writer), Some(sockets)) = (
+            &self.block_context.writer,
+            self.block_context.system_context.sockets(),
+        ) {
+            self.owned_sockets.close(writer, &sockets, message);
+        } else {
+            self.owned_sockets.sockets.borrow_mut().clear();
+        }
+    }
+
+    /// Whether the watchdog has cancelled this context (C++ `timedOut`).
+    pub fn timed_out(&self) -> bool {
+        self.imp.timeout.timed_out.load(Ordering::SeqCst)
+    }
+
+    /// An instance of this context was made: the watchdog stops it too
+    /// (C++ `ExecutionContextImpl::interrupter`, fired at once if the
+    /// context has timed out already).
+    pub fn watch_instance(&self, instance: &mut psinode_vm::Instance<crate::native_functions::NativeFunctions>) {
+        match &self.imp.budget {
+            // The thread's flag stops the instance: nothing is registered.
+            Some(budget) => instance.set_interrupt_flag(budget.flag().clone()),
+            None => self.add_interrupter(instance.interrupter()),
+        }
+    }
+
+    fn add_interrupter(&self, interrupter: psinode_vm::Interrupter) {
+        let mut interrupters = self
+            .imp
+            .timeout
+            .interrupters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if self.imp.timeout.timed_out.load(Ordering::SeqCst) {
+            interrupter.fire();
+        }
+        interrupters.push(interrupter);
+    }
+
+    /// Set watchdog timer; it will expire at startTime + serviceLoadTime +
+    /// watchdogLimit. Nothing where there is no watchdog manager.
+    pub fn set_watchdog(&self, limit: Duration) {
+        if let Some(watchdog) = &self.imp.watchdog {
+            watchdog.set_limit(limit);
+        }
+    }
+
+    /// C++ `BillingPause`: `f` (loading or compiling a service) is not
+    /// measured against the limit.
+    pub fn unbilled<R>(&self, f: impl FnOnce() -> R) -> R {
+        if let Some(budget) = &self.imp.budget {
+            let remaining = budget.pause();
+            let result = f();
+            budget.resume(remaining);
+            return result;
+        }
+        match &self.imp.watchdog {
+            Some(watchdog) => {
+                watchdog.pause();
+                let result = f();
+                watchdog.resume();
+                result
+            }
+            None => f(),
+        }
+    }
+
+    /// The service's execution context in this transaction, made at its
+    /// first use. The number of contexts is bounded by the chain's
+    /// `numExecutionMemories` (plan 2.4, "Number of running services").
+    pub fn get_execution_context(&self, service: AccountNumber) -> Result<Rc<ExecutionContext>> {
+        if self.timed_out() {
+            return Err(Error::Timeout);
+        }
+        let alt_mode = self.imp.alt_mode.get();
+        let execution_contexts = if alt_mode {
+            &self.imp.alt_exec_contexts
+        } else {
+            &self.imp.execution_contexts
+        };
+        if let Some(ec) = execution_contexts.borrow().get(&service) {
+            return Ok(ec.clone());
+        }
+        let memories = self.block_context.system_context.execution_memories.get();
+        check(
+            self.imp.execution_contexts.borrow().len() < memories,
+            "exceeded maximum number of running services",
+        )?;
+        if self.imp.execution_contexts.borrow().len() + self.imp.alt_exec_contexts.borrow().len()
+            >= memories
+        {
+            if
+            // It's only on replay that we need to suppress subjective
+            // errors. Don't bother in speculative or block producing mode.
+            !self.block_context.is_producing.get()
+                // If we are running in altMode, it isn't safe to clear
+                // them, because some alt contexts might be running. We also
+                // don't need to handle it here, because the exception will
+                // be caught when exiting altMode, if it's needed.
+                && !alt_mode
+                // If there are no alt contexts, clearing them won't help.
+                && !self.imp.alt_exec_contexts.borrow().is_empty()
+            {
+                self.clear_alt_execution_contexts();
+            } else {
+                return Err(Error::msg("exceeded maximum number of running services"));
+            }
+        }
+        let options = self.imp.wasm_config.borrow().vmOptions.clone();
+        let ec = ExecutionContext::new(&self.rc(), &options, service)?;
+        execution_contexts.borrow_mut().insert(service, ec.clone());
+        Ok(ec)
+    }
+
+    /// Service code is about to be stored (a `CodeByHashRow` with vmType 0,
+    /// or a genesis service). Runs the chain's admission rule under this
+    /// context's VM limits and fails with its error if the code is not
+    /// admissible, which aborts the transaction.
+    ///
+    /// When the code is compiled is the node's rule (C++ `prepareCode`,
+    /// `WasmCache`). A node applying a block compiles in the background at
+    /// the write and waits at the first execution; this node has no compile
+    /// threads and compiles at the first execution. Whether a compile
+    /// succeeds never decides the write.
+    pub fn admit_code(
+        &self,
+        _hash: &Checksum256,
+        code: &[u8],
+        vm_version: u8,
+        local: bool,
+    ) -> Result<()> {
+        let options = vm_options(&self.imp.wasm_config.borrow().vmOptions);
+        let scope = if local { Scope::Local } else { Scope::Chain };
+        psinode_admission::admit_with(code, &options, vm_version, scope)
+            .map(|_| ())
+            .map_err(|refusal| Error::msg(refusal.to_string()))
+    }
+
+    /// For the engine adapter: this context is about to execute code the
+    /// engine has not compiled, in memory or stored. If it returns, the
+    /// adapter compiles it; if this run must not go on it fails. (C++
+    /// `codeNotCompiled` → `prepareCode(written = false)`: a speculative run
+    /// waits for a bounded compile and a producer defers; neither is this
+    /// node. Applying a block, and everything else, compiles here.)
+    pub fn code_not_compiled(&self, _hash: &Checksum256, _vm_version: u8) -> Result<()> {
+        Ok(())
+    }
+
+    /// C++ `getBillableTime`: the watchdog's elapsed time. Without a
+    /// watchdog, the time since the context was made (nothing is paused for
+    /// compiles).
+    pub fn get_billable_time(&self) -> std::time::Duration {
+        match &self.imp.watchdog {
+            Some(watchdog) => watchdog.elapsed(),
+            None => self.imp.started.elapsed(),
+        }
+    }
+
+    /// The VM limits this context executes services under.
+    pub fn vm_options(&self) -> VMOptions {
+        self.imp.wasm_config.borrow().vmOptions.clone()
+    }
+
+    pub fn get_wasm_config(&self) -> WasmConfigRow {
+        self.imp.wasm_config.borrow().clone()
+    }
+}
+
+impl Drop for TransactionContext {
+    fn drop(&mut self) {
+        // The instances go first (C++ `~TransactionContextImpl`).
+        self.imp.alt_exec_contexts.borrow_mut().clear();
+        self.imp.execution_contexts.borrow_mut().clear();
+        if self.failed.get() {
+            self.block_context
+                .rollback_events(&self.event_start, self.event_log_start);
+        }
+        if self.block_context.writer.is_some() {
+            self.close_owned_sockets(None);
+            let _ = self.block_context.db.clear_temporary();
+        } else {
+            self.owned_sockets.sockets.borrow_mut().clear();
+        }
+    }
+}

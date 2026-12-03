@@ -1,0 +1,1331 @@
+//! One block (`BlockContext.hpp`, `BlockContext.cpp`): `start`, the
+//! execution of its transactions, the verification of a proof, and
+//! `write_revision` (header completion, the update of the auth services,
+//! the status row, the block log and the proof).
+//!
+//! What a block writes, and where:
+//!
+//! | Database | Written by |
+//! |---|---|
+//! | `native` | `start` (status row), services through `kvPut`, `write_revision` (status row) |
+//! | `service` | services |
+//! | `writeOnly` | services (history) |
+//! | `blockLog`, `blockProof` | `write_revision` |
+//! | `prevAuthServices` | `start` (cleared), `write_revision` (set while two consensus configurations are in force) |
+//! | `nativeSubjective` | `write_revision` (`ConsensusChangeRow`), node-local |
+//!
+//! The production side (plan T23) is `call_start_block`, `push_transaction`,
+//! `fits` / `fits_alone`, `call_next_transaction`, `call_preverify` and
+//! `verify_proof_limited`; `callRun` and `callTimer` are in `run_queue.rs`.
+//! Not ported (plan T27, T28): the UI event ring and the history indexer,
+//! usage metering; and a producer's deferral of a transaction whose code is
+//! not compiled yet (`deferUncompiledCode`: this node compiles where it
+//! runs). The counters of events are kept,
+//! because whether a transaction fits a block is objective.
+
+use crate::db::{ConstRevisionPtr, Database, OwnedSession, WriterPtr};
+use crate::db_mode::DbMode;
+use crate::error::{check, Error, Result};
+use crate::native_functions::NUM_EVENT_KINDS;
+use crate::prover::Prover;
+use crate::system_context::SystemContext;
+use crate::transaction_context::TransactionContext;
+use psibase as nt;
+use psibase::{
+    AccountNumber, Action, Block, BlockHeader, BlockHeaderAuthAccount, BlockHeaderCode,
+    BlockHeaderWasmConfig, BlockInfo, BlockNum, BlockSignatureInfo, BlockTime, Checksum256, Claim,
+    CodeByHashRow, CodeRow, ConfigRow, Consensus, ConsensusChangeRow, ConsensusData, DbId,
+    JointConsensus, MethodNumber, NotifyRow, PendingConsensus, Producer, RunMode,
+    SignedTransaction, StatusRow, Tapos, TermNum, TransactionTrace, WasmConfigRow,
+};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::{Rc, Weak};
+
+pub type CodeByHashKeyType = (nt::NativeTable, nt::NativeIndex, Checksum256, u8, u8);
+
+/// C++ `BlockContext::EventMark`.
+pub type EventMark = [u32; NUM_EVENT_KINDS as usize];
+
+/// An event a transaction emitted (Rust only; kept when
+/// `SystemContext::keep_events` is set).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmittedEvent {
+    pub service: AccountNumber,
+    pub kind: u32,
+    pub event: Vec<u8>,
+}
+
+fn one_second() -> psibase::MicroSeconds {
+    psibase::MicroSeconds::from_ticks(1_000_000)
+}
+
+/// A `StatusRow` as the C++ default-constructs it.
+fn default_status() -> StatusRow {
+    StatusRow {
+        chainId: [0u8; 32],
+        current: BlockHeader::default(),
+        head: None,
+        consensus: JointConsensus::default(),
+    }
+}
+
+fn producers_of(data: &ConsensusData) -> &Vec<Producer> {
+    match data {
+        ConsensusData::CftConsensus(c) => &c.producers,
+        ConsensusData::BftConsensus(c) => &c.producers,
+    }
+}
+fn producers_of_mut(data: &mut ConsensusData) -> &mut Vec<Producer> {
+    match data {
+        ConsensusData::CftConsensus(c) => &mut c.producers,
+        ConsensusData::BftConsensus(c) => &mut c.producers,
+    }
+}
+
+/// C++ `singleProducer(status, producer)`.
+fn single_producer(status: &StatusRow) -> bool {
+    let prods = producers_of(&status.consensus.current.data);
+    if prods.len() == 1 {
+        status.consensus.next.is_none()
+    } else {
+        prods.is_empty()
+    }
+}
+
+/// C++ `VerifyTokenData`: what a verify token is the hash of.
+#[derive(psio::PsszPack, psio::PsszUnpack)]
+struct VerifyTokenData {
+    success: bool,
+    mode: RunMode,
+    action: Action,
+    context: Checksum256,
+}
+
+pub struct BlockContext {
+    pub system_context: Rc<SystemContext>,
+    pub db: Rc<Database>,
+    pub writer: Option<WriterPtr>,
+    session: RefCell<Option<OwnedSession>>,
+    pub current: RefCell<Block>,
+    pub is_producing: Cell<bool>,
+    pub is_read_only: bool,
+    pub is_genesis_block: Cell<bool>,
+    pub need_genesis_action: Cell<bool>,
+    pub started: Cell<bool>,
+    pub active: Cell<bool>,
+    /// The chain's limit on the transaction bytes in one block (ConfigRow),
+    /// as of the start of this block, and how many this block holds so far.
+    pub max_block_size: Cell<u32>,
+    pub transaction_bytes: Cell<u64>,
+    pub start_bytes: Cell<u64>,
+    /// The chain's limit for each kind of event as of the start of this
+    /// block and how many of each the block has emitted so far. Counted on
+    /// every node and in every kind of run, so that all nodes agree on what
+    /// fits.
+    pub max_events: Cell<EventMark>,
+    pub event_count: Cell<EventMark>,
+    /// Rust only: the events themselves, if `SystemContext::keep_events`.
+    pub events: RefCell<Vec<EmittedEvent>>,
+
+    /// Both of these are supersets of the actual values, as they are not
+    /// reverted when a transaction fails.
+    pub modified_auth_accounts: RefCell<BTreeSet<AccountNumber>>,
+    pub removed_code: RefCell<BTreeSet<CodeByHashKeyType>>,
+
+    /// Initialized on first use
+    verify_context_id: Cell<Option<Checksum256>>,
+
+    /// Set by a block producer around a transaction it took from its queue.
+    /// Never set here (plan T23).
+    pub defer_uncompiled_code: Cell<bool>,
+    /// Why the transaction being executed was deferred. Never set here.
+    pub deferral: RefCell<Option<String>>,
+
+    /// Rust only: the trace of every transaction `exec_all_in_block` ran,
+    /// the failing one included (the C++ makes each and logs it).
+    pub transaction_traces: RefCell<Vec<TransactionTrace>>,
+    /// The block being executed, while the callbacks of a transaction
+    /// applied in it run; 0 at any other time (see `BlockStamp::in_block`).
+    pub reporting_in_block: Cell<BlockNum>,
+    /// C++ `indexing`: the block's history events are indexed when it is
+    /// complete (`begin_indexing`).
+    indexing: Cell<bool>,
+    /// C++ `indexerFinished`: set by `eventsWait` in the context the
+    /// indexer's service runs in, once it has been given every event.
+    pub indexer_finished: Cell<bool>,
+    this: Weak<BlockContext>,
+}
+
+impl BlockContext {
+    /// A context that executes a block on top of `revision`.
+    pub fn new(
+        system_context: &Rc<SystemContext>,
+        revision: ConstRevisionPtr,
+        writer: WriterPtr,
+        is_producing: bool,
+    ) -> Result<Rc<BlockContext>> {
+        let db = Rc::new(Database::new(
+            system_context.shared_database.clone(),
+            revision,
+        ));
+        let session = db.start_write_owned(writer.clone())?;
+        Ok(Self::make(
+            system_context,
+            db,
+            Some(writer),
+            session,
+            is_producing,
+            false,
+        ))
+    }
+
+    /// Read-only mode: for verifying signatures against a revision.
+    pub fn new_read_only(
+        system_context: &Rc<SystemContext>,
+        revision: ConstRevisionPtr,
+    ) -> Result<Rc<BlockContext>> {
+        let db = Rc::new(Database::new(
+            system_context.shared_database.clone(),
+            revision,
+        ));
+        let session = db.start_read_owned()?;
+        // a read_only block is never replayed
+        Ok(Self::make(system_context, db, None, session, true, true))
+    }
+
+    fn make(
+        system_context: &Rc<SystemContext>,
+        db: Rc<Database>,
+        writer: Option<WriterPtr>,
+        session: OwnedSession,
+        is_producing: bool,
+        is_read_only: bool,
+    ) -> Rc<BlockContext> {
+        Rc::new_cyclic(|this| BlockContext {
+            system_context: system_context.clone(),
+            db,
+            writer,
+            session: RefCell::new(Some(session)),
+            current: RefCell::new(Block::default()),
+            is_producing: Cell::new(is_producing),
+            is_read_only,
+            is_genesis_block: Cell::new(false),
+            need_genesis_action: Cell::new(false),
+            started: Cell::new(false),
+            active: Cell::new(false),
+            max_block_size: Cell::new(0),
+            transaction_bytes: Cell::new(0),
+            start_bytes: Cell::new(0),
+            max_events: Cell::new([0; NUM_EVENT_KINDS as usize]),
+            event_count: Cell::new([0; NUM_EVENT_KINDS as usize]),
+            events: RefCell::new(Vec::new()),
+            modified_auth_accounts: RefCell::new(BTreeSet::new()),
+            removed_code: RefCell::new(BTreeSet::new()),
+            verify_context_id: Cell::new(None),
+            defer_uncompiled_code: Cell::new(false),
+            deferral: RefCell::new(None),
+            transaction_traces: RefCell::new(Vec::new()),
+            reporting_in_block: Cell::new(0),
+            indexing: Cell::new(false),
+            indexer_finished: Cell::new(false),
+            this: this.clone(),
+        })
+    }
+
+    fn rc(&self) -> Rc<BlockContext> {
+        self.this.upgrade().expect("in use")
+    }
+
+    fn writer(&self) -> Result<WriterPtr> {
+        self.writer
+            .clone()
+            .ok_or_else(|| Error::msg("block context has no writer"))
+    }
+
+    pub fn check_active(&self) -> Result<()> {
+        check(self.active.get(), "block is not active")
+    }
+
+    /// The head block as a service running in this context sees it (the
+    /// status row of this context's state). For a query or a posted run
+    /// that is the block the state was read from; for a block being built,
+    /// the one before it, until the block is complete (onBlock sees the
+    /// block itself). `None` before the chain has a block.
+    pub fn head_stamp(&self) -> Option<crate::socket::BlockStamp> {
+        let head = self.status().ok()??.head?;
+        Some(crate::socket::BlockStamp {
+            block_num: head.header.blockNum,
+            block_id: head.blockId,
+            in_block: self.reporting_in_block.get(),
+        })
+    }
+
+    fn status(&self) -> Result<Option<StatusRow>> {
+        Ok(self
+            .db
+            .kv_get::<StatusRow, _>(StatusRow::DB, &nt::status_key())?)
+    }
+
+    // TODO (C++): (or elsewhere) graceful shutdown when db size hits threshold
+    pub fn start(
+        &self,
+        time: Option<BlockTime>,
+        producer: AccountNumber,
+        term: TermNum,
+        irreversible: BlockNum,
+    ) -> Result<StatusRow> {
+        check(!self.started.get(), "block has already been started")?;
+        let mut status = self.status()?.unwrap_or_else(default_status);
+
+        let mut current = self.current.borrow_mut();
+        current.header.producer = producer;
+        current.header.term = term;
+        if let Some(head) = &status.head {
+            current.header.previous = head.blockId;
+            current.header.blockNum = head.header.blockNum + 1;
+            if let Some(time) = time {
+                check(time > head.header.time, "block is in the past")?;
+                current.header.time = time;
+            } else {
+                current.header.time = head.header.time + one_second();
+            }
+        } else {
+            self.is_genesis_block.set(true);
+            self.need_genesis_action.set(true);
+            current.header.blockNum = 2;
+            if let Some(time) = time {
+                current.header.time = time;
+            }
+        }
+        // (The C++ reads `status->head` here without a check; `next` is
+        // never set without a head, plan R10.)
+        let promote = match (&status.consensus.next, &status.head) {
+            (Some(next), Some(head)) => next.blockNum <= head.header.commitNum,
+            _ => false,
+        };
+        if promote {
+            let next = status.consensus.next.take().expect("checked");
+            status.consensus.current = next.consensus;
+            if !self.is_read_only {
+                self.db.set_prev_auth_services(None)?;
+            }
+        }
+        if single_producer(&status) {
+            // This will be updated to the current block in writeRevision
+            // unless the block sets new producers.
+            current.header.commitNum = current.header.blockNum - 1;
+        } else {
+            current.header.commitNum = irreversible;
+        }
+        if status.head.is_none() {
+            status.consensus.next = Some(PendingConsensus {
+                consensus: Consensus::default(),
+                blockNum: current.header.blockNum,
+            });
+        }
+        status.current = current.header.clone();
+        if !self.is_read_only {
+            self.db.kv_put(StatusRow::DB, &nt::status_key(), &status)?;
+        }
+        // A change to the limit takes effect with the block after the one
+        // that makes it.
+        {
+            let config = self
+                .db
+                .kv_get_or_default::<ConfigRow, _>(ConfigRow::DB, &nt::config_key())?;
+            self.max_block_size.set(config.maxBlockSize);
+            self.max_events
+                .set([config.maxUiEvents, config.maxHistoryEvents]);
+            self.event_count.set([0; NUM_EVENT_KINDS as usize]);
+            self.events.borrow_mut().clear();
+        }
+        self.transaction_bytes.set(0);
+        self.start_bytes.set(0);
+        self.started.set(true);
+        self.active.set(true);
+
+        Ok(status)
+    }
+
+    /// C++ `start(Block&&)`: a received block.
+    pub fn start_block(&self, src: Block) -> Result<()> {
+        let status = self.start(
+            Some(src.header.time),
+            src.header.producer,
+            src.header.term,
+            src.header.commitNum,
+        )?;
+        self.active.set(false);
+        {
+            let mut current = self.current.borrow_mut();
+            check(
+                src.header.previous == current.header.previous,
+                "block previous does not match expected",
+            )?;
+            check(
+                src.header.blockNum == current.header.blockNum,
+                "block num does not match expected",
+            )?;
+            current.transactions = src.transactions;
+            let mut bytes = self.transaction_bytes.get();
+            for trx in &current.transactions {
+                bytes += Self::block_bytes(trx);
+            }
+            self.transaction_bytes.set(bytes);
+        }
+        self.check_block_size()?;
+        self.db.kv_put(StatusRow::DB, &nt::status_key(), &status)?;
+        self.active.set(true);
+        Ok(())
+    }
+
+    /// The first transaction of every block but the genesis block, which a
+    /// producer synthesizes and stores in the block like any other.
+    pub fn call_start_block(&self) -> Result<TransactionTrace> {
+        let header = self.current.borrow().header.clone();
+        if header.blockNum == 2 {
+            return Ok(TransactionTrace {
+                action_traces: Vec::new(),
+                error: None,
+            });
+        }
+        let transaction = psibase::Transaction {
+            tapos: Tapos {
+                expiration: (header.time + one_second()).ceil::<psio::time::Seconds>(),
+                ..Default::default()
+            },
+            actions: vec![Action {
+                sender: AccountNumber::default(),
+                service: psibase::TRANSACTION_SERVICE,
+                method: MethodNumber::from("startBlock"),
+                rawData: psio::to_pssz(&()),
+            }],
+            claims: Vec::new(),
+        };
+        let trx = SignedTransaction {
+            transaction: psio::pssz::Nested::new(&transaction)
+                .map_err(|e| Error::msg(e.to_string()))?,
+            proofs: Vec::new(),
+            subjectiveData: None,
+        };
+        // Failure here aborts the block since Transact relies on startBlock
+        // functioning correctly.
+        let (trace, result) = self.push_transaction(trx, false, true);
+        result?;
+        self.start_bytes.set(self.transaction_bytes.get());
+        Ok(trace)
+    }
+
+    /// Runs the actions of a notification row of a chain database in
+    /// `callback` mode, each in a nested session that is kept only if the
+    /// action succeeds; errors are ignored. `make_action`: the action for
+    /// one entry of the row, or `None` to skip it.
+    fn notify(
+        &self,
+        notify_type: u32,
+        mut make_action: impl FnMut(&Action) -> Option<Action>,
+    ) -> Result<()> {
+        let key = psio::to_key(&nt::notify_key(notify_type));
+        let Some(data) = self.db.kv_get_raw(NotifyRow::DB, &key)? else {
+            return Ok(());
+        };
+        if psio::validate_pssz::<NotifyRow>(&data).is_err() {
+            return Ok(());
+        }
+        let row: NotifyRow = psio::from_pssz_trusted(&data);
+
+        let old_is_producing = self.is_producing.replace(true);
+        let this = self.rc();
+        for entry in &row.actions {
+            let Some(action) = make_action(entry) else {
+                continue;
+            };
+            let tc = TransactionContext::new(
+                &this,
+                Rc::new(SignedTransaction::default()),
+                DbMode::callback(),
+            );
+            let result = (|| -> Result<()> {
+                let session = self.db.start_write(self.writer()?)?;
+                tc.exec_non_trx_action(0, action)?;
+                session.commit()?;
+                Ok(())
+            })();
+            if let Err(e) = &result {
+                tc.set_failed();
+                // The C++ logs the trace; nothing else sees the outcome.
+                if std::env::var_os("PSINODE_RS_LOG_CALLBACKS").is_some() {
+                    eprintln!(
+                        "callback {}::{} (notify type {notify_type}) failed: {e}",
+                        entry.service, entry.method
+                    );
+                }
+            }
+        }
+        self.is_producing.set(old_is_producing);
+        Ok(())
+    }
+
+    pub fn call_on_block(&self) -> Result<()> {
+        self.notify(nt::notify_type::ACCEPT_BLOCK, |action| {
+            (action.sender == AccountNumber::default()).then(|| action.clone())
+        })
+    }
+
+    pub fn call_on_transaction(&self, id: &Checksum256, trace: &TransactionTrace) -> Result<()> {
+        let notify_type = if trace.error.is_some() {
+            nt::notify_type::REJECT_TRANSACTION
+        } else {
+            nt::notify_type::ACCEPT_TRANSACTION
+        };
+        let raw_data = std::cell::OnceCell::new();
+        // A reply sent from here says a transaction was applied in the
+        // block being executed; a rejected one is in no block.
+        let old_reporting = self.reporting_in_block.replace(if trace.error.is_some() {
+            0
+        } else {
+            self.current
+                .try_borrow()
+                .map_or(0, |current| current.header.blockNum)
+        });
+        let result = self.notify(notify_type, |a| {
+            if a.sender != AccountNumber::default() || !a.rawData.is_empty() {
+                // "Invalid onTransaction callback"
+                return None;
+            }
+            Some(Action {
+                sender: AccountNumber::default(),
+                service: a.service,
+                method: a.method,
+                rawData: raw_data
+                    .get_or_init(|| psio::to_pssz(&(*id, trace.clone())))
+                    .clone(),
+            })
+        });
+        self.reporting_in_block.set(old_reporting);
+        result
+    }
+
+    /// The state a block's signatures are verified in, as a hash: the
+    /// services that verify them.
+    pub fn get_verify_context_id(&self) -> Result<Checksum256> {
+        check(
+            self.current.borrow().transactions.is_empty(),
+            "Internal error: a block context used to verify signatures should not have any \
+             transactions applied.",
+        )?;
+        if let Some(id) = self.verify_context_id.get() {
+            return Ok(id);
+        }
+        let mut result = [0u8; 32];
+        if let Some(status) = self.status()? {
+            if status.head.is_some() {
+                let services = match &status.consensus.next {
+                    Some(next) => &next.consensus.services,
+                    None => &status.consensus.current.services,
+                };
+                result = psibase::sha256(&psio::to_pssz(services));
+            }
+        }
+        self.verify_context_id.set(Some(result));
+        Ok(result)
+    }
+
+    /// Asks the node-local `preverifyTransaction` callback for verify
+    /// tokens. The result has one entry for each proof; an entry that could
+    /// not be filled is zero. (Plan R8: a subjective service gates an
+    /// objective check. A node without local services has no such row and
+    /// verifies everything.)
+    pub fn call_preverify(&self, trx: &SignedTransaction) -> Result<Vec<Checksum256>> {
+        let mut tokens = vec![[0u8; 32]; trx.proofs.len()];
+        let writer = self.writer()?;
+        let key = psio::to_key(&nt::notify_key(nt::notify_type::PREVERIFY_TRANSACTION));
+        let Some(data) = self.system_context.shared_database.kv_get_subjective(
+            &writer,
+            DbId::NativeSubjective,
+            &key,
+        )?
+        else {
+            return Ok(tokens);
+        };
+        if psio::validate_pssz::<NotifyRow>(&data).is_err() {
+            return Ok(tokens);
+        }
+        let row: NotifyRow = psio::from_pssz_trusted(&data);
+        let old_is_producing = self.is_producing.replace(true);
+        let this = self.rc();
+        let raw_data = psio::to_pssz(&(trx.clone(),));
+        for a in &row.actions {
+            if a.sender != AccountNumber::default() || !a.rawData.is_empty() {
+                continue;
+            }
+            let action = Action {
+                sender: AccountNumber::default(),
+                service: a.service,
+                method: a.method,
+                rawData: raw_data.clone(),
+            };
+            let tc = TransactionContext::new(
+                &this,
+                Rc::new(SignedTransaction::default()),
+                DbMode::callback(),
+            );
+            let result = (|| -> Result<Vec<u8>> {
+                let session = self.db.start_write(writer.clone())?;
+                tc.exec_non_trx_action(0, action)?;
+                session.commit()?;
+                Ok(tc
+                    .transaction_trace
+                    .borrow()
+                    .action_traces
+                    .last()
+                    .map(|t| t.raw_retval.clone())
+                    .unwrap_or_default())
+            })();
+            match result {
+                Err(_) => tc.set_failed(),
+                Ok(retval) => {
+                    type Tokens = Option<Vec<Option<psibase::RunToken>>>;
+                    if psio::validate_pssz::<Tokens>(&retval).is_ok() {
+                        let result: Tokens = psio::from_pssz_trusted(&retval);
+                        if let Some(result) = result {
+                            for (slot, token) in tokens.iter_mut().zip(result) {
+                                *slot = [0u8; 32];
+                                if let Some(token) = token {
+                                    if token.len() == 32 {
+                                        slot.copy_from_slice(&token);
+                                    }
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        self.is_producing.set(old_is_producing);
+        Ok(tokens)
+    }
+
+    /// T23. C++ `BlockContext::callNextTransaction`: asks the node-local
+    /// `nextTransaction` callback (the transaction queue, `r-transact`) for
+    /// the next transaction a producer should apply. The caller holds a
+    /// write session on the block's database (`ForkDb::next_transaction`).
+    pub fn call_next_transaction(&self) -> Result<Option<SignedTransaction>> {
+        let writer = self.writer()?;
+        let key = psio::to_key(&nt::notify_key(nt::notify_type::NEXT_TRANSACTION));
+        let Some(data) = self.system_context.shared_database.kv_get_subjective(
+            &writer,
+            DbId::NativeSubjective,
+            &key,
+        )?
+        else {
+            // "nextTransaction not set"
+            return Ok(None);
+        };
+        if psio::validate_pssz::<NotifyRow>(&data).is_err() {
+            log::warn!(target: "transaction", "invalid nextTransaction row");
+            return Ok(None);
+        }
+        let row: NotifyRow = psio::from_pssz_trusted(&data);
+        let old_is_producing = self.is_producing.replace(true);
+        let this = self.rc();
+        let mut found = None;
+        for a in &row.actions {
+            if a.sender != AccountNumber::default() || !a.rawData.is_empty() {
+                log::warn!(target: "transaction", "Invalid nextTransaction callback");
+                continue;
+            }
+            let action = Action {
+                sender: AccountNumber::default(),
+                service: a.service,
+                method: a.method,
+                rawData: psio::to_pssz(&()),
+            };
+            let tc = TransactionContext::new(
+                &this,
+                Rc::new(SignedTransaction::default()),
+                DbMode::callback(),
+            );
+            let result = (|| -> Result<Vec<u8>> {
+                let session = self.db.start_write(writer.clone())?;
+                tc.exec_non_trx_action(0, action)?;
+                session.commit()?;
+                Ok(tc
+                    .transaction_trace
+                    .borrow()
+                    .action_traces
+                    .last()
+                    .map(|t| t.raw_retval.clone())
+                    .unwrap_or_default())
+            })();
+            match result {
+                Err(e) => {
+                    tc.set_failed();
+                    log::warn!(target: "transaction", "nextTransaction failed: {e}");
+                }
+                Ok(retval) => {
+                    if psio::validate_pssz::<Option<SignedTransaction>>(&retval).is_ok() {
+                        let result: Option<SignedTransaction> = psio::from_pssz_trusted(&retval);
+                        if result.is_some() {
+                            found = result;
+                            break;
+                        }
+                    } else {
+                        log::warn!(target: "transaction",
+                            "failed to deserialize result of {}::{}", a.service, a.method);
+                    }
+                }
+            }
+        }
+        self.is_producing.set(old_is_producing);
+        Ok(found)
+    }
+
+    pub fn make_transaction_merkle(&self) -> Result<Checksum256> {
+        psibase::trx_merkle_root(&self.current.borrow().transactions)
+            .map_err(|e| Error::msg(e.to_string()))
+    }
+
+    /// Completes the header, writes the status row, the block and its proof,
+    /// and stores the state as the revision of the block's id.
+    pub fn write_revision(
+        &self,
+        prover: &dyn Prover,
+        claim: &Claim,
+        prev_auth_services: Option<&ConstRevisionPtr>,
+    ) -> Result<(ConstRevisionPtr, Checksum256)> {
+        self.check_active()?;
+        check(
+            !self.need_genesis_action.get(),
+            "missing genesis action in block",
+        )?;
+        self.active.set(false);
+
+        let Some(mut status) = self.status()? else {
+            return Err(Error::msg("missing status record"));
+        };
+
+        let mut current = self.current.borrow_mut();
+        update_auth_services(
+            &self.db,
+            &mut status,
+            &mut current,
+            &self.modified_auth_accounts.borrow(),
+            &self.removed_code.borrow(),
+        )?;
+
+        if let Some(next) = &mut status.consensus.next {
+            if next.blockNum == status.current.blockNum {
+                let prods = producers_of_mut(&mut next.consensus.data);
+                // Special case: If no producers are specified, use the
+                // producers of the current block
+                if prods.is_empty() {
+                    prods.push(Producer {
+                        name: current.header.producer,
+                        auth: Claim::default(),
+                    });
+                }
+                current.header.newConsensus = Some(next.consensus.clone());
+                status.current.newConsensus = Some(next.consensus.clone());
+            }
+        }
+
+        if single_producer(&status) {
+            // If singleProducer is true here, then it must have been true
+            // at the start of the block as well, unless an existing
+            // newConsensus was modified, which is not permitted.
+            check(
+                current.header.commitNum == current.header.blockNum - 1,
+                "Forbidden consensus update",
+            )?;
+            current.header.commitNum = current.header.blockNum;
+            status.current.commitNum = current.header.blockNum;
+        }
+
+        if let Some(next) = &status.consensus.next {
+            if next.blockNum <= current.header.commitNum {
+                let change_row = ConsensusChangeRow {
+                    start: next.blockNum,
+                    commit: current.header.commitNum,
+                    end: current.header.blockNum,
+                };
+                self.system_context.shared_database.kv_put_subjective(
+                    &self.writer()?,
+                    ConsensusChangeRow::DB,
+                    &psio::to_key(&nt::consensus_change_key(change_row.start)),
+                    &psio::to_pssz(&change_row),
+                )?;
+            }
+        }
+
+        if status.consensus.next.is_some() {
+            if let Some(prev) = prev_auth_services {
+                self.db.set_prev_auth_services(Some(prev))?;
+            } else if !status.consensus.current.services.is_empty()
+                && self.db.get_prev_auth_services()?.is_none()
+            {
+                self.db
+                    .set_prev_auth_services(Some(&self.db.get_base_revision()))?;
+            }
+        } else {
+            check(
+                self.db.get_prev_auth_services()?.is_none(),
+                "prevAuthServices should not be set outside joint consensus",
+            )?;
+        }
+
+        let consensus_state = psibase::sha256(&psio::to_pssz(&status.consensus));
+        current.header.consensusState = consensus_state;
+        status.current.consensusState = consensus_state;
+        let trx_merkle_root = psibase::trx_merkle_root(&current.transactions)
+            .map_err(|e| Error::msg(e.to_string()))?;
+        current.header.trxMerkleRoot = trx_merkle_root;
+        status.current.trxMerkleRoot = trx_merkle_root;
+        current.header.eventMerkleRoot = status.current.eventMerkleRoot;
+
+        // Also calculates blockId
+        let mut head = BlockInfo::new(current.header.clone());
+        // authCode can be loaded from the database. We don't need an extra
+        // copy in the status table.
+        head.header.authCode = None;
+        let block_id = head.blockId;
+        if self.is_genesis_block.get() {
+            status.chainId = block_id;
+        }
+
+        // These values will be replaced at the start of the next block.
+        // Changing them here gives services running in RPC mode the
+        // illusion that they're running during the production of a new
+        // block.
+        status.current.previous = block_id;
+        status.current.blockNum = head.header.blockNum + 1;
+        status.current.time = head.header.time + one_second();
+        status.head = Some(head);
+
+        self.db.kv_put(StatusRow::DB, &nt::status_key(), &status)?;
+
+        // TODO (C++): avoid repacking
+        self.db
+            .kv_put(DbId::BlockLog, &current.header.blockNum, &*current)?;
+        let proof = prover.prove(&BlockSignatureInfo::new(&block_id).data, claim)?;
+        self.db
+            .kv_put(DbId::BlockProof, &current.header.blockNum, &proof)?;
+        let block_num = current.header.blockNum;
+        drop(current);
+
+        self.call_on_block()?;
+
+        // The block waits for its history index and stores the tree the
+        // indexer built beside the state. What this context wrote to that
+        // database itself goes on top of it.
+        if self.indexing.replace(false) {
+            let indexer = self.system_context.event_indexer.borrow().clone();
+            if let Some(indexer) = indexer {
+                let events = self
+                    .events
+                    .borrow()
+                    .iter()
+                    .filter(|e| e.kind == crate::event_indexer::EVENT_KIND_HISTORY)
+                    .map(|e| (e.service, e.event.clone()))
+                    .collect();
+                if let Some(index) =
+                    indexer.index_block(block_num, self.db.get_base_revision(), events)
+                {
+                    self.db.adopt_root(DbId::WriteOnly, &index)?;
+                }
+            }
+        }
+
+        let Some(session) = self.session.borrow_mut().take() else {
+            return Err(Error::msg("Session ended; can not create revision"));
+        };
+        Ok((session.write_revision(&block_id)?, block_id))
+    }
+
+    /// C++ `beginIndexing` (a tester calls it itself, once the block is
+    /// started): the history events of this block are indexed when the
+    /// block is complete. Does nothing without an indexer
+    /// (`SystemContext::event_indexer`), and nothing in a node.
+    pub fn begin_indexing(&self) {
+        if self.indexing.get()
+            || self.is_read_only
+            || self.system_context.event_indexer.borrow().is_none()
+        {
+            return;
+        }
+        // This context's own changes to the history database stay aside
+        // until the indexer's tree is there to put them on. (Not possible
+        // once something was written to it: then the block is not indexed.)
+        if self.db.defer_fold(DbId::WriteOnly).is_err() {
+            return;
+        }
+        self.indexing.set(true);
+    }
+
+    /// C++ `execIndexerAction`: one call of the indexer's service, in the
+    /// context made for it. Returns whether the service was given every
+    /// event of the block.
+    pub fn exec_indexer_action(&self, action: Action) -> Result<bool> {
+        let tc = TransactionContext::new(
+            &self.rc(),
+            Rc::new(SignedTransaction::default()),
+            DbMode::callback(),
+        );
+        self.indexer_finished.set(false);
+        let result = tc.exec_non_trx_action(0, action);
+        // Nothing is written into the instance's memory once the call is
+        // over, however it ended.
+        if let Some(port) = &*self.system_context.indexer_port.borrow() {
+            port.release_region();
+        }
+        if result.is_err() {
+            tc.set_failed();
+        }
+        result?;
+        Ok(self.indexer_finished.get())
+    }
+
+    /// C++ `blockContext.session.writeRevision(blockId)`, which `psitest`'s
+    /// `commitState` calls on a context that executes no block: what was
+    /// written through this context's database becomes the revision of
+    /// `block_id`. Nothing in a node calls this.
+    pub fn write_session_revision(&self, block_id: &Checksum256) -> Result<ConstRevisionPtr> {
+        let Some(session) = self.session.borrow_mut().take() else {
+            return Err(Error::msg("Session ended; can not create revision"));
+        };
+        Ok(session.write_revision(block_id)?)
+    }
+
+    /// Verifies proof `i` of a transaction by running the claim's service
+    /// in `verify` mode. `token`: a verify token from `call_preverify`; a
+    /// matching one skips the verification.
+    pub fn verify_proof(
+        &self,
+        trx: &Rc<SignedTransaction>,
+        i: usize,
+        error_context: Option<&BlockContext>,
+        token: &Checksum256,
+    ) -> (TransactionTrace, Result<()>) {
+        self.verify_proof_limited(trx, i, None, error_context, token)
+    }
+
+    /// T23. `verifyProof` with its `watchdogLimit` argument: a producer
+    /// bounds the verification of a proof it took from its queue
+    /// (`ForkDb::pushTransaction`, `proof-timeout-ms`).
+    pub fn verify_proof_limited(
+        &self,
+        trx: &Rc<SignedTransaction>,
+        i: usize,
+        watchdog_limit: Option<std::time::Duration>,
+        error_context: Option<&BlockContext>,
+        token: &Checksum256,
+    ) -> (TransactionTrace, Result<()>) {
+        let id = psibase::sha256(trx.transaction.bytes());
+        let mut trace = TransactionTrace {
+            action_traces: Vec::new(),
+            error: None,
+        };
+        let result = (|| -> Result<()> {
+            self.check_active()?;
+            let Some(act) = psibase::make_verify_for(trx, &id, i) else {
+                return Err(Error::msg("proofs and claims must have same size"));
+            };
+            if *token != [0u8; 32] {
+                let expected = psibase::sha256(&psio::to_pssz(&VerifyTokenData {
+                    success: true,
+                    mode: RunMode::VERIFY,
+                    action: act.clone(),
+                    context: self.get_verify_context_id()?,
+                }));
+                if expected == *token {
+                    // Skipped signature verification because a matching
+                    // token was provided
+                    return Ok(());
+                }
+            }
+            let t = TransactionContext::new(&self.rc(), trx.clone(), DbMode::verify());
+            if let Some(limit) = watchdog_limit {
+                t.set_watchdog(limit);
+            }
+            let mut result = t.exec_non_trx_action(0, act);
+            if result.is_ok() && !t.subjective_data.borrow().is_empty() {
+                result = Err(Error::msg("proof called a subjective service"));
+            }
+            if result.is_err() {
+                t.set_failed();
+            }
+            trace = t.take_trace();
+            result
+        })();
+        if let Err(e) = &result {
+            trace.error = Some(e.what().into());
+            if let Some(error_context) = error_context {
+                let _ = error_context.call_on_transaction(&id, &trace);
+            }
+        }
+        (trace, result)
+    }
+
+    /// A producer adds a transaction to the block it is building.
+    pub fn push_transaction(
+        &self,
+        mut trx: SignedTransaction,
+        enable_undo: bool,
+        commit: bool,
+    ) -> (TransactionTrace, Result<()>) {
+        if trx.subjectiveData.is_some() {
+            return (
+                TransactionTrace {
+                    action_traces: Vec::new(),
+                    error: None,
+                },
+                Err(Error::msg(
+                    "Subjective data should be set by the block producer",
+                )),
+            );
+        }
+        let shared = Rc::new(trx.clone());
+        let (trace, result) = self.exec(&shared, enable_undo, commit);
+        match result {
+            Ok(subjective_data) => {
+                trx.subjectiveData = Some(subjective_data);
+                self.transaction_bytes
+                    .set(self.transaction_bytes.get() + Self::block_bytes(&trx));
+                self.current.borrow_mut().transactions.push(trx);
+                (trace, Ok(()))
+            }
+            Err(e) => (trace, Err(e)),
+        }
+    }
+
+    /// What a transaction counts for against maxBlockSize: its packed size
+    /// plus its proofs.
+    pub fn block_bytes(trx: &SignedTransaction) -> u64 {
+        let mut result = trx.transaction.len() as u64;
+        for proof in &trx.proofs {
+            result += proof.len() as u64;
+        }
+        result
+    }
+
+    /// The rule a received block must satisfy.
+    pub fn check_block_size(&self) -> Result<()> {
+        check(
+            self.is_genesis_block.get()
+                || self.current.borrow().transactions.len() <= 1
+                || self.transaction_bytes.get() <= u64::from(self.max_block_size.get()),
+            "block exceeds maxBlockSize",
+        )
+    }
+
+    pub fn fits(&self, trx: &SignedTransaction) -> bool {
+        self.current.borrow().transactions.is_empty()
+            || self.transaction_bytes.get() + Self::block_bytes(trx)
+                <= u64::from(self.max_block_size.get())
+    }
+
+    pub fn fits_alone(&self, trx: &SignedTransaction) -> bool {
+        self.start_bytes.get() + Self::block_bytes(trx) <= u64::from(self.max_block_size.get())
+    }
+
+    pub fn replay_transaction(&self, trx: SignedTransaction) -> (TransactionTrace, Result<()>) {
+        debug_assert!(!self.is_producing.get());
+        if trx.subjectiveData.is_none() {
+            return (
+                TransactionTrace {
+                    action_traces: Vec::new(),
+                    error: None,
+                },
+                Err(Error::msg("Missing subjective data")),
+            );
+        }
+        let shared = Rc::new(trx.clone());
+        let (trace, result) = self.exec(&shared, false, true);
+        if result.is_ok() {
+            self.current.borrow_mut().transactions.push(trx);
+        }
+        (trace, result.map(|_| ()))
+    }
+
+    // TODO (C++): call callStartBlock() here? caller's responsibility?
+    // TODO (C++): caller needs to verify proofs
+    pub fn exec_all_in_block(&self) -> Result<()> {
+        let transactions: Vec<Rc<SignedTransaction>> = self
+            .current
+            .borrow()
+            .transactions
+            .iter()
+            .cloned()
+            .map(Rc::new)
+            .collect();
+        for trx in &transactions {
+            check(trx.subjectiveData.is_some(), "Missing subjective data")?;
+            let (trace, result) = self.exec(trx, false, true);
+            self.transaction_traces.borrow_mut().push(trace);
+            result?;
+        }
+        Ok(())
+    }
+
+    /// Executes one transaction of the block. On success the result is the
+    /// subjective data it recorded (a producer) and, with `commit`, its
+    /// changes are part of the block. The trace comes back either way.
+    pub fn exec(
+        &self,
+        trx: &Rc<SignedTransaction>,
+        enable_undo: bool,
+        commit: bool,
+    ) -> (TransactionTrace, Result<Vec<Vec<u8>>>) {
+        let id = psibase::sha256(trx.transaction.bytes());
+        let mut trace = TransactionTrace {
+            action_traces: Vec::new(),
+            error: None,
+        };
+        let mut reached_commit = false;
+        let result = (|| -> Result<Vec<Vec<u8>>> {
+            self.check_active()?;
+            *self.deferral.borrow_mut() = None;
+            check(
+                enable_undo || commit,
+                "neither enableUndo or commit is set",
+            )?;
+
+            // TODO (C++): verify the PSSZ encoding, allow new fields.
+            // (The C++ reads the flags through an unchecked view.)
+            let tapos_flags = psio::pssz::try_from_pssz_trusted::<psibase::Transaction>(
+                trx.transaction.bytes(),
+            )
+            .map_err(|e| Error::msg(format!("invalid transaction: {e}")))?
+            .tapos
+            .flags;
+            check(
+                !commit || (tapos_flags & Tapos::DO_NOT_BROADCAST_FLAG) == 0,
+                "cannot commit a do_not_broadcast transaction",
+            )?;
+
+            // if !enableUndo then BlockContext becomes unusable if
+            // transaction fails.
+            self.active.set(enable_undo);
+
+            let session = if enable_undo {
+                Some(self.db.start_write(self.writer()?)?)
+            } else {
+                None
+            };
+
+            let result = {
+                let t = TransactionContext::new(&self.rc(), trx.clone(), DbMode::transaction());
+                let outcome = (|| -> Result<Vec<Vec<u8>>> {
+                    t.exec_transaction()?;
+                    if !self.is_producing.get() {
+                        let recorded = trx.subjectiveData.as_ref().map_or(0, |s| s.len());
+                        check(
+                            t.next_subjective_read.get() == recorded,
+                            "transaction has unread subjective data",
+                        )?;
+                    }
+                    Ok(std::mem::take(&mut *t.subjective_data.borrow_mut()))
+                })();
+                if outcome.is_err() {
+                    t.set_failed();
+                }
+                trace = t.take_trace();
+                outcome?
+            };
+
+            if commit {
+                if let Some(session) = session {
+                    session.commit()?;
+                }
+                reached_commit = true;
+                self.call_on_transaction(&id, &trace)?;
+                self.active.set(true);
+            }
+            Ok(result)
+        })();
+        if let Err(e) = &result {
+            // (A failure of the success notification itself is the C++
+            // exception leaving `exec` too: the trace gets the error and the
+            // rejection is notified.)
+            let _ = reached_commit;
+            trace.error = Some(e.what().into());
+            let _ = self.call_on_transaction(&id, &trace);
+        }
+        (trace, result)
+    }
+
+    /// One event of the transaction that began at `transaction_start`.
+    /// Fails if the block cannot take it.
+    pub fn emit_event(
+        &self,
+        service: AccountNumber,
+        kind: u32,
+        event: &[u8],
+        _transaction_start: &EventMark,
+    ) -> Result<()> {
+        let k = kind as usize;
+        let mut count = self.event_count.get();
+        // The limit is checked the same way everywhere. Nothing else here
+        // may depend on whether this node keeps the events.
+        if count[k] >= self.max_events.get()[k] {
+            // (A producer that took the transaction from its queue defers
+            // it instead: `deferUncompiledCode`, never set here.)
+            return Err(Error::msg(
+                "transaction exceeds the events a block may emit",
+            ));
+        }
+        count[k] += 1;
+        self.event_count.set(count);
+        if self.system_context.keep_events || self.indexing.get() {
+            self.events.borrow_mut().push(EmittedEvent {
+                service,
+                kind,
+                event: event.to_vec(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Forgets what was emitted since the mark: the transaction failed.
+    pub fn rollback_events(&self, mark: &EventMark, kept: usize) {
+        self.events.borrow_mut().truncate(kept);
+        self.event_count.set(*mark);
+    }
+
+    pub fn get_head_block_time(&self) -> Result<BlockTime> {
+        Ok(match self.status()?.and_then(|s| s.head) {
+            Some(head) => head.header.time,
+            None => BlockTime::default(),
+        })
+    }
+}
+
+/// C++ `updateAuthServices`: computes the list of verify services from the
+/// previous list and the accounts this block touched; may start joint
+/// consensus if the set of services, or the wasm configuration of proofs,
+/// changed. `modified_auth_accounts` and `removed_code` are supersets; the
+/// algorithm gives the same result either way and is ported as written.
+fn update_auth_services(
+    db: &Database,
+    status: &mut StatusRow,
+    current: &mut Block,
+    modified_auth_accounts: &BTreeSet<AccountNumber>,
+    removed_code: &BTreeSet<CodeByHashKeyType>,
+) -> Result<()> {
+    let current_auth_services: Vec<BlockHeaderAuthAccount> = match &status.consensus.next {
+        Some(next) => next.consensus.services.clone(),
+        None => status.consensus.current.services.clone(),
+    };
+
+    let mut modified_auth_services: Vec<BlockHeaderAuthAccount> = Vec::new();
+    let mut auth_code: Vec<BlockHeaderCode> = Vec::new();
+    // Tracking of CodeByHashRows
+    let orig_code_keys = nt::get_code_keys(&current_auth_services);
+    let mut visited_code_keys: BTreeMap<CodeByHashKeyType, bool> = BTreeMap::new();
+    let mut has_code = |account: &BlockHeaderAuthAccount, mut existing: bool| -> Result<bool> {
+        let key = nt::code_by_hash_key(&account.codeHash, account.vmType, account.vmVersion);
+        if let Some(known) = visited_code_keys.get(&key) {
+            return Ok(*known);
+        }
+        let mut found = false;
+        existing = existing || orig_code_keys.binary_search(&key).is_ok();
+        if existing && !removed_code.contains(&key) {
+            found = true;
+        }
+        if !found {
+            if let Some(code) = db.kv_get::<CodeByHashRow, _>(CodeByHashRow::DB, &key)? {
+                if !existing {
+                    auth_code.push(BlockHeaderCode {
+                        vmType: code.vmType,
+                        vmVersion: code.vmVersion,
+                        code: code.code,
+                    });
+                }
+                found = true;
+            }
+        }
+        visited_code_keys.insert(key, found);
+        Ok(found)
+    };
+
+    // Used for set-union of modified and current accounts
+    let mut current_iter = current_auth_services.iter().peekable();
+    for account in modified_auth_accounts {
+        // Copy elements of currentAuthServices that were not touched
+        let mut existing: Option<&BlockHeaderAuthAccount> = None;
+        while let Some(item) = current_iter.peek().copied() {
+            if item.codeNum < *account {
+                if has_code(item, true)? {
+                    modified_auth_services.push(item.clone());
+                }
+                current_iter.next();
+            } else {
+                if item.codeNum == *account {
+                    existing = Some(item);
+                    current_iter.next();
+                }
+                break;
+            }
+        }
+        // look up the account
+        if let Some(row) = db.kv_get::<CodeRow, _>(CodeRow::DB, &nt::code_key(*account))? {
+            if row.flags & CodeRow::IS_VERIFY != 0 {
+                let item = BlockHeaderAuthAccount {
+                    codeNum: row.codeNum,
+                    codeHash: row.codeHash,
+                    vmType: row.vmType,
+                    vmVersion: row.vmVersion,
+                };
+                if has_code(&item, existing == Some(&item))? {
+                    modified_auth_services.push(item);
+                }
+            }
+        }
+    }
+    // Copy any trailing elements
+    for item in current_iter {
+        if has_code(item, true)? {
+            modified_auth_services.push(item.clone());
+        }
+    }
+
+    let old_wasm_config = match &status.consensus.next {
+        Some(next) => next.consensus.wasmConfig.clone(),
+        None => status.consensus.current.wasmConfig.clone(),
+    };
+    let proof_wasm_config = db
+        .kv_get::<WasmConfigRow, _>(
+            WasmConfigRow::DB,
+            &WasmConfigRow::key(nt::PROOF_WASM_CONFIG_TABLE),
+        )?
+        .unwrap_or_default();
+    let new_wasm_config = BlockHeaderWasmConfig {
+        numExecutionMemories: proof_wasm_config.numExecutionMemories,
+        vmOptions: proof_wasm_config.vmOptions,
+    };
+
+    // Check for changes and update the consensus field
+    if modified_auth_services != current_auth_services || old_wasm_config != new_wasm_config {
+        current.header.authCode = Some(auth_code);
+        match &mut status.consensus.next {
+            None => {
+                status.consensus.next = Some(PendingConsensus {
+                    consensus: Consensus {
+                        data: status.consensus.current.data.clone(),
+                        services: modified_auth_services,
+                        wasmConfig: new_wasm_config,
+                    },
+                    blockNum: status.current.blockNum,
+                });
+            }
+            Some(next) => {
+                next.consensus.services = modified_auth_services;
+                next.consensus.wasmConfig = new_wasm_config;
+                next.blockNum = status.current.blockNum;
+            }
+        }
+    }
+    Ok(())
+}

@@ -1,7 +1,9 @@
 #![allow(non_snake_case)]
 
 use crate::{
-    AccountNumber, Action, BlockHeader, BlockInfo, BlockNum, Checksum256, Claim, DbId, JointConsensus, MethodNumber, MicroSeconds, };
+    AccountNumber, Action, BlockHeader, BlockHeaderAuthAccount, BlockInfo, BlockNum, Checksum256,
+    Claim, DbId, JointConsensus, MethodNumber, MicroSeconds,
+};
 use async_graphql::{InputObject, SimpleObject};
 
 pub type NativeTable = u16;
@@ -35,6 +37,10 @@ pub const RUN_TABLE: NativeTable = 15;
 pub const ENV_TABLE: NativeTable = 16;
 pub const HOST_CONFIG_TABLE: NativeTable = 17;
 pub const PENDING_SHUTDOWN_TABLE: NativeTable = 18;
+pub const TIMER_TABLE: NativeTable = 19;
+pub const USAGE_TABLE: NativeTable = 20;
+pub const USAGE_CONFIG_TABLE: NativeTable = 21;
+pub const SOCKET_IDENTITY_TABLE: NativeTable = 22;
 
 pub const NATIVE_TABLE_PRIMARY_INDEX: NativeIndex = 0;
 
@@ -42,7 +48,7 @@ pub fn status_key() -> (NativeTable, NativeIndex) {
     (STATUS_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
 }
 
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct StatusRow {
     pub chainId: Checksum256,
     pub current: BlockHeader,
@@ -58,7 +64,7 @@ impl StatusRow {
     }
 }
 
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct ConfigRow {
     #[psio(default = 128)]
     pub maxKeySize: u32,
@@ -86,6 +92,8 @@ impl ConfigRow {
 #[derive(
     Debug,
     Clone,
+    PartialEq,
+    Eq,
     psio::PsszPack,
     psio::PsszUnpack,
     psio::PsszView,
@@ -95,66 +103,68 @@ impl ConfigRow {
 )]
 pub struct VMOptions {
     #[psio(default = 1024)]
-    max_mutable_global_bytes: u32,
+    pub max_mutable_global_bytes: u32,
     #[psio(default = 512)]
-    max_pages: u32,
+    pub max_pages: u32,
     #[psio(default = 8192)]
-    max_table_elements: u32,
+    pub max_table_elements: u32,
     #[psio(default = 1048576)]
-    max_stack_bytes: u32,
+    pub max_stack_bytes: u32,
     #[psio(default = 8388608)]
-    max_module_bytes: u32,
+    pub max_module_bytes: u32,
     #[psio(default = 4096)]
-    max_type_section_elements: u32,
+    pub max_type_section_elements: u32,
     #[psio(default = 256)]
-    max_import_section_elements: u32,
+    pub max_import_section_elements: u32,
     #[psio(default = 20000)]
-    max_function_section_elements: u32,
+    pub max_function_section_elements: u32,
     #[psio(default = 1)]
-    max_table_section_elements: u32,
+    pub max_table_section_elements: u32,
     #[psio(default = 1)]
-    max_memory_section_elements: u32,
+    pub max_memory_section_elements: u32,
     #[psio(default = 1024)]
-    max_global_section_elements: u32,
+    pub max_global_section_elements: u32,
     #[psio(default = 256)]
-    max_export_section_elements: u32,
+    pub max_export_section_elements: u32,
     #[psio(default = 256)]
-    max_element_section_elements: u32,
+    pub max_element_section_elements: u32,
     #[psio(default = 16384)]
-    max_data_section_elements: u32,
+    pub max_data_section_elements: u32,
     #[psio(default = 65536)]
-    max_element_segment_elements: u32,
+    pub max_element_segment_elements: u32,
     #[psio(default = 8388608)]
-    max_data_segment_bytes: u32,
+    pub max_data_segment_bytes: u32,
     #[psio(default = 1024)]
-    max_symbol_bytes: u32,
+    pub max_symbol_bytes: u32,
     #[psio(default = 100000)]
-    max_type_size: u32,
+    pub max_type_size: u32,
     #[psio(default = 64)]
-    max_function_params: u32,
+    pub max_function_params: u32,
     #[psio(default = 16)]
-    max_function_results: u32,
+    pub max_function_results: u32,
     #[psio(default = 2048)]
-    max_function_locals: u32,
+    pub max_function_locals: u32,
     #[psio(default = 65536)]
-    max_func_local_bytes: u32,
+    pub max_func_local_bytes: u32,
     #[psio(default = 1048576)]
-    max_code_bytes: u32,
+    pub max_code_bytes: u32,
     #[psio(default = 4096)]
-    max_br_table_elements: u32,
+    pub max_br_table_elements: u32,
     #[psio(default = 1024)]
-    max_nested_structures: u32,
+    pub max_nested_structures: u32,
     #[psio(default = 16)]
-    max_block_params: u32,
+    pub max_block_params: u32,
     #[psio(default = 524288)]
-    max_branch_local_pairs: u32,
+    pub max_branch_local_pairs: u32,
     #[psio(default = 4194304)]
-    max_module_branch_local_pairs: u32,
+    pub max_module_branch_local_pairs: u32,
 }
 
 #[derive(
     Debug,
     Clone,
+    PartialEq,
+    Eq,
     psio::PsszPack,
     psio::PsszUnpack,
     psio::PsszView,
@@ -164,8 +174,8 @@ pub struct VMOptions {
 )]
 pub struct WasmConfigRow {
     #[psio(default = 32)]
-    numExecutionMemories: u32,
-    vmOptions: VMOptions,
+    pub numExecutionMemories: u32,
+    pub vmOptions: VMOptions,
 }
 
 impl WasmConfigRow {
@@ -175,7 +185,7 @@ impl WasmConfigRow {
     }
 }
 
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct CodeRow {
     pub codeNum: AccountNumber,
     pub flags: u64,
@@ -196,7 +206,7 @@ impl CodeRow {
 }
 
 /// where code is actually stored, duplicate services are reused
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct CodeByHashRow {
     pub codeHash: Checksum256,
     pub vmType: u8,
@@ -218,11 +228,11 @@ impl CodeByHashRow {
     }
 }
 
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct NotifyRow {
     #[serde(rename = "type")]
-    type_: u32,
-    actions: Vec<Action>,
+    pub type_: u32,
+    pub actions: Vec<Action>,
 }
 
 impl NotifyRow {
@@ -232,7 +242,7 @@ impl NotifyRow {
     }
 }
 
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct BlockDataRow {
     pub blockId: Checksum256,
     pub auxConsensusData: Option<Vec<u8>>,
@@ -252,6 +262,8 @@ impl BlockDataRow {
 #[derive(
     Debug,
     Clone,
+    PartialEq,
+    Eq,
     psio::PsszPack,
     psio::PsszUnpack,
     psio::PsszView,
@@ -282,20 +294,20 @@ pub struct StateChecksum {
     pub nativeRoot: Checksum256,
 }
 
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct StateSignature {
     pub account: AccountNumber,
     pub claim: Claim,
     pub rawData: Vec<u8>,
 }
 
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct SnapshotStateItem {
     pub state: StateChecksum,
     pub signatures: Vec<StateSignature>,
 }
 
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct SnapshotRow {
     pub id: Checksum256,
     pub state: Option<SnapshotStateItem>,
@@ -312,6 +324,8 @@ impl SnapshotRow {
 #[derive(
     Debug,
     Clone,
+    PartialEq,
+    Eq,
     psio::PsszPack,
     psio::PsszUnpack,
     psio::PsszView,
@@ -338,6 +352,8 @@ impl ScheduledSnapshotRow {
 #[derive(
     Debug,
     Clone,
+    PartialEq,
+    Eq,
     psio::PsszPack,
     psio::PsszUnpack,
     psio::PsszView,
@@ -519,6 +535,8 @@ impl std::str::FromStr for SocketEndpoint {
 #[derive(
     Debug,
     Clone,
+    PartialEq,
+    Eq,
     psio::PsszPack,
     psio::PsszUnpack,
     psio::PsszView,
@@ -528,39 +546,39 @@ impl std::str::FromStr for SocketEndpoint {
 )]
 pub struct TLSInfo {}
 
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct ProducerMulticastSocketInfo {}
 
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct LogSocketInfo {}
 
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct HttpSocketInfo {
-    endpoint: Option<SocketEndpoint>,
-    tls: Option<TLSInfo>,
+    pub endpoint: Option<SocketEndpoint>,
+    pub tls: Option<TLSInfo>,
 }
 
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct HttpClientSocketInfo {
-    endpoint: Option<SocketEndpoint>,
-    tls: Option<TLSInfo>,
+    pub endpoint: Option<SocketEndpoint>,
+    pub tls: Option<TLSInfo>,
 }
 
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct WebSocketInfo {
-    endpoint: Option<SocketEndpoint>,
-    tls: Option<TLSInfo>,
+    pub endpoint: Option<SocketEndpoint>,
+    pub tls: Option<TLSInfo>,
 }
 
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct P2PSocketInfo {
-    endpoint: Option<SocketEndpoint>,
-    tls: Option<TLSInfo>,
+    pub endpoint: Option<SocketEndpoint>,
+    pub tls: Option<TLSInfo>,
 }
 
 /// What a socket is. The alternatives and their order are those of the
 /// C++ variant (`psibase/SocketInfo.hpp`).
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub enum SocketInfo {
     ProducerMulticastSocketInfo(ProducerMulticastSocketInfo),
     LogSocketInfo(LogSocketInfo),
@@ -570,7 +588,7 @@ pub enum SocketInfo {
     P2PSocketInfo(P2PSocketInfo),
 }
 
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct LogMessage {
     #[psio(default = 1)]
     pub severity: u32,
@@ -587,18 +605,21 @@ impl LogMessage {
     pub const CRITICAL: u32 = 5;
 }
 
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct SocketRow {
-    fd: i32,
-    info: SocketInfo,
+    pub fd: i32,
+    pub info: SocketInfo,
 }
 
 impl SocketRow {
     // Well-known fds
     pub const PRODUCER_MULTICAST: i32 = 0;
     pub const LOG: i32 = 1;
+    pub const UNRESERVED_START: i32 = 2;
 
-    pub const DB: DbId = DbId::NativeSubjective;
+    // C++ `SocketRow::db` is `DbId::nativeSession` (nativeTables.hpp); this
+    // said `NativeSubjective` before the node port.
+    pub const DB: DbId = DbId::NativeSession;
     pub fn key(&self) -> (NativeTable, NativeIndex, i32) {
         (SOCKET_TABLE, NATIVE_TABLE_PRIMARY_INDEX, self.fd)
     }
@@ -622,7 +643,7 @@ impl SocketRow {
 )]
 #[psio(transparent)]
 #[repr(transparent)]
-pub struct RunMode(u8);
+pub struct RunMode(pub u8);
 
 impl RunMode {
     pub const VERIFY: RunMode = RunMode(0);
@@ -637,6 +658,8 @@ pub type RunToken = Vec<u8>;
 #[derive(
     Copy,
     Clone,
+    PartialEq,
+    Eq,
     Debug,
     SimpleObject,
     InputObject,
@@ -664,6 +687,8 @@ impl ServiceMethod {
 #[derive(
     Debug,
     Clone,
+    PartialEq,
+    Eq,
     psio::PsszPack,
     psio::PsszUnpack,
     psio::PsszView,
@@ -672,11 +697,11 @@ impl ServiceMethod {
     psio::Serde,
 )]
 pub struct RunRow {
-    id: u64,
-    mode: RunMode,
-    maxTime: MicroSeconds,
-    action: Action,
-    continuation: ServiceMethod,
+    pub id: u64,
+    pub mode: RunMode,
+    pub maxTime: MicroSeconds,
+    pub action: Action,
+    pub continuation: ServiceMethod,
 }
 
 impl RunRow {
@@ -689,6 +714,8 @@ impl RunRow {
 #[derive(
     Debug,
     Clone,
+    PartialEq,
+    Eq,
     psio::PsszPack,
     psio::PsszUnpack,
     psio::PsszView,
@@ -711,6 +738,8 @@ impl EnvRow {
 #[derive(
     Debug,
     Clone,
+    PartialEq,
+    Eq,
     psio::PsszPack,
     psio::PsszUnpack,
     psio::PsszView,
@@ -733,6 +762,8 @@ impl HostConfigRow {
 #[derive(
     Debug,
     Clone,
+    PartialEq,
+    Eq,
     psio::PsszPack,
     psio::PsszUnpack,
     psio::PsszView,
@@ -748,5 +779,386 @@ impl PendingShutdownRow {
     pub const DB: DbId = DbId::NativeSession;
     pub fn key(&self) -> (NativeTable, NativeIndex) {
         (PENDING_SHUTDOWN_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Added for the node port (doc/rust-node-port-plan.md, T01): the tables the
+// C++ `nativeTables.hpp` has and this file lacked, defaults, and the key
+// constructors of `nativeTables.cpp`.
+// ---------------------------------------------------------------------------
+
+/// A monotonic (steady clock) time in microseconds. It has no epoch another
+/// node shares (C++ `MonotonicTimePointUSec`).
+pub type MonotonicTimePointUSec = psio::time::MonotonicPoint<psio::time::Micros>;
+
+impl VMOptions {
+    /// C++ `VMOptions::stack_usage_for_call`.
+    pub const STACK_USAGE_FOR_CALL: u32 = 4096;
+    /// The number of members: every one is a `u32` (C++ `vmOptionCount`).
+    pub const COUNT: usize = 28;
+
+    /// Every member set to `value` (C++ `uniformVMOptions`).
+    pub const fn uniform(value: u32) -> Self {
+        VMOptions {
+            max_mutable_global_bytes: value,
+            max_pages: value,
+            max_table_elements: value,
+            max_stack_bytes: value,
+            max_module_bytes: value,
+            max_type_section_elements: value,
+            max_import_section_elements: value,
+            max_function_section_elements: value,
+            max_table_section_elements: value,
+            max_memory_section_elements: value,
+            max_global_section_elements: value,
+            max_export_section_elements: value,
+            max_element_section_elements: value,
+            max_data_section_elements: value,
+            max_element_segment_elements: value,
+            max_data_segment_bytes: value,
+            max_symbol_bytes: value,
+            max_type_size: value,
+            max_function_params: value,
+            max_function_results: value,
+            max_function_locals: value,
+            max_func_local_bytes: value,
+            max_code_bytes: value,
+            max_br_table_elements: value,
+            max_nested_structures: value,
+            max_block_params: value,
+            max_branch_local_pairs: value,
+            max_module_branch_local_pairs: value,
+        }
+    }
+
+    /// The members in declaration order (the order of the C++
+    /// `PSIO_REFLECT`), which is also the order they are packed in.
+    pub const fn as_array(&self) -> [u32; Self::COUNT] {
+        [
+            self.max_mutable_global_bytes,
+            self.max_pages,
+            self.max_table_elements,
+            self.max_stack_bytes,
+            self.max_module_bytes,
+            self.max_type_section_elements,
+            self.max_import_section_elements,
+            self.max_function_section_elements,
+            self.max_table_section_elements,
+            self.max_memory_section_elements,
+            self.max_global_section_elements,
+            self.max_export_section_elements,
+            self.max_element_section_elements,
+            self.max_data_section_elements,
+            self.max_element_segment_elements,
+            self.max_data_segment_bytes,
+            self.max_symbol_bytes,
+            self.max_type_size,
+            self.max_function_params,
+            self.max_function_results,
+            self.max_function_locals,
+            self.max_func_local_bytes,
+            self.max_code_bytes,
+            self.max_br_table_elements,
+            self.max_nested_structures,
+            self.max_block_params,
+            self.max_branch_local_pairs,
+            self.max_module_branch_local_pairs,
+        ]
+    }
+}
+
+/// The C++ member initializers of `VMOptions` (`block.hpp`).
+impl Default for VMOptions {
+    fn default() -> Self {
+        VMOptions {
+            max_mutable_global_bytes: 1024,
+            max_pages: 512,
+            max_table_elements: 8192,
+            max_stack_bytes: 1024 * 1024,
+            max_module_bytes: 8 * 1024 * 1024,
+            max_type_section_elements: 4096,
+            max_import_section_elements: 256,
+            max_function_section_elements: 20000,
+            max_table_section_elements: 1,
+            max_memory_section_elements: 1,
+            max_global_section_elements: 1024,
+            max_export_section_elements: 256,
+            max_element_section_elements: 256,
+            max_data_section_elements: 16384,
+            max_element_segment_elements: 65536,
+            max_data_segment_bytes: 8 * 1024 * 1024,
+            max_symbol_bytes: 1024,
+            max_type_size: 100000,
+            max_function_params: 64,
+            max_function_results: 16,
+            max_function_locals: 2048,
+            max_func_local_bytes: 65536,
+            max_code_bytes: 1024 * 1024,
+            max_br_table_elements: 4096,
+            max_nested_structures: 1024,
+            max_block_params: 16,
+            max_branch_local_pairs: 524_288,
+            max_module_branch_local_pairs: 4_194_304,
+        }
+    }
+}
+
+impl Default for WasmConfigRow {
+    fn default() -> Self {
+        WasmConfigRow {
+            numExecutionMemories: 32,
+            vmOptions: VMOptions::default(),
+        }
+    }
+}
+
+impl WasmConfigRow {
+    /// The most handles a transaction context holds at once. A member of the
+    /// C++ struct that is not reflected, so it is not in the row.
+    pub const MAX_HANDLES: u32 = 64;
+}
+
+impl Default for ConfigRow {
+    fn default() -> Self {
+        ConfigRow {
+            maxKeySize: 128,
+            maxValueSize: 8 << 20,
+            maxBlockSize: 4 << 20,
+            maxUiEvents: 8192,
+            maxHistoryEvents: 57344,
+        }
+    }
+}
+
+impl CodeRow {
+    pub const CHAIN_SERVICE_FLAGS: u64 = Self::IS_PRIVILEGED | Self::IS_VERIFY;
+    pub const LOCAL_SERVICE_FLAGS: u64 = Self::IS_PRIVILEGED | Self::IS_REPLACEMENT;
+    pub const ALL_FLAGS: u64 = Self::CHAIN_SERVICE_FLAGS | Self::LOCAL_SERVICE_FLAGS;
+}
+
+/// The values of `NotifyRow::type_` (C++ `enum class NotifyType : uint32_t`).
+pub mod notify_type {
+    pub const ACCEPT_BLOCK: u32 = 0;
+    pub const ACCEPT_TRANSACTION: u32 = 1;
+    pub const REJECT_TRANSACTION: u32 = 2;
+    pub const NEXT_TRANSACTION: u32 = 3;
+    pub const PREVERIFY_TRANSACTION: u32 = 4;
+}
+
+pub type KeyPrefixType = (NativeTable, NativeIndex);
+
+// The key constructors of nativeTables.cpp. Each returns the tuple; the key
+// bytes are `psio::to_key(&tuple)`: the table number big-endian, the index
+// byte, then the members in key form.
+pub fn code_prefix() -> KeyPrefixType {
+    (CODE_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
+}
+pub fn code_key(codeNum: AccountNumber) -> (NativeTable, NativeIndex, AccountNumber) {
+    (CODE_TABLE, NATIVE_TABLE_PRIMARY_INDEX, codeNum)
+}
+pub fn code_by_hash_key(
+    codeHash: &Checksum256,
+    vmType: u8,
+    vmVersion: u8,
+) -> (NativeTable, NativeIndex, Checksum256, u8, u8) {
+    (
+        CODE_BY_HASH_TABLE,
+        NATIVE_TABLE_PRIMARY_INDEX,
+        *codeHash,
+        vmType,
+        vmVersion,
+    )
+}
+/// The keys of the code of `services`, sorted and without duplicates
+/// (C++ `getCodeKeys`).
+pub fn get_code_keys(
+    services: &[BlockHeaderAuthAccount],
+) -> Vec<(NativeTable, NativeIndex, Checksum256, u8, u8)> {
+    let mut result: Vec<_> = services
+        .iter()
+        .map(|s| code_by_hash_key(&s.codeHash, s.vmType, s.vmVersion))
+        .collect();
+    result.sort();
+    result.dedup();
+    result
+}
+pub fn config_key() -> KeyPrefixType {
+    (CONFIG_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
+}
+pub fn wasm_config_key(table: NativeTable) -> KeyPrefixType {
+    (table, NATIVE_TABLE_PRIMARY_INDEX)
+}
+pub fn notify_key(type_: u32) -> (NativeTable, NativeIndex, u32) {
+    (NOTIFY_TABLE, NATIVE_TABLE_PRIMARY_INDEX, type_)
+}
+pub fn block_data_prefix() -> KeyPrefixType {
+    (BLOCK_DATA_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
+}
+pub fn block_data_key(id: &Checksum256) -> (NativeTable, NativeIndex, Checksum256) {
+    (BLOCK_DATA_TABLE, NATIVE_TABLE_PRIMARY_INDEX, *id)
+}
+pub fn consensus_change_prefix() -> KeyPrefixType {
+    (CONSENSUS_CHANGE_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
+}
+pub fn consensus_change_key(start: BlockNum) -> (NativeTable, NativeIndex, BlockNum) {
+    (CONSENSUS_CHANGE_TABLE, NATIVE_TABLE_PRIMARY_INDEX, start)
+}
+pub fn snapshot_prefix() -> KeyPrefixType {
+    (SNAPSHOT_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
+}
+pub fn snapshot_key(id: &Checksum256) -> (NativeTable, NativeIndex, Checksum256) {
+    (SNAPSHOT_TABLE, NATIVE_TABLE_PRIMARY_INDEX, *id)
+}
+pub fn scheduled_snapshot_key(num: BlockNum) -> (NativeTable, NativeIndex, BlockNum) {
+    (SCHEDULED_SNAPSHOT_TABLE, NATIVE_TABLE_PRIMARY_INDEX, num)
+}
+pub fn log_truncate_key() -> KeyPrefixType {
+    (LOG_TRUNCATE_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
+}
+pub fn socket_prefix() -> KeyPrefixType {
+    (SOCKET_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
+}
+pub fn socket_key(fd: i32) -> (NativeTable, NativeIndex, i32) {
+    (SOCKET_TABLE, NATIVE_TABLE_PRIMARY_INDEX, fd)
+}
+pub fn run_prefix() -> KeyPrefixType {
+    (RUN_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
+}
+pub fn run_key(id: u64) -> (NativeTable, NativeIndex, u64) {
+    (RUN_TABLE, NATIVE_TABLE_PRIMARY_INDEX, id)
+}
+pub fn env_prefix() -> KeyPrefixType {
+    (ENV_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
+}
+pub fn host_config_key() -> KeyPrefixType {
+    (HOST_CONFIG_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
+}
+pub fn pending_shutdown_key() -> KeyPrefixType {
+    (PENDING_SHUTDOWN_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
+}
+pub fn timer_key() -> KeyPrefixType {
+    (TIMER_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
+}
+pub fn usage_prefix() -> KeyPrefixType {
+    (USAGE_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
+}
+pub fn usage_kind_prefix(kind: u8) -> (NativeTable, NativeIndex, u8) {
+    (USAGE_TABLE, NATIVE_TABLE_PRIMARY_INDEX, kind)
+}
+pub fn usage_config_key() -> KeyPrefixType {
+    (USAGE_CONFIG_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
+}
+pub fn socket_identity_key(fd: i32) -> (NativeTable, NativeIndex, i32) {
+    (SOCKET_IDENTITY_TABLE, NATIVE_TABLE_PRIMARY_INDEX, fd)
+}
+
+/// The timer a node wakes a service for (table 19, `nativeSession`).
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct TimerRow {
+    pub expiration: MonotonicTimePointUSec,
+    pub service: AccountNumber,
+    pub method: MethodNumber,
+}
+
+impl TimerRow {
+    pub const DB: DbId = DbId::NativeSession;
+    pub fn key(&self) -> KeyPrefixType {
+        timer_key()
+    }
+}
+
+/// The values of `UsageRow::kind` (C++ `enum class UsageKind : uint8_t`).
+pub mod usage_kind {
+    pub const LOCAL: u8 = 0;
+    pub const IP: u8 = 1;
+    pub const ACCOUNT: u8 = 2;
+    pub const PEER: u8 = 3;
+    pub const GUEST: u8 = 4;
+    pub const HOST: u8 = 5;
+    pub const VISITOR: u8 = 6;
+    pub const EXPIRED: u8 = 254;
+    pub const OVERFLOW: u8 = 255;
+}
+
+/// What one identity used (C++ `psibase::UsageCounters`, `usage.hpp`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct UsageCounters {
+    pub requests: u64,
+    pub bytesIn: u64,
+    pub bytesOut: u64,
+    pub messagesIn: u64,
+    pub messagesOut: u64,
+    pub requestNs: u64,
+    pub trxPushed: u64,
+    pub trialOk: u64,
+    pub trialFailed: u64,
+    pub trialNs: u64,
+    pub compileNs: u64,
+    pub verifyRuns: u64,
+    pub verifyNs: u64,
+    pub callbackNs: u64,
+}
+
+/// Table 20, `nativeSubjective`. Subjective: not part of consensus.
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct UsageRow {
+    pub kind: u8,
+    pub id: String,
+    pub firstSeen: u64,
+    pub lastSeen: u64,
+    pub keepUntil: u64,
+    pub total: UsageCounters,
+    pub window: u64,
+    pub current: UsageCounters,
+    pub previous: UsageCounters,
+}
+
+impl UsageRow {
+    pub const DB: DbId = DbId::NativeSubjective;
+    pub fn key(&self) -> (NativeTable, NativeIndex, u8, String) {
+        (
+            USAGE_TABLE,
+            NATIVE_TABLE_PRIMARY_INDEX,
+            self.kind,
+            self.id.clone(),
+        )
+    }
+}
+
+/// Table 21, `nativeSession`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct UsageConfigRow {
+    pub maxRecords: u64,
+    pub windowSeconds: u64,
+    pub flushSeconds: u64,
+    pub retentionBase: u64,
+    pub retentionPerUnit: u64,
+    pub retentionMax: u64,
+    // C++ `std::vector<std::string>` with no utf8 attribute: bytes.
+    pub trustedProxies: Vec<psio::pssz::RawString>,
+}
+
+impl UsageConfigRow {
+    pub const DB: DbId = DbId::NativeSession;
+    pub fn key(&self) -> KeyPrefixType {
+        usage_config_key()
+    }
+}
+
+/// Table 22, `nativeSession`. Consumed by native code when written; never
+/// stored.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct SocketIdentityRow {
+    pub fd: i32,
+    pub account: AccountNumber,
+    pub host: AccountNumber,
+    pub visitor: String,
+}
+
+impl SocketIdentityRow {
+    pub const DB: DbId = DbId::NativeSession;
+    pub fn key(&self) -> (NativeTable, NativeIndex, i32) {
+        socket_identity_key(self.fd)
     }
 }

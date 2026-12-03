@@ -1,0 +1,796 @@
+//! The snapshot side of `ForkDb.hpp` (plan T26): `LightHeaderState`
+//! (`:539-634`), `SnapshotLoader` (`:643-758`), `SnapshotSender`
+//! (`:760-812`), and the `ForkDb` members that use them: `light_validate`,
+//! `push_light_header`, `get_next_light_header_num`, `start_snapshot`,
+//! `add_to_snapshot`, `apply_snapshot`, `get_last_snapshot_id`,
+//! `send_snapshot` (`:1306-1493`), and the constructor
+//! `BlockHeaderState(SystemContext*, SnapshotLoader&&)` (`ForkDb.cpp:6-21`).
+//!
+//! A child module of `fork_db` (declared there with `#[path]`), because it
+//! is part of the same C++ class and uses its private members.
+//!
+//! How a snapshot is checked, in the order the C++ checks it:
+//!
+//! 1. every light header: `sha256(JointConsensus)` as the header chain so
+//!    far implies it must equal the header's `consensusState`; a header
+//!    that ends joint consensus is verified by the consensus algorithm
+//!    (`light_verify`, in the `psinode` crate: CFT the block signature, BFT
+//!    the `BlockConfirm` against both producer sets);
+//! 2. every part: only `service` and `native`, key ranges must not overlap;
+//! 3. the verify message: both key ranges complete; every signature from a
+//!    producer of the validated set, with that producer's key, verified by
+//!    the verify service in the validated auth state; at least the weak
+//!    threshold of signatures; the `KvMerkle` roots of what was loaded equal
+//!    to the signed checksum; the status row's head id equal to the
+//!    snapshot id.
+
+use super::*;
+use psibase::StateSignature;
+
+/// C++ `LightHeaderState`: what a node that has only headers knows about
+/// the producers: enough to follow consensus changes up to a snapshot.
+pub struct LightHeaderState {
+    pub prev_block_num: BlockNum,
+    pub producers: Rc<ProducerSet>,
+    pub next_producers: Option<Rc<ProducerSet>>,
+    pub pending_blocks: Vec<Xid>,
+
+    pub state: JointConsensus,
+    pub state_hash: Checksum256,
+    pub consensus_change_ready: bool,
+
+    /// The chain state the headers (and then the snapshot's rows) are
+    /// written on: the state of the block the node had committed.
+    pub revision: ConstRevisionPtr,
+}
+
+/// C++ `sha256(JointConsensus)`: what a header's `consensusState` commits to.
+pub fn consensus_state_hash(state: &JointConsensus) -> Checksum256 {
+    psibase::sha256(&psio::to_pssz(state))
+}
+
+/// What `LightHeaderState::push` asks the consensus algorithm (C++
+/// `consensus.light_verify(state, info, block)`): verify the header that
+/// ends joint consensus and return the block it commits.
+pub type LightVerify<'a> =
+    &'a mut dyn FnMut(&ForkDb, &LightHeaderState, &BlockInfo, &SignedBlock) -> Result<BlockNum>;
+
+impl LightHeaderState {
+    pub fn new(context: &SystemContext, base: &BlockHeaderState) -> Result<LightHeaderState> {
+        let mut state = base.read_state(context)?;
+        let mut state_hash = consensus_state_hash(&state);
+        if let Some(next) = &state.next {
+            if base.info.header.commitNum >= next.blockNum {
+                state.current = state.next.take().expect("checked").consensus;
+                state_hash = consensus_state_hash(&state);
+            }
+        }
+        Ok(LightHeaderState {
+            prev_block_num: base.block_num(),
+            producers: base.producers.clone(),
+            next_producers: base.next_producers.clone(),
+            pending_blocks: Vec::new(),
+            state,
+            state_hash,
+            consensus_change_ready: false,
+            revision: base
+                .revision
+                .clone()
+                .ok_or_else(|| Error::msg("the state of the block is not known"))?,
+        })
+    }
+
+    pub fn maybe_advance(&mut self) {
+        if self.consensus_change_ready {
+            // (C++: `state.next` is dereferenced; it is set whenever
+            // `consensusChangeReady` is.)
+            if let Some(next) = self.state.next.take() {
+                self.state.current = next.consensus;
+            }
+            self.state_hash = consensus_state_hash(&self.state);
+            self.pending_blocks.clear();
+            if let Some(next_producers) = self.next_producers.take() {
+                self.producers = next_producers;
+            }
+            self.consensus_change_ready = false;
+        }
+    }
+}
+
+/// C++ `SnapshotLoader::KeyRange`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyRange {
+    pub low: Vec<u8>,
+    pub high: Vec<u8>,
+}
+
+/// C++ `SnapshotLoader::KeyRanges`: sorted, non-overlapping. An empty
+/// `high` is the end of the database.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeyRanges {
+    pub ranges: Vec<KeyRange>,
+}
+
+impl KeyRanges {
+    /// returns false if the new range overlaps with an existing range
+    pub fn add(&mut self, low: Vec<u8>, high: Vec<u8>) -> bool {
+        // std::ranges::lower_bound(ranges, low, blob_less{}, &KeyRange::low)
+        let pos = self.ranges.partition_point(|r| r.low < low);
+        if pos != 0 {
+            let prev = pos - 1;
+            if self.ranges[prev].high.is_empty() {
+                return false;
+            }
+            match low.cmp(&self.ranges[prev].high) {
+                std::cmp::Ordering::Equal => {
+                    if pos != self.ranges.len() {
+                        if high.is_empty() {
+                            return false;
+                        }
+                        match high.cmp(&self.ranges[pos].low) {
+                            std::cmp::Ordering::Equal => {
+                                // merge both
+                                // (C++: `prev->high = std::move(pos->high)`,
+                                // erase, and then falls through to "merge
+                                // left", which sets `prev->high = high`: the
+                                // merged range ends at the new part's end
+                                // instead of at the right neighbour's. See
+                                // the crate's NOTES.md, "In the C++".)
+                                let right = self.ranges.remove(pos);
+                                self.ranges[prev].high = right.high;
+                            }
+                            std::cmp::Ordering::Greater => return false,
+                            std::cmp::Ordering::Less => {}
+                        }
+                    }
+                    // merge left
+                    self.ranges[prev].high = high;
+                    return true;
+                }
+                std::cmp::Ordering::Less => return false,
+                std::cmp::Ordering::Greater => {}
+            }
+        }
+        if pos != self.ranges.len() {
+            if high.is_empty() {
+                return false;
+            }
+            match high.cmp(&self.ranges[pos].low) {
+                std::cmp::Ordering::Equal => {
+                    // merge right
+                    self.ranges[pos].low = low;
+                    return true;
+                }
+                std::cmp::Ordering::Greater => return false,
+                std::cmp::Ordering::Less => {}
+            }
+        }
+        // insert new range
+        self.ranges.insert(pos, KeyRange { low, high });
+        true
+    }
+
+    pub fn complete(&self) -> bool {
+        self.ranges.len() == 1 && self.ranges[0].low.is_empty() && self.ranges[0].high.is_empty()
+    }
+}
+
+/// C++ `SnapshotLoader`: the rows of a snapshot as they arrive, written on
+/// the light validator's revision.
+pub struct SnapshotLoader {
+    pub block_id: Checksum256,
+    pub revision: ConstRevisionPtr,
+    pub service_keys: KeyRanges,
+    pub native_keys: KeyRanges,
+    /// (C++ `std::unique_ptr<LightHeaderState> validator`. `None` only
+    /// after the connection took it back, `start_receive_fast_forward`.)
+    pub validator: Option<Box<LightHeaderState>>,
+    /// Rust only, for reports.
+    pub rows: u64,
+    pub bytes: u64,
+}
+
+impl SnapshotLoader {
+    pub fn new(state: Box<LightHeaderState>, block_id: Checksum256) -> SnapshotLoader {
+        SnapshotLoader {
+            block_id,
+            revision: state.revision.clone(),
+            service_keys: KeyRanges::default(),
+            native_keys: KeyRanges::default(),
+            validator: Some(state),
+            rows: 0,
+            bytes: 0,
+        }
+    }
+
+    fn get_ranges(&mut self, db: u32) -> Result<(DbId, &mut KeyRanges)> {
+        match DbId::from_u32(db) {
+            Some(DbId::Service) => Ok((DbId::Service, &mut self.service_keys)),
+            Some(DbId::Native) => Ok((DbId::Native, &mut self.native_keys)),
+            _ => Err(Error::msg("Wrong database in snapshot")),
+        }
+    }
+
+    /// `db` is the number as it is in the message: anything but `service`
+    /// and `native` is refused here, as in the C++.
+    pub fn add<'a>(
+        &mut self,
+        system_context: &SystemContext,
+        writer: &WriterPtr,
+        db: u32,
+        low: Vec<u8>,
+        high: Vec<u8>,
+        rows: impl Iterator<Item = (&'a [u8], &'a [u8])>,
+    ) -> Result<()> {
+        // TODO (C++): consider allowing overlapping ranges, but verify that
+        // the contents are identical.
+        let (db, ranges) = self.get_ranges(db)?;
+        if !ranges.add(low, high) {
+            return Err(Error::msg("Snapshot parts overlap"));
+        }
+        let database = Database::new(system_context.shared_database.clone(), self.revision.clone());
+        let _session = database.start_write(writer.clone())?;
+        for (key, value) in rows {
+            database.kv_put_raw(db, key, value)?;
+            self.rows += 1;
+            self.bytes += (key.len() + value.len()) as u64;
+        }
+        self.revision = database.get_modified_revision()?;
+        Ok(())
+    }
+
+    pub fn complete(&self) -> bool {
+        self.service_keys.complete() && self.native_keys.complete()
+    }
+}
+
+/// One `SnapshotPartMessage` worth of rows (C++ the out-parameters of
+/// `SnapshotSender::next`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotPart {
+    pub db: DbId,
+    pub low: Vec<u8>,
+    pub high: Vec<u8>,
+    pub rows: Vec<(Vec<u8>, Vec<u8>)>,
+}
+
+/// C++ `SnapshotSender`: walks `service` and then `native` of a revision in
+/// parts of about a mebibyte.
+pub struct SnapshotSender {
+    pub current_key: Vec<u8>,
+    /// `None`: C++ `nullDb`, everything was sent.
+    pub current_db: Option<DbId>,
+    database: Database,
+}
+
+impl SnapshotSender {
+    pub const LIMIT: usize = 1024 * 1024;
+
+    pub fn new(context: &SystemContext, revision: ConstRevisionPtr) -> SnapshotSender {
+        SnapshotSender {
+            current_key: Vec::new(),
+            current_db: Some(DbId::Service),
+            database: Database::new(context.shared_database.clone(), revision),
+        }
+    }
+
+    // (not an Iterator: reading can fail)
+    #[allow(clippy::should_implement_trait)]
+    pub fn next(&mut self) -> Result<Option<SnapshotPart>> {
+        let Some(db) = self.current_db else {
+            return Ok(None);
+        };
+        let low = self.current_key.clone();
+        let mut rows = Vec::new();
+        let mut total_size = 0usize;
+        {
+            let _session = self.database.start_read()?;
+            while total_size < Self::LIMIT {
+                if let Some(row) = self.database.kv_greater_equal_raw(db, &self.current_key, 0)? {
+                    self.current_key.clone_from(&row.key);
+                    total_size += row.key.len() + row.value.len() + 16;
+                    rows.push((row.key, row.value));
+                } else {
+                    self.current_key.clear();
+                    self.current_db = if db == DbId::Service {
+                        Some(DbId::Native)
+                    } else {
+                        None
+                    };
+                    break;
+                }
+                self.current_key.push(0);
+            }
+        }
+        Ok(Some(SnapshotPart {
+            db,
+            low,
+            high: self.current_key.clone(),
+            rows,
+        }))
+    }
+}
+
+impl BlockHeaderState {
+    /// C++ `BlockHeaderState(SystemContext*, SnapshotLoader&&)`: the state
+    /// of the block a snapshot holds.
+    fn from_snapshot(system_context: &SystemContext, loader: &SnapshotLoader) -> Result<BlockHeaderState> {
+        let validator = loader
+            .validator
+            .as_ref()
+            .ok_or_else(|| Error::msg("the snapshot has no validator"))?;
+        let db = Database::new(system_context.shared_database.clone(), loader.revision.clone());
+        let _session = db.start_read()?;
+        let head = read_status(&db)?.and_then(|status| status.head);
+        let Some(info) = head else {
+            return Err(Error::msg("Invalid status row in snapshot"));
+        };
+        Ok(BlockHeaderState {
+            info,
+            revision: Some(loader.revision.clone()),
+            producers: validator.producers.clone(),
+            next_producers: validator.next_producers.clone(),
+            next_producers_block_num: validator.state.next.as_ref().map_or(0, |next| next.blockNum),
+            invalid: false,
+        })
+    }
+}
+
+impl ForkDb {
+    /// C++ `light_validate`: a validator that starts at the committed block.
+    pub fn light_validate(&self) -> Result<LightHeaderState> {
+        let id = self.get_block_id(self.commit_index)?;
+        let base = self
+            .states
+            .get(&id)
+            .ok_or_else(|| Error::msg("the committed block has no state"))?;
+        LightHeaderState::new(&self.system_context, base)
+    }
+
+    /// C++ `push_light_header` → `LightHeaderState::push`. `packed`: the
+    /// `SignedBlock` as it arrived (its transactions are empty).
+    pub fn push_light_header(
+        &self,
+        state: &mut LightHeaderState,
+        block: &SignedBlock,
+        light_verify: LightVerify<'_>,
+    ) -> Result<()> {
+        let info = BlockInfo::new(block.block.header.clone());
+        // The initial state used to contruct the light validator
+        // might be ahead of the point that the peer starts sending.
+        if info.header.blockNum <= state.prev_block_num {
+            return Ok(());
+        }
+        state.maybe_advance();
+        if let Some(new_consensus) = &info.header.newConsensus {
+            check(state.next_producers.is_none(), "Already in joint consensus")?;
+            let next_producers = Rc::new(ProducerSet::of_consensus(new_consensus));
+            // (C++ dereferences `producers->authState`.)
+            let auth_state = state
+                .producers
+                .auth_state()
+                .ok_or_else(|| Error::msg("Auth services not loaded"))?;
+            *next_producers.auth_state.borrow_mut() = Some(BlockAuthState::next(
+                &self.system_context,
+                &self.writer,
+                &auth_state,
+                &info.header,
+            )?);
+            state.next_producers = Some(next_producers);
+            state.state.next = Some(nt::PendingConsensus {
+                consensus: new_consensus.clone(),
+                blockNum: info.header.blockNum,
+            });
+            state.state_hash = consensus_state_hash(&state.state);
+        }
+        check(
+            state.state_hash == info.header.consensusState,
+            "consensus state does not match",
+        )?;
+        if state.state.next.is_some() {
+            state.pending_blocks.push(Xid {
+                id: info.blockId,
+                num: info.header.blockNum,
+            });
+        }
+        if let Some(start) = state.state.next.as_ref().map(|next| next.blockNum) {
+            if info.header.commitNum >= start {
+                let commit = light_verify(self, state, &info, block)?;
+                state.consensus_change_ready = true;
+                let change_row = nt::ConsensusChangeRow {
+                    start,
+                    commit,
+                    end: info.header.blockNum,
+                };
+                self.system_context.shared_database.kv_put_subjective(
+                    &self.writer,
+                    nt::ConsensusChangeRow::DB,
+                    &psio::to_key(&change_row.key()),
+                    &psio::to_pssz(&change_row),
+                )?;
+            }
+        }
+        state.prev_block_num = info.header.blockNum;
+        let block_num_key = psio::to_key(&info.header.blockNum);
+        let database = Database::new(self.system_context.shared_database.clone(), state.revision.clone());
+        let _session = database.start_write(self.writer.clone())?;
+        database.kv_put_raw(DbId::BlockLog, &block_num_key, &psio::to_pssz(&block.block))?;
+        if !block.signature.is_empty() {
+            database.kv_put_raw(DbId::BlockProof, &block_num_key, &psio::to_pssz(&block.signature))?;
+        }
+        if let Some(aux) = &block.auxConsensusData {
+            let row = nt::BlockDataRow {
+                blockId: info.blockId,
+                auxConsensusData: Some(aux.clone()),
+            };
+            self.system_context.shared_database.kv_put_subjective(
+                &self.writer,
+                nt::BlockDataRow::DB,
+                &psio::to_key(&row.key()),
+                &psio::to_pssz(&row),
+            )?;
+        }
+        state.revision = database.get_modified_revision()?;
+        Ok(())
+    }
+
+    /// Every `ConsensusChangeRow` this node has, by `start`.
+    fn consensus_changes(&self) -> Result<Vec<nt::ConsensusChangeRow>> {
+        let mut rows = Vec::new();
+        let mut bad = false;
+        self.system_context.shared_database.kv_scan_subjective(
+            &self.writer,
+            nt::ConsensusChangeRow::DB,
+            &psio::to_key(&nt::consensus_change_prefix()),
+            |_, value| match psio::from_pssz::<nt::ConsensusChangeRow>(value) {
+                Ok(row) => rows.push(row),
+                Err(_) => bad = true,
+            },
+        )?;
+        check(!bad, "ConsensusChangeRow has invalid format")?;
+        Ok(rows)
+    }
+
+    /// C++ `get_next_light_header_num`: the next block after `prev` whose
+    /// header a light validator needs: the start, the committed block or
+    /// the end of a consensus change.
+    pub fn get_next_light_header_num(&self, prev: BlockNum, snapshot_id: &Checksum256) -> Result<Option<BlockNum>> {
+        // If the snapshot is in joint consensus, send all the headers after
+        // the new producers were set.
+        {
+            let revision = self
+                .system_context
+                .shared_database
+                .get_revision(&self.writer, snapshot_id)?;
+            let status = self.get_status(revision)?;
+            if let Some(next) = &status.consensus.next {
+                if next.blockNum <= prev {
+                    return Ok(Some(prev + 1));
+                }
+            }
+        }
+        // (C++: `kvLessThanRaw` and `kvGreaterEqualRaw` at the key of
+        // `prev + 1`; the rows are few, so they are all read.)
+        let rows = self.consensus_changes()?;
+        if let Some(value) = rows.iter().rev().find(|row| row.start <= prev) {
+            if value.start > prev {
+                return Ok(Some(value.start));
+            }
+            if value.commit > prev {
+                return Ok(Some(value.commit));
+            }
+            if value.end > prev {
+                return Ok(Some(value.end));
+            }
+        }
+        if let Some(value) = rows.iter().find(|row| row.start > prev) {
+            return Ok(Some(value.start));
+        }
+        Ok(None)
+    }
+
+    /// C++ `start_snapshot`.
+    pub fn start_snapshot(&self, mut state: Box<LightHeaderState>, block_id: &Checksum256) -> SnapshotLoader {
+        if get_block_num(block_id) > state.prev_block_num {
+            state.maybe_advance();
+        }
+        SnapshotLoader::new(state, *block_id)
+    }
+
+    /// C++ `add_to_snapshot`.
+    pub fn add_to_snapshot<'a>(
+        &self,
+        loader: &mut SnapshotLoader,
+        db: u32,
+        low: Vec<u8>,
+        high: Vec<u8>,
+        rows: impl Iterator<Item = (&'a [u8], &'a [u8])>,
+    ) -> Result<()> {
+        loader.add(&self.system_context, &self.writer, db, low, high, rows)
+    }
+
+    /// The node's directory (`--database`, C++ `db_path`): where the node
+    /// keeps the files that are its own and not chain state (the config,
+    /// the secrets, the producer's consensus record). The store itself is
+    /// its `state` subdirectory (`SharedDatabaseImpl::open`); a temporary
+    /// database is a directory of its own.
+    pub fn database_directory(&self) -> std::path::PathBuf {
+        let store = self.system_context.shared_database.directory();
+        match (store.file_name(), store.parent()) {
+            (Some(name), Some(parent)) if name == "state" => parent.to_path_buf(),
+            _ => store,
+        }
+    }
+
+    /// The database's sync level (`database-sync`): what else the node
+    /// keeps in its directory is forced to the disk where the database is.
+    pub fn database_sync(&self) -> psinode_storage::Durability {
+        self.system_context.shared_database.sync()
+    }
+
+    /// C++ `ForkDb::chainId`: the id of the chain (the id of its first
+    /// block, `StatusRow::chainId`), or zero while this node has no block
+    /// of it. A node that started from a snapshot has it with the
+    /// snapshot's state.
+    pub fn chain_id(&self) -> Result<Checksum256> {
+        let head = self.head_state();
+        if *head.block_id() == Checksum256::default() {
+            return Ok(Checksum256::default());
+        }
+        if let Some(revision) = head.revision.clone() {
+            let db = Database::new(self.system_context.shared_database.clone(), revision);
+            let _session = db.start_read()?;
+            if let Some(status) = read_status(&db)? {
+                return Ok(status.chainId);
+            }
+        }
+        // (Only a chain that is not executed has no status row:
+        // `new_for_test`. Its first block is block 2.)
+        self.get_block_id(2)
+    }
+
+    /// C++ `ForkDb::verifySnapshotSignatures`: the signatures that come
+    /// with a snapshot, each one valid and by a producer of `producers`,
+    /// and together from at least the weak threshold of them.
+    ///
+    /// The threshold is a number of distinct producers, so they are
+    /// counted, not the signatures: one producer's signature repeated must
+    /// not verify a snapshot. No order is required. The list is the
+    /// `SnapshotRow` of the sender, which holds the signatures in the order
+    /// they arrived (`on_state_checksum`, `on_state_signature`), or in the
+    /// order of a snapshot file, where a producer can also appear twice
+    /// (`psibase create-snapshot -s`). `load-snapshot` counts the same way.
+    pub fn verify_snapshot_signatures(
+        &self,
+        producers: &ProducerSet,
+        hash: &StateChecksum,
+        signatures: &[StateSignature],
+    ) -> Result<()> {
+        let preimage = psibase::snapshot::StateSignatureInfo::new(hash);
+        let mut signers: Vec<AccountNumber> = Vec::with_capacity(signatures.len());
+        for sig in signatures {
+            if producers.get_index_with_claim(sig.account, &sig.claim).is_none() {
+                return Err(Error::msg(format!("Not a producer {}", sig.account)));
+            }
+            let auth_revision = producers
+                .auth_state()
+                .ok_or_else(|| Error::msg("Auth services not loaded"))?
+                .revision
+                .clone();
+            self.verify_revision(auth_revision, preimage.as_ref(), &sig.claim, &sig.rawData)?;
+            signers.push(sig.account);
+        }
+        signers.sort();
+        signers.dedup();
+        check(
+            signers.len() >= producers.weak_threshold(),
+            "Not enough signatures on snapshot",
+        )
+    }
+
+    /// C++ `apply_snapshot`.
+    ///
+    /// \post fork switch needed to execute any post-snapshot blocks
+    /// returns the id of the state for the snapshot, or `None` if the
+    /// snapshot was ignored.
+    pub fn apply_snapshot(
+        &mut self,
+        loader: SnapshotLoader,
+        hash: &StateChecksum,
+        signatures: &[StateSignature],
+    ) -> ForkResult<Option<Checksum256>> {
+        check(loader.complete(), "Incomplete snapshot")?;
+        let validator = loader
+            .validator
+            .as_ref()
+            .ok_or_else(|| Error::msg("the snapshot has no validator"))?;
+        // verify signatures
+        log::info!(target: "chain", "Verifying snapshot with producers: {}", validator.producers);
+        self.verify_snapshot_signatures(&validator.producers, hash, signatures)?;
+        // verify hash
+        let revision = loader.revision.clone();
+        let actual_hash = build_state_checksum(&self.system_context, &revision)?;
+        check(actual_hash == *hash, "State checksum does not match")?;
+        // Load state
+        let id = loader.block_id;
+        let inserted = !self.states.contains_key(&id);
+        if inserted {
+            let state = BlockHeaderState::from_snapshot(&self.system_context, &loader)?;
+            if id != *state.block_id() {
+                // (C++: the state is erased and then read for the message.)
+                return Err(Error::msg(format!(
+                    "Wrong id in snapshot: {} != {}",
+                    id_text(&id),
+                    id_text(state.block_id())
+                ))
+                .into());
+            }
+            if state.block_num() < self.commit_index {
+                return Ok(None);
+            }
+            self.states.insert(id, state);
+        } else {
+            let existing = self.states.get_mut(&id).expect("checked");
+            if existing.revision.is_some() {
+                // We've already executed the block. The snapshot isn't needed
+                return Ok(None);
+            } else if existing.invalid {
+                log::error!(target: "chain", "{}: Received verified snapshot for invalid block", block_text(&existing.info.header, &id));
+                return Err(ForkError::ConsensusFailure);
+            } else {
+                existing.revision = Some(revision.clone());
+            }
+        }
+        let (term, num) = {
+            let state = &self.states[&id];
+            (state.info.header.term, state.block_num())
+        };
+        self.current_term = self.current_term.max(term);
+        self.set_subtree(&id, "received snapshot")?;
+        let revision = {
+            let database = Database::new(self.system_context.shared_database.clone(), revision);
+            let session = database.start_write(self.writer.clone())?;
+            session.write_revision(&id)?
+        };
+        self.system_context
+            .shared_database
+            .set_head(&self.writer, revision.clone())?;
+        self.states.get_mut(&id).expect("inserted").revision = Some(revision);
+        self.head = id;
+        // Do not call commit(). It tries to step forward over blocks that
+        // we don't have.
+        self.commit_index = num;
+        self.by_blocknum_index.clear();
+        self.by_blocknum_index.insert(num, id);
+        self.block_id_cache.borrow_mut().clear();
+        // Record the snapshot
+        self.write_snapshot_row(&nt::SnapshotRow {
+            id,
+            state: Some(nt::SnapshotStateItem {
+                state: hash.clone(),
+                signatures: signatures.to_vec(),
+            }),
+            other: Vec::new(),
+        })?;
+        self.log_start = num;
+        let log_truncate_row = nt::LogTruncateRow { start: self.log_start };
+        self.system_context.shared_database.kv_put_subjective(
+            &self.writer,
+            nt::LogTruncateRow::DB,
+            &psio::to_key(&log_truncate_row.key()),
+            &psio::to_pssz(&log_truncate_row),
+        )?;
+        Ok(Some(id))
+    }
+
+    /// C++ `get_last_snapshot_id`: the newest block whose state checksum
+    /// this node has with a weak threshold of producer signatures; the zero
+    /// id if there is none.
+    pub fn get_last_snapshot_id(&self) -> Result<Checksum256> {
+        // (C++: `kvMaxRaw` then `kvLessThanRaw` over the snapshot rows.)
+        let mut rows: Vec<Vec<u8>> = Vec::new();
+        self.system_context.shared_database.kv_scan_subjective(
+            &self.writer,
+            nt::SnapshotRow::DB,
+            &psio::to_key(&nt::snapshot_prefix()),
+            |_, value| rows.push(value.to_vec()),
+        )?;
+        for bytes in rows.iter().rev() {
+            let Ok(value) = psio::from_pssz::<nt::SnapshotRow>(bytes) else {
+                return Err(Error::msg("SnapshotRow has invalid format"));
+            };
+            match &value.state {
+                Some(state) => {
+                    let revision = self
+                        .system_context
+                        .shared_database
+                        .get_revision(&self.writer, &value.id)?;
+                    let status = self.get_status(revision)?;
+                    let producers = ProducerSet::new(&status.consensus.current.data);
+                    if state.signatures.len() >= producers.weak_threshold() {
+                        return Ok(value.id);
+                    }
+                    log::debug!(target: "chain", "Snapshot {} cannot be sent because it does not have enough producer signatures {}/{}", id_text(&value.id), state.signatures.len(), producers.size());
+                }
+                None => {
+                    log::debug!(target: "chain", "Snapshot {} cannot be sent, because its checksum is not available", id_text(&value.id));
+                }
+            }
+        }
+        Ok(Checksum256::default())
+    }
+
+    /// C++ `send_snapshot`.
+    pub fn send_snapshot(&self, id: &Checksum256) -> Result<SnapshotSender> {
+        let revision = self
+            .system_context
+            .shared_database
+            .get_revision(&self.writer, id)?
+            .ok_or_else(|| Error::msg(format!("the state of snapshot {} is missing", id_text(id))))?;
+        Ok(SnapshotSender::new(&self.system_context, revision))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::KeyRanges;
+
+    fn k(text: &str) -> Vec<u8> {
+        text.as_bytes().to_vec()
+    }
+
+    #[test]
+    fn key_ranges_in_order() {
+        let mut r = KeyRanges::default();
+        assert!(!r.complete());
+        assert!(r.add(k(""), k("b")));
+        assert!(!r.complete());
+        assert!(r.add(k("b"), k("d")));
+        assert_eq!(r.ranges.len(), 1);
+        assert!(r.add(k("d"), k("")));
+        assert!(r.complete());
+        // anything more overlaps
+        assert!(!r.add(k("x"), k("y")));
+        assert!(!r.add(k(""), k("a")));
+    }
+
+    #[test]
+    fn key_ranges_out_of_order_and_overlaps() {
+        let mut r = KeyRanges::default();
+        assert!(r.add(k("d"), k("f")));
+        // overlaps on either side
+        assert!(!r.add(k("c"), k("e")));
+        assert!(!r.add(k("e"), k("g")));
+        assert!(!r.add(k("e"), k("")));
+        assert!(!r.add(k("a"), k("")));
+        // the same range again
+        assert!(!r.add(k("d"), k("f")));
+        // merge right
+        assert!(r.add(k("b"), k("d")));
+        assert_eq!(r.ranges.len(), 1);
+        assert_eq!(r.ranges[0].low, k("b"));
+        // a gap, then the last part
+        assert!(r.add(k("h"), k("")));
+        assert_eq!(r.ranges.len(), 2);
+        assert!(!r.complete());
+        assert!(r.add(k(""), k("b")));
+        assert_eq!(r.ranges.len(), 2);
+    }
+
+    /// As the C++ is written: a part that closes the gap between two
+    /// ranges leaves one range that ends at the *part's* end, not at the
+    /// right neighbour's, so the loader can never become complete after
+    /// it (the part after it "overlaps"). Parts arrive in order from a C++
+    /// sender, where this cannot happen.
+    #[test]
+    fn key_ranges_merge_both_as_in_the_cpp() {
+        let mut r = KeyRanges::default();
+        assert!(r.add(k(""), k("b")));
+        assert!(r.add(k("d"), k("")));
+        assert!(r.add(k("b"), k("d")));
+        assert_eq!(r.ranges.len(), 1);
+        assert_eq!(r.ranges[0].low, k(""));
+        assert_eq!(r.ranges[0].high, k("d"));
+        assert!(!r.complete());
+    }
+}

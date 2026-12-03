@@ -1,0 +1,605 @@
+//! The node's engines, its compiled modules, and the artifacts it keeps
+//! between runs.
+//!
+//! A port of `Runtimes` and `WasmCacheImpl`
+//! (`ExecutionContextWasmtime.cpp:98-506`), `vm::RefusedCode`
+//! (`VmEngine.hpp:36`) and the record format of `NativeAotCache`
+//! (`NativeAotCache.hpp:102`). None of this is consensus: which engine an
+//! instance comes from, what is cached and for how long are this node's
+//! tuning. What is consensus is that code is admitted
+//! (`psinode_admission`) under the chain's limits before it is compiled, and
+//! compiled with the costs admission computed. `ModuleCache::obtain` is the
+//! only place that compiles.
+//!
+//! Not ported here, because it is chain policy and belongs to
+//! `psinode-native` (`VmEngine.cpp`'s `WasmCache`): when code is compiled
+//! (speculative runs, producer deferral, compile threads, abandon, retry
+//! memory).
+
+use crate::config::{build_identity, EngineHandle, EngineOptions, DEFAULT_POOL_INSTANCES};
+use crate::error::CallError;
+use crate::host::Import;
+use crate::runtime::{CompileCancel, CompileError, Instance, InstanceLimits, Module, Runtime};
+use psinode_admission::{admit_with, FloatProfile, Refusal, Scope, VmOptions};
+use sha2::{Digest, Sha256};
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+fn profile_index(profile: FloatProfile) -> usize {
+    match profile {
+        FloatProfile::Strict => 0,
+        FloatProfile::Performance => 1,
+    }
+}
+
+/// The engines of one debugging mode (`Runtimes`): for each float profile
+/// one with an instance pool and one without, importing the same host
+/// functions. They run the same compiled code; an instance the pool cannot
+/// provide is created on the engine without one.
+pub struct Runtimes<T: 'static> {
+    pooled: [Runtime<T>; 2],
+    unpooled: [Runtime<T>; 2],
+    debug: bool,
+}
+
+impl<T: 'static> Runtimes<T> {
+    /// `pool_instances` is `pooledInstances()`: 256 unless the node is told
+    /// otherwise; zero turns the pool off.
+    pub fn new(
+        debug: bool,
+        pool_instances: u32,
+        imports: &[Import<T>],
+    ) -> Result<Runtimes<T>, String> {
+        let pooled = |profile| {
+            // The pool reserves address space for every slot up front. Where
+            // the system refuses that, instances are created one at a time
+            // (`pooledRuntime`).
+            match EngineHandle::new(EngineOptions::pooled(profile, debug, pool_instances)) {
+                Ok(handle) => Runtime::with_engine(handle, imports),
+                Err(_) => Runtime::new(EngineOptions::unpooled(profile, debug), imports),
+            }
+        };
+        let unpooled = |profile| Runtime::new(EngineOptions::unpooled(profile, debug), imports);
+        Ok(Runtimes {
+            pooled: [
+                pooled(FloatProfile::Strict)?,
+                pooled(FloatProfile::Performance)?,
+            ],
+            unpooled: [
+                unpooled(FloatProfile::Strict)?,
+                unpooled(FloatProfile::Performance)?,
+            ],
+            debug,
+        })
+    }
+
+    /// With the default pool.
+    pub fn with_defaults(debug: bool, imports: &[Import<T>]) -> Result<Runtimes<T>, String> {
+        Runtimes::new(debug, DEFAULT_POOL_INSTANCES, imports)
+    }
+
+    pub fn pooled(&self, profile: FloatProfile) -> &Runtime<T> {
+        &self.pooled[profile_index(profile)]
+    }
+
+    pub fn unpooled(&self, profile: FloatProfile) -> &Runtime<T> {
+        &self.unpooled[profile_index(profile)]
+    }
+
+    pub fn debug(&self) -> bool {
+        self.debug
+    }
+
+    /// One tick of every engine: each running store looks at its interrupt
+    /// flag once (see where the store's epoch callback is set). For a flag
+    /// that several instances share (`Instance::set_interrupt_flag`).
+    pub fn tick(&self) {
+        for runtime in self.pooled.iter().chain(self.unpooled.iter()) {
+            runtime.engine().engine.increment_epoch();
+        }
+    }
+}
+
+/// What a compiled module is cached under (`WasmCacheImpl::Key`): code under
+/// different limits or versions compiles differently from the same bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CodeKey {
+    pub code_hash: [u8; 32],
+    /// Every member of `VMOptions`, in the order of the C++ struct.
+    options: Vec<u32>,
+    pub vm_version: u8,
+}
+
+impl CodeKey {
+    pub fn new(code_hash: [u8; 32], options: &VmOptions, vm_version: u8) -> CodeKey {
+        CodeKey {
+            code_hash,
+            options: VmOptions::MEMBERS
+                .iter()
+                .map(|m| (m.get)(options))
+                .collect(),
+            vm_version,
+        }
+    }
+}
+
+/// A compiled module and the engine it belongs to (`WasmCacheImpl::Compiled`).
+#[derive(Clone)]
+pub struct Compiled {
+    pub module: Module,
+    /// The module belongs to the engine without an instance pool, because
+    /// it does not fit a pool slot at all. The pool's slot size is this
+    /// node's tuning and never decides whether a service can run
+    /// (gofractally/psibase#2272).
+    pub poolless: bool,
+}
+
+/// Why [`ModuleCache::obtain`] produced no module.
+#[derive(Debug)]
+pub enum ObtainError<E> {
+    /// The code version names no float profile this node knows.
+    UnsupportedVersion,
+    /// The caller could not supply the code.
+    Code(E),
+    /// Admission refuses the code under these limits.
+    Refused(Refusal),
+    /// The compiler refuses what admission admitted, or the compile was
+    /// cancelled.
+    Compile(CompileError),
+}
+
+impl<E: std::fmt::Display> std::fmt::Display for ObtainError<E> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ObtainError::UnsupportedVersion => f.write_str("vmVersion is not supported"),
+            ObtainError::Code(e) => e.fmt(f),
+            ObtainError::Refused(e) => e.fmt(f),
+            ObtainError::Compile(e) => e.fmt(f),
+        }
+    }
+}
+
+/// `WasmCacheStats`, the part this cache counts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CacheStats {
+    pub compiled: u64,
+    pub loaded: u64,
+    pub discarded: u64,
+    pub compiled_poolless: u64,
+    pub loaded_poolless: u64,
+}
+
+struct Entry {
+    key: CodeKey,
+    module: Module,
+    poolless: bool,
+    /// The module loaded into the engine without an instance pool, once an
+    /// instance of it could not be taken from the pool.
+    unpooled: Option<Module>,
+}
+
+#[derive(Default)]
+struct Inner {
+    /// Most recently used last.
+    entries: VecDeque<Entry>,
+    /// `vm::RefusedCode`: bounded, oldest first out.
+    refused: VecDeque<CodeKey>,
+}
+
+const MAX_REFUSED: usize = 1024;
+
+impl Inner {
+    fn position(&self, key: &CodeKey) -> Option<usize> {
+        self.entries.iter().position(|e| &e.key == key)
+    }
+
+    fn record_refused(&mut self, key: &CodeKey) {
+        if self.refused.contains(key) {
+            return;
+        }
+        self.refused.push_back(key.clone());
+        if self.refused.len() > MAX_REFUSED {
+            self.refused.pop_front();
+        }
+    }
+}
+
+/// Compiled modules, most recently used last, at most `capacity` of them
+/// (the node uses 128, `programs/psinode/main.cpp:1619`). A module is
+/// shared: entries are copied out, not checked out.
+///
+/// One thread's (plan T32): its map is behind a `RefCell`, not a mutex
+/// (it was one, taken once per instantiation: 7.7 times per HTTP request).
+/// What threads share of compiled modules is the modules themselves
+/// (`psinode-native`'s `vm_engine::loaded`).
+pub struct ModuleCache<'r, T: 'static> {
+    runtimes: &'r Runtimes<T>,
+    capacity: usize,
+    inner: std::cell::RefCell<Inner>,
+    artifacts: Option<ArtifactCache>,
+    compiled: AtomicU64,
+    loaded: AtomicU64,
+    compiled_poolless: AtomicU64,
+    loaded_poolless: AtomicU64,
+}
+
+impl<'r, T: 'static> ModuleCache<'r, T> {
+    pub fn new(
+        runtimes: &'r Runtimes<T>,
+        capacity: usize,
+        artifacts: Option<ArtifactCache>,
+    ) -> ModuleCache<'r, T> {
+        ModuleCache {
+            runtimes,
+            capacity,
+            inner: std::cell::RefCell::new(Inner::default()),
+            artifacts,
+            compiled: AtomicU64::new(0),
+            loaded: AtomicU64::new(0),
+            compiled_poolless: AtomicU64::new(0),
+            loaded_poolless: AtomicU64::new(0),
+        }
+    }
+
+    pub fn runtimes(&self) -> &'r Runtimes<T> {
+        self.runtimes
+    }
+
+    fn lock(&self) -> std::cell::RefMut<'_, Inner> {
+        self.inner.borrow_mut()
+    }
+
+    /// The cached module, which becomes the most recently used.
+    pub fn get(&self, key: &CodeKey) -> Option<Compiled> {
+        let mut inner = self.lock();
+        let at = inner.position(key)?;
+        let entry = inner.entries.remove(at)?;
+        let compiled = Compiled {
+            module: entry.module.clone(),
+            poolless: entry.poolless,
+        };
+        inner.entries.push_back(entry);
+        Some(compiled)
+    }
+
+    pub fn contains(&self, key: &CodeKey) -> bool {
+        self.lock().position(key).is_some()
+    }
+
+    /// Whether a compile of this code has ended without a module, and none
+    /// has been made since (`vm::Cache::refused`).
+    pub fn refused(&self, key: &CodeKey) -> bool {
+        self.lock().refused.contains(key)
+    }
+
+    pub fn record_refused(&self, key: &CodeKey) {
+        self.lock().record_refused(key);
+    }
+
+    pub fn add(&self, key: &CodeKey, compiled: &Compiled) {
+        let mut inner = self.lock();
+        inner.refused.retain(|k| k != key);
+        if inner.position(key).is_some() {
+            return;
+        }
+        inner.entries.push_back(Entry {
+            key: key.clone(),
+            module: compiled.module.clone(),
+            poolless: compiled.poolless,
+            unpooled: None,
+        });
+        while inner.entries.len() > self.capacity {
+            inner.entries.pop_front();
+        }
+    }
+
+    pub fn stats(&self) -> CacheStats {
+        CacheStats {
+            compiled: self.compiled.load(Ordering::Relaxed),
+            loaded: self.loaded.load(Ordering::Relaxed),
+            discarded: self.artifacts.as_ref().map_or(0, |a| a.discarded()),
+            compiled_poolless: self.compiled_poolless.load(Ordering::Relaxed),
+            loaded_poolless: self.loaded_poolless.load(Ordering::Relaxed),
+        }
+    }
+
+    /// The module for code that is not in memory: from the artifact store,
+    /// or admitted and compiled now and stored (`WasmCacheImpl::obtain`).
+    /// `code` is called, for the wasm, only if it has to be compiled.
+    /// `scope` is the admission rule: the C++ node uses `Scope::Local` here
+    /// (`admitNativeWasm(..., true)`), because chain code reached this point
+    /// through the chain's own rule when it was stored and what this must
+    /// also let through is the code of node-local services.
+    ///
+    /// Called on the thread that needs the module, with no lock held: two
+    /// threads that need the same new module both compile it. Does not add
+    /// the module to the cache; the caller does ([`ModuleCache::add`]), as
+    /// in the C++.
+    pub fn obtain<E>(
+        &self,
+        key: &CodeKey,
+        options: &VmOptions,
+        scope: Scope,
+        code: impl FnOnce() -> Result<Vec<u8>, E>,
+        cancel: Option<&CompileCancel>,
+    ) -> Result<Compiled, ObtainError<E>> {
+        let Some(profile) = FloatProfile::of_vm_version(key.vm_version) else {
+            return Err(ObtainError::UnsupportedVersion);
+        };
+        let pooled = self.runtimes.pooled(profile).engine();
+        let unpooled = self.runtimes.unpooled(profile).engine();
+        let artifact_key = artifact_key(key, pooled.options());
+        if let Some(artifacts) = &self.artifacts {
+            if let Some(stored) = artifacts.load(&artifact_key) {
+                // An artifact stored under this key was admitted and
+                // compiled from this exact service under these exact limits
+                // by this build, and the store returns it only if it is
+                // what was stored.
+                // SAFETY: `ArtifactCache::load` verified the record's digest
+                // and key; see its documentation for what that does and
+                // does not protect against.
+                let loaded = match unsafe { pooled.load(&stored) } {
+                    Ok(module) => Some(Compiled {
+                        module,
+                        poolless: false,
+                    }),
+                    // SAFETY: as above.
+                    Err(e) if e.exceeds_pool() => {
+                        unsafe { unpooled.load(&stored) }
+                            .ok()
+                            .map(|module| Compiled {
+                                module,
+                                poolless: true,
+                            })
+                    }
+                    // Intact, but this engine will not take it: compile again.
+                    Err(_) => None,
+                };
+                if let Some(module) = loaded {
+                    self.loaded.fetch_add(1, Ordering::Relaxed);
+                    if module.poolless {
+                        self.loaded_poolless.fetch_add(1, Ordering::Relaxed);
+                    }
+                    return Ok(module);
+                }
+            }
+        }
+        let wasm = code().map_err(ObtainError::Code)?;
+        // `code` may have waited for a compile of this module on another
+        // thread.
+        if let Some(ready) = self.get(key) {
+            return Ok(ready);
+        }
+        // Admission is the chain's rule, applied again: the limits may have
+        // changed since the code was stored.
+        let admitted =
+            admit_with(&wasm, options, key.vm_version, scope).map_err(ObtainError::Refused)?;
+        let result = match pooled.compile_metered(&wasm, &admitted.costs, cancel) {
+            Ok(module) => Compiled {
+                module,
+                poolless: false,
+            },
+            Err(e) if e.exceeds_pool() => Compiled {
+                module: unpooled
+                    .compile_metered(&wasm, &admitted.costs, cancel)
+                    .map_err(ObtainError::Compile)?,
+                poolless: true,
+            },
+            Err(e) => return Err(ObtainError::Compile(e)),
+        };
+        self.compiled.fetch_add(1, Ordering::Relaxed);
+        if result.poolless {
+            self.compiled_poolless.fetch_add(1, Ordering::Relaxed);
+        }
+        if let Some(artifacts) = &self.artifacts {
+            if let Ok(artifact) = result.module.serialize() {
+                artifacts.store(&artifact_key, &artifact);
+            }
+        }
+        Ok(result)
+    }
+
+    /// The module as the engine without an instance pool holds it
+    /// (`WasmCacheImpl::unpooled`).
+    fn unpooled(&self, key: &CodeKey, profile: FloatProfile, module: &Module) -> Option<Module> {
+        {
+            let inner = self.lock();
+            if let Some(module) = inner
+                .position(key)
+                .and_then(|at| inner.entries[at].unpooled.as_ref())
+            {
+                return Some(module.clone());
+            }
+        }
+        let artifact = module.serialize().ok()?;
+        // SAFETY: the bytes were produced by `serialize` on the line above,
+        // by an engine of the same build and options apart from the pool.
+        let loaded = unsafe { self.runtimes.unpooled(profile).engine().load(&artifact) }.ok()?;
+        let mut inner = self.lock();
+        if let Some(at) = inner.position(key) {
+            if inner.entries[at].unpooled.is_none() {
+                inner.entries[at].unpooled = Some(loaded.clone());
+            }
+        }
+        Some(loaded)
+    }
+
+    /// Creates the instance of a service (`ExecutionContextImpl::init`, up
+    /// to where the instance exists): from the pool, or, if no slot is free
+    /// or the module does not fit one, from the engine without a pool, which
+    /// creates the same instance or reports why none can be created. `host`
+    /// makes the object the store holds; it is called once for each attempt.
+    pub fn instantiate(
+        &self,
+        key: &CodeKey,
+        compiled: &Compiled,
+        host: impl Fn() -> T,
+        limits: InstanceLimits,
+    ) -> Result<Instance<T>, CallError> {
+        let Some(profile) = FloatProfile::of_vm_version(key.vm_version) else {
+            return Err(CallError::Engine("vmVersion is not supported".into()));
+        };
+        if compiled.poolless {
+            return self
+                .runtimes
+                .unpooled(profile)
+                .instantiate(&compiled.module, host(), limits);
+        }
+        match self
+            .runtimes
+            .pooled(profile)
+            .instantiate(&compiled.module, host(), limits)
+        {
+            Err(CallError::Instantiation(message)) => {
+                let Some(module) = self.unpooled(key, profile, &compiled.module) else {
+                    return Err(CallError::Instantiation(message));
+                };
+                self.runtimes
+                    .unpooled(profile)
+                    .instantiate(&module, host(), limits)
+            }
+            other => other,
+        }
+    }
+}
+
+/// The key of a stored artifact: everything that determines the compiled
+/// code (`WasmCacheImpl::artifactKey`): the service, the chain limits it was
+/// admitted and metered under, the engine's proposal set and float profile,
+/// the debugging options, and the build. The digest starts from a tag of
+/// this implementation, and the build identity names it too: an artifact of
+/// the C++ node is never found under a key of this one.
+pub fn artifact_key(key: &CodeKey, options: &EngineOptions) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    let mut field = |bytes: &[u8]| {
+        hash.update((bytes.len() as u64).to_le_bytes());
+        hash.update(bytes);
+    };
+    field(b"psinode-rs-wasmtime-artifact-v1");
+    field(&key.code_hash);
+    for option in &key.options {
+        field(&option.to_le_bytes());
+    }
+    field(&[key.vm_version]);
+    field(&EngineOptions::FEATURE_BITS.to_le_bytes());
+    field(&[profile_index(options.profile) as u8]);
+    // backtrace_details and debug_info: both follow service debugging.
+    field(&[u8::from(options.debug), u8::from(options.debug)]);
+    field(build_identity().as_bytes());
+    hash.finalize().into()
+}
+
+/// Where artifact records are kept (`NativeArtifactStore`). The C++ node
+/// keeps them in a root of its database or in a directory
+/// (`PSIBASE_NATIVE_AOT_CACHE`); the node supplies its own.
+pub trait ArtifactStore: Send + Sync {
+    fn read(&self, key: &[u8; 32]) -> Option<Vec<u8>>;
+    fn write(&self, key: &[u8; 32], record: &[u8]);
+    fn erase(&self, key: &[u8; 32]);
+}
+
+/// Compiled modules kept between runs: native code the engine executes as it
+/// is, so only verified content is returned (`NativeAotCache`). A record is
+///
+/// ```text
+/// artifact || key || SHA-256(artifact || key)
+/// ```
+///
+/// and `load` returns the artifact only if the digest matches and the key is
+/// the one asked for. Anything else is erased and counted, and the caller
+/// compiles again. The digest detects damage; it is not a signature, so the
+/// store must be writable only by the user the node runs as.
+pub struct ArtifactCache {
+    store: Box<dyn ArtifactStore>,
+    discarded: AtomicU64,
+}
+
+impl ArtifactCache {
+    /// `NativeAotCache::maxArtifactSize`.
+    pub const MAX_ARTIFACT_SIZE: usize = 256 * 1024 * 1024;
+
+    pub fn new(store: Box<dyn ArtifactStore>) -> ArtifactCache {
+        ArtifactCache {
+            store,
+            discarded: AtomicU64::new(0),
+        }
+    }
+
+    /// Records under `directory`, one file each.
+    pub fn in_directory(directory: impl Into<PathBuf>) -> ArtifactCache {
+        ArtifactCache::new(Box::new(DirectoryStore {
+            directory: directory.into(),
+        }))
+    }
+
+    pub fn load(&self, key: &[u8; 32]) -> Option<Vec<u8>> {
+        let mut record = self.store.read(key)?;
+        let intact = record.len() >= 64 && {
+            let (body, digest) = record.split_at(record.len() - 32);
+            body[body.len() - 32..] == key[..] && Sha256::digest(body)[..] == digest[..]
+        };
+        if !intact {
+            self.store.erase(key);
+            self.discarded.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+        record.truncate(record.len() - 64);
+        Some(record)
+    }
+
+    pub fn store(&self, key: &[u8; 32], artifact: &[u8]) {
+        if artifact.len() > Self::MAX_ARTIFACT_SIZE {
+            return;
+        }
+        let mut record = Vec::with_capacity(artifact.len() + 64);
+        record.extend_from_slice(artifact);
+        record.extend_from_slice(key);
+        let digest = Sha256::digest(&record);
+        record.extend_from_slice(&digest);
+        self.store.write(key, &record);
+    }
+
+    pub fn remove(&self, key: &[u8; 32]) {
+        self.store.erase(key);
+    }
+
+    /// Records `load` found damaged and erased.
+    pub fn discarded(&self) -> u64 {
+        self.discarded.load(Ordering::Relaxed)
+    }
+}
+
+struct DirectoryStore {
+    directory: PathBuf,
+}
+
+impl DirectoryStore {
+    fn path(&self, key: &[u8; 32]) -> PathBuf {
+        let name: String = key.iter().map(|b| format!("{b:02x}")).collect();
+        self.directory.join(name)
+    }
+}
+
+impl ArtifactStore for DirectoryStore {
+    fn read(&self, key: &[u8; 32]) -> Option<Vec<u8>> {
+        std::fs::read(self.path(key)).ok()
+    }
+
+    fn write(&self, key: &[u8; 32], record: &[u8]) {
+        // Written beside its place and moved there, so that a reader never
+        // sees part of a record. A failure only means compiling again.
+        let path = self.path(key);
+        let temporary = path.with_extension(format!("tmp{}", std::process::id()));
+        if std::fs::create_dir_all(&self.directory).is_ok()
+            && std::fs::write(&temporary, record).is_ok()
+            && std::fs::rename(&temporary, &path).is_err()
+        {
+            let _ = std::fs::remove_file(&temporary);
+        }
+    }
+
+    fn erase(&self, key: &[u8; 32]) {
+        let _ = std::fs::remove_file(self.path(key));
+    }
+}

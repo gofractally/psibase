@@ -1,0 +1,18 @@
+### pool | --pool 4 --set max_table_elements=100000 | big-table.wat | call:size
+admit accept functions=1 costs=cce586e3a852eac1
+compile error	module table does not fit in pooling allocator requirements: table index 0 has a minimum element size of 70000 which exceeds the limit of 65536
+### pool | --set max_table_elements=100000 | big-table.wat | call:size
+admit accept functions=1 costs=cce586e3a852eac1
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:size -> ok i32:70000
+state console= retval= calls=0
+### pool | --pool 1 | traps.wat | call:unreachable call:count
+admit accept functions=21 costs=6a54882583e555d5
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:unreachable -> trap:unreachable	wasm trap: wasm `unreachable` instruction executed
+call:count -> ok i32:1
+state console= retval= calls=0

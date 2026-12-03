@@ -1,0 +1,411 @@
+//! The node object (C++ `node.hpp`: `Link`, `Routing`, `Consensus` and the
+//! chain in one object) and the receive path of `routing_base.hpp`.
+//!
+//! The node is a synchronous state machine. It is told what happened
+//! ([`Node::connect`], [`Node::recv`], [`Node::on_sent`],
+//! [`Node::disconnect`]) and it queues what is to be done on the link in
+//! [`Node::actions`]: frames to send and peers to close. Whoever drives it
+//! (the event loop in `run.rs`, a test) drains the queue after every call.
+//! That is the C++ model too: everything runs on the chain thread, sends
+//! are queued per socket, and a handler runs to completion.
+//!
+//! **Single thread.** The node, the fork database and everything below are
+//! `Rc` / `RefCell`: one thread executes blocks and handles every peer
+//! message, and while a block executes nothing else is handled.
+
+use crate::bft::BftState;
+use crate::blocknet::{PeerConnection, ProducerState};
+use crate::cft::CftState;
+use crate::shortest_path_routing::RoutingState;
+use psibase::{AccountNumber, Checksum256, Claim, TermNum};
+use psinode_native::fork_db::{ForkDb, ForkError, ForkResult, ProducerSet};
+use psinode_native::Error;
+use psinode_net::{Message, NeedsSignature, PeerId, SignedMessage};
+use std::collections::VecDeque;
+use std::rc::Rc;
+
+/// What the node wants done on the link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    /// Queue a framed message for a peer. `notify`: call
+    /// [`Node::on_sent`] when it has been written (the C++ `send_handler`).
+    Send {
+        peer: PeerId,
+        frame: Vec<u8>,
+        notify: bool,
+    },
+    /// C++ `peers().disconnect(peer)`: close the connection (close code
+    /// `error`).
+    Disconnect { peer: PeerId },
+}
+
+/// Counters for the status report.
+#[derive(Debug, Default, Clone)]
+pub struct Stats {
+    pub messages_received: u64,
+    pub messages_sent: u64,
+    pub blocks_received: u64,
+    pub blocks_sent: u64,
+    pub envelopes_forwarded: u64,
+    pub signed_verified: u64,
+    pub signed_dropped: u64,
+    pub state_checksums_received: u64,
+    pub state_checksums_rebroadcast: u64,
+    pub peers_disconnected_for_error: u64,
+    pub last_peer_error: Option<String>,
+}
+
+pub struct Node {
+    /// C++ `chain()`.
+    pub chain: ForkDb,
+    pub actions: VecDeque<Action>,
+    /// The peers the link has told us about and that we have not closed.
+    pub(crate) connected: Vec<PeerId>,
+
+    // shortest_path_routing
+    pub routing: RoutingState,
+
+    // blocknet
+    /// C++ `blocknet::self`: this node's producer name (`--producer`); the
+    /// null account for a node that does not produce or vote.
+    pub self_: AccountNumber,
+    pub active_producers: [Option<Rc<ProducerSet>>; 2],
+    pub current_term: TermNum,
+    pub state: ProducerState,
+    pub peers: Vec<PeerConnection>,
+
+    pub cft: CftState,
+    pub bft: BftState,
+
+    pub stats: Stats,
+
+    /// T26: what the snapshot states of the connections own (snapshot.rs).
+    pub snapshot: crate::snapshot::SnapshotStates,
+
+    /// T23: the producer's state (producer.rs).
+    pub production: crate::producer::ProductionState,
+    /// T23: a consensus failure where no result reaches the loop.
+    pub(crate) production_failure: bool,
+}
+
+/// C++ `ProducerSet::operator==` (defaulted): the algorithm, the producers
+/// and the *identity* of the auth state.
+pub(crate) fn producer_set_eq(a: &ProducerSet, b: &ProducerSet) -> bool {
+    a.algorithm == b.algorithm
+        && a.active_producers == b.active_producers
+        && match (&*a.auth_state.borrow(), &*b.auth_state.borrow()) {
+            (None, None) => true,
+            (Some(x), Some(y)) => Rc::ptr_eq(x, y),
+            _ => false,
+        }
+}
+
+/// `shared_ptr` identity of two optional producer sets.
+pub(crate) fn same_ptr(a: &Option<Rc<ProducerSet>>, b: &Option<Rc<ProducerSet>>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => Rc::ptr_eq(x, y),
+        _ => false,
+    }
+}
+
+pub(crate) fn other(text: impl Into<String>) -> ForkError {
+    ForkError::Other(Error::msg(text))
+}
+
+pub(crate) fn hex(id: &Checksum256) -> String {
+    psio::hex::to_hex(id)
+}
+
+impl Node {
+    /// C++ `node(ctx, system, prover)` then `set_producer_id` and
+    /// `load_producers` (`main.cpp:1948-1959`).
+    pub fn new(chain: ForkDb) -> ForkResult<Node> {
+        let mut node = Node::unloaded(chain);
+        node.load_producers()?;
+        Ok(node)
+    }
+
+    /// A node that is started as producer `producer`, as `new_producer`
+    /// starts it, without keys or the producer socket (the tests of the
+    /// consensus record: the name a node is started with is not a name it
+    /// is given while it runs). `configure` runs before the name is given,
+    /// as `main` handles its options first.
+    pub fn new_as(chain: ForkDb, producer: psibase::AccountNumber, configure: impl FnOnce(&mut Node)) -> ForkResult<Node> {
+        let mut node = Node::unloaded(chain);
+        configure(&mut node);
+        node.set_producer_id(producer)?;
+        node.load_producers()?;
+        Ok(node)
+    }
+
+    /// The node before `load_producers` (T23: a producer is given its keys
+    /// and its name first, `main.cpp:1949-1959`; see
+    /// `producer.rs`, `Node::new_producer`).
+    pub(crate) fn unloaded(chain: ForkDb) -> Node {
+        Node {
+            chain,
+            actions: VecDeque::new(),
+            connected: Vec::new(),
+            routing: RoutingState::new(),
+            self_: AccountNumber::default(),
+            active_producers: [None, None],
+            current_term: 0,
+            state: ProducerState::Unknown,
+            peers: Vec::new(),
+            cft: CftState::default(),
+            bft: BftState::default(),
+            stats: Stats::default(),
+            snapshot: Default::default(),
+            production: Default::default(),
+            production_failure: false,
+        }
+    }
+
+    // ---- routing_base.hpp: sending ----
+
+    /// C++ `routing_base::async_send(id, msg)`.
+    pub(crate) fn async_send(&mut self, peer: PeerId, message: &Message) {
+        self.send_message(peer, message, false);
+    }
+
+    /// C++ `async_send(id, msg, send_handler(connection))`.
+    pub(crate) fn async_send_notify(&mut self, peer: PeerId, message: &Message) {
+        self.send_message(peer, message, true);
+    }
+
+    fn send_message(&mut self, peer: PeerId, message: &Message, notify: bool) {
+        if log::log_enabled!(target: "p2p", log::Level::Debug) {
+            log::debug!(target: "p2p", "[peer {peer}] Sending message: {}", message.to_log_string());
+        }
+        self.stats.messages_sent += 1;
+        self.actions.push_back(Action::Send {
+            peer,
+            frame: message.encode(),
+            notify,
+        });
+    }
+
+    /// A message that was serialized earlier (a deferred message).
+    pub(crate) fn async_send_frame(&mut self, peer: PeerId, frame: Vec<u8>) {
+        if log::log_enabled!(target: "p2p", log::Level::Debug) {
+            log::debug!(target: "p2p", "[peer {peer}] Sending message: {}", psinode_net::message_to_string(&frame));
+        }
+        self.stats.messages_sent += 1;
+        self.actions.push_back(Action::Send {
+            peer,
+            frame,
+            notify: false,
+        });
+    }
+
+    /// C++ `peers().disconnect(peer)`: the routing and consensus layers
+    /// forget the peer at once, then the connection is closed.
+    pub(crate) fn disconnect_peer(&mut self, peer: PeerId) {
+        if let Some(pos) = self.connected.iter().position(|p| *p == peer) {
+            self.connected.remove(pos);
+            self.routing_disconnect(peer);
+            self.actions.push_back(Action::Disconnect { peer });
+        }
+    }
+
+    // ---- what the link tells the node ----
+
+    /// C++ `peer_manager::add_connection` → `network().connect(id)`. The
+    /// `InitMessage` has been queued by the link already
+    /// (`psinode_net::RoutingBase`).
+    pub fn connect(&mut self, peer: PeerId) -> ForkResult<()> {
+        self.connected.push(peer);
+        match self.routing_connect(peer) {
+            Err(ForkError::Other(e)) => {
+                log::warn!(target: "p2p", "[peer {peer}] {e}");
+                self.disconnect_peer(peer);
+                Ok(())
+            }
+            other => other,
+        }
+    }
+
+    /// The link lost or closed the connection (C++ `async_recv` with an
+    /// error → `disconnect(id)`).
+    pub fn disconnect(&mut self, peer: PeerId) {
+        if let Some(pos) = self.connected.iter().position(|p| *p == peer) {
+            self.connected.remove(pos);
+            self.routing_disconnect(peer);
+        }
+    }
+
+    /// C++ `routing_base::recv` for a decoded message: `try_recv_impl`. An
+    /// error is logged and the peer disconnected; only a consensus failure
+    /// comes back.
+    pub fn recv(&mut self, peer: PeerId, message: Message) -> ForkResult<()> {
+        if !self.connected.contains(&peer) {
+            // C++: `if (!c->closed) network().recv(...)`
+            return Ok(());
+        }
+        self.stats.messages_received += 1;
+        match self.dispatch(peer, message) {
+            Err(ForkError::Other(e)) => {
+                log::warn!(target: "p2p", "[peer {peer}] {e}");
+                self.stats.peers_disconnected_for_error += 1;
+                self.stats.last_peer_error = Some(e.to_string());
+                self.disconnect_peer(peer);
+                Ok(())
+            }
+            other => other,
+        }
+    }
+
+    /// A raw frame, as it is inside a routing envelope (C++
+    /// `routing_base::recv(peer, std::vector<char>&&)`).
+    pub(crate) fn recv_frame(&mut self, peer: PeerId, frame: &[u8]) -> ForkResult<()> {
+        if frame.is_empty() {
+            log::warn!(target: "p2p", "[peer {peer}] Invalid message");
+            self.disconnect_peer(peer);
+            return Ok(());
+        }
+        match psinode_net::decode_native(frame) {
+            Ok(Some(message)) => {
+                if log::log_enabled!(target: "p2p", log::Level::Debug) {
+                    log::debug!(target: "p2p", "[peer {peer}] Received message: {}", message.to_log_string());
+                }
+                self.dispatch(peer, message)
+            }
+            Ok(None) => Ok(()),
+            Err(e) => Err(other(e.to_string())),
+        }
+    }
+
+    fn dispatch(&mut self, peer: PeerId, message: Message) -> ForkResult<()> {
+        match message {
+            // routing_base (the link consumes it; a mock link may pass it on)
+            Message::Init(init) => {
+                if init.version != psinode_net::PROTOCOL_VERSION {
+                    self.disconnect_peer(peer);
+                }
+                Ok(())
+            }
+            // shortest_path_routing
+            Message::RouteUpdate(msg) => self.recv_route_update(peer, &msg),
+            Message::RouteSeqnoRequest(msg) => self.recv_route_seqno_request(peer, &msg),
+            Message::RequestRoutes(_) => {
+                self.send_routes(peer);
+                Ok(())
+            }
+            Message::RoutingEnvelope(msg) => self.recv_routing_envelope(peer, msg),
+            // blocknet
+            Message::Hello(msg) => self.recv_hello(peer, &msg),
+            Message::Block(msg) => self.recv_block(peer, &msg),
+            Message::StateChecksum(msg) => self.recv_state_checksum(peer, &msg),
+            Message::BlockHeader(msg) => self.recv_block_header(peer, &msg),
+            Message::SnapshotPart(msg) => self.recv_snapshot_part(peer, &msg),
+            Message::SnapshotVerify(msg) => self.recv_snapshot_verify(peer, &msg),
+            // cft
+            Message::Confirm(msg) => {
+                if self.verify_signature(peer, &msg, None) {
+                    let data = msg.unpack().map_err(|e| other(e.to_string()))?;
+                    self.recv_confirm(peer, &data)?;
+                }
+                Ok(())
+            }
+            Message::RequestVoteRequest(msg) => {
+                if self.verify_signature(peer, &msg, None) {
+                    let data = msg.unpack().map_err(|e| other(e.to_string()))?;
+                    self.recv_request_vote_request(peer, &data)?;
+                }
+                Ok(())
+            }
+            Message::RequestVoteResponse(msg) => {
+                if self.verify_signature(peer, &msg, None) {
+                    let data = msg.unpack().map_err(|e| other(e.to_string()))?;
+                    self.recv_request_vote_response(peer, &data)?;
+                }
+                Ok(())
+            }
+            // bft
+            Message::Prepare(msg) => {
+                let data = msg.unpack().map_err(|e| other(e.to_string()))?;
+                if self.verify_signature(peer, &msg, Some((data.block_id, data.producer))) {
+                    self.recv_prepare(peer, &msg, &data)?;
+                }
+                Ok(())
+            }
+            Message::Commit(msg) => {
+                let data = msg.unpack().map_err(|e| other(e.to_string()))?;
+                if self.verify_signature(peer, &msg, Some((data.block_id, data.producer))) {
+                    self.recv_commit(peer, &msg, &data)?;
+                }
+                Ok(())
+            }
+            Message::ViewChange(msg) => {
+                if self.verify_signature(peer, &msg, None) {
+                    let data = msg.unpack().map_err(|e| other(e.to_string()))?;
+                    self.recv_view_change(peer, &msg, &data)?;
+                }
+                Ok(())
+            }
+            Message::RequestView(_) => {
+                self.send_all_view_changes(peer);
+                Ok(())
+            }
+            Message::WasmProducer(msg) => {
+                if self.verify_signature(peer, &msg, None) {
+                    // T23. C++ `blocknet::recv(WasmProducerMessage)` hands
+                    // the data to the `x-http` service on the producer
+                    // socket. A node without local services has nobody to
+                    // give it to.
+                    let data = msg.unpack().map_err(|e| other(e.to_string()))?;
+                    self.recv_wasm_producer(&data);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// C++ `routing_base::verify_signature` as `recv(SignedMessage<T>)`
+    /// uses it: a message whose signature does not verify is dropped
+    /// without disconnecting, because this node may be ahead of or behind
+    /// its origin. `block`: the block the message is about, for messages
+    /// that have a `block_id` (they are verified against that block's auth
+    /// state); the others are verified against the head's.
+    pub(crate) fn verify_signature<T: NeedsSignature>(
+        &mut self,
+        peer: PeerId,
+        msg: &SignedMessage<T>,
+        block: Option<(Checksum256, AccountNumber)>,
+    ) -> bool {
+        match self.check_signature(msg, block) {
+            Ok(()) => {
+                self.stats.signed_verified += 1;
+                true
+            }
+            Err(e) => {
+                self.stats.signed_dropped += 1;
+                log::debug!(target: "p2p", "[peer {peer}] Message dropped: {e}");
+                false
+            }
+        }
+    }
+
+    pub(crate) fn check_signature<T: NeedsSignature>(
+        &self,
+        msg: &SignedMessage<T>,
+        block: Option<(Checksum256, AccountNumber)>,
+    ) -> Result<(), Error> {
+        let raw = msg.signed_bytes();
+        let claim: Claim = signer_of(msg)?;
+        match block {
+            Some((block_id, producer)) => {
+                self.chain
+                    .verify_block(&block_id, &raw, producer, &claim, &msg.signature)
+            }
+            None => self.chain.verify_head(&raw, &claim, &msg.signature),
+        }
+    }
+}
+
+/// The `signer` of a signed message.
+pub(crate) fn signer_of<T: NeedsSignature>(msg: &SignedMessage<T>) -> Result<Claim, Error> {
+    let data = msg.unpack().map_err(|e| Error::msg(e.to_string()))?;
+    Ok(data.signer().clone())
+}

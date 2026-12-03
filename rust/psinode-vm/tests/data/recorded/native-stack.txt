@@ -1,0 +1,54 @@
+### native-stack |  | stack.wat | stack=1048576 call:reset call:undercount_big call:depth stack=16777216 call:reset call:undercount_big call:depth stack=4194304 call:reset call:undercount call:depth stack=16777216 call:reset call:undercount call:depth
+admit accept functions=20 costs=1d7965579dc98f9e
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:reset -> ok
+call:undercount_big -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:130
+call:reset -> ok
+call:undercount_big -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2090
+call:reset -> ok
+call:undercount -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5090
+call:reset -> ok
+call:undercount -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:20360
+state console= retval= calls=0
+### native-stack | --profile performance --pool 4 | stack.wat | stack=1048576 call:reset call:undercount_big call:depth stack=16777216 call:reset call:undercount_big call:depth stack=4194304 call:reset call:undercount call:depth stack=16777216 call:reset call:undercount call:depth
+admit accept functions=20 costs=1d7965579dc98f9e
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:reset -> ok
+call:undercount_big -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:130
+call:reset -> ok
+call:undercount_big -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2090
+call:reset -> ok
+call:undercount -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5090
+call:reset -> ok
+call:undercount -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:20360
+state console= retval= calls=0
+### native-stack | --debug | stack.wat | stack=1048576 call:reset call:undercount_big call:depth stack=16777216 call:reset call:undercount_big call:depth stack=4194304 call:reset call:undercount call:depth stack=16777216 call:reset call:undercount call:depth
+admit accept functions=20 costs=1d7965579dc98f9e
+compile ok
+entries start=0 called=0 serve=0 processTransaction=0
+instantiate ok
+call:reset -> ok
+call:undercount_big -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:130
+call:reset -> ok
+call:undercount_big -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:2090
+call:reset -> ok
+call:undercount -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:5090
+call:reset -> ok
+call:undercount -> trap:stack_overflow	stack overflow
+call:depth -> ok i32:20360
+state console= retval= calls=0

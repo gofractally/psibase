@@ -1,0 +1,216 @@
+//! What the node does with its options: the part of `main` and `run`
+//! (`programs/psinode/main.cpp:1588-1760`, `:2740-2760`) between reading
+//! the options (`psinode-options`) and running.
+//!
+//! Every option of the C++ `psinode` is read as the C++ reads it. Those
+//! whose subsystem `psinode-rs` does not have yet are listed by
+//! [`Settings::not_implemented`] and reported in the log when the node
+//! starts ("not implemented in psinode-rs yet: <option>"); none is ignored
+//! silently. The table of which is which is in `NOTES.md`, "The options".
+
+use psinode_options::listen::ListenSpec;
+use psinode_options::options::{AdminOptions, Options};
+use psinode_options::startup::Startup;
+use psinode_storage::{DatabaseConfig, Durability};
+use std::path::PathBuf;
+
+/// The phrase the log uses for an option that is read and not acted on.
+pub const NOT_IMPLEMENTED: &str = "not implemented in psinode-rs yet";
+
+/// The options of the C++ `psinode` that `psinode-rs` acts on. Everything
+/// else that is given is reported.
+pub const IMPLEMENTED: [&str; 11] = [
+    // T23: the node produces blocks as `producer`, signs with the keys of
+    // `key`, and bounds the proofs of queued transactions.
+    "producer",
+    "key",
+    "proof-timeout-ms",
+    "database-cache-policy",
+    "database-max-size",
+    "database-min-free-space",
+    "database-sync",
+    "help",
+    "version",
+    // One engine exists (`options::ENGINES`); naming it is all one can do.
+    "vm-engine",
+    // Per value: see `Settings::new`.
+    "listen",
+];
+
+/// The options of `psinode-rs` only (`options::rust_only_options`).
+const RUST_ONLY: [&str; 6] = [
+    "artifacts",
+    "dump-dbs",
+    "dump-state",
+    "reconnect-seconds",
+    "status-interval",
+    "stop-at-block",
+];
+
+/// What a node runs with.
+#[derive(Debug, Clone)]
+pub struct Settings {
+    /// The database directory (C++ `db_path`), absolute. The store is in
+    /// `state` under it, the config file is `config`.
+    pub database: PathBuf,
+    /// C++ `DbConfig`
+    pub db: DatabaseConfig,
+    /// `database-sync` as it was written, for the log
+    pub sync_name: String,
+    /// Where compiled services are kept; `None`: not kept
+    pub artifacts: Option<PathBuf>,
+    /// The peers the node stays connected to: x-admin's `peers`
+    pub peers: Vec<String>,
+    /// The unix sockets of `listen`
+    pub local_sockets: Vec<PathBuf>,
+    /// `<prefix>/share/psibase/packages`, if the installation has it: the
+    /// node-local services. With it the node serves HTTP on every plain
+    /// `listen` endpoint; without it (a binary run from a build directory)
+    /// there is no HTTP server and the unix sockets serve the status
+    /// endpoint only.
+    pub packages: Option<PathBuf>,
+    /// The listeners of the HTTP server: the TCP and unix socket endpoints
+    /// of `listen` (TLS endpoints are reported, not opened)
+    pub http_listen: Vec<psinode_http::server::ListenSpec>,
+    /// `service-threads`: the threads that hold the HTTP connections and
+    /// run queries (plan T32). At least 1.
+    pub service_threads: usize,
+    /// `options::thread_options`
+    pub threads: psinode_options::options::ThreadOptions,
+    pub status_interval: u64,
+    pub reconnect_seconds: u64,
+    pub stop_at_block: Option<u32>,
+    /// T23: `producer` (a name that is no account name is no producer, as
+    /// in the C++: the null account)
+    pub producer: psibase::AccountNumber,
+    /// T23: `proof-timeout-ms`
+    pub proof_timeout_ms: u64,
+    /// The options that were given and are not acted on, each as the text
+    /// that follows [`NOT_IMPLEMENTED`] in the log
+    pub not_implemented: Vec<String>,
+}
+
+/// C++ `parseSync`. The option reader has refused anything else.
+pub fn parse_sync(name: &str) -> Result<Durability, String> {
+    match name {
+        "none" => Ok(Durability::None),
+        "flush" => Ok(Durability::Flush),
+        "full" => Ok(Durability::Full),
+        _ => Err("Unsupported database-sync; expected none, flush, or full".to_string()),
+    }
+}
+
+impl Settings {
+    /// `Err` is a message the node logs as an error before it exits with
+    /// status 1.
+    pub fn new(options: &Options, startup: &Startup, packages: Option<PathBuf>) -> Result<Settings, String> {
+        let http = packages.is_some();
+        let mut http_listen = Vec::new();
+        // x-admin reads these when the C++ node starts and stops the node on
+        // one it does not know; so does this.
+        let admin = AdminOptions::of(&options.service)?;
+
+        // C++ `DbConfig`: the sizing hints "do not reserve RAM or configure
+        // independent psitri storage tiers".
+        let mut db = DatabaseConfig::with_sizes(32 * 1024 * 1024);
+        db.sync = parse_sync(&options.database_sync)?;
+        db.max_bytes = options.database_max_size;
+        db.min_free_bytes = options.database_min_free_space;
+
+        let mut not_implemented = Vec::new();
+        let mut local_sockets = Vec::new();
+        for name in &options.given {
+            let name = name.as_str();
+            match name {
+                // The HTTP server's
+                // (`service-threads`: the threads that hold connections and
+                // run queries, plan T32.)
+                "http-timeout" | "database-template" | "service-threads" if http => {}
+                _ if http && psinode_options::options::THREAD_OPTIONS.contains(&name) => {}
+                "listen" => {
+                    for spec in &options.listen {
+                        use psinode_http::server::ListenSpec as L;
+                        use psinode_options::listen::Address;
+                        let addr = |a: &Address, port: u16| -> std::net::SocketAddr {
+                            match a {
+                                Address::V4(b) => (std::net::Ipv4Addr::from(*b), port).into(),
+                                Address::V6(b, scope) => std::net::SocketAddr::V6(std::net::SocketAddrV6::new(
+                                    std::net::Ipv6Addr::from(*b),
+                                    port,
+                                    0,
+                                    *scope,
+                                )),
+                            }
+                        };
+                        match spec {
+                            ListenSpec::Local(path) => {
+                                local_sockets.push(startup.current_dir_join(path));
+                                http_listen.push(L::Local(startup.current_dir_join(path)));
+                            }
+                            ListenSpec::Http(a, port) if http => http_listen.push(L::Tcp(addr(a, *port))),
+                            ListenSpec::Https(..) if http => {
+                                not_implemented.push(format!("listen = {spec} (TLS listeners)"))
+                            }
+                            other => not_implemented.push(format!(
+                                "listen = {other} (no HTTP server: the installation has no share/psibase/packages; a unix socket serves GET /native/admin/status)"
+                            )),
+                        }
+                    }
+                }
+                "passphrase-file" | "database-template" => {
+                    let value = if name == "passphrase-file" {
+                        &options.passphrase_file
+                    } else {
+                        &options.database_template
+                    };
+                    if !value.is_empty() {
+                        not_implemented.push(name.to_string());
+                    }
+                }
+                "debug-services" => {}
+                _ if IMPLEMENTED.contains(&name) || RUST_ONLY.contains(&name) => {}
+                _ => not_implemented.push(name.to_string()),
+            }
+        }
+        if startup.debug_services {
+            not_implemented.push("debug-services".to_string());
+        }
+        // The service options x-admin knows.
+        if !admin.hosts.is_empty() && !http {
+            not_implemented.push(format!(
+                "host = {} (no HTTP server: no virtual hosts)",
+                admin.hosts.join(", ")
+            ));
+        }
+        // `p2p` is x-peers': with it a peer may connect on `/p2p` without
+        // being a named user. Without node-local services nobody listens.
+        if admin.p2p && !http {
+            not_implemented.push("p2p = on (no HTTP server: no incoming peer connections)".to_string());
+        }
+
+        let database = startup.root.clone();
+        let artifacts = match options.rust.artifacts.as_deref() {
+            Some("none") => None,
+            Some(dir) => Some(startup.current_dir_join(dir)),
+            None => Some(database.join("native-aot-rs")),
+        };
+        Ok(Settings {
+            database,
+            db,
+            sync_name: options.database_sync.clone(),
+            artifacts,
+            peers: admin.peers,
+            local_sockets,
+            packages,
+            http_listen,
+            service_threads: options.service_threads.clamp(1, 60) as usize,
+            threads: options.rust.threads.clone(),
+            status_interval: options.rust.status_interval,
+            reconnect_seconds: options.rust.reconnect_seconds,
+            stop_at_block: options.rust.stop_at_block,
+            producer: startup.config.host.producer,
+            proof_timeout_ms: options.proof_timeout_ms,
+            not_implemented,
+        })
+    }
+}

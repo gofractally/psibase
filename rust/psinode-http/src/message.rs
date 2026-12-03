@@ -1,0 +1,272 @@
+//! A request as it was read and a response as it is written: what crosses
+//! from the I/O thread to the execution thread and back. Plain data, `Send`.
+//!
+//! The rules are those of the Beast types the C++ uses
+//! (`http::request<vector_body>`, `http::response<vector_body>`): header
+//! names compare without case, `set` replaces every field of that name,
+//! `insert` adds one, a response's `Content-Length` is always the size of
+//! its body, and `keep_alive` is written the way `message::keep_alive(bool)`
+//! writes it for the request's HTTP version.
+
+use psibase::SocketEndpoint;
+
+/// A header field. The value is bytes: a field value may hold any byte
+/// above 0x7F.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Field {
+    pub name: String,
+    pub value: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Fields(pub Vec<Field>);
+
+impl Fields {
+    pub fn get(&self, name: &str) -> Option<&[u8]> {
+        self.0
+            .iter()
+            .find(|f| f.name.eq_ignore_ascii_case(name))
+            .map(|f| f.value.as_slice())
+    }
+    /// The field as text; empty if it is absent (Beast `req[field]`) or not
+    /// UTF-8.
+    pub fn text(&self, name: &str) -> &str {
+        self.get(name)
+            .and_then(|v| std::str::from_utf8(v).ok())
+            .unwrap_or("")
+    }
+    pub fn contains(&self, name: &str) -> bool {
+        self.get(name).is_some()
+    }
+    /// Beast `fields::set`: replaces every field of this name.
+    pub fn set(&mut self, name: &str, value: impl Into<Vec<u8>>) {
+        self.0.retain(|f| !f.name.eq_ignore_ascii_case(name));
+        self.0.push(Field {
+            name: name.to_string(),
+            value: value.into(),
+        });
+    }
+    /// Beast `fields::insert`: one more field of this name.
+    pub fn insert(&mut self, name: &str, value: impl Into<Vec<u8>>) {
+        self.0.push(Field {
+            name: name.to_string(),
+            value: value.into(),
+        });
+    }
+    pub fn erase(&mut self, name: &str) {
+        self.0.retain(|f| !f.name.eq_ignore_ascii_case(name));
+    }
+    /// Whether a comma-separated field has `token` (Beast `token_list`).
+    pub fn has_token(&self, name: &str, token: &str) -> bool {
+        self.0
+            .iter()
+            .filter(|f| f.name.eq_ignore_ascii_case(name))
+            .any(|f| {
+                f.value
+                    .split(|b| *b == b',')
+                    .any(|t| t.trim_ascii().eq_ignore_ascii_case(token.as_bytes()))
+            })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    pub method: String,
+    pub target: Vec<u8>,
+    /// 10 or 11.
+    pub version: u8,
+    pub headers: Fields,
+    pub body: Vec<u8>,
+}
+
+impl Request {
+    /// Beast `message::keep_alive()`.
+    pub fn keep_alive(&self) -> bool {
+        if self.version >= 11 {
+            !self.headers.has_token("connection", "close")
+        } else {
+            self.headers.has_token("connection", "keep-alive")
+        }
+    }
+    /// Beast `websocket::is_upgrade`.
+    pub fn is_upgrade(&self) -> bool {
+        self.version >= 11
+            && self.method == "GET"
+            && self.headers.has_token("connection", "upgrade")
+            && self.headers.has_token("upgrade", "websocket")
+            && self.headers.contains("sec-websocket-key")
+    }
+}
+
+/// Who a connection is from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Peer {
+    pub endpoint: Option<SocketEndpoint>,
+    pub secure: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Response {
+    pub status: u16,
+    /// The request's version.
+    pub version: u8,
+    pub headers: Fields,
+    pub body: Vec<u8>,
+    /// Whether the connection goes on after this response.
+    pub keep_alive: bool,
+}
+
+impl Response {
+    pub fn new(status: u16, version: u8) -> Response {
+        Response {
+            status,
+            version,
+            headers: Fields::default(),
+            body: Vec::new(),
+            keep_alive: true,
+        }
+    }
+
+    /// Beast `message::keep_alive(bool)` for a response.
+    pub fn set_keep_alive(&mut self, keep_alive: bool) {
+        self.keep_alive = keep_alive;
+        // Beast edits the tokens of an existing Connection field; a reply
+        // has none but "close" and "keep-alive" unless a service set one.
+        let others: Vec<Vec<u8>> = self
+            .headers
+            .0
+            .iter()
+            .filter(|f| f.name.eq_ignore_ascii_case("connection"))
+            .flat_map(|f| f.value.split(|b| *b == b','))
+            .map(|t| t.trim_ascii().to_vec())
+            .filter(|t| {
+                !t.is_empty()
+                    && !t.eq_ignore_ascii_case(b"close")
+                    && !t.eq_ignore_ascii_case(b"keep-alive")
+            })
+            .collect();
+        let mut tokens = others;
+        if self.version >= 11 {
+            if !keep_alive {
+                tokens.push(b"close".to_vec());
+            }
+        } else if keep_alive {
+            tokens.push(b"keep-alive".to_vec());
+        }
+        if tokens.is_empty() {
+            self.headers.erase("connection");
+        } else {
+            self.headers.set("Connection", tokens.join(&b", "[..]));
+        }
+    }
+
+    /// The status line and the fields, without the empty line: a `101`.
+    pub fn serialize_head_only(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(256);
+        self.write_head(&mut out);
+        out
+    }
+
+    /// The bytes on the wire. `Content-Length` is the size of the body
+    /// (Beast `prepare_payload`), whatever a service said.
+    pub fn serialize(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(256 + self.body.len());
+        self.write_head(&mut out);
+        out.extend_from_slice(format!("Content-Length: {}\r\n\r\n", self.body.len()).as_bytes());
+        out.extend_from_slice(&self.body);
+        out
+    }
+
+    fn write_head(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(
+            format!(
+                "HTTP/1.{} {} {}\r\n",
+                if self.version >= 11 { 1 } else { 0 },
+                self.status,
+                reason(self.status)
+            )
+            .as_bytes(),
+        );
+        for field in &self.headers.0 {
+            if field.name.eq_ignore_ascii_case("content-length")
+                || field.name.eq_ignore_ascii_case("transfer-encoding")
+            {
+                continue;
+            }
+            out.extend_from_slice(field.name.as_bytes());
+            out.extend_from_slice(b": ");
+            // A value cannot hold a line end (the service's reply is not
+            // trusted with the framing).
+            out.extend(field.value.iter().filter(|b| **b != b'\r' && **b != b'\n'));
+            out.extend_from_slice(b"\r\n");
+        }
+    }
+}
+
+/// Beast `http::obsolete_reason`.
+pub fn reason(status: u16) -> &'static str {
+    match status {
+        100 => "Continue",
+        101 => "Switching Protocols",
+        102 => "Processing",
+        103 => "Early Hints",
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        203 => "Non-Authoritative Information",
+        204 => "No Content",
+        205 => "Reset Content",
+        206 => "Partial Content",
+        207 => "Multi-Status",
+        208 => "Already Reported",
+        226 => "IM Used",
+        300 => "Multiple Choices",
+        301 => "Moved Permanently",
+        302 => "Found",
+        303 => "See Other",
+        304 => "Not Modified",
+        305 => "Use Proxy",
+        307 => "Temporary Redirect",
+        308 => "Permanent Redirect",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        402 => "Payment Required",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        406 => "Not Acceptable",
+        407 => "Proxy Authentication Required",
+        408 => "Request Timeout",
+        409 => "Conflict",
+        410 => "Gone",
+        411 => "Length Required",
+        412 => "Precondition Failed",
+        413 => "Payload Too Large",
+        414 => "URI Too Long",
+        415 => "Unsupported Media Type",
+        416 => "Range Not Satisfiable",
+        417 => "Expectation Failed",
+        421 => "Misdirected Request",
+        422 => "Unprocessable Entity",
+        423 => "Locked",
+        424 => "Failed Dependency",
+        425 => "Too Early",
+        426 => "Upgrade Required",
+        428 => "Precondition Required",
+        429 => "Too Many Requests",
+        431 => "Request Header Fields Too Large",
+        451 => "Unavailable For Legal Reasons",
+        500 => "Internal Server Error",
+        501 => "Not Implemented",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        505 => "HTTP Version Not Supported",
+        506 => "Variant Also Negotiates",
+        507 => "Insufficient Storage",
+        508 => "Loop Detected",
+        510 => "Not Extended",
+        511 => "Network Authentication Required",
+        _ => "<unknown-status>",
+    }
+}
