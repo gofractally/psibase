@@ -458,6 +458,8 @@ pub(crate) fn crash_point(what: &str) {
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(ms));
                 // What `kill -9` does: no handler runs, nothing is flushed.
+                // (If `kill` cannot be started, `abort`: SIGABRT, which
+                // runs no destructor and flushes nothing either.)
                 let _ = std::process::Command::new("kill")
                     .args(["-9", &std::process::id().to_string()])
                     .status();
