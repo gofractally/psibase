@@ -431,8 +431,8 @@ transpiling in a browser. The typed interface is the psio schema.
   receipt that names no block (never the reply's `Psibase-Block` + 1, which holds only for a
   reply sent from inside the transaction's block: a transaction already applied that is
   pushed again is answered later, as of a later head), and the session then reads from that
-  reply's stamp. The terminal client re-sends a refused transaction (below), so it takes the
-  block from the reply that FIRST says "applied" and from no later one; `clpsi call` then
+  reply's stamp. The terminal client pushes a transaction once (below), so the reply it
+  reads is the only one it was given for those bytes; `clpsi call` then
   prints "applied in block N", or "applied" with no block and the block to read from. A row
   a plugin changed by its
   own transaction is tagged (inBlock, no id): a read stamped BELOW inBlock is older and is
@@ -469,8 +469,15 @@ transpiling in a browser. The typed interface is the psio schema.
 - **A transaction is trial-run against the node's last head**, always, in parallel with
   others; that head can be older than the block whose events this client already has. What a
   trial says is speculative: nothing is shown to the user from it but "not applied", with the
-  reason. The client's rule: re-send, a bounded number of times, when the refusal is of a
-  block older than its own state; otherwise report it.
+  reason. The client's rule: a push says the block the client's own state is of
+  (`push_transaction?after=N`, gofractally/psibase#2368) and the NODE holds the transaction,
+  untried, until its head is there (N is the host's: no page and no plugin supplies it or any
+  part of it); so a refusal is a refusal, reported once in the
+  service's words, and nothing is sent a second time. A node that does not hold it (its head
+  did not get there in the node's time, N is too far ahead, it holds enough already, or the
+  push came without an account's session) says "Not tried: …": that is reported in the
+  node's words as something that did not happen, and is not sent again either. A push
+  without an account's session names no block.
 - **Nothing polls.** That a plugin's state changed is said by its runtime (`card_changed` to
   the host, when a table was written, at most about once a block; a write marked as
   bookkeeping does not count); the broker passes it to the landing page's plugin, which asks
@@ -1218,10 +1225,17 @@ tests):
   regions, and hit regions in a frame (the wallet's tabs, the landing page's cards).
 - A transaction is pushed for "applied" and its outcome told at once (a failure within
   seconds, not when it expires). The node trial-runs a transaction against its last head,
-  which can be older than the block whose events the client already has; the client's rule
-  is to re-send a refused transaction, a bounded number of times, when the refusal is of an
-  older block than its own state. Interim: the node does not say yet which block a trial ran
-  on (gofractally/psibase#2311, 9a), so every refusal is re-sent twice, a block apart.
+  which can be older than the block whose events the client already has; so clpsi pushes
+  ONCE, with `after=N` (gofractally/psibase#2368), N the higher of the session's floor (its
+  own last applied transaction, `--at-least-block`) and the highest block the event socket
+  has told this client of, and the node holds the transaction until its head is at N. N
+  never comes from anything a page, a view or a plugin supplies: its only sources are the
+  node's own reply to this session's last transaction, the node's event socket, and the
+  command line of whoever started clpsi. The block a plugin names for a read
+  (`host.read_at`) is used for that read and for nothing else. A
+  refusal is reported once; the node's "Not tried: …" (401, 409, 413, 429, 503) is reported
+  in its words as the host's failure "the node did not try the transaction, so nothing was
+  applied"; nothing is sent again. Without an account's session a push names no block.
 - The contract's version (`contract()`, refused in words on a mismatch) and `Frame::hits`
   as a trailing optional, with a test that an older clpsi runs today's views and today's
   clpsi runs older views.
@@ -1234,9 +1248,8 @@ tests):
   takes `--at-least-block`; `card_changed` from the runtime through the broker, and the
   landing page without its timer. NOT the end state: reads still travel by HTTP (stamped);
   they move onto the event socket with the protocol revision that adds the pql body
-  (gofractally/psibase#2311). The refused-transaction re-send is unconditional (twice) until
-  the node says which block a trial ran on (#2311, 9a); a refusal already known is told
-  within 3 s, and an error of the re-send never replaces it. `host.read_at(query, block)`
+  (gofractally/psibase#2311). No refused transaction is re-sent: a push names the block it is
+  to be tried at or after, and the node holds it until then (#2368). `host.read_at(query, block)`
   is a read of that block or later (the client asks again while the node answers below
   it); a session never reads below the block of its own last applied transaction. No timed
   re-read remains in the wallet: its owned tokens follow the service's `OwnedSet` event (a
