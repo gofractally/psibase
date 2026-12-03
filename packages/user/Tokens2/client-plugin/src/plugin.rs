@@ -197,30 +197,56 @@ fn memo(text: &str) -> Result<Memo> {
 }
 
 /// One command: recorded as a request, submitted as one transaction of one
-/// action, and answered when that was applied or has failed.
-async fn command(what: String, action: psibase::Action) -> Result<Receipt> {
-    let done = DONE.with(|d| d.borrow_mut().take());
+/// action, and answered when that was applied or has failed. `did`: what
+/// it will have done, in words (`done`), HANDED IN by the method that
+/// gives the command and carried through every await to the receipt: the
+/// words are never put down anywhere two commands in flight could reach.
+async fn command(did: Said, what: String, action: psibase::Action) -> Result<Receipt> {
     let request = state::request_asked(what).await?;
     let mut transaction = host::transaction();
     transaction.add(action.method.to_string(), action.rawData.to_vec());
     let outcome = transaction.submit().await;
+    finished(request, outcome, Some(did)).await
+}
+
+/// What a command will have done, in words, with the accounts it names.
+fn done(text: String, names: &[&str]) -> Said {
+    Said { text, names: names.iter().filter(|n| !n.is_empty()).map(|n| n.to_string()).collect() }
+}
+
+/// What became of a submitted command: recorded in its request, and the
+/// ONE place a receipt is made. `host::submit` comes back in these ways
+/// (clpsi: driver.rs `outcome_of`; the browser: host.ts `submit`,
+/// supervisor.ts `hostSubmit`):
+/// - `Ok(Applied { block: Some })`: applied, the node named the block;
+/// - `Ok(Applied { block: None })`: applied, the node's reply named none;
+/// - `Err` of the kind `unknown-outcome`: sent, and the host gave up
+///   hearing of it (the push's connection failed; the signing page
+///   closed): it may be applied;
+/// - any other `Err` (`chain`, `declined`, `host` for held and not tried,
+///   `key-replaced`, `out-of-fuel`, ...): not applied.
+/// Only the first two are an `Applied`, and only an `Applied` reaches
+/// `receipt`: an `Err` leaves by `?` before it. The unknown outcome is
+/// said in the command's own words (`show::not_known_text`), as a failure
+/// of that kind; the host's reason goes to the log.
+async fn finished(request: api::Request, outcome: Result<host::Applied>, did: Option<Said>) -> Result<Receipt> {
+    let outcome = match (outcome, &did) {
+        (Err(error), Some(said)) if error.kind() == psibase_client_plugin::kind::UNKNOWN_OUTCOME => {
+            psibase_client_plugin::log(&format!("request {}: no word of its outcome: {}", request.id, error.text()));
+            Err(Error::of(psibase_client_plugin::kind::UNKNOWN_OUTCOME, show::not_known_text(&said.text)))
+        }
+        (outcome, _) => outcome,
+    };
     state::request_done(request.clone(), &outcome).await?;
     let applied = outcome?;
-    Ok(receipt(request.id, applied, done))
+    // The tables are behind the user's own command until its block's
+    // events have come: nothing is refused on them before (`state::basis`).
+    state::applied(applied.block.as_ref().map(|b| b.number));
+    Ok(receipt(request.id, applied, did))
 }
 
-thread_local! {
-    /// What the command about to be given will have done, in words: set by
-    /// a method (`done`) in the statement before it calls `command` or
-    /// `command_across`, which take it before anything is awaited.
-    static DONE: std::cell::RefCell<Option<Said>> = Default::default();
-}
-
-fn done(text: String, names: &[&str]) {
-    DONE.with(|d| *d.borrow_mut() = Some(Said { text, names: names.iter().filter(|n| !n.is_empty()).map(|n| n.to_string()).collect() }));
-}
-
-/// A receipt with its words: "<what was done>: applied in block N".
+/// A receipt with its words: "<what was done>: applied in block N". Made
+/// from an `Applied` only (`finished`): there is no other way in.
 fn receipt(request: u64, applied: host::Applied, done: Option<Said>) -> Receipt {
     let block = applied.block.as_ref().map(|b| b.number);
     Receipt {
@@ -256,21 +282,18 @@ fn amt(units: u64, token: &api::TokenInfo) -> String {
 /// One command that other apps' plugins add to: recorded as a request; one
 /// transaction that this plugin opens, `build` fills (handing it to the
 /// plugins of the other services for their steps) and this plugin submits.
-async fn command_across<F, Fut>(what: String, build: F) -> Result<Receipt>
+async fn command_across<F, Fut>(did: Said, what: String, build: F) -> Result<Receipt>
 where
     F: FnOnce(host::SharedTransaction) -> Fut,
     Fut: Future<Output = Result<host::SharedTransaction>>,
 {
-    let done = DONE.with(|d| d.borrow_mut().take());
     let request = state::request_asked(what).await?;
     let outcome = async {
         let tx = host::open_transaction().await?;
         build(tx).await?.submit().await
     }
     .await;
-    state::request_done(request.clone(), &outcome).await?;
-    let applied = outcome?;
-    Ok(receipt(request.id, applied, done))
+    finished(request, outcome, Some(did)).await
 }
 
 async fn add(tx: &host::SharedTransaction, action: psibase::Action) -> Result<()> {
@@ -951,12 +974,12 @@ async fn settle(what: &str, token: u32, creditor: &str, debitor: &str, tag: &str
     let (from, row) = waiting_transfer(token, creditor, debitor, tag).await?;
     let amount = units_of(&row.amount, info.precision)?;
     let action = Service::pack().transfer(token, from, Address::own(to), Quantity::new(amount), Memo::empty(), vec![], false);
-    match what {
+    let did = match what {
         "accept" => done(format!("Accepted {} from @{creditor}", amt(amount, &info)), &[creditor]),
         "decline" => done(format!("Declined; {} was sent back to @{creditor}", amt(amount, &info)), &[creditor]),
         _ => done(format!("Cancelled; {} is back in your balance", amt(amount, &info)), &[]),
-    }
-    command(format!("{what} {} {}", row.amount, info.label()), action).await
+    };
+    command(did, format!("{what} {} {}", row.amount, info.label()), action).await
 }
 
 /// The app that asks to read the user's balances, if the user let it.
@@ -1109,6 +1132,8 @@ async fn context(draft: &api::Draft) -> Result<ticket::Context> {
             }
         }
     }
+    // What the tables say refuses nothing unless it has its basis.
+    ctx.basis = state::basis();
     let Some(token) = ctx.token.clone() else { return Ok(ctx) };
     if let Some(balance) = shown.balances.iter().find(|b| b.token_id == token.id) {
         ctx.balance = Some(balance.amount.clone());
@@ -1289,8 +1314,8 @@ impl Tokens2 {
         let units = units_of(&amount, info.precision)?;
         let (source, target) = (chain_address(&place_of(&from)?)?, chain_address(&place_of(&to)?)?);
         let action = Service::pack().transfer(token, source, target, Quantity::new(units), Memo::empty(), vec![], false);
-        done(format!("Moved {} from {} to {}", amt(units, &info), own_place(&from), own_place(&to)), &[]);
-        command(format!("{} to {}: {} {}", own_place(&from), own_place(&to), amount.trim(), info.label()), action).await
+        let did = done(format!("Moved {} from {} to {}", amt(units, &info), own_place(&from), own_place(&to)), &[]);
+        command(did, format!("{} to {}: {} {}", own_place(&from), own_place(&to), amount.trim(), info.label()), action).await
     }
 }
 
@@ -1728,8 +1753,8 @@ impl ApiHandler for Tokens2 {
             vec![],
             require_ack,
         );
-        done(format!("Sent {} to @{to}", amt(units, &info)), &[&to.to_string()]);
-        command(format!("send {} {} to {to}", amount.trim(), info.label()), action).await
+        let did = done(format!("Sent {} to @{to}", amt(units, &info)), &[&to.to_string()]);
+        command(did, format!("send {} {} to {to}", amount.trim(), info.label()), action).await
     }
 
     // Accepting is the receiver moving the waiting transfer into its own
@@ -1762,8 +1787,8 @@ impl ApiHandler for Tokens2 {
         let from = Address { trustee: logic::account(&custodian)?, beneficiary: me, kind, tag };
         let action =
             Service::pack().transfer(token, from, Address::own(me), Quantity::new(units), Memo::empty(), vec![], false);
-        done(format!("It is in your balance, {} from @{custodian}", amt(units, &info)), &[&custodian]);
-        command(format!("withdraw {} {} from {custodian}", amount.trim(), info.label()), action).await
+        let did = done(format!("It is in your balance, {} from @{custodian}", amt(units, &info)), &[&custodian]);
+        command(did, format!("withdraw {} {} from {custodian}", amount.trim(), info.label()), action).await
     }
 
     async fn deposit(&self, token: u32, custodian: String, kind: u8, amount: String, memo_text: String) -> Result<Receipt> {
@@ -1774,8 +1799,8 @@ impl ApiHandler for Tokens2 {
         let units = units_of(&amount, info.precision)?;
         let to = Address { trustee: logic::account(&custodian)?, beneficiary: me, kind, tag: String::new() };
         let action = Service::pack().transfer(token, Address::own(me), to, Quantity::new(units), memo, vec![], false);
-        done(format!("Deposited {} with @{custodian}", amt(units, &info)), &[&custodian]);
-        command(format!("deposit {} {} with {custodian}", amount.trim(), info.label()), action).await
+        let did = done(format!("Deposited {} with @{custodian}", amt(units, &info)), &[&custodian]);
+        command(did, format!("deposit {} {} with {custodian}", amount.trim(), info.label()), action).await
     }
 
     // ---- sub-accounts ----
@@ -1894,11 +1919,10 @@ impl ApiHandler for Tokens2 {
         transaction.add(offer.method.to_string(), offer.rawData.to_vec());
         transaction.add(transfer.method.to_string(), transfer.rawData.to_vec());
         let outcome = transaction.submit().await;
-        state::request_done(request.clone(), &outcome).await?;
-        let applied = outcome?;
-        let done = Said::plain(format!("The sub-account {name} holds {}{}", amt(units, &info), if keep_when_empty { " (kept when empty)" } else { "" }));
+        let did = Said::plain(format!("The sub-account {name} holds {}{}", amt(units, &info), if keep_when_empty { " (kept when empty)" } else { "" }));
+        let receipt = finished(request, outcome, Some(did)).await?;
         Table::<SubName>::new().put(&SubName { tag, name, kind }).await?;
-        Ok(receipt(request.id, applied, Some(done)))
+        Ok(receipt)
     }
 
     async fn sub_deposit(&self, token: u32, name: String, amount: String) -> Result<Receipt> {
@@ -1908,8 +1932,8 @@ impl ApiHandler for Tokens2 {
         let units = units_of(&amount, info.precision)?;
         let (name, to) = sub_address(me, token, &name).await?;
         let action = Service::pack().transfer(token, Address::own(me), to, Quantity::new(units), Memo::empty(), vec![], false);
-        done(format!("Put {} into {name}", amt(units, &info)), &[]);
-        command(format!("into {name}: {} {}", amount.trim(), info.label()), action).await
+        let did = done(format!("Put {} into {name}", amt(units, &info)), &[]);
+        command(did, format!("into {name}: {} {}", amount.trim(), info.label()), action).await
     }
 
     async fn sub_withdraw(&self, token: u32, name: String, amount: String) -> Result<Receipt> {
@@ -1919,8 +1943,8 @@ impl ApiHandler for Tokens2 {
         let units = units_of(&amount, info.precision)?;
         let (name, from) = sub_address(me, token, &name).await?;
         let action = Service::pack().transfer(token, from, Address::own(me), Quantity::new(units), Memo::empty(), vec![], false);
-        done(format!("Took {} out of {name}", amt(units, &info)), &[]);
-        command(format!("out of {name}: {} {}", amount.trim(), info.label()), action).await
+        let did = done(format!("Took {} out of {name}", amt(units, &info)), &[]);
+        command(did, format!("out of {name}: {} {}", amount.trim(), info.label()), action).await
     }
 
     async fn sub_move(&self, token: u32, from: String, to: String, amount: String) -> Result<Receipt> {
@@ -1934,8 +1958,8 @@ impl ApiHandler for Tokens2 {
             return Err(Error::new("from a sub-account to itself is no movement"));
         }
         let action = Service::pack().transfer(token, from, to, Quantity::new(units), Memo::empty(), vec![], false);
-        done(format!("Moved {} from {from_name} to {to_name}", amt(units, &info)), &[]);
-        command(format!("{from_name} to {to_name}: {} {}", amount.trim(), info.label()), action).await
+        let did = done(format!("Moved {} from {from_name} to {to_name}", amt(units, &info)), &[]);
+        command(did, format!("{from_name} to {to_name}: {} {}", amount.trim(), info.label()), action).await
     }
 
     async fn name_sub_account(&self, token: u32, name: String) -> Result<bool> {
@@ -1962,8 +1986,8 @@ impl ApiHandler for Tokens2 {
         }
         let info = known_token(token).await?;
         let action = Service::pack().setOffer(token, kind, settings);
-        done(format!("What you offer for type {kind} of {} is set", show::name_of(&info)), &[]);
-        command(format!("offer for type {kind} of {}", info.label()), action).await
+        let did = done(format!("What you offer for type {kind} of {} is set", show::name_of(&info)), &[]);
+        command(did, format!("offer for type {kind} of {}", info.label()), action).await
     }
 
     // What a custodian holds for the user is the user's own to know: the
@@ -1997,8 +2021,8 @@ impl ApiHandler for Tokens2 {
         let info = known_token(token).await?;
         let units = units_of(&amount, info.precision)?;
         let action = Service::pack().burn(token, Quantity::new(units), memo);
-        done(format!("Burned {}", amt(units, &info)), &[]);
-        command(format!("burn {} {}", amount.trim(), info.label()), action).await
+        let did = done(format!("Burned {}", amt(units, &info)), &[]);
+        command(did, format!("burn {} {}", amount.trim(), info.label()), action).await
     }
 
     async fn set_token_state(&self, token: u32, state: String) -> Result<Receipt> {
@@ -2012,7 +2036,7 @@ impl ApiHandler for Tokens2 {
         };
         let info = known_token(token).await?;
         let action = Service::pack().setState(token, value as u8);
-        done(
+        let did = done(
             match state.as_str() {
                 api::state::ACCEPT => format!("Saved, what people send you of {} goes straight into your balance", show::name_of(&info)),
                 api::state::REJECT => format!("Saved, nobody can send you {}", show::name_of(&info)),
@@ -2020,7 +2044,7 @@ impl ApiHandler for Tokens2 {
             },
             &[],
         );
-        command(format!("{state} deposits of {}", info.label()), action).await
+        command(did, format!("{state} deposits of {}", info.label()), action).await
     }
 
     async fn deposit_for(
@@ -2044,8 +2068,8 @@ impl ApiHandler for Tokens2 {
             tag: String::new(),
         };
         let action = Service::pack().transfer(token, Address::own(me), to, Quantity::new(units), memo, vec![], false);
-        done(format!("Deposited {} with @{custodian} for @{beneficiary}", amt(units, &info)), &[&custodian, &beneficiary]);
-        command(format!("deposit {} {} with {custodian} for {beneficiary}", amount.trim(), info.label()), action).await
+        let did = done(format!("Deposited {} with @{custodian} for @{beneficiary}", amt(units, &info)), &[&custodian, &beneficiary]);
+        command(did, format!("deposit {} {} with {custodian} for {beneficiary}", amount.trim(), info.label()), action).await
     }
 
     // ---- the issuer's ----
@@ -2058,8 +2082,8 @@ impl ApiHandler for Tokens2 {
         let places = psibase::services::token_types::Precision::new(precision)
             .map_err(|_| Error::from(crate::errors::ErrorType::BadPrecision))?;
         let action = Service::pack().create(places, Quantity::new(units));
-        done(format!("Token created with {precision} decimals, at most {}", show::grouped(&show::from_units(units, precision))), &[]);
-        let receipt = command(format!("create a token: {precision} decimals, at most {}", max_issued.trim()), action).await;
+        let did = done(format!("Token created with {precision} decimals, at most {}", show::grouped(&show::from_units(units, precision))), &[]);
+        let receipt = command(did, format!("create a token: {precision} decimals, at most {}", max_issued.trim()), action).await;
         receipt
     }
 
@@ -2070,8 +2094,8 @@ impl ApiHandler for Tokens2 {
         let nft = raw_token(token).await?.nft;
         // Whoever holds the token's NFT owns the token; accepting it is an
         // action of the nft service, added by its plugin.
-        done(format!("You own the token {}", show::name_of(&info)), &[]);
-        let receipt = command_across(format!("accept the ownership of {}", info.label()), |tx| async move {
+        let did = done(format!("You own the token {}", show::name_of(&info)), &[]);
+        let receipt = command_across(did, format!("accept the ownership of {}", info.label()), |tx| async move {
             nft_client_api::api::Proxy(Remote::new(nft_client_api::SERVICE))
                 .accept(tx.handle(), nft, "token ownership".to_string())
                 .await?;
@@ -2088,8 +2112,8 @@ impl ApiHandler for Tokens2 {
         let info = known_token(token).await?;
         let units = units_of(&amount, info.precision)?;
         let action = Service::pack().mint(token, Quantity::new(units), memo);
-        done(format!("Minted {} into your balance", amt(units, &info)), &[]);
-        let receipt = command(format!("mint {} {}", amount.trim(), info.label()), action).await;
+        let did = done(format!("Minted {} into your balance", amt(units, &info)), &[]);
+        let receipt = command(did, format!("mint {} {}", amount.trim(), info.label()), action).await;
         receipt
     }
 
@@ -2100,8 +2124,8 @@ impl ApiHandler for Tokens2 {
         let info = known_token(token).await?;
         let units = units_of(&amount, info.precision)?;
         let action = Service::pack().recall(token, Address::own(from_account), Quantity::new(units), memo);
-        done(format!("Recalled and destroyed {} from @{from_account}", amt(units, &info)), &[&from_account.to_string()]);
-        command(format!("recall {} {} from {from}", amount.trim(), info.label()), action).await
+        let did = done(format!("Recalled and destroyed {} from @{from_account}", amt(units, &info)), &[&from_account.to_string()]);
+        command(did, format!("recall {} {} from {from}", amount.trim(), info.label()), action).await
     }
 
     async fn set_flag(&self, token: u32, flag: String, enabled: bool) -> Result<Receipt> {
@@ -2113,8 +2137,8 @@ impl ApiHandler for Tokens2 {
         };
         let info = known_token(token).await?;
         let action = Service::pack().setTokenConf(token, index, enabled);
-        done(format!("Saved, {} {}", show::name_of(&info), if enabled { "can never be recalled" } else { "can be recalled by its issuer" }), &[]);
-        let receipt = command(format!("{} {flag} on {}", if enabled { "set" } else { "clear" }, info.label()), action).await;
+        let did = done(format!("Saved, {} {}", show::name_of(&info), if enabled { "can never be recalled" } else { "can be recalled by its issuer" }), &[]);
+        let receipt = command(did, format!("{} {flag} on {}", if enabled { "set" } else { "clear" }, info.label()), action).await;
         receipt
     }
 
@@ -2133,8 +2157,8 @@ impl ApiHandler for Tokens2 {
         // from then on keeps it stored itself), and the user's copy is
         // removed. The first and the last are the sites service's.
         let sites = || sites_client_api::api::Proxy(Remote::new(sites_client_api::SERVICE));
-        done(format!("Icon set for {} ({} bytes)", show::name_of(&info), image.len()), &[]);
-        let receipt = command_across(format!("set the icon of {}", info.label()), |tx| async move {
+        let did = done(format!("Icon set for {} ({} bytes)", show::name_of(&info), image.len()), &[]);
+        let receipt = command_across(did, format!("set the icon of {}", info.label()), |tx| async move {
             sites().store(tx.handle(), path.clone(), content_type, image).await?;
             add(&tx, Service::pack().setIcon(token, hash, kind)).await?;
             sites().remove(tx.handle(), path).await?;
@@ -2148,8 +2172,8 @@ impl ApiHandler for Tokens2 {
         own_view_only()?;
         signed_in()?;
         let info = known_token(token).await?;
-        done(format!("Icon removed from {}", show::name_of(&info)), &[]);
-        let receipt = command(format!("remove the icon of {}", info.label()), Service::pack().removeIcon(token)).await;
+        let did = done(format!("Icon removed from {}", show::name_of(&info)), &[]);
+        let receipt = command(did, format!("remove the icon of {}", info.label()), Service::pack().removeIcon(token)).await;
         receipt
     }
 
@@ -2192,8 +2216,8 @@ impl ApiHandler for Tokens2 {
         );
         let what = format!("buy the symbol {} for {}, for at most {} {}", quote.symbol, info.label(), max_price.trim(), sold_for.label());
         let symbol_name = quote.symbol.clone();
-        done(format!("{} is on the token #{token}", symbol_name.to_uppercase()), &[]);
-        let receipt = command_across(what, |tx| async move {
+        let did = done(format!("{} is on the token #{token}", symbol_name.to_uppercase()), &[]);
+        let receipt = command_across(did, what, |tx| async move {
             add(&tx, pay).await?;
             symbol().buy_for(tx.handle(), token, symbol_name, max.to_string()).await?;
             Ok(tx)
@@ -2206,8 +2230,8 @@ impl ApiHandler for Tokens2 {
         own_view_only()?;
         signed_in()?;
         let info = known_token(token).await?;
-        done(format!("The token has its symbol, #{token} is now {}", symbol_name.trim().to_uppercase()), &[]);
-        let receipt = command_across(format!("put the symbol {} on {}", symbol_name.trim(), info.label()), |tx| async move {
+        let did = done(format!("The token has its symbol, #{token} is now {}", symbol_name.trim().to_uppercase()), &[]);
+        let receipt = command_across(did, format!("put the symbol {} on {}", symbol_name.trim(), info.label()), |tx| async move {
             symbol().assign(tx.handle(), token, symbol_name).await?;
             Ok(tx)
         })
@@ -2219,8 +2243,8 @@ impl ApiHandler for Tokens2 {
         own_view_only()?;
         signed_in()?;
         let info = known_token(token).await?;
-        done(format!("The symbol is off the token #{token}; you hold it again"), &[]);
-        let receipt = command_across(format!("take the symbol off {}", info.label()), |tx| async move {
+        let did = done(format!("The symbol is off the token #{token}; you hold it again"), &[]);
+        let receipt = command_across(did, format!("take the symbol off {}", info.label()), |tx| async move {
             symbol().unassign(tx.handle(), token).await?;
             Ok(tx)
         })
@@ -2327,9 +2351,7 @@ impl ApiHandler for Tokens2 {
         transaction.add(action.method.to_string(), action.rawData.to_vec());
         // Nobody is asked: what the user allowed this app is the check.
         let outcome = transaction.submit_under(what).await;
-        state::request_done(request.clone(), &outcome).await?;
-        let applied = outcome?;
-        Ok(receipt(request.id, applied, None))
+        finished(request, outcome, None).await
     }
 
     async fn my_permission(&self, token: u32) -> Result<Option<api::StandingPermission>> {

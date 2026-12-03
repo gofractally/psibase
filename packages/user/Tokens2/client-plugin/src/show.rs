@@ -527,12 +527,32 @@ pub fn activity_row(activity: api::Activity, token: &api::TokenInfo, me: &str) -
 // ---------------------------------------------------------------------
 // Receipts and liveness
 
-/// What a view says of a command that was applied.
+/// What a view says of a command that was APPLIED: the host's reply to
+/// `submit` said so (both hosts answer `Applied` only from the node's
+/// reply to a push that waited for application). A host confirms
+/// application without naming a block when the node's reply has no
+/// `Psibase-In-Block` (clpsi driver.rs `outcome_of` / `applied_at`; the
+/// browser's supervisor.ts `pushAnswered`): then it is "applied", no more.
 pub fn receipt_text(done: &str, block: Option<u32>) -> String {
     match block {
         Some(block) if block > 0 => format!("{done}: applied in block {block}"),
-        _ => format!("{done}: applied (the host did not say in which block)"),
+        _ => format!("{done}: applied"),
     }
+}
+
+/// What is said of a command the host gave up hearing of (the failure
+/// kind `unknown-outcome`): it may have been applied. Never "applied".
+pub fn not_known_text(done: &str) -> String {
+    format!("{done}; {}. Look at the token's activity before sending it again.", api::NOT_KNOWN)
+}
+
+/// What is said of a command that was handed over and is not yet heard
+/// of. NO PATH SAYS THIS TODAY: `host::submit` is one call that answers
+/// when the transaction was applied or with why not, and tells the plugin
+/// nothing in between (not even that the user approved and it was sent).
+/// The words are here so that they are the plugin's when a host says so.
+pub fn waiting_text(done: &str) -> String {
+    format!("{done}; waiting to hear that it was applied")
 }
 
 /// Milliseconds since 1970 as `HH:MM:SS` (UTC).

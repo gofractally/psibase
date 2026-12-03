@@ -27,6 +27,13 @@ pub struct Context {
     /// What is in the account a `move` takes from, where that is not the
     /// balance and the plugin holds it.
     pub from_amount: Option<String>,
+    /// THE BASIS of `balance` and `from_amount`: the block they are as
+    /// of, when the plugin's state is live and at or past its floor
+    /// (`state::basis`). `None`: they are only what the plugin has heard
+    /// and may be behind. NOTHING IS REFUSED ON THEM THEN, and no sentence
+    /// is made of them: the command goes to the chain, whose refusal is
+    /// the truth. (A keeper's terms carry their own: `CustodyTerms::block`.)
+    pub basis: Option<u32>,
 }
 
 pub const SIGN_IN: &str = "Sign in to use your wallet: this is done as your account.";
@@ -269,9 +276,10 @@ impl<'a> Build<'a> {
         normal.filter(|_| !failed)
     }
 
-    /// An amount spent from the user's balance.
+    /// An amount spent from the user's balance: over it is refused only
+    /// on a balance with its basis, which the sentence says.
     fn spend(&mut self) -> Option<String> {
-        let most = self.ctx.balance.clone().map(|have| (have.clone(), format!("You have {}.", show::grouped(&have))));
+        let most = self.ctx.balance.clone().zip(self.ctx.basis).map(|(have, block)| (have.clone(), format!("You have {} as of block {block}.", show::grouped(&have))));
         let most = most.as_ref().map(|(have, over)| (have.as_str(), over.clone()));
         self.amount_of("amount", "Amount", most)
     }
@@ -375,6 +383,11 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
             let deposit = draft.kind != kind::WITHDRAW;
             let keeper = draft.account.trim().to_string();
             let terms = ctx.custody.as_ref().and_then(|c| c.as_ref().ok());
+            // The keeper's account was read for this form, and the read
+            // says its block: what it holds and its terms refuse only
+            // with that basis (0: the host gave no stamp; then nothing is
+            // refused on them), and not below the plugin's own basis.
+            let read_at = terms.map(|t| t.block).filter(|b| *b > 0 && ctx.basis.is_none_or(|basis| *b >= basis));
             let k = if keeper.is_empty() { String::new() } else { b.names.at(&keeper) };
             // The amount is checked against where it comes from: the
             // balance, or what the keeper holds; what leaves only all at
@@ -382,7 +395,7 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
             let amount = if deposit {
                 b.spend()
             } else {
-                let most = terms.map(|t| (t.held.clone(), format!("{k} holds {} for you.", show::grouped(&t.held))));
+                let most = terms.zip(read_at).map(|(t, block)| (t.held.clone(), format!("{k} holds {} for you as of block {block}.", show::grouped(&t.held))));
                 let most = most.as_ref().map(|(held, over)| (held.as_str(), over.clone()));
                 b.amount_of("amount", "Amount", most)
             };
@@ -412,20 +425,20 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
                 match &ctx.custody {
                     Some(Err(why)) => form.problem = format!("What {k} holds for you could not be read: {why}"),
                     Some(Ok(terms)) if deposit => {
-                        if !terms.takes_deposits {
-                            form.problem = format!("{k} has not opened this holding to deposits of {token_name}.");
-                        } else if ctx.balance.as_deref().is_none_or(show::is_zero) {
-                            form.problem = format!("You have no {token_name}.");
+                        if let (false, Some(block)) = (terms.takes_deposits, read_at) {
+                            form.problem = format!("{k} has not opened this holding to deposits of {token_name} as of block {block}.");
+                        } else if let (true, Some(block)) = (ctx.balance.as_deref().is_some_and(show::is_zero), ctx.basis) {
+                            form.problem = format!("You have no {token_name} as of block {block}.");
                         } else {
                             form.caution = format!("Read the name before you deposit: {k}. Anyone can make an account with a name close to one you know.");
                         }
                     }
                     Some(Ok(terms)) => {
-                        if show::is_zero(&terms.held) {
-                            form.problem = format!("{k} holds no {token_name} for you there.");
-                        } else if !terms.withdrawable {
-                            form.problem = format!("Only {k} can move what it holds for you there. You cannot take it back yourself.");
-                        } else if terms.whole_only {
+                        if let (true, Some(block)) = (show::is_zero(&terms.held), read_at) {
+                            form.problem = format!("{k} holds no {token_name} for you there as of block {block}.");
+                        } else if let (false, Some(block)) = (terms.withdrawable, read_at) {
+                            form.problem = format!("Only {k} can move what it holds for you there as of block {block}. You cannot take it back yourself.");
+                        } else if terms.whole_only && !show::is_zero(&terms.held) {
                             // All of it or nothing: the amount is not the user's to choose.
                             form.draft.amount = terms.held.clone();
                             if let Some(field) = b.fields.iter_mut().find(|f| f.name == "amount") {
@@ -618,7 +631,7 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
                 }
             };
             b.token();
-            let most = most.map(|have| (have.clone(), format!("There is {} there.", show::grouped(&have))));
+            let most = most.zip(ctx.basis).map(|(have, block)| (have.clone(), format!("There is {} there as of block {block}.", show::grouped(&have))));
             let most = most.as_ref().map(|(have, over)| (have.as_str(), over.clone()));
             if let Some(amount) = b.amount_of("amount", "Amount", most) {
                 form.draft.amount = amount;

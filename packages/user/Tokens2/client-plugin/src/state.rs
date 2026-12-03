@@ -292,6 +292,10 @@ struct State {
     told: &'static str,
     /// The task that waits for a silence is running.
     watching: bool,
+    /// The plugin's FLOOR: the block below which what the tables say is
+    /// known to be behind the chain, because one of the user's own
+    /// commands was applied in it (`applied`). 0: none yet.
+    floor: u32,
 }
 
 thread_local! {
@@ -312,6 +316,38 @@ pub fn liveness() -> api::Liveness {
         let s = s.borrow();
         crate::show::liveness(s.status, &s.reason, s.head, s.view.as_ref().map_or(0, |v| v.block), s.heard_ms, pcp::now_ms())
     })
+}
+
+/// THE BASIS OF A REFUSAL BEFORE SIGNING. The block the tables are current
+/// as of, when a form may refuse on what they say (a balance, what an
+/// account holds): only while the subscription is LIVE (followed by
+/// events and heard from within `api::live::STALL_MS`), the tables hold
+/// everything it has brought (`head`), and that is at or past the floor
+/// (the block of the user's own last applied command). `None` otherwise
+/// (not yet answered, ended and being asked for again, a snapshot, open
+/// and silent, behind its own last command): what is held is only what
+/// was HEARD, nothing is refused on it, and the chain's refusal is the truth.
+pub fn basis() -> Option<u32> {
+    STATE.with(|s| {
+        let s = s.borrow();
+        let block = s.shown.as_ref().map_or(0, |shown| shown.block);
+        let quiet = if s.heard_ms == 0 { 0 } else { pcp::now_ms().saturating_sub(s.heard_ms) };
+        let live = crate::show::live_state(s.status, quiet, s.heard_ms != 0) == api::live::LIVE;
+        (live && block > 0 && block >= s.head && block >= s.floor).then_some(block)
+    })
+}
+
+/// One of the user's own commands was applied: nothing is refused on the
+/// tables until they are as of its block. Where the host named no block
+/// the tables must at least have moved on from where they are now (the
+/// contract says no more: the host's own floor is then the reply's stamp,
+/// which a plugin is not told).
+pub fn applied(block: Option<u32>) {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let at = block.filter(|b| *b > 0).unwrap_or_else(|| s.head.saturating_add(1));
+        s.floor = s.floor.max(at);
+    });
 }
 
 /// Tells the views the liveness if its state is not the one they were
@@ -346,20 +382,26 @@ fn heard(block: u32) {
 
 async fn watch_for_silence() -> Result<()> {
     loop {
-        let (quiet, live) = STATE.with(|s| {
+        let (heard, quiet) = STATE.with(|s| {
             let s = s.borrow();
-            (pcp::now_ms().saturating_sub(s.heard_ms), s.status == sync::LIVE)
+            (s.heard_ms, pcp::now_ms().saturating_sub(s.heard_ms))
         });
-        if quiet > api::live::STALL_MS {
-            STATE.with(|s| s.borrow_mut().watching = false);
+        // ONE-SHOT PER NEWS ARRIVAL, never a timer: each sleep below is for news that came (the first, or
+        // news that arrived during the sleep before); when a sleep ends and nothing came, the task ENDS.
+        let slept = quiet <= api::live::STALL_MS && host::sleep((api::live::STALL_MS - quiet + 100) as u32).await.is_ok();
+        let news = slept && STATE.with(|s| s.borrow().heard_ms != heard);
+        if !news {
+            // Silent for a stall's length (or a host without a clock to
+            // wait by: a view's own clock says). Told once; the next news
+            // starts the one wait again (`heard`).
+            let live = STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                s.watching = false;
+                s.status == sync::LIVE
+            });
             if live {
                 tell_liveness();
             }
-            return Ok(());
-        }
-        if host::sleep((api::live::STALL_MS - quiet + 100) as u32).await.is_err() {
-            // A host without a clock to wait by: a view's own clock says.
-            STATE.with(|s| s.borrow_mut().watching = false);
             return Ok(());
         }
     }
