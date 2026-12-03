@@ -1,0 +1,551 @@
+// THE ACCOUNT, for the page of an app: who is signed in, signing in and up,
+// switching, signing out, and being told when any of that changes
+// (gofractally/psibase#2390). One module, so that no app carries its own
+// copy of the sign-in round's details.
+//
+//     import { account } from "@psibase/common-lib";      // or "/common/account.js"
+//
+//     await account.ready;                  // the first answer
+//     account.current                       // "alice" or null
+//     account.on("change", (who) => draw(who));
+//     button.onclick = () => account.signIn();
+//
+// WHAT THIS IS TRUSTED WITH: NOTHING. It runs in the app's page. It holds no
+// key, no token and nothing secret, and it cannot change the session: there
+// is no call here that does. It does three things only:
+//   - it asks its OWN host who the session is for (`/common/whoami`: the
+//     session is a cookie the page cannot read, so the node says);
+//   - it talks to two frames by the messages they already answer: the
+//     vault's (`/enter.html`, for the request a round needs) and the
+//     supervisor's (`/signed-in.html`, a yes or no);
+//   - it calls this app's client plugin, by the library's one path for it
+//     (`account.call`), AS THE ACCOUNT IT REPORTED: see below;
+//   - it navigates. Signing in, switching, connecting and signing out are
+//     VISITS to the supervisor's sign-in page, not calls from this page:
+//     the device's records, the user's token and the app's session cookie
+//     are written there. The sign-in page brings the visitor back.
+//
+// The app in every address is ALWAYS this page's own, read from this page's
+// host: nothing here takes an app's name, so a page cannot build a round
+// that signs the visitor in or out of another app.
+//
+// ONE ACCOUNT FROM THE SCREEN TO THE TRANSACTION. A page shows the account
+// this module reported. Its app may meanwhile have been entered as another
+// (a switch in another tab), and what the page then sent would be done by
+// the other account under the first one's name on the screen. So
+// `account.call` names the account this module last reported, fixed as the
+// call is made, and the supervisor's frame makes the call only as that
+// account: otherwise nothing is done, the call rejects with an
+// `AccountChangedError` (the page can say "You are now signed in as ..."),
+// and listeners are told of the change.
+//
+// Nothing happens when this is imported. The node is asked at the first use
+// of `current`, `ready` or `on`.
+//
+// This file imports nothing as it loads, so that a static page can have it
+// without the rest of the library (it is also served by itself, as
+// `/common/account.js`).
+
+/** The account the host's session is for; null: nobody; undefined: the node could not be asked. */
+type Answer = string | null | undefined;
+
+export type AccountListener = (account: string | null) => void;
+
+/**
+ * A call was not made: this app is not entered as the account the page
+ * was shown (any more). Nothing was done.
+ */
+export class AccountChangedError extends Error {
+    /** The account the call was made as: what the page was shown. null: nobody. */
+    readonly expected: string | null;
+    /** Who the node says is signed in now; null: nobody; undefined: it did not say. */
+    readonly current: string | null | undefined;
+    /** The refusal as it came (a `ClientPluginError`). */
+    readonly cause: unknown;
+    constructor(expected: string | null, current: string | null | undefined, cause?: unknown) {
+        super(
+            current === undefined || current === expected
+                ? `This app is no longer open as ${expected ?? "a visitor"}. Nothing was done.`
+                : current
+                  ? `You are now signed in as ${current}. Nothing was done.`
+                  : "You are no longer signed in. Nothing was done.",
+        );
+        this.name = "AccountChangedError";
+        this.expected = expected;
+        this.current = current;
+        this.cause = cause;
+    }
+}
+
+export interface AccountRound {
+    /**
+     * Where the visitor comes back to in this app. As it stands: the page
+     * they are on, with its query and fragment.
+     */
+    path?: string;
+}
+
+export interface Account {
+    /**
+     * The account this app's host has a session as, or null: nobody, or not
+     * known yet (`ready` says when it is). Only ever what the node answered
+     * at `/common/whoami`.
+     */
+    readonly current: string | null;
+    /**
+     * The first answer: the account, null for nobody, or undefined when the
+     * node could not be asked (`current` is then null, and nothing is
+     * concluded from it). It never rejects.
+     */
+    readonly ready: Promise<string | null | undefined>;
+    /** Asks the node again, now. The answer as `ready` gives it. */
+    refresh(): Promise<string | null | undefined>;
+    /**
+     * `fn` is called when the account becomes known, when it changes and
+     * when it ends. While somebody listens, the node is asked again each
+     * time the page is shown again (another tab may have changed it).
+     */
+    on(event: "change", fn: AccountListener): void;
+    off(event: "change", fn: AccountListener): void;
+    /** To the sign-in page's first screen: a name, then a passkey. */
+    signIn(round?: AccountRound): Promise<void>;
+    /** Signing up is the same page as signing in: a name that is free is a new account. */
+    signUp(round?: AccountRound): Promise<void>;
+    /**
+     * Switches this app to `name`, one of the accounts it has been entered
+     * as before: the sign-in page does it without asking again, and shows
+     * its accounts for any other name. Without a name: the accounts, to
+     * choose one or make one (also where a visitor of an app signs in).
+     * To a named account only on the visitor's own press.
+     */
+    switchTo(name?: string, round?: AccountRound): Promise<void>;
+    /** Leaves this app's account. The visitor comes back to the app's first page, as nobody. */
+    signOut(): Promise<void>;
+    /** The accounts on this browser, their keys, recovery and security. */
+    manage(round?: AccountRound): Promise<void>;
+    /**
+     * For a public app's page that somebody not signed in to it has opened:
+     * if this browser is signed in to the network, the app is entered as
+     * that account with no question, and the page loads again. Once per
+     * tab. Nothing for a page that has a session, or a browser that is not
+     * signed in.
+     */
+    enterQuietly(): void;
+    /**
+     * One request of this app's client plugin (`clientPlugin().callAs`), made
+     * AS `current` as it is when this is called and as nobody else: its
+     * result, or a `ClientPluginError` thrown; or, when this app is not
+     * entered as that account (any more), an `AccountChangedError`, with
+     * nothing done and the listeners told. `service` is this page's own
+     * app; a page calls no other.
+     */
+    call(service: string, method: string, args?: object): Promise<unknown>;
+    /**
+     * The addresses the rounds go to, for a link that must be a link (one
+     * the visitor may open in another tab). A press goes by the calls
+     * above, which carry what the round needs.
+     */
+    readonly links: {
+        signIn(path?: string): string;
+        switchTo(name?: string, path?: string): string;
+        signOut(): string;
+        manage(path?: string): string;
+        /** The profile editor, which lives in the home app. */
+        profile(): string;
+    };
+}
+
+// ---------------------------------------------------------------------
+// Addresses. THE ONE SPELLING of the sign-in page's: nothing else builds
+// them.
+
+/** The app this page belongs to, as its host names it. */
+const thisApp = () => window.location.hostname.split(".")[0];
+
+/** Another app's origin on this network. */
+const originOf = (app: string) => {
+    const host = window.location.host;
+    return `${window.location.protocol}//${app}.${host.slice(host.indexOf(".") + 1)}`;
+};
+
+/** Where the visitor is in this app: what they come back to. */
+const here = () =>
+    `${window.location.pathname}${window.location.search}${window.location.hash}`;
+
+const signInPage = (params: Record<string, string>, path = here()) =>
+    `${originOf("supervisor")}/sign-in.html?${new URLSearchParams({ ...params, app: thisApp(), path })}`;
+
+const links: Account["links"] = {
+    // `/sign-in.html?app=<this app>&path=<path>`
+    signIn: (path) => signInPage({}, path),
+    // `/sign-in.html?step=account[&switch=<name>]&app=<this app>&path=<path>`
+    switchTo: (name, path) =>
+        signInPage(name ? { step: "account", switch: name } : { step: "account" }, path),
+    // `/sign-in.html?step=account&intent=guest&app=<this app>&path=/`
+    // To the app's FIRST page, not to where they were: that page may be one
+    // a guest cannot see.
+    signOut: () => signInPage({ step: "account", intent: "guest" }, "/"),
+    // `/sign-in.html?step=manage&app=<this app>&path=<path>`
+    manage: (path) => signInPage({ step: "manage" }, path),
+    // `https://homepage.<root>/?account=profile`
+    profile: () => `${originOf("homepage")}/?account=profile`,
+};
+
+// ---------------------------------------------------------------------
+// Who is signed in: what the node says, and nothing else.
+
+const WHOAMI = "/common/whoami";
+
+/**
+ * A page that cannot wait for its scripts asks the question itself, in its
+ * document, and leaves the answer on its way here (`window.__whoami`, the
+ * promise of that `fetch`): the home page does (gofractally/psibase#2315).
+ * It is taken only if it is the node's answer to this very question, which
+ * a response says of itself (a response made by script has no address), and
+ * only once.
+ */
+const askedAhead = (): Promise<Response> | undefined => {
+    const held = window as Window & { __whoami?: unknown };
+    const ahead = held.__whoami;
+    held.__whoami = undefined;
+    return ahead instanceof Promise ? (ahead as Promise<Response>) : undefined;
+};
+
+const whoami = async (ahead?: Promise<Response>): Promise<Answer> => {
+    try {
+        let reply = ahead ? await ahead.catch(() => undefined) : undefined;
+        if (!(reply instanceof Response) || reply.url !== `${window.location.origin}${WHOAMI}`)
+            reply = await fetch(WHOAMI, { cache: "no-store" });
+        if (!reply.ok) return undefined;
+        const body: unknown = await reply.json();
+        if (typeof body !== "object" || body === null) return undefined;
+        const said = (body as { account?: unknown }).account;
+        if (typeof said === "string") return said || null;
+        return said === null ? null : undefined;
+    } catch {
+        return undefined; // Not known: nothing is concluded.
+    }
+};
+
+let known = false;
+let current: string | null = null;
+let first: Promise<Answer> | undefined;
+let asking: Promise<Answer> | undefined;
+let asked = 0;
+const listeners = new Set<AccountListener>();
+
+const take = (answer: Answer): Answer => {
+    if (answer === undefined) return answer;
+    const changed = !known || answer !== current;
+    known = true;
+    current = answer;
+    // Somebody is signed in here: a later sign-out of this tab starts afresh.
+    if (answer) forget(ENTERED_KEY);
+    if (changed)
+        for (const fn of [...listeners]) {
+            try {
+                fn(answer);
+            } catch (e) {
+                console.error("account: a listener threw:", e);
+            }
+        }
+    return answer;
+};
+
+/** One question at a time: whoever asks while one is out gets its answer. */
+const ask = (ahead?: Promise<Response>): Promise<Answer> =>
+    (asking ??= whoami(ahead).then((answer) => {
+        asking = undefined;
+        asked = Date.now();
+        return take(answer);
+    }));
+
+const start = (): Promise<Answer> => (first ??= ask(askedAhead()));
+
+/** How soon the node is asked again for a page that is shown again. */
+const ASK_AGAIN_MS = 30_000;
+let watching = false;
+/** While somebody listens: another tab may have signed in, switched or signed out meanwhile. */
+const watch = () => {
+    if (watching) return;
+    watching = true;
+    const shown = () => {
+        if (!listeners.size || document.visibilityState !== "visible") return;
+        if (Date.now() - asked < ASK_AGAIN_MS) return;
+        void ask();
+    };
+    document.addEventListener("visibilitychange", shown);
+    window.addEventListener("pageshow", shown);
+};
+
+// ---------------------------------------------------------------------
+// THE REQUEST A SIGN-IN ROUND NEEDS, asked for before the visitor leaves.
+//
+// In a browser that keeps a framed origin's storage apart under each site,
+// this app's pages get their keys sealed to a request of the vault's frame
+// UNDER THIS APP'S PAGES (gofractally/psibase#2334, #2380). A visitor the
+// node sends to the app's entering page has one from there. A round begun
+// from the app's own page has none, and went to the entering page for one
+// in its middle or at its end: two loads, or four. So, when the visitor
+// presses (and never before: nothing is fetched for a visitor who has not
+// asked), this does what the entering page does first: it holds the
+// vault's frame (`/enter.html`), asks it to make ready (`enter/begin`), and
+// carries the request to the sign-in page unread. The frame's contract is
+// the entering page's: `v: 1`, an id of this page's, the vault's origin and
+// the frame's own window only, one answer. The return is the entering
+// page's too (the sign-in page posts there when it was opened with a
+// request), so the other half is the node's as ever.
+//
+// NO ANSWER: the plain address, and the round as before. That is so when
+// the frame does not answer in time, when it answers anything else, when
+// the app's content policy does not let the vault be framed (said by the
+// browser at once, and not waited for), and in a page that is itself
+// framed (the vault's frame answers a top-level page only).
+const REQUEST_WAIT_MS = 2500;
+
+const enterRequest = (): Promise<string | undefined> =>
+    new Promise((resolve) => {
+        if (window.top !== window) {
+            resolve(undefined);
+            return;
+        }
+        const vault = originOf("vault");
+        const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+        const frame = document.createElement("iframe");
+        frame.hidden = true;
+        frame.title = "";
+        frame.setAttribute("aria-hidden", "true");
+        let over = false;
+        const end = (request?: string) => {
+            if (over) return;
+            over = true;
+            clearTimeout(timer);
+            window.removeEventListener("message", heard);
+            document.removeEventListener("securitypolicyviolation", refused);
+            resolve(request);
+        };
+        const heard = (event: MessageEvent) => {
+            if (event.origin !== vault || event.source !== frame.contentWindow) return;
+            const answer = event.data as { v?: unknown; id?: unknown; type?: unknown; request?: unknown } | null;
+            if (!answer || answer.v !== 1 || answer.id !== id) return;
+            end(
+                answer.type === "enter/begun" && typeof answer.request === "string" && /^[A-Za-z0-9._~-]{1,512}$/.test(answer.request)
+                    ? answer.request
+                    : undefined,
+            );
+        };
+        // This page's policy does not let the vault be framed: no frame, so no answer to wait for.
+        const refused = (event: SecurityPolicyViolationEvent) => {
+            if (event.effectiveDirective === "frame-src" && event.blockedURI.startsWith(vault)) end();
+        };
+        window.addEventListener("message", heard);
+        document.addEventListener("securitypolicyviolation", refused);
+        // (A press is not kept waiting for a frame that does not come.)
+        const timer = setTimeout(() => end(), REQUEST_WAIT_MS);
+        frame.addEventListener(
+            "load",
+            () => {
+                if (!over) frame.contentWindow?.postMessage({ v: 1, id, type: "enter/begin" }, vault);
+            },
+            { once: true },
+        );
+        frame.src = `${vault}/enter.html`;
+        document.body.append(frame);
+    });
+
+// ---------------------------------------------------------------------
+// Leaving for a round.
+
+/** The round the visitor pressed for, while it is on its way. */
+let pressed: Promise<void> | undefined;
+let restored = false;
+/** The vault's frame keeps ONE request for this app: they are asked for one after another, and the last made is the one carried. */
+let requests: Promise<string | undefined> = Promise.resolve(undefined);
+const requestInTurn = () => (requests = requests.then(enterRequest));
+
+/**
+ * Leaves this page for `address`, with the request first where `request`
+ * says so.
+ *
+ * One round at a time: a second press while the first is on its way is
+ * that same round. A round nobody pressed for (`quiet`) gives way to one
+ * somebody did. A page the browser brings back as it was (Back) may leave
+ * again.
+ */
+const leave = (address: string, how: { request: boolean; quiet?: boolean }): Promise<void> => {
+    if (!restored) {
+        restored = true;
+        window.addEventListener("pageshow", (event) => {
+            if (event.persisted) pressed = undefined;
+        });
+    }
+    const go = async () => {
+        const request = how.request ? await requestInTurn() : undefined;
+        if (how.quiet && pressed) return;
+        const to = request ? `${address}&${new URLSearchParams({ enter: request })}` : address;
+        // (A quiet round takes this page's place: nothing of it is left in the tab's history.)
+        if (how.quiet) window.location.replace(to);
+        else window.location.assign(to);
+    };
+    return how.quiet ? go() : (pressed ??= go());
+};
+
+// ---------------------------------------------------------------------
+// The quiet check. Someone signed in on this browser who has no session at
+// this app yet (they signed in at another app and came by the network's
+// name) is not a stranger. The supervisor's origin knows whether this
+// browser is signed in; a small page of it, framed unseen, says yes or no
+// (never who). On a yes the browser goes through the sign-in page, which
+// enters this app as that account with no prompt and comes back. Tried once
+// per tab, so a browser that cannot be entered stays on the page it has;
+// and not at all in a tab the visitor signed out in.
+
+const ENTERED_KEY = "psibase.account.entered-quietly.v1";
+const SIGNED_IN_WAIT_MS = 10_000;
+
+const forget = (key: string) => {
+    try {
+        window.sessionStorage.removeItem(key);
+    } catch {
+        // Nothing was kept.
+    }
+};
+
+const enterIfSignedIn = () => {
+    try {
+        if (window.sessionStorage.getItem(ENTERED_KEY)) return;
+    } catch {
+        return; // Nowhere to note that it was tried: not tried.
+    }
+    const supervisor = originOf("supervisor");
+    const frame = document.createElement("iframe");
+    frame.hidden = true;
+    frame.title = "";
+    frame.setAttribute("aria-hidden", "true");
+    const done = () => {
+        window.removeEventListener("message", heard);
+        frame.remove();
+    };
+    const heard = (event: MessageEvent) => {
+        if (
+            event.origin !== supervisor ||
+            event.source !== frame.contentWindow ||
+            event.data?.type !== "PSIBASE_SIGNED_IN"
+        )
+            return;
+        done();
+        if (event.data.signedIn !== true) return;
+        window.sessionStorage.setItem(ENTERED_KEY, "1");
+        // (With the request, as a press has it: this browser is signed in.
+        // Nobody asked to be signed in: if it takes a question, the visitor
+        // is sent back to this page instead (`quiet`).)
+        void leave(
+            `${supervisor}/sign-in.html?${new URLSearchParams({
+                app: thisApp(),
+                path: window.location.pathname + window.location.search,
+                quiet: "1",
+            })}`,
+            { request: true, quiet: true },
+        );
+    };
+    window.addEventListener("message", heard);
+    setTimeout(done, SIGNED_IN_WAIT_MS);
+    frame.src = `${supervisor}/signed-in.html`;
+    document.body.append(frame);
+};
+
+// ---------------------------------------------------------------------
+
+export const account: Account = {
+    get current() {
+        void start();
+        return current;
+    },
+    get ready() {
+        return start();
+    },
+    refresh: () => (first ? ask() : start()),
+    on(event, fn) {
+        if (event !== "change") return;
+        listeners.add(fn);
+        watch();
+        // (Known already: said now, as it would have been.)
+        if (known) {
+            const now = current;
+            queueMicrotask(() => {
+                if (listeners.has(fn) && current === now) fn(now);
+            });
+        } else void start();
+    },
+    off(event, fn) {
+        if (event === "change") listeners.delete(fn);
+    },
+    signIn: (round) => leave(links.signIn(round?.path), { request: true }),
+    signUp: (round) => leave(links.signIn(round?.path), { request: true }),
+    switchTo: (name, round) => {
+        // A switch needs a click (the owner's rule, 2026-11-30: "a switch
+        // requires a click... still gameable, but better than nothing").
+        // This is the gameable kind: the page's own library refuses to
+        // switch unless the browser says the user has just acted on this
+        // page. An app that wants to cheat can go to the sign-in page's
+        // address itself; nothing on that side can tell a click from a
+        // script, since the sign-in page is reached by a navigation. A
+        // browser that does not report activation is taken at its word.
+        const activation = (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation;
+        if (name && activation && !activation.isActive)
+            return Promise.reject(new Error("An account is switched by its user, with a click."));
+        return leave(links.switchTo(name, round?.path), { request: true });
+    },
+    signOut: () => {
+        // The visitor asked to be signed out here: this tab is not then
+        // entered by itself again (`enterQuietly`).
+        try {
+            window.sessionStorage.setItem(ENTERED_KEY, "1");
+        } catch {
+            // Not kept.
+        }
+        return leave(links.signOut(), { request: false });
+    },
+    manage: (round) => leave(links.manage(round?.path), { request: false }),
+    enterQuietly: () =>
+        void start().then((answer) => {
+            // Only for a page the node says nobody is signed in to.
+            if (answer === null) enterIfSignedIn();
+        }),
+    call: async (service, method, args) => {
+        if (service !== thisApp())
+            throw new Error(`A page calls its own app's client plugin (${thisApp()}), not ${service}'s.`);
+        // WHOM THE PAGE WAS SHOWN, fixed now, before anything is waited
+        // for: what this module last reported. (Nothing reported yet: the
+        // first answer, which is what the page is about to be shown.)
+        let expected: string | null;
+        if (known) expected = current;
+        else {
+            const answer = await start();
+            if (answer === undefined) throw new Error("The node did not say who is signed in. Nothing was done.");
+            expected = answer;
+        }
+        // The one path the library has for it; asked for only now, so that
+        // a page that never calls loads none of it.
+        const { clientPlugin } = await import("./client-plugin");
+        try {
+            return await clientPlugin().callAs(expected, method, args ?? {});
+        } catch (e) {
+            // Refused for the account's sake: by the supervisor's frame
+            // (the host the page is attached to runs as somebody else), by
+            // the session ending under the call, or by the supervisor when
+            // the transaction was to be signed (the app is no longer
+            // entered as its user). The node is asked who it is now, which
+            // tells the listeners, and the page is given an error it can
+            // show. Anything else is the call's own failure, as it came.
+            const failure = e as { code?: unknown; message?: unknown } | null;
+            const refused = failure?.code === "another-account";
+            const maybe = failure?.code === "session-ended" || /\bnot-signed-in\b/.test(String(failure?.message ?? ""));
+            if (!refused && !maybe) throw e;
+            const now = await ask();
+            if (refused || (now !== undefined && now !== expected)) throw new AccountChangedError(expected, now, e);
+            throw e;
+        }
+    },
+    links,
+};

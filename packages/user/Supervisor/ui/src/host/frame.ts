@@ -55,6 +55,7 @@ import { accountFor } from "../sign-in/device";
 import type { ConsentStores, HostTransaction } from "./consent";
 import { enteredAs } from "./entered-as";
 import { failure } from "./failure";
+import { refusedAs } from "./call-as";
 import { freshFloor, recordFloor } from "./floor-record";
 import { serviceFromOrigin } from "./origin";
 import { type SessionRead, readSession } from "./session-reader";
@@ -90,6 +91,8 @@ type Page = {
     origin: string;
     window: Window;
     host: HostLike | undefined;
+    /** Whom `host` runs as ("": nobody); undefined while there is no host. */
+    user: string | undefined;
     closed: boolean;
     /**
      * What the store said of this page's app when the frame last read it
@@ -333,9 +336,11 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
 
     // The token is read only if the host asks for it.
     const enter = async (page: Page, user?: string) => {
-        const host = await hostFor(user ?? (await who(page)), page.origin);
+        const as = user ?? (await who(page));
+        const host = await hostFor(as, page.origin);
         if (page.closed) return;
         page.host = host;
+        page.user = as;
         host.attach(page.channel);
     };
     const couldNotStart = (page: Page) => (e: unknown) =>
@@ -374,6 +379,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 origin: event.origin,
                 window: from,
                 host: undefined,
+                user: undefined,
                 closed: false,
                 seen: undefined,
                 changing: Promise.resolve(),
@@ -411,7 +417,11 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             else post({ kind: "network-name", id: request.id, ok: false, message: "the host could not start" });
             return;
         }
-        if (page.host) page.host.call(page.channel, request.id, request.method, request.args);
+        // A call made AS a named account: by that account's host, or not at all (call-as.ts).
+        const refused = page.host && page.user !== undefined ? refusedAs(request.as, page.user) : undefined;
+        if (refused !== undefined)
+            post({ kind: "reply", id: request.id, ok: false, source: "host", code: "another-account", message: refused });
+        else if (page.host) page.host.call(page.channel, request.id, request.method, request.args);
         else
             post({ kind: "reply", id: request.id, ok: false, source: "host", code: "unavailable", message: "the host could not start" });
     };
@@ -448,6 +458,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         }
         host.detach(page.channel);
         page.host = undefined;
+        page.user = undefined;
         page.channel.send({
             kind: "state",
             state: { status: "starting", reason: "", user: now, service: page.channel.app, session: 0 },

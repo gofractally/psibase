@@ -21,6 +21,7 @@ export type ClientPluginErrorCode =
     | "no-method"
     | "timeout"
     | "session-ended"
+    | "another-account"
     | "unavailable";
 
 export const CLIENT_PLUGIN_REQUEST = "CLIENT_PLUGIN_REQUEST" as const;
@@ -57,7 +58,10 @@ export const isClientHostReady = (
  * - `open`: start (or join) this app's plugin and tell me its state and
  *   events from now on;
  * - `call`: `args` is the JSON text of the arguments; answered by a
- *   `reply` with the same `id`;
+ *   `reply` with the same `id`. With `as` (an account's name; "": nobody)
+ *   it is made only if the host this page is attached to runs as that
+ *   account, and refused with "another-account" otherwise: the page says
+ *   whom it shows, and nothing is done as anybody else;
  * - `close`: nothing more for this channel;
  * - `session`: who this app is entered as and the accounts connected to
  *   it, read NOW from the device's key store by the frame; answered by a
@@ -71,7 +75,7 @@ export type ClientPluginRequest = {
     channel: string;
 } & (
     | { action: "open" }
-    | { action: "call"; id: number; method: string; args: string }
+    | { action: "call"; id: number; method: string; args: string; as?: string }
     | { action: "close" }
     | { action: "session"; id: number }
     | { action: "network-name"; id: number }
@@ -124,7 +128,8 @@ export const isClientPluginRequest = (data: any): data is ClientPluginRequest =>
         (data.action === "call" &&
             typeof data.id === "number" &&
             typeof data.method === "string" &&
-            typeof data.args === "string"));
+            typeof data.args === "string" &&
+            (data.as === undefined || typeof data.as === "string")));
 
 export const isClientPluginMessage = (data: any): data is ClientPluginMessage =>
     !!data &&

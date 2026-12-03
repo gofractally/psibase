@@ -47,7 +47,7 @@ import { compilePlugin, startPlugin } from "./wasm-module";
 // What a page is told. (The same shapes as common-lib's client-plugin.ts.)
 export type HostStatus = "starting" | "live" | "stale" | "not live";
 export type HostState = { status: HostStatus; reason: string; user: string; service: string; session: number };
-export type HostErrorCode = "bad-arguments" | "no-method" | "timeout" | "session-ended" | "unavailable";
+export type HostErrorCode = "bad-arguments" | "no-method" | "timeout" | "session-ended" | "another-account" | "unavailable";
 export type Payload =
     | { kind: "state"; state: HostState }
     | { kind: "reply"; id: number; ok: true; json: string }

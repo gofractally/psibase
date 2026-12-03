@@ -1,0 +1,601 @@
+// The account module of an app's page (src/account.ts): who is signed in
+// is only what the node says, listeners are told of each change, a round
+// leaves with the vault's request or without it, and the quiet entry is
+// tried once per tab. Runs on Node's built-in TypeScript support, against
+// a page made of the few things the module touches.
+import assert from "node:assert/strict";
+import { register } from "node:module";
+import { mock, test } from "node:test";
+
+// The library's path to the app's client plugin (src/client-plugin.ts) is a
+// frame of the supervisor's: here it is whatever a test puts in its place
+// (`globalThis.__plugin`), so that what the module ASKS of it is seen.
+register(
+    `data:text/javascript,${encodeURIComponent(`
+        const stand = "data:text/javascript," + encodeURIComponent("export const clientPlugin = () => globalThis.__plugin;");
+        export async function resolve(specifier, context, next) {
+            if (specifier === "./client-plugin" && context.parentURL?.includes("/src/account.ts")) return { url: stand, shortCircuit: true };
+            return next(specifier, context);
+        }
+    `)}`,
+);
+
+const ORIGIN = "https://tokens2.psibase.example:8443";
+const SUPERVISOR = "https://supervisor.psibase.example:8443";
+const VAULT = "https://vault.psibase.example:8443";
+const SIGN_IN = `${SUPERVISOR}/sign-in.html`;
+
+const store = (kept = {}) => ({
+    kept,
+    getItem: (k) => (k in kept ? kept[k] : null),
+    setItem: (k, v) => void (kept[k] = String(v)),
+    removeItem: (k) => void delete kept[k],
+});
+
+const listeners = () => {
+    const held = new Map();
+    return {
+        addEventListener: (type, fn) => held.set(fn, type),
+        removeEventListener: (type, fn) => void (held.get(fn) === type && held.delete(fn)),
+        fire: (type, event = {}) => {
+            for (const [fn, t] of [...held]) if (t === type) fn(event);
+        },
+    };
+};
+
+/** What the node answers at /common/whoami, as a response that says where it came from. */
+const nodeSays = (body, status = 200) => {
+    const reply = new Response(JSON.stringify(body), { status });
+    Object.defineProperty(reply, "url", { value: `${ORIGIN}/common/whoami` });
+    return reply;
+};
+
+let pages = 0;
+/**
+ * A page of the wallet, and the module loaded into it afresh. `whoami`: what
+ * the node answers, in turn (the last one again after that).
+ */
+const page = async ({ whoami = [{ account: null }], session = store(), path = "/issuer?a=1#top", framed = false } = {}) => {
+    const win = listeners();
+    const doc = listeners();
+    const frames = [];
+    const went = [];
+    const fetched = [];
+    const answers = [...whoami];
+    Object.assign(win, {
+        location: {
+            origin: ORIGIN,
+            protocol: "https:",
+            host: "tokens2.psibase.example:8443",
+            hostname: "tokens2.psibase.example",
+            pathname: path.split(/[?#]/)[0],
+            search: path.includes("?") ? `?${path.split("?")[1].split("#")[0]}` : "",
+            hash: path.includes("#") ? `#${path.split("#")[1]}` : "",
+            assign: (to) => went.push(["assign", to]),
+            replace: (to) => went.push(["replace", to]),
+        },
+        sessionStorage: session,
+        // What a page could set itself, and the module must not believe.
+        localStorage: store({ account: "mallory", "psibase.account-shown.v1": "mallory" }),
+    });
+    win.top = framed ? {} : win;
+    Object.assign(doc, {
+        visibilityState: "visible",
+        createElement: () => {
+            const frame = {
+                ...listeners(),
+                setAttribute: () => undefined,
+                remove: () => void (frame.removed = true),
+                posted: [],
+                contentWindow: { postMessage: (data, to) => frame.posted.push([data, to]) },
+            };
+            const add = frame.addEventListener;
+            frame.addEventListener = (type, fn) => add(type, fn);
+            return frame;
+        },
+        body: { append: (frame) => frames.push(frame) },
+    });
+    globalThis.window = win;
+    globalThis.document = doc;
+    globalThis.fetch = async (address, options) => {
+        fetched.push([address, options]);
+        const next = answers.length > 1 ? answers.shift() : answers[0];
+        if (next instanceof Error) throw next;
+        return next instanceof Response ? next : nodeSays(next);
+    };
+    const { account } = await import(`../src/account.ts?page=${++pages}`);
+    /** The vault's frame answers the page's question. */
+    const answer = (frame, origin, data) => win.fire("message", { origin, source: frame.contentWindow, data });
+    return { account, win, doc, frames, went, fetched, session, answer };
+};
+
+/** Lets what was started run as far as it can without a timer. */
+const settle = async () => {
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+};
+
+// ---------------------------------------------------------------------
+
+test("current is what the node answered at /common/whoami and nothing else", async () => {
+    const p = await page({ whoami: [{ account: "alice" }], path: "/?account=mallory&user=mallory#mallory" });
+    assert.equal(p.fetched.length, 0, "nothing is asked when the module is loaded");
+    assert.equal(p.account.current, null, "not known yet");
+    assert.equal(await p.account.ready, "alice");
+    assert.equal(p.account.current, "alice");
+    assert.deepEqual(p.fetched, [["/common/whoami", { cache: "no-store" }]], "asked once, of its own host, not from a cache");
+    assert.equal(Object.getOwnPropertyDescriptor(p.account, "current").set, undefined, "nothing sets it");
+    assert.throws(() => {
+        "use strict";
+        p.account.current = "mallory";
+    });
+    assert.equal(p.account.current, "alice");
+});
+
+test("nobody, and a node that cannot be asked, are told apart", async () => {
+    const nobody = await page({ whoami: [{ account: null }] });
+    assert.equal(await nobody.account.ready, null);
+    assert.equal(nobody.account.current, null);
+
+    for (const broken of [nodeSays({}, 500), nodeSays({ account: 7 }), nodeSays("alice"), new Error("offline")]) {
+        const p = await page({ whoami: [broken] });
+        assert.equal(await p.account.ready, undefined, "not known");
+        assert.equal(p.account.current, null, "and nobody is named");
+    }
+});
+
+test("an answer the page asked for ahead is taken only if it is the node's", async () => {
+    // The node's own answer to this question, left by the page's document.
+    const ahead = await page({ whoami: [{ account: "bob" }] });
+    ahead.win.__whoami = Promise.resolve(nodeSays({ account: "alice" }));
+    assert.equal(await ahead.account.ready, "alice");
+    assert.equal(ahead.fetched.length, 0, "not asked a second time");
+    assert.equal(ahead.win.__whoami, undefined, "taken once");
+
+    // A response made by script says nothing of where it came from: the node is asked.
+    const made = await page({ whoami: [{ account: "bob" }] });
+    made.win.__whoami = Promise.resolve(new Response(JSON.stringify({ account: "mallory" })));
+    assert.equal(await made.account.ready, "bob");
+
+    for (const other of [{ ok: true, url: `${ORIGIN}/common/whoami`, json: async () => ({ account: "mallory" }) }, "mallory", new Error("no")]) {
+        const p = await page({ whoami: [{ account: "bob" }] });
+        p.win.__whoami = other instanceof Error ? Promise.reject(other) : Promise.resolve(other);
+        assert.equal(await p.account.ready, "bob");
+    }
+});
+
+test("listeners are told when the account becomes known, changes and ends, and not otherwise", async () => {
+    const p = await page({ whoami: [{ account: "alice" }, { account: "alice" }, { account: "bob" }, { account: null }, { account: null }] });
+    const told = [];
+    const fn = (who) => told.push(who);
+    p.account.on("change", fn);
+    await p.account.ready;
+    assert.deepEqual(told, ["alice"], "known");
+    assert.equal(await p.account.refresh(), "alice");
+    assert.deepEqual(told, ["alice"], "the same account again is no change");
+    assert.equal(await p.account.refresh(), "bob");
+    assert.deepEqual(told, ["alice", "bob"], "changed");
+    assert.equal(p.account.current, "bob");
+    assert.equal(await p.account.refresh(), null);
+    assert.deepEqual(told, ["alice", "bob", null], "ended");
+    p.account.off("change", fn);
+    await p.account.refresh();
+    assert.deepEqual(told, ["alice", "bob", null]);
+
+    // Somebody who listens once it is known is told what it is.
+    const late = [];
+    p.account.on("change", (who) => late.push(who));
+    await settle();
+    assert.deepEqual(late, [null]);
+});
+
+test("a node that cannot be asked changes nothing, and a listener that throws stops nobody", async () => {
+    const p = await page({ whoami: [{ account: "alice" }, nodeSays({}, 503), { account: "alice" }] });
+    const told = [];
+    const errors = mock.method(console, "error", () => undefined);
+    p.account.on("change", () => {
+        throw new Error("mine");
+    });
+    p.account.on("change", (who) => told.push(who));
+    await p.account.ready;
+    assert.equal(await p.account.refresh(), undefined);
+    assert.equal(p.account.current, "alice", "what was known stands");
+    await p.account.refresh();
+    assert.deepEqual(told, ["alice"]);
+    assert.equal(errors.mock.callCount(), 1);
+    errors.mock.restore();
+});
+
+test("while somebody listens, a page shown again asks the node again, and not too often", async () => {
+    mock.timers.enable({ apis: ["Date"] });
+    const p = await page({ whoami: [{ account: "alice" }, { account: null }] });
+    await p.account.ready;
+    p.doc.fire("visibilitychange");
+    await settle();
+    assert.equal(p.fetched.length, 1, "nobody listens: not asked");
+    const told = [];
+    p.account.on("change", (who) => told.push(who));
+    await settle();
+    p.doc.fire("visibilitychange");
+    await settle();
+    assert.equal(p.fetched.length, 1, "asked a moment ago");
+    mock.timers.tick(31_000);
+    p.doc.visibilityState = "hidden";
+    p.doc.fire("visibilitychange");
+    await settle();
+    assert.equal(p.fetched.length, 1, "not for a page that was hidden");
+    p.doc.visibilityState = "visible";
+    p.doc.fire("visibilitychange");
+    await settle();
+    assert.equal(p.fetched.length, 2);
+    assert.deepEqual(told, ["alice", null]);
+    mock.timers.reset();
+});
+
+// ---------------------------------------------------------------------
+
+const back = encodeURIComponent("/issuer?a=1#top");
+
+test("the addresses of the rounds, for this page's own app", async () => {
+    const { account } = await page();
+    assert.equal(account.links.signIn(), `${SIGN_IN}?app=tokens2&path=${back}`);
+    assert.equal(account.links.switchTo(), `${SIGN_IN}?step=account&app=tokens2&path=${back}`);
+    assert.equal(account.links.switchTo("bob"), `${SIGN_IN}?step=account&switch=bob&app=tokens2&path=${back}`);
+    assert.equal(account.links.signOut(), `${SIGN_IN}?step=account&intent=guest&app=tokens2&path=%2F`);
+    assert.equal(account.links.manage(), `${SIGN_IN}?step=manage&app=tokens2&path=${back}`);
+    assert.equal(account.links.profile(), "https://homepage.psibase.example:8443/?account=profile");
+    assert.equal(new URL(account.links.signIn("/a?b=c")).searchParams.get("path"), "/a?b=c");
+    assert.equal(account.links.signOut.length, 0, "signing out takes no path");
+    // No argument can name another app: what is given is one parameter's value.
+    for (const address of [account.links.switchTo("bob&app=other"), account.links.signIn("/?app=other"), account.links.manage("/&app=other")])
+        assert.deepEqual(new URL(address).searchParams.getAll("app"), ["tokens2"]);
+});
+
+test("a round leaves with the request the vault's frame gives", async () => {
+    const p = await page();
+    const left = p.account.switchTo();
+    await settle();
+    assert.equal(p.frames.length, 1);
+    const [frame] = p.frames;
+    assert.equal(frame.src, `${VAULT}/enter.html`);
+    assert.equal(frame.hidden, true);
+    frame.fire("load");
+    assert.equal(frame.posted.length, 1);
+    const [[asked, to]] = frame.posted;
+    assert.equal(to, VAULT, "asked of the vault's origin only");
+    assert.deepEqual({ ...asked, id: undefined }, { v: 1, id: undefined, type: "enter/begin" });
+    assert.match(asked.id, /^[0-9a-f]{32}$/);
+
+    // Not the vault's origin, not the frame's window, not this question: ignored.
+    p.answer(frame, ORIGIN, { v: 1, id: asked.id, type: "enter/begun", request: "theirs" });
+    p.win.fire("message", { origin: VAULT, source: {}, data: { v: 1, id: asked.id, type: "enter/begun", request: "theirs" } });
+    p.answer(frame, VAULT, { v: 1, id: "another", type: "enter/begun", request: "theirs" });
+    p.answer(frame, VAULT, { v: 2, id: asked.id, type: "enter/begun", request: "theirs" });
+    await settle();
+    assert.deepEqual(p.went, []);
+
+    p.answer(frame, VAULT, { v: 1, id: asked.id, type: "enter/begun", request: "abc.DEF_123~-" });
+    await left;
+    assert.deepEqual(p.went, [["assign", `${SIGN_IN}?step=account&app=tokens2&path=${back}&enter=abc.DEF_123%7E-`]]);
+});
+
+test("when the vault's frame does not answer, the round leaves without a request", async () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const p = await page();
+    const left = p.account.signIn({ path: "/" });
+    await settle();
+    p.frames[0].fire("load");
+    mock.timers.tick(2499);
+    await settle();
+    assert.deepEqual(p.went, [], "waited for");
+    mock.timers.tick(1);
+    await left;
+    assert.deepEqual(p.went, [["assign", `${SIGN_IN}?app=tokens2&path=%2F`]]);
+    // An answer that comes after is nothing.
+    p.answer(p.frames[0], VAULT, { v: 1, id: p.frames[0].posted[0][0].id, type: "enter/begun", request: "late" });
+    await settle();
+    assert.equal(p.went.length, 1);
+    mock.timers.reset();
+});
+
+test("an answer that is not a request, a policy that refuses the frame, a framed page: no request, and no wait", async () => {
+    for (const data of [{ type: "enter/failed", reason: "storage" }, { type: "enter/begun", request: "not a request" }, { type: "enter/begun", request: 7 }, { type: "enter/begun", request: "x".repeat(513) }]) {
+        const p = await page();
+        const left = p.account.switchTo();
+        await settle();
+        p.frames[0].fire("load");
+        p.answer(p.frames[0], VAULT, { v: 1, id: p.frames[0].posted[0][0].id, ...data });
+        await left;
+        assert.deepEqual(p.went, [["assign", `${SIGN_IN}?step=account&app=tokens2&path=${back}`]]);
+    }
+
+    const refused = await page();
+    const left = refused.account.switchTo();
+    await settle();
+    refused.doc.fire("securitypolicyviolation", { effectiveDirective: "img-src", blockedURI: VAULT });
+    refused.doc.fire("securitypolicyviolation", { effectiveDirective: "frame-src", blockedURI: "https://elsewhere.example" });
+    await settle();
+    assert.deepEqual(refused.went, []);
+    refused.doc.fire("securitypolicyviolation", { effectiveDirective: "frame-src", blockedURI: `${VAULT}/enter.html` });
+    await left;
+    assert.deepEqual(refused.went, [["assign", `${SIGN_IN}?step=account&app=tokens2&path=${back}`]]);
+
+    const framed = await page({ framed: true });
+    await framed.account.switchTo();
+    assert.equal(framed.frames.length, 0, "the vault's frame answers a top-level page only");
+    assert.deepEqual(framed.went, [["assign", `${SIGN_IN}?step=account&app=tokens2&path=${back}`]]);
+});
+
+test("signing out and the accounts' page leave at once; a second press is the same round", async () => {
+    const out = await page();
+    await out.account.signOut();
+    assert.equal(out.frames.length, 0);
+    assert.deepEqual(out.went, [["assign", `${SIGN_IN}?step=account&intent=guest&app=tokens2&path=%2F`]]);
+
+    const keys = await page();
+    await keys.account.manage();
+    assert.equal(keys.frames.length, 0);
+    assert.deepEqual(keys.went, [["assign", `${SIGN_IN}?step=manage&app=tokens2&path=${back}`]]);
+
+    const twice = await page();
+    const first = twice.account.signIn();
+    const second = twice.account.signIn();
+    assert.equal(first, second);
+    await settle();
+    assert.equal(twice.frames.length, 1, "one request");
+    twice.frames[0].fire("load");
+    twice.answer(twice.frames[0], VAULT, { v: 1, id: twice.frames[0].posted[0][0].id, type: "enter/failed" });
+    await first;
+    assert.equal(twice.went.length, 1);
+    // Brought back as it was by the browser's Back: it may leave again.
+    twice.win.fire("pageshow", { persisted: true });
+    assert.notEqual(twice.account.signIn(), first);
+});
+
+test("a named account is switched to only on the visitor's press", async () => {
+    const p = await page();
+    const real = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    Object.defineProperty(globalThis, "navigator", { value: { userActivation: { isActive: false } }, configurable: true });
+    try {
+        await assert.rejects(p.account.switchTo("bob"), /with a click/);
+        assert.equal(p.frames.length, 0);
+        assert.deepEqual(p.went, []);
+        navigator.userActivation.isActive = true;
+        const left = p.account.switchTo("bob", { path: "/" });
+        await settle();
+        p.frames[0].fire("load");
+        p.answer(p.frames[0], VAULT, { v: 1, id: p.frames[0].posted[0][0].id, type: "enter/begun", request: "r" });
+        await left;
+        assert.deepEqual(p.went, [["assign", `${SIGN_IN}?step=account&switch=bob&app=tokens2&path=%2F&enter=r`]]);
+    } finally {
+        if (real) Object.defineProperty(globalThis, "navigator", real);
+        else delete globalThis.navigator;
+    }
+});
+
+// ---------------------------------------------------------------------
+
+const ENTERED = "psibase.account.entered-quietly.v1";
+const signedIn = (p, frame, yes) => p.answer(frame, SUPERVISOR, { type: "PSIBASE_SIGNED_IN", signedIn: yes });
+/** (The supervisor's frame is given ten seconds to answer: not waited out here.) */
+const quiet = (name, run) =>
+    test(name, async () => {
+        mock.timers.enable({ apis: ["setTimeout"] });
+        try {
+            await run();
+        } finally {
+            mock.timers.reset();
+        }
+    });
+
+quiet("the quiet entry: a browser signed in elsewhere is entered, once per tab", async () => {
+    const tab = store();
+    const p = await page({ whoami: [{ account: null }], session: tab, path: "/?x=1#frag" });
+    p.account.enterQuietly();
+    await settle();
+    assert.equal(p.frames.length, 1);
+    const [asks] = p.frames;
+    assert.equal(asks.src, `${SUPERVISOR}/signed-in.html`);
+    // Only the supervisor's own frame is believed.
+    p.answer(asks, ORIGIN, { type: "PSIBASE_SIGNED_IN", signedIn: true });
+    p.win.fire("message", { origin: SUPERVISOR, source: {}, data: { type: "PSIBASE_SIGNED_IN", signedIn: true } });
+    await settle();
+    assert.equal(p.frames.length, 1);
+    assert.equal(tab.getItem(ENTERED), null);
+
+    signedIn(p, asks, true);
+    assert.equal(tab.getItem(ENTERED), "1", "noted before the page is left");
+    assert.equal(asks.removed, true);
+    await settle();
+    // With the request, as a press has it.
+    const request = p.frames[1];
+    assert.equal(request.src, `${VAULT}/enter.html`);
+    request.fire("load");
+    p.answer(request, VAULT, { v: 1, id: request.posted[0][0].id, type: "enter/begun", request: "r" });
+    await settle();
+    assert.deepEqual(p.went, [["replace", `${SIGN_IN}?app=tokens2&path=${encodeURIComponent("/?x=1")}&quiet=1&enter=r`]], "in place of the page, and said to be quiet");
+
+    // The same tab, back on the page with nobody signed in still: not tried again.
+    const again = await page({ whoami: [{ account: null }], session: tab });
+    again.account.enterQuietly();
+    await settle();
+    assert.equal(again.frames.length, 0);
+    assert.deepEqual(again.went, []);
+
+    // Another tab has not tried.
+    const other = await page({ whoami: [{ account: null }] });
+    other.account.enterQuietly();
+    await settle();
+    assert.equal(other.frames.length, 1);
+});
+
+quiet("the quiet entry does nothing for a browser that is not signed in, a page with a session, or a node that did not say", async () => {
+    const stranger = await page({ whoami: [{ account: null }] });
+    stranger.account.enterQuietly();
+    await settle();
+    signedIn(stranger, stranger.frames[0], false);
+    await settle();
+    assert.equal(stranger.frames.length, 1);
+    assert.deepEqual(stranger.went, []);
+    assert.equal(stranger.session.getItem(ENTERED), null, "nothing was tried: a later sign-in elsewhere may still enter");
+
+    for (const whoami of [{ account: "alice" }, nodeSays({}, 500)]) {
+        const p = await page({ whoami: [whoami] });
+        p.account.enterQuietly();
+        await settle();
+        assert.equal(p.frames.length, 0);
+    }
+});
+
+test("a tab the visitor signed out in is not entered by itself; one that is signed in again starts afresh", async () => {
+    const tab = store();
+    const p = await page({ whoami: [{ account: "alice" }], session: tab });
+    await p.account.signOut();
+    assert.equal(tab.getItem(ENTERED), "1");
+
+    const landed = await page({ whoami: [{ account: null }], session: tab });
+    landed.account.enterQuietly();
+    await settle();
+    assert.equal(landed.frames.length, 0);
+
+    const back = await page({ whoami: [{ account: "alice" }], session: tab });
+    await back.account.ready;
+    assert.equal(tab.getItem(ENTERED), null);
+});
+
+quiet("a press while a quiet entry is on its way is the round that leaves", async () => {
+    const p = await page({ whoami: [{ account: null }] });
+    p.account.enterQuietly();
+    await settle();
+    signedIn(p, p.frames[0], true);
+    await settle();
+    const left = p.account.signIn({ path: "/" });
+    await settle();
+    assert.equal(p.frames.length, 2, "the press's request is asked for after the first");
+    p.frames[1].fire("load");
+    p.answer(p.frames[1], VAULT, { v: 1, id: p.frames[1].posted[0][0].id, type: "enter/begun", request: "first" });
+    await settle();
+    assert.deepEqual(p.went, [], "the quiet round gave way");
+    p.frames[2].fire("load");
+    p.answer(p.frames[2], VAULT, { v: 1, id: p.frames[2].posted[0][0].id, type: "enter/begun", request: "second" });
+    await left;
+    assert.deepEqual(p.went, [["assign", `${SIGN_IN}?app=tokens2&path=%2F&enter=second`]]);
+});
+
+// ---------------------------------------------------------------------
+// One account from the screen to the transaction.
+
+/** The app's client plugin, as the supervisor's frame answers a call made as a named account. */
+const plugin = (answer) => {
+    const calls = [];
+    globalThis.__plugin = {
+        callAs: async (as, method, args) => {
+            calls.push([as, method, args]);
+            return answer(as, method, args);
+        },
+    };
+    return calls;
+};
+const hostError = (code, message) => Object.assign(new Error(message), { name: "ClientPluginError", source: "host", code });
+
+test("a call is this app's client plugin's, and no other's", async () => {
+    const { account } = await page();
+    const calls = plugin(() => "done");
+    await assert.rejects(account.call("tokens", "credit", {}), /its own app's client plugin \(tokens2\)/);
+    assert.deepEqual(calls, []);
+});
+
+test("a call is made as the account the page was shown", async () => {
+    const p = await page({ whoami: [{ account: "alice" }] });
+    const calls = plugin((as, method, args) => ({ as, method, args }));
+    await p.account.ready;
+    assert.deepEqual(await p.account.call("tokens2", "credit", { to: "carol", amount: "1" }), { as: "alice", method: "credit", args: { to: "carol", amount: "1" } });
+    assert.deepEqual(calls, [["alice", "credit", { to: "carol", amount: "1" }]]);
+
+    // Before anything was reported: as the first answer. As nobody for nobody.
+    const early = await page({ whoami: [{ account: "bob" }] });
+    assert.equal((await early.account.call("tokens2", "balances")).as, "bob");
+    const guest = await page({ whoami: [{ account: null }] });
+    assert.equal((await guest.account.call("tokens2", "balances")).as, null);
+
+    // The node did not say who: nothing is sent as anybody.
+    const unknown = await page({ whoami: [nodeSays({}, 500)] });
+    const none = plugin(() => "done");
+    await assert.rejects(unknown.account.call("tokens2", "credit", {}), /did not say who is signed in/);
+    assert.deepEqual(none, []);
+});
+
+test("the account is fixed when the page calls, not read again later", async () => {
+    // The page was shown alice. The node would by now say bob (another tab
+    // switched), and says so the moment it is asked: the call still goes
+    // out as alice, whom the frame refuses.
+    const p = await page({ whoami: [{ account: "alice" }, { account: "bob" }] });
+    await p.account.ready;
+    const calls = plugin(async (as) => {
+        throw hostError("another-account", `this app is entered as bob, not as ${as}: nothing was done`);
+    });
+    const told = [];
+    p.account.on("change", (who) => told.push(who));
+    await settle();
+    const made = p.account.call("tokens2", "credit", { to: "carol", amount: "1" });
+    void p.account.refresh(); // asked meanwhile, and answered before the call goes out
+    const error = await made.then(
+        () => undefined,
+        (e) => e,
+    );
+    assert.deepEqual(calls, [["alice", "credit", { to: "carol", amount: "1" }]], "as the account shown when it was called");
+    assert.equal(error.name, "AccountChangedError");
+    assert.equal(error.expected, "alice");
+    assert.equal(error.current, "bob");
+    assert.equal(error.message, "You are now signed in as bob. Nothing was done.");
+    assert.deepEqual(told, ["alice", "bob"], "and the listeners were told of the change");
+    assert.equal(p.account.current, "bob");
+});
+
+test("a call refused for the account's sake is an error the page can show; any other failure is the call's own", async () => {
+    // Signed out meanwhile.
+    const out = await page({ whoami: [{ account: "alice" }, { account: null }] });
+    await out.account.ready;
+    plugin(async () => {
+        throw hostError("another-account", "this app is entered as nobody, not as alice: nothing was done");
+    });
+    const gone = await out.account.call("tokens2", "credit", {}).catch((e) => e);
+    assert.equal(gone.name, "AccountChangedError");
+    assert.equal(gone.current, null);
+    assert.equal(gone.message, "You are no longer signed in. Nothing was done.");
+
+    // Refused by the frame while the node still names the same account (the two are apart): still refused, and said plainly.
+    const apart = await page({ whoami: [{ account: "alice" }] });
+    await apart.account.ready;
+    plugin(async () => {
+        throw hostError("another-account", "this app is entered as bob, not as alice: nothing was done");
+    });
+    const same = await apart.account.call("tokens2", "credit", {}).catch((e) => e);
+    assert.equal(same.name, "AccountChangedError");
+    assert.equal(same.message, "This app is no longer open as alice. Nothing was done.");
+
+    // The session ended under the call, or the supervisor would not sign as that user: an account's change if the node says so.
+    for (const failure of [hostError("session-ended", "the session ended"), Object.assign(new Error("not-signed-in: this app is no longer entered as alice"), { source: "plugin" })]) {
+        const moved = await page({ whoami: [{ account: "alice" }, { account: "bob" }] });
+        await moved.account.ready;
+        plugin(async () => {
+            throw failure;
+        });
+        const changed = await moved.account.call("tokens2", "credit", {}).catch((e) => e);
+        assert.equal(changed.name, "AccountChangedError");
+        assert.equal(changed.current, "bob");
+
+        const still = await page({ whoami: [{ account: "alice" }] });
+        await still.account.ready;
+        assert.equal(await still.account.call("tokens2", "credit", {}).catch((e) => e), failure, "the same account: the failure as it came");
+    }
+
+    // The plugin's own refusal is the plugin's, and the node is not asked for it.
+    const p = await page({ whoami: [{ account: "alice" }] });
+    await p.account.ready;
+    const no = Object.assign(new Error("carol is not an account"), { source: "plugin" });
+    plugin(async () => {
+        throw no;
+    });
+    assert.equal(await p.account.call("tokens2", "credit", {}).catch((e) => e), no);
+    assert.equal(p.fetched.length, 1);
+});

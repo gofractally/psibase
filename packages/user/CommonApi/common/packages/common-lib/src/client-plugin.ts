@@ -36,6 +36,9 @@
 //         "timeout"        the plugin did not answer in time (120 s)
 //         "session-ended"  the session ended while the call was open (see
 //                          SESSIONS); nothing is known about what it did
+//         "another-account" a call made for a named account (`callAs`) was
+//                          refused, and nothing was done: this app is not
+//                          entered as that account (any more)
 //         "unavailable"    the plugin could not be loaded, or it stopped
 //   `attempt(method, args)` is the same and never rejects: it resolves
 //   with `{ ok: true, value }` or `{ ok: false, error }`.
@@ -137,9 +140,9 @@
 //   at the app's own host (`/proxy/branding/network_logo`); nothing here
 //   is needed for it.
 //
-//   The links of an account menu are `signInUrls` (./sign-in-urls.ts):
-//   signing in, switching, connecting and logging out are visits to the
-//   sign-in page, never calls.
+//   The rounds of an account menu are `account` (./account.ts): signing
+//   in, switching, connecting and logging out are visits to the sign-in
+//   page, never calls.
 //
 // TYPES
 //   `clientPlugin<Methods, Events>()` takes the plugin's interface as two
@@ -211,7 +214,21 @@ export interface ClientPlugin<
         method: K,
         ...args: ArgsOf<M[K]["args"]>
     ): Promise<M[K]["result"]>;
-    /** The same, with the failure as a value. Never rejects. */
+    /**
+     * The same, AS `account` (null: nobody) and as nobody else: the page
+     * names the account it shows, and the supervisor's frame makes the
+     * call only if the host this page is attached to runs as that account.
+     * Otherwise nothing is done and it rejects with "another-account". A
+     * page that shows one account while its app has been entered as
+     * another (in another tab, a moment ago) cannot then act as the other.
+     * The name is fixed as this is called; it is not read again later.
+     */
+    callAs<K extends keyof M & string>(
+        account: string | null,
+        method: K,
+        ...args: ArgsOf<M[K]["args"]>
+    ): Promise<M[K]["result"]>;
+    /** The same as `call`, with the failure as a value. Never rejects. */
     attempt<K extends keyof M & string>(
         method: K,
         ...args: ArgsOf<M[K]["args"]>
@@ -515,7 +532,7 @@ const connect = (): ClientPlugin => {
         request:
             | { action: "open" }
             | { action: "close" }
-            | { action: "call"; id: number; method: string; args: string }
+            | { action: "call"; id: number; method: string; args: string; as?: string }
             | { action: "session"; id: number }
             | { action: "network-name"; id: number },
     ) =>
@@ -528,7 +545,7 @@ const connect = (): ClientPlugin => {
         if (target) post({ action: "close" });
     });
 
-    const call = (method: string, args?: object): Promise<unknown> =>
+    const call = (method: string, args?: object, as?: string): Promise<unknown> =>
         new Promise((resolve, reject) => {
             const id = ++lastId;
             opened.then(
@@ -539,6 +556,7 @@ const connect = (): ClientPlugin => {
                         id,
                         method,
                         args: JSON.stringify(args ?? {}),
+                        ...(as === undefined ? {} : { as }),
                     });
                 },
                 (e) =>
@@ -575,7 +593,10 @@ const connect = (): ClientPlugin => {
     };
 
     return {
-        call: call as ClientPlugin["call"],
+        call: ((method: string, args?: object) =>
+            call(method, args)) as ClientPlugin["call"],
+        callAs: ((account: string | null, method: string, args?: object) =>
+            call(method, args, account ?? "")) as ClientPlugin["callAs"],
         attempt: ((method: string, args?: object) =>
             call(method, args).then(
                 (value) => ({ ok: true, value }),

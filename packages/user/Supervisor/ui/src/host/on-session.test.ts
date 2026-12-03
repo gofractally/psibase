@@ -43,7 +43,7 @@ const page = async () => {
     plugin.onState((s) => states.push(s));
     const state = (status: ClientPluginState["status"], user: string, session: number) =>
         say(buildClientPluginMessage(channel, { kind: "state", state: { status, reason: "", user, service: "tokens2", session } }));
-    return { plugin, state, sessions, states, posted };
+    return { plugin, state, sessions, states, posted, frame };
 };
 
 describe("onSession", () => {
@@ -102,5 +102,61 @@ describe("onSession", () => {
         p.state("live", "alice", 5);
         p.state("live", "alice", 6);
         expect(p.sessions.map((s) => s.session)).toEqual([6]);
+    });
+});
+
+// `callAs`: the page names the account it shows, with the call (the frame's
+// part: call-as.ts).
+describe("callAs", () => {
+    afterEach(() => document.getElementById("iframe-client-host")?.remove());
+    const sent = async (p: Awaited<ReturnType<typeof page>>, n: number) => {
+        for (let i = 0; i < 50 && p.posted.filter((m) => m.action === "call").length < n; ++i) await new Promise((r) => setTimeout(r, 1));
+        return p.posted.filter((m) => m.action === "call");
+    };
+
+    it("sends the name given when it was called, whatever the page is told afterwards; `call` sends none", async () => {
+        const p = await page();
+        p.state("live", "alice", 5);
+        void p.plugin.callAs("alice", "credit", { to: "carol" }).catch(() => undefined);
+        // The frame says the page's app is somebody else's by now: the call that was made still names alice.
+        p.state("starting", "bob", 0);
+        void p.plugin.callAs(null, "balances", {}).catch(() => undefined);
+        void p.plugin.call("balances", {}).catch(() => undefined);
+        const calls = await sent(p, 3);
+        expect(calls.map((m) => [m.method, m.as])).toEqual([
+            ["credit", "alice"],
+            ["balances", ""],
+            ["balances", undefined],
+        ]);
+        expect("as" in calls[2]).toBe(false);
+    });
+
+    it("a refusal reaches the page as `another-account`", async () => {
+        const { buildClientPluginMessage } = await import("@psibase/common-lib");
+        const p = await page();
+        p.state("live", "bob", 5);
+        const asked = p.plugin.callAs("alice", "credit", {}).then(
+            () => undefined,
+            (e) => e,
+        );
+        const [call] = await sent(p, 1);
+        window.dispatchEvent(
+            new MessageEvent("message", {
+                data: buildClientPluginMessage(call.channel, {
+                    kind: "reply",
+                    id: call.id,
+                    ok: false,
+                    source: "host",
+                    code: "another-account",
+                    message: "this app is entered as bob, not as alice: nothing was done",
+                }),
+                origin: new URL((document.getElementById("iframe-client-host") as HTMLIFrameElement).src).origin,
+                source: p.frame as unknown as Window,
+            }),
+        );
+        const error = await asked;
+        expect(error.name).toBe("ClientPluginError");
+        expect(error.code).toBe("another-account");
+        expect(error.message).toBe("this app is entered as bob, not as alice: nothing was done");
     });
 });

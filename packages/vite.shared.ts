@@ -117,6 +117,17 @@ export function createPsibaseConfig(
             find: "@",
             replacement: path.resolve(appDirectory, "./src"),
         },
+        // The account module by itself: the node's own /common/account.js,
+        // for a page that does not load the library to know who is signed
+        // in. (Before the library's own entry, which takes every other
+        // address under its name.)
+        {
+            find: /^@psibase\/common-lib\/account$/,
+            replacement:
+                isDevServer || bundleCommonLib
+                    ? `${commonLibSourcePath}/account.ts`
+                    : "/common/account.js",
+        },
         {
             find: /^@psibase\/common-lib.*$/,
             replacement:
@@ -140,7 +151,9 @@ export function createPsibaseConfig(
                 rollupOptions: {
                     external: [
                         "/common/rootdomain.mjs",
-                        ...(bundleCommonLib ? [] : ["/common/common-lib.js"]),
+                        ...(bundleCommonLib
+                            ? []
+                            : ["/common/common-lib.js", "/common/account.js"]),
                     ],
                     makeAbsoluteExternalsRelative: false,
                 },

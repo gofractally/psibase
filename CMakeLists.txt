@@ -974,6 +974,7 @@ psibase_package(
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/CommonApi-schema.json
         SERVER common-api
         DATA      ${COMMON_API}/common/packages/common-lib/dist/common-lib.js common/common-lib.js
+        DATA      ${COMMON_API}/common/packages/common-lib/dist/account.js    common/account.js
         DATA GLOB ${COMMON_API}/common/resources/*.mjs                        common/
         DATA GLOB ${THIRD_FILES}                                              common
         DATA      ${COMPONENT_BIN_DIR}/${ComponentParser_OUTPUT_FILE}         /common/${ComponentParser_OUTPUT_FILE}
@@ -1520,6 +1521,7 @@ psibase_package(
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/CommonApi-schema.json
         SERVER x-common
         DATA      ${COMMON_API}/common/packages/common-lib/dist/common-lib.js common/common-lib.js
+        DATA      ${COMMON_API}/common/packages/common-lib/dist/account.js    common/account.js
         DATA GLOB ${COMMON_API}/common/resources/*.mjs                        common/
         DATA GLOB ${THIRD_FILES}                                              common
         DATA      ${COMPONENT_BIN_DIR}/${ComponentParser_OUTPUT_FILE}         /common/${ComponentParser_OUTPUT_FILE}

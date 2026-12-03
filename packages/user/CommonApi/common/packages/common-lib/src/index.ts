@@ -19,3 +19,6 @@ export {
 export * from "./client-plugin";
 // The addresses of the sign-in pages, for an app's page.
 export * from "./sign-in-urls";
+// The account, for an app's page: who is signed in, and the rounds that
+// sign in, switch and sign out.
+export * from "./account";

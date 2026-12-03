@@ -31,6 +31,11 @@
             "types": "./dist/messaging/*.d.ts",
             "default": "./dist/messaging/*.js"
         },
+        "./account": {
+            "import": "./dist/account.js",
+            "types": "./dist/account.d.ts",
+            "default": "./dist/account.js"
+        },
         "./prompts": {
             "import": "./dist/prompts.js",
             "require": "./dist/prompts.js",
@@ -43,7 +48,7 @@
     ],
     "scripts": {
         "dev": "vite",
-        "build": "node ../../../../../if-build-needed.mjs 'tsc -b --noEmit && vite build'",
+        "build": "node ../../../../../if-build-needed.mjs 'tsc -b --noEmit && vite build && vite build --config vite.account.config.ts'",
         "preview": "vite preview",
         "test": "node --test test/*.test.mjs",
         "format": "prettier --write 'src/**/*.ts'"
