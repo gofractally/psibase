@@ -40,7 +40,7 @@ naming the directory is left.
   cargo build -p psinode-options -p psinode-prover       # psinode-config-tool, prover-tool
   (cd psinode-vm && cargo build -p psinode)               # psinode-rs
   perl -e 'alarm 1700; exec @ARGV' python3 psinode-options/capture/config_check.py \\
-      --build /Users/dlarimer/psibase-cpp-reference --out /tmp/psinode-rs-integ-cfgout
+      --build "$PSINODE_CPP_BUILD" --out /tmp/psinode-rs-integ-cfgout
 """
 import argparse
 import http.client

@@ -720,7 +720,8 @@ class SockBench(tps_bench.Bench):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--build', default='/Users/dlarimer/psibase-cpp-reference')
+    parser.add_argument('--build', default=os.environ.get('PSINODE_CPP_BUILD'),
+                        help='the C++ build directory (default: $PSINODE_CPP_BUILD; there is no other default)')
     parser.add_argument('--psinode-rs', default='rust/psinode-vm/target/release/psinode-rs')
     parser.add_argument('--sockload', default='rust/target/release/psibase-sockload')
     parser.add_argument('--load', default='rust/target/release/psibase-load')
@@ -754,6 +755,8 @@ def main():
     parser.add_argument('--tcp', action='store_true', help='requests over the loopback port instead of the unix socket')
     parser.add_argument('--load-connections', type=int, default=16, help='getload: connections of the transfer load')
     args = parser.parse_args()
+    if not args.build:
+        parser.error('the C++ build directory is not named: pass --build <dir> or set PSINODE_CPP_BUILD (the CMake build directory: psinode, psitest, share/psibase/packages, rust/release/psibase)')
     args.sockload = os.path.abspath(args.sockload)
     args.counts_file = ''
     if args.rs_extra:

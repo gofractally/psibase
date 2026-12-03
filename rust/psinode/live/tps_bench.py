@@ -822,7 +822,8 @@ def profile_command(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--build', default='/Users/dlarimer/psibase-cpp-reference', help='the C++ build: psinode, rust/release/psibase, share/psibase/packages')
+    parser.add_argument('--build', default=os.environ.get('PSINODE_CPP_BUILD'),
+                        help='the C++ build: psinode, rust/release/psibase, share/psibase/packages (default: $PSINODE_CPP_BUILD; there is no other default)')
     parser.add_argument('--psinode-rs', default='rust/psinode-vm/target/release/psinode-rs')
     parser.add_argument('--load', default='rust/target/release/psibase-load')
     parser.add_argument('--replay', default='rust/psinode-vm/target/release/psinode-replay',
@@ -874,6 +875,8 @@ def main():
     args = parser.parse_args()
     if args.command == 'profile':
         return profile_command(args)
+    if not args.build:
+        parser.error('the C++ build directory is not named: pass --build <dir> or set PSINODE_CPP_BUILD (the CMake build directory: psinode, psitest, share/psibase/packages, rust/release/psibase)')
     bench = Bench(args)
 
     def bail(signum, frame):

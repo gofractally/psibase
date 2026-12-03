@@ -1083,9 +1083,12 @@ def main():
     parser.add_argument('--capture')
     parser.add_argument('--record-unbooted', metavar='FILE',
                         help='instead: record the answers of a C++ node without a chain (see record_unbooted)')
-    parser.add_argument('--build', default='/Users/dlarimer/psibase-cpp-reference')
+    parser.add_argument('--build', default=os.environ.get('PSINODE_CPP_BUILD'),
+                        help='the C++ build directory (default: $PSINODE_CPP_BUILD; there is no other default)')
     parser.add_argument('--time-limit', type=int, default=1400)
     args = parser.parse_args()
+    if not args.build:
+        parser.error('the C++ build directory is not named: pass --build <dir> or set PSINODE_CPP_BUILD (the CMake build directory: psinode, psitest, share/psibase/packages, rust/release/psibase)')
     if not os.environ.get('PSINODE_HTTP_LIVE'):
         print('set PSINODE_HTTP_LIVE=1 to start a C++ node and compare')
         return 0

@@ -40,7 +40,7 @@ naming the work directory is left.
 
   cargo build -p psinode-prover --features pkcs11 -p psinode-difftest
   perl -e 'alarm 880; exec @ARGV' python3 psinode-prover/capture/prover_check.py \\
-      --build /Users/dlarimer/psibase-cpp-reference --out /tmp/psinode-rs-prover-out
+      --build "$PSINODE_CPP_BUILD" --out /tmp/psinode-rs-prover-out
 """
 import argparse
 import hashlib
