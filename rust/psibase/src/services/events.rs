@@ -70,6 +70,22 @@ mod service {
         unimplemented!()
     }
 
+    /// Declares a column group (see Events.hpp): a name for "any of
+    /// these tuples of columns". `<name>_0 = ? AND ... AND <name>_{k-1} = ?
+    /// AND <second> = ?` is answered from the members' indexes, merged in
+    /// row order; until they are built it is refused.
+    #[action]
+    fn addGroupIndex(
+        db: EventDb,
+        service: AccountNumber,
+        event: MethodNumber,
+        name: String,
+        members: Vec<Vec<u8>>,
+        second: u8,
+    ) {
+        unimplemented!()
+    }
+
     /// Writes an event to the event log
     #[action]
     fn event(db: EventDb, r#type: MethodNumber, rawData: Vec<u8>) -> u64 {
