@@ -1,5 +1,14 @@
 enable_testing()
 
+# The C++ node and the Rust node build against the same psitri and the same
+# wasm engine revision (gofractally/psibase#2389).
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(
+    NAME pins-agree
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/cmake/dependencies/check-pins.py ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(pins-agree PROPERTIES LABELS rust-node)
+
 add_test(
     NAME rs-test-psibase-macros
     COMMAND ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_psibase_macros/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${CMAKE_BINARY_DIR}/psitest
