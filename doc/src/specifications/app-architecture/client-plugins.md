@@ -264,11 +264,36 @@ A transaction for a page of `p` as `u` is signed if and only if every action's s
 The branches are exclusive on the broker's fields: `under` with `confirm` true is refused,
 not resolved.
 
-*A limit on WebKit (Safari), and it is one of function, not of speed:* who an app is entered
-as is read from the key store's sealed record, which a frame cannot read there (the client
-key is in a cookie). For the page's own app the legacy key store is asked instead, so OWN
-works; for the app that keeps a standing permission nothing can establish its session, so
-STANDING is REFUSED on WebKit until signing and these records are at the vault's origin.
+*On WebKit (Safari):* who an app is entered as is read from the same sealed record, with the
+client key read from the cookie the legacy path keeps it in there (below, "What WebKit keeps
+apart"); that holds for the page's own app and for another app, so OWN works as elsewhere.
+STANDING is still REFUSED on WebKit, for another reason than before: the host's record of a
+standing permission is in IndexedDB, which WebKit keeps per top-level page, so the record
+written under the page of the app that keeps the permission is not seen under the asking
+app's page (the check then says that no such permission was seen given). It needs that
+record in a store WebKit shares (localStorage is one), or signing at the vault's origin.
+
+*What WebKit keeps apart* (measured on WebKit 27.2 as Playwright builds it, 2 December 2026,
+not on Safari itself; a document of the supervisor's origin framed under the pages of two
+apps and the network's root, and as its own top-level page; names of a real top-level
+domain's shape):
+
+| at the supervisor's origin | Chromium | WebKit |
+|---|---|---|
+| `localStorage` (the sealed records, the floor record, the device's record) | one for all | one for all |
+| a cookie, set by script or by the node (the client key) | one for all | one for all |
+| IndexedDB (the standing permissions, the plugin tables, the habits) | one for all | one per top-level page's origin |
+| a `SharedWorker` of one name (the host) | one for all | one per top-level page's origin |
+| a Web Lock | one for all | one per top-level page's origin |
+| a `BroadcastChannel` message | heard by all | not heard under another top-level page |
+| a `storage` event | heard by all | heard under another top-level page, but only by a document that has read or written `localStorage` before |
+
+So on WebKit "one host per user" is one host per user AND app (tabs of one app share it),
+and nothing the host keeps in IndexedDB is one app's page's to read after another's wrote it.
+Under `*.localhost` names WebKit treats every host as a site of its own: a framed supervisor
+document then gets no cookie at all, and the LEGACY supervisor itself does not start there
+("Failed to set HOSTDB-KEY cookie: stored value does not match"). A local chain is tried in
+WebKit under a name of a real domain's shape, through a proxy.
 
 *A limit where there is no SharedWorker:* each tab's frame then has a host of its own, so a
 write in one tab is not a floor for a host ALREADY running in another tab: that tab may be
@@ -541,7 +566,8 @@ Every host follows the same rule: the browser host checks the same export.
     persistent tables, but not what is only in memory.
   - Shared workers are recent on Chrome for Android (2026), and whether one worker is shared
     across a network's app subdomains must be tested per browser (it is in Chromium: the
-    supervisor's frame is same-site with every app's page). Only Chromium has been tried.
+    supervisor's frame is same-site with every app's page; it is NOT in WebKit, which has
+    shared workers but one per top-level page's origin: "What WebKit keeps apart").
   - *What only a document of the supervisor's origin has stays with the frame* in either
     plan, and the host asks the frame for it: who an app is entered as and their token, the
     key store that signs, and any table bound to a store a worker cannot read (below). A
@@ -575,7 +601,8 @@ Every host follows the same rule: the browser host checks the same export.
     exactly what `Supervisor.hostIdentity` would or nothing, in which case the frame loads
     the legacy path and asks it (a missing record, another version or layout of the store, a
     record that does not open, another user than the device's record says, a token that is
-    not that user's, WebKit, where the client key is in a cookie). The format is stated
+    not that user's, a WebKit document that does not see the cookie the client key is in
+    there). The format is stated
     once, as named constants beside the names of the Rust items they mirror, and those
     items point back. This lasts until the vault has its own origin.
   - *Signing in the browser stays where it is for now:* the user's keys are in the legacy key
@@ -892,10 +919,10 @@ const receipt = await tokens.call("send", { token: 1, to: "bob", amount: "1.5000
   as and the accounts connected to it, read FRESH at each call by the supervisor's frame from
   the legacy key store's own records (`host/session-reader.ts`: the token reader's rules;
   read-only, never a repair, fails closed), or `{ unavailable: true }`, on which the page
-  asks the legacy supervisor. **`unavailable` is always the answer on WebKit** (the key the
-  records are sealed under is in a cookie there), so a Safari page with an account menu
-  still pays for the legacy startup at first render: a limit until the vault has its own
-  origin. `onSessionChanged` says the list may have changed; a change of the USER moves the
+  asks the legacy supervisor. On WebKit the key the records are sealed under is in a cookie,
+  which the reader reads (it sets none); a document that does not see that cookie (a device
+  the legacy path never ran on, a lapsed cookie, a `*.localhost` name) answers `unavailable`,
+  never "nobody". `onSessionChanged` says the list may have changed; a change of the USER moves the
   page to that user's host and is `onSession` (the frame hears of both by the `storage`
   event of the two records). `networkName()` is the host's own stamped query of the branding
   service. `signInUrls` (common-lib) are the five addresses of the sign-in pages, spelled
@@ -1095,8 +1122,8 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
   read the pushed transaction's actions: a page's own transaction with a refill due is
   exactly the two pinned fuel actions and the page's; a legacy page keeps its refill; with
   auto-fill off nothing is added). What remains, by name: a transaction under a STANDING
-  permission is refused on WebKit (the session of the app that keeps the permission cannot
-  be established there); a plugin that no page has opened is not loaded, so a payment under
+  permission is refused on WebKit (the host's record of the permission is in IndexedDB,
+  which WebKit keeps per top-level page); a plugin that no page has opened is not loaded, so a payment under
   a standing permission needs a page of the app that keeps the permission open in the same
   browser; and CONFIRMED (the user is asked by the host) is not built: such a transaction
   is refused, not sent unasked.

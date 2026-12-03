@@ -5,7 +5,7 @@
 //     be read, IT IS THE ANSWER.
 //   - the device's public record the sign-in pages keep (`accountFor`,
 //     sign-in/device.ts): the answer only where the sealed record cannot
-//     be read (WebKit, a store of another form).
+//     be read (a store of another form; on WebKit a cookie that is not seen).
 // The two are written a step apart by other documents, and they can drift.
 // When the sealed record is readable the device's is read TOO, only to say
 // so: a disagreement is logged ONCE for each (app, pair of values), naming

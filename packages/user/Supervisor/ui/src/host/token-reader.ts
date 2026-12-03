@@ -12,13 +12,15 @@
 //   1. READ-ONLY IN FACT. Nothing here writes, deletes or re-seals: no
 //      `setItem`, no `removeItem`, no IndexedDB `readwrite` transaction, no
 //      object store made (a database that does not exist yet is not made:
-//      the open is aborted), no cookie, no request to the node. The client
+//      the open is aborted), no cookie SET (on WebKit `document.cookie` is
+//      READ, which writes nothing; the cookie is the node's to set and the
+//      legacy path's to renew, as before), no request to the node. The client
 //      key is read under the legacy writer's Web Lock (`CLIENT_KEY_LOCK`)
 //      in SHARED mode: `loadClientKey` takes it exclusively while it may be
 //      generating and storing the key, and a reader must not see the store
 //      between "no key" and "key stored".
 //   2. FAILS CLOSED. Anything unexpected is "no answer": no lock manager, a
-//      WebKit browser (its key is in a cookie the legacy path must renew),
+//      WebKit browser whose cookie with the key this document cannot see,
 //      no database or store or another version of it, no key or a key that
 //      is not 32 bytes, a record that is missing, is not base64, is too
 //      short or does not open (AES-GCM refuses a wrong key, a changed byte
@@ -31,8 +33,29 @@
 //      those has a comment that points back here.
 //   4. NOTHING OUTLIVES THE CALL. The derived keys are NON-EXTRACTABLE
 //      `CryptoKey`s held in locals; the client key's bytes are zeroed when
-//      the keys are derived; the token is returned to the caller and is not
-//      kept, logged or put on any object here. This module has no state.
+//      the keys are derived (the TEXT they were decoded from, IndexedDB's
+//      value or the cookie's, is a string: it cannot be zeroed, only let
+//      go, and it is, before the first await after it is decoded); the
+//      token is returned to the caller and is not kept, logged or put on
+//      any object here. This module has no state.
+//
+// WEBKIT (Safari, every browser on iOS). There the legacy path keeps the
+// client key in a COOKIE of the supervisor's origin (`HostCookieStorage`,
+// ../device-storage.ts: `__Host-HOSTDB-KEY`, set by the node at
+// `/common/set-host-cookie`, readable by script), because IndexedDB is
+// kept per TOP-LEVEL page there. What was measured on WebKit 27.2
+// (Playwright's build; the design page has the table): under names of
+// a real top-level domain a supervisor frame sees that cookie and ONE
+// localStorage (the sealed records) whatever app's page it is under, while
+// IndexedDB, SharedWorker, Web Locks and BroadcastChannel are per top-level
+// page. So on WebKit the key's text is read from `document.cookie` and the
+// rest of this file is the same. A cookie that is NOT SEEN is no answer,
+// never "this device has no key": it may be absent, lapsed, or kept from a
+// framed document (so it is under `*.localhost` names, where each host is a
+// site of its own to WebKit: there the legacy path cannot read it either).
+// The lock is taken as elsewhere, but on WebKit it excludes only writers
+// under the same top-level page; the cookie is written in one step by the
+// browser, so a reader sees it whole or not at all.
 //   5. THE SAME ANSWER AND THE SAME CHECKS as `hostIdentity`; see
 //      `readIdentity` below, where they are set side by side.
 
@@ -56,6 +79,8 @@ const CLIENT_KEY_LOCK = "hostdb-client-key";
 const KEY_DB = "supervisor";
 const KEY_DB_VERSION = 1;
 const KEY_STORE = "device-storage";
+/** Where the client key is on WebKit: this cookie's value. Mirrors `HostCookieStorage.get`, ../device-storage.ts. */
+const KEY_COOKIE = `__Host-${CLIENT_KEY_NAME}=`;
 
 /**
  * A record's plaintext name. Mirrors packages/user/Host/plugin/db/src/bucket.rs:
@@ -102,6 +127,8 @@ export type ReaderEnv = {
     /** The supervisor origin's persistent storage: read by name, nothing else. */
     local: { getItem(name: string): string | null };
     idb: Pick<IDBFactory, "open">;
+    /** `document.cookie`, READ (WebKit only: the client key is there). There is no way to set one through this. */
+    cookie?: () => string;
     locks: { request(name: string, options: { mode: "shared" }, run: () => Promise<unknown>): Promise<unknown> } | undefined;
     subtle: SubtleCrypto;
     userAgent: string;
@@ -115,11 +142,12 @@ const no = (why: string): { ok: false; why: string } => ({ ok: false, why });
 
 // As device-storage.ts's `isWebKit`: there the client key is in a cookie.
 // Telling a browser by its user agent is acceptable HERE only because every
-// miss fails closed: a WebKit browser not recognized finds no key in
-// IndexedDB (no database, or no key in it) and gets no answer; another
-// browser taken for WebKit gets no answer either. In both cases the caller
-// asks `Supervisor.hostIdentity`. Nothing may come to rest on this test
-// that would answer wrongly when it misses.
+// miss fails closed or reads what the legacy path itself wrote: a WebKit
+// browser not recognized finds no key in IndexedDB (the legacy path, using
+// the SAME test, put none there); another browser taken for WebKit finds no
+// such cookie and gets no answer. In both cases the caller asks
+// `Supervisor.hostIdentity`. Nothing may come to rest on this test that
+// would answer wrongly when it misses.
 const isWebKit = (userAgent: string) =>
     userAgent.includes("AppleWebKit") && !["Chrome/", "Chromium/", "Edg/"].some((token) => userAgent.includes(token));
 
@@ -145,7 +173,14 @@ const fromBase64 = (text: string): Uint8Array | undefined => {
 };
 const hex = (bytes: ArrayBuffer) => Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, "0")).join("");
 
-/** The client key's stored text, read and nothing more: a database or a store that is not there is not made. */
+/** The client key's text in the cookie, as `HostCookieStorage.get` finds it; undefined: this document sees no such cookie. */
+const cookieClientKey = (cookies: string): string | undefined =>
+    cookies
+        .split(";")
+        .map((part) => part.trim())
+        .find((part) => part.startsWith(KEY_COOKIE))
+        ?.slice(KEY_COOKIE.length);
+
 /** There is no key store on this device: the legacy path has never run here. */
 const NO_KEY_STORE = Symbol("no key store");
 const storedClientKey = (idb: Pick<IDBFactory, "open">): Promise<unknown> =>
@@ -208,13 +243,16 @@ export type Opened = { ok: true; store: Store } | { ok: false; why: string; neve
 /** The keys, under the writer's lock (shared), non-extractable; nothing of them outlives the caller's use of `store`. */
 export const openStore = async (env: ReaderEnv): Promise<Opened> => {
     if (!env.locks?.request) return no("no lock manager");
-    if (isWebKit(env.userAgent)) return no("the client key is not in IndexedDB on this browser");
+    const webkit = isWebKit(env.userAgent);
+    if (webkit && !env.cookie) return no("the client key is in a cookie on this browser, and there is no document to read it from");
 
     // The client key, under the writer's lock, shared.
     let stored: unknown;
     await env.locks.request(CLIENT_KEY_LOCK, { mode: "shared" }, async () => {
-        stored = await storedClientKey(env.idb);
+        stored = webkit ? cookieClientKey(env.cookie!()) : await storedClientKey(env.idb);
     });
+    // (WebKit: a cookie that is not seen is NOT "never written": see WEBKIT above.)
+    if (webkit && stored === undefined) return no("this document sees no cookie with the client key");
     if (stored === NO_KEY_STORE) return { ...no("there is no key store yet"), neverWritten: true };
     if (stored === undefined) return { ...no("no client key"), neverWritten: true };
     const clientKey = fromBase64Url(stored, CLIENT_KEY_BYTES);
@@ -342,6 +380,7 @@ export const readIdentity = async (app: string, expectedUser: string, chain: str
 export const browserEnv = (): ReaderEnv => ({
     local: { getItem: (name) => window.localStorage.getItem(name) },
     idb: window.indexedDB,
+    cookie: () => document.cookie,
     locks: navigator.locks as ReaderEnv["locks"],
     subtle: crypto.subtle,
     userAgent: navigator.userAgent,

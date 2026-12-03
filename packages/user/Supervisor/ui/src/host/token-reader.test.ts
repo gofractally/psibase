@@ -44,6 +44,28 @@ describe("the direct reader answers what the legacy path wrote", () => {
     });
 });
 
+describe("on WebKit the client key is read from the cookie the legacy path keeps it in", () => {
+    it("answers { user, token } from the same records, and reads nothing but the cookie and two items (no IndexedDB, nothing set)", async () => {
+        const { local } = await made();
+        const { env, trace } = stores({ local, clientKey: undefined, noDatabase: true, userAgent: SAFARI, cookies: `a=b; __Host-HOSTDB-KEY=${KEY}; c=d` });
+        expect(await readIdentity("tokens2", "alice", CHAIN, env)).toEqual({ ok: true, identity: { user: "alice", token: jwt("alice") } });
+        expect(trace).toEqual(["lock hostdb-client-key shared", "cookie.read", "local.getItem", "local.getItem"]);
+    });
+    it("a cookie with another device's key opens nothing", async () => {
+        const { local } = await made();
+        const other = Buffer.alloc(32, 9).toString("base64url");
+        const { env } = stores({ local, userAgent: SAFARI, cookies: `__Host-HOSTDB-KEY=${other}` });
+        expect((await readIdentity("tokens2", "alice", CHAIN, env)).ok).toBe(false);
+    });
+    it("outside WebKit a cookie of that name is not read at all", async () => {
+        const { local } = await made();
+        const other = Buffer.alloc(32, 9).toString("base64url");
+        const { env, trace } = stores({ local, clientKey: KEY, cookies: `__Host-HOSTDB-KEY=${other}` });
+        expect((await readIdentity("tokens2", "alice", CHAIN, env)).ok).toBe(true);
+        expect(trace).not.toContain("cookie.read");
+    });
+});
+
 describe("the direct reader is read-only in fact", () => {
     it("reads two items and the key, under the writer's lock in shared mode, and does nothing else", async () => {
         const { env, trace } = stores({ local: fixture.local, clientKey: fixture.clientKey });
@@ -106,9 +128,18 @@ describe("the direct reader fails closed", () => {
         const trace = await fails({ local, clientKey: KEY, locks: false }, /no lock manager/);
         expect(trace).toEqual([]);
     });
-    it("a WebKit browser (the key is in a cookie there)", async () => {
+    it("a WebKit browser whose cookie with the key is not seen (absent, or kept from a framed document): IndexedDB is not asked", async () => {
         const { local } = await made();
-        expect(await fails({ local, clientKey: KEY, userAgent: SAFARI }, /not in IndexedDB/)).toEqual([]);
+        // A key in IndexedDB is not the device's key on WebKit: the legacy path keeps none there.
+        expect(await fails({ local, clientKey: KEY, userAgent: SAFARI, cookies: "" }, /sees no cookie/)).toEqual(["lock hostdb-client-key shared", "cookie.read"]);
+        expect(await fails({ local, clientKey: KEY, userAgent: SAFARI, cookies: `other=1; __Host-OTHER=${KEY}` }, /sees no cookie/)).toEqual(["lock hostdb-client-key shared", "cookie.read"]);
+        // No document to read a cookie from (a worker): nothing is touched.
+        expect(await fails({ local, clientKey: KEY, userAgent: SAFARI }, /no document/)).toEqual([]);
+    });
+    it("a WebKit browser whose cookie is not 32 bytes of base64url", async () => {
+        const { local } = await made();
+        for (const value of ["", "AAAA", `${KEY}=`, `${KEY}A`, "not base64 at all!"])
+            await fails({ local, clientKey: KEY, userAgent: SAFARI, cookies: `__Host-HOSTDB-KEY=${value}` }, /not 32 bytes/);
     });
     it("a key store of another version", async () => {
         const { local } = await made();
