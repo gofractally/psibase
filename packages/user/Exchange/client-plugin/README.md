@@ -29,11 +29,20 @@ nothing ("X is outside the allowed range."). The cases are
 |---|---|
 | `api/` (`exchange-client-api`) | the interface: methods, events, their records. What a view links |
 | `src/query.rs` | the one module that knows the query text and the shape of an answer |
-| `src/logic.rs` | amounts and prices as text, a book's running totals, a bar's label: the web page's rules (`ui/src/amounts.js`, `order-book.js`, `market-policy.js`), integers end to end |
-| `src/ticket.rs` | tickets: text to the service's units and one command, with the estimate (a market order's output and minimum, a stop's trigger and minimum, a loan's terms, a liquidity preview): the web page's rules (`amounts.js`, `order-book.js`, `stop-orders.js`), once |
+| `src/logic.rs` | everything a view shows, as text, integers end to end: amounts and prices, a book's running totals, a bar's label and prices, a market's spread and rules, a row of the user's own with its words and its actions (`Shown`), a receipt, a collecting, the line of news, a number as typed |
+| `src/ticket.rs` | tickets: how each is laid out (`form`: title, sides, fields, labels, defaults, percent parts, or why it cannot be filled in), text to the service's units and one command, with the estimate (a market order's output and minimum, a stop's trigger and minimum, a loan's terms, a liquidity preview), and the tickets with nothing to fill in (a row's cancel, settle or claim; a market's liquidate, process, renew) |
+| `tests/view-cases.json` | what the plugin answers for a set of states and the texts every view must show of each: made by `tests/view_cases.rs` from the plugin's own functions (never by hand; `EXCHANGE_WRITE_VIEW_CASES=1` writes it again), and what the page's and the terminal view's tests draw |
 | `src/own.rs` | the user's own positions, read once and then kept from events |
 | `src/act.rs`, `src/live.rs` | the commands; the subscription and its fold |
 | `src/lib.rs` | the tables (`Held`: the markets read; `BookLevel`, `BookSide`: the book of the ONE market a view opened), the stamp rule, the methods |
+
+ONE plugin, any view. The page and the terminal link the same module and
+neither knows the other; the plugin does not know which host or view it runs
+under. So whatever both views would work out (how an amount reads, a
+ticket's defaults, which actions a row has, a status word, the wording of a
+receipt or of a refusal) is worked out here and answered display-ready, and
+a view only draws it and says what the user did. A third, shared "ui"
+module is not needed for that and does not exist.
 
 It is a plain wasm module for `wasm32-unknown-unknown` (imports only
 `psi.*`), with no dependency on the chain's crates, and a cargo workspace of

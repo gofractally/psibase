@@ -78,6 +78,10 @@ fn market(id: u64, pair: &str) -> api::Market {
         mode: "Spot only".to_string(),
         spread: "20".to_string(),
         spread_percent: "0.0307%".to_string(),
+        spread_text: "20 USD · 0.0307%".to_string(),
+        rules_text: "Min 0.0001 BTC · price step 1 USD".to_string(),
+        base_reserve_text: "1 BTC".to_string(),
+        quote_reserve_text: "65,000 USD".to_string(),
         price_precision: 0,
         block: 40,
         ..api::Market::default()
@@ -85,7 +89,7 @@ fn market(id: u64, pair: &str) -> api::Market {
 }
 
 fn level(bid: bool, ticks: u64, price: &str) -> api::Level {
-    api::Level { market: 7, bid, price_ticks: ticks, price: price.to_string(), size_text: "0.0003".to_string(), total_base_text: "0.0003".to_string(), ..api::Level::default() }
+    api::Level { market: 7, bid, price_ticks: ticks, price: price.to_string(), size_text: "0.0003".to_string(), total_base_text: "0.0003".to_string(), total_quote_text: "19.49".to_string(), ..api::Level::default() }
 }
 
 fn bar(time: u64, open: u64, high: u64, low: u64, close: u64, complete: bool) -> api::Candle {
@@ -107,9 +111,13 @@ fn bar(time: u64, open: u64, high: u64, low: u64, close: u64, complete: bool) ->
 
 /// The view on a screen of 110 by 30, with two markets listed.
 fn start(user: &str) -> String {
+    start_on(user, 110, 30)
+}
+
+fn start_on(user: &str, cols: u16, rows: u16) -> String {
     client::reset();
     client::login(view, user, PLUGIN, "c0ffee");
-    client::request(view, HOST, 0, "resize", psio::to_pssz(&(110u16, 30u16)));
+    client::request(view, HOST, 0, "resize", psio::to_pssz(&(cols, rows)));
     let (_, asked) = sent();
     let (_, asked) = reply(one(&asked, "summary"), &api::Summary { user: user.to_string(), ..api::Summary::default() });
     let (frame, asked) = reply(one(&asked, "markets"), &page(vec![market(7, "BTC/USD"), market(9, "ETH/USD")], false, false));
@@ -159,7 +167,10 @@ fn a_market_opens_on_its_book_with_the_asks_above_the_bids_and_the_executions_be
     let (screen, frame) = open();
     assert!(screen.contains("BTC/USD  #7  65,000") && screen.contains("as of block 40"), "{screen}");
     let line = |what: &str| screen.lines().position(|l| l.contains(what)).unwrap_or_else(|| panic!("no {what} in\n{screen}"));
-    assert!(line("65,010") < line("spread 20 (0.0307%)") && line("spread 20") < line("64,990") && line("64,990") < line("64,900"), "{screen}");
+    assert!(line("65,010") < line("spread 20 USD · 0.0307%") && line("spread 20") < line("64,990") && line("64,990") < line("64,900"), "{screen}");
+    // The book's third column is the running total in the quote token, as on the page.
+    assert!(screen.contains("Total USD") && screen.lines().any(|l| l.contains("64,990") && l.contains("19.49")), "{screen}");
+    assert!(screen.contains("Relay reserves 1 BTC   65,000 USD   Min 0.0001 BTC · price step 1 USD"), "{screen}");
     assert!(screen.lines().any(|l| l.contains("65,000") && l.contains("0.5") && l.contains("06:00:07")), "{screen}");
     assert!(screen.contains("more depth (m)"));
     // A level can be pointed at.
@@ -227,56 +238,32 @@ fn what_is_the_users_own_needs_somebody_signed_in() {
     assert!(frame.unwrap().0.contains("Sign in to see what is yours."));
 }
 
-#[test]
-fn what_is_the_users_own_is_listed_by_kind() {
-    start("alice");
-    let (_, asked) = key("4");
-    let order = api::Order { market: 7, pair: "BTC/USD".to_string(), bid: true, price: "64,990".to_string(), remaining: "0.0003 BTC".to_string(), status: "open".to_string(), ..api::Order::default() };
-    let (frame, _) = reply(one(&asked, "orders"), &page(vec![order], false, false));
-    let (screen, frame) = frame.unwrap();
-    assert!(screen.lines().any(|l| l.contains("BTC/USD") && l.contains("Buy") && l.contains("64,990") && l.contains("0.0003 BTC") && l.contains("open")), "{screen}");
-    assert!(frame.hits.unwrap_or_default().iter().any(|h| h.key == "kind:1"));
-    // The next kind, by its region's key.
-    let (_, asked) = key("kind:1");
-    let stop = api::Stop { generation: 12, pair: "BTC/USD".to_string(), sell: true, trigger: "60,000".to_string(), remaining: "0.0001 BTC".to_string(), status: "armed".to_string(), ..api::Stop::default() };
-    let (frame, _) = reply(one(&asked, "stops"), &page(vec![stop], true, false));
-    let screen = frame.unwrap().0;
-    assert!(screen.lines().any(|l| l.contains("Sell stop") && l.contains("60,000") && l.contains("armed")) && screen.contains("and more (m)"), "{screen}");
+// ---- the cases both views are held to: client-plugin/tests/view-cases.json,
+// made by the plugin's own tests from the plugin's own functions. This view
+// draws each and must show every text of its `says`; the page's unit tests
+// (ui/test/draw.test.mjs) hold the page to the same file.
+
+fn cases() -> serde_json::Value {
+    serde_json::from_str(include_str!("../../client-plugin/tests/view-cases.json")).unwrap()
 }
 
-#[test]
-fn a_failure_is_said_in_its_words() {
-    start("");
-    let (_, asked) = key("/");
-    assert!(asked.is_empty());
-    key("4");
-    let (frame, _) = key("2");
-    assert!(frame.unwrap().0.contains("Open market number: 42_"));
-    let (_, asked) = key("Enter");
-    let open = one(&asked, "open");
-    assert_eq!(psio::from_pssz::<(u64,)>(&open.body).unwrap().0, 42);
-    client::reply(view, open.request, psibase_client_plugin::envelope::ERROR, psio::to_pssz(&"there is no market 42".to_string()));
-    assert!(sent().0.unwrap().0.contains("there is no market 42"));
+fn of<T: psio::json::JsonText>(value: &serde_json::Value) -> T {
+    psio::from_json(&value.to_string()).unwrap_or_else(|e| panic!("{e:?}: {value}"))
 }
 
-// ---- tickets and actions ----
+fn shows(screen: &str, case: &serde_json::Value) {
+    for text in case["says"].as_array().unwrap() {
+        let text = text.as_str().unwrap();
+        assert!(screen.contains(text), "{}: the screen does not say {text:?}\n{screen}", case["name"]);
+    }
+}
 
 fn draft_of(request: &Envelope) -> api::Draft {
     psio::from_pssz::<(api::Draft,)>(&request.body).unwrap().0
 }
 
-fn estimate(action: &str, lines: &[(&str, &str)], problem: &str) -> api::Estimate {
-    api::Estimate {
-        lines: lines.iter().map(|(label, text)| api::Line { label: label.to_string(), text: text.to_string() }).collect(),
-        problem: problem.to_string(),
-        available: "5 BTC".to_string(),
-        amount: String::new(),
-        action: action.to_string(),
-    }
-}
-
-fn receipt(block: u32) -> api::Receipt {
-    api::Receipt { id: "ab".repeat(32), block }
+fn receipt(text: &str) -> api::Receipt {
+    api::Receipt { id: "ab".repeat(32), block: 77, text: text.to_string() }
 }
 
 fn refuse(request: &Envelope, words: &str) -> (Option<(String, Frame)>, Vec<Envelope>) {
@@ -286,6 +273,153 @@ fn refuse(request: &Envelope, words: &str) -> (Option<(String, Frame)>, Vec<Enve
 
 fn keys_of(frame: &Frame) -> Vec<String> {
     frame.hits.clone().unwrap_or_default().into_iter().map(|h| h.key).collect()
+}
+
+fn form_case(name: &str) -> serde_json::Value {
+    cases()["forms"].as_array().unwrap().iter().find(|f| f["name"].as_str().unwrap().starts_with(name)).unwrap_or_else(|| panic!("no form {name}")).clone()
+}
+
+fn row_case(name: &str) -> serde_json::Value {
+    cases()["rows"].as_array().unwrap().iter().find(|r| r["name"] == name).unwrap_or_else(|| panic!("no row {name}")).clone()
+}
+
+const LISTS: [&str; 5] = ["orders", "stops", "loans", "lending", "liquidity"];
+
+/// Answers the request for one of the user's lists with one row of the cases.
+fn list_reply(asked: &[Envelope], case: &serde_json::Value) -> (String, Frame) {
+    let list = case["list"].as_str().unwrap();
+    let request = one(asked, list);
+    let (frame, _) = match list {
+        "orders" => reply(request, &page(vec![of::<api::Order>(&case["row"])], false, false)),
+        "stops" => reply(request, &page(vec![of::<api::Stop>(&case["row"])], false, false)),
+        "loans" => reply(request, &page(vec![of::<api::Loan>(&case["row"])], false, false)),
+        _ => reply(request, &page(vec![of::<api::Share>(&case["row"])], false, false)),
+    };
+    frame.unwrap()
+}
+
+#[test]
+fn every_row_of_ones_own_says_what_the_plugin_says_of_it() {
+    start_on("alice", 400, 40);
+    let (_, asked) = key("4");
+    reply(one(&asked, "orders"), &page(Vec::<api::Order>::new(), false, false));
+    let mut kind = 0;
+    for case in cases()["rows"].as_array().unwrap() {
+        let at = LISTS.iter().position(|l| *l == case["list"].as_str().unwrap()).unwrap();
+        // Another kind by its region's key; the same one read again.
+        let (_, asked) = if at == kind { key("m") } else { key(&format!("kind:{at}")) };
+        kind = at;
+        let (screen, frame) = list_reply(&asked, case);
+        shows(&screen, case);
+        // Each of its actions has a key and a region; nothing else is offered.
+        let shown: api::Shown = of(&case["row"]["shown"]);
+        let keys = keys_of(&frame);
+        let offered: Vec<&String> = keys.iter().filter(|k| ["c", "s", "p", "u"].contains(&k.as_str())).collect();
+        assert_eq!(offered.len(), shown.actions.len(), "{}: {keys:?}", case["name"]);
+    }
+}
+
+#[test]
+fn every_ticket_says_what_the_plugin_lays_out_and_estimates() {
+    start_on("alice", 400, 60);
+    open();
+    for case in cases()["forms"].as_array().unwrap() {
+        // Whatever ticket is asked for, the view draws the plugin's answer.
+        let (_, asked) = key("b");
+        let form: api::Form = of(&case["form"]);
+        let (frame, asked) = reply(one(&asked, "form"), &form);
+        let screen = if form.problem.is_empty() {
+            let estimate: api::Estimate = of(&case["estimate"]);
+            reply(one(&asked, "estimate"), &estimate).0.unwrap().0
+        } else {
+            // What cannot be filled in is not estimated, and cannot be sent.
+            assert!(asked.is_empty(), "{asked:?}");
+            let (_, asked) = key("Enter");
+            assert!(asked.is_empty(), "{asked:?}");
+            frame.unwrap().0
+        };
+        shows(&screen, case);
+        key("Esc");
+    }
+}
+
+#[test]
+fn the_market_and_what_is_said_of_what_happened_are_the_plugins_words() {
+    let cases = cases();
+    // The open market's figures.
+    client::reset();
+    client::login(view, "alice", PLUGIN, "c0ffee");
+    client::request(view, HOST, 0, "resize", psio::to_pssz(&(300u16, 40u16)));
+    let (_, asked) = sent();
+    let (_, asked) = reply(one(&asked, "summary"), &api::Summary { user: "alice".to_string(), ..api::Summary::default() });
+    let held: api::Market = of(&cases["market"]);
+    reply(one(&asked, "markets"), &page(vec![held.clone()], false, false));
+    let (_, asked) = key("Enter");
+    let (_, asked) = reply(one(&asked, "open"), &held);
+    let (_, asked) = reply(one(&asked, "market"), &held);
+    let (_, asked) = reply(one(&asked, "book"), &page(Vec::<api::Level>::new(), false, false));
+    let (_, asked) = reply(one(&asked, "book"), &page(Vec::<api::Level>::new(), false, false));
+    let (frame, _) = reply(one(&asked, "trades"), &page(Vec::<api::Trade>::new(), false, false));
+    let screen = frame.unwrap().0;
+    for text in cases["market_says"].as_array().unwrap() {
+        assert!(screen.contains(text.as_str().unwrap()), "the book does not say {text}\n{screen}");
+    }
+    for case in cases["said"].as_array().unwrap() {
+        let text = case["says"][0].as_str().unwrap();
+        let screen = match case["what"].as_str().unwrap() {
+            // A receipt: of a housekeeping command of the Funds screen.
+            "receipt" => {
+                key("5");
+                let (_, asked) = key("L");
+                assert_eq!(draft_of(one(&asked, "place")).kind, "liquidate");
+                reply(one(&asked, "place"), &receipt(text)).0.unwrap().0
+            }
+            "collected" => {
+                key("5");
+                let (_, asked) = key("e");
+                reply(one(&asked, "settle_all"), &api::Settled { text: text.to_string(), ..api::Settled::default() }).0.unwrap().0
+            }
+            _ => {
+                let l = api::Liveness { state: case["state"]["state"].as_str().unwrap().to_string(), head: 120, text: text.to_string(), ..api::Liveness::default() };
+                client::request(view, PLUGIN, 0, "head_changed", psio::to_pssz(&(120u32, l.state == "stalled")));
+                let (_, asked) = sent();
+                // The plugin is asked what it heard: the node is asked nothing.
+                assert_eq!(asked.iter().map(|e| e.method.as_str()).collect::<Vec<_>>(), ["liveness"]);
+                let screen = reply(one(&asked, "liveness"), &l).0.unwrap().0;
+                let mark = match l.state.as_str() {
+                    "stalled" => "✖",
+                    "behind" => "▲",
+                    "fresh" => "●",
+                    _ => "○",
+                };
+                assert!(screen.contains(&format!("{mark} {text}")), "{screen}");
+                screen
+            }
+        };
+        assert!(screen.contains(text), "the screen does not say {text:?}\n{screen}");
+    }
+}
+
+#[test]
+fn a_failure_is_said_in_its_words_and_a_market_number_is_the_plugins_to_read() {
+    start("");
+    let (_, asked) = key("/");
+    assert!(asked.is_empty());
+    key("4");
+    let (frame, _) = key("2");
+    assert!(frame.unwrap().0.contains("Open market number: 42_"));
+    // What was typed goes to the plugin as typed.
+    let (_, asked) = key("Enter");
+    let named = one(&asked, "market_typed");
+    assert_eq!(psio::from_pssz::<(String,)>(&named.body).unwrap().0, "42");
+    client::reply(view, named.request, psibase_client_plugin::envelope::ERROR, psio::to_pssz(&"there is no market 42".to_string()));
+    assert!(sent().0.unwrap().0.contains("there is no market 42"));
+    // A market there is: opened by its number.
+    key("/");
+    key("7");
+    let (_, asked) = key("Enter");
+    let (_, asked) = reply(one(&asked, "market_typed"), &market(7, "BTC/USD"));
+    assert_eq!(psio::from_pssz::<(u64,)>(&one(&asked, "open").body).unwrap().0, 7);
 }
 
 /// Types characters into the ticket's field, answering each estimate.
@@ -302,218 +436,110 @@ fn typed(text: &str, answer: &api::Estimate) -> (String, Frame, api::Draft) {
 }
 
 #[test]
-fn a_level_pointed_at_opens_a_limit_ticket_that_shows_its_estimate_and_says_applied_in_its_block() {
+fn a_level_pointed_at_opens_the_plugins_ticket_and_what_is_typed_goes_back_as_typed() {
     start("alice");
-    open();
-    // An offer pointed at: a ticket to buy at its price.
-    let (frame, asked) = key("level:0:65010");
-    let draft = draft_of(one(&asked, "estimate"));
-    assert_eq!((draft.kind.as_str(), draft.side, draft.ticks, draft.price.as_str(), draft.market), ("limit", true, 65_010, "65010", 7));
-    let screen = frame.unwrap().0;
-    assert!(screen.contains("Place an order   BTC/USD") && screen.contains("Limit price") && screen.contains("[ 65010"), "{screen}");
-    let (frame, _) = reply(one(&asked, "estimate"), &estimate("Buy BTC", &[], "Size must be a positive decimal number."));
+    let (_, frame) = open();
+    assert!(keys_of(&frame).iter().any(|k| k == "level:0:65010"));
+    // The ask at 65,010 pointed at: the plugin is asked for its ticket.
+    let (_, asked) = key("level:0:65010");
+    let pointed = draft_of(one(&asked, "form"));
+    assert_eq!((pointed.kind.as_str(), pointed.market, pointed.side, pointed.ticks), ("level", 7, false, 65_010));
+    let case = form_case("an ask pointed at");
+    let (form, estimate): (api::Form, api::Estimate) = (of(&case["form"]), of(&case["estimate"]));
+    let (_, asked) = reply(one(&asked, "form"), &form);
+    // The price stays the level's own ticks until it is typed over.
+    let first = draft_of(one(&asked, "estimate"));
+    assert_eq!((first.kind.as_str(), first.side, first.ticks, first.price.as_str(), first.amount.as_str()), ("limit", true, 651, "65100", ""));
+    let (frame, _) = reply(one(&asked, "estimate"), &estimate);
     let (screen, frame) = frame.unwrap();
-    assert!(screen.contains("Size must be a positive decimal number.") && screen.contains("Available in your trading balance") && screen.contains("5 BTC"), "{screen}");
-    // Every part of the ticket can be pointed at; the tabs cannot while a
-    // digit is a figure.
+    assert!(screen.contains("▸ Size") && screen.contains("An estimate from what is held now"), "the size is what is still to be typed:\n{screen}");
     let keys = keys_of(&frame);
     for key in ["side:1", "side:0", "type:market", "type:limit", "type:stop", "field:0", "field:1", "pct:25", "pct:100", "Enter", "Esc"] {
         assert!(keys.iter().any(|k| k == key), "{key} in {keys:?}");
     }
-    assert!(!keys.iter().any(|k| k == "1" || k == "2"), "{keys:?}");
-    // The size is typed: each figure asks for the estimate again, and the
-    // price a row gave stays in ticks until the price itself is typed.
-    let lines = [("Size", "0.0005 BTC"), ("Order value", "32.505 USD")];
-    let (screen, _, draft) = typed("0.0005", &estimate("Buy BTC", &lines, ""));
-    assert_eq!((draft.amount.as_str(), draft.ticks), ("0.0005", 65_010));
-    assert!(screen.contains("[ 0.0005_") && screen.contains("Order value") && screen.contains("32.505 USD") && screen.contains("Enter  Buy BTC"), "{screen}");
-    assert!(screen.contains("nothing is done until the chain applies it"), "{screen}");
-    // Sent: refused in the service's words, the ticket stays as it was.
-    let (frame, asked) = key("Enter");
-    assert!(frame.unwrap().0.contains("Sending…"));
-    assert_eq!(draft_of(one(&asked, "place")).amount, "0.0005");
-    let (frame, _) = refuse(one(&asked, "place"), "order smaller than execution lot");
-    let screen = frame.unwrap().0;
-    assert!(screen.contains("order smaller than execution lot") && screen.contains("[ 0.0005_") && screen.contains("Enter  Buy BTC"), "{screen}");
-    // Sent again: applied. The ticket closes on the book; the receipt is
-    // its block, and nothing is asked of the plugin because of it.
-    let (_, asked) = key("Enter");
-    let (frame, asked) = reply(one(&asked, "place"), &receipt(77));
-    let screen = frame.unwrap().0;
-    assert!(asked.is_empty(), "{asked:?}");
-    assert!(screen.contains("Buy BTC: applied in block 77") && screen.contains("spread 20") && !screen.contains("Limit price"), "{screen}");
-}
-
-#[test]
-fn a_spot_ticket_has_its_sides_its_three_kinds_and_parts_of_what_is_available() {
-    start("alice");
-    open();
-    let (frame, asked) = key("b");
-    let draft = draft_of(one(&asked, "estimate"));
-    assert_eq!((draft.kind.as_str(), draft.side, draft.second.as_str()), ("market", true, "1.00"));
-    let screen = frame.unwrap().0;
-    assert!(screen.contains("Amount to spend") && screen.contains("Slippage limit") && screen.contains("USD"), "{screen}");
-    // Half of what is available, by its region.
+    // A figure with no zero before its point goes to the plugin as typed.
+    let (screen, _, draft) = typed(".1", &estimate);
+    assert_eq!(draft.amount, ".1");
+    assert!(screen.contains("[ .1_"), "{screen}");
+    // The first figure typed over a default takes its place (and the price is then read as typed).
+    key("Up");
+    let (screen, _, draft) = typed("7", &estimate);
+    assert_eq!((draft.price.as_str(), draft.ticks, draft.amount.as_str()), ("7", 0, ".1"));
+    assert!(screen.contains("[ 7_"), "{screen}");
+    // The other side: the plugin lays the ticket out again; what was typed stays.
+    let (_, asked) = key("Left");
+    let again = draft_of(one(&asked, "form"));
+    assert_eq!((again.kind.as_str(), again.side, again.price.as_str(), again.amount.as_str()), ("limit", false, "7", ".1"));
+    let other: api::Form = of(&form_case("a limit sell at its default")["form"]);
+    let (_, asked) = reply(one(&asked, "form"), &other);
+    let kept = draft_of(one(&asked, "estimate"));
+    assert_eq!((kept.side, kept.price.as_str(), kept.amount.as_str()), (false, "7", ".1"));
+    reply(one(&asked, "estimate"), &estimate);
+    // A part of what is available: the plugin resolves it; its figure is written in the field.
     let (_, asked) = key("pct:50");
     assert_eq!(draft_of(one(&asked, "estimate")).amount, "50%");
-    let (frame, _) = reply(one(&asked, "estimate"), &estimate("Buy BTC", &[("Estimated receive", "0.0015 BTC"), ("Minimum receive", "0.0014 BTC")], ""));
+    let (_, asked) = reply(one(&asked, "estimate"), &api::Estimate { amount: "2.5".to_string(), ..estimate.clone() });
+    assert_eq!(draft_of(one(&asked, "estimate")).amount, "2.5");
+    let (frame, _) = reply(one(&asked, "estimate"), &estimate);
+    assert!(frame.unwrap().0.contains("[ 2.5"));
+    // Sent: the receipt is said in the plugin's words and the ticket closes.
+    let (frame, asked) = key("Enter");
+    assert!(frame.unwrap().0.contains("Sending…"));
+    assert_eq!(draft_of(one(&asked, "place")).amount, "2.5");
+    let (frame, _) = reply(one(&asked, "place"), &receipt("Sell BTC: applied in block 77"));
     let screen = frame.unwrap().0;
-    assert!(screen.contains("[ 50%") && screen.contains("Minimum receive") && screen.contains("0.0014 BTC"), "{screen}");
-    // The other side; the next kinds by key and by region.
-    let (frame, asked) = key("side:0");
-    assert!(!draft_of(one(&asked, "estimate")).side && frame.unwrap().0.contains("Amount to sell"));
-    let (frame, asked) = key("t");
-    assert_eq!(draft_of(one(&asked, "estimate")).kind, "limit");
-    assert!(frame.unwrap().0.contains("Limit price"));
-    let (frame, asked) = key("type:stop");
-    assert_eq!(draft_of(one(&asked, "estimate")).kind, "stop");
+    assert!(screen.contains("Sell BTC: applied in block 77") && !screen.contains("Limit price") && screen.contains("spread"), "{screen}");
+    // A refusal is said, and the ticket stays open.
+    let (_, asked) = key("b");
+    let (_, asked) = reply(one(&asked, "form"), &form);
+    reply(one(&asked, "estimate"), &estimate);
+    let (_, asked) = key("Enter");
+    let (frame, _) = refuse(one(&asked, "place"), "the order would cross");
     let screen = frame.unwrap().0;
-    assert!(screen.contains("Trigger price") && screen.contains("Amount to sell"), "{screen}");
-    // The trigger is typed in the field in front; what the plugin says of
-    // a trigger already reached is shown, and the ticket is not sent.
-    let (screen, _, draft) = typed("66000", &estimate("Place sell stop", &[], "A sell stop must trigger further below the current market price."));
-    assert_eq!((draft.price.as_str(), draft.amount.as_str()), ("66000", "50%"));
-    assert!(screen.contains("A sell stop must trigger further below the current market price."), "{screen}");
-    // The market moved: the estimate is asked for again.
-    client::request(view, PLUGIN, 0, "market_changed", psio::to_pssz(&(7u64,)));
-    let (_, asked) = sent();
-    assert!(asked.iter().any(|e| e.method == "estimate"), "{asked:?}");
-    // Esc closes the ticket, on the screen it was opened from.
-    let (frame, _) = key("Esc");
-    let screen = frame.unwrap().0;
-    assert!(screen.contains("spread 20") && !screen.contains("Trigger price"), "{screen}");
-    // The sell ticket, and the margin ticket with its own sides.
-    let (_, asked) = key("s");
-    assert!(!draft_of(one(&asked, "estimate")).side);
-    key("Esc");
-    let (frame, asked) = key("x");
-    let draft = draft_of(one(&asked, "estimate"));
-    assert_eq!((draft.kind.as_str(), draft.side), ("borrow", true));
-    let screen = frame.unwrap().0;
-    assert!(screen.contains("Open a margin loan") && screen.contains("Long BTC") && screen.contains("Short BTC") && screen.contains("Liquidation price") && screen.contains("Collateral"), "{screen}");
-}
-
-/// The view only draws: a figure goes to the plugin as typed, a point first
-/// or last included (".001", "5."), and it is the plugin that reads it or
-/// says why not (client-plugin/tests/amount-cases.json).
-#[test]
-fn a_figure_is_sent_to_the_plugin_as_typed_with_no_zero_put_before_its_point() {
-    start("alice");
-    open();
-    let (_, asked) = key("s");
-    reply(one(&asked, "estimate"), &estimate("Sell BTC", &[], ""));
-    let (_, asked) = key("t");
-    assert_eq!(draft_of(one(&asked, "estimate")).kind, "limit");
-    reply(one(&asked, "estimate"), &estimate("Sell BTC", &[], ""));
-    // The price, in the field in front; then the size.
-    let (screen, _, draft) = typed(".5", &estimate("Sell BTC", &[], "Size must be a positive decimal number."));
-    assert_eq!(draft.price, ".5");
-    assert!(screen.contains("[ .5"), "{screen}");
-    let (_, asked) = key("Tab");
-    asked.iter().filter(|e| e.method == "estimate").for_each(|e| { reply(e, &estimate("Sell BTC", &[], "")); });
-    let (screen, _, draft) = typed(".001", &estimate("Sell BTC", &[("Order value", "0.0005 USD")], ""));
-    assert_eq!((draft.price.as_str(), draft.amount.as_str()), (".5", ".001"));
-    assert!(screen.contains("[ .001") && screen.contains("Order value") && !screen.contains("must be"), "{screen}");
-    key("Backspace");
-    key("Backspace");
-    key("Backspace");
-    key("Backspace");
-    let (_, _, draft) = typed("5.", &estimate("Sell BTC", &[], ""));
-    assert_eq!(draft.amount, "5.");
-    // What the plugin refuses is shown in its words.
-    let (screen, _, draft) = typed(".", &estimate("Sell BTC", &[], "Size must be a positive decimal number."));
-    assert_eq!(draft.amount, "5..");
-    assert!(screen.contains("Size must be a positive decimal number."), "{screen}");
+    assert!(screen.contains("the order would cross") && screen.contains("Limit price"), "{screen}");
+    // A default taken away with one Backspace; what was typed, a letter at a time.
+    key("Up");
+    let (_, asked) = key("Backspace");
+    assert_eq!(draft_of(one(&asked, "estimate")).price, "");
 }
 
 #[test]
-fn nobody_signed_in_is_told_so_in_place_of_a_ticket() {
-    start("");
-    open();
-    let (frame, asked) = key("b");
-    assert!(asked.is_empty(), "{asked:?}");
-    assert!(frame.unwrap().0.contains("Sign in to trade"));
-}
-
-#[test]
-fn a_row_of_ones_own_is_chosen_and_acted_on() {
+fn a_row_of_ones_own_is_acted_on_by_the_ticket_the_plugin_gave_it() {
     start("alice");
     open();
     let (_, asked) = key("4");
-    let order = |bid: bool, ticks: u64, price: &str| api::Order { market: 7, pair: "BTC/USD".to_string(), bid, price_ticks: ticks, price: price.to_string(), remaining: "0.0003 BTC".to_string(), status: "open".to_string(), ..api::Order::default() };
-    let (frame, _) = reply(one(&asked, "orders"), &page(vec![order(false, 66_000, "66,000"), order(true, 64_000, "64,000")], false, false));
-    let (screen, frame) = frame.unwrap();
-    assert!(screen.contains("▸ BTC/USD") && screen.contains(" c Cancel ") && screen.contains(" s Settle ") && screen.contains(" e Collect everything"), "{screen}");
-    let keys = keys_of(&frame);
-    assert!(["own:0", "own:1", "c", "s", "e"].iter().all(|key| keys.iter().any(|k| k == key)), "{keys:?}");
-    // The second row, pointed at; then cancelled.
-    key("own:1");
-    let (frame, asked) = key("c");
-    assert_eq!(psio::from_pssz::<(u64, bool, u64)>(&one(&asked, "cancel").body).unwrap(), (7, true, 64_000));
-    assert!(frame.unwrap().0.contains("Cancel order: sending…"));
-    let (frame, asked) = reply(one(&asked, "cancel"), &receipt(80));
-    // Nothing is read because of the reply: the row leaves when the
-    // plugin says the positions changed.
-    assert!(asked.is_empty(), "{asked:?}");
-    let screen = frame.unwrap().0;
-    assert!(screen.contains("Cancel order: applied in block 80") && screen.contains("64,000"), "{screen}");
+    let (screen, _) = list_reply(&asked, &row_case("an open bid"));
+    assert!(screen.contains(" c Cancel ") && screen.contains(" s Receive proceeds "), "{screen}");
+    // c: the row's own draft is sent; the receipt is the plugin's words.
+    let (_, asked) = key("c");
+    let sent_draft = draft_of(one(&asked, "place"));
+    assert_eq!((sent_draft.kind.as_str(), sent_draft.market, sent_draft.side, sent_draft.ticks), ("cancel", 7, true, 649));
+    let (frame, _) = reply(one(&asked, "place"), &receipt("Cancel order: applied in block 77"));
+    assert!(frame.unwrap().0.contains("Cancel order: applied in block 77"));
+    // What the plugin holds of the user's changed: the list is asked for again.
     client::request(view, PLUGIN, 0, "positions_changed", psio::to_pssz(&()));
     let (_, asked) = sent();
-    let (frame, _) = reply(one(&asked, "orders"), &page(vec![order(false, 66_000, "66,000")], false, false));
-    assert!(!frame.unwrap().0.contains("64,000"));
-    let (_, asked) = key("s");
-    assert_eq!(psio::from_pssz::<(u64, bool, u64)>(&one(&asked, "settle").body).unwrap(), (7, false, 66_000));
-    refuse(one(&asked, "settle"), "nothing to settle");
-    // Stops: an armed one is cancelled, a triggered one claimed.
-    let (_, asked) = key("kind:1");
-    let stop = |generation: u64, status: &str| api::Stop { generation, market: 7, pair: "BTC/USD".to_string(), sell: true, trigger: "60,000".to_string(), status: status.to_string(), ..api::Stop::default() };
-    let (frame, _) = reply(one(&asked, "stops"), &page(vec![stop(12, "armed"), stop(9, "filled")], false, false));
-    let screen = frame.unwrap().0;
-    assert!(screen.contains(" c Cancel ") && !screen.contains(" s Claim "), "{screen}");
-    let (_, asked) = key("s");
-    assert!(asked.is_empty(), "an armed stop has nothing to claim: {asked:?}");
+    // A filled order offers no cancel: the key does nothing.
+    let (screen, _) = list_reply(&asked, &row_case("a filled ask: nothing to cancel"));
+    assert!(!screen.contains(" c Cancel "), "{screen}");
     let (_, asked) = key("c");
-    assert_eq!(psio::from_pssz::<(u64,)>(&one(&asked, "cancel_stop").body).unwrap().0, 12);
-    reply(one(&asked, "cancel_stop"), &receipt(81));
-    let (frame, _) = key("Down");
-    assert!(frame.unwrap().0.contains(" s Claim "));
-    let (_, asked) = key("s");
-    assert_eq!(psio::from_pssz::<(u64,)>(&one(&asked, "claim_stop").body).unwrap().0, 9);
-    reply(one(&asked, "claim_stop"), &receipt(82));
-    // Loans: repaying is a ticket about that loan (its price in ticks, its
-    // units); a liquidated one's surplus is claimed.
+    assert!(asked.is_empty(), "{asked:?}");
+    // A loan's repayment asks a figure first: its ticket, for the row's price and units.
     let (_, asked) = key("kind:2");
-    let loan = |ticks: u64, active: bool| api::Loan { market: 7, pair: "BTC/USD".to_string(), long: true, price_ticks: ticks, price: "50,000".to_string(), units: 3, owed: "15 USD".to_string(), active, ..api::Loan::default() };
-    reply(one(&asked, "loans"), &page(vec![loan(50_000, true), loan(40_000, false)], false, false));
+    list_reply(&asked, &row_case("an open long"));
     let (_, asked) = key("p");
-    let (frame, asked) = reply(one(&asked, "market"), &market(7, "BTC/USD"));
-    let draft = draft_of(one(&asked, "estimate"));
-    assert_eq!((draft.kind.as_str(), draft.side, draft.ticks, draft.owned, draft.amount.as_str()), ("repay", true, 50_000, 3, ""));
-    assert!(frame.unwrap().0.contains("Amount to repay (empty: all)"));
-    reply(one(&asked, "estimate"), &estimate("Repay and release collateral", &[("You repay", "15 USD")], ""));
-    let (_, asked) = key("Enter");
-    let (frame, _) = reply(one(&asked, "place"), &receipt(83));
-    assert!(frame.unwrap().0.contains("Repay and release collateral: applied in block 83"));
-    key("Down");
-    let (_, asked) = key("s");
-    assert_eq!(psio::from_pssz::<(u64, bool, u64)>(&one(&asked, "claim").body).unwrap(), (7, true, 40_000));
-    reply(one(&asked, "claim"), &receipt(84));
-    // Lending and liquidity: taking back is a ticket about those shares.
-    let (_, asked) = key("kind:3");
-    let share = |kind: &str, shares: u64| api::Share { market: 7, pair: "BTC/USD".to_string(), kind: kind.to_string(), base: false, shares, worth: "0.002 USD".to_string() };
-    reply(one(&asked, "lending"), &page(vec![share("lending", 10)], false, false));
-    let (_, asked) = key("u");
-    let (_, asked) = reply(one(&asked, "market"), &market(7, "BTC/USD"));
-    let draft = draft_of(one(&asked, "estimate"));
-    assert_eq!((draft.kind.as_str(), draft.side, draft.owned), ("unlend", false, 10));
+    let repay = draft_of(one(&asked, "form"));
+    assert_eq!((repay.kind.as_str(), repay.ticks, repay.owned, repay.side), ("repay", 500, 2, true));
+    // An armed stop has nothing to claim: s sends nothing.
     key("Esc");
-    let (_, asked) = key("kind:4");
-    reply(one(&asked, "liquidity"), &page(vec![share("liquidity", 500)], false, false));
-    let (_, asked) = key("u");
-    let (frame, asked) = reply(one(&asked, "market"), &market(7, "BTC/USD"));
-    let draft = draft_of(one(&asked, "estimate"));
-    assert_eq!((draft.kind.as_str(), draft.owned, draft.amount.as_str()), ("remove_liquidity", 500, "100"));
-    assert!(frame.unwrap().0.contains("Portion to remove"));
+    key("4");
+    let (_, asked) = key("kind:1");
+    list_reply(&asked, &row_case("an armed sell stop"));
+    let (_, asked) = key("s");
+    assert!(asked.is_empty(), "{asked:?}");
+    let (_, asked) = key("c");
+    let cancel = draft_of(one(&asked, "place"));
+    assert_eq!((cancel.kind.as_str(), cancel.owned), ("cancel_stop", 12));
 }
 
 #[test]
@@ -523,9 +549,9 @@ fn funds_are_shown_from_the_plugin_and_everything_else_is_asked_for_there() {
     let (_, asked) = key("5");
     assert_eq!(psio::from_pssz::<(Vec<u32>,)>(&one(&asked, "funds").body).unwrap().0, [2, 3]);
     let held = |id: u32, symbol: &str, text: &str| api::Funds { token: api::Token { id, symbol: symbol.to_string(), precision: 4 }, held: 5, held_text: text.to_string(), block: 41 };
-    let (frame, _) = reply(one(&asked, "funds"), &vec![held(2, "BTC", "4.9995 BTC"), held(3, "USD", "50,000 USD")]);
+    let (frame, _) = reply(one(&asked, "funds"), &vec![held(2, "BTC", "4.9995 BTC"), held(3, "USD", "0 USD")]);
     let (screen, frame) = frame.unwrap();
-    assert!(screen.contains("what @exchange holds for @alice") && screen.contains("4.9995 BTC") && screen.contains("50,000 USD") && screen.contains("as of block 41"), "{screen}");
+    assert!(screen.contains("what @exchange holds for @alice") && screen.contains("4.9995 BTC") && screen.contains("0 USD") && screen.contains("as of block 41"), "{screen}");
     assert!(screen.contains("not in your wallet"), "{screen}");
     let keys = keys_of(&frame);
     assert!(["d", "w", "e", "l", "a", "x", "L", "P", "R"].iter().all(|key| keys.iter().any(|k| k == key)), "{keys:?}");
@@ -535,76 +561,59 @@ fn funds_are_shown_from_the_plugin_and_everything_else_is_asked_for_there() {
     let (_, asked) = sent();
     assert_eq!(asked.iter().map(|e| e.method.as_str()).collect::<Vec<_>>(), ["funds"]);
     reply(one(&asked, "funds"), &vec![held(2, "BTC", "4.9995 BTC"), held(3, "USD", "49,000 USD")]);
-    // A deposit: the open market's quote token, until another is typed.
-    let (frame, asked) = key("d");
-    let draft = draft_of(one(&asked, "estimate"));
-    assert_eq!((draft.kind.as_str(), draft.token), ("deposit", 3));
-    assert!(frame.unwrap().0.contains("from your wallet to your trading balance"));
-    let lines = [("You deposit", "1.5 USD"), ("Asked by", "your client: the transfer is the wallet's, in one transaction")];
-    let (screen, _, draft) = typed("1.5", &estimate("Deposit", &lines, ""));
-    assert_eq!(draft.amount, "1.5");
-    assert!(screen.contains("your client: the transfer is the wallet's"), "{screen}");
+    // Every ticket of this screen is asked of the plugin, for the open market.
+    for (code, kind) in [("d", "deposit"), ("w", "withdraw"), ("l", "lend"), ("a", "add_liquidity"), ("x", "borrow")] {
+        let (_, asked) = key(code);
+        let draft = draft_of(one(&asked, "form"));
+        assert_eq!((draft.kind.as_str(), draft.market), (kind, 7));
+        refuse(one(&asked, "form"), "not now");
+    }
+    // A deposit the user declined in their client: said, and the ticket stays.
+    let (_, asked) = key("d");
+    let case = form_case("a deposit");
+    let (_, asked) = reply(one(&asked, "form"), &of::<api::Form>(&case["form"]));
+    let named = draft_of(one(&asked, "estimate"));
+    assert_eq!((named.token, named.token_text.as_str()), (0, "3"), "a token is named as typed");
+    reply(one(&asked, "estimate"), &of::<api::Estimate>(&case["estimate"]));
     let (_, asked) = key("Enter");
-    // The user said no to their client: said, and the ticket stays.
     let (frame, _) = refuse(one(&asked, "place"), "declined");
-    assert!(frame.unwrap().0.contains("declined"));
-    key("Esc");
-    let (_, asked) = key("w");
-    assert_eq!(draft_of(one(&asked, "estimate")).kind, "withdraw");
-    key("Esc");
-    // Lending and liquidity tickets; the three housekeeping commands.
-    let (frame, asked) = key("l");
-    assert_eq!(draft_of(one(&asked, "estimate")).kind, "lend");
     let screen = frame.unwrap().0;
-    assert!(screen.contains("BTC vault") && screen.contains("USD vault") && screen.contains("Amount to lend"), "{screen}");
+    assert!(screen.contains("declined") && screen.contains("Token number"), "{screen}");
     key("Esc");
-    let (_, asked) = key("a");
-    assert_eq!(draft_of(one(&asked, "estimate")).kind, "add_liquidity");
-    key("Esc");
-    let (_, asked) = key("L");
-    assert_eq!(psio::from_pssz::<(u64, u32)>(&one(&asked, "liquidate").body).unwrap(), (7, 64));
-    let (frame, _) = reply(one(&asked, "liquidate"), &receipt(90));
-    assert!(frame.unwrap().0.contains("Process liquidations: applied in block 90"));
-    let (_, asked) = key("P");
-    reply(one(&asked, "process"), &receipt(91));
-    let (_, asked) = key("R");
-    let (frame, _) = refuse(one(&asked, "renew"), "close credit before renewal");
-    assert!(frame.unwrap().0.contains("close credit before renewal"));
-    // Collect everything: bounded stretches until the list is at its end.
+    // The three housekeeping commands: tickets with nothing to fill in.
+    for (code, kind) in [("L", "liquidate"), ("P", "process"), ("R", "renew")] {
+        let (_, asked) = key(code);
+        let draft = draft_of(one(&asked, "place"));
+        assert_eq!((draft.kind.as_str(), draft.market), (kind, 7));
+        let (frame, _) = refuse(one(&asked, "place"), "close credit before renewal");
+        assert!(frame.unwrap().0.contains("close credit before renewal"));
+    }
+    // Collect everything: bounded stretches until the list is at its end;
+    // what is said is the plugin's account of all of them.
     let (_, asked) = key("e");
     assert_eq!(psio::from_pssz::<(String,)>(&one(&asked, "settle_all").body).unwrap().0, "");
-    let (_, asked) = reply(one(&asked, "settle_all"), &api::Settled { looked_at: 16, claimed: 2, next: "o:7/1/90".to_string(), receipt: Some(receipt(92)) });
+    let (_, asked) = reply(one(&asked, "settle_all"), &api::Settled { looked_at: 16, claimed: 2, next: "o:7/1/90".to_string(), receipt: Some(receipt("")), text: "first".to_string() });
     assert_eq!(psio::from_pssz::<(String,)>(&one(&asked, "settle_all").body).unwrap().0, "o:7/1/90");
-    let (frame, asked) = reply(one(&asked, "settle_all"), &api::Settled { looked_at: 4, claimed: 0, next: String::new(), receipt: None });
+    let (frame, asked) = reply(one(&asked, "settle_all"), &api::Settled { looked_at: 4, claimed: 0, next: String::new(), receipt: None, text: "Looked at 20 of your positions: 2 claimed in 1 transaction, applied in block 92.".to_string() });
     assert!(asked.is_empty(), "{asked:?}");
     let screen = frame.unwrap().0;
-    assert!(screen.contains("Collected: 2 of 20 rows claimed in 1 transaction(s), the last applied in block 92."), "{screen}");
+    assert!(screen.contains("Looked at 20 of your positions: 2 claimed in 1 transaction, applied in block 92."), "{screen}");
 }
 
 #[test]
-fn a_new_market_is_a_ticket_of_two_tokens_and_four_figures() {
+fn a_new_market_is_a_ticket_the_plugin_lays_out() {
     start("alice");
-    let (frame, asked) = key("n");
-    let draft = draft_of(one(&asked, "estimate"));
-    assert_eq!((draft.kind.as_str(), draft.market, draft.lot.as_str()), ("create_market", 0, "0.0001"));
-    let (screen, frame) = frame.unwrap();
-    for label in ["Create a new market", "Base token number", "Quote token number", "Base reserve", "Quote reserve", "Smallest order", "Price step"] {
-        assert!(screen.contains(label), "{label} in {screen}");
-    }
-    assert!(keys_of(&frame).iter().any(|k| k == "field:5"));
-    let none = estimate("Create market", &[], "Give the numbers of two tokens.");
-    typed("2", &none);
-    key("Tab");
-    typed("3", &none);
-    key("field:2");
-    typed("0.01", &none);
-    key("Down");
-    let (_, _, draft) = typed("650", &estimate("Create market", &[("Market", "BTC/USD"), ("Opening price", "65,000 USD")], ""));
-    assert_eq!((draft.token, draft.other, draft.amount.as_str(), draft.second.as_str()), (2, 3, "0.01", "650"));
-    let (_, asked) = key("Enter");
-    let (frame, _) = reply(one(&asked, "place"), &receipt(95));
+    let (_, asked) = key("n");
+    let draft = draft_of(one(&asked, "form"));
+    assert_eq!((draft.kind.as_str(), draft.market), ("create_market", 0));
+    let case = form_case("a new market");
+    let (_, asked) = reply(one(&asked, "form"), &of::<api::Form>(&case["form"]));
+    let first = draft_of(one(&asked, "estimate"));
+    // The tokens are named as typed; the plugin reads their numbers.
+    assert_eq!((first.token, first.token_text.as_str(), first.other_text.as_str(), first.lot.as_str(), first.price.as_str()), (0, "2", "3", "0.0001", "100"));
+    let (frame, _) = reply(one(&asked, "estimate"), &of::<api::Estimate>(&case["estimate"]));
     let screen = frame.unwrap().0;
-    assert!(screen.contains("Create market: applied in block 95") && screen.contains("▸ 7      BTC/USD"), "{screen}");
+    assert!(screen.contains("▸ Base reserve"), "the first thing still to be typed:\n{screen}");
 }
 
 fn history_row(id: &str, title: &str, role: &str, price: &str, paid: &str, received: &str) -> api::HistoryRow {
@@ -665,26 +674,7 @@ fn the_history_is_a_screen_of_funds_with_older_rows_and_a_new_row_comes_by_its_e
 }
 
 #[test]
-fn the_footer_says_whether_news_of_the_chain_is_arriving() {
+fn nothing_is_said_of_the_news_until_the_plugin_says_it() {
     let screen = start("alice");
     assert!(screen.contains("no block heard of yet"), "{screen}");
-    let heard = |state: &str, head: u32, block: u32, live: bool| api::Liveness { head, block, quiet_ms: 0, heard: "21:40:05".to_string(), state: state.to_string(), live, stall_ms: 5_000, behind_blocks: 3 };
-    let told = |stalled: bool, answer: &api::Liveness| {
-        client::request(view, PLUGIN, 0, "head_changed", psio::to_pssz(&(answer.head, stalled)));
-        let (_, asked) = sent();
-        // The plugin is asked what it heard: the node is asked nothing.
-        assert_eq!(asked.iter().map(|e| e.method.as_str()).collect::<Vec<_>>(), ["liveness"]);
-        reply(one(&asked, "liveness"), answer).0.unwrap().0
-    };
-    let screen = told(false, &heard("fresh", 120, 120, true));
-    assert!(screen.contains("● head block 120 heard 21:40:05 UTC · data at block 120"), "{screen}");
-    let screen = told(false, &heard("behind", 127, 120, true));
-    assert!(screen.contains("▲ BEHIND: data at block 120, head 127"), "{screen}");
-    let screen = told(true, &heard("stalled", 127, 127, true));
-    assert!(screen.contains("✖ STALLED: no news for over 5 s (last block 127 heard 21:40:05 UTC): the chain or this connection stopped"), "{screen}");
-    let screen = told(true, &heard("stalled", 127, 127, false));
-    assert!(screen.contains("the stream ended; asking again"), "{screen}");
-    // News again: fresh by itself.
-    let screen = told(false, &heard("fresh", 128, 128, true));
-    assert!(screen.contains("● head block 128") && !screen.contains("STALLED"), "{screen}");
 }

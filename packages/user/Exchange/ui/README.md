@@ -15,11 +15,35 @@ Plain JavaScript modules, no dependencies, no build step but a copy
   refresh buttons, and coming back to the tab, which asks who is signed in
   and the trading balances, since a transfer made elsewhere is told to
   nobody.)
-- **Every figure of a transaction is the plugin's.** A ticket is a `Draft` of
-  what was typed; `estimate(draft)` answers the lines shown, the problem in
-  words, what is available and the button's label; `place(draft)` sends it. A
-  percent button sends `50%` as the amount and the plugin answers the amount.
-  The page parses no amount and no price.
+- **Every figure and every word of what is the exchange's is the plugin's.**
+  The page and the terminal view (`../cli-view`) draw the SAME answers of the
+  one plugin, so anything both would otherwise work out is worked out there,
+  once, and comes display-ready. A ticket is the plugin's `form(draft)`: its
+  title, sides, kinds, fields with their labels, units and defaults (a limit
+  price 5% from the market, a margin loan at 80% / 120% with one unit of
+  collateral), its percent buttons, or why it cannot be filled in at all
+  (nobody signed in, a market that takes no credit). `src/draw.js` draws
+  that; what is in the fields goes back as typed (`formDraft`), and
+  `estimate(draft)` answers the lines shown, the problem in words, what is
+  available and the button's label; `place(draft)` sends it. A percent button
+  sends `50%` as the amount, the plugin answers the amount and it is written
+  in the field. A row of the user's own comes with its words (`shown`: what,
+  detail, amount, status) and with what can be done to it now (`actions`,
+  each with the draft that does it): the page decides neither a status word
+  nor which button a row has. A receipt (`Receipt.text`), a collecting
+  (`Settled.text`), the spread, a market's rules, a bar's label and its four
+  prices, and the line of news (`Liveness.text`) are texts to show. The page
+  parses no amount, no price and no typed number (`market_typed`,
+  `token_typed`), formats no figure and computes no default.
+  What both views must show for the same state is ONE file,
+  `../client-plugin/tests/view-cases.json`, made by the plugin's own tests
+  from its own functions; `test/draw.test.mjs` holds the page to it and
+  `../cli-view/tests/screen.rs` the terminal.
+- **What the page still computes:** the two SVG charts' geometry (and the
+  depth chart's curve, from the levels' and the relay's numbers, for plotting
+  only), the book's depth bars and change flashes, how long ago the news was
+  heard (its one display clock), and which of the user's stops are of the
+  open market.
 - **Nothing is shown as done from a reply.** A command's reply is a receipt:
   "applied in block N". Rows, balances, the book and the price change by the
   plugin's events.
@@ -47,7 +71,7 @@ Plain JavaScript modules, no dependencies, no build step but a copy
   stylesheet: as many as a browser makes to one host at a time over
   HTTP/1.1 (a seventh waits for a wave of its own: measured, with eight the
   last two came 155 ms later). So the page's helpers are three modules
-  (`amounts.js`, `charts.js`, `links.js`); a fourth costs every visitor a
+  (`draw.js`, `charts.js`, `links.js`); a fourth costs every visitor a
   round trip (`test/links.test.mjs` holds the list to the files and to six).
 
 - **One read before the first price.** The page starts with the plugin's

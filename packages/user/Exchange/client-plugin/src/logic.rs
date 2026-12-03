@@ -6,7 +6,7 @@
 //! `market-policy.js`), written once here so that every view shows the
 //! same figures.
 
-use exchange_client_api::{Candle, Level, Loan, Market, Order, Share, Stop, Token, Trade};
+use exchange_client_api::{Candle, Draft, Level, Loan, Market, Order, RowAction, Share, Shown, Stop, Token, Trade};
 
 /// An amount of `precision` decimal places as people read it: thousands
 /// grouped, at most `places` decimals, trailing zeros dropped.
@@ -75,6 +75,29 @@ pub fn relay_ticks(market: &Market) -> u64 {
     (market.y as u128 * market.base_lot as u128 / per).min(u64::MAX as u128) as u64
 }
 
+/// An amount of a token with its symbol, zero too: `0 USD`.
+pub fn held_text(value: u128, token: &Token) -> String {
+    format!("{} {}", amount(value, token), token.symbol)
+}
+
+/// Why a market takes no new credit (a margin loan, lending); empty: it does.
+pub fn no_credit(margin_enabled: bool, paused: bool) -> &'static str {
+    if paused {
+        "New funding is paused: this market's token backing is not what it should be. What is open can still be closed."
+    } else if !margin_enabled {
+        "This book is spot only: margin and lending need a market made of tokens nobody can recall or change."
+    } else {
+        ""
+    }
+}
+
+/// The spread as a view shows it, and its two parts.
+pub fn set_spread(market: &mut Market, spread: String, percent: String) {
+    market.spread_text = if spread.is_empty() { "—".to_string() } else { format!("{spread} {} · {percent}", market.quote.symbol) };
+    market.spread = spread;
+    market.spread_percent = percent;
+}
+
 /// What a market takes: the web page's `creditStatus`.
 pub fn mode(margin_enabled: bool, paused: bool) -> &'static str {
     if paused {
@@ -100,6 +123,12 @@ pub fn finish(mut market: Market) -> Market {
     market.vault_quote_text = format!("{} {}", amount(market.vault_quote as u128, &market.quote), market.quote.symbol);
     market.maturity_text = if market.maturity > 0 { bar_label(market.maturity, 86_400) } else { String::new() };
     market.price_precision = (market.quote.precision as i32 + 18 - market.base.precision as i32).clamp(0, 36) as u8;
+    market.rules_text = format!("Min {} {} · price step {} {}", market.min_size, market.base.symbol, market.price_step, market.quote.symbol);
+    market.base_reserve_text = held_text(market.x as u128, &market.base);
+    market.quote_reserve_text = held_text(market.y as u128, &market.quote);
+    market.no_credit = no_credit(market.margin_enabled, market.funding_paused).to_string();
+    let (spread, percent) = (std::mem::take(&mut market.spread), std::mem::take(&mut market.spread_percent));
+    set_spread(&mut market, spread, percent);
     market
 }
 
@@ -165,7 +194,7 @@ pub fn trade(id: u64, sell: bool, base: u128, quote: u128, time: &str, kind: &st
         sell,
         price: decimal(price, market.quote.precision, market.quote.precision.min(6)),
         size: decimal(base, market.base.precision, market.base.precision.min(6)),
-        time: clock(time),
+        time: Some(clock(time)).filter(|t| !t.is_empty()).unwrap_or_else(|| format!("#{id}")),
         kind: kind.to_string(),
     }
 }
@@ -229,9 +258,13 @@ pub fn candles(mut raw: Vec<RawCandle>, interval: u32, market: &Market) -> Resul
         }
         let volume = c.volume.parse::<u128>().unwrap_or(0);
         let gap = bars.last().is_some_and(|before| c.time - before.time > interval as u64);
+        let price = |v: u128| decimal(v, market.price_precision, market.price_precision.min(8));
         bars.push(Candle {
             time: c.time,
-            close_text: decimal(close, market.price_precision, market.price_precision.min(8)),
+            close_text: price(close),
+            open_text: price(open),
+            high_text: price(high),
+            low_text: price(low),
             open: c.open,
             high: c.high,
             low: c.low,
@@ -247,8 +280,53 @@ pub fn candles(mut raw: Vec<RawCandle>, interval: u32, market: &Market) -> Resul
     Ok(bars)
 }
 
+/// A draft about one row: its market, side, price and what is owned.
+fn row_draft(kind: &str, market: u64, side: bool, ticks: u64, owned: u64) -> Draft {
+    Draft { kind: kind.to_string(), market, side, ticks, owned, ..Draft::default() }
+}
+
+fn row_action(label: &str, primary: bool, form: bool, draft: Draft) -> RowAction {
+    RowAction { label: label.to_string(), primary, form, draft }
+}
+
+/// Texts joined by ` · `, the empty ones left out.
+fn joined(parts: &[String]) -> String {
+    parts.iter().filter(|p| !p.is_empty()).cloned().collect::<Vec<_>>().join(" · ")
+}
+
+/// `partially_filled` as a status reads: `Partially filled`.
+pub fn status_text(status: &str) -> String {
+    let words = status.replace('_', " ");
+    let mut letters = words.chars();
+    letters.next().map_or(String::new(), |first| first.to_uppercase().chain(letters).collect())
+}
+
 pub fn order(market: &Market, bid: bool, price: u64, remaining: u128, remaining_base: u128, proceeds: u128, status: &str) -> Order {
     let (offered, earned) = if bid { (&market.quote, &market.base) } else { (&market.base, &market.quote) };
+    let mut order = order_figures(market, bid, price, remaining, remaining_base, proceeds, status, offered, earned);
+    let amount = joined(&[
+        if order.remaining.is_empty() { String::new() } else { format!("{} remaining", order.remaining) },
+        if order.proceeds.is_empty() { String::new() } else { format!("earned {}", order.proceeds) },
+    ]);
+    // A filled order has nothing left to cancel; its proceeds are put forward.
+    let filled = status == "filled";
+    let mut actions = Vec::new();
+    if !filled {
+        actions.push(row_action("Cancel", false, false, row_draft("cancel", market.id, bid, price, 0)));
+    }
+    actions.push(row_action("Receive proceeds", filled, false, row_draft("settle", market.id, bid, price, 0)));
+    order.shown = Shown {
+        what: format!("{} {}", if bid { "Buy" } else { "Sell" }, market.base.symbol),
+        detail: "Limit".to_string(),
+        amount: if amount.is_empty() { status_text(status) } else { amount },
+        status: status_text(status),
+        actions,
+    };
+    order
+}
+
+#[allow(clippy::too_many_arguments)]
+fn order_figures(market: &Market, bid: bool, price: u64, remaining: u128, remaining_base: u128, proceeds: u128, status: &str, offered: &Token, earned: &Token) -> Order {
     Order {
         market: market.id,
         pair: market.pair.clone(),
@@ -264,11 +342,31 @@ pub fn order(market: &Market, bid: bool, price: u64, remaining: u128, remaining_
         status: status.to_string(),
         reserved: remaining.min(u64::MAX as u128) as u64,
         reserved_token: offered.id,
+        shown: Shown::default(),
     }
 }
 
 pub fn stop(market: &Market, generation: u64, sell: bool, trigger: u64, status: &str, remaining: u128, refund: u128, output: u128) -> Stop {
     let (input, out) = if sell { (&market.base, &market.quote) } else { (&market.quote, &market.base) };
+    let armed = status == "armed";
+    let (received, returned) = (with_symbol(output, out), with_symbol(refund, input));
+    let paid = joined(&[
+        if received.is_empty() { String::new() } else { format!("{received} received") },
+        if returned.is_empty() { String::new() } else { format!("{returned} returned") },
+    ]);
+    let shown = Shown {
+        what: format!("{} {}", if sell { "Sell" } else { "Buy" }, market.base.symbol),
+        detail: format!("Stop market · at or {}", if sell { "below" } else { "above" }),
+        amount: if armed { with_symbol(remaining, input) } else if paid.is_empty() { "—".to_string() } else { paid },
+        status: status_text(status),
+        // An armed stop can be cancelled; one that triggered pays what it
+        // bought and what it did not spend.
+        actions: vec![if armed {
+            row_action("Cancel", false, false, row_draft("cancel_stop", market.id, sell, trigger, generation))
+        } else {
+            row_action("Return to balance", true, false, row_draft("claim_stop", market.id, sell, trigger, generation))
+        }],
+    };
     Stop {
         generation,
         market: market.id,
@@ -278,15 +376,35 @@ pub fn stop(market: &Market, generation: u64, sell: bool, trigger: u64, status: 
         trigger: price_text(trigger as u128, market),
         status: status.to_string(),
         remaining: with_symbol(remaining, input),
-        received: with_symbol(output, out),
-        returned: with_symbol(refund, input),
+        received,
+        returned,
         reserved: remaining.min(u64::MAX as u128) as u64,
         reserved_token: input.id,
+        shown,
     }
 }
 
 pub fn loan(market: &Market, long: bool, price: u64, units: u64, collateral_unit: u64, face_unit: u64, active: bool, surplus: u128) -> Loan {
     let (debt, pledge) = if long { (&market.quote, &market.base) } else { (&market.base, &market.quote) };
+    let (owed, collateral) = (with_symbol(units as u128 * face_unit as u128, debt), with_symbol(units as u128 * collateral_unit as u128, pledge));
+    let left = with_symbol(surplus, debt);
+    let shown = Shown {
+        what: format!("{} {}", if long { "Long" } else { "Short" }, market.base.symbol),
+        detail: "Margin loan".to_string(),
+        amount: if active {
+            format!("{owed} owed · {collateral} pledged")
+        } else if left.is_empty() {
+            "nothing left to claim".to_string()
+        } else {
+            format!("{left} to claim")
+        },
+        status: if active { "Open" } else { "Liquidated" }.to_string(),
+        actions: vec![if active {
+            row_action("Repay", false, true, row_draft("repay", market.id, long, price, units))
+        } else {
+            row_action("Close", true, false, row_draft("claim", market.id, long, price, 0))
+        }],
+    };
     Loan {
         market: market.id,
         pair: market.pair.clone(),
@@ -300,6 +418,7 @@ pub fn loan(market: &Market, long: bool, price: u64, units: u64, collateral_unit
         active,
         reserved: if active { (units as u128 * collateral_unit as u128).min(u64::MAX as u128) as u64 } else { 0 },
         reserved_token: pledge.id,
+        shown,
     }
 }
 
@@ -328,31 +447,47 @@ pub fn lending(market: &Market, base: bool, shares: u64) -> Share {
         (&market.quote, market.lending_quote, market.vault_quote, market.debt_quote)
     };
     let worth = shares as u128 * (vault as u128 + debt as u128) / (supply.max(1) as u128);
+    let worth_text = format!("{} {}", amount(worth, token), token.symbol);
     Share {
+        shown: Shown {
+            what: format!("{} lending", token.symbol),
+            detail: String::new(),
+            amount: worth_text.clone(),
+            status: String::new(),
+            actions: vec![row_action("Withdraw", false, true, row_draft("unlend", market.id, base, 0, shares))],
+        },
         market: market.id,
         pair: market.pair.clone(),
         kind: "lending".to_string(),
         base,
         shares,
-        worth: format!("{} {}", amount(worth, token), token.symbol),
+        worth: worth_text,
     }
 }
 
 pub fn liquidity(market: &Market, shares: u64) -> Share {
     let supply = market.lp_supply.max(1) as u128;
+    let worth = format!(
+        "{} {} + {} {}",
+        amount(shares as u128 * market.x as u128 / supply, &market.base),
+        market.base.symbol,
+        amount(shares as u128 * market.y as u128 / supply, &market.quote),
+        market.quote.symbol
+    );
     Share {
+        shown: Shown {
+            what: "Market making".to_string(),
+            detail: String::new(),
+            amount: worth.clone(),
+            status: String::new(),
+            actions: vec![row_action("Remove", false, true, row_draft("remove_liquidity", market.id, false, 0, shares))],
+        },
         market: market.id,
         pair: market.pair.clone(),
         kind: "liquidity".to_string(),
         base: false,
         shares,
-        worth: format!(
-            "{} {} + {} {}",
-            amount(shares as u128 * market.x as u128 / supply, &market.base),
-            market.base.symbol,
-            amount(shares as u128 * market.y as u128 / supply, &market.quote),
-            market.quote.symbol
-        ),
+        worth,
     }
 }
 
@@ -680,4 +815,55 @@ pub fn liveness_state(following: bool, head: u32, block: u32, quiet_ms: u64) -> 
 pub fn clock_of_ms(ms: u64) -> String {
     let s = ms / 1000;
     format!("{:02}:{:02}:{:02}", s % 86_400 / 3600, s % 3600 / 60, s % 60)
+}
+
+/// The line a view shows of the news of the chain, as of when it is
+/// asked: it says WHEN the node was last heard from and does not count.
+pub fn liveness_text(state: &str, head: u32, block: u32, heard: &str, live: bool) -> String {
+    match state {
+        "stalled" => format!(
+            "STALLED · no news from the node since {heard} UTC · last block heard {head} · {}",
+            if live {
+                "the stream is open and silent: the chain stopped or this connection hangs (which of the two cannot be told from here)"
+            } else {
+                "this connection's stream ended and is being asked for again"
+            }
+        ),
+        "behind" => format!("BEHIND · data at block {block}, head {head} · heard {heard} UTC"),
+        "fresh" => format!("Head block {head} · heard {heard} UTC · data at block {block}"),
+        _ => "Not following the chain (no market is open, or nobody is signed in)".to_string(),
+    }
+}
+
+/// What a view says of a transaction that was applied.
+pub fn receipt_text(what: &str, block: u32) -> String {
+    let applied = if block > 0 { format!("applied in block {block}") } else { "applied (the host did not say in which block)".to_string() };
+    if what.is_empty() {
+        let mut letters = applied.chars();
+        letters.next().map_or(String::new(), |first| first.to_uppercase().chain(letters).collect())
+    } else {
+        format!("{what}: {applied}")
+    }
+}
+
+/// What a view says of a collecting: the rows looked at and claimed so
+/// far, in how many transactions, and whether there is more to look at.
+pub fn collected_text(looked: u32, claimed: u32, sent: u32, last_block: u32, more: bool) -> String {
+    let what = if claimed == 0 {
+        "nothing to claim there".to_string()
+    } else {
+        let applied = if last_block > 0 { format!(",{} applied in block {last_block}", if sent > 1 { " the last" } else { "" }) } else { String::new() };
+        format!("{claimed} claimed in {sent} transaction{}{applied}", if sent == 1 { "" } else { "s" })
+    };
+    format!("Looked at {looked} of your positions: {what}.{}", if more { " There are more to look at." } else { "" })
+}
+
+/// A number as it was typed: digits only, from 1 through `max`.
+pub fn typed_number(text: &str, what: &str, max: u64) -> Result<u64, String> {
+    let text = text.trim();
+    let refused = || format!("A {what} is its number.");
+    if text.is_empty() || text.len() > 20 || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(refused());
+    }
+    text.parse::<u64>().ok().filter(|n| *n >= 1 && *n <= max).ok_or_else(refused)
 }

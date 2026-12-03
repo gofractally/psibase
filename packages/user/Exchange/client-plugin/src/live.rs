@@ -42,8 +42,7 @@ async fn market_changed(e: &MarketChanged, block: u32) -> Result<()> {
     let k = e.k_lo as u128 | ((e.k_hi as u128) << 64);
     let (spread, spread_percent) = (held.market.spread.clone(), held.market.spread_percent.clone());
     let mut market = logic::finish(api_market(&held, e, k, block));
-    market.spread = spread;
-    market.spread_percent = spread_percent;
+    logic::set_spread(&mut market, spread, spread_percent);
     table.put(&Held { market, stamp: at(block) }).await?;
     Ok(())
 }
@@ -127,7 +126,8 @@ async fn levels_changed(market: u64, changed: &[Level], block: u32) -> Result<bo
         if let Some(held) = Table::<Held>::new().get(&market).await? {
             let best = |rows: Vec<logic::RawLevel>| rows.into_iter().find(|l| l.active && l.outgoing > 0).map(|l| l.price);
             let mut details = held.market.clone();
-            (details.spread, details.spread_percent) = logic::spread(best(levels(true).await?), best(levels(false).await?), &details);
+            let (spread, percent) = logic::spread(best(levels(true).await?), best(levels(false).await?), &details);
+            logic::set_spread(&mut details, spread, percent);
             Table::<Held>::new().put(&Held { market: details, stamp: held.stamp }).await?;
         }
     }

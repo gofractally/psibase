@@ -7,17 +7,20 @@
 // changes when the plugin says so (`market_changed`, `book_changed`,
 // `executed`, `positions_changed`, `funds_changed`).
 //
-// Every figure of a transaction is the plugin's: a ticket is a `Draft` of
-// what was typed, `estimate(draft)` says what it would do (or why not) and
-// `place(draft)` sends it. A command's reply is a receipt ("applied in block
-// N"); nothing on the screen is changed from a reply.
+// Every figure and every word of what is the exchange's is the plugin's: a
+// ticket is the plugin's `form` (what it asks, with which defaults), drawn by
+// draw.js; `estimate(draft)` says what it would do (or why not) and
+// `place(draft)` sends it; a row of the user's own comes with its words and
+// with what can be done to it; a receipt, a collecting and the line of news
+// come as the text to show. The terminal draws the same answers, so both say
+// the same of the same state. Nothing on the screen is changed from a reply.
 //
 // What this file computes: the two SVG charts' geometry, the book's depth
-// bars and change flashes, and the defaults a ticket opens with.
+// bars and change flashes.
 import * as lib from '/common/common-lib.js';
-import { decimal, timesStep, typed, u64, safeText as esc } from './amounts.js';
-import { bars, candleTimeLabel, chartWindow, depthBounds, CANDLE_INTERVALS, CANDLE_ZOOMS } from './charts.js';
-import { account, accountRoute, accountText, initialMarket, livenessLine, marketUrl, moveFunds, thisApp, viewUrl, walletAccount, walletPage } from './links.js';
+import { empty, estimateParts, fieldValues, formDraft, formHtml, historyHtml, livenessLine, loansHtml, marketRowHtml, ordersHtml, positionHtml, sentHtml, shareHtml, typed, typedValues, u64, safeText as esc } from './draw.js';
+import { bars, chartWindow, depthBounds, CANDLE_INTERVALS, CANDLE_ZOOMS } from './charts.js';
+import { account, accountRoute, accountText, initialMarket, marketUrl, moveFunds, thisApp, viewUrl, walletAccount, walletPage } from './links.js';
 
 const exchange = lib.clientPlugin();
 const $ = selector => document.querySelector(selector);
@@ -27,23 +30,21 @@ const side = () => ({ rows: [], more: false, shown: 14, expanded: false });
 const ownLists = () => ({ orders: [], stops: [], loans: [], lending: [], liquidity: [], more: {} });
 const state = {
   user: null, accounts: [], market: null, m: null, catalog: [], catalogMore: null, catalogRead: false,
-  side: 'buy', type: 'market', ticket: 'spot', orderTab: 'orders', pending: false, activity: [],
+  side: 'buy', type: 'market', ticket: 'spot', orderTab: 'orders', pending: false,
   chart: 'price', interval: 5, depthRange: 2, candleCount: 60, bookView: 'orders',
   book: { true: side(), false: side() }, trades: [], tradesFor: null, candles: new Map(),
   own: ownLists(), funds: new Map(), reserved: new Map(), tokens: new Map(), extraAssets: new Set(),
   fundsToken: null, accountTab: 'assets', collect: null, positions: { rows: [], more: null, read: false, loading: false, scope: '' },
-  epoch: 0, hostState: null, view: 'trade',
+  epoch: 0, hostState: null, view: 'trade', lendBase: false,
   history: { rows: [], more: null, read: false, loading: false, scope: null }, liveness: null, heardAt: 0,
 };
 let toastTimer, previousDepth = new Map(), previousChartSignature = '', previousTapeSignature = '';
 const key = v => String(v ?? '');
 const live = () => state.m && key(state.m.id) === key(state.market) ? state.m : null;
 const coin = t => `<span class="coin ${t.symbol === 'BTC' ? 'coin-btc' : t.symbol === 'USD' ? 'coin-usd' : 'coin-other'}">${t.symbol === 'BTC' ? '₿' : t.symbol === 'USD' ? '$' : esc(t.symbol.replace('#', '').slice(0, 1))}</span>`;
-const empty = (heading, message, icon = '≋') => `<div class="empty-state"><span class="empty-icon">${icon}</span><strong>${esc(heading)}</strong><span>${esc(message)}</span></div>`;
-const estimateLine = (label, text) => `<div class="estimate-line"><span>${esc(label)}</span><strong>${esc(text)}</strong></div>`;
 // Every draft the plugin is asked about or sent is made here: its four texts
 // are what was typed (amounts.js `typed`), never a figure the page made of it.
-const draft = (kind, fields = {}) => { const d = { kind, market: u64(state.market || 0), side: false, price: '', ticks: 0, amount: '', second: '', owned: 0, token: 0, other: 0, lot: '', ...fields }; for (const text of ['price', 'amount', 'second', 'lot']) d[text] = typed(d[text]); return d; };
+const draft = (kind, fields = {}) => { const d = { kind, market: u64(state.market || 0), side: false, price: '', ticks: 0, amount: '', second: '', owned: 0, token: 0, other: 0, lot: '', token_text: '', other_text: '', ...fields }; for (const text of ['price', 'amount', 'second', 'lot']) d[text] = typed(d[text]); return d; };
 const rememberTokens = m => { for (const t of [m.base, m.quote]) state.tokens.set(key(t.id), t); };
 const knownTokens = () => [...state.tokens.values()].sort((a, b) => a.id - b.id);
 const token = id => state.tokens.get(key(id)) || { id: Number(id), symbol: `#${id}`, precision: 0 };
@@ -90,26 +91,21 @@ function renderAccount() {
 }
 
 // ---- commands: a receipt says the block; the screen changes by events
-async function run(label, command) {
+// What is said of a transaction that was applied is the plugin's (`Receipt.text`).
+async function run(command) {
   if (state.pending) return null;
-  if (!state.user) { toast('Sign in to continue.', 'error'); return null; }
   setPending(true);
-  toast(`${label} · sending…`, 'pending');
+  toast('Sending…', 'pending');
   try {
     const receipt = await command();
-    const block = Number(receipt?.block || 0);
-    state.activity.unshift({ label, time: new Date().toISOString(), id: key(receipt?.id), block, account: state.user });
-    state.activity = state.activity.slice(0, 100);
-    try { localStorage.setItem('relay-recent-actions', JSON.stringify(state.activity)); } catch {}
-    toast(`${label} · ${block ? `applied in block ${block}` : 'applied (the host did not say in which block)'}`);
+    toast(receipt.text);
     if ($('#modal').open) $('#modal').close();
     renderRecentActions();
-    return receipt || {};
+    return receipt;
   } catch (error) { toast(error.message || String(error), 'error'); return null; }
   finally { setPending(false); }
 }
-const place = (label, d) => run(label, () => exchange.call('place', { draft: d }));
-const act = (label, method, args) => run(label, () => exchange.call(method, args));
+const place = d => run(() => exchange.call('place', { draft: d }));
 
 // ---- reads. Each is asked again when the plugin says what it shows changed.
 async function loadMarkets(more = false) {
@@ -252,16 +248,15 @@ function render() {
   document.querySelectorAll('.quote-symbol').forEach(el => { el.textContent = q.symbol; });
   $('#reserve-base-label').textContent = `${b.symbol} liquidity`;
   $('#reserve-quote-label').textContent = `${q.symbol} liquidity`;
-  $('#ticker-base').textContent = `${m.base_liquidity} ${b.symbol}`;
-  $('#ticker-quote').textContent = `${m.quote_liquidity} ${q.symbol}`;
-  $('#ticker-levels').textContent = m.spread ? `${m.spread} ${q.symbol}` : '—';
-  $('#book-spread').textContent = m.spread ? `${m.spread} ${q.symbol} · ${m.spread_percent}%` : '—';
-  $('#pair-subtitle').textContent = `Min ${m.min_size} ${b.symbol} · price step ${m.price_step} ${q.symbol}`;
-  $('#pair-subtitle').title = `Market #${m.id}: minimum order size ${m.min_size} ${b.symbol}, price increment ${m.price_step} ${q.symbol}. As of block ${m.block}.`;
+  $('#ticker-base').textContent = m.base_reserve_text;
+  $('#ticker-quote').textContent = m.quote_reserve_text;
+  $('#ticker-levels').textContent = $('#book-spread').textContent = m.spread_text;
+  $('#pair-subtitle').textContent = m.rules_text;
+  $('#pair-subtitle').title = `Market #${m.id}: ${m.rules_text}. As of block ${m.block}.`;
   $('#market-mode').textContent = m.mode;
   $('#market-mode').className = `market-mode ${m.funding_paused ? 'paused' : m.margin_enabled ? 'enabled' : 'spot-only'}`;
-  $('#market-mode').title = m.funding_paused ? 'New funding is paused for this market.' : m.margin_enabled ? 'This book was funded with tokens eligible for protected margin lending.' : 'This book supports spot trading.';
-  const credit = String(m.margin_enabled && !m.funding_paused);
+  $('#market-mode').title = m.no_credit || 'This book was funded with tokens eligible for protected margin lending.';
+  const credit = String(!m.no_credit);
   if (!$('#ticket-content').dataset.ready || (state.ticket === 'margin' && $('#ticket-content').dataset.credit !== credit)) renderTicket();
   renderBook(); renderChart(); renderOrders(); renderEarn(); updateEstimates();
 }
@@ -275,7 +270,7 @@ function renderMarketSelect() {
   $('#market-select').value = key(state.market);
 }
 function renderMarketList() {
-  $('#market-list').innerHTML = catalogMarkets().map(m => `<tr><td><div class="asset-name">${coin(m.base)}<div><strong>${esc(m.base.symbol)} / ${esc(m.quote.symbol)} · #${esc(m.id)} <span class="market-mode ${m.margin_enabled && !m.funding_paused ? 'enabled' : 'spot-only'}">${esc(m.mode)}</span></strong><small>Min ${esc(m.min_size)} ${esc(m.base.symbol)} · price step ${esc(m.price_step)} ${esc(m.quote.symbol)}</small></div></div></td><td>${esc(m.price)}</td><td>${esc(m.base_liquidity)} ${esc(m.base.symbol)}</td><td>${esc(m.quote_liquidity)} ${esc(m.quote.symbol)}</td><td>${m.spread ? esc(m.spread) : '—'}</td><td><button class="button small subtle" data-select-market="${esc(m.id)}">Trade →</button></td></tr>`).join('')
+  $('#market-list').innerHTML = catalogMarkets().map(m => marketRowHtml(m, coin(m.base))).join('')
     || `<tr><td colspan="6" style="text-align:center;padding:35px;color:var(--muted)">${state.catalogRead ? 'Supply liquidity to create the first market.' : 'Reading the markets…'}</td></tr>`;
   $('#more-markets').hidden = !state.catalogMore;
   $('#market-discovery-note').textContent = `${state.catalog.length} markets read${state.catalogMore ? ' · more available' : ''}. A market's figures here are as of when it was read; the open market is live. Open any market by its number.`;
@@ -295,7 +290,7 @@ function renderBook() {
       nextDepth.set(id, size);
       const change = before !== undefined && before !== size ? (size > before ? 'depth-added' : 'depth-reduced') : '';
       const depth = String(BigInt(l.total_base) * 10000n / total / 100n);
-      return `<div class="book-row ${change}" style="--depth:${depth}%" data-price="${esc(l.price)}" data-ticks="${esc(l.price_ticks)}" tabindex="0" role="button" aria-label="Set limit price ${esc(l.price)}" title="Cumulative depth: ${esc(l.total_base_text)} ${esc(m.base.symbol)}"><span>${esc(l.price)}</span><span>${esc(l.size_text)}</span><span>${esc(l.total_quote_text)}</span></div>`;
+      return `<div class="book-row ${change}" style="--depth:${depth}%" data-price="${esc(l.price)}" data-ticks="${esc(l.price_ticks)}" data-bid="${bid}" tabindex="0" role="button" aria-label="Set limit price ${esc(l.price)}" title="Cumulative depth: ${esc(l.total_base_text)} ${esc(m.base.symbol)}"><span>${esc(l.price)}</span><span>${esc(l.size_text)}</span><span>${esc(l.total_quote_text)}</span></div>`;
     }).join('');
     const el = $(bid ? '#bids' : '#asks'), atBest = bid ? el.scrollTop < 5 : el.scrollTop + el.clientHeight >= el.scrollHeight - 5;
     el.innerHTML = content || `<div class="empty-book"><strong>No open ${bid ? 'buy' : 'sell'} orders</strong><span>Market maker liquidity is available.</span></div>`;
@@ -316,7 +311,7 @@ function renderTape() {
   const signature = `${state.market}:${trades[0]?.id}:${trades.length}`;
   if (signature === previousTapeSignature) return;
   previousTapeSignature = signature;
-  $('#recent-trades').innerHTML = `<div class="trade-columns"><span>Price ${esc(m.quote.symbol)}</span><span>Size ${esc(m.base.symbol)}</span><span>Time (UTC)</span></div>${trades.map(t => `<div class="trade-print" title="${esc(t.kind)}"><span class="${t.sell ? 'side-sell' : 'side-buy'}">${esc(t.price)}</span><span>${esc(t.size)}</span><time>${esc(t.time || `#${t.id}`)}</time></div>`).join('')}${trades.length ? '' : empty('No trades yet', 'Completed trades will appear here.', '↗')}`;
+  $('#recent-trades').innerHTML = `<div class="trade-columns"><span>Price ${esc(m.quote.symbol)}</span><span>Size ${esc(m.base.symbol)}</span><span>Time (UTC)</span></div>${trades.map(t => `<div class="trade-print" title="${esc(t.kind)}"><span class="${t.sell ? 'side-sell' : 'side-buy'}">${esc(t.price)}</span><span>${esc(t.size)}</span><time>${esc(t.time)}</time></div>`).join('')}${trades.length ? '' : empty('No trades yet', 'Completed trades will appear here.', '↗')}`;
 }
 function renderChart() {
   const m = live(); if (!m || $('#trade-view').hidden) return;
@@ -363,7 +358,7 @@ function renderDepthChart(m, levels) {
 function renderPriceChart(m, cache) {
   const b = m.base, page = cache?.candles || [], places = m.price_precision;
   // A fixed number of candles, the latest of the page, one slot each.
-  const shown = chartWindow(page, state.candleCount, state.interval), candles = shown.map(s => s.candle);
+  const shown = chartWindow(page, state.candleCount), candles = shown.map(s => s.candle);
   $('#zoom-in-candles').disabled = state.candleCount === CANDLE_ZOOMS[0]; $('#zoom-out-candles').disabled = state.candleCount === CANDLE_ZOOMS.at(-1);
   $('#older-candles').hidden = !cache?.older;
   $('#older-candles').disabled = Boolean(cache?.loading);
@@ -377,123 +372,132 @@ function renderPriceChart(m, cache) {
   const px = time => left + (slotOf.get(time) + .5) * slotWidth, py = p => bottom - (p - low) / (high - low) * (bottom - top);
   const width = Math.max(2, Math.min(18, slotWidth * .66));
   // Where time is missing between two candles, a mark says so in place of empty space.
-  const gaps = shown.filter(s => s.gap).map(s => { const x = left + s.slot * slotWidth; return `<line x1="${x}" x2="${x}" y1="${top}" y2="${volumeBottom}" stroke="#3a4a60" stroke-dasharray="1 4"><title>No trades before ${esc(candleTimeLabel(s.candle.time, state.interval))}</title></line>`; }).join('');
+  const gaps = shown.filter(s => s.gap).map(s => { const x = left + s.slot * slotWidth; return `<line x1="${x}" x2="${x}" y1="${top}" y2="${volumeBottom}" stroke="#3a4a60" stroke-dasharray="1 4"><title>No trades before ${esc(s.candle.label)}</title></line>`; }).join('');
   const axisPrice = p => p > 0 && p < .000001 ? p.toExponential(3) : p.toLocaleString(undefined, { maximumFractionDigits: Math.min(18, Math.max(2, -Math.floor(Math.log10(hi)) + 3)) });
   const lines = [0, .25, .5, .75, 1].map(f => { const p = low + (high - low) * f, y = py(p); return `<line x1="${left}" x2="${right}" y1="${y}" y2="${y}" stroke="#223044" stroke-dasharray="2 5"/><text x="${left - 8}" y="${y + 3}" text-anchor="end" font-size="9" fill="#7187a1">${axisPrice(p)}</text>`; }).join('');
-  const text = v => decimal(v, places);
-  const bodies = candles.map(c => { const x = px(c.time), o = Number(c.open) / scale, h = Number(c.high) / scale, l = Number(c.low) / scale, close = Number(c.close) / scale, color = c.close >= c.open ? '#33d4a3' : '#f47888', y = Math.min(py(o), py(close)), height = Math.max(1.5, Math.abs(py(o) - py(close))); return `<g><title>${esc(c.label)} UTC · O ${esc(text(c.open))} H ${esc(text(c.high))} L ${esc(text(c.low))} C ${esc(text(c.close))}</title><line x1="${x}" x2="${x}" y1="${py(h)}" y2="${py(l)}" stroke="${color}" stroke-width="1.2"/><rect x="${x - width / 2}" y="${y}" width="${width}" height="${height}" rx=".6" fill="${color}" opacity="${c.complete ? 1 : .7}"/></g>`; }).join('');
-  const labelTimes = [...new Set([candles[0].time, candles[Math.floor(candles.length / 2)].time, candles.at(-1).time])];
-  const labels = labelTimes.map((time, index) => `<text x="${px(time)}" y="${H - 9}" fill="#7187a1" font-size="9" text-anchor="${labelTimes.length === 1 ? 'middle' : index === 0 ? 'start' : index === labelTimes.length - 1 ? 'end' : 'middle'}">${esc(candleTimeLabel(time, state.interval))}</text>`).join('');
+  const bodies = candles.map(c => { const x = px(c.time), o = Number(c.open) / scale, h = Number(c.high) / scale, l = Number(c.low) / scale, close = Number(c.close) / scale, color = c.close >= c.open ? '#33d4a3' : '#f47888', y = Math.min(py(o), py(close)), height = Math.max(1.5, Math.abs(py(o) - py(close))); return `<g><title>${esc(c.label)} UTC · O ${esc(c.openText)} H ${esc(c.highText)} L ${esc(c.lowText)} C ${esc(c.closeText)}</title><line x1="${x}" x2="${x}" y1="${py(h)}" y2="${py(l)}" stroke="${color}" stroke-width="1.2"/><rect x="${x - width / 2}" y="${y}" width="${width}" height="${height}" rx=".6" fill="${color}" opacity="${c.complete ? 1 : .7}"/></g>`; }).join('');
+  const labelled = [...new Set([candles[0], candles[Math.floor(candles.length / 2)], candles.at(-1)])], labelTimes = labelled.map(c => c.time);
+  const labels = labelTimes.map((time, index) => `<text x="${px(time)}" y="${H - 9}" fill="#7187a1" font-size="9" text-anchor="${labelTimes.length === 1 ? 'middle' : index === 0 ? 'start' : index === labelTimes.length - 1 ? 'end' : 'middle'}">${esc(labelled[index].label)}</text>`).join('');
   const close = Number(candles.at(-1).close) / scale;
-  const maxVolume = candles.reduce((maximum, c) => c.volume > maximum ? c.volume : maximum, 1n);
+  const busiest = candles.reduce((most, c) => c.volume > most.volume ? c : most), maxVolume = busiest.volume > 1n ? busiest.volume : 1n;
   const volumeBars = candles.map(c => { const height = Number(c.volume) / Number(maxVolume) * (volumeBottom - volumeTop), color = c.close >= c.open ? '#33d4a3' : '#f47888'; return `<rect x="${px(c.time) - width / 2}" y="${volumeBottom - height}" width="${width}" height="${Math.max(1, height)}" fill="${color}" opacity=".33"><title>${esc(c.volumeText)} ${esc(b.symbol)}</title></rect>`; }).join('');
-  const volumeAxis = `<line x1="${left}" x2="${right}" y1="${volumeTop}" y2="${volumeTop}" stroke="#223044"/><text x="${left - 8}" y="${volumeTop + 8}" text-anchor="end" font-size="8" fill="#7187a1">${esc(decimal(maxVolume, b.precision, 6))}</text><text x="${left + 5}" y="${volumeTop + 10}" font-size="8" fill="#7187a1">Volume ${esc(b.symbol)}</text>`;
+  const volumeAxis = `<line x1="${left}" x2="${right}" y1="${volumeTop}" y2="${volumeTop}" stroke="#223044"/><text x="${left - 8}" y="${volumeTop + 8}" text-anchor="end" font-size="8" fill="#7187a1">${esc(busiest.volumeText)}</text><text x="${left + 5}" y="${volumeTop + 10}" font-size="8" fill="#7187a1">Volume ${esc(b.symbol)}</text>`;
   $('#depth-chart').innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${state.interval === 86400 ? 'Daily' : state.interval === 3600 ? 'Hourly' : state.interval + '-second'} trading candlesticks">${lines}<line x1="${left}" x2="${right}" y1="${py(close)}" y2="${py(close)}" stroke="#7187a1" stroke-dasharray="3 5" opacity=".5"/>${gaps}${bodies}${volumeAxis}${volumeBars}${labels}</svg>`;
 }
 
-// ---- the ticket
+// ---- tickets. Each is the plugin's `form` (what it asks, in which words,
+// with which defaults), drawn by draw.js; what is in its fields goes back as
+// typed (`formDraft`) to `estimate` and `place`.
+const forms = new Map(), rounds = new Map();
 const connectPrompt = (heading, text) => `<div class="ticket-body"><div class="wallet-empty"><span>◎</span><h3>${esc(heading)}</h3><p>${esc(text)}</p><button class="button primary" data-connect>Sign in</button></div></div>`;
-function renderTicket() {
-  $('#ticket-content').dataset.ready = '1';
-  if (['deposit', 'withdraw'].includes(state.ticket)) { renderFunds(); return; }
-  const m = live(); if (!m) return;
-  $('#ticket-heading').textContent = 'Place an order';
-  if (!state.user) { $('#ticket-content').innerHTML = connectPrompt('Trade with your account', 'Sign in with your Psibase account to place orders. Your tokens stay under your account’s authority.'); return; }
-  const b = m.base, q = m.quote, sell = state.side === 'sell', input = state.type === 'limit' ? b : (sell ? b : q);
-  const credit = m.margin_enabled && !m.funding_paused;
-  $('#ticket-content').dataset.credit = String(credit);
-  const ticks = BigInt(m.price_ticks), stepped = (numerator) => timesStep(ticks * numerator / 100n, m.price_step);
-  if (state.ticket === 'margin' && !credit) {
-    $('#ticket-content').innerHTML = `<div class="ticket-body"><div class="credit-unavailable"><span>◇</span><h3>${esc(m.mode)}</h3><p id="credit-reason"></p><button type="button" class="button subtle" data-view="markets">Browse markets</button></div><p class="help-inline">You can still manage existing orders and repay existing positions below.</p></div>`;
-    // Why not, in the plugin's words.
-    exchange.attempt('estimate', { draft: draft('borrow', { side: true, price: '1', amount: '1' }) }).then(got => { if ($('#credit-reason')) $('#credit-reason').textContent = got.ok ? got.value.problem : got.error.message; });
-    return;
+async function askForm(asked) {
+  const got = await exchange.attempt('form', { draft: asked });
+  return got.ok ? got.value : { kind: asked.kind, title: '', sides: [], kinds: [], fields: [], parts: [], note: '', problem: got.error.message, draft: asked };
+}
+// Two layouts of one shape differ in words and defaults only: the form on
+// the page is then changed where it stands, so that a field somebody is
+// typing in is never taken from under them.
+const shape = form => form.problem ? null : JSON.stringify([form.fields.map(f => f.name), form.sides.length, form.kinds.map(c => c.kind), form.parts]);
+function patchForm(el, form) {
+  el.dataset.kind = form.kind;
+  el.querySelectorAll('[data-side]').forEach((button, i) => { button.textContent = form.sides[i]; button.classList.toggle('active', (i === 0) === form.draft.side); });
+  el.querySelectorAll('[data-type]').forEach(button => button.classList.toggle('active', button.dataset.type === form.kind));
+  for (const f of form.fields) {
+    const field = el.elements.namedItem(f.name), label = field.closest('label');
+    label.firstChild.nodeValue = f.label;
+    // A field the user did not touch takes the new default.
+    if (field.value === field.dataset.default) field.value = f.value;
+    field.dataset.default = f.value;
+    if (field.tagName === 'INPUT') { field.placeholder = f.placeholder; label.querySelector('.input-wrap span').textContent = f.unit; }
   }
-  if (state.ticket === 'margin') {
-    $('#ticket-content').innerHTML = `<form id="margin-form" class="ticket-body"><div class="buy-sell-toggle"><button type="button" class="${!sell ? 'active' : ''}" data-side="buy">Long ${esc(b.symbol)}</button><button type="button" class="${sell ? 'active' : ''}" data-side="sell">Short ${esc(b.symbol)}</button></div><div class="available-row"><span>Collateral available</span><strong id="ticket-available">—</strong></div><label>Liquidation trigger price<div class="input-wrap"><input name="price" inputmode="decimal" placeholder="0.00" required><span>${esc(q.symbol)}</span></div></label><label>Collateral amount<div class="input-wrap"><input name="collateral" inputmode="decimal" required><span>${esc(sell ? q.symbol : b.symbol)}</span></div></label><div id="order-estimate" class="estimate-box"></div><button type="submit" class="button ${sell ? 'sell' : 'buy'}">Borrow ${esc(sell ? b.symbol : q.symbol)}</button><p class="help-inline">Collateral remains reserved until repayment or liquidation. The financing charge is included in the amount owed.</p><button class="button ghost" type="button" data-action="liquidate" style="margin-top:15px">Process liquidations</button><button class="button ghost" type="button" data-action="process" title="Execute stop orders whose trigger was reached" style="margin-top:8px">Process stop orders</button><button class="button ghost" type="button" data-action="renew" title="Start a new 30-day lending term after all debt is closed" style="margin-top:8px">Renew lending term</button></form>`;
-    // Defaults a person can change: 80% / 120% of the relay's price, and the
-    // collateral of ONE unit of the loan (two lots, or their value there).
-    const suggested = ticks * (sell ? 120n : 80n) / 100n;
-    $('#margin-form input[name=price]').value = timesStep(suggested, m.price_step);
-    $('#margin-form input[name=collateral]').value = sell ? decimal(2n * suggested * BigInt(m.quote_tick), q.precision, q.precision, false) : decimal(2n * BigInt(m.base_lot), b.precision, b.precision, false);
-  } else {
-    const isLimit = state.type === 'limit', isStop = state.type === 'stop';
-    const description = isStop ? 'Your order is funded now and executes at market when the trigger is reached. The execution price may differ from the trigger. What it bought and what it did not spend are held for you by the exchange, to claim.' : isLimit ? 'A limit order executes at your price or better. You can cancel its remaining amount at any time.' : 'Your order executes against available buy and sell liquidity. Your minimum receive amount is protected.';
-    const placeholder = input.precision ? `0.${'0'.repeat(input.precision)}` : '0';
-    $('#ticket-content').innerHTML = `<form id="spot-form" class="ticket-body">
-      <div class="buy-sell-toggle"><button type="button" class="${!sell ? 'active' : ''}" data-side="buy">Buy</button><button type="button" class="${sell ? 'active' : ''}" data-side="sell">Sell</button></div>
-      <div class="order-type">${[['market', 'Market'], ['limit', 'Limit'], ['stop', 'Stop market']].map(([type, label]) => `<button type="button" data-type="${type}" class="${state.type === type ? 'active' : ''}">${label}</button>`).join('')}</div>
-      <div class="available-row"><span>Available to trade</span><strong id="ticket-available">—</strong></div>
-      ${isLimit || isStop ? `<label>${isStop ? 'Trigger price' : 'Limit price'}<div class="input-wrap"><input name="price" inputmode="decimal" placeholder="0.00" required><span>${esc(q.symbol)}</span></div></label>` : ''}
-      <label>${isLimit || (isStop && sell) ? 'Size' : sell ? 'Amount to sell' : 'Amount to spend'}<div class="input-wrap"><input name="amount" inputmode="decimal" placeholder="${placeholder}" required><span>${esc(input.symbol)}</span></div></label>
-      <div class="percentage-row">${[25, 50, 75, 100].map(n => `<button type="button" data-percent="${n}">${n}%</button>`).join('')}</div>
-      ${state.type === 'market' ? '<label>Slippage limit<div class="input-wrap"><input name="slippage" inputmode="decimal" value="1.00" required><span>%</span></div></label>' : ''}
-      <div id="order-estimate" class="estimate-box"></div>
-      <button type="submit" class="button ${sell ? 'sell' : 'buy'}">${isStop ? `Place ${sell ? 'sell' : 'buy'} stop` : `${sell ? 'Sell' : 'Buy'} ${esc(b.symbol)}`}</button><p class="help-inline">${description}</p></form>`;
-    // A default a person can change: 5% from the relay's price, on the side
-    // a resting order (or a stop not yet reached) would be.
-    if (isLimit || isStop) $('#spot-form input[name=price]').value = stepped(isStop ? (sell ? 95n : 105n) : (sell ? 105n : 95n));
-  }
-  updateEstimates();
+  const submit = el.querySelector('button[type=submit]');
+  if (submit && form.sides.length === 2 && form.kinds.length) submit.className = `button ${form.draft.side ? 'buy' : 'sell'}`;
+  el.querySelector('.help-inline').textContent = form.note;
 }
-// What the ticket on screen asks for, as the plugin takes it.
-function ticketDraft(amount = null) {
-  const sell = state.side === 'sell';
-  if ($('#margin-form')) { const f = $('#margin-form').elements; return draft('borrow', { side: !sell, price: f.price.value.trim(), amount: amount ?? f.collateral.value.trim() }); }
-  if ($('#spot-form')) { const f = $('#spot-form').elements; return draft(state.type, { side: !sell, price: f.price?.value.trim() || '', amount: amount ?? f.amount.value.trim(), second: f.slippage?.value.trim() || '' }); }
-  return null;
+// A form into its place; what the user typed in the one it replaces stays,
+// and so does the field they are in.
+function putForm(place, id, form, options = {}) {
+  const was = place.querySelector('form'), same = was?.id === id && options.keep !== false;
+  if (same && shape(forms.get(id)) && shape(forms.get(id)) === shape(form)) { forms.set(id, form); patchForm(was, form); return refreshForm(was); }
+  const kept = same ? typedValues(was.elements) : {}, focused = same && was.contains(document.activeElement) ? document.activeElement.name : '';
+  forms.set(id, form);
+  place.innerHTML = form.problem && !state.user ? connectPrompt(form.title, form.problem) : formHtml(id, form, { ...options, kept });
+  if (focused) $('#' + id)?.elements?.namedItem(focused)?.focus();
+  setPending(state.pending);
+  return refreshForm($('#' + id));
 }
-// An estimate into its box: the plugin's lines, or its words for why not.
-function showEstimate(area, got, { submit = null, available = null, quiet = false } = {}) {
-  const problem = got.ok ? got.value.problem : got.error.message;
-  if (area) area.innerHTML = problem ? (quiet ? '' : `<span class="subtext">${esc(problem)}</span>`) : got.value.lines.map(l => estimateLine(l.label, l.text)).join('');
-  if (available) available.textContent = got.ok && got.value.available ? got.value.available : '—';
-  if (submit) { if (got.ok && got.value.action && submit.dataset.keepLabel !== 'true') submit.textContent = got.value.action; submit.dataset.locked = String(Boolean(problem)); submit.disabled = state.pending || !state.user || Boolean(problem); }
-  return !problem;
-}
-let estimateRound = 0;
-async function updateEstimates() {
-  updateLiquidityPreview();
-  const d = ticketDraft(); if (!d || !live()) return;
-  const round = ++estimateRound, form = $('#ticket-content form');
-  const empty = !d.amount;
+// A form's estimate: the plugin's lines, or its words for why not.
+async function refreshForm(el) {
+  const form = forms.get(el?.id); if (!el || !form || form.problem || el.tagName !== 'FORM') return null;
+  const round = (rounds.get(el.id) || 0) + 1; rounds.set(el.id, round);
+  const values = fieldValues(el.elements), d = formDraft(form, values, typedValues(el.elements));
   const got = await exchange.attempt('estimate', { draft: d });
-  if (round !== estimateRound || form !== $('#ticket-content form')) return;
-  showEstimate($('#order-estimate'), got, { submit: form.querySelector('button[type=submit]'), available: $('#ticket-available'), quiet: empty });
-  const m = live(), renew = $('[data-action=renew]');
-  if (renew && m) { renew.dataset.locked = String(BigInt(m.debt_base) > 0n || BigInt(m.debt_quote) > 0n); renew.disabled = state.pending || renew.dataset.locked === 'true'; }
+  if (rounds.get(el.id) !== round || !el.isConnected) return null;
+  const parts = estimateParts(got, !values.amount);
+  el.querySelector('[data-estimate]').innerHTML = parts.html;
+  el.querySelector('[data-available]').textContent = parts.available;
+  const submit = el.querySelector('button[type=submit]');
+  if (submit) { if (parts.action) submit.textContent = parts.action; submit.dataset.locked = String(Boolean(parts.problem)); submit.disabled = state.pending || !state.user || Boolean(parts.problem); }
+  if (el.id === 'funds-form') updateFundsLink(el, got);
+  return got;
 }
-let liquidityRound = 0;
-async function updateLiquidityPreview() {
-  if (!live()) return;
-  const round = ++liquidityRound, amount = $('#liquidity-form input[name=amount]').value.trim();
-  const got = await exchange.attempt('estimate', { draft: draft('add_liquidity', { amount }) });
-  if (round !== liquidityRound) return;
-  showEstimate($('#liquidity-preview'), got, { quiet: !amount });
+const formDraftOf = el => formDraft(forms.get(el.id), fieldValues(el.elements), typedValues(el.elements));
+let ticketRound = 0;
+// The ticket panel: an order, a margin loan, a deposit or a withdrawal.
+// `level`: a level of the book that was pointed at.
+async function renderTicket({ level = null, keep = true } = {}) {
+  $('#ticket-content').dataset.ready = '1';
+  const funds = ['deposit', 'withdraw'].includes(state.ticket), m = live(), buy = state.side === 'buy';
+  if (!funds && !m) return;
+  const tokens = knownTokens();
+  if (funds && !tokens.some(t => key(t.id) === key(state.fundsToken))) state.fundsToken = key(m?.quote.id ?? tokens[0]?.id ?? '');
+  const asked = funds ? draft(state.ticket, { token: Number(state.fundsToken) || 0 })
+    : level ? draft('level', { side: level.bid, ticks: u64(level.ticks) })
+    : draft(state.ticket === 'margin' ? 'borrow' : state.type, { side: buy });
+  const round = ++ticketRound, form = await askForm(asked);
+  if (round !== ticketRound) return;
+  // (A level pointed at: the plugin says the kind and the side of its ticket.)
+  if (level) { state.type = form.draft.kind; state.side = form.draft.side ? 'buy' : 'sell'; }
+  $('#ticket-heading').textContent = form.title;
+  $('#ticket-content').dataset.credit = String(!m?.no_credit);
+  const place = $('#ticket-content');
+  if (funds) {
+    const deposit = state.ticket === 'deposit';
+    await putForm(place, 'funds-form', form, { keep, tokens, ids: { estimate: 'funds-estimate', available: deposit ? '' : 'funds-available' },
+      submit: `<a id="funds-link" class="button primary">${deposit ? 'Deposit in your wallet ↗' : 'Withdraw in your wallet ↗'}</a>`,
+      more: `${deposit ? '<div class="available-row"><span>Wallet balance</span><strong id="wallet-balance">—</strong></div>' : ''}<p class="help-inline" id="funds-how">${deposit ? 'Deposits are made in your wallet, not on this page: a browser cannot yet ask you about one transaction of two apps. The link takes you to your wallet’s deposit page with the token and amount filled in, to confirm there, and the wallet leads you back here. Tokens that were sent to you and still wait to be accepted are not in your wallet balance yet: the wallet’s page says so and where to accept them. Where the exchange has not taken this token before, it is first asked to (one transaction of the exchange’s own).' : 'Withdrawals are made in your wallet, not on this page: the link takes you to your wallet’s withdraw page with the token and amount filled in, to confirm there, and the wallet leads you back here.'}</p>` });
+    if (deposit) showWalletBalance(Number(state.fundsToken));
+  } else if (state.ticket === 'margin') {
+    await putForm(place, 'margin-form', form, { keep, ids: { estimate: 'order-estimate', available: 'ticket-available' },
+      more: form.problem ? '<button type="button" class="button subtle" data-view="markets">Browse markets</button><p class="help-inline">You can still manage existing orders and repay existing positions below.</p>'
+        : '<button class="button ghost" type="button" data-action="liquidate" style="margin-top:15px">Process liquidations</button><button class="button ghost" type="button" data-action="process" title="Execute stop orders whose trigger was reached" style="margin-top:8px">Process stop orders</button><button class="button ghost" type="button" data-action="renew" style="margin-top:8px">Renew lending term</button>' });
+    lockRenew();
+  } else await putForm(place, 'spot-form', form, { keep, ids: { estimate: 'order-estimate', available: 'ticket-available' } });
+}
+// Whether a new lending term can start is the plugin's to say (its estimate of `renew`).
+async function lockRenew() {
+  const got = await exchange.attempt('estimate', { draft: draft('renew') }), renew = $('[data-action=renew]');
+  if (!renew) return;
+  const problem = got.ok ? got.value.problem : got.error.message;
+  renew.dataset.locked = String(Boolean(problem)); renew.disabled = state.pending || Boolean(problem);
+  renew.title = problem || 'Start a new 30-day lending term';
+}
+function updateEstimates() {
+  for (const id of ['spot-form', 'margin-form', 'funds-form', 'lend-form', 'liquidity-form']) refreshForm($('#' + id));
+  if ($('#modal').open) refreshForm($('#modal form'));
+  if ($('[data-action=renew]')) lockRenew();
 }
 // Deposit and withdraw: the estimate is the plugin's; the transfer is made
 // in the wallet (see links.js).
-function renderFunds() {
-  const deposit = state.ticket === 'deposit', tokens = knownTokens();
-  if (!tokens.some(t => key(t.id) === key(state.fundsToken))) state.fundsToken = key(live()?.quote.id ?? tokens[0]?.id ?? '');
-  const t = token(state.fundsToken);
-  $('#ticket-heading').textContent = deposit ? 'Deposit funds' : 'Withdraw funds';
-  if (!state.user) { $('#ticket-content').innerHTML = connectPrompt('Your tokens. Your account.', `Sign in with your Psibase account to ${deposit ? 'deposit into' : 'withdraw from'} the exchange.`); return; }
-  $('#ticket-content').innerHTML = `<form id="funds-form" class="ticket-body" data-mode="${deposit ? 'deposit' : 'withdraw'}"><p class="funds-intro">${deposit ? 'Move tokens from your wallet into your trading balance: what the exchange holds for you.' : 'Take tokens of your trading balance back to your wallet.'}</p><label>Token<select name="token" id="funds-token">${tokens.map(t => `<option value="${esc(t.id)}" ${key(t.id) === key(state.fundsToken) ? 'selected' : ''}>${esc(t.symbol)}</option>`).join('')}</select></label><div class="available-row"><span>${deposit ? 'Wallet balance' : 'Trading balance'}</span><strong id="funds-available">—</strong></div><label>Amount<div class="input-wrap"><input name="amount" inputmode="decimal" placeholder="0.00" required><span>${esc(t.symbol)}</span></div></label>${deposit ? '' : `<div class="percentage-row">${[25, 50, 75, 100].map(n => `<button type="button" data-funds-percent="${n}">${n}%</button>`).join('')}</div>`}<div id="funds-estimate" class="estimate-box"></div><a id="funds-link" class="button primary">${deposit ? 'Deposit in your wallet ↗' : 'Withdraw in your wallet ↗'}</a><p class="help-inline" id="funds-how">${deposit ? 'Deposits are made in your wallet, not on this page: a browser cannot yet ask you about one transaction of two apps. The link takes you to your wallet’s deposit page with the token and amount filled in, to confirm there, and the wallet leads you back here. Tokens that were sent to you and still wait to be accepted are not in your wallet balance yet: the wallet’s page says so and where to accept them. Where the exchange has not taken this token before, it is first asked to (one transaction of the exchange’s own).' : 'Withdrawals are made in your wallet, not on this page: the link takes you to your wallet’s withdraw page with the token and amount filled in, to confirm there, and the wallet leads you back here. Funds committed to open orders or collateral are released by cancelling the order or repaying the loan.'}</p></form>`;
-  updateFundsTicket();
+function updateFundsLink(el, got) {
+  const fine = got.ok && !got.value.problem, link = $('#funds-link'); if (!link) return;
+  link.href = moveFunds(el.dataset.kind, Number(state.fundsToken), fine ? got.value.amount : '', comeBack()).url; link.classList.toggle('subtle', !fine);
 }
-let fundsRound = 0;
-async function updateFundsTicket() {
-  const form = $('#funds-form'); if (!form) return;
-  const deposit = form.dataset.mode === 'deposit', id = Number(state.fundsToken), round = ++fundsRound, amount = form.elements.amount.value.trim();
-  const got = await exchange.attempt('estimate', { draft: draft(deposit ? 'deposit' : 'withdraw', { market: 0, token: id, amount }) });
-  if (round !== fundsRound || form !== $('#funds-form')) return;
-  const fine = showEstimate($('#funds-estimate'), got, { quiet: !amount });
-  const link = $('#funds-link');
-  link.href = moveFunds(deposit ? 'deposit' : 'withdraw', id, fine ? got.value.amount : '', comeBack()).url; link.classList.toggle('subtle', !fine);
-  if (deposit) { const known = walletBalances.has(key(id)) ? walletBalances.get(key(id)) : await walletBalance(id); if (round === fundsRound && $('#funds-available')) $('#funds-available').innerHTML = known ? esc(known) : `<a href="${esc(walletPage('/token/' + id))}" target="_blank" rel="noopener">in your wallet ↗</a>`; }
-  else $('#funds-available').textContent = state.funds.get(key(id))?.held_text ?? (got.ok && got.value.available ? got.value.available : '—');
+async function showWalletBalance(id) {
+  const known = walletBalances.has(key(id)) ? walletBalances.get(key(id)) : await walletBalance(id);
+  if ($('#wallet-balance') && Number(state.fundsToken) === id) $('#wallet-balance').innerHTML = known ? esc(known) : `<a href="${esc(walletPage('/token/' + id))}" target="_blank" rel="noopener">in your wallet ↗</a>`;
 }
+const updateFundsTicket = () => refreshForm($('#funds-form'));
 
 // Where the wallet brings the user back to: this page, at the open market.
 const comeBack = () => { const url = new URL(location.origin + location.pathname); if (state.market) url.searchParams.set('market', state.market); return url.href; };
@@ -502,14 +506,14 @@ const comeBack = () => { const url = new URL(location.origin + location.pathname
 // first where it has not (the exchange's own action; anybody may ask it).
 async function goMoveFunds() {
   const form = $('#funds-form'); if (!form || state.pending) return;
-  const deposit = form.dataset.mode === 'deposit', id = Number(state.fundsToken), amount = form.elements.amount.value.trim();
-  const got = amount ? await exchange.attempt('estimate', { draft: draft(deposit ? 'deposit' : 'withdraw', { market: 0, token: id, amount }) }) : null;
+  const kind = form.dataset.kind, id = Number(state.fundsToken), d = formDraftOf(form);
+  const got = d.amount ? await exchange.attempt('estimate', { draft: d }) : null;
   if (got && (!got.ok || got.value.problem)) { toast(got.ok ? got.value.problem : got.error.message, 'error'); return; }
-  const move = moveFunds(deposit ? 'deposit' : 'withdraw', id, got ? got.value.amount : '', comeBack());
+  const move = moveFunds(kind, id, got ? got.value.amount : '', comeBack());
   if (move.needsOffer) {
     const offered = await exchange.attempt('offered', { token: id });
     if (!offered.ok) { toast(offered.error.message, 'error'); return; }
-    if (!offered.value && !await act(`Have the exchange take ${token(id).symbol}`, 'offer', { token: id })) return;
+    if (!offered.value && !await run(() => exchange.call('offer', { token: id }))) return;
   }
   leaveFor(move.url);
 }
@@ -517,20 +521,11 @@ async function goMoveFunds() {
 // ---- the user's orders and positions of the open market
 function renderOrders() {
   const m = live(); if (!m) return;
-  const b = m.base;
   if (!state.user) { $('#orders-content').innerHTML = empty('Your orders will appear here', 'Sign in to see your orders and positions.'); $('#order-count').textContent = '0'; $('#loan-count').textContent = '0'; return; }
   const { orders, stops, loans, more } = state.own, armed = stops.filter(s => s.status === 'armed');
   $('#order-count').textContent = String(orders.length + armed.length) + (more.orders || more.stops ? '+' : '');
   $('#loan-count').textContent = String(loans.length) + (more.loans ? '+' : '');
-  let html;
-  if (state.orderTab === 'loans') {
-    html = loans.length ? `<table class="data-table"><thead><tr><th>Position</th><th>Liquidation price</th><th>Amount owed</th><th>Collateral</th><th></th></tr></thead><tbody>${loans.map((p, at) => `<tr><td><span class="${p.long ? 'side-buy' : 'side-sell'}">${p.long ? 'Long' : 'Short'} ${esc(b.symbol)}</span></td><td>${esc(p.price)}</td><td>${p.active ? esc(p.owed) : `—<br><small>${esc(p.surplus)} to claim</small>`}</td><td>${p.active ? esc(p.collateral) : 'Released'}</td><td><button class="button small ${p.active ? 'subtle' : 'primary'}" data-row-action="${p.active ? 'repay' : 'claim'}" data-list="loans" data-at="${at}">${p.active ? 'Repay' : 'Close'}</button></td></tr>`).join('')}</tbody></table>` : empty('No margin positions', 'Open a position from the Margin tab.', '◇');
-  } else {
-    html = orders.length || stops.length ? `<table class="data-table"><thead><tr><th>Order</th><th>Price / trigger</th><th>Remaining</th><th>Status</th><th></th></tr></thead><tbody>${orders.map((p, at) => `<tr><td><span class="${p.bid ? 'side-buy' : 'side-sell'}">${p.bid ? 'Buy' : 'Sell'} ${esc(b.symbol)}</span><small class="order-kind">Limit</small></td><td>${esc(p.price)}</td><td>${esc(p.remaining || '—')}${p.proceeds ? `<small class="order-kind">earned ${esc(p.proceeds)}</small>` : ''}</td><td><span class="order-status">${p.status === 'open' ? 'Open' : p.status === 'filled' ? 'Filled' : 'Remainder'}</span></td><td>${p.status === 'filled' ? '' : `<button class="button small subtle" data-row-action="cancel" data-list="orders" data-at="${at}">Cancel</button>`}<button class="button small ${p.status === 'filled' ? 'primary' : 'ghost'}" data-row-action="settle" data-list="orders" data-at="${at}">Receive proceeds</button></td></tr>`).join('')}${stops.map((p, at) => {
-      const done = p.status !== 'armed', paid = [p.received && `${p.received} received`, p.returned && `${p.returned} returned`].filter(Boolean).join(' · ');
-      return `<tr><td><span class="${p.sell ? 'side-sell' : 'side-buy'}">${p.sell ? 'Sell' : 'Buy'} ${esc(b.symbol)}</span><small class="order-kind">Stop market</small></td><td>${esc(p.trigger)}<small class="order-kind">${p.sell ? 'At or below' : 'At or above'}</small></td><td>${done ? esc(paid || '—') : esc(p.remaining)}</td><td><span class="order-status">${esc(p.status.replace('_', ' '))}</span></td><td><button class="button small ${done ? 'primary' : 'subtle'}" data-row-action="${done ? 'claimstop' : 'cancelstop'}" data-list="stops" data-at="${at}">${done ? 'Return to balance' : 'Cancel'}</button></td></tr>`;
-    }).join('')}</tbody></table>` : empty('Your orders will appear here', 'Place a limit or stop order at your chosen price.', '≋');
-  }
+  const html = state.orderTab === 'loans' ? loansHtml(loans) : ordersHtml(orders, stops);
   const kind = state.orderTab === 'loans' ? 'loans' : 'orders', hasMore = kind === 'loans' ? more.loans : more.orders, olderStops = kind === 'orders' && more.stops;
   $('#orders-content').innerHTML = html + `<div class="stop-pagination">${hasMore ? `<button class="button small ghost" data-review-positions="${kind}">Review more ${kind === 'loans' ? 'margin positions' : 'orders'}</button>` : ''}${olderStops ? '<button class="button small ghost" data-review-positions="stops">Load older stop orders</button>' : ''}<button class="button small ghost" id="collect" title="Claims what your filled orders, liquidated loans and triggered stops pay, a bounded stretch at a time">Collect proceeds</button></div>`;
   setPending(state.pending);
@@ -542,10 +537,10 @@ async function collect(cursor = '') {
   setPending(true); toast('Collecting proceeds…', 'pending');
   try {
     const done = await exchange.call('settle_all', { cursor });
-    const block = Number(done.receipt?.block || 0);
     state.collect = done.next ? { next: done.next, user: state.user } : null;
-    if (done.receipt) { state.activity.unshift({ label: `Collect proceeds (${done.claimed})`, time: new Date().toISOString(), id: key(done.receipt.id), block, account: state.user }); try { localStorage.setItem('relay-recent-actions', JSON.stringify(state.activity.slice(0, 100))); } catch {} renderRecentActions(); }
-    toast(`Looked at ${done.looked_at} of your positions: ${done.claimed ? `${done.claimed} claimed${block ? `, applied in block ${block}` : ''}` : 'nothing to claim there'}${done.next ? '. There are more to look at.' : '.'}`);
+    if (done.receipt) renderRecentActions();
+    // What was looked at and claimed so far, in the plugin's words.
+    toast(done.text);
   } catch (error) { toast(error.message || String(error), 'error'); }
   finally { setPending(false); renderCollect(); }
 }
@@ -556,74 +551,36 @@ function renderCollect() {
 }
 function renderEarn() {
   const m = live(); if (!m) return;
-  const b = m.base, q = m.quote, credit = m.margin_enabled && !m.funding_paused;
-  const lendSubmit = $('#lend-form button[type=submit]');
-  lendSubmit.dataset.locked = String(!credit); lendSubmit.disabled = state.pending || !state.user || !credit;
-  $('#lend-eligibility').textContent = m.funding_paused ? 'New funding is paused for this market. What is open can still be closed.' : 'This book supports spot trading. Choose a margin-enabled market to borrow or supply a lending vault.';
-  $('#lend-eligibility').hidden = credit;
-  const liquiditySubmit = $('#liquidity-form button[type=submit]');
-  liquiditySubmit.dataset.locked = String(m.funding_paused); liquiditySubmit.disabled = state.pending || !state.user || m.funding_paused;
+  const b = m.base, q = m.quote;
   $('#vault-stats').innerHTML = `<div class="vault-summary">${[m.vault_base_text, m.vault_quote_text].map((text, i) => `<div class="stat-cell"><small>${esc(i ? q.symbol : b.symbol)} cash available</small><strong>${esc(text)}</strong>${m.maturity_text ? `<small class="unit">term ends ${esc(m.maturity_text)}</small>` : ''}</div>`).join('')}</div>`;
-  $('#lend-asset').options[0].textContent = q.symbol; $('#lend-asset').options[1].textContent = b.symbol;
-  $('#lend-token').textContent = $('#lend-asset').value === 'true' ? b.symbol : q.symbol;
-  $('#liquidity-token').textContent = b.symbol;
-  $('#relay-stats').innerHTML = `<div class="relay-summary"><div class="stat-cell"><small>${esc(b.symbol)} reserve</small><strong>${esc(m.base_liquidity)}</strong></div><div class="stat-cell"><small>${esc(q.symbol)} reserve</small><strong>${esc(m.quote_liquidity)}</strong></div></div>`;
-  const lenders = state.own.lending.filter(p => BigInt(p.shares) > 0n);
-  $('#lender-positions').innerHTML = lenders.length ? lenders.map((p, at) => `<div class="position-item"><div>${esc(p.worth)}<small>Your lending balance</small></div><button class="button small subtle" data-row-action="unlend" data-list="lending" data-at="${state.own.lending.indexOf(p)}">Withdraw</button></div>`).join('') : '<span class="subtext">You have no lending balance in this market.</span>';
-  const position = state.own.liquidity.find(p => BigInt(p.shares) > 0n);
-  $('#relay-position').innerHTML = position ? `<div class="position-item"><div>${esc(position.worth)}<small>supplied to the market maker</small></div><button class="button small subtle" data-row-action="remliq" data-list="liquidity" data-at="${state.own.liquidity.indexOf(position)}">Remove</button></div>` : '<span class="subtext">You have no market-making liquidity in this market.</span>';
+  $('#relay-stats').innerHTML = `<div class="relay-summary"><div class="stat-cell"><small>${esc(b.symbol)} reserve</small><strong>${esc(m.base_reserve_text)}</strong></div><div class="stat-cell"><small>${esc(q.symbol)} reserve</small><strong>${esc(m.quote_reserve_text)}</strong></div></div>`;
+  $('#lender-positions').innerHTML = state.own.lending.map((p, at) => shareHtml(p, 'lending', at)).join('') || '<span class="subtext">You have no lending balance in this market.</span>';
+  $('#relay-position').innerHTML = state.own.liquidity.map((p, at) => shareHtml(p, 'liquidity', at)).join('') || '<span class="subtext">You have no market-making liquidity in this market.</span>';
+  setPending(state.pending);
+  // The two tickets of this screen, laid out once for a market and a vault.
+  const laid = `${m.id}:${state.lendBase}:${m.no_credit}:${state.user || ''}`;
+  if ($('#lend-ticket').dataset.laid !== laid) { $('#lend-ticket').dataset.laid = laid; renderEarnForms(); }
+}
+async function renderEarnForms() {
+  const [lend, liquidity] = await Promise.all([askForm(draft('lend', { side: state.lendBase })), askForm(draft('add_liquidity'))]);
+  putForm($('#lend-ticket'), 'lend-form', lend, { css: 'padded-form' });
+  putForm($('#liquidity-ticket'), 'liquidity-form', liquidity, { css: 'padded-form', ids: { estimate: 'liquidity-preview' } });
 }
 
 // ---- dialogs: each a ticket of its own, estimated by the plugin
-let modalDraft = null, modalRound = 0;
-async function updateModal() {
-  const form = $('#modal form'); if (!form || !modalDraft) return;
-  const round = ++modalRound, d = modalDraft(form);
-  const got = await exchange.attempt('estimate', { draft: d });
-  if (round !== modalRound || form !== $('#modal form')) return null;
-  showEstimate($('#modal-estimate'), got, { submit: form.querySelector('button[type=submit]') });
-  return got;
+const MODAL_FORMS = { create_market: 'create-form', repay: 'repay-form' };
+// A ticket in the dialog: a new market, or a row's (a repayment, lending
+// taken back, liquidity removed), as the plugin lays it out for the row.
+async function openModal(asked, { keep = false } = {}) {
+  const form = await askForm(asked), id = MODAL_FORMS[form.kind] || 'shares-form';
+  $('#modal-title').textContent = form.title;
+  if (!$('#modal').open) $('#modal').showModal();
+  return putForm($('#modal-content'), id, form, { keep, css: 'modal-form', ids: { estimate: 'modal-estimate' }, known: form.kind === 'create_market' ? knownTokens() : [] });
 }
-function openModal(title, html, makeDraft, label) {
-  $('#modal-title').textContent = title; $('#modal-content').innerHTML = html;
-  modalDraft = makeDraft; $('#modal form').dataset.label = label;
-  $('#modal').showModal();
-  return updateModal();
-}
-async function showCreate() {
-  const m = live(), options = knownTokens().map(t => `<option value="${esc(t.id)}">${esc(t.symbol)} · token #${esc(t.id)}</option>`).join('');
-  const info = t => t ? `${t.symbol} · ${t.precision} decimal places` : 'Enter any token number';
-  await openModal('Create a new market', `<form id="create-form" class="modal-form"><div class="asset-action-note">Choose two assets and supply the initial buy and sell liquidity. You can create an independent market even when the same pair is already listed.</div><datalist id="native-token-options">${options}</datalist><div class="row"><label>Base token ID<input name="base" inputmode="numeric" list="native-token-options" value="${esc(m?.base.id ?? '')}" required><small id="create-base-info">${esc(info(m?.base))}</small></label><label>Quote token ID<input name="quote" inputmode="numeric" list="native-token-options" value="${esc(m?.quote.id ?? '')}" required><small id="create-quote-info">${esc(info(m?.quote))}</small></label></div><div class="row"><label>Base reserve<input name="base_amount" inputmode="decimal" placeholder="1.0" required></label><label>Quote reserve<input name="quote_amount" inputmode="decimal" placeholder="100.0" required></label></div><div class="row"><label>Minimum order size<input name="min_size" inputmode="decimal" value="${esc(m ? m.min_size.replace(/,/g, '') : '0.0001')}" required></label><label>Price increment<input name="price_step" inputmode="decimal" value="${esc(m ? m.price_step.replace(/,/g, '') : '1')}" required></label></div><div id="modal-estimate" class="estimate-box"></div><p class="small-note" style="padding:0">Both assets must be in your trading balance. You set the starting price with the amounts you supply. Margin is available when the selected assets are eligible.</p><button class="button primary" type="submit" data-keep-label="true">Create market</button></form>`,
-    form => { const f = form.elements, id = text => /^\d{1,10}$/.test(text.trim()) && Number(text) <= 4294967295 ? Number(text) : 0; return draft('create_market', { market: 0, token: id(f.base.value), other: id(f.quote.value), amount: f.base_amount.value.trim(), second: f.quote_amount.value.trim(), lot: f.min_size.value.trim(), price: f.price_step.value.trim() }); }, 'Create market');
-}
-// Taking back lent funds, or removing liquidity: the row's shares, and how
-// much of them, as text.
-async function showShares(action, row) {
-  const m = live(), remove = action === 'remliq', t = row.base ? m.base : m.quote;
-  const got = await openModal(remove ? 'Remove liquidity' : `Withdraw ${t.symbol}`, `<form id="shares-form" class="modal-form"><div class="asset-action-note">${remove ? 'Choose the portion of your supplied liquidity to remove. Outstanding loans must remain fully backed.' : 'Withdrawals use available cash. Funds lent to borrowers become available when loans are repaid.'}</div><label>${remove ? 'Portion to remove' : 'Amount to withdraw'}<div class="input-wrap"><input name="amount" inputmode="decimal" value="${remove ? '100' : ''}" ${remove ? 'required' : 'placeholder="all of it"'}><span>${remove ? '%' : esc(t.symbol)}</span></div></label><div id="modal-estimate" class="estimate-box"></div><button class="button primary" type="submit" data-keep-label="true">${remove ? 'Remove liquidity' : 'Withdraw'}</button></form>`,
-    form => draft(remove ? 'remove_liquidity' : 'unlend', { market: u64(row.market), side: Boolean(row.base), amount: form.elements.amount.value.trim(), owned: u64(row.shares) }), remove ? 'Remove liquidity' : 'Withdraw lending balance');
-  // All of it, written out: the plugin's reading of an empty amount.
-  if (!remove && got?.ok && got.value.amount && $('#shares-form') && !$('#shares-form').elements.amount.value) $('#shares-form').elements.amount.value = got.value.amount;
-}
-async function showRepay(row) {
-  const m = live(), t = row.long ? m.quote : m.base;
-  const got = await openModal('Repay margin loan', `<form id="repay-form" class="modal-form"><div class="asset-action-note">Repay the amount owed and release collateral. The financing charge is included. Owed: ${esc(row.owed)}; pledged: ${esc(row.collateral)}.</div><label>Amount to repay<div class="input-wrap"><input name="amount" inputmode="decimal" placeholder="all of it"><span>${esc(t.symbol)}</span></div></label><div id="modal-estimate" class="estimate-box"></div><button class="button primary" type="submit" data-keep-label="true">Repay & release collateral</button></form>`,
-    form => draft('repay', { market: u64(row.market), side: Boolean(row.long), ticks: u64(row.price_ticks), amount: form.elements.amount.value.trim(), owned: u64(row.units) }), 'Repay margin loan');
-  if (got?.ok && got.value.amount && $('#repay-form') && !$('#repay-form').elements.amount.value) $('#repay-form').elements.amount.value = got.value.amount;
-}
-// A row's own action, from the fields the plugin gave the row.
-async function rowAction(action, row) {
-  const market = u64(row.market);
-  if (action === 'cancel') return act('Cancel order', 'cancel', { market, bid: row.bid, price: u64(row.price_ticks) });
-  if (action === 'settle') return act('Receive order proceeds', 'settle', { market, bid: row.bid, price: u64(row.price_ticks) });
-  if (action === 'cancelstop') return act('Cancel stop order', 'cancel_stop', { generation: u64(row.generation) });
-  if (action === 'claimstop') return act('Return stop funds', 'claim_stop', { generation: u64(row.generation) });
-  if (action === 'claim') return act('Receive position proceeds', 'claim', { market, long: row.long, price: u64(row.price_ticks) });
-  // The dialogs are of the open market: a row of another one opens it first.
-  if (key(row.market) !== key(state.market) && !await selectMarket(row.market)) return null;
-  if (action === 'repay') return showRepay(row);
-  return showShares(action, row);
-}
+const showCreate = () => openModal(draft('create_market'));
+// A row's own action: the plugin's ticket for it, sent, or opened where a
+// figure is asked first.
+const rowAction = action => action.form ? openModal(action.draft) : place(action.draft);
 
 // ---- the account dialog
 function renderBalances() {
@@ -637,9 +594,8 @@ function renderBalances() {
   for (const id of ids) if (!walletBalances.has(key(id))) walletBalance(id).then(text => { if (text && $('#account-dialog').open) renderBalances(); });
 }
 async function findAsset(text) {
-  if (!/^\d{1,10}$/.test(text.trim()) || Number(text) > 4294967295 || Number(text) < 1) throw new Error('A token is its number.');
-  const id = Number(text), found = await exchange.call('token', { id });
-  if (!found) throw new Error(`There is no token #${id}.`);
+  // What was typed is the plugin's to read, or to refuse in its words.
+  const found = await exchange.call('token_typed', { id: text }), id = found.id;
   state.tokens.set(key(id), found); state.extraAssets.add(key(id));
   await readFunds([id]); renderBalances();
   return found;
@@ -649,13 +605,15 @@ const positionScope = () => `${state.user || ''}:${$('#position-kind').value}:${
 async function loadOwnPositions(more = false) {
   if (!state.user) return;
   const kind = $('#position-kind').value, filter = $('#position-market').value.trim(), view = state.positions;
-  if (filter && !/^\d{1,19}$/.test(filter)) { toast('A market is its number.', 'error'); return; }
+  // (A market's number as typed is the plugin's to read, or to refuse.)
+  const named = filter ? await exchange.attempt('market_typed', { market: filter }) : null;
+  if (named && !named.ok) { toast(named.error.message, 'error'); return; }
   const scope = positionScope();
   if (!more || view.scope !== scope) Object.assign(view, { rows: [], more: null, read: false, scope });
   if (view.loading) return;
   view.loading = true; renderOwnPositions();
   const page = first(100, more ? view.more : null);
-  const got = await exchange.attempt(positionCalls[kind], kind === 'stops' ? { page } : { market: u64(filter || 0), page });
+  const got = await exchange.attempt(positionCalls[kind], kind === 'stops' ? { page } : { market: u64(named?.value.id ?? 0), page });
   view.loading = false;
   if (scope !== positionScope()) return;
   if (got.ok) { view.rows.push(...got.value.edges.map(e => e.node)); view.more = got.value.pageInfo.hasNextPage ? got.value.pageInfo.endCursor : null; view.read = true; view.block = got.value.block; }
@@ -668,16 +626,7 @@ function renderOwnPositions() {
   $('#more-positions').hidden = !view.more; $('#more-positions').disabled = view.loading;
   const shown = kind === 'stops' && filter ? view.rows.filter(row => key(row.market) === filter) : view.rows;
   if (kind === 'stops' && filter) $('#position-page-note').textContent += ' Stop orders are listed for all markets; this filter applies to the rows read.';
-  $('#own-position-rows').innerHTML = shown.length ? `<table class="data-table"><thead><tr><th>Market</th><th>Position</th><th>Amount / status</th><th></th></tr></thead><tbody>${shown.map(row => {
-    const at = view.rows.indexOf(row), button = (action, label) => `<button class="button small subtle" data-row-action="${action}" data-list="positions" data-at="${at}">${label}</button>`;
-    let detail = '', amount = '', action = '';
-    if (kind === 'stops') { const armed = row.status === 'armed'; detail = `${row.sell ? 'Sell' : 'Buy'} stop · ${row.trigger}`; amount = `${armed ? row.remaining : [row.received && row.received + ' received', row.returned && row.returned + ' returned'].filter(Boolean).join(' · ') || '—'} · ${row.status.replace('_', ' ')}`; action = armed ? button('cancelstop', 'Cancel') : button('claimstop', 'Return proceeds'); }
-    else if (kind === 'orders') { detail = `${row.bid ? 'Buy' : 'Sell'} · ${row.price}`; amount = [row.remaining && `${row.remaining} remaining`, row.proceeds && `earned ${row.proceeds}`].filter(Boolean).join(' · ') || row.status; action = (row.status === 'filled' ? '' : button('cancel', 'Cancel')) + button('settle', 'Receive proceeds'); }
-    else if (kind === 'loans') { detail = `${row.long ? 'Long' : 'Short'} · liquidated at ${row.price}`; amount = row.active ? `${row.owed} owed · ${row.collateral} pledged` : `${row.surplus} to claim`; action = row.active ? button('repay', 'Repay') : button('claim', 'Close'); }
-    else if (kind === 'lenders') { detail = `${row.base ? row.pair.split('/')[0] : row.pair.split('/')[1]} lending`; amount = row.worth; action = button('unlend', 'Withdraw'); }
-    else { detail = 'Market making'; amount = row.worth; action = button('remliq', 'Remove'); }
-    return `<tr><td>${esc(row.pair)}<small class="order-kind">#${esc(row.market)}</small></td><td>${esc(detail)}</td><td>${esc(amount)}</td><td>${action}<button class="button small ghost" data-select-market="${esc(row.market)}">Open market</button></td></tr>`;
-  }).join('')}</tbody></table>` : view.read ? empty('No positions here', 'Choose another market or position type.') : '';
+  $('#own-position-rows').innerHTML = shown.length ? `<table class="data-table"><thead><tr><th>Market</th><th>Position</th><th>Amount / status</th><th></th></tr></thead><tbody>${shown.map(row => positionHtml(row, view.rows.indexOf(row))).join('')}</tbody></table>` : view.read ? empty('No positions here', 'Choose another market or position type.') : '';
   setPending(state.pending);
 }
 function reviewPositions(kind, filter = key(state.market)) {
@@ -723,7 +672,7 @@ function historyAdded(row) {
 }
 function renderHistory() {
   const view = state.history;
-  $('#history-rows').innerHTML = view.rows.map(r => `<tr${r.fresh ? ' class="fresh-row"' : ''} data-kind="${esc(r.kind)}"><td>${esc(r.when)}</td><td>${esc(r.pair)}</td><td><strong>${esc(r.title)}</strong>${r.role ? `<span class="role">${esc(r.role)}</span>` : ''}${r.note ? `<small>${esc(r.note)}</small>` : ''}</td><td>${esc(r.price) || '—'}</td><td>${esc(r.paid) || '—'}</td><td>${esc(r.received) || '—'}</td><td>${r.block ? esc(r.block) : '—'}</td></tr>`).join('')
+  $('#history-rows').innerHTML = historyHtml(view.rows)
     || `<tr><td colspan="7">${!state.user ? 'Sign in to see your history.' : view.loading ? 'Reading…' : view.read ? 'Nothing yet: your trades, orders and the rest appear here as you make them.' : ''}</td></tr>`;
   $('#more-history').hidden = !view.more;
   $('#history-note').textContent = view.read ? `${view.rows.length} shown${view.more ? ', older ones below' : ''}.` : '';
@@ -750,9 +699,12 @@ function selectAccountTab(tab) {
   if (tab === 'positions') { renderOwnPositions(); if (!state.positions.read || state.positions.scope !== positionScope()) loadOwnPositions(); }
   if (tab === 'history') renderRecentActions();
 }
-function renderRecentActions() {
-  const rows = state.activity.filter(a => a.account === state.user);
-  $('#recent-actions').innerHTML = rows.map(a => `<div class="activity-item"><span>✓</span><div>${esc(a.label)}<small>${a.block ? `applied in block ${esc(a.block)}` : 'applied'}${a.id ? ` · ${esc(a.id)}` : ''}</small></div><time>${esc(new Date(a.time).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }))}</time></div>`).join('') || empty('No recent browser actions', 'Transactions sent from this browser appear here once applied.');
+// What this account sent from this device: the plugin's own record (kept by
+// the host, for the device), read when it is shown. The page keeps none.
+async function renderRecentActions() {
+  if (!$('#account-dialog').open || state.accountTab !== 'history') return;
+  const got = state.user ? await exchange.attempt('recent', { page: first(100) }) : null;
+  $('#recent-actions').innerHTML = sentHtml(got?.ok ? got.value.edges.map(e => e.node) : []);
 }
 
 // ---- moving about
@@ -767,8 +719,10 @@ function setView(view, { address = true } = {}) {
 }
 async function selectMarket(id) {
   if (state.pending) return false;
-  if (!/^\d{1,19}$/.test(String(id).trim()) || BigInt(String(id).trim()) < 1n) { toast('A market is its number.', 'error'); return false; }
-  if (!await openMarket(String(BigInt(String(id).trim())))) return false;
+  // What was typed is the plugin's to read, or to refuse in its words.
+  const named = await exchange.attempt('market_typed', { market: String(id) });
+  if (!named.ok) { toast(named.error.message, 'error'); return false; }
+  if (!await openMarket(key(named.value.id))) return false;
   history.replaceState(null, '', marketUrl(location.href, state.market));
   if ($('#account-dialog').open) $('#account-dialog').close();
   setView('trade');
@@ -778,7 +732,7 @@ async function showFunds(mode, id) {
   state.ticket = mode; state.fundsToken = key(id);
   document.querySelectorAll('[data-ticket]').forEach(el => el.classList.toggle('active', el.dataset.ticket === mode));
   if ($('#account-dialog').open) $('#account-dialog').close();
-  setView('trade'); renderTicket(); readFunds([Number(id)]);
+  setView('trade'); await renderTicket({ keep: false }); readFunds([Number(id)]);
   $('#ticket-content').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
@@ -790,7 +744,7 @@ function viewDraft() {
 }
 function rememberDraft() { try { sessionStorage.setItem('relay-draft', JSON.stringify(viewDraft())); } catch {} }
 function storedDraft() { try { return JSON.parse(sessionStorage.getItem('relay-draft') || 'null'); } catch { return null; } }
-function restoreDraft() {
+async function restoreDraft() {
   const kept = storedDraft(); sessionStorage.removeItem('relay-draft');
   // Somebody else's draft is not shown: a draft made signed out is anybody's.
   if (!kept || (kept.account && kept.account !== state.user)) return;
@@ -800,10 +754,10 @@ function restoreDraft() {
   if (CANDLE_INTERVALS.includes(kept.interval)) { state.interval = kept.interval; $('#candle-resolution').value = String(kept.interval); }
   if (['price', 'depth'].includes(kept.chart)) { state.chart = kept.chart; document.querySelectorAll('[data-chart]').forEach(el => el.classList.toggle('active', el.dataset.chart === kept.chart)); }
   document.querySelectorAll('[data-ticket]').forEach(el => el.classList.toggle('active', el.dataset.ticket === state.ticket));
-  renderTicket();
+  await renderTicket({ keep: false });
   const form = $('#ticket-content form');
   if (form) for (const [name, value] of Object.entries(kept.fields || {})) { const field = form.elements.namedItem(name); if (field && typeof value === 'string') field.value = value; }
-  if (['deposit', 'withdraw'].includes(state.ticket)) updateFundsTicket(); else updateEstimates();
+  updateEstimates();
   if (['orders', 'stops', 'loans', 'lenders', 'liquidity'].includes(kept.positionKind)) $('#position-kind').value = kept.positionKind;
   if (typeof kept.positionMarket === 'string') $('#position-market').value = kept.positionMarket;
   if (kept.accountOpen && state.user) { $('#account-dialog').showModal(); selectAccountTab(kept.accountTab || 'assets'); }
@@ -838,14 +792,13 @@ async function readEverything() {
     else if (state.catalog[0]) await openMarket(key(state.catalog[0].id));
   }
   if (!state.market) render();
-  $('#ticket-content').dataset.ready = ''; renderTicket();
-  restoreDraft();
+  $('#ticket-content').dataset.ready = ''; await renderTicket({ keep: false });
+  await restoreDraft();
   Object.assign(state.history, { rows: [], more: null, read: false, scope: null });
   if (accountRoute(location.pathname, location.search)) setView('account', { address: false });
   readLiveness();
 }
 async function initialize() {
-  try { const recent = JSON.parse(localStorage.getItem('relay-recent-actions') || '[]'); state.activity = Array.isArray(recent) ? recent.filter(a => typeof a.label === 'string' && typeof a.account === 'string' && Number.isFinite(Date.parse(a.time))).slice(0, 100) : []; } catch {}
   // Subscribe first, then read: events are not replayed.
   exchange.on('market_changed', ({ market }) => { if (key(market) === state.market) readMarket(); });
   exchange.on('book_changed', ({ market }) => { if (key(market) === state.market) readBook(); });
@@ -903,29 +856,28 @@ document.addEventListener('click', async event => {
   if (d.open === 'create') showCreate();
   if ('close' in d) $('#modal').close();
   if (d.funds) await showFunds(d.funds, d.token);
-  if (d.fundsPercent && $('#funds-form')) {
-    const got = await exchange.attempt('estimate', { draft: draft('withdraw', { market: 0, token: Number(state.fundsToken), amount: `${d.fundsPercent}%` }) });
-    if (got.ok && !got.value.problem) { $('#funds-form input[name=amount]').value = got.value.amount; updateFundsTicket(); } else toast(got.ok ? got.value.problem : got.error.message, 'error');
-  }
   if (d.selectMarket) selectMarket(d.selectMarket);
   if (d.orderTab) { state.orderTab = d.orderTab; document.querySelectorAll('[data-order-tab]').forEach(el => el.classList.toggle('active', el === button)); if (live()) renderOrders(); }
   if (d.ticket) { state.ticket = d.ticket; document.querySelectorAll('[data-ticket]').forEach(el => el.classList.toggle('active', el === button)); renderTicket(); }
-  if (d.side) { state.side = d.side; renderTicket(); }
+  // A ticket's side or kind: the plugin lays it out again; what was typed stays.
+  const ticket = button.closest('form');
+  if (d.side && ticket?.id === 'lend-form') { state.lendBase = d.side === 'buy'; renderEarn(); }
+  else if (d.side) { state.side = d.side; renderTicket(); }
   if (d.type) { state.type = d.type; renderTicket(); }
-  // A part of what is available: the plugin resolves it and says the amount.
-  if (d.percent && $('#spot-form')) {
-    const got = await exchange.attempt('estimate', { draft: ticketDraft(`${d.percent}%`) });
-    if (got.ok && !got.value.problem) { $('#spot-form input[name=amount]').value = got.value.amount; updateEstimates(); } else toast(got.ok ? got.value.problem : got.error.message, 'error');
+  // A part of what is available: the plugin resolves it and says the
+  // amount, which is written in the field.
+  if (d.percent && forms.has(ticket?.id)) {
+    const got = await exchange.attempt('estimate', { draft: { ...formDraftOf(ticket), amount: `${d.percent}%` } });
+    if (got.ok && !got.value.problem) { ticket.elements.amount.value = got.value.amount; refreshForm(ticket); } else toast(got.ok ? got.value.problem : got.error.message, 'error');
   }
-  if (d.price && button.classList.contains('book-row')) {
-    state.ticket = 'spot'; state.type = 'limit'; renderTicket();
+  // A level of the book pointed at: the ticket the plugin lays out for it.
+  if (d.ticks && button.classList.contains('book-row')) {
+    state.ticket = 'spot';
     document.querySelectorAll('[data-ticket]').forEach(el => el.classList.toggle('active', el.dataset.ticket === 'spot'));
-    const field = $('#spot-form input[name=price]'); if (field) { field.value = d.price.replace(/,/g, ''); updateEstimates(); }
+    await renderTicket({ level: { bid: d.bid === 'true', ticks: d.ticks }, keep: false });
   }
-  if (d.action === 'liquidate') await act('Process liquidations', 'liquidate', { market: u64(state.market), max_events: 64 });
-  if (d.action === 'process') await act('Process stop orders', 'process', { market: u64(state.market) });
-  if (d.action === 'renew') await act('Renew lending term', 'renew', { market: u64(state.market) });
-  if (d.rowAction) { const row = (d.list === 'positions' ? state.positions.rows : state.own[d.list])?.[Number(d.at)]; if (row) await rowAction(d.rowAction, row); }
+  if (['liquidate', 'process', 'renew'].includes(d.action)) await place(draft(d.action));
+  if (d.rowAction) { const row = (d.list === 'positions' ? state.positions.rows : state.own[d.list])?.[Number(d.at)]; const action = row?.shown.actions[Number(d.actionAt)]; if (action) await rowAction(action); }
 });
 document.addEventListener('submit', async event => {
   event.preventDefault();
@@ -935,27 +887,15 @@ document.addEventListener('submit', async event => {
     if (form.id === 'market-search-form') { await selectMarket(String(f.get('market'))); return; }
     if (form.id === 'asset-search-form') { await findAsset(String(f.get('token'))); return; }
     if (form.id === 'funds-form') { await goMoveFunds(); return; }
-    if (form.closest('#modal')) {
-      const d = modalDraft(form), created = form.id === 'create-form', before = new Set(state.catalog.map(row => key(row.id)));
-      const receipt = await place(form.dataset.label, d);
+    if (forms.has(form.id)) {
+      const d = formDraftOf(form), created = form.id === 'create-form', before = new Set(state.catalog.map(row => key(row.id)));
+      const receipt = await place(d);
       // The new market is found where the chain lists it (its number is the chain's to give).
-      if (receipt && created) { await loadMarkets(); const made = state.catalog.filter(row => !before.has(key(row.id)) && row.base.id === d.token && row.quote.id === d.other); if (made.length === 1) await selectMarket(made[0].id); else { setView('markets'); toast('Market created. Find it in the list of markets, or among your liquidity positions.'); } }
-      return;
+      if (receipt && created) { await loadMarkets(); const made = state.catalog.filter(row => !before.has(key(row.id)) && key(row.base.id) === typed(d.token_text) && key(row.quote.id) === typed(d.other_text)); if (made.length === 1) await selectMarket(made[0].id); else { setView('markets'); toast('Market created. Find it in the list of markets, or among your liquidity positions.'); } }
     }
-    if (!m) throw new Error('Create or select a funded market first.');
-    if (form.id === 'spot-form') await place(state.type === 'limit' ? 'Place limit order' : state.type === 'stop' ? `Place ${state.side === 'sell' ? 'sell' : 'buy'} stop` : `${state.side === 'sell' ? 'Sell' : 'Buy'} ${m.base.symbol}`, ticketDraft());
-    else if (form.id === 'margin-form') await place('Open margin loan', ticketDraft());
-    else if (form.id === 'lend-form') await place('Supply lending vault', draft('lend', { side: f.get('base') === 'true', amount: String(f.get('amount')).trim() }));
-    else if (form.id === 'liquidity-form') await place('Add relay liquidity', draft('add_liquidity', { amount: String(f.get('amount')).trim() }));
   } catch (error) { toast(error.message, 'error'); }
 });
-document.addEventListener('input', event => {
-  if (event.target.closest('#funds-form')) updateFundsTicket();
-  else if (event.target.closest('#ticket-content')) updateEstimates();
-  if (event.target.closest('#liquidity-form')) updateLiquidityPreview();
-  if (event.target.closest('#modal form')) updateModal();
-});
-$('#lend-asset').addEventListener('change', () => renderEarn());
+document.addEventListener('input', event => { const form = event.target.closest('form'); if (forms.has(form?.id)) refreshForm(form); });
 $('#candle-resolution').addEventListener('change', () => { state.interval = Number($('#candle-resolution').value); renderChart(); if (live()) readCandles(); });
 $('#older-candles').addEventListener('click', () => { const cache = state.candles.get(`${state.market}:${state.interval}`); if (cache?.older) readCandles({ before: cache.older }); });
 $('#latest-candles').addEventListener('click', () => { if (live()) readCandles(); });
@@ -969,16 +909,10 @@ $('#depth-range').addEventListener('change', () => { try { depthBounds(1, $('#de
 let resizeTimer; window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if (live()) renderChart(); }, 100); });
 document.addEventListener('change', async event => {
   const el = event.target;
-  if (el.id === 'funds-token') { state.fundsToken = el.value; renderFunds(); readFunds([Number(el.value)]); return; }
-  if (el.closest('#create-form') && ['base', 'quote'].includes(el.name)) {
-    const info = $(`#create-${el.name}-info`), requested = el.value;
-    info.textContent = 'Looking the token up…';
-    const got = /^\d{1,10}$/.test(requested.trim()) ? await exchange.attempt('token', { id: Number(requested) }) : { ok: true, value: null };
-    if (el.value !== requested) return;
-    if (got.ok && got.value) { state.tokens.set(key(got.value.id), got.value); info.textContent = `${got.value.symbol} · ${got.value.precision} decimal places · #${got.value.id}`; }
-    else info.textContent = got.ok ? `There is no token #${requested}.` : got.error.message;
-    updateModal();
-  }
+  if (el.id === 'funds-form-token') { state.fundsToken = el.value; await renderTicket(); readFunds([Number(el.value)]); return; }
+  // The tokens of a new market were named: the plugin lays the ticket out
+  // for them (their symbols by the reserves); what was typed stays.
+  if (el.closest('#create-form') && ['token', 'other'].includes(el.name)) await openModal(formDraftOf($('#create-form')), { keep: true });
 });
 $('#market-select').addEventListener('change', () => selectMarket($('#market-select').value));
 // The user asked: the open market, its book and what is theirs are read again.

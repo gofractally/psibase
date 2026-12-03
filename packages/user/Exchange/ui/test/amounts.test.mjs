@@ -1,21 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { decimal, timesStep, typed, u64, safeText } from '../src/amounts.js';
+import { typed, u64, safeText } from '../src/draw.js';
 
-test('integers the plugin gave are written exactly, above Number precision too', () => {
-  assert.equal(decimal(9007199254740993n, 8, 8, false), '90071992.54740993');
-  assert.equal(decimal('1234567', 4), '123.4567');
-  assert.equal(decimal(650000000n, 4, 2), '65,000');
-  assert.equal(decimal('x', 2), '—');
-});
-test('a default price is a whole number of the plugin\'s price steps, written plainly', () => {
-  assert.equal(timesStep(61750n, '1'), '61750');
-  assert.equal(timesStep(61750n, '0.01'), '617.5');
-  assert.equal(timesStep(3n, '0.0001'), '0.0003');
-  assert.equal(timesStep(9007199254740993n, '0.01'), '90071992547409.93');
-  assert.equal(timesStep(5n, '1,000'), '5000');
-  assert.equal(timesStep(5n, 'n/a'), '');
+test('the page formats no figure and computes no default: it has no formatter of its own', async () => {
+  const draw = await import('../src/draw.js');
+  assert.equal(draw.decimal, undefined);
+  assert.equal(draw.timesStep, undefined);
+  for (const file of ['app.js', 'draw.js', 'links.js']) {
+    const text = await readFile(new URL(`../src/${file}`, import.meta.url), 'utf8');
+    // no figure is scaled, grouped or padded here, and no price is made of ticks
+    assert.ok(!/10n \*\*|padStart\(|toFixed\(|\* 95n|\* 105n|\* 80n|\* 120n/.test(text.replace(/\.toFixed\(2\)/g, '')), file);
+  }
 });
 test('a 64-bit integer goes to the plugin as a number only where it is one exactly', () => {
   assert.equal(u64('7'), 7);
@@ -50,15 +46,19 @@ test('a typed figure reaches the plugin as typed: the shared table of cases (.1,
   assert.equal(typed(null), '');
 });
 test('no field lets the browser judge a figure before the plugin does, and every draft is made of typed text', async () => {
-  const page = await readFile(new URL('../src/app.js', import.meta.url), 'utf8') + await readFile(new URL('../index.html', import.meta.url), 'utf8');
+  const app = await readFile(new URL('../src/app.js', import.meta.url), 'utf8'), draw = await readFile(new URL('../src/draw.js', import.meta.url), 'utf8');
+  const page = app + draw + await readFile(new URL('../index.html', import.meta.url), 'utf8');
   const inputs = [...page.matchAll(/<input\b[^>]*>/g)].map(m => m[0]);
-  const figures = inputs.filter(i => /inputmode="decimal"/.test(i));
-  assert.ok(figures.length >= 9, `fields of figures: ${figures.length}`);
-  for (const input of figures) assert.ok(!/\b(type="number"|pattern=|step=|min=|max=|maxlength=)/.test(input), input);
+  // every field of a figure is drawn by the ONE template of a ticket's field (draw.js `formHtml`)
+  const figures = inputs.filter(i => /inputmode="(decimal|\$\{)/.test(i));
+  assert.equal(figures.filter(i => i.includes('name="${esc(f.name)}"')).length, 1);
+  for (const input of figures) assert.ok(!/\b(type="number"|pattern=|step=|min=|max=|maxlength=|required)/.test(input), input);
   // the one field the browser reads as a number is the chart's depth range (a view setting, per cent, never sent anywhere;
   // a browser's number field takes ".1" too, and charts.js depthBounds reads it with Number)
   assert.deepEqual(inputs.filter(i => /type="number"/.test(i)).map(i => /id="([^"]+)"/.exec(i)?.[1]), ['depth-range']);
-  assert.match(page, /for \(const text of \['price', 'amount', 'second', 'lot'\]\) d\[text\] = typed\(d\[text\]\)/);
+  assert.match(app, /for \(const text of \['price', 'amount', 'second', 'lot'\]\) d\[text\] = typed\(d\[text\]\)/);
+  // what is in a ticket's fields goes back as typed
+  assert.match(draw, /values\[el\.name\] = typed\(el\.value\)/);
   // and the page has no reader of its own
   assert.ok(!/parseFloat|Number\(f\.|Number\(form\.elements|\.valueAsNumber/.test(page));
 });

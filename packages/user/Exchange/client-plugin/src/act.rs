@@ -52,7 +52,7 @@ fn receipt(applied: host::Applied) -> Receipt {
         let mut s = s.borrow_mut();
         s.floor = s.floor.max(block);
     });
-    Receipt { id: applied.id, block }
+    Receipt { id: applied.id, block, text: logic::receipt_text("", block) }
 }
 
 /// One action of the exchange's own, as one transaction.
@@ -142,9 +142,83 @@ pub async fn funds(tokens: Vec<u32>) -> Result<Vec<Funds>> {
                 fresh
             }
         };
-        found.push(Funds { held_text: logic::with_symbol(kept.held as u128, &kept.token), token: kept.token, held: kept.held, block: kept.block });
+        found.push(Funds { held_text: logic::held_text(kept.held as u128, &kept.token), token: kept.token, held: kept.held, block: kept.block });
     }
     Ok(found)
+}
+
+/// What a user sent from this device, the newest first: kept by the host.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct SentRow {
+    /// Greater for older rows: the table's order is the newest first.
+    pub newest_first: u64,
+    pub user: String,
+    pub text: String,
+    pub id: String,
+    pub time: u64,
+}
+psibase_client_plugin::table!(SentRow as "Sent", persistent, u64, |row| row.newest_first);
+
+/// How many rows of what was sent are kept on a device.
+pub const SENT_KEPT: u32 = 100;
+
+thread_local! {
+    /// Two receipts of one millisecond keep their order.
+    static LAST_SENT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Records a transaction that was applied, and lets go of the rows past
+/// the last `SENT_KEPT`. A record that cannot be kept fails nothing: the
+/// transaction was applied all the same.
+pub async fn sent(text: &str, id: &str) {
+    let user = host::user();
+    let now = psibase_client_plugin::now_ms();
+    let time = LAST_SENT.with(|last| {
+        let time = now.max(last.get() + 1);
+        last.set(time);
+        time
+    });
+    let table = Table::<SentRow>::new();
+    let kept = async {
+        table.put(&SentRow { newest_first: u64::MAX - time, user, text: text.to_string(), id: id.to_string(), time: now }).await?;
+        let newest = table.range(psibase_client_plugin::Page::first(SENT_KEPT)).await?;
+        if newest.page_info.has_next_page {
+            let older = table.range(psibase_client_plugin::Page::after(SENT_KEPT, newest.page_info.end_cursor.clone())).await?;
+            for edge in older.edges {
+                table.erase(&edge.node.newest_first).await?;
+            }
+        }
+        Ok::<(), Error>(())
+    };
+    if let Err(error) = kept.await {
+        psibase_client_plugin::log(&format!("what was sent is not recorded: {}", error.text()));
+    }
+}
+
+/// What the signed-in user sent from this device, the newest first.
+pub async fn recent(page: psibase_client_plugin::Page) -> Result<psibase_client_plugin::Connection<crate::api::Sent>> {
+    let user = own_view()?;
+    if page.last.is_some() || page.before.is_some() {
+        return Err(Error::new("what was sent is read from the newest: `first` and `after`"));
+    }
+    // The device's rows are few (`SENT_KEPT`): the user's are picked of them.
+    let mut found = Table::<SentRow>::new().range(page).await?;
+    found.edges.retain(|edge| edge.node.user == user);
+    found.try_map(|row| Ok(crate::api::Sent { text: row.text, id: row.id, time: row.time, when: logic::date_time(row.time / 1000) }))
+}
+
+/// A collecting that goes on over several calls of `settle_all`.
+#[derive(Default)]
+struct Run {
+    next: String,
+    looked: u32,
+    claimed: u32,
+    sent: u32,
+    last: u32,
+}
+
+thread_local! {
+    static RUN: std::cell::RefCell<Run> = std::cell::RefCell::new(Run::default());
 }
 
 /// One bounded stretch of the user's claims, claimed in one transaction.
@@ -169,11 +243,28 @@ pub async fn settle_all(cursor: String) -> Result<Settled> {
         };
         claimed += 1;
     }
-    let receipt = if claimed > 0 { Some(receipt(tx.submit().await?)) } else { None };
-    Ok(Settled {
-        looked_at: rows.rows.len() as u32,
-        claimed,
-        next: if rows.more { rows.rows.last().map_or(String::new(), |(cursor, _)| cursor.to_string()) } else { String::new() },
-        receipt,
-    })
+    let mut receipt = if claimed > 0 { Some(receipt(tx.submit().await?)) } else { None };
+    let looked_at = rows.rows.len() as u32;
+    let next = if rows.more { rows.rows.last().map_or(String::new(), |(cursor, _)| cursor.to_string()) } else { String::new() };
+    // The collecting so far: this call continues the one whose `next` it
+    // was given; any other cursor starts a count of its own.
+    let text = RUN.with(|run| {
+        let mut run = run.borrow_mut();
+        if cursor.is_empty() || run.next != cursor {
+            *run = Run::default();
+        }
+        run.looked += looked_at;
+        run.claimed += claimed;
+        if let Some(receipt) = &receipt {
+            run.sent += 1;
+            run.last = receipt.block;
+        }
+        run.next = next.clone();
+        logic::collected_text(run.looked, run.claimed, run.sent, run.last, !next.is_empty())
+    });
+    if let Some(receipt) = &mut receipt {
+        receipt.text = logic::receipt_text(&format!("Collect proceeds ({claimed})"), receipt.block);
+        sent(&receipt.text, &receipt.id).await;
+    }
+    Ok(Settled { looked_at, claimed, next, receipt, text })
 }

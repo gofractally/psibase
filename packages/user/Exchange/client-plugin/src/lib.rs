@@ -207,8 +207,7 @@ pub(crate) async fn keep(market: Market, block: &Option<stamp::Stamp>) -> Result
         // not have it.
         let mut market = market;
         if market.spread.is_empty() && held.market.block == market.block {
-            market.spread = held.market.spread.clone();
-            market.spread_percent = held.market.spread_percent.clone();
+            logic::set_spread(&mut market, held.market.spread.clone(), held.market.spread_percent.clone());
         }
         table.put(&Held { market: market.clone(), stamp: block.clone() }).await?;
         return Ok(market);
@@ -317,7 +316,8 @@ pub(crate) async fn take_open(id: u64, data: &Value, block: &Option<stamp::Stamp
     put_side(id, false, 0, &data["asks"], block).await?;
     let best = |side: &Value| query::rows(side).rows.iter().map(|(_, node)| query::level_of(node)).find(|l| l.active && l.outgoing > 0).map(|l| l.price);
     let mut market = market;
-    (market.spread, market.spread_percent) = logic::spread(best(&data["bids"]), best(&data["asks"]), &market);
+    let (spread, percent) = logic::spread(best(&data["bids"]), best(&data["asks"]), &market);
+    logic::set_spread(&mut market, spread, percent);
     Ok((keep(market, block).await?, true))
 }
 
@@ -533,6 +533,19 @@ struct Gathered {
     other: Option<Token>,
     available: Option<u128>,
     joins_a_stop: bool,
+}
+
+/// A draft with the tokens it names as numbers: what was typed is read
+/// where no number was given.
+fn named(draft: &Draft) -> std::result::Result<Draft, String> {
+    let mut draft = draft.clone();
+    if draft.token == 0 && !draft.token_text.trim().is_empty() {
+        draft.token = logic::typed_number(&draft.token_text, "token", u32::MAX as u64)? as u32;
+    }
+    if draft.other == 0 && !draft.other_text.trim().is_empty() {
+        draft.other = logic::typed_number(&draft.other_text, "token", u32::MAX as u64)? as u32;
+    }
+    Ok(draft)
 }
 
 async fn gather(draft: &Draft) -> Result<Gathered> {
@@ -899,17 +912,54 @@ impl ApiHandler for Exchange {
         act::one("process", psio::to_pssz(&(market,))).await
     }
     async fn estimate(&self, draft: Draft) -> Result<Estimate> {
+        let draft = match named(&draft) {
+            Ok(draft) => draft,
+            Err(problem) => return Ok(Estimate { problem, action: ticket::action(&draft, None), ..Estimate::default() }),
+        };
         let gathered = gather(&draft).await?;
         Ok(ticket::estimate(&draft, &gathered.context()))
     }
     async fn place(&self, draft: Draft) -> Result<Receipt> {
         own_view()?;
+        let draft = named(&draft).map_err(Error::new)?;
         let gathered = gather(&draft).await?;
-        match ticket::plan(&draft, &gathered.context()).map_err(Error::new)?.send {
+        let plan = ticket::plan(&draft, &gathered.context()).map_err(Error::new)?;
+        let mut receipt = match plan.send {
             ticket::Send::Action(method, args) => act::one(method, args).await,
             ticket::Send::Deposit { token, units } => act::deposit(token, units, String::new()).await,
             ticket::Send::Withdraw { token, units } => act::withdraw(token, units, String::new()).await,
+        }?;
+        // The receipt names what the ticket's button said.
+        receipt.text = logic::receipt_text(&plan.action, receipt.block);
+        act::sent(&receipt.text, &receipt.id).await;
+        Ok(receipt)
+    }
+    async fn form(&self, draft: Draft) -> Result<api::Form> {
+        // What was typed for a token that is no number is the estimate's to refuse.
+        let draft = named(&draft).unwrap_or(draft);
+        // A ticket of no market, or of a market or token there is not: its
+        // layout all the same (the estimate says what is wrong).
+        let market = if draft.market > 0 { market_of(draft.market).await.ok() } else { None };
+        let (mut token, mut other) = (None, None);
+        if matches!(draft.kind.as_str(), "create_market" | "deposit" | "withdraw") {
+            let (base, quote) = match (&market, draft.kind.as_str()) {
+                (Some(m), "create_market") => (if draft.token > 0 { draft.token } else { m.base.id }, if draft.other > 0 { draft.other } else { m.quote.id }),
+                (Some(m), _) => (if draft.token > 0 { draft.token } else { m.quote.id }, 0),
+                (None, _) => (draft.token, draft.other),
+            };
+            token = if base > 0 { token_of(base).await.ok().flatten() } else { None };
+            other = if quote > 0 { token_of(quote).await.ok().flatten() } else { None };
         }
+        let context = ticket::Context { market: market.as_ref(), token: token.as_ref(), other: other.as_ref(), ..Default::default() };
+        // Whether somebody is signed in is said to this app's own view only.
+        Ok(ticket::form(&draft, &context, !own_caller() || !host::user().is_empty()))
+    }
+    async fn market_typed(&self, market: String) -> Result<Market> {
+        market_of(logic::typed_number(&market, "market", u64::MAX).map_err(Error::new)?).await
+    }
+    async fn token_typed(&self, id: String) -> Result<Token> {
+        let id = logic::typed_number(&id, "token", u32::MAX as u64).map_err(Error::new)? as u32;
+        token_of(id).await?.ok_or_else(|| Error::new(format!("There is no token #{id}.")))
     }
     async fn settle_all(&self, cursor: String) -> Result<Settled> {
         act::settle_all(cursor).await
@@ -936,7 +986,14 @@ impl ApiHandler for Exchange {
         Ok(data["tokenOffered"] == true)
     }
     async fn offer(&self, token: u32) -> Result<Receipt> {
-        act::one("offer", psio::to_pssz(&(token,))).await
+        let mut receipt = act::one("offer", psio::to_pssz(&(token,))).await?;
+        let symbol = token_of(token).await.ok().flatten().map_or(format!("#{token}"), |t| t.symbol);
+        receipt.text = logic::receipt_text(&format!("Have the exchange take {symbol}"), receipt.block);
+        act::sent(&receipt.text, &receipt.id).await;
+        Ok(receipt)
+    }
+    async fn recent(&self, page: Page) -> Result<Connection<api::Sent>> {
+        act::recent(page).await
     }
 
     async fn history(&self, market: u64, page: Page) -> Result<Connection<api::HistoryRow>> {
@@ -967,14 +1024,19 @@ impl ApiHandler for Exchange {
                 live: s.live,
                 stall_ms: logic::STALL_MS,
                 behind_blocks: logic::BEHIND_BLOCKS,
+                text: String::new(),
             }
         }))
+        .map(|mut l: api::Liveness| {
+            l.text = logic::liveness_text(&l.state, l.head, l.block, &l.heard, l.live);
+            l
+        })
     }
 }
 
 psibase_client_plugin::export! {
     interfaces: [api::api::Tag, api::events::api::Tag],
-    tables: [Held, BookLevel, BookSide, Balance],
+    tables: [Held, BookLevel, BookSide, Balance, act::SentRow],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&Exchange, &m.method, &m.body).await
     },

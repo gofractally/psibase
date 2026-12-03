@@ -7,7 +7,7 @@
 //! terminal and the page send the same figures. An estimate is of what
 //! the plugin holds when it is made: it is never shown as a result.
 
-use crate::api::{Draft, Estimate, Line, Market, Token};
+use crate::api::{Choice, Draft, Estimate, Field, Form, Line, Market, Token};
 use crate::logic::{amount, bar_label, decimal, price_text};
 
 /// The most one commitment may be: the service's amounts are 40 bits.
@@ -202,13 +202,7 @@ pub fn stop_trigger(trigger: u64, market: &Market, sell_base: bool) -> Fallible<
 
 /// Why a market takes no new credit; empty: it does.
 fn no_credit(market: &Market) -> &'static str {
-    if market.funding_paused {
-        "New funding is paused: this market's token backing is not what it should be. What is open can still be closed."
-    } else if !market.margin_enabled {
-        "This book is spot only: margin and lending need a market made of tokens nobody can recall or change."
-    } else {
-        ""
-    }
+    crate::logic::no_credit(market.margin_enabled, market.funding_paused)
 }
 
 fn open_market<'a>(context: &Context<'a>) -> Fallible<&'a Market> {
@@ -236,13 +230,21 @@ pub fn action(draft: &Draft, market: Option<&Market>) -> String {
         "stop" => format!("Place {} stop", side("buy", "sell")),
         "borrow" => format!("Borrow {}", market.map_or("", |m| if draft.side { m.quote.symbol.as_str() } else { m.base.symbol.as_str() })),
         "repay" => "Repay and release collateral".to_string(),
-        "lend" => "Lend".to_string(),
-        "unlend" => "Take back".to_string(),
+        "lend" => "Supply to lending vault".to_string(),
+        "unlend" => "Withdraw from lending vault".to_string(),
         "add_liquidity" => "Add liquidity".to_string(),
         "remove_liquidity" => "Remove liquidity".to_string(),
         "create_market" => "Create market".to_string(),
         "deposit" => "Deposit".to_string(),
         "withdraw" => "Withdraw".to_string(),
+        "cancel" => "Cancel order".to_string(),
+        "settle" => "Receive order proceeds".to_string(),
+        "cancel_stop" => "Cancel stop order".to_string(),
+        "claim_stop" => "Return stop funds".to_string(),
+        "claim" => "Receive position proceeds".to_string(),
+        "liquidate" => "Process liquidations".to_string(),
+        "process" => "Process stop orders".to_string(),
+        "renew" => "Renew lending term".to_string(),
         _ => String::new(),
     }
 }
@@ -523,8 +525,214 @@ pub fn plan(draft: &Draft, context: &Context) -> Fallible<Plan> {
                 if deposit { Send::Deposit { token: token.id, units } } else { Send::Withdraw { token: token.id, units } },
             )
         }
+        // What is done to a row, or to a market, with nothing to fill in.
+        "cancel" | "settle" | "claim" => {
+            let m = open_market(context)?;
+            if draft.ticks == 0 {
+                return Err("This needs the row's price.".to_string());
+            }
+            let method = match draft.kind.as_str() {
+                "cancel" => "cancel",
+                "settle" => "settle",
+                _ => "claim",
+            };
+            done(Vec::new(), String::new(), Send::Action(method, psio::to_pssz(&(m.id, draft.side, draft.ticks))))
+        }
+        "cancel_stop" | "claim_stop" => {
+            if draft.owned == 0 {
+                return Err("This needs the stop's number.".to_string());
+            }
+            done(Vec::new(), String::new(), Send::Action(if draft.kind == "cancel_stop" { "cancelstop" } else { "claimstop" }, psio::to_pssz(&(draft.owned,))))
+        }
+        "liquidate" => done(Vec::new(), String::new(), Send::Action("liquidate", psio::to_pssz(&(open_market(context)?.id, LIQUIDATE_EVENTS)))),
+        "process" => done(Vec::new(), String::new(), Send::Action("process", psio::to_pssz(&(open_market(context)?.id,)))),
+        "renew" => {
+            let m = open_market(context)?;
+            if m.debt_base > 0 || m.debt_quote > 0 {
+                return Err("A new lending term starts after all of this market's debt is closed.".to_string());
+            }
+            done(Vec::new(), String::new(), Send::Action("renew", psio::to_pssz(&(m.id,))))
+        }
         _ => Err("no such ticket".to_string()),
     }
+}
+
+/// The three kinds of an order, chosen among in one ticket.
+const SPOT: [(&str, &str); 3] = [("market", "Market"), ("limit", "Limit"), ("stop", "Stop market")];
+const PARTS: [u32; 4] = [25, 50, 75, 100];
+
+/// `percent` of the relay's price, in ticks, as a price a field can hold.
+fn near(market: &Market, percent: u128) -> String {
+    let ticks = market.price_ticks as u128 * percent / 100;
+    if ticks == 0 {
+        String::new()
+    } else {
+        plain(crate::logic::price_atoms(ticks, market), market.quote.precision)
+    }
+}
+
+/// How a ticket is laid out: what it asks, in which words, and what each
+/// field opens with. THE ONE PLACE: the page and the terminal draw this.
+/// `signed_in`: somebody is, as far as the caller may know.
+pub fn form(draft: &Draft, context: &Context, signed_in: bool) -> Form {
+    let m = context.market;
+    // A level of the book pointed at (`side`: it is a bid): a limit order
+    // at its price on the side that trades against it (an offer is bought).
+    let pointed = Draft { kind: "limit".to_string(), side: !draft.side, ..draft.clone() };
+    let draft = if draft.kind == "level" { &pointed } else { draft };
+    let (base, quote) = (m.map_or("", |m| m.base.symbol.as_str()), m.map_or("", |m| m.quote.symbol.as_str()));
+    let side = |yes: &str, no: &str| if draft.side { yes.to_string() } else { no.to_string() };
+    let field = |name: &str, label: &str, unit: &str, value: String, placeholder: &str| Field {
+        name: name.to_string(),
+        label: label.to_string(),
+        unit: unit.to_string(),
+        value,
+        placeholder: placeholder.to_string(),
+    };
+    // The price a row or a level gave, written; else a default by the relay.
+    let price_at = |percent: u128| match m {
+        Some(m) if draft.ticks > 0 => plain(crate::logic::price_atoms(draft.ticks as u128, m), m.quote.precision),
+        Some(m) => near(m, percent),
+        None => String::new(),
+    };
+    let mut form = Form { kind: draft.kind.clone(), draft: draft.clone(), ..Form::default() };
+    let spot = SPOT.iter().any(|(kind, _)| *kind == draft.kind);
+    if spot {
+        form.title = "Place an order".to_string();
+        form.sides = vec!["Buy".to_string(), "Sell".to_string()];
+        form.kinds = SPOT.iter().map(|(kind, label)| Choice { kind: kind.to_string(), label: label.to_string() }).collect();
+        form.parts = PARTS.to_vec();
+    }
+    let spend = |label_buy: &str| field("amount", if draft.side { label_buy } else { "Amount to sell" }, &side(quote, base), String::new(), "0.00");
+    match draft.kind.as_str() {
+        "market" => {
+            form.fields = vec![spend("Amount to spend"), field("second", "Slippage limit", "%", "1.00".to_string(), "")];
+            form.note = "Your order executes against available buy and sell liquidity. Your minimum receive amount is protected.".to_string();
+        }
+        "limit" => {
+            // A resting order is below the market to buy, above it to sell.
+            form.fields = vec![field("price", "Limit price", quote, price_at(if draft.side { 95 } else { 105 }), "0.00"), field("amount", "Size", base, String::new(), "0.00")];
+            form.note = "A limit order executes at your price or better. You can cancel its remaining amount at any time.".to_string();
+        }
+        "stop" => {
+            // A stop not yet reached is above the market to buy, below it to sell.
+            form.fields = vec![field("price", "Trigger price", quote, price_at(if draft.side { 105 } else { 95 }), "0.00"), spend("Amount to spend")];
+            form.note = "Your order is funded now and executes at market when the trigger is reached. The execution price may differ from the trigger. What it bought and what it did not spend are held for you by the exchange, to claim.".to_string();
+        }
+        "borrow" => {
+            form.title = "Open a margin loan".to_string();
+            form.sides = vec![format!("Long {base}"), format!("Short {base}")];
+            form.parts = PARTS.to_vec();
+            // 80% / 120% of the relay's price, and the collateral of ONE
+            // unit of the loan there (two lots, or their value).
+            let (mut price, mut collateral) = (String::new(), String::new());
+            if let Some(m) = m {
+                let ticks = if draft.ticks > 0 { draft.ticks as u128 } else { m.price_ticks as u128 * if draft.side { 80 } else { 120 } / 100 };
+                price = price_at(if draft.side { 80 } else { 120 });
+                collateral = if draft.side {
+                    plain(2 * m.base_lot as u128, m.base.precision)
+                } else if ticks > 0 {
+                    plain(2 * ticks * m.quote_tick as u128, m.quote.precision)
+                } else {
+                    String::new()
+                };
+                form.problem = no_credit(m).to_string();
+            }
+            form.fields = vec![field("price", "Liquidation price", quote, price, "0.00"), field("amount", "Collateral amount", &side(base, quote), collateral, "")];
+            form.note = "Collateral remains reserved until repayment or liquidation. The financing charge is included in the amount owed.".to_string();
+        }
+        "repay" => {
+            form.title = "Repay a margin loan".to_string();
+            // All of it, written out: an empty field means the same.
+            let all = m.map_or(String::new(), |m| {
+                let per_lot = draft.ticks as u128 * m.quote_tick as u128;
+                let (face_unit, debt) = if draft.side { (per_lot, &m.quote) } else { (m.base_lot as u128, &m.base) };
+                plain(draft.owned as u128 * face_unit, debt.precision)
+            });
+            form.fields = vec![field("amount", "Amount to repay", &side(quote, base), all, "all of it")];
+            form.note = "Repay the amount owed and release collateral. The financing charge is included.".to_string();
+        }
+        "lend" => {
+            form.title = "Lend to a vault".to_string();
+            form.sides = vec![format!("{base} vault"), format!("{quote} vault")];
+            form.parts = PARTS.to_vec();
+            form.fields = vec![field("amount", "Amount to lend", &side(base, quote), String::new(), "0.00")];
+            form.note = "Your lending position includes available cash and outstanding loans. Withdrawals use available cash; lent funds become available when loans are repaid.".to_string();
+            form.problem = m.map_or("", no_credit).to_string();
+        }
+        "unlend" => {
+            form.title = format!("Withdraw {} from its lending vault", side(base, quote));
+            let all = m.map_or(String::new(), |m| {
+                let (supply, vault, debt, token) =
+                    if draft.side { (m.lending_base, m.vault_base, m.debt_base, &m.base) } else { (m.lending_quote, m.vault_quote, m.debt_quote, &m.quote) };
+                plain(draft.owned as u128 * (vault as u128 + debt as u128) / supply.max(1) as u128, token.precision)
+            });
+            form.fields = vec![field("amount", "Amount to withdraw", &side(base, quote), all, "all of it")];
+            form.note = "Withdrawals use available cash. Funds lent to borrowers become available when loans are repaid.".to_string();
+        }
+        "add_liquidity" => {
+            form.title = "Add liquidity to the relay".to_string();
+            form.parts = PARTS.to_vec();
+            form.fields = vec![field("amount", "Amount to add", base, String::new(), "0.01")];
+            form.note = "Both tokens are supplied in the relay's proportion: you give the base amount, and the quote amount it requires is shown.".to_string();
+            if m.is_some_and(|m| m.funding_paused) {
+                form.problem = m.map_or("", no_credit).to_string();
+            }
+        }
+        "remove_liquidity" => {
+            form.title = "Remove liquidity from the relay".to_string();
+            form.fields = vec![field("amount", "Portion to remove", "%", "100".to_string(), "")];
+            form.note = "Choose the portion of your supplied liquidity to remove. Outstanding loans must remain fully backed.".to_string();
+        }
+        "create_market" => {
+            form.title = "Create a new market".to_string();
+            // The open market's tokens and rules, to start from.
+            let number = |token: Option<&Token>, given: u32| match (given, token) {
+                (0, Some(token)) => token.id.to_string(),
+                (0, None) => String::new(),
+                (given, _) => given.to_string(),
+            };
+            form.fields = vec![
+                field("token", "Base token number", "", number(m.map(|m| &m.base), draft.token), "a token's number"),
+                field("other", "Quote token number", "", number(m.map(|m| &m.quote), draft.other), "a token's number"),
+                field("amount", "Base reserve", context.token.map_or("", |t| t.symbol.as_str()), String::new(), "1.0"),
+                field("second", "Quote reserve", context.other.map_or("", |t| t.symbol.as_str()), String::new(), "100.0"),
+                field("lot", "Smallest order (base)", "", m.map_or("0.0001".to_string(), |m| m.min_size.replace(',', "")), ""),
+                field("price", "Price step (quote)", "", m.map_or("1".to_string(), |m| m.price_step.replace(',', "")), ""),
+            ];
+            form.note = "Choose two tokens and supply the initial buy and sell liquidity from your trading balances. You set the starting price with the amounts you supply. You can create an independent market even when the same pair is already listed. Margin is available when the tokens are eligible.".to_string();
+        }
+        "deposit" | "withdraw" => {
+            let deposit = draft.kind == "deposit";
+            form.title = if deposit { "Deposit: from your wallet to your trading balance" } else { "Withdraw: from your trading balance to your wallet" }.to_string();
+            if !deposit {
+                form.parts = PARTS.to_vec();
+            }
+            // The token named; else the open market's quote token.
+            let token = if draft.token > 0 { draft.token.to_string() } else { m.map_or(String::new(), |m| m.quote.id.to_string()) };
+            let symbol = context.token.map(|t| t.symbol.as_str()).or(if draft.token == 0 { m.map(|m| m.quote.symbol.as_str()) } else { None }).unwrap_or("");
+            form.fields = vec![field("token", "Token number", "", token, "a token's number"), field("amount", "Amount", symbol, String::new(), "0.00")];
+            form.note = if deposit {
+                "Move tokens from your wallet into your trading balance: what the exchange holds for you."
+            } else {
+                "Take tokens of your trading balance back to your wallet. Funds committed to open orders or collateral are released by cancelling the order or repaying the loan."
+            }
+            .to_string();
+        }
+        _ => form.problem = "no such ticket".to_string(),
+    }
+    if m.is_none() && !matches!(draft.kind.as_str(), "create_market" | "deposit" | "withdraw") && form.problem.is_empty() {
+        form.problem = "Open a market first.".to_string();
+    }
+    if !signed_in {
+        form.problem = "Sign in to trade: a ticket is sent as your account.".to_string();
+    }
+    if !matches!(draft.kind.as_str(), "create_market" | "deposit" | "withdraw") {
+        if let Some(m) = m.filter(|_| !form.title.is_empty()) {
+            form.title = format!("{} · {}", form.title, m.pair);
+        }
+    }
+    form
 }
 
 /// A ticket's estimate: its plan's lines, or its problem.

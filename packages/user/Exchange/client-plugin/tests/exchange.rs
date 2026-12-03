@@ -210,7 +210,7 @@ fn executions_and_bars_are_pages_read_from_the_node() {
     );
     let trades: Connection<api::Trade> = reply_to(&out, 2).unwrap();
     assert_eq!(trades.block, 44);
-    assert_eq!(trades.nodes().map(|t| (t.id, t.sell, t.price.as_str(), t.size.as_str(), t.time.as_str(), t.kind.as_str())).collect::<Vec<_>>(), [(9, true, "65,000", "0.5", "06:00:07", "trade"), (8, false, "65,010", "0.0001", "", "stop")]);
+    assert_eq!(trades.nodes().map(|t| (t.id, t.sell, t.price.as_str(), t.size.as_str(), t.time.as_str(), t.kind.as_str())).collect::<Vec<_>>(), [(9, true, "65,000", "0.5", "06:00:07", "trade"), (8, false, "65,010", "0.0001", "#8", "stop")]);
     assert!(trades.page_info.has_next_page && trades.page_info.end_cursor == "8");
     // Older ones: after the last cursor.
     let out = ask(3, "trades", psio::to_pssz(&(7u64, Page::after(2, "8"))));
@@ -522,6 +522,8 @@ fn the_news_is_fresh_behind_or_stalled_by_what_was_heard_and_a_clock() {
     broker::advance(2_000);
     let now = liveness(3);
     assert_eq!((now.state.as_str(), now.head, now.block, now.quiet_ms, now.stall_ms), ("fresh", 42, 42, 2_000, 5_000));
+    // The line a view shows is the plugin's: it says when, and does not count.
+    assert_eq!(now.text, format!("Head block 42 · heard {} UTC · data at block 42", now.heard));
     // BEHIND: an answer was of a block well above what the subscription
     // has delivered.
     let out = ask(4, "trades", psio::to_pssz(&(7u64, Page::first(1))));
@@ -546,10 +548,79 @@ fn the_news_is_fresh_behind_or_stalled_by_what_was_heard_and_a_clock() {
     let now = liveness(7);
     // (`live` is false here only because this test never answered the subscription.)
     assert_eq!((now.state.as_str(), now.quiet_ms), ("stalled", 5_500));
+    assert!(now.text.starts_with(&format!("STALLED · no news from the node since {} UTC · last block heard 50 · ", now.heard)), "{}", now.text);
     // News again: fresh by itself, and the wait for the next silence.
     let out = notice(51);
     let heads: Vec<(u32, bool)> = out.iter().filter(|e| e.to == VIEWS && e.method == "head_changed").map(|e| psio::from_pssz(&e.body).unwrap()).collect();
     assert_eq!(heads, [(51, false)]);
     assert_eq!(out.iter().filter(|e| e.to == HOST && e.method == "sleep").count(), 1);
     assert_eq!(liveness(8).state, "fresh");
+}
+
+#[test]
+fn a_ticket_is_laid_out_by_the_plugin_and_a_number_as_typed_is_read_by_it() {
+    start("alice");
+    open(&[(64_990, 194_970)], &[(65_010, 20_000)], false, 40);
+    // The form of a limit order of the open market: from what is held, no read.
+    let draft = api::Draft { kind: "limit".to_string(), market: 7, side: true, ..api::Draft::default() };
+    let out = ask(2, "form", psio::to_pssz(&(draft,)));
+    assert!(!out.iter().any(|e| e.to == HOST && e.method == "read"), "{out:?}");
+    let form: api::Form = reply_to(&out, 2).unwrap();
+    assert_eq!(form.problem, "");
+    assert_eq!(form.fields.iter().map(|f| f.label.as_str()).collect::<Vec<_>>(), ["Limit price", "Size"]);
+    assert!(form.title.starts_with("Place an order") && form.sides == ["Buy", "Sell"] && form.kinds.len() == 3 && form.parts == [25, 50, 75, 100]);
+    // Its default price is a whole number of steps, 5% under the relay's.
+    let opened: api::Market = reply_to(&ask(3, "market", psio::to_pssz(&(7u64,))), 3).unwrap();
+    let default = form.fields[0].value.clone();
+    let out = ask(4, "estimate", psio::to_pssz(&(api::Draft { price: default, amount: opened.min_size.clone(), ..form.draft.clone() },)));
+    // (What it would spend from is read once: her trading balance.)
+    let (request, _) = the_read(&out);
+    let out = answer(request, r#"{"funds":[{"token":3,"held":"1000000000"}],"t3":{"id":3,"precision":4,"symbol":"USD"}}"#.to_string(), 40);
+    let estimate: api::Estimate = reply_to(&out, 4).unwrap();
+    assert_eq!(estimate.problem, "", "the default price is one the market takes");
+    // A level pointed at: the ticket on the side that trades against it.
+    let pointed = api::Draft { kind: "level".to_string(), market: 7, side: false, ticks: 65_010, ..api::Draft::default() };
+    let form: api::Form = reply_to(&ask(5, "form", psio::to_pssz(&(pointed,))), 5).unwrap();
+    assert_eq!((form.kind.as_str(), form.draft.side, form.draft.ticks), ("limit", true, 65_010));
+    // A market's number as typed: read, or refused in words; never opened.
+    let named: api::Market = reply_to(&ask(6, "market_typed", psio::to_pssz(&(" 7 ".to_string(),))), 6).unwrap();
+    assert_eq!(named.id, 7);
+    for (request, bad) in [(7u64, "seven"), (8, "0"), (9, "7.0"), (10, "")] {
+        assert_eq!(reply_to::<api::Market>(&ask(request, "market_typed", psio::to_pssz(&(bad.to_string(),))), request).unwrap_err(), "A market is its number.");
+    }
+    assert_eq!(reply_to::<api::Token>(&ask(11, "token_typed", psio::to_pssz(&("x".to_string(),))), 11).unwrap_err(), "A token is its number.");
+    // A token named as typed in a ticket is the estimate's to refuse.
+    let funds = api::Draft { kind: "deposit".to_string(), token_text: "two".to_string(), amount: "1".to_string(), ..api::Draft::default() };
+    let estimate: api::Estimate = reply_to(&ask(12, "estimate", psio::to_pssz(&(funds,))), 12).unwrap();
+    assert_eq!(estimate.problem, "A token is its number.");
+}
+
+#[test]
+fn what_was_sent_is_the_plugins_own_record_kept_by_the_host_and_only_the_users_own_rows_are_answered() {
+    use exchange_client_plugin::act::SentRow;
+    start("alice");
+    let out = ask(1, "recent", psio::to_pssz(&(Page::first(100),)));
+    // It is read from the plugin's persistent table: the host's, for the
+    // device. The node is asked nothing, and no view keeps any of it.
+    assert!(!out.iter().any(|e| e.to == HOST && e.method == "read"), "{out:?}");
+    let range = out.iter().find(|e| e.to == HOST && e.method == "table_range").unwrap_or_else(|| panic!("no table_range in {out:?}"));
+    assert_eq!(psio::from_pssz::<args::table_range>(&range.body).unwrap().table, "Sent");
+    let row = |time: u64, user: &str, text: &str| psibase_client_plugin::Edge {
+        cursor: format!("c{time}"),
+        node: psio::to_pssz(&SentRow { newest_first: u64::MAX - time, user: user.to_string(), text: text.to_string(), id: "ab".repeat(32), time }),
+    };
+    let rows = Connection {
+        edges: vec![row(1_796_000_000_500, "alice", "Buy BTC: applied in block 12"), row(1_796_000_000_400, "bob", "Sell BTC: applied in block 11"), row(1_796_000_000_300, "alice", "Cancel order: applied in block 9")],
+        page_info: Default::default(),
+        block: 0,
+    };
+    broker::reply(plugin, range.request, OK, psio::to_pssz(&rows));
+    let recent: Connection<api::Sent> = reply_to(&sent(), 1).unwrap();
+    // Another account that used this device is not shown to this one.
+    assert_eq!(recent.nodes().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["Buy BTC: applied in block 12", "Cancel order: applied in block 9"]);
+    let first = recent.nodes().next().unwrap();
+    assert_eq!((first.time, first.when.as_str(), first.id.len()), (1_796_000_000_500, "2026-11-30 00:53:20", 64));
+    // Nobody signed in, or another app asking: nothing is said.
+    start("");
+    assert!(reply_to::<Connection<api::Sent>>(&ask(1, "recent", psio::to_pssz(&(Page::first(10),))), 1).is_err());
 }

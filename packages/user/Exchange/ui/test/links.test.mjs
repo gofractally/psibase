@@ -44,7 +44,7 @@ test('index.html names every module of the page (modulepreload): each is asked f
 });
 
 import {readFileSync} from 'node:fs';
-import {account,accountText,accountRoute,appSite,foreignText,livenessLine,thisApp,viewUrl,walletAccount} from '../src/links.js';
+import {account,accountText,accountRoute,appSite,foreignText,thisApp,viewUrl,walletAccount} from '../src/links.js';
 test('an account is written @name in one style, whole; an app\'s is a link to its site, a person\'s is not',()=>{
   assert.equal(account('alice',{},at),'<span class="account-name" data-account="alice">@alice</span>');
   assert.equal(account('tokens2',{app:true},at),'<a class="account-name" data-account="tokens2" href="https://tokens2.psibase.localhost:8753">@tokens2</a>');
@@ -90,28 +90,4 @@ test('/account is the account view, of one token where the address says; the wal
   assert.equal(viewUrl('https://exchange.psibase.localhost:8753/account?market=1&token=2','trade'),'https://exchange.psibase.localhost:8753/?market=1');
   assert.equal(walletAccount(2,'',at),'https://tokens2.psibase.localhost:8753/token/2/exchange/16');
   assert.equal(walletAccount(3,'sub',at),'https://tokens2.psibase.localhost:8753/token/3/exchange/16/sub');
-});
-test('the liveness line: fresh, behind, stalled, and back, from what was heard and a clock',()=>{
-  const heard={head:120,block:120,heard:'21:40:05',state:'fresh',live:true,stall_ms:5000,behind_blocks:3};
-  let line=livenessLine(heard,2100);
-  assert.equal(line.state,'fresh');
-  assert.equal(line.text,'Head block 120 · heard 2 s ago (21:40:05 UTC) · data at block 120');
-  // The same answer, later by the page's clock: the age counts up, then it is a stall.
-  assert.equal(livenessLine(heard,4900).state,'fresh');
-  line=livenessLine(heard,12300);
-  assert.equal(line.state,'stalled');
-  assert.ok(line.text.startsWith('STALLED · no news from the node for 12 s · last block heard 120 (21:40:05 UTC)'),line.text);
-  assert.ok(line.text.includes('cannot tell which'));
-  assert.ok(livenessLine({...heard,live:false},12300).text.includes('stream ended'));
-  assert.ok(livenessLine(heard,75000).text.includes('1 min 15 s'));
-  // Behind: what is held is more than a few blocks below the head heard of.
-  line=livenessLine({...heard,head:127},800);
-  assert.equal(line.state,'behind');
-  assert.equal(line.text,'BEHIND · data at block 120, head 127 · heard 0 s ago (21:40:05 UTC)');
-  assert.equal(livenessLine({...heard,head:123},800).state,'fresh');
-  // News again: fresh by itself.
-  assert.equal(livenessLine({...heard,head:128,block:128},300).state,'fresh');
-  // Nothing followed.
-  assert.equal(livenessLine(null,0).state,'off');
-  assert.equal(livenessLine({...heard,state:'off'},0).state,'off');
 });

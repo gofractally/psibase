@@ -1,7 +1,6 @@
 // The addresses the page reads and writes: its own (`?market=<number>`,
 // `/account[?token=<id>]`), the wallet's pages, where funds are moved, and
-// every app's site by its account name. And the line that says whether news
-// of the chain is arriving.
+// every app's site by its account name.
 //
 // ---- this page's own address
 // Deep links: `?market=<number>` opens that market.
@@ -121,29 +120,3 @@ export function account(name, { app = false, href = null } = {}, location = glob
 }
 /** Text somebody else wrote (a memo), as HTML: escaped, and nothing in it is taken for an account. */
 export const foreignText = text => escapeHtml(text);
-
-// ---- is news of the chain arriving
-// What the plugin heard (`liveness()`: the head block it heard of, the
-// block what it holds is as of, the thresholds) and how long ago, by this
-// page's clock. Every network fact is from what the host delivered; the
-// clock only counts the age up. "Heard" is when THIS DEVICE was told, not
-// the block's own time (no notice carries that).
-const age = ms => { const s = Math.max(0, Math.floor(ms / 1000)); return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`; };
-/**
- * `l`: the plugin's answer; `quietMs`: how long since the page last heard
- * of a block (or of this answer). Gives the state and the line.
- */
-export function livenessLine(l, quietMs) {
-  if (!l || !l.head || l.state === 'off') return { state: 'off', text: 'Not following the chain (no market is open, or nobody is signed in)' };
-  const stallMs = Number(l.stall_ms ?? l.stallMs ?? 5000), behindBy = Number(l.behind_blocks ?? l.behindBlocks ?? 3);
-  const heard = l.heard ? ` (${l.heard} UTC)` : '';
-  if (quietMs > stallMs) {
-    return {
-      state: 'stalled',
-      text: `STALLED · no news from the node for ${age(quietMs)} · last block heard ${l.head}${heard} · ` +
-        (l.live ? 'the stream is open and silent: the chain stopped or this connection hangs (the page cannot tell which)' : 'this connection’s stream ended and is being asked for again'),
-    };
-  }
-  if (l.head > l.block + behindBy) return { state: 'behind', text: `BEHIND · data at block ${l.block}, head ${l.head} · heard ${age(quietMs)} ago${heard}` };
-  return { state: 'fresh', text: `Head block ${l.head} · heard ${age(quietMs)} ago${heard} · data at block ${l.block}` };
-}

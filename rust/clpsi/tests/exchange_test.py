@@ -471,7 +471,7 @@ def x4_view(alice, market, base, quote):
     lines = screen.split('\n')
     at = lambda text: next(i for i, line in enumerate(lines) if text in line)  # noqa: E731
     check(at('65,100') < at('spread') < at('64,900') < at('64,800'), 'the book: the asks above the relay\'s price and the spread, the bids below')
-    check('as of block' in screen and 'min 0.0001' in screen and 'Time (UTC)' in screen and screen.count(':') > 8,
+    check('as of block' in screen and 'Min 0.0001' in screen and 'Time (UTC)' in screen and screen.count(':') > 8,
           'the block it is as of, the lot, and the last executions beside the book')
     # Pointing: the row of the market opens it; a tab is its key.
     screen = alice.headless('until:%s clickon:%s until:spread clickon:3_Chart until:bars wait:800 dump' % (pair, pair))
@@ -485,8 +485,8 @@ def x4_view(alice, market, base, quote):
     screen = alice.headless('until:%s Enter until:spread 4 until:Remaining wait:500 dump clickon:Stops until:Trigger wait:500 dump Esc until:▸ dump' % pair)
     show('what is alice\'s', screen)
     frames = screen.split('----')
-    check('64,000' in frames[0] and '66,000' in frames[0] and 'open' in frames[0], 'what is alice\'s: her orders')
-    check('Sell stop' in frames[1] and '60,000' in frames[1] and 'armed' in frames[1], 'her stop, by pointing at the kind')
+    check('64,000' in frames[0] and '66,000' in frames[0] and 'Open' in frames[0], 'what is alice\'s: her orders')
+    check('Sell #%d' % base in frames[1] and '60,000' in frames[1] and '· Armed' in frames[1], 'her stop, by pointing at the kind')
     check('▸ %d' % market in frames[2], 'Esc goes back to the markets')
 
 
@@ -575,7 +575,7 @@ def x6_figures(alice, market, base, quote):
     the plugin's one reader (ticket.rs `atoms`; its cases are
     packages/user/Exchange/client-plugin/tests/amount-cases.json)."""
     print('X6b figures as people write them (.1 is 0.1, 1. is 1), by `clpsi call exchange estimate|place`')
-    blank = {'kind': '', 'market': 0, 'side': False, 'price': '', 'ticks': 0, 'amount': '', 'second': '', 'owned': 0, 'token': 0, 'other': 0, 'lot': ''}
+    blank = {'kind': '', 'market': 0, 'side': False, 'price': '', 'ticks': 0, 'amount': '', 'second': '', 'owned': 0, 'token': 0, 'other': 0, 'lot': '', 'token_text': '', 'other_text': ''}
     draft = lambda kind, **fields: {'draft': dict(blank, kind=kind, **fields)}  # noqa: E731
     # A market where a price of .5 is a whole number of steps: lot 0.001 base,
     # step 0.1 quote, the relay opening at 0.4. Every figure without its zero.
@@ -696,13 +696,13 @@ def x8_tickets(alice, market, base, quote):
     # A market purchase, opened by pointing, half of what is available.
     screen = alice.headless(book + 'clickon:b_Buy until:Amount_to_spend clickon:50% until:Minimum_receive dump clickon:Close wait:300 dump')
     frames = screen.split('----')
-    check('[ 50%' in frames[0] and 'You spend' in frames[0] and 'Estimated receive' in frames[0],
-          'the buy ticket by pointing at it, and "50%" by pointing: the estimate is of half of what is available')
+    check(re.search(r'Amount to spend\s+\[ [\d.]+_? ', frames[0]) and 'You spend' in frames[0] and 'Estimated receive' in frames[0],
+          'the buy ticket by pointing at it, and "50%" by pointing: the plugin resolves half of what is available and its figure is written in the field')
     check('Amount to spend' not in frames[1] and held() == after, 'closed by pointing at Close: nothing was sent')
 
     # ---- limit: typed; then a level of the book pointed at ----
     far = relay + 4000
-    screen = alice.headless(book + 's t until:Limit_price text:%d Tab text:0.0004 until:Order_value dump Enter until:applied_in_block wait:500 dump' % far)
+    screen = alice.headless(book + 's until:Amount_to_sell t until:Limit_price text:%d Tab text:0.0004 until:Order_value dump Enter until:applied_in_block wait:500 dump' % far)
     frames = screen.split('----')
     block = applied_block(frames[1], 'Sell #%d' % base)
     check('Order value' in frames[0] and block > 0, 'limit ticket (s, then t for the kind): its order value shown, then applied in block %d' % block)
@@ -714,38 +714,38 @@ def x8_tickets(alice, market, base, quote):
           'pointing at a level of the book opens a limit ticket with its price filled in')
 
     # ---- Orders: settle and cancel a row; it leaves by its event ----
-    screen = alice.headless(book + '4 until:Remaining clickon:%s s until:Settle_order:_applied dump c until:Cancel_order:_applied gone:%s dump' % (comma(far), comma(far)))
+    screen = alice.headless(book + '4 until:Remaining clickon:%s s until:Receive_order_proceeds:_applied dump c until:Cancel_order:_applied gone:%s dump' % (comma(far), comma(far)))
     frames = screen.split('----')
     show('her orders, a row settled and cancelled', frames[1])
-    check('▸' in frames[0] and comma(far) in frames[0] and applied_block(frames[0], 'Settle order') > 0,
-          'Mine: the row pointed at is chosen; s settles it (applied in block %d)' % applied_block(frames[0], 'Settle order'))
+    check('▸' in frames[0] and comma(far) in frames[0] and applied_block(frames[0], 'Receive order proceeds') > 0,
+          'Mine: the row pointed at is chosen; s settles it (applied in block %d)' % applied_block(frames[0], 'Receive order proceeds'))
     check(applied_block(frames[1], 'Cancel order') > 0 and comma(far) not in frames[1],
           'c cancels it: applied, and the row left the list by her positionChanged event, with no reload')
 
     # ---- stops: the trigger is validated before anything is sent ----
     stop_at = relay - 7000
-    keys = (book + 's t t until:Trigger_price text:%d Tab text:0.0003 until:further_below dump Up ' % (relay + 1000)
+    keys = (book + 's until:Amount_to_sell t until:Limit_price t until:Trigger_price text:%d Tab text:0.0003 until:further_below dump Up ' % (relay + 1000)
             + 'Backspace ' * 6 + 'text:%d until:Amount_reserved Enter until:Place_sell_stop:_applied dump' % stop_at)
     screen = alice.headless(keys)
     frames = screen.split('----')
     check('A sell stop must trigger further below the current market price.' in frames[0] and 'Trigger price' in frames[0],
           'stop ticket: a trigger already reached is refused in words, on the ticket, before anything is sent')
     check(applied_block(frames[1], 'Place sell stop') > 0, 'a trigger below the market: placed, applied in block %d' % applied_block(frames[1], 'Place sell stop'))
-    screen = alice.headless(book + '4 until:Remaining clickon:Stops until:Trigger wait:500 dump clickon:%s s wait:800 dump c until:Cancel_stop:_applied gone:%s dump'
+    screen = alice.headless(book + '4 until:Remaining clickon:Stops until:Trigger wait:500 dump clickon:%s s wait:800 dump c until:Cancel_stop_order:_applied gone:%s dump'
                             % (comma(stop_at), comma(stop_at)))
     frames = screen.split('----')
     show('her stops', frames[0])
-    check(comma(stop_at) in frames[0] and 'armed' in frames[0] and 'applied' not in frames[1],
+    check(comma(stop_at) in frames[0] and '· Armed' in frames[0] and 'applied' not in frames[1],
           'Mine, Stops: the new stop is armed; an armed stop has nothing to claim (s sends nothing)')
     check(comma(stop_at) not in frames[2], 'c cancels it: its row left by its event')
 
     # ---- lending and margin ----
-    screen = alice.headless(book + '5 until:trading_balances wait:500 dump l until:Amount_to_lend text:1000 until:You_lend Enter until:Lend:_applied dump')
+    screen = alice.headless(book + '5 until:trading_balances wait:500 dump l until:Amount_to_lend text:1000 until:You_lend Enter until:Supply_to_lending_vault:_applied dump')
     frames = screen.split('----')
     show('her funds', frames[0])
     check('what @exchange holds for @alice' in frames[0] and '#%d' % base in frames[0] and 'not in your wallet' in frames[0] and 'Lending vaults' in frames[0],
           'Funds: her two trading balances, said to be what the exchange holds (not her wallet), and the market\'s vaults')
-    check(applied_block(frames[1], 'Lend') > 0, 'lend ticket (l): 1,000 of the quote token to its vault, applied in block %d' % applied_block(frames[1], 'Lend'))
+    check(applied_block(frames[1], 'Supply to lending vault') > 0, 'lend ticket (l): 1,000 of the quote token to its vault, applied in block %d' % applied_block(frames[1], 'Supply to lending vault'))
     loan_at = relay - 3000
     keys = (book + 'x until:Liquidation_price text:99000 Tab text:0.0002 until:Amount_owed Enter until:loan_trigger_must_be_beyond_current_price dump Up '
             + 'Backspace ' * 5 + 'text:%d until:Amount_owed dump Enter until:applied_in_block dump' % loan_at)
@@ -768,9 +768,9 @@ def x8_tickets(alice, market, base, quote):
           'p on a loan\'s row: a repay ticket about that loan; repaid whole, its row left by its event and the other stayed')
 
     # ---- liquidity ----
-    screen = alice.headless(book + '5 until:trading_balances a until:Base_amount text:0.002 until:Required_quote dump Enter until:Add_liquidity:_applied')
+    screen = alice.headless(book + '5 until:trading_balances a until:Amount_to_add text:0.002 until:Required_quote dump Enter until:Add_liquidity:_applied')
     check('Required base' in screen and 'Required quote' in screen and applied_block(screen, 'Add liquidity') > 0, 'liquidity ticket (a): both required amounts shown, then applied')
-    screen = alice.headless(book + '4 until:Remaining clickon:Liquidity until:relay wait:500 u until:Portion_to_remove Backspace Backspace Backspace text:50 until:Plus dump '
+    screen = alice.headless(book + '4 until:Remaining clickon:Liquidity until:Market_making wait:500 u until:Portion_to_remove Backspace Backspace Backspace text:50 until:Plus dump '
                             'Enter until:Remove_liquidity:_applied dump')
     frames = screen.split('----')
     check('You receive' in frames[0] and '[ 50' in frames[0] and applied_block(frames[1], 'Remove liquidity') > 0,
@@ -812,7 +812,7 @@ def x8_live(alice, market, base, quote):
     book = 'until:%s Enter until:spread ' % pair
     relay = int(alice.call('exchange', 'open', {'market': market})['price_ticks'])
     bid = relay - 100
-    alice.headless(book + 'b t until:Limit_price text:%d Tab text:0.0005 until:Order_value Enter until:applied_in_block' % bid)
+    alice.headless(book + 'b until:Amount_to_spend t until:Limit_price text:%d Tab text:0.0005 until:Order_value Enter until:applied_in_block' % bid)
 
     def sale():
         time.sleep(6)
@@ -823,7 +823,7 @@ def x8_live(alice, market, base, quote):
             # (A fresh bid for the second look: the first sale filled the other.)
             relay = int(alice.call('exchange', 'open', {'market': market})['price_ticks'])
             bid = relay - 100
-            alice.headless(book + 'b t until:Limit_price text:%d Tab text:0.0005 until:Order_value Enter until:applied_in_block' % bid)
+            alice.headless(book + 'b until:Amount_to_spend t until:Limit_price text:%d Tab text:0.0005 until:Order_value Enter until:applied_in_block' % bid)
         seller = threading.Thread(target=sale)
         seller.start()
         screen = alice.headless(keys)
@@ -863,32 +863,33 @@ def x9_cascade(alice, market, base, quote):
     amount = int((k * LOT / (target * TICK)) ** 0.5) - int(opened['x']) + 3 * 10 ** 6
     push([exchange('taker', 'trade', {'market': market, 'sell_base': True, 'amount': amount, 'min_output': 1, 'max_events': 256})])
     time.sleep(1.5)
-    screen = alice.headless(book + '5 until:trading_balances L until:Process_liquidations:_applied dump P until:Process_stops:_applied dump')
+    screen = alice.headless(book + '5 until:trading_balances L until:Process_liquidations:_applied dump P until:Process_stop_orders:_applied dump')
     frames = screen.split('----')
-    check(applied_block(frames[0], 'Process liquidations') > 0 and applied_block(frames[1], 'Process stops') > 0,
+    check(applied_block(frames[0], 'Process liquidations') > 0 and applied_block(frames[1], 'Process stop orders') > 0,
           'Funds: L processes liquidations and P processes stops, each applied in its block')
-    screen = alice.headless(book + '4 until:Remaining clickon:Stops until:Trigger wait:800 dump s until:Claim_stop:_applied wait:1500 dump')
+    screen = alice.headless(book + '4 until:Remaining clickon:Stops until:Trigger wait:800 dump s until:Return_stop_funds:_applied wait:1500 dump')
     frames = screen.split('----')
     show('her stops after the fall', frames[0])
-    rows = lambda frame: [line for line in frame.split('\n') if 'Sell stop' in line or 'Buy stop' in line]  # noqa: E731
-    check('armed' not in frames[0] and ' s Claim' in frames[0] and len(rows(frames[0])) == len(stops), 'her stop(s) triggered: each row says what a claim pays')
-    check(applied_block(frames[1], 'Claim stop') > 0 and len(rows(frames[1])) == len(stops) - 1,
-          's claims the chosen one (applied in block %d) and its row left by its event' % applied_block(frames[1], 'Claim stop'))
+    # (A stop's row; the line under the list says the chosen one again, with its kind.)
+    rows = lambda frame: [line for line in frame.split('\n') if ('Sell #%d' % base in line or 'Buy #%d' % base in line) and 'Stop market' not in line]  # noqa: E731
+    check('· Armed' not in frames[0] and ' s Return to balance' in frames[0] and len(rows(frames[0])) == len(stops), 'her stop(s) triggered: each row says what a claim pays')
+    check(applied_block(frames[1], 'Return stop funds') > 0 and len(rows(frames[1])) == len(stops) - 1,
+          's claims the chosen one (applied in block %d) and its row left by its event' % applied_block(frames[1], 'Return stop funds'))
     screen = alice.headless(book + '4 until:Remaining clickon:Loans until:Liquidated_at wait:800 dump')
     show('her loans after the fall', screen.split('----')[0])
-    check('s Claim surplus' in screen and 'p Repay' not in screen, 'her loan was liquidated: its row offers the claim of its surplus')
+    check('s Close' in screen and 'p Repay' not in screen, 'her loan was liquidated: its row offers the claim of its surplus')
     before = alice.call('exchange', 'funds', {'tokens': [base, quote]})
     screen = alice.headless(book + '4 until:Remaining e until:ollect wait:8000 dump')
-    line = next((l for l in screen.split('\n') if 'Collected' in l or 'Nothing to collect' in l), '')
+    line = next((l for l in screen.split('\n') if 'Looked at' in l), '')
     print('  | ' + line.strip())
-    check('Collected:' in line and 'applied in block' in line, 'e collects everything: bounded stretches, each one transaction, until the list is at its end')
+    check('claimed in' in line and 'applied in block' in line, 'e collects everything: bounded stretches, each one transaction, until the list is at its end')
     block = int(re.search(r'applied in block (\d+)', line).group(1))
     after = alice.call('exchange', 'funds', {'tokens': [base, quote]}, at_least=block)
     check(sum(f['held'] for f in after) > sum(f['held'] for f in before), 'what was collected is in her trading balances')
     screen = alice.headless(book + '4 until:Remaining clickon:Loans until:Liquidated_at wait:800 dump e until:ollect wait:3000 dump')
     frames = screen.split('----')
     check('None.' in frames[0] and 'Long' not in frames[0], 'the liquidated loan(s) were among what was collected: no row is left')
-    check('Nothing to collect' in frames[1], 'collecting again finds nothing, and sends nothing')
+    check('nothing to claim there' in frames[1], 'collecting again finds nothing, and sends nothing')
 
 
 def x10_history(alice, bob, market, base, quote):
@@ -936,10 +937,10 @@ def x10_history(alice, bob, market, base, quote):
     check([(k['kind'], k['name'], k['users']) for k in kinds] == [(16, 'Trading balance', True), (17, "A book's funds", False)], 'the exchange names its two escrow types: %s' % [(k['kind'], k['name']) for k in kinds])
     # The terminal: Funds, h.
     pair = '#%d/#%d' % (base, quote)
-    screen = alice.headless('until:%s Enter until:spread 5 until:trading wait:300 h until:newest until:head_block wait:300 dump' % pair)
+    screen = alice.headless('until:%s Enter until:spread 5 until:trading wait:300 h until:newest until:Head_block wait:300 dump' % pair)
     show('the history screen', screen)
     check('what @alice did at @exchange' in screen and 'Limit sell cancelled' in screen and 'Sold (taker)' in screen, 'the terminal\'s history screen (Funds, h): her rows, the names with their mark')
-    check('head block' in screen and 'data at block' in screen, 'the terminal\'s footer says the head block it heard of and the block its data is as of')
+    check('Head block' in screen and 'data at block' in screen, 'the terminal\'s footer says the head block it heard of and the block its data is as of')
     session = alice.session('exchange')
     try:
         session.call('open', {'market': market})

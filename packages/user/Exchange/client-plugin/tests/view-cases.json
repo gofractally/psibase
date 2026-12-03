@@ -1,0 +1,3619 @@
+{
+  "about": "Made by client-plugin/tests/view_cases.rs from the plugin's own functions; never edited by hand. Both views draw every case and must show every text of its `says`.",
+  "forms": [
+    {
+      "asked": {
+        "amount": "",
+        "kind": "market",
+        "lot": "",
+        "market": 7,
+        "other": 0,
+        "other_text": "",
+        "owned": 0,
+        "price": "",
+        "second": "",
+        "side": true,
+        "ticks": 0,
+        "token": 0,
+        "token_text": ""
+      },
+      "estimate": {
+        "action": "Buy BTC",
+        "amount": "",
+        "available": "5 USD",
+        "lines": [],
+        "problem": "Amount must be a positive decimal number."
+      },
+      "form": {
+        "draft": {
+          "amount": "",
+          "kind": "market",
+          "lot": "",
+          "market": 7,
+          "other": 0,
+          "other_text": "",
+          "owned": 0,
+          "price": "",
+          "second": "",
+          "side": true,
+          "ticks": 0,
+          "token": 0,
+          "token_text": ""
+        },
+        "fields": [
+          {
+            "label": "Amount to spend",
+            "name": "amount",
+            "placeholder": "0.00",
+            "unit": "USD",
+            "value": ""
+          },
+          {
+            "label": "Slippage limit",
+            "name": "second",
+            "placeholder": "",
+            "unit": "%",
+            "value": "1.00"
+          }
+        ],
+        "kind": "market",
+        "kinds": [
+          {
+            "kind": "market",
+            "label": "Market"
+          },
+          {
+            "kind": "limit",
+            "label": "Limit"
+          },
+          {
+            "kind": "stop",
+            "label": "Stop market"
+          }
+        ],
+        "note": "Your order executes against available buy and sell liquidity. Your minimum receive amount is protected.",
+        "parts": [
+          25,
+          50,
+          75,
+          100
+        ],
+        "problem": "",
+        "sides": [
+          "Buy",
+          "Sell"
+        ],
+        "title": "Place an order · BTC/USD"
+      },
+      "name": "a market buy, nothing typed",
+      "says": [
+        "Place an order · BTC/USD",
+        "Buy",
+        "Sell",
+        "Market",
+        "Limit",
+        "Stop market",
+        "Amount to spend",
+        "USD",
+        "Slippage limit",
+        "1.00",
+        "%",
+        "25%",
+        "50%",
+        "75%",
+        "100%",
+        "Your order executes against available buy and sell liquidity. Your minimum receive amount is protected.",
+        "Amount must be a positive decimal number.",
+        "5 USD",
+        "Buy BTC"
+      ],
+      "typed": []
+    },
+    {
+      "asked": {
+        "amount": "",
+        "kind": "market",
+        "lot": "",
+        "market": 7,
+        "other": 0,
+        "other_text": "",
+        "owned": 0,
+        "price": "",
+        "second": "",
+        "side": false,
+        "ticks": 0,
+        "token": 0,
+        "token_text": ""
+      },
+      "estimate": {
+        "action": "Sell BTC",
+        "amount": "0.1",
+        "available": "5 BTC",
+        "lines": [
+          {
+            "label": "You sell",
+            "text": "0.1 BTC"
+          },
+          {
+            "label": "Estimated receive",
+            "text": "6,190.4761 USD"
+          },
+          {
+            "label": "Minimum receive",
+            "text": "6,128.5713 USD"
+          },
+          {
+            "label": "Trading fee",
+            "text": "0%"
+          }
+        ],
+        "problem": ""
+      },
+      "form": {
+        "draft": {
+          "amount": "",
+          "kind": "market",
+          "lot": "",
+          "market": 7,
+          "other": 0,
+          "other_text": "",
+          "owned": 0,
+          "price": "",
+          "second": "",
+          "side": false,
+          "ticks": 0,
+          "token": 0,
+          "token_text": ""
+        },
+        "fields": [
+          {
+            "label": "Amount to sell",
+            "name": "amount",
+            "placeholder": "0.00",
+            "unit": "BTC",
+            "value": ""
+          },
+          {
+            "label": "Slippage limit",
+            "name": "second",
+            "placeholder": "",
+            "unit": "%",
+            "value": "1.00"
+          }
+        ],
+        "kind": "market",
+        "kinds": [
+          {
+            "kind": "market",
+            "label": "Market"
+          },
+          {
+            "kind": "limit",
+            "label": "Limit"
+          },
+          {
+            "kind": "stop",
+            "label": "Stop market"
+          }
+        ],
+        "note": "Your order executes against available buy and sell liquidity. Your minimum receive amount is protected.",
+        "parts": [
+          25,
+          50,
+          75,
+          100
+        ],
+        "problem": "",
+        "sides": [
+          "Buy",
+          "Sell"
+        ],
+        "title": "Place an order · BTC/USD"
+      },
+      "name": "a market sell of .1 (no zero before the point)",
+      "says": [
+        "Place an order · BTC/USD",
+        "Buy",
+        "Sell",
+        "Market",
+        "Limit",
+        "Stop market",
+        "Amount to sell",
+        "BTC",
+        "Slippage limit",
+        "1.00",
+        "%",
+        "25%",
+        "50%",
+        "75%",
+        "100%",
+        "Your order executes against available buy and sell liquidity. Your minimum receive amount is protected.",
+        "You sell",
+        "0.1 BTC",
+        "Estimated receive",
+        "6,190.4761 USD",
+        "Minimum receive",
+        "6,128.5713 USD",
+        "Trading fee",
+        "0%",
+        "5 BTC",
+        "Sell BTC"
+      ],
+      "typed": [
+        [
+          "amount",
+          ".1"
+        ]
+      ]
+    },
+    {
+      "asked": {
+        "amount": "",
+        "kind": "market",
+        "lot": "",
+        "market": 7,
+        "other": 0,
+        "other_text": "",
+        "owned": 0,
+        "price": "",
+        "second": "",
+        "side": false,
+        "ticks": 0,
+        "token": 0,
+        "token_text": ""
+      },
+      "estimate": {
+        "action": "Sell BTC",
+        "amount": "0.1",
+        "available": "5 BTC",
+        "lines": [
+          {
+            "label": "You sell",
+            "text": "0.1 BTC"
+          },
+          {
+            "label": "Estimated receive",
+            "text": "6,190.4761 USD"
+          },
+          {
+            "label": "Minimum receive",
+            "text": "6,128.5713 USD"
+          },
+          {
+            "label": "Trading fee",
+            "text": "0%"
+          }
+        ],
+        "problem": ""
+      },
+      "form": {
+        "draft": {
+          "amount": "",
+          "kind": "market",
+          "lot": "",
+          "market": 7,
+          "other": 0,
+          "other_text": "",
+          "owned": 0,
+          "price": "",
+          "second": "",
+          "side": false,
+          "ticks": 0,
+          "token": 0,
+          "token_text": ""
+        },
+        "fields": [
+          {
+            "label": "Amount to sell",
+            "name": "amount",
+            "placeholder": "0.00",
+            "unit": "BTC",
+            "value": ""
+          },
+          {
+            "label": "Slippage limit",
+            "name": "second",
+            "placeholder": "",
+            "unit": "%",
+            "value": "1.00"
+          }
+        ],
+        "kind": "market",
+        "kinds": [
+          {
+            "kind": "market",
+            "label": "Market"
+          },
+          {
+            "kind": "limit",
+            "label": "Limit"
+          },
+          {
+            "kind": "stop",
+            "label": "Stop market"
+          }
+        ],
+        "note": "Your order executes against available buy and sell liquidity. Your minimum receive amount is protected.",
+        "parts": [
+          25,
+          50,
+          75,
+          100
+        ],
+        "problem": "",
+        "sides": [
+          "Buy",
+          "Sell"
+        ],
+        "title": "Place an order · BTC/USD"
+      },
+      "name": "a market sell of 0.1: the same",
+      "says": [
+        "Place an order · BTC/USD",
+        "Buy",
+        "Sell",
+        "Market",
+        "Limit",
+        "Stop market",
+        "Amount to sell",
+        "BTC",
+        "Slippage limit",
+        "1.00",
+        "%",
+        "25%",
+        "50%",
+        "75%",
+        "100%",
+        "Your order executes against available buy and sell liquidity. Your minimum receive amount is protected.",
+        "You sell",
+        "0.1 BTC",
+        "Estimated receive",
+        "6,190.4761 USD",
+        "Minimum receive",
+        "6,128.5713 USD",
+        "Trading fee",
+        "0%",
+        "5 BTC",
+        "Sell BTC"
+      ],
+      "typed": [
+        [
+          "amount",
+          "0.1"
+        ]
+      ]
+    },
+    {
+      "asked": {
+        "amount": "",
+        "kind": "limit",
+        "lot": "",
+        "market": 7,
+        "other": 0,
+        "other_text": "",
+        "owned": 0,
+        "price": "",
+        "second": "",
+        "side": true,
+        "ticks": 0,
+        "token": 0,
+        "token_text": ""
+      },
+      "estimate": {
+        "action": "Buy BTC",
+        "amount": "0.001",
+        "available": "5 USD",
+        "lines": [
+          {
+            "label": "Limit price",
+            "text": "61,700 USD"
+          },
+          {
+            "label": "Size",
+            "text": "0.001 BTC"
+          },
+          {
+            "label": "Order value",
+            "text": "61.7 USD"
+          },
+          {
+            "label": "Trading fee",
+            "text": "0%"
+          }
+        ],
+        "problem": ""
+      },
+      "form": {
+        "draft": {
+          "amount": "",
+          "kind": "limit",
+          "lot": "",
+          "market": 7,
+          "other": 0,
+          "other_text": "",
+          "owned": 0,
+          "price": "",
+          "second": "",
+          "side": true,
+          "ticks": 0,
+          "token": 0,
+          "token_text": ""
+        },
+        "fields": [
+          {
+            "label": "Limit price",
+            "name": "price",
+            "placeholder": "0.00",
+            "unit": "USD",
+            "value": "61700"
+          },
+          {
+            "label": "Size",
+            "name": "amount",
+            "placeholder": "0.00",
+            "unit": "BTC",
+            "value": ""
+          }
+        ],
+        "kind": "limit",
+        "kinds": [
+          {
+            "kind": "market",
+            "label": "Market"
+          },
+          {
+            "kind": "limit",
+            "label": "Limit"
+          },
+          {
+            "kind": "stop",
+            "label": "Stop market"
+          }
+        ],
+        "note": "A limit order executes at your price or better. You can cancel its remaining amount at any time.",
+        "parts": [
+          25,
+          50,
+          75,
+          100
+        ],
+        "problem": "",
+        "sides": [
+          "Buy",
+          "Sell"
+        ],
+        "title": "Place an order · BTC/USD"
+      },
+      "name": "a limit buy at its default, 5% under the relay, rounded down to a step",
+      "says": [
+        "Place an order · BTC/USD",
+        "Buy",
+        "Sell",
+        "Market",
+        "Limit",
+        "Stop market",
+        "Limit price",
+        "61700",
+        "USD",
+        "Size",
+        "BTC",
+        "25%",
+        "50%",
+        "75%",
+        "100%",
+        "A limit order executes at your price or better. You can cancel its remaining amount at any time.",
+        "Limit price",
+        "61,700 USD",
+        "Size",
+        "0.001 BTC",
+        "Order value",
+        "61.7 USD",
+        "Trading fee",
+        "0%",
+        "5 USD",
+        "Buy BTC"
+      ],
+      "typed": [
+        [
+          "amount",
+          "0.001"
+        ]
+      ]
+    },
+    {
+      "asked": {
+        "amount": "",
+        "kind": "limit",
+        "lot": "",
+        "market": 7,
+        "other": 0,
+        "other_text": "",
+        "owned": 0,
+        "price": "",
+        "second": "",
+        "side": false,
+        "ticks": 0,
+        "token": 0,
+        "token_text": ""
+      },
+      "estimate": {
+        "action": "Sell BTC",
+        "amount": "0.001",
+        "available": "5 BTC",
+        "lines": [
+          {
+            "label": "Limit price",
+            "text": "68,200 USD"
+          },
+          {
+            "label": "Size",
+            "text": "0.001 BTC"
+          },
+          {
+            "label": "Order value",
+            "text": "68.2 USD"
+          },
+          {
+            "label": "Trading fee",
+            "text": "0%"
+          }
+        ],
+        "problem": ""
+      },
+      "form": {
+        "draft": {
+          "amount": "",
+          "kind": "limit",
+          "lot": "",
+          "market": 7,
+          "other": 0,
+          "other_text": "",
+          "owned": 0,
+          "price": "",
+          "second": "",
+          "side": false,
+          "ticks": 0,
+          "token": 0,
+          "token_text": ""
+        },
+        "fields": [
+          {
+            "label": "Limit price",
+            "name": "price",
+            "placeholder": "0.00",
+            "unit": "USD",
+            "value": "68200"
+          },
+          {
+            "label": "Size",
+            "name": "amount",
+            "placeholder": "0.00",
+            "unit": "BTC",
+            "value": ""
+          }
+        ],
+        "kind": "limit",
+        "kinds": [
+          {
+            "kind": "market",
+            "label": "Market"
+          },
+          {
+            "kind": "limit",
+            "label": "Limit"
+          },
+          {
+            "kind": "stop",
+            "label": "Stop market"
+          }
+        ],
+        "note": "A limit order executes at your price or better. You can cancel its remaining amount at any time.",
+        "parts": [
+          25,
+          50,
+          75,
+          100
+        ],
+        "problem": "",
+        "sides": [
+          "Buy",
+          "Sell"
+        ],
+        "title": "Place an order · BTC/USD"
+      },
+      "name": "a limit sell at its default, 5% over",
+      "says": [
+        "Place an order · BTC/USD",
+        "Buy",
+        "Sell",
+        "Market",
+        "Limit",
+        "Stop market",
+        "Limit price",
+        "68200",
+        "USD",
+        "Size",
+        "BTC",
+        "25%",
+        "50%",
+        "75%",
+        "100%",
+        "A limit order executes at your price or better. You can cancel its remaining amount at any time.",
+        "Limit price",
+        "68,200 USD",
+        "Size",
+        "0.001 BTC",
+        "Order value",
+        "68.2 USD",
+        "Trading fee",
+        "0%",
+        "5 BTC",
+        "Sell BTC"
+      ],
+      "typed": [
+        [
+          "amount",
+          "0.001"
+        ]
+      ]
+    },
+    {
+      "asked": {
+        "amount": "",
+        "kind": "limit",
+        "lot": "",
+        "market": 7,
+        "other": 0,
+        "other_text": "",
+        "owned": 0,
+        "price": "",
+        "second": "",
+        "side": false,
+        "ticks": 0,
+        "token": 0,
+        "token_text": ""
+      },
+      "estimate": {
+        "action": "Sell BTC",
+        "amount": "",
+        "available": "5 BTC",
+        "lines": [],
+        "problem": "Order size must be a multiple of this market's smallest size (0.0001 BTC)."
+      },
+      "form": {
+        "draft": {
+          "amount": "",
+          "kind": "limit",
+          "lot": "",
+          "market": 7,
+          "other": 0,
+          "other_text": "",
+          "owned": 0,
+          "price": "",
+          "second": "",
+          "side": false,
+          "ticks": 0,
+          "token": 0,
+          "token_text": ""
+        },
+        "fields": [
+          {
+            "label": "Limit price",
+            "name": "price",
+            "placeholder": "0.00",
+            "unit": "USD",
+            "value": "68200"
+          },
+          {
+            "label": "Size",
+            "name": "amount",
+            "placeholder": "0.00",
+            "unit": "BTC",
+            "value": ""
+          }
+        ],
+        "kind": "limit",
+        "kinds": [
+          {
+            "kind": "market",
+            "label": "Market"
+          },
+          {
+            "kind": "limit",
+            "label": "Limit"
+          },
+          {
+            "kind": "stop",
+            "label": "Stop market"
+          }
+        ],
+        "note": "A limit order executes at your price or better. You can cancel its remaining amount at any time.",
+        "parts": [
+          25,
+          50,
+          75,
+          100
+        ],
+        "problem": "",
+        "sides": [
+          "Buy",
+          "Sell"
+        ],
+        "title": "Place an order · BTC/USD"
+      },
+      "name": "a limit sell of less than one lot",
+      "says": [
+        "Place an order · BTC/USD",
+        "Buy",
+        "Sell",
+        "Market",
+        "Limit",
+        "Stop market",
+        "Limit price",
+        "68200",
+        "USD",
+        "Size",
+        "BTC",
+        "25%",
+        "50%",
+        "75%",
+        "100%",
+        "A limit order executes at your price or better. You can cancel its remaining amount at any time.",
+        "Order size must be a multiple of this market's smallest size (0.0001 BTC).",
+        "5 BTC",
+        "Sell BTC"
+      ],
+      "typed": [
+        [
+          "amount",
+          "0.00001"
+        ]
+      ]
+    },
+    {
+      "asked": {
+        "amount": "",
+        "kind": "limit",
+        "lot": "",
+        "market": 7,
+        "other": 0,
+        "other_text": "",
+        "owned": 0,
+        "price": "",
+        "second": "",
+        "side": true,
+        "ticks": 0,
+        "token": 0,
+        "token_text": ""
+      },
+      "estimate": {
+        "action": "Buy BTC",
+        "amount": "",
+        "available": "5 USD",
+        "lines": [],
+        "problem": "Price must be an exact multiple of this market's price step (100 USD)."
+      },
+      "form": {
+        "draft": {
+          "amount": "",
+          "kind": "limit",
+          "lot": "",
+          "market": 7,
+          "other": 0,
+          "other_text": "",
+          "owned": 0,
+          "price": "",
+          "second": "",
+          "side": true,
+          "ticks": 0,
+          "token": 0,
+          "token_text": ""
+        },
+        "fields": [
+          {
+            "label": "Limit price",
+            "name": "price",
+            "placeholder": "0.00",
+            "unit": "USD",
+            "value": "61700"
+          },
+          {
+            "label": "Size",
+            "name": "amount",
+            "placeholder": "0.00",
+            "unit": "BTC",
+            "value": ""
+          }
+        ],
+        "kind": "limit",
+        "kinds": [
+          {
+            "kind": "market",
+            "label": "Market"
+          },
+          {
+            "kind": "limit",
+            "label": "Limit"
+          },
+          {
+            "kind": "stop",
+            "label": "Stop market"
+          }
+        ],
+        "note": "A limit order executes at your price or better. You can cancel its remaining amount at any time.",
+        "parts": [
+          25,
+          50,
+          75,
+          100
+        ],
+        "problem": "",
+        "sides": [
+          "Buy",
+          "Sell"
+        ],
+        "title": "Place an order · BTC/USD"
+      },
+      "name": "a limit buy at a price between two steps",
+      "says": [
+        "Place an order · BTC/USD",
+        "Buy",
+        "Sell",
+        "Market",
+        "Limit",
+        "Stop market",
+        "Limit price",
+        "61700",
+        "USD",
+        "Size",
+        "BTC",
+        "25%",
+        "50%",
+        "75%",
+        "100%",
+        "A limit order executes at your price or better. You can cancel its remaining amount at any time.",
+        "Price must be an exact multiple of this market's price step (100 USD).",
+        "5 USD",
+        "Buy BTC"
+      ],
+      "typed": [
+        [
+          "price",
+          "64950"
+        ],
+        [
+          "amount",
+          "0.001"
+        ]
+      ]
+    },
+    {
+      "asked": {
+        "amount": "",
+        "kind": "level",
+        "lot": "",
+        "market": 7,
+        "other": 0,
+        "other_text": "",
+        "owned": 0,
+        "price": "",
+        "second": "",
+        "side": false,
+        "ticks": 651,
+        "token": 0,
+        "token_text": ""
+      },
+      "estimate": {
+        "action": "Buy BTC",
+        "amount": "0.001",
+        "available": "",
+        "lines": [
+          {
+            "label": "Limit price",
+            "text": "65,100 USD"
+          },
+          {
+            "label": "Size",
+            "text": "0.001 BTC"
+          },
+          {
+            "label": "Order value",
+            "text": "65.1 USD"
+          },
+          {
+            "label": "Trading fee",
+            "text": "0%"
+          }
+        ],
+        "problem": ""
+      },
+      "form": {
+        "draft": {
+          "amount": "",
+          "kind": "limit",
+          "lot": "",
+          "market": 7,
+          "other": 0,
+          "other_text": "",
+          "owned": 0,
+          "price": "",
+          "second": "",
+          "side": true,
+          "ticks": 651,
+          "token": 0,
+          "token_text": ""
+        },
+        "fields": [
+          {
+            "label": "Limit price",
+            "name": "price",
+            "placeholder": "0.00",
+            "unit": "USD",
+            "value": "65100"
+          },
+          {
+            "label": "Size",
+            "name": "amount",
+            "placeholder": "0.00",
+            "unit": "BTC",
+            "value": ""
+          }
+        ],
+        "kind": "limit",
+        "kinds": [
+          {
+            "kind": "market",
+            "label": "Market"
+          },
+          {
+            "kind": "limit",
+            "label": "Limit"
+          },
+          {
+            "kind": "stop",
+            "label": "Stop market"
+          }
+        ],
+        "note": "A limit order executes at your price or better. You can cancel its remaining amount at any time.",
+        "parts": [
+          25,
+          50,
+          75,
+          100
+        ],
+        "problem": "",
+        "sides": [
+          "Buy",
+          "Sell"
+        ],
+        "title": "Place an order · BTC/USD"
+      },
+      "name": "an ask pointed at: a limit buy at its price",
+      "says": [
+        "Place an order · BTC/USD",
+        "Buy",
+        "Sell",
+        "Market",
+        "Limit",
+        "Stop market",
+        "Limit price",
+        "65100",
+        "USD",
+        "Size",
+        "BTC",
+        "25%",
+        "50%",
+        "75%",
+        "100%",
+        "A limit order executes at your price or better. You can cancel its remaining amount at any time.",
+        "Limit price",
+        "65,100 USD",
+        "Size",
+        "0.001 BTC",
+        "Order value",
+        "65.1 USD",
+        "Trading fee",
+        "0%",
+        "Buy BTC"
+      ],
+      "typed": [
+        [
+          "amount",
+          "0.001"
+        ]
+      ]
+    },
+    {
+      "asked": {
+        "amount": "",
+        "kind": "level",
+        "lot": "",
+        "market": 7,
+        "other": 0,
+        "other_text": "",
+        "owned": 0,
+        "price": "",
+        "second": "",
+        "side": true,
+        "ticks": 649,
+        "token": 0,
+        "token_text": ""
+      },
+      "estimate": {
+        "action": "Sell BTC",
+        "amount": "0.001",
+        "available": "",
+        "lines": [
+          {
+            "label": "Limit price",
+            "text": "64,900 USD"
+          },
+          {
+            "label": "Size",
+            "text": "0.001 BTC"
+          },
+          {
+            "label": "Order value",
+            "text": "64.9 USD"
+          },
+          {
+            "label": "Trading fee",
+            "text": "0%"
+          }
+        ],
+        "problem": ""
+      },
+      "form": {
+        "draft": {
+          "amount": "",
+          "kind": "limit",
+          "lot": "",
+          "market": 7,
+          "other": 0,
+          "other_text": "",
+          "owned": 0,
+          "price": "",
+          "second": "",
+          "side": false,
+          "ticks": 649,
+          "token": 0,
+          "token_text": ""
+        },
+        "fields": [
+          {
+            "label": "Limit price",
+            "name": "price",
+            "placeholder": "0.00",
+            "unit": "USD",
+            "value": "64900"
+          },
+          {
+            "label": "Size",
+            "name": "amount",
+            "placeholder": "0.00",
+            "unit": "BTC",
+            "value": ""
+          }
+        ],
+        "kind": "limit",
+        "kinds": [
+          {
+            "kind": "market",
+            "label": "Market"
+          },
+          {
+            "kind": "limit",
+            "label": "Limit"
+          },
+          {
+            "kind": "stop",
+            "label": "Stop market"
+          }
+        ],
+        "note": "A limit order executes at your price or better. You can cancel its remaining amount at any time.",
+        "parts": [
+          25,
+          50,
+          75,
+          100
+        ],
+        "problem": "",
+        "sides": [
+          "Buy",
+          "Sell"
+        ],
+        "title": "Place an order · BTC/USD"
+      },
+      "name": "a bid pointed at: a limit sell at its price",
+      "says": [
+        "Place an order · BTC/USD",
+        "Buy",
+        "Sell",
+        "Market",
+        "Limit",
+        "Stop market",
+        "Limit price",
+        "64900",
+        "USD",
+        "Size",
+        "BTC",
+        "25%",
+        "50%",
+        "75%",
+        "100%",
+        "A limit order executes at your price or better. You can cancel its remaining amount at any time.",
+        "Limit price",
+        "64,900 USD",
+        "Size",
+        "0.001 BTC",
+        "Order value",
+        "64.9 USD",
+        "Trading fee",
+        "0%",
+        "Sell BTC"
+      ],
+      "typed": [
+        [
+          "amount",
+          "0.001"
+        ]
+      ]
+    },
+    {
+      "asked": {
+        "amount": "",
+        "kind": "stop",
+        "lot": "",
+        "market": 7,
+        "other": 0,
+        "other_text": "",
+        "owned": 0,
+        "price": "",
+        "second": "",
+        "side": false,
+        "ticks": 0,
+        "token": 0,
+        "token_text": ""
+      },
+      "estimate": {
+        "action": "Place sell stop",
+        "amount": "0.001",
+        "available": "5 BTC",
+        "lines": [
+          {
+            "label": "Trigger",
+            "text": "At or below 61,700 USD"
+          },
+          {
+            "label": "Minimum amount at this stop price",
+            "text": "0.0001 BTC"
+          },
+          {
+            "label": "Amount reserved",
+            "text": "0.001 BTC"
+          },
+          {
+            "label": "Execution",
+            "text": "Market order on trigger"
+          },
+          {
+            "label": "Unfilled amount",
+            "text": "Returned to your trading balance when claimed"
+          }
+        ],
+        "problem": ""
+      },
+      "form": {
+        "draft": {
+          "amount": "",
+          "kind": "stop",
+          "lot": "",
+          "market": 7,
+          "other": 0,
+          "other_text": "",
+          "owned": 0,
+          "price": "",
+          "second": "",
+          "side": false,
+          "ticks": 0,
+          "token": 0,
+          "token_text": ""
+        },
+        "fields": [
+          {
+            "label": "Trigger price",
+            "name": "price",
+            "placeholder": "0.00",
+            "unit": "USD",
+            "value": "61700"
+          },
+          {
+            "label": "Amount to sell",
+            "name": "amount",
+            "placeholder": "0.00",
+            "unit": "BTC",
+            "value": ""
+          }
+        ],
+        "kind": "stop",
+        "kinds": [
+          {
+            "kind": "market",
+            "label": "Market"
+          },
+          {
+            "kind": "limit",
+            "label": "Limit"
+          },
+          {
+            "kind": "stop",
+            "label": "Stop market"
+          }
+        ],
+        "note": "Your order is funded now and executes at market when the trigger is reached. The execution price may differ from the trigger. What it bought and what it did not spend are held for you by the exchange, to claim.",
+        "parts": [
+          25,
+          50,
+          75,
+          100
+        ],
+        "problem": "",
+        "sides": [
+          "Buy",
+          "Sell"
+        ],
+        "title": "Place an order · BTC/USD"
+      },
+      "name": "a sell stop at its default, 5% under",
+      "says": [
+        "Place an order · BTC/USD",
+        "Buy",
+        "Sell",
+        "Market",
+        "Limit",
+        "Stop market",
+        "Trigger price",
+        "61700",
+        "USD",
+        "Amount to sell",
+        "BTC",
+        "25%",
+        "50%",
+        "75%",
+        "100%",
+        "Your order is funded now and executes at market when the trigger is reached. The execution price may differ from the trigger. What it bought and what it did not spend are held for you by the exchange, to claim.",
+        "Trigger",
+        "At or below 61,700 USD",
+        "Minimum amount at this stop price",
+        "0.0001 BTC",
+        "Amount reserved",
+        "0.001 BTC",
+        "Execution",
+        "Market order on trigger",
+        "Unfilled amount",
+        "Returned to your trading balance when claimed",
+        "5 BTC",
+        "Place sell stop"
+      ],
+      "typed": [
+        [
+          "amount",
+          "0.001"
+        ]
+      ]
+    },
+    {
+      "asked": {
+        "amount": "",
+        "kind": "stop",
+        "lot": "",
+        "market": 7,
+        "other": 0,
+        "other_text": "",
+        "owned": 0,
+        "price": "",
+        "second": "",
+        "side": true,
+        "ticks": 0,
+        "token": 0,
+        "token_text": ""
+      },
+      "estimate": {
+        "action": "Place buy stop",
+        "amount": "70",
+        "available": "5 USD",
+        "lines": [
+          {
+            "label": "Trigger",
+            "text": "At or above 68,200 USD"
+          },
+          {
+            "label": "Minimum amount at this stop price",
+            "text": "6.82 USD"
+          },
+          {
+            "label": "Amount reserved",
+            "text": "70 USD"
+          },
+          {
+            "label": "Execution",
+            "text": "Market order on trigger"
+          },
+          {
+            "label": "Unfilled amount",
+            "text": "Returned to your trading balance when claimed"
+          }
+        ],
+        "problem": ""
+      },
+      "form": {
+        "draft": {
+          "amount": "",
+          "kind": "stop",
+          "lot": "",
+          "market": 7,
+          "other": 0,
+          "other_text": "",
+          "owned": 0,
+          "price": "",
+          "second": "",
+          "side": true,
+          "ticks": 0,
+          "token": 0,
+          "token_text": ""
+        },
+        "fields": [
+          {
+            "label": "Trigger price",
+            "name": "price",
+            "placeholder": "0.00",
+            "unit": "USD",
+            "value": "68200"
+          },
+          {
+            "label": "Amount to spend",
+            "name": "amount",
+            "placeholder": "0.00",
+            "unit": "USD",
+            "value": ""
+          }
+        ],
+        "kind": "stop",
+        "kinds": [
+          {
+            "kind": "market",
+            "label": "Market"
+          },
+          {
+            "kind": "limit",
+            "label": "Limit"
+          },
+          {
+            "kind": "stop",
+            "label": "Stop market"
+          }
+        ],
+        "note": "Your order is funded now and executes at market when the trigger is reached. The execution price may differ from the trigger. What it bought and what it did not spend are held for you by the exchange, to claim.",
+        "parts": [
+          25,
+          50,
+          75,
+          100
+        ],
+        "problem": "",
+        "sides": [
+          "Buy",
+          "Sell"
+        ],
+        "title": "Place an order · BTC/USD"
+      },
+      "name": "a buy stop at its default, 5% over",
+      "says": [
+        "Place an order · BTC/USD",
+        "Buy",
+        "Sell",
+        "Market",
+        "Limit",
+        "Stop market",
+        "Trigger price",
+        "68200",
+        "USD",
+        "Amount to spend",
+        "USD",
+        "25%",
+        "50%",
+        "75%",
+        "100%",
+        "Your order is funded now and executes at market when the trigger is reached. The execution price may differ from the trigger. What it bought and what it did not spend are held for you by the exchange, to claim.",
+        "Trigger",
+        "At or above 68,200 USD",
+        "Minimum amount at this stop price",
+        "6.82 USD",
+        "Amount reserved",
+        "70 USD",
+        "Execution",
+        "Market order on trigger",
+        "Unfilled amount",
+        "Returned to your trading balance when claimed",
+        "5 USD",
+        "Place buy stop"
+      ],
+      "typed": [
+        [
+          "amount",
+          "70"
+        ]
+      ]
+    },
+    {
+      "asked": {
+        "amount": "",
+        "kind": "borrow",
+        "lot": "",
+        "market": 7,
+        "other": 0,
+        "other_text": "",
+        "owned": 0,
+        "price": "",
+        "second": "",
+        "side": true,
+        "ticks": 0,
+        "token": 0,
+        "token_text": ""
+      },
+      "estimate": {
+        "action": "Borrow USD",
+        "amount": "0.0002",
+        "available": "5 BTC",
+        "lines": [
+          {
+            "label": "Liquidated at",
+            "text": "52,000 USD"
+          },
+          {
+            "label": "Collateral locked",
+            "text": "0.0002 BTC"
+          },
+          {
+            "label": "You receive",
+            "text": "5.148 USD"
+          },
+          {
+            "label": "Amount owed",
+            "text": "5.2 USD"
+          },
+          {
+            "label": "Credit maturity",
+            "text": "2026-11-18"
+          }
+        ],
+        "problem": ""
+      },
+      "form": {
+        "draft": {
+          "amount": "",
+          "kind": "borrow",
+          "lot": "",
+          "market": 7,
+          "other": 0,
+          "other_text": "",
+          "owned": 0,
+          "price": "",
+          "second": "",
+          "side": true,
+          "ticks": 0,
+          "token": 0,
+          "token_text": ""
+        },
+        "fields": [
+          {
+            "label": "Liquidation price",
+            "name": "price",
+            "placeholder": "0.00",
+            "unit": "USD",
+            "value": "52000"
+          },
+          {
+            "label": "Collateral amount",
+            "name": "amount",
+            "placeholder": "",
+            "unit": "BTC",
+            "value": "0.0002"
+          }
+        ],
+        "kind": "borrow",
+        "kinds": [],
+        "note": "Collateral remains reserved until repayment or liquidation. The financing charge is included in the amount owed.",
+        "parts": [
+          25,
+          50,
+          75,
+          100
+        ],
+        "problem": "",
+        "sides": [
+          "Long BTC",
+          "Short BTC"
+        ],
+        "title": "Open a margin loan · BTC/USD"
+      },
+      "name": "a long at its defaults: 80% of the relay, one unit of collateral",
+      "says": [
+        "Open a margin loan · BTC/USD",
+        "Long BTC",
+        "Short BTC",
+        "Liquidation price",
+        "52000",
+        "USD",
+        "Collateral amount",
+        "0.0002",
+        "BTC",
+        "25%",
+        "50%",
+        "75%",
+        "100%",
+        "Collateral remains reserved until repayment or liquidation. The financing charge is included in the amount owed.",
+        "Liquidated at",
+        "52,000 USD",
+        "Collateral locked",
+        "0.0002 BTC",
+        "You receive",
+        "5.148 USD",
+        "Amount owed",
+        "5.2 USD",
+        "Credit maturity",
+        "2026-11-18",
+        "5 BTC",
+        "Borrow USD"
+      ],
+      "typed": []
+    },
+    {
+      "asked": {
+        "amount": "",
+        "kind": "borrow",
+        "lot": "",
+        "market": 7,
+        "other": 0,
+        "other_text": "",
+        "owned": 0,
+        "price": "",
+        "second": "",
+        "side": false,
+        "ticks": 0,
+        "token": 0,
+        "token_text": ""
+      },
+      "estimate": {
+        "action": "Borrow BTC",
+        "amount": "15.6",
+        "available": "5 USD",
+        "lines": [
+          {
+            "label": "Liquidated at",
+            "text": "78,000 USD"
+          },
+          {
+            "label": "Collateral locked",
+            "text": "15.6 USD"
+          },
+          {
+            "label": "You receive",
+            "text": "0.000099 BTC"
+          },
+          {
+            "label": "Amount owed",
+            "text": "0.0001 BTC"
+          },
+          {
+            "label": "Credit maturity",
+            "text": "2026-11-18"
+          }
+        ],
+        "problem": ""
+      },
+      "form": {
+        "draft": {
+          "amount": "",
+          "kind": "borrow",
+          "lot": "",
+          "market": 7,
+          "other": 0,
+          "other_text": "",
+          "owned": 0,
+          "price": "",
+          "second": "",
+          "side": false,
+          "ticks": 0,
+          "token": 0,
+          "token_text": ""
+        },
+        "fields": [
+          {
+            "label": "Liquidation price",
+            "name": "price",
+            "placeholder": "0.00",
+            "unit": "USD",
+            "value": "78000"
+          },
+          {
+            "label": "Collateral amount",
+            "name": "amount",
+            "placeholder": "",
+            "unit": "USD",
+            "value": "15.6"
+          }
+        ],
+        "kind": "borrow",
+        "kinds": [],
+        "note": "Collateral remains reserved until repayment or liquidation. The financing charge is included in the amount owed.",
+        "parts": [
+          25,
+          50,
+          75,
+          100
+        ],
+        "problem": "",
+        "sides": [
+          "Long BTC",
+          "Short BTC"
+        ],
+        "title": "Open a margin loan · BTC/USD"
+      },
+      "name": "a short at its defaults: 120%, one unit",
+      "says": [
+        "Open a margin loan · BTC/USD",
+        "Long BTC",
+        "Short BTC",
+        "Liquidation price",
+        "78000",
+        "USD",
+        "Collateral amount",
+        "15.6",
+        "USD",
+        "25%",
+        "50%",
+        "75%",
+        "100%",
+        "Collateral remains reserved until repayment or liquidation. The financing charge is included in the amount owed.",
+        "Liquidated at",
+        "78,000 USD",
+        "Collateral locked",
+        "15.6 USD",
+        "You receive",
+        "0.000099 BTC",
+        "Amount owed",
+        "0.0001 BTC",
+        "Credit maturity",
+        "2026-11-18",
+        "5 USD",
+        "Borrow BTC"
+      ],
+      "typed": []
+    },
+    {
+      "asked": {
+        "amount": "",
+        "kind": "borrow",
+        "lot": "",
+        "market": 7,
+        "other": 0,
+        "other_text": "",
+        "owned": 0,
+        "price": "",
+        "second": "",
+        "side": true,
+        "ticks": 0,
+        "token": 0,
+        "token_text": ""
+      },
+      "estimate": {
+        "action": "Borrow USD",
+        "amount": "",
+        "available": "5 BTC",
+        "lines": [],
+        "problem": "This book is spot only: margin and lending need a market made of tokens nobody can recall or change."
+      },
+      "form": {
+        "draft": {
+          "amount": "",
+          "kind": "borrow",
+          "lot": "",
+          "market": 7,
+          "other": 0,
+          "other_text": "",
+          "owned": 0,
+          "price": "",
+          "second": "",
+          "side": true,
+          "ticks": 0,
+          "token": 0,
+          "token_text": ""
+        },
+        "fields": [
+          {
+            "label": "Liquidation price",
+            "name": "price",
+            "placeholder": "0.00",
+            "unit": "USD",
+            "value": "52000"
+          },
+          {
+            "label": "Collateral amount",
+            "name": "amount",
+            "placeholder": "",
+            "unit": "BTC",
+            "value": "0.0002"
+          }
+        ],
+        "kind": "borrow",
+        "kinds": [],
+        "note": "Collateral remains reserved until repayment or liquidation. The financing charge is included in the amount owed.",
+        "parts": [
+          25,
+          50,
+          75,
+          100
+        ],
+        "problem": "This book is spot only: margin and lending need a market made of tokens nobody can recall or change.",
+        "sides": [
+          "Long BTC",
+          "Short BTC"
+        ],
+        "title": "Open a margin loan · BTC/USD"
+      },
+      "name": "a margin loan in a spot-only market",
+      "says": [
+        "Open a margin loan · BTC/USD",
+        "This book is spot only: margin and lending need a market made of tokens nobody can recall or change."
+      ],
+      "typed": []
+    },
+    {
+      "asked": {
+        "amount": "",
+        "kind": "repay",
+        "lot": "",
+        "market": 7,
+        "other": 0,
+        "other_text": "",
+        "owned": 2,
+        "price": "",
+        "second": "",
+        "side": true,
+        "ticks": 500,
+        "token": 0,
+        "token_text": ""
+      },
+      "estimate": {
+        "action": "Repay and release collateral",
+        "amount": "10",
+        "available": "5 USD",
+        "lines": [
+          {
+            "label": "You repay",
+            "text": "10 USD"
+          },
+          {
+            "label": "Collateral released",
+            "text": "0.0004 BTC"
+          }
+        ],
+        "problem": ""
+      },
+      "form": {
+        "draft": {
+          "amount": "",
+          "kind": "repay",
+          "lot": "",
+          "market": 7,
+          "other": 0,
+          "other_text": "",
+          "owned": 2,
+          "price": "",
+          "second": "",
+          "side": true,
+          "ticks": 500,
+          "token": 0,
+          "token_text": ""
+        },
+        "fields": [
+          {
+            "label": "Amount to repay",
+            "name": "amount",
+            "placeholder": "all of it",
+            "unit": "USD",
+            "value": "10"
+          }
+        ],
+        "kind": "repay",
+        "kinds": [],
+        "note": "Repay the amount owed and release collateral. The financing charge is included.",
+        "parts": [],
+        "problem": "",
+        "sides": [],
+        "title": "Repay a margin loan · BTC/USD"
+      },
+      "name": "a repayment of a long of 2 units: all of it written out",
+      "says": [
+        "Repay a margin loan · BTC/USD",
+        "Amount to repay",
+        "10",
+        "USD",
+        "Repay the amount owed and release collateral. The financing charge is included.",
+        "You repay",
+        "10 USD",
+        "Collateral released",
+        "0.0004 BTC",
+        "5 USD",
+        "Repay and release collateral"
+      ],
+      "typed": []
+    },
+    {
+      "asked": {
+        "amount": "",
+        "kind": "lend",
+        "lot": "",
+        "market": 7,
+        "other": 0,
+        "other_text": "",
+        "owned": 0,
+        "price": "",
+        "second": "",
+        "side": true,
+        "ticks": 0,
+        "token": 0,
+        "token_text": ""
+      },
+      "estimate": {
+        "action": "Supply to lending vault",
+        "amount": "2.5",
+        "available": "5 BTC",
+        "lines": [
+          {
+            "label": "You lend",
+            "text": "2.5 BTC"
+          },
+          {
+            "label": "To",
+            "text": "the BTC lending vault of BTC/USD"
+          }
+        ],
+        "problem": ""
+      },
+      "form": {
+        "draft": {
+          "amount": "",
+          "kind": "lend",
+          "lot": "",
+          "market": 7,
+          "other": 0,
+          "other_text": "",
+          "owned": 0,
+          "price": "",
+          "second": "",
+          "side": true,
+          "ticks": 0,
+          "token": 0,
+          "token_text": ""
+        },
+        "fields": [
+          {
+            "label": "Amount to lend",
+            "name": "amount",
+            "placeholder": "0.00",
+            "unit": "BTC",
+            "value": ""
+          }
+        ],
+        "kind": "lend",
+        "kinds": [],
+        "note": "Your lending position includes available cash and outstanding loans. Withdrawals use available cash; lent funds become available when loans are repaid.",
+        "parts": [
+          25,
+          50,
+          75,
+          100
+        ],
+        "problem": "",
+        "sides": [
+          "BTC vault",
+          "USD vault"
+        ],
+        "title": "Lend to a vault · BTC/USD"
+      },
+      "name": "lending to the base vault",
+      "says": [
+        "Lend to a vault · BTC/USD",
+        "BTC vault",
+        "USD vault",
+        "Amount to lend",
+        "BTC",
+        "25%",
+        "50%",
+        "75%",
+        "100%",
+        "Your lending position includes available cash and outstanding loans. Withdrawals use available cash; lent funds become available when loans are repaid.",
+        "You lend",
+        "2.5 BTC",
+        "To",
+        "the BTC lending vault of BTC/USD",
+        "5 BTC",
+        "Supply to lending vault"
+      ],
+      "typed": [
+        [
+          "amount",
+          "50%"
+        ]
+      ]
+    },
+    {
+      "asked": {
+        "amount": "",
+        "kind": "lend",
+        "lot": "",
+        "market": 7,
+        "other": 0,
+        "other_text": "",
+        "owned": 0,
+        "price": "",
+        "second": "",
+        "side": false,
+        "ticks": 0,
+        "token": 0,
+        "token_text": ""
+      },
+      "estimate": {
+        "action": "Supply to lending vault",
+        "amount": "1000",
+        "available": "5 USD",
+        "lines": [
+          {
+            "label": "You lend",
+            "text": "1,000 USD"
+          },
+          {
+            "label": "To",
+            "text": "the USD lending vault of BTC/USD"
+          }
+        ],
+        "problem": ""
+      },
+      "form": {
+        "draft": {
+          "amount": "",
+          "kind": "lend",
+          "lot": "",
+          "market": 7,
+          "other": 0,
+          "other_text": "",
+          "owned": 0,
+          "price": "",
+          "second": "",
+          "side": false,
+          "ticks": 0,
+          "token": 0,
+          "token_text": ""
+        },
+        "fields": [
+          {
+            "label": "Amount to lend",
+            "name": "amount",
+            "placeholder": "0.00",
+            "unit": "USD",
+            "value": ""
+          }
+        ],
+        "kind": "lend",
+        "kinds": [],
+        "note": "Your lending position includes available cash and outstanding loans. Withdrawals use available cash; lent funds become available when loans are repaid.",
+        "parts": [
+          25,
+          50,
+          75,
+          100
+        ],
+        "problem": "",
+        "sides": [
+          "BTC vault",
+          "USD vault"
+        ],
+        "title": "Lend to a vault · BTC/USD"
+      },
+      "name": "lending to the quote vault",
+      "says": [
+        "Lend to a vault · BTC/USD",
+        "BTC vault",
+        "USD vault",
+        "Amount to lend",
+        "USD",
+        "25%",
+        "50%",
+        "75%",
+        "100%",
+        "Your lending position includes available cash and outstanding loans. Withdrawals use available cash; lent funds become available when loans are repaid.",
+        "You lend",
+        "1,000 USD",
+        "To",
+        "the USD lending vault of BTC/USD",
+        "5 USD",
+        "Supply to lending vault"
+      ],
+      "typed": [
+        [
+          "amount",
+          "1,000"
+        ]
+      ]
+    },
+    {
+      "asked": {
+        "amount": "",
+        "kind": "unlend",
+        "lot": "",
+        "market": 7,
+        "other": 0,
+        "other_text": "",
+        "owned": 100,
+        "price": "",
+        "second": "",
+        "side": false,
+        "ticks": 0,
+        "token": 0,
+        "token_text": ""
+      },
+      "estimate": {
+        "action": "Withdraw from lending vault",
+        "amount": "0.02",
+        "available": "",
+        "lines": [
+          {
+            "label": "You receive",
+            "text": "0.02 USD"
+          },
+          {
+            "label": "From",
+            "text": "the USD lending vault's cash"
+          }
+        ],
+        "problem": ""
+      },
+      "form": {
+        "draft": {
+          "amount": "",
+          "kind": "unlend",
+          "lot": "",
+          "market": 7,
+          "other": 0,
+          "other_text": "",
+          "owned": 100,
+          "price": "",
+          "second": "",
+          "side": false,
+          "ticks": 0,
+          "token": 0,
+          "token_text": ""
+        },
+        "fields": [
+          {
+            "label": "Amount to withdraw",
+            "name": "amount",
+            "placeholder": "all of it",
+            "unit": "USD",
+            "value": "0.02"
+          }
+        ],
+        "kind": "unlend",
+        "kinds": [],
+        "note": "Withdrawals use available cash. Funds lent to borrowers become available when loans are repaid.",
+        "parts": [],
+        "problem": "",
+        "sides": [],
+        "title": "Withdraw USD from its lending vault · BTC/USD"
+      },
+      "name": "lending taken back: all of it written out",
+      "says": [
+        "Withdraw USD from its lending vault · BTC/USD",
+        "Amount to withdraw",
+        "0.02",
+        "USD",
+        "Withdrawals use available cash. Funds lent to borrowers become available when loans are repaid.",
+        "You receive",
+        "0.02 USD",
+        "From",
+        "the USD lending vault's cash",
+        "Withdraw from lending vault"
+      ],
+      "typed": []
+    },
+    {
+      "asked": {
+        "amount": "",
+        "kind": "add_liquidity",
+        "lot": "",
+        "market": 7,
+        "other": 0,
+        "other_text": "",
+        "owned": 0,
+        "price": "",
+        "second": "",
+        "side": false,
+        "ticks": 0,
+        "token": 0,
+        "token_text": ""
+      },
+      "estimate": {
+        "action": "Add liquidity",
+        "amount": "0.5",
+        "available": "5 BTC",
+        "lines": [
+          {
+            "label": "Required base",
+            "text": "0.5 BTC"
+          },
+          {
+            "label": "Required quote",
+            "text": "32,500 USD"
+          }
+        ],
+        "problem": ""
+      },
+      "form": {
+        "draft": {
+          "amount": "",
+          "kind": "add_liquidity",
+          "lot": "",
+          "market": 7,
+          "other": 0,
+          "other_text": "",
+          "owned": 0,
+          "price": "",
+          "second": "",
+          "side": false,
+          "ticks": 0,
+          "token": 0,
+          "token_text": ""
+        },
+        "fields": [
+          {
+            "label": "Amount to add",
+            "name": "amount",
+            "placeholder": "0.01",
+            "unit": "BTC",
+            "value": ""
+          }
+        ],
+        "kind": "add_liquidity",
+        "kinds": [],
+        "note": "Both tokens are supplied in the relay's proportion: you give the base amount, and the quote amount it requires is shown.",
+        "parts": [
+          25,
+          50,
+          75,
+          100
+        ],
+        "problem": "",
+        "sides": [],
+        "title": "Add liquidity to the relay · BTC/USD"
+      },
+      "name": "liquidity added",
+      "says": [
+        "Add liquidity to the relay · BTC/USD",
+        "Amount to add",
+        "BTC",
+        "25%",
+        "50%",
+        "75%",
+        "100%",
+        "Both tokens are supplied in the relay's proportion: you give the base amount, and the quote amount it requires is shown.",
+        "Required base",
+        "0.5 BTC",
+        "Required quote",
+        "32,500 USD",
+        "5 BTC",
+        "Add liquidity"
+      ],
+      "typed": [
+        [
+          "amount",
+          "0.5"
+        ]
+      ]
+    },
+    {
+      "asked": {
+        "amount": "",
+        "kind": "remove_liquidity",
+        "lot": "",
+        "market": 7,
+        "other": 0,
+        "other_text": "",
+        "owned": 500000,
+        "price": "",
+        "second": "",
+        "side": false,
+        "ticks": 0,
+        "token": 0,
+        "token_text": ""
+      },
+      "estimate": {
+        "action": "Remove liquidity",
+        "amount": "50",
+        "available": "",
+        "lines": [
+          {
+            "label": "You receive",
+            "text": "0.5 BTC"
+          },
+          {
+            "label": "Plus",
+            "text": "32,500 USD"
+          }
+        ],
+        "problem": ""
+      },
+      "form": {
+        "draft": {
+          "amount": "",
+          "kind": "remove_liquidity",
+          "lot": "",
+          "market": 7,
+          "other": 0,
+          "other_text": "",
+          "owned": 500000,
+          "price": "",
+          "second": "",
+          "side": false,
+          "ticks": 0,
+          "token": 0,
+          "token_text": ""
+        },
+        "fields": [
+          {
+            "label": "Portion to remove",
+            "name": "amount",
+            "placeholder": "",
+            "unit": "%",
+            "value": "100"
+          }
+        ],
+        "kind": "remove_liquidity",
+        "kinds": [],
+        "note": "Choose the portion of your supplied liquidity to remove. Outstanding loans must remain fully backed.",
+        "parts": [],
+        "problem": "",
+        "sides": [],
+        "title": "Remove liquidity from the relay · BTC/USD"
+      },
+      "name": "half of the liquidity removed",
+      "says": [
+        "Remove liquidity from the relay · BTC/USD",
+        "Portion to remove",
+        "100",
+        "%",
+        "Choose the portion of your supplied liquidity to remove. Outstanding loans must remain fully backed.",
+        "You receive",
+        "0.5 BTC",
+        "Plus",
+        "32,500 USD",
+        "Remove liquidity"
+      ],
+      "typed": [
+        [
+          "amount",
+          "50"
+        ]
+      ]
+    },
+    {
+      "asked": {
+        "amount": "",
+        "kind": "create_market",
+        "lot": "",
+        "market": 7,
+        "other": 0,
+        "other_text": "",
+        "owned": 0,
+        "price": "",
+        "second": "",
+        "side": false,
+        "ticks": 0,
+        "token": 0,
+        "token_text": ""
+      },
+      "estimate": {
+        "action": "Create market",
+        "amount": "1",
+        "available": "",
+        "lines": [
+          {
+            "label": "Market",
+            "text": "BTC/USD"
+          },
+          {
+            "label": "Opening price",
+            "text": "65,000 USD"
+          },
+          {
+            "label": "Smallest order",
+            "text": "0.0001 BTC"
+          },
+          {
+            "label": "Price step",
+            "text": "100 USD"
+          },
+          {
+            "label": "Funded from",
+            "text": "your trading balances of the two tokens"
+          }
+        ],
+        "problem": ""
+      },
+      "form": {
+        "draft": {
+          "amount": "",
+          "kind": "create_market",
+          "lot": "",
+          "market": 7,
+          "other": 0,
+          "other_text": "",
+          "owned": 0,
+          "price": "",
+          "second": "",
+          "side": false,
+          "ticks": 0,
+          "token": 0,
+          "token_text": ""
+        },
+        "fields": [
+          {
+            "label": "Base token number",
+            "name": "token",
+            "placeholder": "a token's number",
+            "unit": "",
+            "value": "2"
+          },
+          {
+            "label": "Quote token number",
+            "name": "other",
+            "placeholder": "a token's number",
+            "unit": "",
+            "value": "3"
+          },
+          {
+            "label": "Base reserve",
+            "name": "amount",
+            "placeholder": "1.0",
+            "unit": "BTC",
+            "value": ""
+          },
+          {
+            "label": "Quote reserve",
+            "name": "second",
+            "placeholder": "100.0",
+            "unit": "USD",
+            "value": ""
+          },
+          {
+            "label": "Smallest order (base)",
+            "name": "lot",
+            "placeholder": "",
+            "unit": "",
+            "value": "0.0001"
+          },
+          {
+            "label": "Price step (quote)",
+            "name": "price",
+            "placeholder": "",
+            "unit": "",
+            "value": "100"
+          }
+        ],
+        "kind": "create_market",
+        "kinds": [],
+        "note": "Choose two tokens and supply the initial buy and sell liquidity from your trading balances. You set the starting price with the amounts you supply. You can create an independent market even when the same pair is already listed. Margin is available when the tokens are eligible.",
+        "parts": [],
+        "problem": "",
+        "sides": [],
+        "title": "Create a new market"
+      },
+      "name": "a new market, from the open one's tokens and rules",
+      "says": [
+        "Create a new market",
+        "Base token number",
+        "2",
+        "Quote token number",
+        "3",
+        "Base reserve",
+        "BTC",
+        "Quote reserve",
+        "USD",
+        "Smallest order (base)",
+        "0.0001",
+        "Price step (quote)",
+        "100",
+        "Choose two tokens and supply the initial buy and sell liquidity from your trading balances. You set the starting price with the amounts you supply. You can create an independent market even when the same pair is already listed. Margin is available when the tokens are eligible.",
+        "Market",
+        "BTC/USD",
+        "Opening price",
+        "65,000 USD",
+        "Smallest order",
+        "0.0001 BTC",
+        "Price step",
+        "100 USD",
+        "Funded from",
+        "your trading balances of the two tokens",
+        "Create market"
+      ],
+      "typed": [
+        [
+          "amount",
+          "1"
+        ],
+        [
+          "second",
+          "65000"
+        ]
+      ]
+    },
+    {
+      "asked": {
+        "amount": "",
+        "kind": "deposit",
+        "lot": "",
+        "market": 7,
+        "other": 0,
+        "other_text": "",
+        "owned": 0,
+        "price": "",
+        "second": "",
+        "side": false,
+        "ticks": 0,
+        "token": 0,
+        "token_text": ""
+      },
+      "estimate": {
+        "action": "Deposit",
+        "amount": "1.5",
+        "available": "",
+        "lines": [
+          {
+            "label": "You deposit",
+            "text": "1.5 USD"
+          },
+          {
+            "label": "From",
+            "text": "your wallet balance"
+          },
+          {
+            "label": "To",
+            "text": "your trading balance at the exchange"
+          },
+          {
+            "label": "Asked by",
+            "text": "your client: the transfer is the wallet's, in one transaction"
+          }
+        ],
+        "problem": ""
+      },
+      "form": {
+        "draft": {
+          "amount": "",
+          "kind": "deposit",
+          "lot": "",
+          "market": 7,
+          "other": 0,
+          "other_text": "",
+          "owned": 0,
+          "price": "",
+          "second": "",
+          "side": false,
+          "ticks": 0,
+          "token": 0,
+          "token_text": ""
+        },
+        "fields": [
+          {
+            "label": "Token number",
+            "name": "token",
+            "placeholder": "a token's number",
+            "unit": "",
+            "value": "3"
+          },
+          {
+            "label": "Amount",
+            "name": "amount",
+            "placeholder": "0.00",
+            "unit": "USD",
+            "value": ""
+          }
+        ],
+        "kind": "deposit",
+        "kinds": [],
+        "note": "Move tokens from your wallet into your trading balance: what the exchange holds for you.",
+        "parts": [],
+        "problem": "",
+        "sides": [],
+        "title": "Deposit: from your wallet to your trading balance"
+      },
+      "name": "a deposit of the open market's quote token",
+      "says": [
+        "Deposit: from your wallet to your trading balance",
+        "Token number",
+        "3",
+        "Amount",
+        "USD",
+        "Move tokens from your wallet into your trading balance: what the exchange holds for you.",
+        "You deposit",
+        "1.5 USD",
+        "From",
+        "your wallet balance",
+        "To",
+        "your trading balance at the exchange",
+        "Asked by",
+        "your client: the transfer is the wallet's, in one transaction",
+        "Deposit"
+      ],
+      "typed": [
+        [
+          "amount",
+          "1.5"
+        ]
+      ]
+    },
+    {
+      "asked": {
+        "amount": "",
+        "kind": "withdraw",
+        "lot": "",
+        "market": 7,
+        "other": 0,
+        "other_text": "",
+        "owned": 0,
+        "price": "",
+        "second": "",
+        "side": false,
+        "ticks": 0,
+        "token": 0,
+        "token_text": ""
+      },
+      "estimate": {
+        "action": "Withdraw",
+        "amount": "",
+        "available": "5 USD",
+        "lines": [],
+        "problem": "Amount has a comma that is not a thousands separator: write 1,000.5 or 1000.5."
+      },
+      "form": {
+        "draft": {
+          "amount": "",
+          "kind": "withdraw",
+          "lot": "",
+          "market": 7,
+          "other": 0,
+          "other_text": "",
+          "owned": 0,
+          "price": "",
+          "second": "",
+          "side": false,
+          "ticks": 0,
+          "token": 0,
+          "token_text": ""
+        },
+        "fields": [
+          {
+            "label": "Token number",
+            "name": "token",
+            "placeholder": "a token's number",
+            "unit": "",
+            "value": "3"
+          },
+          {
+            "label": "Amount",
+            "name": "amount",
+            "placeholder": "0.00",
+            "unit": "USD",
+            "value": ""
+          }
+        ],
+        "kind": "withdraw",
+        "kinds": [],
+        "note": "Take tokens of your trading balance back to your wallet. Funds committed to open orders or collateral are released by cancelling the order or repaying the loan.",
+        "parts": [
+          25,
+          50,
+          75,
+          100
+        ],
+        "problem": "",
+        "sides": [],
+        "title": "Withdraw: from your trading balance to your wallet"
+      },
+      "name": "a withdrawal with a comma that groups nothing",
+      "says": [
+        "Withdraw: from your trading balance to your wallet",
+        "Token number",
+        "3",
+        "Amount",
+        "USD",
+        "25%",
+        "50%",
+        "75%",
+        "100%",
+        "Take tokens of your trading balance back to your wallet. Funds committed to open orders or collateral are released by cancelling the order or repaying the loan.",
+        "Amount has a comma that is not a thousands separator: write 1,000.5 or 1000.5.",
+        "5 USD",
+        "Withdraw"
+      ],
+      "typed": [
+        [
+          "amount",
+          "1,5"
+        ]
+      ]
+    },
+    {
+      "asked": {
+        "amount": "",
+        "kind": "market",
+        "lot": "",
+        "market": 7,
+        "other": 0,
+        "other_text": "",
+        "owned": 0,
+        "price": "",
+        "second": "",
+        "side": true,
+        "ticks": 0,
+        "token": 0,
+        "token_text": ""
+      },
+      "estimate": {
+        "action": "Buy BTC",
+        "amount": "",
+        "available": "5 USD",
+        "lines": [],
+        "problem": "Amount must be a positive decimal number."
+      },
+      "form": {
+        "draft": {
+          "amount": "",
+          "kind": "market",
+          "lot": "",
+          "market": 7,
+          "other": 0,
+          "other_text": "",
+          "owned": 0,
+          "price": "",
+          "second": "",
+          "side": true,
+          "ticks": 0,
+          "token": 0,
+          "token_text": ""
+        },
+        "fields": [
+          {
+            "label": "Amount to spend",
+            "name": "amount",
+            "placeholder": "0.00",
+            "unit": "USD",
+            "value": ""
+          },
+          {
+            "label": "Slippage limit",
+            "name": "second",
+            "placeholder": "",
+            "unit": "%",
+            "value": "1.00"
+          }
+        ],
+        "kind": "market",
+        "kinds": [
+          {
+            "kind": "market",
+            "label": "Market"
+          },
+          {
+            "kind": "limit",
+            "label": "Limit"
+          },
+          {
+            "kind": "stop",
+            "label": "Stop market"
+          }
+        ],
+        "note": "Your order executes against available buy and sell liquidity. Your minimum receive amount is protected.",
+        "parts": [
+          25,
+          50,
+          75,
+          100
+        ],
+        "problem": "Sign in to trade: a ticket is sent as your account.",
+        "sides": [
+          "Buy",
+          "Sell"
+        ],
+        "title": "Place an order · BTC/USD"
+      },
+      "name": "a ticket with nobody signed in",
+      "says": [
+        "Place an order · BTC/USD",
+        "Sign in to trade: a ticket is sent as your account."
+      ],
+      "typed": []
+    }
+  ],
+  "market": {
+    "base": {
+      "id": 2,
+      "precision": 8,
+      "symbol": "BTC"
+    },
+    "base_liquidity": "2",
+    "base_lot": 10000,
+    "base_reserve_text": "2 BTC",
+    "block": 40,
+    "debt_base": 500,
+    "debt_quote": 500,
+    "funding_paused": false,
+    "id": 7,
+    "k": "260000000000000000",
+    "lending_base": 1000,
+    "lending_quote": 1000,
+    "lp_supply": 1000000,
+    "margin_enabled": true,
+    "maturity": 1795000000,
+    "maturity_text": "2026-11-18",
+    "min_size": "0.0001",
+    "mode": "Margin enabled",
+    "no_credit": "",
+    "pair": "BTC/USD",
+    "price": "65,000",
+    "price_precision": 14,
+    "price_step": "100",
+    "price_ticks": 650,
+    "quote": {
+      "id": 3,
+      "precision": 4,
+      "symbol": "USD"
+    },
+    "quote_liquidity": "130,000",
+    "quote_reserve_text": "130,000 USD",
+    "quote_tick": 100,
+    "rules_text": "Min 0.0001 BTC · price step 100 USD",
+    "spread": "200",
+    "spread_percent": "0.3076%",
+    "spread_text": "200 USD · 0.3076%",
+    "vault_base": 1500,
+    "vault_base_text": "0.000015 BTC",
+    "vault_quote": 1500,
+    "vault_quote_text": "0.15 USD",
+    "x": 200000000,
+    "y": 1300000000
+  },
+  "market_says": [
+    "BTC/USD",
+    "65,000",
+    "Margin enabled",
+    "200 USD · 0.3076%",
+    "Min 0.0001 BTC · price step 100 USD",
+    "2 BTC",
+    "130,000 USD"
+  ],
+  "rows": [
+    {
+      "list": "orders",
+      "name": "an open bid",
+      "row": {
+        "bid": true,
+        "market": 7,
+        "pair": "BTC/USD",
+        "price": "64,900",
+        "price_ticks": 649,
+        "proceeds": "",
+        "remaining": "0.0003 BTC",
+        "reserved": 194700,
+        "reserved_token": 3,
+        "shown": {
+          "actions": [
+            {
+              "draft": {
+                "amount": "",
+                "kind": "cancel",
+                "lot": "",
+                "market": 7,
+                "other": 0,
+                "other_text": "",
+                "owned": 0,
+                "price": "",
+                "second": "",
+                "side": true,
+                "ticks": 649,
+                "token": 0,
+                "token_text": ""
+              },
+              "form": false,
+              "label": "Cancel",
+              "primary": false
+            },
+            {
+              "draft": {
+                "amount": "",
+                "kind": "settle",
+                "lot": "",
+                "market": 7,
+                "other": 0,
+                "other_text": "",
+                "owned": 0,
+                "price": "",
+                "second": "",
+                "side": true,
+                "ticks": 649,
+                "token": 0,
+                "token_text": ""
+              },
+              "form": false,
+              "label": "Receive proceeds",
+              "primary": false
+            }
+          ],
+          "amount": "0.0003 BTC remaining",
+          "detail": "Limit",
+          "status": "Open",
+          "what": "Buy BTC"
+        },
+        "status": "open"
+      },
+      "says": [
+        "Buy BTC",
+        "Limit",
+        "0.0003 BTC remaining",
+        "Open",
+        "Cancel",
+        "Receive proceeds"
+      ]
+    },
+    {
+      "list": "orders",
+      "name": "a partly filled ask",
+      "row": {
+        "bid": false,
+        "market": 7,
+        "pair": "BTC/USD",
+        "price": "65,100",
+        "price_ticks": 651,
+        "proceeds": "651 USD",
+        "remaining": "0.0002 BTC",
+        "reserved": 20000,
+        "reserved_token": 2,
+        "shown": {
+          "actions": [
+            {
+              "draft": {
+                "amount": "",
+                "kind": "cancel",
+                "lot": "",
+                "market": 7,
+                "other": 0,
+                "other_text": "",
+                "owned": 0,
+                "price": "",
+                "second": "",
+                "side": false,
+                "ticks": 651,
+                "token": 0,
+                "token_text": ""
+              },
+              "form": false,
+              "label": "Cancel",
+              "primary": false
+            },
+            {
+              "draft": {
+                "amount": "",
+                "kind": "settle",
+                "lot": "",
+                "market": 7,
+                "other": 0,
+                "other_text": "",
+                "owned": 0,
+                "price": "",
+                "second": "",
+                "side": false,
+                "ticks": 651,
+                "token": 0,
+                "token_text": ""
+              },
+              "form": false,
+              "label": "Receive proceeds",
+              "primary": false
+            }
+          ],
+          "amount": "0.0002 BTC remaining · earned 651 USD",
+          "detail": "Limit",
+          "status": "Open",
+          "what": "Sell BTC"
+        },
+        "status": "open"
+      },
+      "says": [
+        "Sell BTC",
+        "Limit",
+        "0.0002 BTC remaining · earned 651 USD",
+        "Open",
+        "Cancel",
+        "Receive proceeds"
+      ]
+    },
+    {
+      "list": "orders",
+      "name": "a filled ask: nothing to cancel",
+      "row": {
+        "bid": false,
+        "market": 7,
+        "pair": "BTC/USD",
+        "price": "65,100",
+        "price_ticks": 651,
+        "proceeds": "1,302 USD",
+        "remaining": "",
+        "reserved": 0,
+        "reserved_token": 2,
+        "shown": {
+          "actions": [
+            {
+              "draft": {
+                "amount": "",
+                "kind": "settle",
+                "lot": "",
+                "market": 7,
+                "other": 0,
+                "other_text": "",
+                "owned": 0,
+                "price": "",
+                "second": "",
+                "side": false,
+                "ticks": 651,
+                "token": 0,
+                "token_text": ""
+              },
+              "form": false,
+              "label": "Receive proceeds",
+              "primary": true
+            }
+          ],
+          "amount": "earned 1,302 USD",
+          "detail": "Limit",
+          "status": "Filled",
+          "what": "Sell BTC"
+        },
+        "status": "filled"
+      },
+      "says": [
+        "Sell BTC",
+        "Limit",
+        "earned 1,302 USD",
+        "Filled",
+        "Receive proceeds"
+      ]
+    },
+    {
+      "list": "orders",
+      "name": "a remainder",
+      "row": {
+        "bid": true,
+        "market": 7,
+        "pair": "BTC/USD",
+        "price": "64,900",
+        "price_ticks": 649,
+        "proceeds": "0.0001 BTC",
+        "remaining": "0.005 USD",
+        "reserved": 50,
+        "reserved_token": 3,
+        "shown": {
+          "actions": [
+            {
+              "draft": {
+                "amount": "",
+                "kind": "cancel",
+                "lot": "",
+                "market": 7,
+                "other": 0,
+                "other_text": "",
+                "owned": 0,
+                "price": "",
+                "second": "",
+                "side": true,
+                "ticks": 649,
+                "token": 0,
+                "token_text": ""
+              },
+              "form": false,
+              "label": "Cancel",
+              "primary": false
+            },
+            {
+              "draft": {
+                "amount": "",
+                "kind": "settle",
+                "lot": "",
+                "market": 7,
+                "other": 0,
+                "other_text": "",
+                "owned": 0,
+                "price": "",
+                "second": "",
+                "side": true,
+                "ticks": 649,
+                "token": 0,
+                "token_text": ""
+              },
+              "form": false,
+              "label": "Receive proceeds",
+              "primary": false
+            }
+          ],
+          "amount": "0.005 USD remaining · earned 0.0001 BTC",
+          "detail": "Limit",
+          "status": "Remainder",
+          "what": "Buy BTC"
+        },
+        "status": "remainder"
+      },
+      "says": [
+        "Buy BTC",
+        "Limit",
+        "0.005 USD remaining · earned 0.0001 BTC",
+        "Remainder",
+        "Cancel",
+        "Receive proceeds"
+      ]
+    },
+    {
+      "list": "stops",
+      "name": "an armed sell stop",
+      "row": {
+        "generation": 12,
+        "market": 7,
+        "pair": "BTC/USD",
+        "received": "",
+        "remaining": "0.0001 BTC",
+        "reserved": 10000,
+        "reserved_token": 2,
+        "returned": "",
+        "sell": true,
+        "shown": {
+          "actions": [
+            {
+              "draft": {
+                "amount": "",
+                "kind": "cancel_stop",
+                "lot": "",
+                "market": 7,
+                "other": 0,
+                "other_text": "",
+                "owned": 12,
+                "price": "",
+                "second": "",
+                "side": true,
+                "ticks": 600,
+                "token": 0,
+                "token_text": ""
+              },
+              "form": false,
+              "label": "Cancel",
+              "primary": false
+            }
+          ],
+          "amount": "0.0001 BTC",
+          "detail": "Stop market · at or below",
+          "status": "Armed",
+          "what": "Sell BTC"
+        },
+        "status": "armed",
+        "trigger": "60,000",
+        "trigger_ticks": 600
+      },
+      "says": [
+        "Sell BTC",
+        "Stop market · at or below",
+        "0.0001 BTC",
+        "Armed",
+        "Cancel"
+      ]
+    },
+    {
+      "list": "stops",
+      "name": "a partially filled buy stop",
+      "row": {
+        "generation": 13,
+        "market": 7,
+        "pair": "BTC/USD",
+        "received": "0.00007 BTC",
+        "remaining": "",
+        "reserved": 0,
+        "reserved_token": 3,
+        "returned": "5 USD",
+        "sell": false,
+        "shown": {
+          "actions": [
+            {
+              "draft": {
+                "amount": "",
+                "kind": "claim_stop",
+                "lot": "",
+                "market": 7,
+                "other": 0,
+                "other_text": "",
+                "owned": 13,
+                "price": "",
+                "second": "",
+                "side": false,
+                "ticks": 700,
+                "token": 0,
+                "token_text": ""
+              },
+              "form": false,
+              "label": "Return to balance",
+              "primary": true
+            }
+          ],
+          "amount": "0.00007 BTC received · 5 USD returned",
+          "detail": "Stop market · at or above",
+          "status": "Partially filled",
+          "what": "Buy BTC"
+        },
+        "status": "partially_filled",
+        "trigger": "70,000",
+        "trigger_ticks": 700
+      },
+      "says": [
+        "Buy BTC",
+        "Stop market · at or above",
+        "0.00007 BTC received · 5 USD returned",
+        "Partially filled",
+        "Return to balance"
+      ]
+    },
+    {
+      "list": "stops",
+      "name": "an unfilled stop",
+      "row": {
+        "generation": 14,
+        "market": 7,
+        "pair": "BTC/USD",
+        "received": "",
+        "remaining": "",
+        "reserved": 0,
+        "reserved_token": 2,
+        "returned": "0.0001 BTC",
+        "sell": true,
+        "shown": {
+          "actions": [
+            {
+              "draft": {
+                "amount": "",
+                "kind": "claim_stop",
+                "lot": "",
+                "market": 7,
+                "other": 0,
+                "other_text": "",
+                "owned": 14,
+                "price": "",
+                "second": "",
+                "side": true,
+                "ticks": 600,
+                "token": 0,
+                "token_text": ""
+              },
+              "form": false,
+              "label": "Return to balance",
+              "primary": true
+            }
+          ],
+          "amount": "0.0001 BTC returned",
+          "detail": "Stop market · at or below",
+          "status": "Unfilled",
+          "what": "Sell BTC"
+        },
+        "status": "unfilled",
+        "trigger": "60,000",
+        "trigger_ticks": 600
+      },
+      "says": [
+        "Sell BTC",
+        "Stop market · at or below",
+        "0.0001 BTC returned",
+        "Unfilled",
+        "Return to balance"
+      ]
+    },
+    {
+      "list": "loans",
+      "name": "an open long",
+      "row": {
+        "active": true,
+        "collateral": "0.0004 BTC",
+        "long": true,
+        "market": 7,
+        "owed": "10 USD",
+        "pair": "BTC/USD",
+        "price": "50,000",
+        "price_ticks": 500,
+        "reserved": 40000,
+        "reserved_token": 2,
+        "shown": {
+          "actions": [
+            {
+              "draft": {
+                "amount": "",
+                "kind": "repay",
+                "lot": "",
+                "market": 7,
+                "other": 0,
+                "other_text": "",
+                "owned": 2,
+                "price": "",
+                "second": "",
+                "side": true,
+                "ticks": 500,
+                "token": 0,
+                "token_text": ""
+              },
+              "form": true,
+              "label": "Repay",
+              "primary": false
+            }
+          ],
+          "amount": "10 USD owed · 0.0004 BTC pledged",
+          "detail": "Margin loan",
+          "status": "Open",
+          "what": "Long BTC"
+        },
+        "surplus": "",
+        "units": 2
+      },
+      "says": [
+        "Long BTC",
+        "Margin loan",
+        "10 USD owed · 0.0004 BTC pledged",
+        "Open",
+        "Repay"
+      ]
+    },
+    {
+      "list": "loans",
+      "name": "a liquidated short with a surplus",
+      "row": {
+        "active": false,
+        "collateral": "",
+        "long": false,
+        "market": 7,
+        "owed": "",
+        "pair": "BTC/USD",
+        "price": "80,000",
+        "price_ticks": 800,
+        "reserved": 0,
+        "reserved_token": 3,
+        "shown": {
+          "actions": [
+            {
+              "draft": {
+                "amount": "",
+                "kind": "claim",
+                "lot": "",
+                "market": 7,
+                "other": 0,
+                "other_text": "",
+                "owned": 0,
+                "price": "",
+                "second": "",
+                "side": false,
+                "ticks": 800,
+                "token": 0,
+                "token_text": ""
+              },
+              "form": false,
+              "label": "Close",
+              "primary": true
+            }
+          ],
+          "amount": "0.00001234 BTC to claim",
+          "detail": "Margin loan",
+          "status": "Liquidated",
+          "what": "Short BTC"
+        },
+        "surplus": "0.00001234 BTC",
+        "units": 1
+      },
+      "says": [
+        "Short BTC",
+        "Margin loan",
+        "0.00001234 BTC to claim",
+        "Liquidated",
+        "Close"
+      ]
+    },
+    {
+      "list": "loans",
+      "name": "a liquidated loan with nothing left",
+      "row": {
+        "active": false,
+        "collateral": "",
+        "long": true,
+        "market": 7,
+        "owed": "",
+        "pair": "BTC/USD",
+        "price": "50,000",
+        "price_ticks": 500,
+        "reserved": 0,
+        "reserved_token": 2,
+        "shown": {
+          "actions": [
+            {
+              "draft": {
+                "amount": "",
+                "kind": "claim",
+                "lot": "",
+                "market": 7,
+                "other": 0,
+                "other_text": "",
+                "owned": 0,
+                "price": "",
+                "second": "",
+                "side": true,
+                "ticks": 500,
+                "token": 0,
+                "token_text": ""
+              },
+              "form": false,
+              "label": "Close",
+              "primary": true
+            }
+          ],
+          "amount": "nothing left to claim",
+          "detail": "Margin loan",
+          "status": "Liquidated",
+          "what": "Long BTC"
+        },
+        "surplus": "",
+        "units": 2
+      },
+      "says": [
+        "Long BTC",
+        "Margin loan",
+        "nothing left to claim",
+        "Liquidated",
+        "Close"
+      ]
+    },
+    {
+      "list": "lending",
+      "name": "lent to the quote vault",
+      "row": {
+        "base": false,
+        "kind": "lending",
+        "market": 7,
+        "pair": "BTC/USD",
+        "shares": 100,
+        "shown": {
+          "actions": [
+            {
+              "draft": {
+                "amount": "",
+                "kind": "unlend",
+                "lot": "",
+                "market": 7,
+                "other": 0,
+                "other_text": "",
+                "owned": 100,
+                "price": "",
+                "second": "",
+                "side": false,
+                "ticks": 0,
+                "token": 0,
+                "token_text": ""
+              },
+              "form": true,
+              "label": "Withdraw",
+              "primary": false
+            }
+          ],
+          "amount": "0.02 USD",
+          "detail": "",
+          "status": "",
+          "what": "USD lending"
+        },
+        "worth": "0.02 USD"
+      },
+      "says": [
+        "USD lending",
+        "0.02 USD",
+        "Withdraw"
+      ]
+    },
+    {
+      "list": "liquidity",
+      "name": "half of the relay",
+      "row": {
+        "base": false,
+        "kind": "liquidity",
+        "market": 7,
+        "pair": "BTC/USD",
+        "shares": 500000,
+        "shown": {
+          "actions": [
+            {
+              "draft": {
+                "amount": "",
+                "kind": "remove_liquidity",
+                "lot": "",
+                "market": 7,
+                "other": 0,
+                "other_text": "",
+                "owned": 500000,
+                "price": "",
+                "second": "",
+                "side": false,
+                "ticks": 0,
+                "token": 0,
+                "token_text": ""
+              },
+              "form": true,
+              "label": "Remove",
+              "primary": false
+            }
+          ],
+          "amount": "1 BTC + 65,000 USD",
+          "detail": "",
+          "status": "",
+          "what": "Market making"
+        },
+        "worth": "1 BTC + 65,000 USD"
+      },
+      "says": [
+        "Market making",
+        "1 BTC + 65,000 USD",
+        "Remove"
+      ]
+    }
+  ],
+  "said": [
+    {
+      "says": [
+        "Buy BTC: applied in block 12"
+      ],
+      "state": {
+        "action": "Buy BTC",
+        "block": 12
+      },
+      "what": "receipt"
+    },
+    {
+      "says": [
+        "Cancel order: applied (the host did not say in which block)"
+      ],
+      "state": {
+        "action": "Cancel order",
+        "block": 0
+      },
+      "what": "receipt"
+    },
+    {
+      "says": [
+        "Applied in block 7"
+      ],
+      "state": {
+        "action": "",
+        "block": 7
+      },
+      "what": "receipt"
+    },
+    {
+      "says": [
+        "Looked at 16 of your positions: 2 claimed in 1 transaction, applied in block 92. There are more to look at."
+      ],
+      "state": {
+        "claimed": 2,
+        "last": 92,
+        "looked": 16,
+        "more": true,
+        "sent": 1
+      },
+      "what": "collected"
+    },
+    {
+      "says": [
+        "Looked at 36 of your positions: 5 claimed in 2 transactions, the last applied in block 94."
+      ],
+      "state": {
+        "claimed": 5,
+        "last": 94,
+        "looked": 36,
+        "more": false,
+        "sent": 2
+      },
+      "what": "collected"
+    },
+    {
+      "says": [
+        "Looked at 4 of your positions: nothing to claim there."
+      ],
+      "state": {
+        "claimed": 0,
+        "last": 0,
+        "looked": 4,
+        "more": false,
+        "sent": 0
+      },
+      "what": "collected"
+    },
+    {
+      "says": [
+        "Head block 120 · heard 10:00:01 UTC · data at block 120"
+      ],
+      "state": {
+        "block": 120,
+        "head": 120,
+        "heard": "10:00:01",
+        "live": true,
+        "state": "fresh"
+      },
+      "what": "liveness"
+    },
+    {
+      "says": [
+        "BEHIND · data at block 110, head 120 · heard 10:00:01 UTC"
+      ],
+      "state": {
+        "block": 110,
+        "head": 120,
+        "heard": "10:00:01",
+        "live": true,
+        "state": "behind"
+      },
+      "what": "liveness"
+    },
+    {
+      "says": [
+        "STALLED · no news from the node since 10:00:01 UTC · last block heard 120 · the stream is open and silent: the chain stopped or this connection hangs (which of the two cannot be told from here)"
+      ],
+      "state": {
+        "block": 120,
+        "head": 120,
+        "heard": "10:00:01",
+        "live": true,
+        "state": "stalled"
+      },
+      "what": "liveness"
+    },
+    {
+      "says": [
+        "STALLED · no news from the node since 10:00:01 UTC · last block heard 120 · this connection's stream ended and is being asked for again"
+      ],
+      "state": {
+        "block": 120,
+        "head": 120,
+        "heard": "10:00:01",
+        "live": false,
+        "state": "stalled"
+      },
+      "what": "liveness"
+    },
+    {
+      "says": [
+        "Not following the chain (no market is open, or nobody is signed in)"
+      ],
+      "state": {
+        "block": 0,
+        "head": 0,
+        "heard": "10:00:01",
+        "live": false,
+        "state": "off"
+      },
+      "what": "liveness"
+    }
+  ]
+}

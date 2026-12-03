@@ -98,6 +98,15 @@ pub struct Market {
     pub vault_base_text: String,
     pub vault_quote_text: String,
     pub maturity_text: String,
+    /// The spread as a view shows it: `0.02 USD · 0.03%`, or `—`.
+    pub spread_text: String,
+    /// `Min 0.0001 BTC · price step 0.01 USD`.
+    pub rules_text: String,
+    /// The relay's reserves, each with its token.
+    pub base_reserve_text: String,
+    pub quote_reserve_text: String,
+    /// Why the market takes no new margin loan or lending; empty: it does.
+    pub no_credit: String,
 }
 
 /// One price of one side of a book: what all its makers offer together.
@@ -125,7 +134,7 @@ pub struct Trade {
     /// What it averaged: quote per base.
     pub price: String,
     pub size: String,
-    /// `HH:MM:SS` (UTC) of its block; empty where the node no longer says.
+    /// `HH:MM:SS` (UTC) of its block; `#<id>` where the node no longer says.
     pub time: String,
     /// `trade`, `liquidation` or `stop`.
     pub kind: String,
@@ -154,6 +163,40 @@ pub struct Candle {
     pub gap: bool,
     /// Its start as people read it (UTC).
     pub label: String,
+    /// The other three prices as prices (as `close_text` is).
+    pub open_text: String,
+    pub high_text: String,
+    pub low_text: String,
+}
+
+
+/// One thing that can be done to a row of the user's own: what its button
+/// says and the ticket that does it. Where `form` is false the draft is
+/// complete: `place(draft)` sends it. Where it is true a figure is asked
+/// first: `form(draft)` says what to ask.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct RowAction {
+    pub label: String,
+    /// The one a view puts forward (a filled order's proceeds).
+    pub primary: bool,
+    pub form: bool,
+    pub draft: Draft,
+}
+
+/// A row of the user's own as a view shows it: every word is here, so
+/// that every view says the same of the same row.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Shown {
+    /// `Buy BTC`, `Long BTC`, `USD lending`, `Market making`.
+    pub what: String,
+    /// `Limit`, `Stop market · at or below`, `Margin loan`; may be empty.
+    pub detail: String,
+    /// The row's figures in one line: `0.5 BTC remaining · earned 10 USD`.
+    pub amount: String,
+    /// `Open`, `Filled`, `Partially filled`, `Liquidated`; may be empty.
+    pub status: String,
+    /// What can be done to it now (a filled order cannot be cancelled).
+    pub actions: Vec<RowAction>,
 }
 
 /// The user's limit order at one price.
@@ -174,6 +217,7 @@ pub struct Order {
     /// `reserved_token` (0 units: nothing).
     pub reserved: u64,
     pub reserved_token: u32,
+    pub shown: Shown,
 }
 
 /// The user's stop order.
@@ -197,6 +241,7 @@ pub struct Stop {
     /// `reserved_token` (0 units: nothing).
     pub reserved: u64,
     pub reserved_token: u32,
+    pub shown: Shown,
 }
 
 /// The user's units of a loan.
@@ -219,6 +264,7 @@ pub struct Loan {
     /// `reserved_token` (0 units: nothing).
     pub reserved: u64,
     pub reserved_token: u32,
+    pub shown: Shown,
 }
 
 /// What the user lent to one of a market's two vaults, or supplied to
@@ -233,6 +279,7 @@ pub struct Share {
     pub shares: u64,
     /// What the shares are worth now, with tokens.
     pub worth: String,
+    pub shown: Shown,
 }
 
 /// What a view asks first, answered by one read: the first page of the
@@ -268,6 +315,7 @@ pub struct Summary {
 pub struct Funds {
     pub token: Token,
     pub held: u64,
+    /// With its token; `0 USD` for nothing.
     pub held_text: String,
     /// The block this is as of.
     pub block: u32,
@@ -279,6 +327,9 @@ pub struct Receipt {
     pub id: String,
     /// 0 where the node did not say.
     pub block: u32,
+    /// What a view says of it: `Buy BTC · applied in block 12` (what was
+    /// done, where a ticket was placed).
+    pub text: String,
 }
 
 /// What one call of `settle_all` did.
@@ -292,6 +343,9 @@ pub struct Settled {
     pub next: String,
     /// The transaction, if anything was claimed.
     pub receipt: Option<Receipt>,
+    /// What a view says of the collecting so far (this call and the ones
+    /// it continued, where `cursor` was the `next` of the call before).
+    pub text: String,
 }
 
 /// What the user's open orders, armed stops and loans' collateral in one
@@ -330,6 +384,10 @@ pub struct WalletBalance {
 /// | `remove_liquidity` | | | percent of `owned` shares | |
 /// | `create_market` | | the price step | the base reserve | the quote reserve (`token`, `other`: base and quote; `lot`: the smallest order) |
 /// | `deposit`, `withdraw` | | | of `token` | |
+/// | `cancel`, `settle` | a bid | the order's (`ticks`) | | |
+/// | `cancel_stop`, `claim_stop` | | | | (`owned`: the stop's generation) |
+/// | `claim` | long | the loan's (`ticks`) | | |
+/// | `liquidate`, `process`, `renew` | | | | |
 ///
 /// An amount may be a percentage of what is available (`50%`), where the
 /// plugin holds what is available.
@@ -348,6 +406,9 @@ pub struct Draft {
     pub token: u32,
     pub other: u32,
     pub lot: String,
+    /// `token` and `other` as typed, read where the number is 0.
+    pub token_text: String,
+    pub other_text: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -371,6 +432,53 @@ pub struct Estimate {
     pub amount: String,
     /// What the ticket's button says.
     pub action: String,
+}
+
+
+/// One thing a ticket asks for.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Field {
+    /// The member of `Draft` what is typed goes to: `price`, `amount`,
+    /// `second`, `lot`, `token` (`token_text`) or `other` (`other_text`).
+    pub name: String,
+    pub label: String,
+    /// The token or sign after the figure; may be empty.
+    pub unit: String,
+    /// What it opens with: a default a person can change.
+    pub value: String,
+    /// What an empty field stands for (`all of it`); may be empty.
+    pub placeholder: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Choice {
+    pub kind: String,
+    pub label: String,
+}
+
+/// A ticket as a view lays it out: every view asks the same things in the
+/// same words, with the same defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Form {
+    pub kind: String,
+    pub title: String,
+    /// The two sides, where the ticket has sides: the first is `side` true.
+    pub sides: Vec<String>,
+    /// The kinds that can be chosen among in place (market, limit, stop).
+    pub kinds: Vec<Choice>,
+    pub fields: Vec<Field>,
+    /// The parts of what is available that can be asked for: a view asks
+    /// `estimate` with the amount `50%` and writes its `amount` in the field.
+    pub parts: Vec<u32>,
+    /// What the ticket is, in a sentence or two.
+    pub note: String,
+    /// Why this ticket cannot be filled in at all (nobody is signed in,
+    /// the market takes no credit); empty: it can. A view shows it in
+    /// place of the fields.
+    pub problem: String,
+    /// The draft the fields are typed into: what was asked, completed
+    /// (`ticks` where a row or a level gave the price).
+    pub draft: Draft,
 }
 
 /// One row of the user's history at the exchange: one thing they did
@@ -409,6 +517,21 @@ pub struct HistoryRow {
     pub when: String,
     /// 0 where the node no longer says.
     pub block: u32,
+}
+
+/// A transaction the signed-in user sent through this plugin on this
+/// device, as a view lists it. Kept by the host (the plugin's own
+/// persistent table), not by any view.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Sent {
+    /// What was said of it when it was applied: `Buy BTC: applied in block 12`.
+    pub text: String,
+    /// The transaction's id.
+    pub id: String,
+    /// When this device was told it was applied: milliseconds since
+    /// 1970, and `YYYY-MM-DD HH:MM:SS` (UTC).
+    pub time: u64,
+    pub when: String,
 }
 
 /// One of the escrow types the exchange holds funds under in the token
@@ -453,6 +576,10 @@ pub struct Liveness {
     pub stall_ms: u64,
     /// How many blocks behind the head is `behind`.
     pub behind_blocks: u32,
+    /// The line a view shows, as of this answer: `Head block 12 · heard
+    /// 10:00:01 UTC · data at block 12`. It says WHEN, and does not
+    /// count: a view with a clock may add how long ago that is.
+    pub text: String,
 }
 
 interface! {
@@ -495,6 +622,13 @@ interface! {
         fn candles(market: u64, interval: u32, page: Page) -> Connection<Candle>;
         /// A token's details by its number.
         fn token(id: u32) -> Option<Token>;
+        /// A market's details by its number as it was typed (it is not
+        /// opened). Fails, in words, where that is not a market's number
+        /// or there is no such market.
+        fn market_typed(market: String) -> Market;
+        /// A token's details by its number as it was typed. Fails, in
+        /// words, where that is not a number or there is no such token.
+        fn token_typed(id: String) -> Token;
 
         // ---- the signed-in user's own; `market` 0: every market ----
         fn orders(market: u64, page: Page) -> Connection<Order>;
@@ -551,6 +685,11 @@ interface! {
         /// Sends a ticket: the command its kind names, with the figures
         /// `estimate` showed. Fails with the estimate's problem.
         fn place(draft: Draft) -> Receipt;
+        /// How the ticket of `draft.kind` is laid out for `draft.market`
+        /// and `draft.side`: its title, sides, fields with their labels
+        /// and defaults. `draft.ticks`: the price a row or a level gave.
+        /// Nothing is asked of the node that the plugin holds.
+        fn form(draft: Draft) -> Form;
         /// Claims what the user's orders, liquidated loans and triggered
         /// stops would pay, a bounded stretch a call: it looks at up to 16
         /// of the user's rows after `cursor` (empty: from the start) and
@@ -579,6 +718,13 @@ interface! {
         /// are the user's own transfers in the wallet and are in the
         /// wallet's history: the exchange is not told of them.)
         fn history(market: u64, page: Page) -> Connection<HistoryRow>;
+        /// What the signed-in user sent through this plugin on this
+        /// device, the newest first (at most the last 100 are kept, for
+        /// every account that used the device together): tickets placed,
+        /// collectings that claimed something, a token offered. It is
+        /// the plugin's own record, kept by the host for the device: a
+        /// view keeps none. For this app's own view. Forward only.
+        fn recent(page: Page) -> Connection<Sent>;
         /// The escrow types the exchange holds funds under, named: for
         /// any caller (it says nothing of anybody).
         fn account_kinds() -> Vec<AccountKind>;

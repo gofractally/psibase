@@ -122,6 +122,11 @@ const gateRequired = () => JSON.parse(curl(`https://x-http.${root}/identity_gate
 const gateAtStart = gateRequired();
 const plugin = (method, args) => page.evaluate(async ([m, a]) => (await import("/common/common-lib.js")).clientPlugin().call(m, a), [method, args ?? {}]);
 const exchange = (sender, method, data) => ({ sender, service: "exchange", method, data });
+/** A ticket's side or kind chosen: the plugin lays the ticket out for it, and the page then marks it. */
+const choose = async (selector) => {
+    await page.click(selector);
+    await page.waitForFunction((s) => document.querySelector(s)?.classList.contains("active"), selector, { timeout: 20000 });
+};
 /** A command's toast: it must name the block the transaction was applied in. */
 const applied = async (label) => {
     const sent = Date.now();
@@ -226,7 +231,7 @@ await step("FAST PATH: exactly one frame, the host-only /host.html; no legacy bu
     const legacy = requests.filter((u) => /\/assets\/(main|supervisor|legacy-start)-/.test(u) || (/\/plugin\.wasm/.test(u) && !/client-plugin/.test(u)));
     expect(legacy.length === 0, `the legacy supervisor or a legacy plugin was loaded: ${legacy.slice(0, 3).join(" ")}`);
     const own = requests.filter((u) => new URL(u).host === `exchange.${root}`).map((u) => new URL(u).pathname);
-    const files = ["/", "/style.css", "/common/common-lib.js", "/src/app.js", "/src/amounts.js", "/src/charts.js", "/src/links.js"];
+    const files = ["/", "/style.css", "/common/common-lib.js", "/src/app.js", "/src/draw.js", "/src/charts.js", "/src/links.js"];
     const asked = own.filter((p) => !files.includes(p));
     expect(asked.length === 0, `the page itself asked its service for ${asked.join(" ")}`);
     expect((await page.evaluate(() => document.querySelector('meta[name="psibase-plugins"]')?.content)) === "host-only", "index.html does not say host-only");
@@ -268,7 +273,7 @@ const amountText = (units, precision) => {
 const throughWallet = async (way, token, amount, { accept = false } = {}) => {
     const wallet = (name) => page.locator(`[data-testid="custody-${name}"]`);
     await page.click(`[data-ticket="${way}"]`);
-    await page.selectOption("#funds-token", String(token));
+    await page.selectOption("#funds-form-token", String(token));
     await page.fill('#funds-form [name="amount"]', amount);
     const back = `${home}?market=${market}`;
     const want = `https://tokens2.${root}/${way}?custodian=exchange&kind=16&token=${token}&amount=${amount}&return=${encodeURIComponent(back)}`;
@@ -319,7 +324,7 @@ const throughWallet = async (way, token, amount, { accept = false } = {}) => {
 /** A token's trading balance, as the account dialog of the exchange's page shows it (digits only). */
 const tradingBalance = async (symbol, changedFrom) => {
     if (!(await page.evaluate(() => document.querySelector("#account-dialog").open))) await page.click("#account-button");
-    await page.waitForFunction(([s, was]) => [...document.querySelectorAll("#balances tr")].some((r) => r.children[0].textContent.includes(s) && /\d/.test(r.children[2].textContent) && r.children[2].textContent.trim() !== was), [symbol, changedFrom ?? ""], { timeout: 30000 });
+    await page.waitForFunction(([s, was]) => [...document.querySelectorAll("#balances tr")].some((r) => r.children[0].textContent.includes(s) && /[1-9]/.test(r.children[2].textContent.trim().split(" ")[0]) && r.children[2].textContent.trim() !== was), [symbol, changedFrom ?? ""], { timeout: 30000 });
     const shown = await page.evaluate((s) => [...document.querySelectorAll("#balances tr")].find((r) => r.children[0].textContent.includes(s)).children[2].textContent.trim(), symbol);
     await page.click("[data-account-close]");
     return shown;
@@ -328,7 +333,8 @@ const tradingBalance = async (symbol, changedFrom) => {
 await step("FUNDING, as a user does it: paid by another account, which WAITS in the wallet until accepted; then the Deposit ticket's link to the wallet's own /deposit page, where the wallet says what waits and where to accept it, the user accepts, comes back, deposits with the wallet's button and returns by the wallet's link; the trading balance is then read again, for both tokens", async () => {
     await page.click("#account-button");
     await until("#balances", details.quote.symbol);
-    const before = await page.evaluate(() => [...document.querySelectorAll("#balances tr")].map((r) => r.children[2].textContent).join(" "));
+    // (A balance of nothing is said, "0 #3": the figure is what stands before the token.)
+    const before = await page.evaluate(() => [...document.querySelectorAll("#balances tr")].map((r) => r.children[2].textContent.trim().split(" ")[0]).join(" "));
     expect(!/[1-9]/.test(before), `a new account already has a trading balance: ${before}`);
     const link = await page.evaluate(() => document.querySelector("#balances a")?.href ?? "");
     expect(link.startsWith(`https://tokens2.${root}/token/`), `the wallet cell links to ${link}`);
@@ -356,13 +362,13 @@ await step("FUNDING, as a user does it: paid by another account, which WAITS in 
 
 await step("SPOT, market: the estimate is the plugin's (receive and minimum), placed, a receipt names its block, and the trading balance moves by its event", async () => {
     await page.click('[data-ticket="spot"]');
-    await page.click('#spot-form [data-side="buy"]');
+    await choose('#spot-form [data-side="buy"]');
     await page.waitForFunction(() => /\d/.test(document.querySelector("#ticket-available")?.textContent ?? ""), null, { timeout: 20000 });
     const before = await text("#ticket-available");
     await page.fill('#spot-form [name="amount"]', "650");
     await estimateHas("#order-estimate", "Minimum receive");
     const estimate = await estimateOf("#order-estimate");
-    const asked = await plugin("estimate", { draft: { kind: "market", market: Number(market), side: true, price: "", ticks: 0, amount: "650", second: "1.00", owned: 0, token: 0, other: 0, lot: "" } });
+    const asked = await plugin("estimate", { draft: { kind: "market", market: Number(market), side: true, price: "", ticks: 0, amount: "650", second: "1.00", owned: 0, token: 0, other: 0, lot: "", token_text: "", other_text: "" } });
     expect(estimate.includes(asked.lines.find((l) => l.label === "Estimated receive").text), `the page shows ${estimate}`);
     await page.click('#spot-form button[type="submit"]');
     const said = await applied("Buy");
@@ -371,7 +377,7 @@ await step("SPOT, market: the estimate is the plugin's (receive and minimum), pl
 });
 
 await step("SPOT, a percent button: the plugin resolves 50% of what is available and says the amount", async () => {
-    await page.click('#spot-form [data-side="sell"]');
+    await choose('#spot-form [data-side="sell"]');
     await page.click('#spot-form [data-percent="50"]');
     await page.waitForFunction(() => /\d/.test(document.querySelector('#spot-form [name="amount"]')?.value ?? ""), null, { timeout: 20000 });
     await estimateHas("#order-estimate", "Estimated receive");
@@ -379,15 +385,15 @@ await step("SPOT, a percent button: the plugin resolves 50% of what is available
 });
 
 await step("SPOT, limit: a default price, the estimate, placed; the order's row appears by its event; cancelled, it leaves by its event", async () => {
-    await page.click('#spot-form [data-side="buy"]');
-    await page.click('#spot-form [data-type="limit"]');
+    await choose('#spot-form [data-side="buy"]');
+    await choose('#spot-form [data-type="limit"]');
     const price = await page.inputValue('#spot-form [name="price"]');
     expect(/^\d/.test(price), `no default price: "${price}"`);
     await page.fill('#spot-form [name="amount"]', "0.001");
     await estimateHas("#order-estimate", "Order value");
     const estimate = await estimateOf("#order-estimate");
     await page.click('#spot-form button[type="submit"]');
-    const said = await applied("Place limit order");
+    const said = await applied("Buy");
     await until("#orders-content", "Limit");
     expect((await text("#order-count")) === "1", `the count reads ${await text("#order-count")}`);
     const row = await page.evaluate(() => document.querySelector("#orders-content tbody tr")?.textContent ?? "");
@@ -398,10 +404,10 @@ await step("SPOT, limit: a default price, the estimate, placed; the order's row 
 });
 
 await step("SPOT, a size typed without its zero: \".1\" in the Size field gives the estimate of 0.1, and the order is placed; \"1.\" is 1; a lone point is refused in the plugin's words and the button is off", async () => {
-    await page.click('#spot-form [data-side="buy"]');
-    await page.click('#spot-form [data-type="limit"]');
+    await choose('#spot-form [data-side="buy"]');
+    await choose('#spot-form [data-type="limit"]');
     const price = await page.inputValue('#spot-form [name="price"]');
-    const draft = (amount) => ({ draft: { kind: "limit", market: Number(market), side: true, price, ticks: 0, amount, second: "", owned: 0, token: 0, other: 0, lot: "" } });
+    const draft = (amount) => ({ draft: { kind: "limit", market: Number(market), side: true, price, ticks: 0, amount, second: "", owned: 0, token: 0, other: 0, lot: "", token_text: "", other_text: "" } });
     const size = page.locator('#spot-form [name="amount"]');
     const says = (words) => page.waitForFunction((w) => document.querySelector("#order-estimate")?.textContent === w, words, { timeout: 20000 });
     // key by key, as a person does: the first key leaves a lone point in the field
@@ -417,7 +423,7 @@ await step("SPOT, a size typed without its zero: \".1\" in the Size field gives 
     expect(short.problem === "" && short.amount === "0.1" && JSON.stringify(short) === JSON.stringify(long), `the plugin reads ".1" as ${JSON.stringify(short)} and "0.1" as ${JSON.stringify(long)}`);
     expect(estimate.includes(long.lines.find((l) => l.label === "Order value").text), `the page shows ${estimate}`);
     await page.click('#spot-form button[type="submit"]');
-    const said = await applied("Place limit order");
+    const said = await applied("Buy");
     await until("#orders-content", "Limit");
     const row = await page.evaluate(() => document.querySelector("#orders-content tbody tr")?.textContent ?? "");
     const cells = await page.evaluate(() => [...(document.querySelector("#orders-content tbody tr")?.children ?? [])].map((c) => c.textContent.trim()));
@@ -443,8 +449,8 @@ await step("SPOT, a size typed without its zero: \".1\" in the Size field gives 
 });
 
 await step("SPOT, stop: the trigger is validated by the plugin, placed, its row appears by its event, cancelled from its row", async () => {
-    await page.click('#spot-form [data-side="sell"]');
-    await page.click('#spot-form [data-type="stop"]');
+    await choose('#spot-form [data-side="sell"]');
+    await choose('#spot-form [data-type="stop"]');
     const trigger = await page.inputValue('#spot-form [name="price"]');
     // A sell stop above the price is already reached: refused in the plugin's words.
     await page.fill('#spot-form [name="price"]', String(ticks() * 2n));
@@ -457,7 +463,7 @@ await step("SPOT, stop: the trigger is validated by the plugin, placed, its row 
     await page.click('#spot-form button[type="submit"]');
     const said = await applied("Place sell stop");
     await until("#orders-content", "Stop market");
-    await page.click('#orders-content [data-row-action="cancelstop"]');
+    await page.click('#orders-content [data-row-action="cancel_stop"]');
     await applied("Cancel stop order");
     await untilNot("#orders-content", "Stop market");
     return `refused: "${refused}"; at ${trigger}: ${said}`;
@@ -465,17 +471,19 @@ await step("SPOT, stop: the trigger is validated by the plugin, placed, its row 
 
 await step("EARN: lend, and the lending balance appears by its event; add liquidity with the plugin's preview, and the position appears", async () => {
     await page.click('nav [data-view="lend"]');
-    await page.selectOption("#lend-asset", "false");
+    // The quote token's vault: the second of the ticket's two sides.
+    await choose('#lend-form [data-side="sell"]');
+    await page.waitForFunction(() => document.querySelector('#lend-form [data-side="sell"]')?.classList.contains("active"), null, { timeout: 20000 });
     await page.fill('#lend-form [name="amount"]', "20000");
     await page.click('#lend-form button[type="submit"]');
-    const lent = await applied("Supply lending vault");
-    await until("#lender-positions", "Your lending balance");
+    const lent = await applied("Supply to lending vault");
+    await until("#lender-positions", "lending");
     await page.fill('#liquidity-form [name="amount"]', "0.01");
     await estimateHas("#liquidity-preview", "Required quote");
     const preview = await estimateOf("#liquidity-preview");
     await page.click('#liquidity-form button[type="submit"]');
-    await applied("Add relay liquidity");
-    await until("#relay-position", "supplied to the market maker");
+    await applied("Add liquidity");
+    await until("#relay-position", "Market making");
     return `${lent}; lending "${(await text("#lender-positions")).slice(0, 60)}"; liquidity preview ${preview}; position "${(await text("#relay-position")).slice(0, 70)}"`;
 });
 
@@ -483,13 +491,13 @@ await step("MARGIN: the loan's terms are the plugin's, it is opened, its row app
     await page.click('nav [data-view="trade"]');
     await page.click('[data-ticket="margin"]');
     await page.waitForSelector("#margin-form", { timeout: 20000 });
-    await page.click('#margin-form [data-side="buy"]');
+    await choose('#margin-form [data-side="buy"]');
     await page.waitForFunction(() => document.querySelector('#margin-form [data-side="buy"]')?.classList.contains("active"), null, { timeout: 20000 });
-    const defaults = [await page.inputValue('#margin-form [name="price"]'), await page.inputValue('#margin-form [name="collateral"]')];
+    const defaults = [await page.inputValue('#margin-form [name="price"]'), await page.inputValue('#margin-form [name="amount"]')];
     await estimateHas("#order-estimate", "Amount owed");
     const terms = await estimateOf("#order-estimate");
     await page.click('#margin-form button[type="submit"]');
-    const said = await applied("Open margin loan");
+    const said = await applied("Borrow");
     await page.click('[data-order-tab="loans"]');
     await until("#orders-content", "Long");
     expect((await text("#loan-count")) === "1", `the count reads ${await text("#loan-count")}`);
@@ -497,7 +505,7 @@ await step("MARGIN: the loan's terms are the plugin's, it is opened, its row app
     await estimateHas("#modal-estimate", "Collateral released");
     const repay = `${await page.inputValue('#repay-form [name="amount"]')} (${await estimateOf("#modal-estimate")})`;
     await page.click('#repay-form button[type="submit"]');
-    await applied("Repay margin loan");
+    await applied("Repay and release collateral");
     await until("#orders-content", "No margin positions");
     await page.click('[data-order-tab="orders"]');
     return `defaults ${defaults.join(" / ")}; ${terms}; ${said}; repaid ${repay}`;
@@ -509,9 +517,9 @@ await step("EARN, taking back: the lending balance through its dialog, and the l
     await estimateHas("#modal-estimate", "You receive");
     const back = await page.inputValue('#shares-form [name="amount"]');
     await page.click('#shares-form button[type="submit"]');
-    await applied("Withdraw lending balance");
+    await applied("Withdraw from lending vault");
     await until("#lender-positions", "You have no lending balance");
-    await page.click('#relay-position [data-row-action="remliq"]');
+    await page.click('#relay-position [data-row-action="remove_liquidity"]');
     await estimateHas("#modal-estimate", "Plus");
     await page.click('#shares-form button[type="submit"]');
     await applied("Remove liquidity");
@@ -548,8 +556,10 @@ await step("LIVE with no reload and no timer: another account's trade moves the 
         expect(await moved(30000), "the tape did not gain a print after two more executions");
     }
     await page.click('[data-book-view="orders"]');
-    // Clicking the level sets a limit ticket at its price.
+    // Clicking the level opens the ticket the plugin lays out for it: a limit order at its
+    // price, on the side that trades against it (a bid is sold to), as in the terminal.
     await page.click(`#bids .book-row[data-ticks="${rest}"]`);
+    await page.waitForFunction(() => document.querySelector('#spot-form [data-side="sell"]')?.classList.contains("active") && document.querySelector('#spot-form [data-type="limit"]')?.classList.contains("active"), null, { timeout: 20000 });
     const price = await page.inputValue('#spot-form [name="price"]');
     expect(price.replace(/,/g, "") === timesStep(rest, fresh.price_step), `the level's price in the ticket is ${price}`);
     push([exchange("maker", "cancel", { market: Number(market), bid: true, price: Number(rest) })]);
@@ -579,8 +589,8 @@ await step("THE CHART: price candles drawn from the plugin's bars (and again at 
 
 await step("WITHDRAW through the wallet's own /withdraw page: the ticket's percent button is the plugin's (of the trading balance) and its link has the wallet's shape; then 12.5 is taken back with the wallet's button, the wallet leads back, and the trading balance is lower by what the chain says", async () => {
     await page.click('[data-ticket="withdraw"]');
-    await page.selectOption("#funds-token", String(quote()));
-    await page.click('[data-funds-percent="50"]');
+    await page.selectOption("#funds-form-token", String(quote()));
+    await page.click('#funds-form [data-percent="50"]');
     await page.waitForFunction(() => /\d/.test(document.querySelector('#funds-form [name="amount"]')?.value ?? ""), null, { timeout: 20000 });
     const half = await page.inputValue('#funds-form [name="amount"]');
     const wantOut = `https://tokens2.${root}/withdraw?custodian=exchange&kind=16&token=${quote()}&amount=${half}&return=${encodeURIComponent(`${home}?market=${market}`)}`;
@@ -602,8 +612,8 @@ await step("MARKETS: the list is the plugin's connection; a new market is made f
     await page.click('nav [data-view="markets"]');
     await until("#market-list", `#${market}`);
     await page.click('#markets-view [data-open="create"]');
-    await page.fill('#create-form [name="base_amount"]', "0.01");
-    await page.fill('#create-form [name="quote_amount"]', "650");
+    await page.fill('#create-form [name="amount"]', "0.01");
+    await page.fill('#create-form [name="second"]', "650");
     await estimateHas("#modal-estimate", "Opening price");
     const estimate = await estimateOf("#modal-estimate");
     await page.click('#create-form button[type="submit"]');
@@ -618,11 +628,11 @@ await step("MARKETS: the list is the plugin's connection; a new market is made f
 
 await step("the account dialog: positions by kind (a connection), the history tab links to the wallet's history and lists this browser's receipts, permissions link to the wallet's settings", async () => {
     await page.click('[data-ticket="spot"]');
-    await page.click('#spot-form [data-type="limit"]');
+    await choose('#spot-form [data-type="limit"]');
     await page.fill('#spot-form [name="amount"]', "0.002");
     await estimateHas("#order-estimate", "Order value");
     await page.click('#spot-form button[type="submit"]');
-    await applied("Place limit order");
+    await applied("Buy");
     await until("#orders-content", "Limit");
     await page.click("#account-button");
     // Reserved: what the order keeps committed, from the plugin.
@@ -633,8 +643,12 @@ await step("the account dialog: positions by kind (a connection), the history ta
     const note = await text("#position-page-note");
     await page.click('[data-account-tab="history"]');
     const history = await page.evaluate(() => document.querySelector("#wallet-history-link").href);
+    // What was sent is the plugin's record, kept by the host: the page's own storage holds nothing.
+    await until("#recent-actions", "applied");
     const recent = await text("#recent-actions");
-    expect(history === `https://tokens2.${root}/history` && /applied/.test(recent) && recent.includes("Place limit order"), `history ${history}; recent "${recent.slice(0, 80)}"`);
+    const stored = await page.evaluate(() => Object.keys(localStorage));
+    expect(stored.length === 0, `the page keeps ${JSON.stringify(stored)} in its own localStorage`);
+    expect(history === `https://tokens2.${root}/history` && /applied/.test(recent) && recent.includes("Buy"), `history ${history}; recent "${recent.slice(0, 80)}"`);
     await page.click('[data-account-tab="security"]');
     const settings = await page.evaluate(() => document.querySelector("#wallet-settings-link").href);
     expect(settings === `https://tokens2.${root}/settings`, `settings link ${settings}`);
@@ -690,7 +704,8 @@ await step("the liveness line: the head block it heard of advances by itself, an
     const first = await read();
     await page.waitForFunction((h) => Number(document.querySelector("#liveness").dataset.head) >= h + 3, first.head, { timeout: 30000 });
     const later = await read();
-    expect(/^Head block \d+ · heard \d+ s ago \(\d\d:\d\d:\d\d UTC\) · data at block \d+$/.test(later.text), `the line reads "${later.text}"`);
+    // The line is the plugin's (it says when); how long ago is the page's display clock.
+    expect(/^Head block \d+ · heard \d\d:\d\d:\d\d UTC · data at block \d+ · \d+ s ago$/.test(later.text), `the line reads "${later.text}"`);
     return `"${first.text}" then "${later.text}"`;
 });
 
@@ -701,8 +716,8 @@ await step("collect proceeds: an explicit, bounded claim (settle_all), saying wh
 });
 
 await step("a draft is kept across the visit to the sign-in page", async () => {
-    await page.click('#spot-form [data-side="sell"]');
-    await page.click('#spot-form [data-type="limit"]');
+    await choose('#spot-form [data-side="sell"]');
+    await choose('#spot-form [data-type="limit"]');
     await page.fill('#spot-form [name="price"]', "77777");
     await page.fill('#spot-form [name="amount"]', "0.0042");
     await page.click("#account-button");
@@ -735,7 +750,7 @@ await step("STALLED: with the test chain's node paused the line says so within s
     try {
         await page.waitForFunction(() => document.querySelector("#liveness")?.dataset.state === "stalled", null, { timeout: 20000 });
         stalled = await text("#liveness");
-        expect(/^STALLED · no news from the node for \d+ s · last block heard \d+/.test(stalled), `the line reads "${stalled}"`);
+        expect(/^STALLED · no news from the node since \d\d:\d\d:\d\d UTC · last block heard \d+ · .* · \d+ s ago$/.test(stalled), `the line reads "${stalled}"`);
         const colours = await page.evaluate(() => { const p = document.createElement("i"); p.style.color = "var(--red)"; document.body.append(p); const c = getComputedStyle(p).color; p.remove(); return [getComputedStyle(document.querySelector("#liveness")).color, c]; });
         expect(colours[0] === colours[1], `the stalled line's colour is ${colours[0]}, the warning colour ${colours[1]}`);
     } finally {
