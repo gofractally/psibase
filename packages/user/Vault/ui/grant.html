@@ -1,0 +1,40 @@
+<!doctype html>
+<!--
+    Where an app's pages are given their keys in a browser that keeps this
+    origin's storage apart under each site (gofractally/psibase#2334, "keys
+    in each app's partition"): the vault's own page, reached on the way into
+    an app, which names the app and the account and seals a grant for the
+    vault's frame under that app (src/enter/page.ts). It refuses to be
+    framed, as every page of the vault but its frames does.
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="referrer" content="no-referrer" />
+        <meta name="color-scheme" content="dark light" />
+        <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%230f172a'/%3E%3Cpath d='M10 15v-3a6 6 0 0 1 12 0v3' fill='none' stroke='%2336d6c3' stroke-width='2.4'/%3E%3Crect x='8' y='15' width='16' height='11' rx='3' fill='%2336d6c3'/%3E%3C/svg%3E" />
+        <title>Vault</title>
+        <!-- Which chain this is: asked for with the page's files, not after them. -->
+        <link rel="preload" href="/common/chainid" as="fetch" crossorigin />
+        <link rel="stylesheet" href="/src/vault.css" />
+        <script type="module" src="/src/enter/page.ts"></script>
+    </head>
+    <body>
+        <main>
+            <div class="brand">
+                <div class="lock" aria-hidden="true">
+                    <svg viewBox="0 0 24 24"><rect x="4.5" y="10.5" width="15" height="10" rx="2.5" /><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3" /><path d="M12 14.5v2" /></svg>
+                </div>
+                <div class="brand-text"><span class="brand-name">Vault</span><span class="brand-host" id="brand-host"></span></div>
+            </div>
+            <h1 id="title">One moment</h1>
+            <p class="who" id="who"></p>
+            <div class="spinner" id="busy" aria-hidden="true" hidden></div>
+            <p id="lede"></p>
+            <p class="notice" id="notice" role="alert" hidden></p>
+            <button class="primary" id="act" hidden></button>
+            <button id="cancel" hidden>Cancel</button>
+        </main>
+    </body>
+</html>

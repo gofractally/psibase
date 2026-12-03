@@ -8,7 +8,12 @@
 // put in the vault's key store from here (`adopt`).
 import { forgetAccountKey, keepAccountKey, keepsAccountKey } from "../keystore";
 import { openWith } from "../session";
-import { type TerminalRecord, getRecord, terminalNoteId } from "../store";
+import { noteChosen } from "../enter/chosen";
+import { presentEpoch, raiseEpoch } from "../enter/epoch";
+import { dropGrant } from "../enter/kept";
+import { encodeRequest, newRequestKey, openWith as openWith_ } from "../enter/transport";
+import { type TerminalRecord, deleteRecord, getRecord, putRecord, seesOwnPage, terminalNoteId } from "../store";
+import { take as take_ } from "../transit";
 import {
     accountNumber,
     activeSecret,
@@ -23,7 +28,7 @@ import {
     vaultWrapKey,
 } from "./account-keys";
 import { worksWithPassword } from "./hints";
-import { hold, release, take } from "./held";
+import { hold, keepCarried, release, take } from "./held";
 import { fromB64Url } from "./labels";
 import { openList, sealList } from "./list";
 import {
@@ -147,16 +152,34 @@ export const activeKeyOf = (kept: Unlocked, account: string, ownerSeq: bigint, a
  * transactions. The key is never anywhere but this origin.
  */
 export const adopt = async (kept: Unlocked, account: string, ownerSeq: bigint, activeSeq: bigint): Promise<Adopted> => {
-    let vault: Adopted["vault"];
-    try {
-        vault = await openVaultWith(kept, account, false);
-    } catch (e) {
-        if (!(e instanceof Error && e.message === "wrong-passkey")) throw e;
-        vault = "wrong-passkey";
+    let vault: Adopted["vault"] = "unlocked";
+    // THE VAULT IS MADE AND OPENED IN THE VAULT'S OWN STORAGE ONLY. A frame
+    // that does not see it (place.ts: under Supervisor's sign-in page, in a
+    // browser that keeps this origin's storage apart) keeps the signing key
+    // for the sign-in page's own transactions and nothing else: a vault
+    // made there would be a second secret for the account. The vault's own
+    // page does this step again, in its storage, on the way into the app
+    // (enter/page.ts).
+    if (await seesOwnPage()) {
+        try {
+            vault = await openVaultWith(kept, account, false);
+        } catch (e) {
+            if (!(e instanceof Error && e.message === "wrong-passkey")) throw e;
+            vault = "wrong-passkey";
+        }
     }
     const active = activeKeyOf(kept, account, ownerSeq, activeSeq);
     try {
-        await keepAccountKey(account, { curve: "k1", secret: active });
+        // (With the account's epoch as it is now, where that can be read:
+        // a key kept before the account was signed out of this browser is
+        // not one the vault's own page hands on: enter/page.ts.)
+        let epoch: number | undefined;
+        try {
+            epoch = presentEpoch(account);
+        } catch {
+            epoch = undefined;
+        }
+        await keepAccountKey(account, { curve: "k1", secret: active }, epoch);
     } finally {
         active.fill(0);
     }
@@ -178,6 +201,10 @@ const getInFrame = async (credentialId: string | undefined, silent: boolean): Pr
     if (!window.PublicKeyCredential || !navigator.credentials)
         throw new PasskeyError("unsupported", "Signing in here uses a passkey, and this browser doesn't offer them.");
     const id = credentialId ? fromB64Url(credentialId) : undefined;
+    // Where this frame does not see the vault's own storage, the passkey is
+    // used on the vault's page: what it unlocks has to be kept THERE, where
+    // the account's vault is.
+    if (!silent && !(await seesOwnPage())) throw new PasskeyError("needs-page", "The passkey is used on the vault's page.");
     const allowed = allowedHere();
     // A passkey that works with a password needs the vault's page for it.
     if (allowed === false || (id && worksWithPassword(id)))
@@ -228,7 +255,45 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             return { kept: await keepsAccountKey(String(request.account)) };
         case "pk/forget-account":
             await forgetAccountKey(String(request.account));
+            await dropGrant(String(request.account));
+            // Signed out of this browser: every copy of the account's keys
+            // that a frame keeps under some app's pages stops standing
+            // (enter/epoch.ts), and the vault's own page asks for the
+            // passkey before it hands the account's keys on again.
+            raiseEpoch(String(request.account));
             return {};
+        case "pk/place":
+            return { shared: await seesOwnPage() };
+        case "pk/chosen":
+            await noteChosen(String(request.app), String(request.account));
+            return {};
+        case "pk/hop-begin": {
+            if (await seesOwnPage()) return {};
+            const made = await newRequestKey();
+            await putRecord({ id: "pk-key", ...made, at: Date.now() });
+            return { request: encodeRequest({ ...made, shared: false }) };
+        }
+        case "pk/hop-finish": {
+            const pending = await getRecord<{ id: string; privateKey: CryptoKey; publicHalf: Uint8Array; nonce: Uint8Array }>("pk-key");
+            const key = await take_("pk");
+            if (!pending || !key) throw new PasskeyError("gone", "The passkey has to be used again.");
+            await deleteRecord("pk-key");
+            let bytes: Uint8Array;
+            try {
+                bytes = await openWith_(pending.privateKey, { publicHalf: pending.publicHalf, nonce: pending.nonce, shared: false }, "passkey", String(request.handle), {
+                    message: String(request.sealed),
+                    key,
+                });
+            } catch {
+                throw new PasskeyError("gone", "The passkey has to be used again.");
+            }
+            try {
+                await keepCarried(String(request.handle), bytes);
+            } finally {
+                bytes.fill(0);
+            }
+            return {};
+        }
         case "pk/terminal": {
             const note = await getRecord<TerminalRecord>(terminalNoteId(bytesToHex(await fetchChainId()), String(request.account)));
             return (note ? { at: note.at, publicKey: note.publicKey } : {}) satisfies TerminalNote;
@@ -277,6 +342,8 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
                 }
             }
             case "pk/open-vault":
+                // (Only in the vault's own storage: see `adopt`.)
+                if (!(await seesOwnPage())) return { outcome: "unlocked" };
                 try {
                     return { outcome: await openVaultWith(kept, request.account, false) };
                 } catch (e) {

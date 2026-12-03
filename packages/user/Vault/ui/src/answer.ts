@@ -7,10 +7,14 @@
 // sub-seed or V.
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
 
-import { ERASABLE, IMPORTED, type KeyRef, VaultError } from "./core";
+import { ERASABLE, IMPORTED, type KeyRef, Keys, VaultError } from "./core";
+import { type Epochs, grantOf } from "./enter/kept";
+import { requestForNoKey } from "./enter/request";
+import { signedTicket } from "./enter/ticket";
 import { accountNumber } from "./derive";
 import { type KeyStoreOp, keyStoreOp } from "./keystore";
-import { createErasable, keysOf, stateOf, ticketFor } from "./session";
+import { chainId, createErasable, keysOf, stateOf, ticketFor } from "./session";
+import * as store from "./store";
 
 interface WireRef {
     seed: string;
@@ -56,10 +60,31 @@ const refOf = (wire: WireRef): KeyRef => ({
     expected: wire.expected === undefined ? undefined : hexToBytes(wire.expected),
 });
 
-export const answer = async (service: string, account: string, request: Op): Promise<unknown> => {
+/** The words for "nothing of this account is kept under this app's pages": the one who asked can have the visitor taken to where it is placed. */
+const notPlaced = async (account: string) => {
+    const request = await requestForNoKey();
+    return new VaultError("locked", `no key of ${account} is kept under this app's pages in this browser yet`, {
+        account,
+        partition: true,
+        ...(request ? { request } : {}),
+    });
+};
+
+export const answer = async (service: string, account: string, request: Op, epochs: Epochs = {}): Promise<unknown> => {
     if (accountNumber(service) === 0n || accountNumber(account) === 0n)
         throw new VaultError("invalid-input", "the caller is not named");
-    if (request.op === "status") return { state: await stateOf(account) };
+    // WHERE THIS IS (place.ts). `direct`: what is stored here is the
+    // vault's own page's storage, and everything works on it as built. Not
+    // direct: this frame is under an app's pages in a browser that keeps
+    // this origin's storage apart, and it works from the GRANT the vault's
+    // own page placed here (enter/): the account's signing key, and the
+    // keys of the app whose pages these are, and nothing else.
+    const direct = await store.seesOwnPage();
+    const chainHex = async () => bytesToHex(await chainId());
+    if (request.op === "status") {
+        if (direct) return { state: await stateOf(account) };
+        return { state: (await grantOf(await chainHex(), account, epochs)) ? "unlocked" : "none", partition: true };
+    }
 
     if (typeof request.op === "string" && request.op.startsWith("ks/")) {
         // The plugins' key store (keystore.ts). Only `host`, the service of
@@ -68,7 +93,39 @@ export const answer = async (service: string, account: string, request: Op): Pro
         // how an app's plugin reaches the vault and which has no such
         // operation.
         if (service !== "host") throw new VaultError("invalid-input", "not a request an app can make");
-        return keyStoreOp(request as KeyStoreOp);
+        return keyStoreOp(request as KeyStoreOp, epochs);
+    }
+
+    if (!direct) {
+        const grant = await grantOf(await chainHex(), account, epochs);
+        if (!grant) throw await notPlaced(account);
+        try {
+            // The keys here are one app's: the app whose pages this frame
+            // is under. A plugin of another service finds nothing of its
+            // own (that would take the user's yes on the vault's own page,
+            // once for the app, the service and the device: not built).
+            if (service !== grant.app)
+                throw new VaultError("not-here", `the keys of ${service} are not kept under ${grant.app}'s pages in this browser`, { service, app: grant.app });
+            if (request.op === "export-ticket" || request.op === "import-ticket" || request.op === "destroy-ticket") {
+                checkTicket(request);
+                // What the vault's own page is asked to do, as arguments of
+                // the visit to it, with a checksum under the secret this
+                // partition and that page share: an app can neither make
+                // one nor change one (store.ts `Ticket`).
+                const kind = request.op === "import-ticket" ? "import" : request.op === "destroy-ticket" ? "destroy" : "export";
+                return { ticket: await signedTicket(grant.partitionSecret, { kind, account, service, seed: request.seed }) };
+            }
+            if (request.op === "create-erasable")
+                throw new VaultError("not-here", "an erasable sub-seed is made on the vault's own page, which this browser keeps apart from an app's pages");
+            const prefixed = <T>(all: Record<string, T>) => new Map(Object.entries(all).map(([k, v]) => [`${grant.app}\n${k}`, v]));
+            return withKeys(
+                Keys.forService(grant.app, grant.serviceSecret, { chainId: grant.chainId, account }, prefixed(grant.imported), prefixed(grant.erasable)),
+                service,
+                request,
+            );
+        } finally {
+            grant.signingKey.secret.fill(0);
+        }
     }
 
     if (request.op === "export-ticket" || request.op === "import-ticket" || request.op === "destroy-ticket") {
@@ -77,14 +134,9 @@ export const answer = async (service: string, account: string, request: Op): Pro
         // then use the passkey.
         if ((await stateOf(account)) === "none")
             throw new VaultError("locked", "this account has no vault yet");
-        if (typeof request.seed !== "string" || !request.seed || request.seed.length > 32)
-            throw new VaultError("invalid-input", "a name is 1 to 32 bytes");
+        checkTicket(request);
         const importing = request.op === "import-ticket";
-        if (importing && !request.seed.startsWith(IMPORTED))
-            throw new VaultError("invalid-input", `an imported phrase's name starts with ${IMPORTED}`);
         const destroying = request.op === "destroy-ticket";
-        if (destroying && !request.seed.startsWith(ERASABLE))
-            throw new VaultError("invalid-input", "only an erasable sub-seed can be destroyed");
         return {
             ticket: await ticketFor(
                 importing ? "import" : destroying ? "destroy" : "export",
@@ -109,6 +161,20 @@ export const answer = async (service: string, account: string, request: Op): Pro
 
     const keys = await keysOf(account);
     if (!keys) throw new VaultError("locked", "the vault is locked");
+    return withKeys(keys, service, request);
+};
+
+const checkTicket = (request: { op: string; seed: string }) => {
+    if (typeof request.seed !== "string" || !request.seed || request.seed.length > 32)
+        throw new VaultError("invalid-input", "a name is 1 to 32 bytes");
+    if (request.op === "import-ticket" && !request.seed.startsWith(IMPORTED))
+        throw new VaultError("invalid-input", `an imported phrase's name starts with ${IMPORTED}`);
+    if (request.op === "destroy-ticket" && !request.seed.startsWith(ERASABLE))
+        throw new VaultError("invalid-input", "only an erasable sub-seed can be destroyed");
+};
+
+/** What is done with a service's keys, wherever they came from. */
+const withKeys = (keys: Keys, service: string, request: Op): unknown => {
     switch (request.op) {
         case "public-key":
             return { publicKey: bytesToHex(keys.publicKey(service, refOf(request.key))) };

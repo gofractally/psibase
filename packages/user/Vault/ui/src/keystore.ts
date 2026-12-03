@@ -27,6 +27,9 @@
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
 
 import { VaultError } from "./core";
+import { serviceSecret, settingsKey } from "./derive";
+import { type Epochs, dropAllBut, grantOf, grantSigning } from "./enter/kept";
+import { requestForNoKey } from "./enter/request";
 import { type PrivateKey, idOfPrivate, idOfPublic, parsePkcs8, pemBody, signDigest } from "./keystore-codec";
 import { chainId } from "./session";
 import * as store from "./store";
@@ -39,6 +42,8 @@ interface Kept {
     chain?: string;
     /** An account's active key: the key it is encrypted under, this record's own, not exportable. */
     key?: CryptoKey;
+    /** The account's epoch when the key was kept (enter/epoch.ts), where the one who kept it could read it. */
+    epoch?: number;
     iv: Uint8Array;
     data: Uint8Array;
 }
@@ -91,7 +96,7 @@ const lockedByHolder = async (account: string, chain: string): Promise<boolean> 
  * Keeps an account's active key, which the vault has just derived from the
  * account's passkey, under a key of its own that cannot be exported.
  */
-export const keepAccountKey = async (account: string, secret: PrivateKey): Promise<void> => {
+export const keepAccountKey = async (account: string, secret: PrivateKey, epoch?: number): Promise<void> => {
     const id = recordId(idOfPrivate(secret));
     // An account has one active key: one that was kept for it before (its
     // key was replaced since) signs nothing any more, and goes.
@@ -100,7 +105,20 @@ export const keepAccountKey = async (account: string, secret: PrivateKey): Promi
     }
     const chain = bytesToHex(await chainId());
     const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
-    await store.putRecord({ id, account, chain, key, ...(await seal(key, id, secret)) } satisfies Kept);
+    await store.putRecord({ id, account, chain, key, ...(epoch === undefined ? {} : { epoch }), ...(await seal(key, id, secret)) } satisfies Kept);
+};
+
+/**
+ * The epoch at which the signing key kept here for `account` was kept;
+ * nothing if no key is kept for it, or the key was kept without one.
+ */
+export const accountKeyEpoch = async (account: string): Promise<number | undefined> => {
+    const chain = bytesToHex(await chainId());
+    for (const id of await store.idsWith("key:")) {
+        const kept = await store.getRecord<Kept>(id);
+        if (kept?.account === account && kept.chain === chain) return kept.epoch;
+    }
+    return undefined;
 };
 
 /**
@@ -130,6 +148,25 @@ export const keepsAccountKey = async (account: string): Promise<boolean> => {
     return false;
 };
 
+/**
+ * The signing key kept here for `account` on this chain, read out: FOR A
+ * GRANT ONLY (enter/page.ts), which is the vault's own page giving it to the
+ * vault's own frame under an app, sealed to that frame. Nothing else reads a
+ * kept key out; what hands one to anything outside the vault derives it
+ * again from the passkey. The caller wipes it. Nothing if none is kept, or
+ * the account's vault was locked by its holder.
+ */
+export const signingKeyForGrant = async (account: string): Promise<PrivateKey | undefined> => {
+    const chain = bytesToHex(await chainId());
+    for (const id of await store.idsWith("key:")) {
+        const kept = await store.getRecord<Kept>(id);
+        if (kept?.account !== account || kept.chain !== chain || !kept.key) continue;
+        if (await lockedByHolder(account, chain)) return undefined;
+        return unseal(kept.key, kept);
+    }
+    return undefined;
+};
+
 /** Keeps a key a caller handed in. Returns the name it is kept under. */
 export const keepGivenKey = async (pem: string): Promise<string> => {
     const secret = parsePkcs8(pemBody(pem));
@@ -154,7 +191,13 @@ export const forgetKey = async (publicKeyDer: Uint8Array): Promise<void> => {
  * caller handed in for the transaction it is making now (`import-key-
  * transient`); it comes with the request, signs, and is kept nowhere.
  */
-export const signWithKept = async (publicKeyDer: Uint8Array, digest: Uint8Array, transient?: string): Promise<Uint8Array> => {
+export const signWithKept = async (
+    publicKeyDer: Uint8Array,
+    digest: Uint8Array,
+    transient?: string,
+    /** Where this is not the vault's own storage: the accounts' present epochs, for the grants kept here. */
+    partition?: Epochs,
+): Promise<Uint8Array> => {
     const publicId = idOfPublic(publicKeyDer);
     let secret: PrivateKey | undefined;
     try {
@@ -163,7 +206,30 @@ export const signWithKept = async (publicKeyDer: Uint8Array, digest: Uint8Array,
             if (idOfPrivate(secret) !== publicId) throw new VaultError("invalid-input", "that is not the key that was handed in");
         } else {
             const kept = await store.getRecord<Kept>(recordId(publicId));
-            if (!kept) throw new VaultError("no-key", `no key is kept for the public key ${publicId}`, { publicKey: publicId });
+            if (!kept && partition) {
+                // Under an app's pages, in a browser that keeps this
+                // origin's storage apart: the account's signing key is in
+                // the grant the vault's own page placed here, if it still
+                // stands (enter/kept.ts).
+                const grant = await grantSigning(publicId, partition);
+                if (grant) {
+                    secret = grant.signingKey;
+                    grant.serviceSecret.fill(0);
+                    return signDigest(secret, digest);
+                }
+            }
+            // (`partition`: the one who asked can have the visitor taken to
+            // where the key is placed here, which is not this frame's to do.)
+            // With a REQUEST of this frame for the vault's own page to
+            // answer (enter/request.ts), so that the way there starts from
+            // the page the visitor is on.
+            if (!kept) {
+                const request = partition ? await requestForNoKey() : undefined;
+                throw new VaultError("no-key", `no key is kept for the public key ${publicId}`, {
+                    publicKey: publicId,
+                    ...(partition ? { partition: true, ...(request ? { request } : {}) } : {}),
+                });
+            }
             // (The record says which vault: nothing is asked of the network to sign.)
             if (kept.account && kept.chain && (await lockedByHolder(kept.account, kept.chain)))
                 throw new VaultError("locked", `${kept.account}'s vault is locked. Its passkey unlocks it.`, { account: kept.account });
@@ -178,18 +244,58 @@ export const signWithKept = async (publicKeyDer: Uint8Array, digest: Uint8Array,
 /** What the Supervisor's `host` service asks of the key store. */
 export type KeyStoreOp =
     | { op: "ks/sign"; digest: string; publicKey: string; transient?: string }
+    /**
+     * The app whose pages this frame is under is entered as `account`, or as
+     * nobody (null): Supervisor says so when it knows. Under an app's pages
+     * in a browser that keeps this origin's storage apart, every grant kept
+     * for another account is dropped (it was signed out of this app).
+     */
+    | { op: "ks/entered"; account: string | null }
+    /**
+     * The settings key of `account` in `app` (derive.ts `settingsKey`), hex:
+     * for Supervisor's own code, to encrypt that app's settings and records
+     * before the node stores them. Never for a plugin (answer.ts lets only
+     * `host` ask anything here).
+     */
+    | { op: "ks/settings-key"; account: string; app: string }
     /** A key the caller holds, to be kept from now on. */
     | { op: "ks/import"; privateKey: string }
     | { op: "ks/delete"; publicKey: string };
 
-export const keyStoreOp = async (request: KeyStoreOp): Promise<unknown> => {
+export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Promise<unknown> => {
+    // Whether this is the vault's own storage, or a frame's own under an app's pages (place.ts).
+    const direct = await store.seesOwnPage();
     switch (request.op) {
         case "ks/sign":
             return {
                 signature: bytesToHex(
-                    await signWithKept(hexToBytes(request.publicKey), hexToBytes(request.digest), request.transient),
+                    await signWithKept(hexToBytes(request.publicKey), hexToBytes(request.digest), request.transient, direct ? undefined : epochs),
                 ),
             };
+        case "ks/entered":
+            if (!direct) await dropAllBut(typeof request.account === "string" ? request.account : null);
+            return {};
+        case "ks/settings-key": {
+            const chain = await chainId();
+            const scope = { chainId: chain, account: String(request.account) };
+            if (direct) {
+                const v = await store.recall(store.vaultId(bytesToHex(chain), scope.account));
+                if (!v) throw new VaultError("locked", "the vault is locked", { account: scope.account });
+                const vs = serviceSecret(v, scope, String(request.app));
+                v.fill(0);
+                try {
+                    return { key: bytesToHex(settingsKey(vs, scope, String(request.app))) };
+                } finally {
+                    vs.fill(0);
+                }
+            }
+            const grant = await grantOf(bytesToHex(chain), scope.account, epochs);
+            if (!grant || grant.app !== request.app)
+                throw new VaultError("no-key", "no key of this account is kept under this app's pages in this browser", { partition: true });
+            grant.signingKey.secret.fill(0);
+            grant.serviceSecret.fill(0);
+            return { key: bytesToHex(grant.settingsKey) };
+        }
         case "ks/import":
             return { publicKey: await keepGivenKey(request.privateKey) };
         case "ks/delete":

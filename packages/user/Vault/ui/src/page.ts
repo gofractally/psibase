@@ -25,7 +25,12 @@ import {
     rootHost,
     stateOf,
 } from "./session";
-import { type Ticket, dropTicket, readTicket } from "./store";
+import { raiseEpoch } from "./enter/epoch";
+import { checked, isSigned, peek } from "./enter/ticket";
+import { idOf } from "./session";
+import { type Ticket, dropTicket, getRecord, markOwnPage, readTicket } from "./store";
+
+void markOwnPage();
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const query = new URLSearchParams(location.search);
@@ -95,7 +100,7 @@ const showing = () => asked?.kind === "export";
 const taking = () => asked?.kind === "import";
 const destroying = () => asked?.kind === "destroy";
 const finished = async () => {
-    if (ticketId) await dropTicket(ticketId);
+    if (ticketId && !isSigned(ticketId)) await dropTicket(ticketId);
     asked = undefined;
 };
 
@@ -207,6 +212,8 @@ const act = () =>
         const state = await stateOf(account);
         if (asked && destroying() && state !== "none") {
             await destroyErasable(account, asked.service, asked.seed);
+            // (Destroying keys always raises the epoch: a copy of what was destroyed must stop standing wherever it is.)
+            raiseEpoch(account);
             await finished();
             if (returnTo) location.replace(returnTo);
             return;
@@ -240,6 +247,7 @@ $("import").addEventListener("submit", (event) => {
     void run("import", async () => {
         const words = $<HTMLTextAreaElement>("import-words");
         await importPhrase(account, asked!.service, asked!.seed, words.value);
+        copiesAreStale();
         words.value = "";
         await finished();
         panel = "none";
@@ -247,7 +255,17 @@ $("import").addEventListener("submit", (event) => {
     });
 });
 
-$("lock").addEventListener("click", () => run("", () => lockVault(account)));
+$("lock").addEventListener("click", () =>
+    run("", async () => {
+        await lockVault(account);
+        // Locked by its holder: the copies of the account's keys that the
+        // vault's frames keep under apps' pages, where a browser keeps them
+        // apart, stop standing too (enter/epoch.ts). Each app's pages are
+        // given new ones on the way back in, once the passkey has unlocked
+        // the vault again.
+        raiseEpoch(account);
+    }),
+);
 
 $("show-backup").addEventListener("click", () => void openPanel("backup"));
 $("backup-cancel").addEventListener("click", () => {
@@ -297,11 +315,37 @@ $("restore").addEventListener("submit", (event) => {
     });
 });
 
+/**
+ * A request that came as arguments of this visit, from the vault's frame
+ * under an app's pages where it does not share this page's storage
+ * (enter/ticket.ts): good only if it checks under the secret this page put
+ * in that app's grant for the account.
+ */
+const readSigned = async (ticket: string): Promise<Ticket | undefined> => {
+    const says = peek(ticket);
+    if (!says) return undefined;
+    const vault = await idOf(says.account);
+    const partition = await getRecord<{ id: string; secret: Uint8Array }>(`partition:${vault.slice(0, vault.indexOf(":"))}:${says.account}:${says.service}`);
+    if (!partition) return undefined;
+    const asks = await checked(partition.secret, ticket);
+    return asks ? { id: ticket, vault, until: Date.now() + 5 * 60 * 1000, ...asks } : undefined;
+};
+/**
+ * What an app keeps in the vault changed (a phrase was brought in, a
+ * sub-seed destroyed) at the asking of a frame that keeps a copy of it
+ * apart: the copies no longer stand. The account's epoch is raised, so
+ * every grant made before now is dropped where it is next used and the
+ * app's pages are given a new one on the way back in.
+ */
+const copiesAreStale = () => {
+    if (isSigned(ticketId)) raiseEpoch(account);
+};
+
 const start = async () => {
     const kind = query.has("import") ? "import" : query.has("destroy") ? "destroy" : "export";
     ticketId = query.get(kind) ?? "";
     if (ticketId) {
-        const found = await readTicket(ticketId);
+        const found = isSigned(ticketId) ? await readSigned(ticketId) : await readTicket(ticketId);
         // A ticket for another account or of the other kind, or one that
         // has run out, does nothing.
         if (found && found.account === account && found.kind === kind) asked = found;

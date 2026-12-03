@@ -224,3 +224,38 @@ export const seal = async (
     );
     return concat(enc, sealed);
 };
+
+/**
+ * Opens what `seal` made, with the recipient's private key (which may be one
+ * the browser will not export: only a shared secret is asked of it) and its
+ * public point. Throws if it does not open: another key, another `info`,
+ * another `aad`, or a changed message.
+ */
+export const open = async (
+    recipientPrivate: CryptoKey,
+    recipientPublic: Uint8Array,
+    info: Uint8Array,
+    sealed: Uint8Array,
+    aad: Uint8Array = new Uint8Array(0),
+): Promise<Uint8Array> => {
+    if (sealed.length < POINT_BYTES + 16) throw new Error("too short to be a sealed message");
+    const enc = sealed.slice(0, POINT_BYTES);
+    if (enc[0] !== 4) throw new Error("not an uncompressed P-256 point");
+    const theirs = await crypto.subtle.importKey("raw", enc as BufferSource, { name: "ECDH", namedCurve: "P-256" }, false, []);
+    const dh = new Uint8Array(await crypto.subtle.deriveBits({ name: "ECDH", public: theirs }, recipientPrivate, 256));
+    const prk = await labeledExtract(KEM_SUITE, new Uint8Array(0), "eae_prk", dh);
+    const sharedSecret = await labeledExpand(KEM_SUITE, prk, "shared_secret", concat(enc, recipientPublic), NSECRET);
+    dh.fill(0);
+    prk.fill(0);
+    const { key, baseNonce } = await keySchedule(sharedSecret, info);
+    sharedSecret.fill(0);
+    const aes = await crypto.subtle.importKey("raw", key as BufferSource, "AES-GCM", false, ["decrypt"]);
+    key.fill(0);
+    return new Uint8Array(
+        await crypto.subtle.decrypt(
+            { name: "AES-GCM", iv: baseNonce as BufferSource, additionalData: aad as BufferSource, tagLength: 128 },
+            aes,
+            sealed.slice(POINT_BYTES) as BufferSource,
+        ),
+    );
+};

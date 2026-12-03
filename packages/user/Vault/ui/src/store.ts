@@ -22,12 +22,17 @@
 // Both are in this origin's IndexedDB. Script on any other origin,
 // Supervisor's included, cannot read either.
 //
-// NOT BUILT YET: the copy kept by the node, erasable sub-seeds and secrets
-// stored for apps. Until the first, a vault exists in the browser it was
-// made in and in the backup files its owner saved.
+// NOT BUILT YET: the copy kept by the node (see `nodeCopy`, below) and
+// secrets stored for apps. Until the first, a vault exists in the browser
+// it was made in and in the backup files its owner saved.
+
+import { dbName, here } from "./place";
 
 const DB = "psibase-vault";
 const STORE = "vaults";
+
+/** The id of the mark the vault's own pages leave (place.ts). */
+const OWN_PAGE = "own-page";
 
 export interface Wrapper {
     credentialId: Uint8Array;
@@ -69,6 +74,12 @@ export interface VaultRecord {
      * without the mark is never replaced.
      */
     provisional?: boolean;
+    /**
+     * When the vault was last locked by its holder. What a passkey unlocked
+     * BEFORE then does not open it again (enter/page.ts): the lock asks for
+     * the passkey anew.
+     */
+    lockedAt?: number;
 }
 
 /** What the encrypted state holds. */
@@ -83,11 +94,31 @@ export const vaultId = (chainIdHex: string, account: string) => `${chainIdHex}:$
 
 const open = (): Promise<IDBDatabase> =>
     new Promise((resolve, reject) => {
-        const req = indexedDB.open(DB, 1);
+        const req = indexedDB.open(dbName(DB), 1);
         req.onupgradeneeded = () => req.result.createObjectStore(STORE, { keyPath: "id" });
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error);
     });
+
+let marked: Promise<unknown> | undefined;
+/**
+ * The vault's own page leaves its mark in the vault's storage: a frame that
+ * finds it is looking at that same storage (place.ts). Called by every page
+ * of the vault that is opened as a page; a frame never writes it.
+ */
+export const markOwnPage = (): Promise<unknown> => {
+    if (!here().own) return Promise.resolve();
+    return (marked ??= run("readwrite", (s) => s.put({ id: OWN_PAGE, at: Date.now() })).catch(() => undefined));
+};
+/** Whether what is stored here is the vault's own page's storage: for a frame, whether it is shared with it. */
+export const seesOwnPage = async (): Promise<boolean> => {
+    if (here().own) return true;
+    try {
+        return (await run<unknown>("readonly", (s) => s.get(OWN_PAGE))) !== undefined;
+    } catch {
+        return false;
+    }
+};
 
 const run = async <T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> => {
     const db = await open();
@@ -148,12 +179,72 @@ export const unwrap = async (id: string, wrapKey: Uint8Array, wrapper: Wrapper):
         ),
     );
 
+// ------------------------------------------------- one wrapper, as a unit
+//
+// THE COPY ON THE NODE IS NOT BUILT (gofractally/psibase#2334 section 5,
+// #2376). Its proposed shape is one row per WRAPPER, that is per passkey,
+// found by that passkey's guest identity and readable with the session that
+// passkey makes: a new device goes passkey, root, guest log-in, fetch,
+// unwrap. So a wrapper travels with all it needs to stand alone: which
+// vault it opens, V wrapped under that passkey's key, the passkey's id, and
+// the vault's encrypted state. `wrapperUnit` makes one, `takeWrapperUnit`
+// takes one in, and `nodeCopy` is the ONE place the copy will be written
+// from: today it stores nothing.
+
+export interface WrapperUnit {
+    version: 1;
+    /** Hex id of the chain. */
+    chain: string;
+    account: string;
+    /** The vault record's revision when this was made: a later one replaces an earlier. */
+    revision: number;
+    wrapper: Wrapper;
+    /** The vault's state, encrypted under a key that comes from V (so useless without the passkey). */
+    state?: { nonce: Uint8Array; data: Uint8Array };
+}
+
+/** The wrapper of `credentialId` in the vault `id`, with what it needs to stand alone. */
+export const wrapperUnit = async (id: string, credentialId: Uint8Array): Promise<WrapperUnit | undefined> => {
+    const record = await load(id);
+    const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((v, i) => v === b[i]);
+    const wrapper = record?.wrappers.find((w) => same(w.credentialId, credentialId));
+    if (!record || !wrapper) return undefined;
+    const at = id.indexOf(":");
+    return { version: 1, chain: id.slice(0, at), account: id.slice(at + 1), revision: record.revision, wrapper, state: record.state };
+};
+
+/**
+ * Takes a wrapper in, where this browser has no vault for the account: the
+ * vault is then there, locked, and opens with that passkey. A vault that
+ * exists is never replaced or added to from outside.
+ */
+export const takeWrapperUnit = async (unit: WrapperUnit): Promise<boolean> => {
+    if (unit?.version !== 1) return false;
+    const id = vaultId(unit.chain, unit.account);
+    if (await load(id)) return false;
+    await save({ id, revision: unit.revision, wrappers: [unit.wrapper], state: unit.state });
+    return true;
+};
+
+/** Where the node's copy of a wrapper will be written. It stores nothing: the copy is not built. */
+export const nodeCopy = async (_unit: WrapperUnit): Promise<void> => undefined;
+
+/** Every wrapper of the vault `id` as it is now, to the node's copy. */
+const copied = async (id: string) => {
+    const record = await load(id);
+    for (const w of record?.wrappers ?? []) {
+        const unit = await wrapperUnit(id, w.credentialId);
+        if (unit) await nodeCopy(unit).catch(() => undefined);
+    }
+};
+
 /** A new vault: its first wrapper, and its state if it is being restored. Never over one that exists. */
 export const create = async (id: string, wrapper: Wrapper, state?: VaultRecord["state"], provisional = false) => {
     const there = await load(id);
     // Only over one that was made for an account that never came to be.
     if (there && !(there.provisional && provisional)) throw new Error("This account already has a vault in this browser.");
     await save({ id, revision: 1, wrappers: [wrapper], state, ...(provisional ? { provisional } : {}) });
+    await copied(id);
 };
 
 /**
@@ -165,6 +256,7 @@ export const addWrapper = async (id: string, wrapper: Wrapper) => {
     const record = await load(id);
     if (!record) throw new Error("No vault to add a passkey to.");
     await save({ ...record, revision: record.revision + 1, wrappers: [...record.wrappers, wrapper] });
+    await copied(id);
 };
 
 /** The account exists and its passkey opened this vault: it is the account's from now on. */
@@ -198,6 +290,7 @@ export const writeContents = async (id: string, stateKey: Uint8Array, contents: 
         new TextEncoder().encode(JSON.stringify(contents)),
     );
     await save({ ...record, revision: record.revision + 1, state: { nonce, data: new Uint8Array(data) } });
+    await copied(id);
 };
 
 /** Keeps V usable across page loads, until the vault is locked (`lock`) or the account signed out. */
@@ -277,7 +370,7 @@ export const terminalNoteId = (chainIdHex: string, account: string) => `terminal
 
 export const lock = async (id: string) => {
     const record = await load(id);
-    if (record?.cache) await save({ ...record, cache: undefined, proved: undefined });
+    if (record?.cache) await save({ ...record, cache: undefined, proved: undefined, lockedAt: Date.now() });
 };
 
 /** How long a passkey prompt made for the vault's page stays good for its action. */

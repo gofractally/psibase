@@ -5,17 +5,25 @@
 // reach. Nothing but the frame can talk to this worker.
 import { type Op, answer } from "./answer";
 import { VaultError } from "./core";
+import { type Place, setPlace } from "./place";
 
 interface Ask {
     id: string;
     service: string;
     account: string;
     request: Op;
+    /** The accounts' present epochs, as the frame's page read them (enter/epoch.ts): a worker cannot. */
+    epochs?: Record<string, number>;
 }
 
-self.onmessage = (event: MessageEvent<Ask>) => {
-    const { id, service, account, request } = event.data;
-    answer(service, account, request).then(
+self.onmessage = (event: MessageEvent<Ask | { place: Place }>) => {
+    // The frame's first word: where it is (a worker cannot look).
+    if ("place" in event.data) {
+        setPlace(event.data.place);
+        return;
+    }
+    const { id, service, account, request, epochs } = event.data;
+    answer(service, account, request, epochs ?? {}).then(
         (value) => self.postMessage({ id, ok: true, value }),
         (e) =>
             self.postMessage({

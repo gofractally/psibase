@@ -1,0 +1,351 @@
+// The vault's own page on the way into an app (gofractally/psibase#2334,
+// "keys in each app's partition": sections 2, 2a and 2c).
+//
+//   /grant.html?account=<name>&app=<app>&return=<the sign-in page>
+//              [&enter=<the entering frame's request>] [&pk=<handle>] [&owner=<seq>&active=<seq>]
+//
+// Supervisor's sign-in page sends the visitor here as its last step, in a
+// browser where the vault's frame under the sign-in page does not see the
+// vault's own storage. Two things happen here, in this order:
+//
+// 1. THE VAULT'S OWN COPY. The account's vault and its signing key are in
+//    the vault's own storage (this page's) or they are put there now, from
+//    what the account's passkey unlocked a moment ago on the vault's
+//    passkey page (`pk`, kept in this same storage: passkey/held.ts). If
+//    that is gone, the passkey is asked for (on the passkey page, which
+//    comes back here). So the passkey is asked for when an account is first
+//    signed in to the vault on a browser, and not after.
+//
+// 2. THE GRANT, when `enter` carries a request of the vault's frame in the
+//    entering page of the app (enter/frame.ts) that does not say storage is
+//    shared: the account's signing key, the app's own secret and settings
+//    key, the app's entries of the vault's state, and a partition secret,
+//    sealed to that frame's one-time key (enter/transport.ts). The sealed
+//    grant goes back to the sign-in page in the address fragment; the
+//    sealed one-time key is left with the node for the frame (transit.ts).
+//    This is the vault giving to itself: it takes no passkey.
+//
+// WHETHER IT ASKS. A grant is made without a question only when
+// - the app is of a group this browser's vault trusts (enter/groups.ts:
+//   today no app is in a group), or
+// - the visitor pressed this account for this app on the sign-in page a
+//   moment ago, which vault code noted (enter/chosen.ts). The note is taken
+//   (so it is used once) BEFORE anything is granted.
+// Then the page shows for a moment which app can now use which account on
+// this device, and goes on. In every other case (no note, a note for
+// another app or account, one taken before, one too old: a page that sent
+// the browser here by itself) it STOPS AND ASKS, with a control that is not
+// active for the first second after the page is shown or comes back into
+// view, against a press that was meant for something else.
+//
+// The app is named from `app`, which is Supervisor's word (the trust the
+// vault places in it for every signature), never from text an app
+// supplied. And a grant is bound to its app twice: the name is inside it,
+// and the seal is over it; the frame that opens it refuses one that is not
+// for the page it is under.
+import { bytesToHex } from "@noble/hashes/utils";
+
+import { readRecord } from "../cli-login/chain-record";
+import { serviceSecret, settingsKey, stateKey } from "../derive";
+import { accountKeyEpoch, forgetAccountKey, keepsAccountKey, signingKeyForGrant } from "../keystore";
+import { take as takeHeld } from "../passkey/held";
+import { accountOfUserId, toB64Url } from "../passkey/labels";
+import { adopt } from "../passkey/ops";
+import { chainId, idOf, rootHost } from "../session";
+import * as store from "../store";
+import { put } from "../transit";
+import { takeChosen } from "./chosen";
+import { epochs, presentEpoch } from "./epoch";
+import { MAX_SEALED_TEXT, encodeGrant } from "./grant";
+import { enteredByGroup } from "./groups";
+import { decodeRequest, sealFor } from "./transport";
+
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const query = new URLSearchParams(location.search);
+const NAME = /^[a-z][a-z0-9-]{0,17}$/;
+const account = query.get("account") ?? "";
+const app = query.get("app") ?? "";
+const root = rootHost();
+const rootName = root.replace(/:\d+$/, "");
+
+/** Where to go back to: Supervisor's sign-in page, and nowhere else. */
+const back = ((): URL | undefined => {
+    try {
+        const url = new URL(query.get("return") ?? "");
+        return url.protocol === location.protocol && url.host === `supervisor.${root}` && url.pathname === "/sign-in.html" ? url : undefined;
+    } catch {
+        return undefined;
+    }
+})();
+
+const screen = (title: string, lede: string, busy = false) => {
+    $("title").textContent = title;
+    $("lede").textContent = lede;
+    $("busy").hidden = !busy;
+    $("notice").hidden = true;
+    $("act").hidden = true;
+    $("cancel").hidden = true;
+};
+
+/** Back to the sign-in page: `vg=1` says this page was here; the sealed grant, if one was made, is in the fragment. */
+const leave = (extra: Record<string, string> = {}, sealed?: string) => {
+    if (!back) return;
+    back.searchParams.set("vg", "1");
+    for (const [name, value] of Object.entries(extra)) back.searchParams.set(name, value);
+    back.hash = sealed ? `vg=${sealed}` : "";
+    location.replace(back.href);
+};
+
+/** How long the approve control is not active after the page is shown or comes back into view. */
+const SETTLE_MS = 1000;
+/** How long the page says who may now use what, when it does not ask. */
+const SHOWN_MS = 1500;
+
+/** One control that decides, and a way out. Resolves true when it was pressed while active. */
+const ask = (label: string, decline: string): Promise<boolean> =>
+    new Promise((resolve) => {
+        const act = $<HTMLButtonElement>("act");
+        const cancel = $<HTMLButtonElement>("cancel");
+        act.textContent = label;
+        cancel.textContent = decline;
+        let timer: number | undefined;
+        const settle = () => {
+            act.disabled = true;
+            window.clearTimeout(timer);
+            timer = window.setTimeout(() => {
+                if (document.visibilityState === "visible" && document.hasFocus()) act.disabled = false;
+            }, SETTLE_MS);
+        };
+        const done = (answer: boolean) => {
+            window.clearTimeout(timer);
+            window.removeEventListener("focus", settle);
+            window.removeEventListener("blur", settle);
+            document.removeEventListener("visibilitychange", settle);
+            window.removeEventListener("pageshow", settle);
+            resolve(answer);
+        };
+        window.addEventListener("focus", settle);
+        window.addEventListener("blur", settle);
+        window.addEventListener("pageshow", settle);
+        document.addEventListener("visibilitychange", settle);
+        act.onclick = () => {
+            if (!act.disabled) done(true);
+        };
+        cancel.onclick = () => done(false);
+        act.hidden = false;
+        cancel.hidden = false;
+        settle();
+    });
+
+/** To the vault's passkey page, which uses the passkey and comes back here with what it unlocked. */
+const toPasskey = async () => {
+    const here = new URL(location.href);
+    here.searchParams.delete("pk");
+    here.searchParams.set("tried", "1");
+    const record = await store.load(await idOf(account));
+    const known = record?.wrappers.length === 1 ? record.wrappers[0].credentialId : undefined;
+    const to = new URLSearchParams({ do: "get", return: here.href });
+    if (known) to.set("credential", toB64Url(known));
+    location.replace(`/passkey.html?${to}`);
+    await new Promise(() => undefined);
+};
+
+/** Says why nothing can be done, with one way on. Never returns. */
+const stop = async (title: string, detail: string, retry?: { label: string; run: () => unknown }): Promise<never> => {
+    screen(title, detail);
+    const act = $<HTMLButtonElement>("act");
+    if (retry) {
+        act.textContent = retry.label;
+        act.disabled = false;
+        act.onclick = () => void retry.run();
+        act.hidden = false;
+    }
+    if (back) {
+        const cancel = $<HTMLButtonElement>("cancel");
+        cancel.textContent = "Back";
+        cancel.onclick = () => leave({ vg_error: "stopped" });
+        cancel.hidden = false;
+    }
+    return new Promise<never>(() => undefined);
+};
+
+const seqOf = (name: string): bigint | undefined => {
+    const text = query.get(name) ?? "";
+    return /^\d{1,20}$/.test(text) ? BigInt(text) : undefined;
+};
+
+/**
+ * Step 1: the account's vault, unlocked, and its signing key, in this
+ * page's storage. Returns V (the caller wipes it).
+ */
+const ownCopy = async (): Promise<Uint8Array | undefined> => {
+    const id = await idOf(account);
+    let record = await store.load(id);
+    let v = record ? await store.recall(id) : undefined;
+    // A signing key kept before the account was signed out of this browser
+    // (its epoch has moved since, or cannot be read) is not handed on: it
+    // goes, the vault is locked, and the passkey is what brings both back.
+    const keptAt = await accountKeyEpoch(account);
+    if (keptAt !== undefined && !((epochs()[account] ?? Infinity) <= keptAt)) {
+        await forgetAccountKey(account);
+        await store.lock(id);
+        record = await store.load(id);
+        v?.fill(0);
+        v = undefined;
+    }
+    if (record && v && (await keepsAccountKey(account))) return v;
+    v?.fill(0);
+    // Not here, or not whole: from what the account's passkey unlocked.
+    const handle = query.get("pk");
+    let kept = handle ? await takeHeld(handle) : undefined;
+    // A vault its holder locked is opened by the passkey used SINCE: what
+    // a passkey unlocked before the lock (it is kept for some minutes)
+    // does not undo it.
+    if (kept && record?.lockedAt !== undefined && !(kept.heldSince > record.lockedAt)) {
+        kept.wipe();
+        kept = undefined;
+    }
+    if (!kept) {
+        // An account that is signed in from a KEY FILE has no passkey and
+        // no vault (Supervisor's sign-in page says so: `keyfile`). There is
+        // nothing of it to place: its key was handed to the vault's frame
+        // where the file was read, and is kept there. (Where that frame
+        // shares this page's storage, the mark this page has just left is
+        // all that was wanted. Where it does not, the key is under the
+        // sign-in page only and an app's pages have none: such an account
+        // cannot sign under an app there. That is not built.)
+        if (!record && query.get("keyfile") === "1") return undefined;
+        if (query.get("tried") === "1")
+            return stop("Your passkey is needed", `This browser's vault has no key for ${account} yet. Its passkey puts it there.`, {
+                label: "Use your passkey",
+                run: toPasskey,
+            });
+        await toPasskey();
+        throw new Error("unreachable");
+    }
+    try {
+        if (!record) {
+            // No vault here to test the passkey against: what the passkey says of itself.
+            const says = accountOfUserId(kept.userId, bytesToHex(kept.chainId));
+            if (!says || says.account !== account)
+                return await stop("Not this account's passkey", `That passkey is not ${account}'s.`, { label: "Use another passkey", run: toPasskey });
+        }
+        // Which of the account's keys: the sign-in page says the numbers
+        // the chain has (it read them a moment ago); else the chain is
+        // asked through this host, where this browser is known to the node.
+        let ownerSeq = seqOf("owner");
+        let activeSeq = seqOf("active");
+        if (ownerSeq === undefined || activeSeq === undefined) {
+            const chain = await readRecord(account).catch(() => undefined);
+            if (!chain) return await stop("Could not check the account", `Could not ask the network which keys ${account} has now. Try again.`, { label: "Try again", run: () => location.reload() });
+            ownerSeq = chain.owner.seq;
+            activeSeq = chain.active.seq;
+        }
+        const adopted = await adopt(kept, account, ownerSeq, activeSeq);
+        if (adopted.vault === "wrong-passkey")
+            return await stop(
+                "The vault was not opened",
+                `${account}'s vault in this browser was made with an earlier passkey of the account. It can be restored from its backup file.`,
+            );
+    } finally {
+        kept.wipe();
+    }
+    const opened = await store.recall(id);
+    if (!opened) return stop("The vault was not opened", `${account}'s vault could not be opened in this browser.`, { label: "Use your passkey", run: toPasskey });
+    return opened;
+};
+
+/** Step 2: the grant for `app`'s pages, sealed to the frame that asked. Returns the sealed grant's text. */
+const grantFor = async (v: Uint8Array, request: NonNullable<ReturnType<typeof decodeRequest>>): Promise<string> => {
+    const chain = await chainId();
+    const chainHex = bytesToHex(chain);
+    const scope = { chainId: chain, account };
+    const signingKey = await signingKeyForGrant(account);
+    if (!signingKey) throw new Error(`This browser's vault has no signing key for ${account}.`);
+    const vs = serviceSecret(v, scope, app);
+    const partitionId = `partition:${chainHex}:${account}:${app}`;
+    // The partition secret: the same for as long as this browser's vault
+    // knows the app's partition, so that what the frame there asks of this
+    // page later can be told from a forgery (page.ts).
+    const partition =
+        (await store.getRecord<{ id: string; secret: Uint8Array }>(partitionId)) ??
+        ({ id: partitionId, secret: crypto.getRandomValues(new Uint8Array(32)) } as { id: string; secret: Uint8Array });
+    await store.putRecord(partition);
+    const contents = await store.readContents(await idOf(account), stateKey(v, scope));
+    const own = <T>(all: Record<string, T> | undefined): [string, T][] =>
+        Object.entries(all ?? {})
+            .filter(([k]) => k.startsWith(`${app}\n`))
+            .map(([k, value]) => [k.slice(app.length + 1), value]);
+    const hex = (s: string) => Uint8Array.from(s.match(/../g) ?? [], (b) => parseInt(b, 16));
+    const plain = encodeGrant({
+        chainId: chain,
+        account,
+        app,
+        epoch: presentEpoch(account),
+        time: Math.floor(Date.now() / 1000),
+        partitionSecret: partition.secret,
+        signingKey,
+        serviceSecret: vs,
+        settingsKey: settingsKey(vs, scope, app),
+        imported: Object.fromEntries(own(contents.imported)),
+        erasable: Object.fromEntries(own(contents.erasable).map(([k, e]) => [k, hex(e)])),
+    });
+    try {
+        const sealed = await sealFor(request, "grant", app, plain);
+        if (sealed.message.length > MAX_SEALED_TEXT) throw new Error("What this app keeps in the vault is more than can be handed to its pages at once.");
+        // The sealed one-time key, left with the node for the frame: it is
+        // sent before the visitor is, so it is there when the frame asks.
+        await put("key", sealed.key);
+        return sealed.message;
+    } finally {
+        plain.fill(0);
+        signingKey.secret.fill(0);
+        vs.fill(0);
+    }
+};
+
+const start = async () => {
+    $("brand-host").textContent = location.hostname;
+    document.title = `Vault · ${rootName}`;
+    await store.markOwnPage();
+    if (!back || !NAME.test(account) || !NAME.test(app) || app === "vault" || app === "supervisor")
+        return screen("Nothing to do here", "This page is reached on the way into an app, from signing in.");
+    $("who").textContent = `${account} on ${rootName}`;
+    screen("One moment", "Checking this browser's vault.", true);
+    const appHost = `${app}.${rootName}`;
+    // The note that the visitor chose this account for this app, TAKEN
+    // FIRST: whatever happens next, it is used.
+    const request = decodeRequest(query.get("enter"));
+    const wanted = request !== undefined && !request.shared;
+    const chosen = wanted ? await takeChosen(app, account) : false;
+    const v = await ownCopy();
+    try {
+        // No request, or the frame said it sees this page's storage: there
+        // is nothing to hand over. (If that was not true, the frame finds
+        // no key, says so, and the visitor comes round once more with a
+        // request that does not say it.) Nor for an account with no vault.
+        if (!v || !request || !wanted) return leave();
+        const chainHex = bytesToHex(await chainId());
+        const first = !(await store.getRecord(`partition:${chainHex}:${account}:${app}`));
+        if (chosen || (await enteredByGroup(chainHex, app))) {
+            screen(`${appHost} can now use ${account}`, `Pages of ${appHost} can sign as ${account} on this device, until you sign out.`);
+            await new Promise((r) => setTimeout(r, SHOWN_MS));
+        } else {
+            screen(
+                `Let ${appHost} use ${account}?`,
+                `Pages of ${appHost} will be able to sign as ${account} on this device, until you sign out.` +
+                    (first ? ` ${appHost} has not been given this on this device before.` : ""),
+            );
+            if (!(await ask(`Let ${appHost} use ${account}`, "Not now"))) return leave({ vg_error: "declined" });
+        }
+        screen("One moment", `Preparing ${account}'s keys for ${appHost}.`, true);
+        leave({}, await grantFor(v, request));
+    } finally {
+        v?.fill(0);
+    }
+};
+
+void start().catch((e) => {
+    console.error(e);
+    void stop("That did not work", e instanceof Error ? e.message : String(e), { label: "Try again", run: () => location.reload() });
+});

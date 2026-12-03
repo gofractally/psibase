@@ -1,0 +1,126 @@
+// The small rules of the way into an app (enter/): the note that an account
+// was chosen, a request carried to the vault's own page with a checksum,
+// what is handed through the node, and that no script here reads a cookie
+// for any of it.
+import fs from "node:fs";
+import path from "node:path";
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { put, take } from "../transit";
+import { readChosen, stands } from "./chosen";
+import { checked, isSigned, peek, signedTicket } from "./ticket";
+import { toB64Url } from "./transport";
+
+const note = (n: object) => toB64Url(new TextEncoder().encode(JSON.stringify(n)));
+
+describe("the note that an account was chosen for an app", () => {
+    const now = 1_800_000_000_000;
+    const good = { v: 1, app: "tokens2", account: "alice", at: now - 5_000 };
+    it("stands for that app and that account, for two minutes", () => {
+        expect(stands(readChosen(note(good)), "tokens2", "alice", now)).toBe(true);
+        expect(stands(readChosen(note({ ...good, at: now - 120_000 })), "tokens2", "alice", now)).toBe(true);
+    });
+    it("does not stand when it is absent, for another app, for another account, too old, or from the future", () => {
+        expect(stands(readChosen(undefined), "tokens2", "alice", now)).toBe(false);
+        expect(stands(readChosen(note(good)), "exchange", "alice", now)).toBe(false);
+        expect(stands(readChosen(note(good)), "tokens2", "bob", now)).toBe(false);
+        expect(stands(readChosen(note({ ...good, at: now - 120_001 })), "tokens2", "alice", now)).toBe(false);
+        expect(stands(readChosen(note({ ...good, at: now + 1 })), "tokens2", "alice", now)).toBe(false);
+    });
+    it("is not read when it is not one", () => {
+        expect(readChosen("")).toBeUndefined();
+        expect(readChosen("not base64 !")).toBeUndefined();
+        expect(readChosen(note({ ...good, v: 2 }))).toBeUndefined();
+        expect(readChosen(note({ v: 1, app: "tokens2", at: now }))).toBeUndefined();
+        expect(readChosen(note({ v: 1, app: "tokens2", account: "alice", at: "now" }))).toBeUndefined();
+        expect(readChosen(toB64Url(new TextEncoder().encode("[1]")))).toBeUndefined();
+    });
+});
+
+describe("a request to the vault's own page from a frame that keeps its storage apart", () => {
+    const secret = new Uint8Array(32).fill(9);
+    const asked = { kind: "export" as const, account: "alice", service: "btcwallet", seed: "bitcoin" };
+    it("checks under the partition secret it was made with, and says what was asked", async () => {
+        const ticket = await signedTicket(secret, asked);
+        expect(isSigned(ticket)).toBe(true);
+        expect(ticket).toMatch(/^p1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/);
+        expect(peek(ticket)).toEqual(asked);
+        expect(await checked(secret, ticket)).toEqual(asked);
+    });
+    it("does not check under another secret, once anything in it is changed, or past its five minutes", async () => {
+        const now = 1_800_000_000_000;
+        const ticket = await signedTicket(secret, asked, now);
+        expect(await checked(new Uint8Array(32).fill(8), ticket, now)).toBeUndefined();
+        const [mark, , sum] = ticket.split(".");
+        const other = toB64Url(new TextEncoder().encode(JSON.stringify({ ...asked, seed: "another", until: now + 300_000, nonce: "x" })));
+        expect(await checked(secret, `${mark}.${other}.${sum}`, now)).toBeUndefined();
+        expect(await checked(secret, ticket.slice(0, -2) + "AA", now)).toBeUndefined();
+        expect(await checked(secret, ticket, now + 299_999)).toEqual(asked);
+        expect(await checked(secret, ticket, now + 300_000)).toBeUndefined();
+        expect(await checked(secret, "p1.x", now)).toBeUndefined();
+        expect(isSigned("5f0c1d2e-0000-4000-8000-000000000000")).toBe(false);
+    });
+    it("is another ticket each time", async () => {
+        expect(await signedTicket(secret, asked)).not.toBe(await signedTicket(secret, asked));
+    });
+});
+
+describe("what is handed through the node (transit.ts)", () => {
+    afterEach(() => vi.unstubAllGlobals());
+    it("is put under its slot on this host, and taken once by a request with no body", async () => {
+        const asked: [string, RequestInit][] = [];
+        vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+            asked.push([url, init]);
+            return init.method === "PUT" ? new Response(null, { status: 204 }) : new Response("abc.DEF_123-x", { status: 200 });
+        });
+        await put("key", "abc.DEF_123-x");
+        expect(await take("key")).toBe("abc.DEF_123-x");
+        expect(asked.map(([url, init]) => `${init.method} ${url}`)).toEqual(["PUT /common/transit/key", "POST /common/transit/key/take"]);
+        expect(asked[0][1].body).toBe("abc.DEF_123-x");
+        expect(asked[1][1].body).toBeUndefined();
+        expect(asked.every(([, init]) => init.credentials === "same-origin")).toBe(true);
+    });
+    it("is nothing when there is none (404), when the node refuses or fails, or when the request does not arrive", async () => {
+        for (const status of [404, 403, 500]) {
+            vi.stubGlobal("fetch", async () => new Response("x", { status }));
+            expect(await take("key")).toBeUndefined();
+        }
+        vi.stubGlobal("fetch", async () => Promise.reject(new TypeError("Failed to fetch")));
+        expect(await take("key")).toBeUndefined();
+        vi.stubGlobal("fetch", async () => new Response("not a value!", { status: 200 }));
+        expect(await take("key")).toBeUndefined();
+    });
+    it("is not put when it is not a value the node carries, or when the node did not keep it", async () => {
+        const fetched = vi.fn(async () => new Response(null, { status: 204 }));
+        vi.stubGlobal("fetch", fetched);
+        await expect(put("key", "")).rejects.toThrow();
+        await expect(put("key", "with space")).rejects.toThrow();
+        await expect(put("key", "a".repeat(2049))).rejects.toThrow();
+        expect(fetched).not.toHaveBeenCalled();
+        vi.stubGlobal("fetch", async () => new Response("no", { status: 403 }));
+        await expect(put("key", "abc")).rejects.toThrow(/403/);
+    });
+});
+
+describe("the vault's code and cookies", () => {
+    const src = path.resolve(__dirname, "..");
+    const files = (dir: string): string[] =>
+        fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(path.join(dir, e.name)) : e.name.endsWith(".ts") && !e.name.endsWith(".test.ts") ? [path.join(dir, e.name)] : []));
+    it("NO SCRIPT READS OR WRITES A COOKIE for what crosses between the vault's documents: `document.cookie` is the account's epoch's alone (enter/epoch.ts), and nothing names the node's transit cookie", () => {
+        const all = files(src);
+        expect(all.length).toBeGreaterThan(20);
+        const withCookie = all.filter((f) => /document\s*\.\s*cookie|cookieStore/.test(fs.readFileSync(f, "utf8"))).map((f) => path.relative(src, f));
+        expect(withCookie).toEqual(["enter/epoch.ts"]);
+        const epoch = fs.readFileSync(path.join(src, "enter/epoch.ts"), "utf8");
+        expect(epoch).toMatch(/__Host-VE-/);
+        for (const f of all) {
+            const code = fs
+                .readFileSync(f, "utf8")
+                .split("\n")
+                .filter((line) => !line.trim().startsWith("//") && !line.trim().startsWith("*"))
+                .join("\n");
+            expect(code, path.relative(src, f)).not.toMatch(/__Host-TRANSIT|vault-key|vault-chosen/);
+        }
+    });
+});

@@ -87,6 +87,29 @@ export type PasskeyOp =
     | { op: "pk/keeps-account-key"; account: string }
     /** The account is signed out of this browser: the vault forgets the signing key it kept for it, whichever it is. */
     | { op: "pk/forget-account"; account: string }
+    /**
+     * Whether this frame sees the vault's own page's storage (`shared`), or
+     * keeps storage of its own under the sign-in page, as in a browser that
+     * keeps a framed origin's storage apart per site. The sign-in page then
+     * takes the visitor through the vault's own page on the way into an app
+     * (gofractally/psibase#2334, "keys in each app's partition").
+     */
+    | { op: "pk/place" }
+    /**
+     * The visitor PRESSED `account` for `app` on the sign-in page just now:
+     * the vault notes it for its own page, once and for two minutes
+     * (enter/chosen.ts). Never sent for an entry the page makes by itself.
+     */
+    | { op: "pk/chosen"; app: string; account: string }
+    /**
+     * Before the visitor is sent to the vault's passkey page: where this
+     * frame does not share that page's storage, a one-time request for what
+     * the passkey unlocks to be carried back sealed to this frame
+     * (`request`, to be passed on unread as `to`); `{}` where it is shared.
+     */
+    | { op: "pk/hop-begin" }
+    /** Back from the passkey page with what it sealed for this frame (the address fragment's `pkg`): it is kept here under `handle`. */
+    | { op: "pk/hop-finish"; handle: string; sealed: string }
     | { op: "pk/relabel"; userId: string; label: PasskeyLabel }
     | { op: "pk/discard"; credentialId: string };
 

@@ -47,6 +47,8 @@ import { activeKeyOf, adopt } from "../passkey/ops";
 import { Cancelled, type Unlocked, fetchChainId, onPasskeyWithoutSecret, readPasskey, unlockWith } from "../passkey/passkey";
 import { idOf, rootHost } from "../session";
 import * as store from "../store";
+
+void store.markOwnPage();
 import { type ChainRecord, NotSignedIn, readRecord, sameKey } from "./chain-record";
 import { type TerminalLink, codeOf, deliveryUrl, parseLink, recordText, sameCode, sealRecord } from "./cli-login-link";
 

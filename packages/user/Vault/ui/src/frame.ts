@@ -18,6 +18,8 @@
 const supervisor = `${location.protocol}//supervisor.${location.host.slice(location.host.indexOf(".") + 1)}`;
 
 import type { PasskeyOps } from "./passkey/ops-entry";
+import { epochs } from "./enter/epoch";
+import { here } from "./place";
 
 const PASSKEY_OPS = "/passkey-ops.js";
 
@@ -29,6 +31,8 @@ const passkeyOps = async (): Promise<PasskeyOps> => {
 };
 
 const core = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
+// Where this frame is, as far as storage goes (place.ts): the worker cannot look.
+core.postMessage({ place: here() });
 
 core.onmessage = (event: MessageEvent<{ id: string }>) =>
     window.parent.postMessage({ type: "vault-reply", ...event.data }, supervisor);
@@ -67,6 +71,7 @@ window.addEventListener("message", (event: MessageEvent) => {
         service: message.service,
         account: message.account,
         request: message.request,
+        epochs: epochs(),
     });
 });
 

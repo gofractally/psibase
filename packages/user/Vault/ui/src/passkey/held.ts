@@ -19,6 +19,7 @@
 //   its time is removed whenever anything here is used.
 import { guestSecret, publicKeyHex } from "./account-keys";
 import type { PasskeyNotes } from "./labels";
+import { dbName } from "../place";
 import type { Unlocked } from "./passkey";
 
 const DB = "psibase-passkey";
@@ -53,7 +54,7 @@ const unhex = (s: string) => Uint8Array.from(s.match(/../g) ?? [], (x) => parseI
 
 const open = (): Promise<IDBDatabase> =>
     new Promise((resolve, reject) => {
-        const req = indexedDB.open(DB, 1);
+        const req = indexedDB.open(dbName(DB), 1);
         req.onupgradeneeded = () => req.result.createObjectStore(STORE);
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error);
@@ -131,7 +132,7 @@ export const release = async (handle: string): Promise<void> => {
 };
 
 /** What is kept under `handle`: use it and wipe it. Nothing if it is gone or past its time. */
-export const take = async (handle: string): Promise<(Unlocked & { facts: Facts }) | undefined> => {
+export const take = async (handle: string): Promise<(Unlocked & { facts: Facts; /** When the passkey was used, at the latest. */ heldSince: number }) | undefined> => {
     if (typeof handle !== "string" || !/^[0-9a-f]{48}$/.test(handle)) return undefined;
     let held: Held | undefined;
     try {
@@ -163,6 +164,7 @@ export const take = async (handle: string): Promise<(Unlocked & { facts: Facts }
             notes: facts.notes,
             notesWritten: facts.notesWritten,
             facts,
+            heldSince: held.until - KEEP_MS,
             wipe: () => {
                 root.fill(0);
                 secret.fill(0);
@@ -171,4 +173,51 @@ export const take = async (handle: string): Promise<(Unlocked & { facts: Facts }
     } catch {
         return undefined;
     }
+};
+
+// ------------------------------------------------ carried to another place
+//
+// In a browser that keeps this origin's storage apart under each site, what
+// the vault's passkey page holds is not what the frame under Supervisor's
+// sign-in page finds. It is carried there sealed to that frame's own
+// one-time key (enter/transport.ts), under the same handle and with the
+// same end.
+
+/** What is kept under `handle`, as bytes for the vault's own frame elsewhere. The caller seals them and wipes them. */
+export const carried = async (handle: string): Promise<Uint8Array | undefined> => {
+    let held: Held | undefined;
+    try {
+        held = await run<Held | undefined>("readonly", (s) => s.get(handle));
+    } catch {
+        return undefined;
+    }
+    if (!held || !(Date.now() < held.until)) return undefined;
+    const plain = new Uint8Array(
+        await crypto.subtle.decrypt({ name: "AES-GCM", iv: new Uint8Array(held.iv), additionalData: bound(handle) }, held.key, held.data),
+    );
+    const until = new TextEncoder().encode(`${held.until}\n`);
+    const out = new Uint8Array(until.length + plain.length);
+    out.set(until);
+    out.set(plain, until.length);
+    plain.fill(0);
+    return out;
+};
+
+/** Keeps here, under `handle`, what `carried` gave elsewhere: until the same time, and no longer than this place's own limit. */
+export const keepCarried = async (handle: string, bytes: Uint8Array): Promise<void> => {
+    if (!/^[0-9a-f]{48}$/.test(handle)) throw new Error("not a handle");
+    const split = bytes.indexOf(10);
+    const until = Math.min(Number(new TextDecoder().decode(bytes.slice(0, split))), Date.now() + KEEP_MS);
+    if (split < 1 || !Number.isFinite(until) || !(Date.now() < until)) throw new Error("what the passkey unlocked is past its time");
+    const payload = bytes.slice(split + 1);
+    // (It is what `hold` keeps: checked to be that before it is kept.)
+    const read = JSON.parse(new TextDecoder().decode(payload)) as Partial<Payload>;
+    if (typeof read.root !== "string" || !/^[0-9a-f]{64}$/.test(read.root) || typeof read.chainId !== "string" || typeof read.credentialId !== "string")
+        throw new Error("not what a passkey unlocked");
+    await sweep().catch(() => undefined);
+    const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: bound(handle) }, key, payload as BufferSource);
+    payload.fill(0);
+    await run("readwrite", (s) => s.put({ key, iv, data, until } satisfies Held, handle));
 };

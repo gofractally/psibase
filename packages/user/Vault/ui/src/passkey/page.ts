@@ -36,6 +36,9 @@ import { looksLikeWif, wifDecode } from "./common-lib";
 import { fromB64Url, accountOfUserId, userIdFor } from "./labels";
 import { exportedKeyPem } from "./account-keys";
 import { wifEncode } from "./common-lib";
+import { decodeRequest, sealFor } from "../enter/transport";
+import { put } from "../transit";
+import { carried } from "./held";
 import { activeKeyOf, holdAndDescribe, openVaultWith } from "./ops";
 import {
     Cancelled,
@@ -63,6 +66,9 @@ const back = ((): URL | undefined => {
         const root = rootHost();
         if (url.protocol !== location.protocol) return undefined;
         if (what === "vault") return url.host === root || url.host.endsWith("." + root) ? url : undefined;
+        // The vault's own page that gives an app's pages their keys asks for
+        // the passkey here too, and is come back to (enter/page.ts).
+        if (what === "get" && url.origin === location.origin && url.pathname === "/grant.html") return url;
         return url.host === `supervisor.${root}` && url.pathname === "/sign-in.html" ? url : undefined;
     } catch {
         return undefined;
@@ -204,10 +210,35 @@ onPasskeyWithoutSecret(async (evidence) => {
 
 // --------------------------------------------------------------- leaving
 
-const leave = (extra: Record<string, string>) => {
+const leave = (extra: Record<string, string>, fragment = "") => {
     if (!back) return;
     for (const [name, value] of Object.entries(extra)) back.searchParams.set(name, value);
+    if (fragment) back.hash = fragment;
     location.replace(back.href);
+};
+
+/**
+ * Back to the sign-in page with the handle of what the passkey unlocked.
+ * Where the vault's frame under that page does not share this page's
+ * storage it asked, before the visitor came here, for it to be carried
+ * (`to`: its one-time request): what is held under the handle is sealed to
+ * that frame, the sealed text goes back in the address fragment and the
+ * sealed one-time key is left with the node for the frame (enter/
+ * transport.ts, transit.ts). It stays held here too, for the vault's own
+ * page on the way into the app.
+ */
+const leaveWith = async (handle: string) => {
+    const request = decodeRequest(query.get("to"));
+    if (!request || request.shared) return leave({ pk: handle });
+    const bytes = await carried(handle);
+    if (!bytes) return leave({ pk: handle });
+    try {
+        const sealed = await sealFor(request, "passkey", handle, bytes);
+        await put("pk", sealed.key);
+        leave({ pk: handle }, `pkg=${sealed.message}`);
+    } finally {
+        bytes.fill(0);
+    }
 };
 
 const fail = (e: unknown) => {
@@ -268,7 +299,7 @@ const create = async () => {
     // itself: it is there, unlocked, when the account first reaches an app.
     if (isNew) await openVaultWith(unlocked, account, false, true).catch((e) => console.warn("The vault was not made:", e));
     const described = await holdAndDescribe(unlocked, { passwordUsed, made: isNew ? account : undefined });
-    leave({ pk: described.handle });
+    await leaveWith(described.handle);
 };
 
 const withExisting = async () => {
@@ -281,7 +312,7 @@ const withExisting = async () => {
     );
     screen("One moment", "Making your keys on this device.", true);
     const described = await holdAndDescribe(await unlockWith(prf), { passwordUsed });
-    leave({ pk: described.handle });
+    await leaveWith(described.handle);
 };
 
 /**
@@ -425,6 +456,7 @@ const openVault = async () => {
 };
 
 const start = async () => {
+    void store.markOwnPage();
     $("host").textContent = location.hostname;
     $("brand-host").textContent = location.hostname;
     document.title = `Vault · ${rootName}`;
