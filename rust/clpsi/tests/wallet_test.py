@@ -1203,7 +1203,7 @@ def c5_terminal(alice, bob, token):
     dog = 'd' + ''.join(random.choice('abcdefghijklmnopqrstuvwxyz') for _ in range(4))
     DOG = dog.upper()
     keys = ('until:PSI 5 until:CAT n text:0 Tab text:1000 Enter until:Token_created PageDown '
-            'y text:%s Enter Enter until:%s_costs dump Enter until:Sign_this_transaction dump colours Enter until:%s_is_on_the_token'
+            'y text:%s Enter Enter until:%s_costs dump Enter until:Sign_this_transaction dump colours Enter until:%s_is_on_Token'
             % (dog, DOG, DOG))
     screen = alice.headless(keys, size='110x40')
     parts = screen.split('----\n')
