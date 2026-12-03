@@ -31,6 +31,11 @@ accounts whose keys are in clpsi's vault, and checks, through `clpsi call`,
       VIEW (presented in a terminal; on record and decided in another run
       where no view can be presented): allowed, declined, left undecided,
       taken back
+  C4b more of a user's free symbols than one page of the symbol service's
+      list (100): the pages forward and backward, the service's order (what
+      the user owns first, then what they were offered), a symbol of the
+      last page put on a token through the wallet (asked for by its key,
+      not looked for in a list), and the symbol app's terminal view of them
   C5  the terminal wallet: the Waiting screen's keys, the Issuer and
       Permissions screens, a symbol bought with its price shown first and
       clpsi's question with the DECODED arguments, an icon from a file
@@ -603,6 +608,103 @@ def until_token(session, token, wanted, what, seconds=30):
             pass
 
 
+def c4b_symbol_pages():
+    """More symbols than one page of the symbol service's list (100): the
+    list is the service's connection, passed through page by page and in
+    the service's order; a symbol is put on a token by its KEY, so one
+    that only a later page shows is as assignable as the first."""
+    print('C4b: more of a user\'s symbols than one page: the pages, their order, and a symbol of the last page put on a token')
+    paige = User('paige')
+    paige.create()
+    p = paige.session(yes=True)
+    p.call('create', {'precision': 0, 'max_issued': '10'})
+    p.wait('owned_changed', 20)
+    token = p.call('owned_tokens', PAGE)['edges'][0]['node']['token']['id']
+    # 103 symbols made by the symbol service and OFFERED to paige.
+    names = ['pg' + x + y for x in 'abcd' for y in 'abcdefghijklmnopqrstuvwxyz'][:103]
+    push([{'sender': 'prod', 'service': 'tokens2', 'method': 'transfer',
+           'data': {'token_id': 1, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': ''},
+                    'to': {'trustee': 'vserver', 'beneficiary': 'symbol', 'kind': 2, 'tag': ''},
+                    'amount': {'value': 100000000}, 'memo': 'fuel', 'data': '', 'requireAck': False}}])
+    for i in range(0, len(names), 10):
+        push([{'sender': 'symbol', 'service': 'symbol', 'method': 'admin_create', 'data': {'symbol': name, 'recipient': 'paige'}}
+              for name in names[i:i + 10]])
+
+    def read(page, wallet=None):
+        """A page as symbol's own plugin gives it to a command of the
+        user's; or, with `wallet` (the wallet's session), as the wallet's
+        `symbols` passes it on: the session that sent a transaction reads
+        no earlier than the block it was applied in."""
+        got = wallet.call('symbols', {'page': page}) if wallet else paige.call('symbol', 'free_symbols', {'page': page})
+        return [(e['node']['symbol'], e['node']['offered']) for e in got['edges']], got['pageInfo']
+
+    def whole(wallet=None):
+        rows, pages, page = [], 0, {'first': 100}
+        while pages < 5:
+            got, info = read(page, wallet)
+            rows, pages = rows + got, pages + 1
+            if not info['hasNextPage']:
+                break
+            page = {'first': 100, 'after': info['endCursor']}
+        return rows, pages
+    (rows, pages), tries = whole(), 0
+    while len(rows) != len(names) and tries < 5:   # a read may be of a block before the last push: bounded, never a loop
+        time.sleep(1)
+        (rows, pages), tries = whole(), tries + 1
+    check(len(rows) == 103 and pages == 2 and sorted(n for n, _ in rows) == sorted(names) and all(o for _, o in rows),
+          '103 symbols offered to paige: `free_symbols` is two pages (100, then the 3 after its end cursor), each symbol once, all offered: %d in %d pages'
+          % (len(rows), pages))
+    first, info1 = read({'first': 500})
+    check(len(first) == 100 and first == rows[:100] and info1['hasNextPage'] and not info1['hasPreviousPage'],
+          'a page is at most 100 whatever is asked for (first: 500), and says there is more')
+    rest, info2 = read({'first': 100, 'after': info1['endCursor']})
+    check(rest == rows[100:] and len(rest) == 3 and not info2['hasNextPage'] and info2['hasPreviousPage'],
+          'paging forward shows the rest: 3, nothing after them, a page before them')
+    back, _ = read({'last': 100, 'before': info2['startCursor']})
+    tail, info3 = read({'last': 3})
+    check(back == first and tail == rest and info3['hasPreviousPage'], 'and backward: the 100 before the second page; `last: 3` is the same 3')
+    through, _ = read({'first': 100, 'after': info1['endCursor']}, p)
+    check(through == rest, 'the wallet\'s own `symbols` passes the page through too: the same 3 after the same cursor')
+    print('  (the service\'s order of the offered ones is %s the alphabet\'s here)'
+          % ('not' if [n for n, _ in rows] != sorted(n for n, _ in rows) else 'also'))
+
+    # A symbol only the LAST page shows, and only offered: put on a token
+    # through the wallet. `assign` asks for that one symbol by its key.
+    late = rows[-1][0]
+    check(late not in [n for n, _ in first], 'the symbol %s is on no first page' % late)
+    p.call('name_token', {'token': token, 'symbol': late})
+    check('nft.debit + nft.credit + symbol.assign' in log_of(paige),
+          'name_token with it: nft.debit (accepted) + nft.credit + symbol.assign, one transaction')
+    check(p.call('token', {'id': token})['symbol'] == late, 'the token is %s' % late.upper())
+    after, _ = whole(p)
+    check(after == rows[:-1], 'and it is on the list no more: the 102 others, in the order they had')
+    # Taken off the token it is paige's OWN: owned comes first, before
+    # every offered one, though by its number it was the last of them.
+    p.call('unname_token', {'token': token})
+    now, pages = whole(p)
+    check(now == [(late, False)] + rows[:-1] and pages == 2,
+          'taken off again %s is hers (owned): the list has it FIRST, then the 102 offered in their order (the service\'s: owned, then offered): %d rows in %d pages, the first %s'
+          % (late, len(now), pages, now[:2]))
+    two, info = read({'first': 2})
+    check(two == [(late, False), rows[0]] and info['hasNextPage'], 'a page of 2 crosses from the owned to the offered')
+
+    # The symbol app's own terminal view: a page of 20 at a time, in that
+    # order, and it says so.
+    p.close()
+    def shown(part):
+        text = ' '.join(part.split())
+        listed = text.split('Yours, on no token: ', 1)[1].split(' In the symbol service', 1)[0]
+        return text, [(w.replace(' (offered)', '').lower(), w.endswith('(offered)')) for w in listed.split(', ')]
+    screen = paige.headless('until:PageDown dump PageDown until:PageUp dump', size='150x30', app='symbol')
+    parts = screen.split('----\n')
+    text, page1 = shown(parts[0])
+    check(page1 == now[:20] and 'In the symbol service\'s order: what you own first, then what you were offered.' in text and 'The first 20: PageDown shows more' in text,
+          'symbol\'s terminal view lists the first 20 in the service\'s order (her own first, the others marked offered) and says what the order is')
+    text, page2 = shown(parts[1])
+    check(page2 == now[20:40] and 'PageDown shows more, PageUp the ones before' in text, 'PageDown there shows the next 20')
+    return paige
+
+
 def c4_issuer(alice, bob):
     print('C4: the issuer; symbols, icons and ownership through the other apps\' plugins')
     # Commands that cross apps are approved beforehand here (--yes): the
@@ -686,6 +788,20 @@ def c4_issuer(alice, bob):
           'another app\'s plugin (shop) asking symbol\'s to assign a symbol she was offered is refused in words: %s' % hers[1])
     check(not_hers == hers and 'gift' not in hers[1] and 'do not hold' not in hers[1],
           'and in the same words for a name she never had: no answer says which symbols are hers')
+    # The wallet itself puts a symbol that was only OFFERED on a token:
+    # accepting it is alice's own act, done in the same transaction.
+    a.call('unname_token', {'token': token})
+    a.call('name_token', {'token': token, 'symbol': 'gift'})
+    check('nft.debit + nft.credit + symbol.assign' in log_of(alice),
+          'name_token with a symbol alice was only offered: nft.debit (accepted) + nft.credit + symbol.assign, one transaction')
+    check(a.call('token', {'id': token})['symbol'] == 'gift'
+          and [(e['node']['symbol'], e['node']['offered']) for e in a.call('symbols', PAGE)['edges']] == [('cat', False)],
+          'the token is GIFT, and what is left on no token is cat')
+    a.call('unname_token', {'token': token})
+    a.call('name_token', {'token': token, 'symbol': 'cat'})
+    check(a.call('token', {'id': token})['symbol'] == 'cat'
+          and [(e['node']['symbol'], e['node']['offered']) for e in a.call('symbols', PAGE)['edges']] == [('gift', False)],
+          'taken off again: the token is CAT, and gift is hers now (held, no longer on offer)')
     peeked = alice.call('shop', 'peek', {'to': 'nft', 'method': 'offers'})
     check(peeked[0] is False and 'may not read the NFTs offered to you or by you' in peeked[1],
           'and nft\'s plugin refuses it the NFTs on offer to her: %s' % peeked[1])
@@ -2387,6 +2503,7 @@ def main():
         v2_key_types(alice)
         c3b_profiles(alice, bob)
         token = c4_issuer(alice, bob)
+        c4b_symbol_pages()
         c4_permissions(alice)
         c5_terminal(alice, bob, token)
         c6_shell(alice)
