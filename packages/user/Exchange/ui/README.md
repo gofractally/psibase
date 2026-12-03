@@ -186,7 +186,9 @@ command's time from the click to its receipt is printed at the end.
   Withdraw, and "this account in your wallet":
   `https://tokens2.<root>/token/<id>/exchange/16`) and, below, the history
   (the plugin's `history`; "Load older"; a new row by `history_added`, with
-  no read). The site serves the page for that path (`sites.enablespa`).
+  no read). The build puts the page at `/account/index.html` too (its files
+  named from the root), which the site serves for `/account`; no other path
+  that is not a file answers.
 - An account's name is drawn by ONE function, `account(name)` in
   `src/links.js`: `@name`, whole, class `account`; an app's is a link to its
   site (`https://<account>.<root>`), a person's is not a link. It is never

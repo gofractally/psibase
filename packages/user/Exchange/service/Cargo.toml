@@ -15,9 +15,6 @@ data = [
 ]
 postinstall = [
     { sender = "exchange", service = "exchange", method = "init", data = {} },
-    # The page answers at /account ("your account at this app", which the
-    # wallet links to): a path that is not a file is the page.
-    { sender = "exchange", service = "sites", method = "enablespa", data = { enable = true } },
     { sender = "exchange", service = "events", method = "addIndex", data = { db = 0, service = "exchange", event = "traded", column = 1 } },
     { sender = "exchange", service = "events", method = "addIndex", data = { db = 0, service = "exchange", event = "liquidated", column = 1 } },
     { sender = "exchange", service = "events", method = "addIndex", data = { db = 0, service = "exchange", event = "stoptraded", column = 1 } },
