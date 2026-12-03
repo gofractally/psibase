@@ -53,7 +53,7 @@ A symbol is a short lowercase name (stored as an account-shaped number) that can
 | Withdraw a length | `delLength(length)` | The symbol service only. |
 | Reads for services | `getPrice`, `getSymbolType`, `getSymbol`, `getTokenSym`, `getByToken`, `getMapBySym`, `exists` | |
 
-**Tables:** symbol lengths (length, its pricing NFT); symbols (name, owner NFT); mappings by token, also by symbol.
+**Tables:** symbol lengths (length, its pricing NFT); symbols (name, owner NFT), also by owner NFT; mappings by token, also by symbol; symbols on `tokens2` tokens by token, also by symbol; who holds which symbol (account, owned or offered, symbol), kept as the NFTs move: by `symbol` where it moves one and from `nft`'s `nftMoved` where somebody else does.
 
 **Events:** one stored history event, `symEvent(symbol, actor, action)`, where `action` is created or mapped. It does not say which token a symbol was mapped to.
 

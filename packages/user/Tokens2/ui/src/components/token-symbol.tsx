@@ -117,7 +117,8 @@ export const TokenSymbol = ({
         );
     }
 
-    const symbols = free.data ?? [];
+    // By name: the list comes in the order of the service's table.
+    const symbols = [...(free.data ?? [])].sort((a, b) => a.localeCompare(b));
     const picked = symbols.includes(chosen) ? chosen : (symbols[0] ?? "");
     return (
         <div className="space-y-2" data-testid="token-symbol">

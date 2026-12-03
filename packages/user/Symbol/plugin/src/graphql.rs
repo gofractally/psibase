@@ -71,7 +71,23 @@ pub struct HeldSymbol {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct FreeSymbolsData {
-    free_symbols: Vec<HeldSymbol>,
+    free_symbols: Page,
+}
+
+#[derive(Deserialize)]
+struct Page {
+    edges: Vec<Edge>,
+}
+
+#[derive(Deserialize)]
+struct Edge {
+    node: HeldSymbol,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FreeSymbolData {
+    free_symbol: Option<HeldSymbol>,
 }
 
 #[derive(Deserialize)]
@@ -92,10 +108,20 @@ fn answer<T: for<'a> Deserialize<'a>>(query: &str) -> Result<T, Error> {
 }
 
 /// The symbols `user` could put on a token: held or offered, on no token.
+/// The first hundred of them (one page of the query's connection).
 pub fn fetch_free_symbols(user: AccountNumber) -> Result<Vec<HeldSymbol>, Error> {
-    let data: FreeSymbolsData =
-        answer(&format!(r#"query {{ freeSymbols(user: "{user}") {{ symbol nft offered }} }}"#))?;
-    Ok(data.free_symbols)
+    let data: FreeSymbolsData = answer(&format!(
+        r#"query {{ freeSymbols(user: "{user}", first: 100) {{ edges {{ node {{ symbol nft offered }} }} }} }}"#
+    ))?;
+    Ok(data.free_symbols.edges.into_iter().map(|edge| edge.node).collect())
+}
+
+/// `symbol`, if `user` could put it on a token: looked up by its name.
+pub fn fetch_free_symbol(user: AccountNumber, symbol: AccountNumber) -> Result<Option<HeldSymbol>, Error> {
+    let data: FreeSymbolData = answer(&format!(
+        r#"query {{ freeSymbol(user: "{user}", symbol: "{symbol}") {{ symbol nft offered }} }}"#
+    ))?;
+    Ok(data.free_symbol)
 }
 
 /// The symbol on a `tokens2` token, if it has one.
