@@ -26,7 +26,7 @@ import { Actions } from "@/components/actions";
 import { ActivityEntry } from "@/components/activity-entry";
 import { HeldRow } from "@/components/held-row";
 import { LiveIndicator } from "@/components/live-indicator";
-import { SignInCard } from "@/components/sign-in-card";
+import { NOT_SIGNED_IN, SignInCard } from "@/components/sign-in-card";
 import { TokenFigures } from "@/components/token-figures";
 import {
     Banner,
@@ -134,7 +134,7 @@ const WRITES = ["receipt", "not-known"];
 describe("the page says what the plugin says (client-plugin/tests/view-cases.json)", () => {
     it("of each of the user's accounts: on the token list and the token's screen (a balance), among what is kept elsewhere (the others)", () => {
         const rows = cases.rows;
-        expect(rows.length).toBeGreaterThanOrEqual(11);
+        expect(rows.length).toBeGreaterThanOrEqual(13);
         for (const c of rows) {
             const { row } = c;
             if (isBalance(row)) {
@@ -145,6 +145,16 @@ describe("the page says what the plugin says (client-plugin/tests/view-cases.jso
                     draw(<Actions tokenId={row.token.id} />);
                 // The list is of every token: the token's name is on it.
                 shows(html, c, c.says_among_tokens, NOT_OFFERED_YET);
+                // Its totals stand on the token's own screen, each as a
+                // figure and what it is a total of.
+                const figures = read(
+                    draw(<TokenFigures balance={row} onChange={() => {}} />),
+                );
+                // (The figure is a line of its own above its words.)
+                for (const total of row.totals ?? [])
+                    expect(figures, c.name).toContain(
+                        `${total.figure}${total.what}`,
+                    );
                 expect(html, c.name).toContain(`href="/token/${row.token.id}"`);
                 continue;
             }
@@ -177,6 +187,9 @@ describe("the page says what the plugin says (client-plugin/tests/view-cases.jso
             );
             expect(html, c.name).toContain(`data-route="${c.route}"`);
             if (row.keeper) {
+                // A type's NUMBER is not shown: the words for a keeper's
+                // kind of account are still to be chosen (`not_held_yet`).
+                expect(read(html), c.name).not.toMatch(/account type|\b16\b/);
                 // Who keeps it is said, and an app's name leads to its site.
                 expect(read(html), c.name).toContain(c.group);
                 expect(html, c.name).toContain(
@@ -282,8 +295,18 @@ describe("the page says what the plugin says (client-plugin/tests/view-cases.jso
                       ? draw(<TokenList home={home} rows={[]} />)
                       : "") +
                   draw(<LiveIndicator liveness={home.liveness} />)
-                : draw(<SignInCard said={home.empty} />) +
+                : // Nobody: the page does not start the plugin to be told
+                  // what to say (a visitor's page loads no client plugin),
+                  // so the card says the page's own copy of the sentence,
+                  // which this holds to the plugin's.
+                  draw(<SignInCard said={NOT_SIGNED_IN} />) +
                   draw(<LiveIndicator liveness={home.liveness} />);
+            if (!home.user) expect(NOT_SIGNED_IN, name).toBe(home.empty);
+            // Beside the banner: how many others wait, after its hint.
+            if (home.banner_more)
+                expect(read(html), name).toContain(
+                    `${home.banner_hint}. ${home.banner_more}`,
+                );
             shows(html, { name, says: c.says });
             marks(html, home.names, name);
         }

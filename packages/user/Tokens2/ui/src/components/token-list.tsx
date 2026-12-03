@@ -68,6 +68,8 @@ export const Banner = ({ home }: { home: Home }) =>
             {home.banner_memo && <> · “{home.banner_memo}”</>}
             <br />
             {home.banner_hint}
+            {/* How many others wait, besides this one. */}
+            {home.banner_more && `. ${home.banner_more}`}
         </Link>
     ) : null;
 

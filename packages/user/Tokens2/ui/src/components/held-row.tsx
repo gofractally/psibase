@@ -8,6 +8,9 @@ import { custodyLink } from "@/lib/request-link";
 
 import { Button } from "@shared/shadcn/ui/button";
 
+/** The type the resource service holds fuel in. */
+const FUEL = 2;
+
 /** The page that asks the rest of what a row's action needs (a form of its own). */
 const formOf = (action: RowAction): { to: string; testid: string } | null => {
     const { draft } = action;
@@ -44,6 +47,12 @@ export const HeldRow = ({
     onWithdraw?: (action: RowAction) => void;
 }) => {
     const { shown } = row;
+    // The second thing said of it. Of what a KEEPER holds, the plugin's
+    // words for now name the account's type by its NUMBER ("account type
+    // 16"): the words for that are still to be chosen (the cases list
+    // them as `not_held_yet`), and a number is not shown in their place.
+    // Fuel has its word, as it always had on this page.
+    const said = row.keeper && row.address.kind !== FUEL ? "" : shown.detail;
     const now = shown.actions.filter((action) => !action.form);
     const forms = shown.actions.flatMap((action) => {
         const form = action.form ? formOf(action) : null;
@@ -63,10 +72,10 @@ export const HeldRow = ({
                 ) : (
                     shown.what
                 )}
-                {shown.detail && (
+                {said && (
                     <span className="text-muted-foreground font-normal">
                         {" "}
-                        · {shown.detail}
+                        · {said}
                     </span>
                 )}
             </div>

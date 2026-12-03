@@ -3,8 +3,9 @@ import type { AccountRow } from "@/lib/plugin";
 /**
  * A token's balance at a glance, across a wide window, in the plugin's
  * words: what of it is the user's without being in the balance (what
- * waits for them, what they hold for others), shown only if there is
- * some, and what happens to what they are sent. What waits and what is
+ * waits for them, what they hold for others; and its totals: what they
+ * sent that still waits, what others hold for them), each shown only if
+ * there is some, and what happens to what they are sent. What waits and what is
  * kept elsewhere is listed in full further down the screen.
  */
 export const TokenFigures = ({
@@ -27,6 +28,15 @@ export const TokenFigures = ({
                 </b>
             </div>
         )}
+        {(balance.totals ?? []).map((total) => (
+            <div
+                key={total.what}
+                className="bg-muted/60 rounded-2xl px-3.5 py-2 text-xs"
+            >
+                <b className="block text-sm tabular-nums">{total.figure}</b>
+                <span className="text-muted-foreground">{total.what}</span>
+            </div>
+        ))}
         <div className="bg-muted/60 rounded-2xl px-3.5 py-2 text-xs">
             <b className="block text-sm">{balance.shown.detail}</b>
             <button
