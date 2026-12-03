@@ -64,6 +64,29 @@ namespace
                       std::string(status.error().what));
    }
 
+   // Appends the values of an index's columns to a key that ends with the
+   // index's byte. False if the row is not in the index: it is a group
+   // member's index, and the values are more bytes than a group's key has
+   // (ColumnGroup::maxKeySize), or the group is not known.
+   bool indexToKey(const SecondaryIndexRecord& record,
+                   SecondaryIndexInfo          index,
+                   const EventSchema&          type,
+                   const psio::pssz_ir::Value& event,
+                   std::vector<char>&          key)
+   {
+      if (!index.isTuple())
+      {
+         for (const auto& column : index.columns())
+            columnToKey(type, event, column, key);
+         return true;
+      }
+      const auto columns = record.indexColumns(index);
+      const auto start   = key.size();
+      for (const auto& column : columns)
+         columnToKey(type, event, column, key);
+      return !columns.empty() && key.size() - start <= ColumnGroup::maxKeySize;
+   }
+
    struct IndexWriter
    {
       std::vector<char>   key;
@@ -110,10 +133,11 @@ namespace
          {
             psio::to_key(EventIndexTable{db, (*row)->service(), (*row)->type()}, key);
             psio::to_key(index.id(), key);
-            for (const auto& column : index.columns())
-               columnToKey(*type, value, column, key);
-            psio::to_key(eventNum, key);
-            psibase::raw::kvPut(handle, key.data(), key.size(), nullptr, 0);
+            if (indexToKey(*indexes, index, *type, value, key))
+            {
+               psio::to_key(eventNum, key);
+               psibase::raw::kvPut(handle, key.data(), key.size(), nullptr, 0);
+            }
             key.clear();
          }
          return true;
@@ -179,6 +203,13 @@ namespace
          const EventSchema* type   = cache.getSchemaType({}, item.db, item.service, item.event);
          std::vector<char>  subkey{key.begin(), key.begin() + prefixLen};
          subkey.back() = item.info.id();
+         // (a group member's columns are in the event's record)
+         const auto record = lookupIndexRecord(
+             SecondaryIndexTable{
+                 DbId::writeOnly,
+                 psio::encode(psio::key{},
+                              std::tuple(EventIndex::service, secondaryIndexTableNum))},
+             std::tuple(item.db, item.service, item.event));
          bool more     = processRows(
              [&]
              {
@@ -191,10 +222,11 @@ namespace
                 psio::pssz_ir::Value value;
                 if (!decodeEvent(*type, (*event)->rawData(), value))
                    return true;
-                for (const auto& column : item.info.columns())
-                   columnToKey(*type, value, column, subkey);
-                psio::to_key(eventNum, subkey);
-                psibase::raw::kvPut(handle, subkey.data(), subkey.size(), nullptr, 0);
+                if (indexToKey(record, item.info, *type, value, subkey))
+                {
+                   psio::to_key(eventNum, subkey);
+                   psibase::raw::kvPut(handle, subkey.data(), subkey.size(), nullptr, 0);
+                }
                 subkey.resize(prefixLen);
                 return true;
              });
@@ -317,7 +349,9 @@ void queueIndexChanges(std::uint64_t historyEnd)
       std::ranges::sort(existing);
       std::ranges::set_difference(existing, requested, std::back_inserter(removed));
       std::ranges::set_difference(requested, existing, std::back_inserter(added));
-      bool completedSome      = false;
+      // The reader is told of the event's groups with its ready indexes
+      bool completedSome      = existingRecord.groups != requestRecord.groups;
+      existingRecord.groups   = requestRecord.groups;
       auto processDifferences = [&](const auto& items, bool add)
       {
          for (const auto& info : items)
