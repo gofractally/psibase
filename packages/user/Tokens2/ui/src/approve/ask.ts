@@ -294,6 +294,24 @@ export function standingWords(ask: Requested): Words {
     ];
 }
 
+/**
+ * The same asking, worded as an offer, for the page that may give it: the
+ * limits are the app's proposal. The permission is for this app, this
+ * token and this destination.
+ */
+export function standingOffer(ask: Asking): Words {
+    if (!ask.standing) return [];
+    const { each, total, days } = ask.standing;
+    return [
+        name(asker(ask)),
+        ` also asks to make payments like this one without asking again: up to ${each} ${ask.label} each, and ${total} ${ask.label} in any ${days === 1 ? "one day" : `${days} days`}.`,
+    ];
+}
+
+/** The button that approves the payment and gives that permission as proposed. */
+export const standingLabel = (ask: Asking): string =>
+    `Approve, and allow @${asker(ask)} this in future`;
+
 /** Whole minutes left to decide; 0 when it is over. */
 export function minutesLeft(ask: Requested, nowSeconds: number): number {
     return Math.max(0, Math.ceil((ask.expires - nowSeconds) / 60));
