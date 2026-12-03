@@ -9,12 +9,50 @@ export const MAX_MEMO_BYTES = 80;
 export const MAX_ICON_BYTES = 32 * 1024;
 
 /**
+ * What a person typed, without the commas that group the whole part in
+ * threes ("1,000.5" is 1000.5); `null` if a comma stands anywhere else. A
+ * comma is never taken out blindly and never read as a decimal point:
+ * "1,5", from a keyboard that writes decimals with a comma, is refused,
+ * not taken for 15.
+ */
+function ungrouped(input: string): string | null {
+    const text = input.trim();
+    if (!text.includes(",")) return text;
+    const point = text.indexOf(".");
+    const whole = point < 0 ? text : text.slice(0, point);
+    const rest = point < 0 ? "" : text.slice(point);
+    if (rest.includes(",") || !/^\d{1,3}(,\d{3})+$/.test(whole)) return null;
+    return whole.replace(/,/g, "") + rest;
+}
+
+/** What to tell a person whose amount has a comma that groups nothing. */
+export function commaHint(input: string): string | null {
+    return input.includes(",") && ungrouped(input) === null
+        ? "A comma only groups thousands here: write 1,000.5 or 1000.5."
+        : null;
+}
+
+/**
+ * What to tell a person whose amount is not one the token can hold.
+ * Without `precision` the token's decimal places are not known here.
+ */
+export function notAnAmount(input: string, precision?: number): string {
+    const comma = commaHint(input);
+    if (comma) return comma;
+    if (precision === undefined) return "Enter a number.";
+    return precision === 0
+        ? "Enter a whole number."
+        : `Enter a number with at most ${precision} decimal places.`;
+}
+
+/**
  * What a person typed, as a count of the token's smallest unit; `null` if
  * it is not an amount this token can hold (not a number, negative, more
  * decimal places than the token has, or too large).
  */
 export function toUnits(input: string, precision: number): bigint | null {
-    const text = input.trim().replace(/,/g, "");
+    const text = ungrouped(input);
+    if (text === null) return null;
     const match = /^(\d*)(?:\.(\d*))?$/.exec(text);
     if (!match) return null;
     const whole = match[1];
@@ -30,6 +68,22 @@ export function fromUnits(units: bigint, precision: number): string {
     const digits = units.toString().padStart(precision + 1, "0");
     if (precision === 0) return digits;
     return `${digits.slice(0, -precision)}.${digits.slice(-precision)}`;
+}
+
+/**
+ * What a person typed, as a decimal, for a token whose decimal places are
+ * not known here (the payer's wallet checks it against the token); `null`
+ * if it is not a number. The zero that may be left out before the point is
+ * put in, and a point with nothing after it is dropped.
+ */
+export function plainAmount(input: string): string | null {
+    const text = ungrouped(input);
+    if (text === null) return null;
+    const match = /^(\d{0,20})(?:\.(\d{0,18}))?$/.exec(text);
+    if (!match) return null;
+    const frac = match[2] ?? "";
+    if (match[1] === "" && frac === "") return null;
+    return `${match[1] || "0"}${frac === "" ? "" : `.${frac}`}`;
 }
 
 /** What a person typed, as the plugin expects it; `null` if not an amount. */

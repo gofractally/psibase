@@ -15,6 +15,7 @@ import {
     formatAmount,
     isZero,
     normalizeAmount,
+    notAnAmount,
     sumAmounts,
     toUnits,
 } from "@/lib/decimal";
@@ -249,11 +250,7 @@ const Holding = ({ way, request }: { way: Way; request: CustodyRequest }) => {
         precision === undefined ? null : normalizeAmount(typed, precision);
     let amountError: string | null = null;
     if (problem === null && precision !== undefined && typed.trim() !== "") {
-        if (normalized === null)
-            amountError =
-                precision === 0
-                    ? "Enter a whole number."
-                    : `Enter a number with at most ${precision} decimal places.`;
+        if (normalized === null) amountError = notAnAmount(typed, precision);
         else if (isZero(normalized)) amountError = "Enter more than zero.";
         else if (
             (toUnits(normalized, precision) ?? 0n) >

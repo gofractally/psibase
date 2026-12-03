@@ -3,12 +3,15 @@ import { describe, expect, it } from "vitest";
 import { describeActivity } from "./activity";
 import {
     byteLength,
+    commaHint,
     exampleAmount,
     formatAmount,
     fromUnits,
     isZero,
     largestAmount,
     normalizeAmount,
+    notAnAmount,
+    plainAmount,
     sumAmounts,
     toUnits,
 } from "./decimal";
@@ -42,6 +45,40 @@ describe("amounts", () => {
         expect(toUnits(".5", 1)).toBe(5n);
         expect(toUnits("7", 0)).toBe(7n);
         expect(toUnits("7.", 0)).toBe(7n);
+        expect(toUnits("1,000.5", 2)).toBe(100050n);
+        expect(toUnits("12,345,678", 0)).toBe(12345678n);
+    });
+
+    it("never reads a comma as anything but a thousands separator", () => {
+        // A keyboard that writes decimals with a comma: not fifteen.
+        expect(toUnits("1,5", 4)).toBeNull();
+        expect(toUnits(",5", 4)).toBeNull();
+        expect(toUnits("1,0000", 4)).toBeNull();
+        expect(toUnits("1,000,", 4)).toBeNull();
+        expect(toUnits("1000,000", 4)).toBeNull();
+        expect(toUnits("1.000,5", 4)).toBeNull();
+        expect(toUnits("1.5,000", 4)).toBeNull();
+        expect(normalizeAmount("1,5", 4)).toBeNull();
+        expect(commaHint("1,5")).toMatch(/comma only groups thousands/);
+        expect(commaHint("1,000.5")).toBeNull();
+        expect(commaHint("1.5")).toBeNull();
+        expect(notAnAmount("1,5", 4)).toMatch(/comma/);
+        expect(notAnAmount("x", 4)).toBe(
+            "Enter a number with at most 4 decimal places.",
+        );
+        expect(notAnAmount("x", 0)).toBe("Enter a whole number.");
+        expect(notAnAmount("x")).toBe("Enter a number.");
+    });
+
+    it("reads an amount for a token whose decimal places are not known", () => {
+        expect(plainAmount(".1")).toBe("0.1");
+        expect(plainAmount("1.")).toBe("1");
+        expect(plainAmount(" 1,000.50 ")).toBe("1000.50");
+        expect(plainAmount("12")).toBe("12");
+        expect(plainAmount(".")).toBeNull();
+        expect(plainAmount("")).toBeNull();
+        expect(plainAmount("1,5")).toBeNull();
+        expect(plainAmount("lots")).toBeNull();
     });
 
     it("refuses what the token cannot hold", () => {
