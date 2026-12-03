@@ -110,6 +110,14 @@ This is the owner's flow for one app asking another to act for the user (decided
 6. `O`'s view returns the user to `A` at the return address in the RECORD (in a browser a navigation back; in the terminal `host.dismiss`).
 7. `A` asks again through the supervisor, the same request. `O`'s plugin now finds the permission, adds its action to the transaction `A` is building, and answers yes. `A` adds its own actions and submits ONE transaction: the transfer and what it pays for are applied together or not at all.
 
+**The owning app may be signed in as somebody else, or as nobody.** Each app is entered as a user of its own on a device, so arriving at `O`'s view proves nothing about who is using it there. A request belongs to the user `A` was running as when it was made, and it is reviewed and decided AS THAT USER or not at all:
+
+- `O`'s view first learns which user the request is for (from the host's record of the request, not from a name in the address) and compares it with the user it is entered as.
+- The same user: go on.
+- Another user, or nobody: `O` says so in words ("this request was made as alice; the wallet is open as bob") and switches to the request's user before showing anything of the request: at once if that account is already connected to `O` on this device and the user confirms, through `O`'s sign-in for that account if it is not. Then it continues with the same request. If the user will not switch, the request stays undecided and they are returned to `A`.
+- Nothing of a request is shown, and no decision is saved, under any user but the request's own. A permission granted is that user's permission to `A`, kept in that user's settings.
+- In the terminal there is one user for every app of a session, so this case does not arise there.
+
 **An unknown request.** A visit to `O`'s approval or deposit page WITHOUT a record behind it (no id, an id nobody stored, another user's, a used or expired one: a link from anywhere) is the only case where `O` shows its caution ("Read the name before you deposit: <name>. Anyone can make an account with a name close to one you know."). A known request is identified by the supervisor's stamp, not by a name somebody typed.
 
 **Rules for whoever builds either side.**
