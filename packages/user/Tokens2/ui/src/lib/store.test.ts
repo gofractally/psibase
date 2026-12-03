@@ -3,6 +3,7 @@ import type {
     BalanceLine,
     Home,
     Liveness,
+    PluginHeld,
     PluginToken,
     WaitingRow,
     WalletPlugin,
@@ -54,11 +55,31 @@ const line = (t: PluginToken, amount: string, state: string): BalanceLine => ({
     held_for_others: "0.0000",
     state,
 });
-const page = <T>(nodes: T[]) => ({
-    edges: nodes.map((node, at) => ({ node, cursor: String(at) })),
-    pageInfo: { hasNextPage: false, endCursor: String(nodes.length - 1) },
-    block: 7,
-});
+/**
+ * A page of a list as the plugin's tables answer it: `first` rows after
+ * the cursor `after` (a row's cursor is its place). `nodeHasMore`: the
+ * list goes on at the node past the table, which the table's last page
+ * says with a cursor of the node's ("n:...").
+ */
+const page = <T>(
+    nodes: T[],
+    asked?: { first: number | null; after: string | null },
+    nodeHasMore = false,
+) => {
+    const from = asked?.after ? Number(asked.after) + 1 : 0;
+    const to = Math.min(nodes.length, from + (asked?.first ?? nodes.length));
+    const ends = to === nodes.length;
+    return {
+        edges: nodes
+            .slice(from, to)
+            .map((node, at) => ({ node, cursor: String(from + at) })),
+        pageInfo: {
+            hasNextPage: !ends || nodeHasMore,
+            endCursor: ends && nodeHasMore ? "n:0:" : String(to - 1),
+        },
+        block: 7,
+    };
+};
 
 /** A stand-in for the plugin: answers what it is given, and says what was asked of it, in order. */
 const standIn = () => {
@@ -70,21 +91,30 @@ const standIn = () => {
         accounts: [] as AccountRow[],
         waiting: [] as WaitingRow[],
         balances: [line(token(1, "cfe"), "5.0000", "ask")],
+        held: [] as PluginHeld[],
+        /** The user has more balances at the node than the tables hold. */
+        moreBalancesAtNode: false,
         /** Set to hold the next `home` back until it is let go. */
         gate: undefined as Promise<void> | undefined,
     };
-    const answers: Record<string, () => unknown> = {
+    type Asked = { page?: { first: number | null; after: string | null } };
+    const answers: Record<string, (args: Asked) => unknown> = {
         home: () => world.home,
-        accounts: () => page(world.accounts),
-        waiting_rows: () => page(world.waiting),
-        balances: () => page(world.balances),
-        held_for_me: () => page([]),
+        accounts: ({ page: p }) => page(world.accounts, p),
+        waiting_rows: ({ page: p }) => page(world.waiting, p),
+        balances: ({ page: p }) =>
+            page(world.balances, p, world.moreBalancesAtNode),
+        held_for_me: ({ page: p }) => page(world.held, p),
     };
+    /** Each page asked for after the first of a list: "balances after 99". */
+    const pages: string[] = [];
     const plugin = {
-        call: async (method: string) => {
-            asked.push(method);
+        call: async (method: string, args: Asked = {}) => {
+            if (args.page?.after)
+                pages.push(`${method} after ${args.page.after}`);
+            else asked.push(method);
             if (method === "home" && world.gate) await world.gate;
-            return answers[method]();
+            return answers[method](args);
         },
         on: (event: string, handler: (args: unknown) => void) => {
             asked.push(`on ${event}`);
@@ -99,7 +129,14 @@ const standIn = () => {
     } as unknown as WalletPlugin;
     const emit = (event: string, args: unknown = {}) =>
         handlers.get(event)?.forEach((handler) => handler(args));
-    return { plugin, asked, world, emit, newSession: () => session?.() };
+    return {
+        plugin,
+        asked,
+        pages,
+        world,
+        emit,
+        newSession: () => session?.(),
+    };
 };
 
 const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -197,8 +234,8 @@ describe("the wallet's store", () => {
         expect(store.getState().home?.liveness.label).toBe("Reconnecting");
     });
 
-    it("voids what it read when the session is another, tells the history and the owned tokens, and reads again", async () => {
-        const { plugin, world, newSession } = standIn();
+    it("voids what it read when the session is another and reads again; the history and the owned tokens are NOT told (their lists are each account's own, and the pages of the account that was are still on screen)", async () => {
+        const { plugin, world, emit, newSession } = standIn();
         const store = new WalletStore(plugin);
         let history = 0;
         let owned = 0;
@@ -207,12 +244,70 @@ describe("the wallet's store", () => {
         store.start();
         await settled();
         expect(store.getState().view?.user).toBe("alice");
+        expect(store.user()).toBe("alice");
         world.home = home("bob");
         newSession();
         expect(store.getState().view).toBeNull();
-        expect([history, owned]).toEqual([1, 1]);
+        // Nobody's, until the new session's first answer.
+        expect(store.user()).toBeUndefined();
+        expect([history, owned]).toEqual([0, 0]);
         await settled();
         expect(store.getState().view?.user).toBe("bob");
+        expect(store.user()).toBe("bob");
+        expect([history, owned]).toEqual([0, 0]);
+        // What the plugin says changed is still told.
+        emit("history_changed", { since: 1, moves: 1 });
+        emit("owned_changed");
+        expect([history, owned]).toEqual([1, 1]);
+    });
+
+    it("reads every list as far as the plugin's tables hold it, for the forms' checks too: past a hundred rows, and never on at the node", async () => {
+        const { plugin, pages, world } = standIn();
+        // 150 balances in the tables (they started with a hundred and
+        // grew), and the node has more that the tables do not hold.
+        world.balances = Array.from({ length: 150 }, (_, at) =>
+            line(token(at + 1, ""), "1.0000", "ask"),
+        );
+        world.moreBalancesAtNode = true;
+        world.held = Array.from({ length: 101 }, (_, at) => ({
+            token_id: at + 1,
+            token: "",
+            custodian: "exchange",
+            amount: "2.0000",
+            kind: 16,
+            tag: "",
+            withdrawable: true,
+            whole_only: false,
+        }));
+        const store = new WalletStore(plugin);
+        store.start();
+        await settled();
+        const forms = store.getState().view!.forms;
+        // A token past the hundredth has its balance, and what is held.
+        expect(forms.balances.length).toBe(150);
+        expect(forms.balances.find((b) => b.tokenId === 150)?.amount).toBe(
+            "1.0000",
+        );
+        expect(forms.heldForMe.length).toBe(101);
+        // The second page of each was asked of the tables; the node's
+        // cursor ("n:0:") was followed by nobody.
+        expect(pages.sort()).toEqual([
+            "balances after 99",
+            "held_for_me after 99",
+        ]);
+    });
+
+    it("stops at the node's cursor when the tables hold exactly a full page", async () => {
+        const { plugin, pages, world } = standIn();
+        world.balances = Array.from({ length: 100 }, (_, at) =>
+            line(token(at + 1, ""), "1.0000", "ask"),
+        );
+        world.moreBalancesAtNode = true;
+        const store = new WalletStore(plugin);
+        store.start();
+        await settled();
+        expect(store.getState().view!.forms.balances.length).toBe(100);
+        expect(pages).toEqual([]);
     });
 
     it("keeps what it shows when a read fails, and reads again at the next change", async () => {

@@ -82,7 +82,16 @@ export type AccountRow = {
     amount: string;
     spendable: boolean;
     shown: Shown;
+    /**
+     * Of a balance: what of the token is the user's and is neither in the
+     * balance nor said by `shown.status` (what they sent that waits, what
+     * others keep for them), each only where there is some.
+     */
+    totals?: Total[] | null;
 };
+
+/** A total beside a balance: "3.0000", "waiting for others to accept". */
+export type Total = { figure: string; what: string };
 
 export type Liveness = {
     state: string;
@@ -103,6 +112,8 @@ export type Home = {
     empty: string;
     liveness: Liveness;
     names: string[];
+    /** Beside the banner: "1 more is waiting."; none: no others wait. */
+    banner_more?: string | null;
 };
 
 export type PluginTransfer = {
@@ -223,11 +234,16 @@ export const first = (n: number, after: string | null = null): Page => ({
     before: null,
 });
 
+/** A cursor past what the plugin holds: what follows it is asked of the node. */
+const atNode = (cursor: string) => cursor.startsWith("n:");
+
 /**
- * Every row of a list the plugin answers from what it holds: page after
- * page until one comes short. (A list's last page may say more follows:
- * that is about the node, past what the plugin holds, and is not read
- * here.)
+ * Every row of a list THAT THE PLUGIN HOLDS: page after page of its own
+ * tables, until one comes short or the list goes on at the node. (A
+ * list's last page may say more follows with a cursor that begins "n:",
+ * client-plugin/src/pages.rs: that is past what the plugin holds, each
+ * page of it is a request to the node, and it is not read here.) At most
+ * 1,000 rows: ten pages of a hundred.
  */
 export async function all<T>(
     read: (page: Page) => Promise<Connection<T>>,
@@ -239,7 +255,7 @@ export async function all<T>(
         const got: Connection<T> = await read(first(SIZE, after));
         rows.push(...got.edges.map((edge) => edge.node));
         after = got.pageInfo.endCursor;
-        if (got.edges.length < SIZE || !after) break;
+        if (got.edges.length < SIZE || !after || atNode(after)) break;
     }
     return rows;
 }

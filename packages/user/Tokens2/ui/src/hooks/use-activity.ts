@@ -1,11 +1,7 @@
-import {
-    type InfiniteData,
-    useInfiniteQuery,
-    useQueryClient,
-} from "@tanstack/react-query";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 
-import { mergeHead } from "@/lib/history-merge";
+import { headReader, readAs, retryUnlessAnother } from "@/lib/account-reads";
 import { type ActivityRow, first } from "@/lib/plugin";
 import QueryKey from "@/lib/query-keys";
 import { walletPlugin } from "@/lib/wallet-plugin";
@@ -50,29 +46,27 @@ export const useActivity = (user: string, tokenId: number, fuelUse = false) => {
     const queryKey = QueryKey.activity(user, tokenId, fuelUse);
 
     useEffect(() => {
-        const key = QueryKey.activity(user, tokenId, fuelUse);
-        let turn = 0;
-        return walletStore().onHistory(async () => {
-            // Not read yet: its own first read has what is new.
-            if (queryClient.getQueryData(key) === undefined) return;
-            const mine = ++turn;
-            try {
-                const fresh = await readPage(tokenId, fuelUse, "");
-                if (mine !== turn) return;
-                queryClient.setQueryData<InfiniteData<ActivityPage, string>>(
-                    key,
-                    (old) => mergeHead(old, fresh),
-                );
-            } catch (error) {
-                // The list stays as it is; the next change reads again.
-                console.warn("The history could not be read again:", error);
-            }
-        });
+        const store = walletStore();
+        return store.onHistory(
+            headReader(
+                store,
+                queryClient,
+                QueryKey.activity(user, tokenId, fuelUse),
+                user,
+                () => readPage(tokenId, fuelUse, ""),
+            ),
+        );
     }, [queryClient, user, tokenId, fuelUse]);
 
     return useInfiniteQuery({
         queryKey,
-        queryFn: ({ pageParam }) => readPage(tokenId, fuelUse, pageParam),
+        // Kept only if the wallet is this account's when it is asked and
+        // still when it is answered (lib/account-reads.ts).
+        queryFn: ({ pageParam }) =>
+            readAs(walletStore(), user, () =>
+                readPage(tokenId, fuelUse, pageParam),
+            ),
+        retry: retryUnlessAnother,
         initialPageParam: "",
         getNextPageParam: (last) => last.next || undefined,
         staleTime: Infinity,

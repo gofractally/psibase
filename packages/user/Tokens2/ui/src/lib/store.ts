@@ -27,7 +27,6 @@ import {
     type WaitingRow,
     type WalletPlugin,
     all,
-    first,
 } from "./plugin";
 
 /** A token's details as the legacy forms name them. */
@@ -143,18 +142,27 @@ export class WalletStore {
 
     getState = (): StoreState => this.state;
 
+    /**
+     * Whose wallet the plugin answers for NOW, as far as the store was
+     * told: `undefined` from the moment a session ends until the new
+     * one's first answer, and before the first answer of all. What is
+     * read for an account is kept only while this is that account
+     * (`./account-reads.ts`).
+     */
+    user = (): string | undefined => this.state.home?.user;
+
     subscribe = (listener: Listener): (() => void) => {
         this.listeners.add(listener);
         return () => this.listeners.delete(listener);
     };
 
-    /** Told when the user's history has new entries (and when it is void). */
+    /** Told when the user's history has new entries. Never told that a session ended. */
     onHistory = (listener: Listener): (() => void) => {
         this.historyListeners.add(listener);
         return () => this.historyListeners.delete(listener);
     };
 
-    /** Told when the tokens the user owns changed (and when they are void). */
+    /** Told when the tokens the user owns changed. Never told that a session ended. */
     onOwned = (listener: Listener): (() => void) => {
         this.ownedListeners.add(listener);
         return () => this.ownedListeners.delete(listener);
@@ -180,9 +188,12 @@ export class WalletStore {
             // read is void, and what is being read is not waited for.
             this.epoch++;
             this.reading = false;
+            // The history and owned listeners are NOT told: each of
+            // their lists is kept under its account's name, the pages of
+            // the account that was are still on screen for a moment, and
+            // a read made for them now would be answered for the new
+            // account. The new account's lists are read by themselves.
             this.set(EMPTY);
-            tell(this.historyListeners);
-            tell(this.ownedListeners);
             void this.read();
         });
         void this.read();
@@ -241,23 +252,20 @@ export class WalletStore {
         const { plugin } = this;
         const home = await plugin.call("home", {});
         if (!home.user) return { home, liveness: home.liveness, view: null };
-        const [accounts, waiting, balances, held] = await Promise.all([
+        // Every list is read as far as the plugin's tables hold it: they
+        // start from the first hundred rows of each of the node's lists
+        // and GROW with what happens after (core/src/view.rs: `PAGE`,
+        // `Reach`), so no list ends at a hundred. The forms' checks see
+        // every balance the list of accounts shows.
+        const [accounts, rows, balances, held] = await Promise.all([
             all((page) => plugin.call("accounts", { token: 0, page })),
-            plugin.call("waiting_rows", {
-                page: first(100),
-                from_now_on: false,
-            }),
-            plugin.call("balances", { page: first(100) }),
-            plugin.call("held_for_me", { page: first(100) }),
+            all((page) =>
+                plugin.call("waiting_rows", { page, from_now_on: false }),
+            ),
+            all((page) => plugin.call("balances", { page })),
+            all((page) => plugin.call("held_for_me", { page })),
         ]);
-        const rows = waiting.edges.map((edge) => edge.node);
-        const forms = forForms(
-            home.user,
-            accounts,
-            rows,
-            balances.edges.map((edge) => edge.node),
-            held.edges.map((edge) => edge.node),
-        );
+        const forms = forForms(home.user, accounts, rows, balances, held);
         this.noteTokens(forms.tokens);
         return {
             home,

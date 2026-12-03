@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 
+import { ownedReader, readAs, retryUnlessAnother } from "@/lib/account-reads";
 import { first } from "@/lib/plugin";
 import QueryKey from "@/lib/query-keys";
 import { tokenInfo } from "@/lib/store";
@@ -51,22 +52,21 @@ export const useFoundToken = (name: string) => {
  */
 export const useOwnedTokens = (user: string) => {
     const queryClient = useQueryClient();
-    useEffect(
-        () =>
-            walletStore().onOwned(
-                () =>
-                    void queryClient.invalidateQueries({
-                        queryKey: QueryKey.ownedTokens(user),
-                    }),
-            ),
-        [queryClient, user],
-    );
+    useEffect(() => {
+        const store = walletStore();
+        return store.onOwned(
+            ownedReader(store, queryClient, QueryKey.ownedTokens(user), user),
+        );
+    }, [queryClient, user]);
     return useQuery({
         queryKey: QueryKey.ownedTokens(user),
+        retry: retryUnlessAnother,
         queryFn: async () => {
-            const got = await walletPlugin().call("owned_tokens", {
-                page: first(100),
-            });
+            // Kept only if the wallet is this account's when it is asked
+            // and still when it is answered (lib/account-reads.ts).
+            const got = await readAs(walletStore(), user, () =>
+                walletPlugin().call("owned_tokens", { page: first(100) }),
+            );
             const tokens = got.edges.map(({ node }) => ({
                 token: tokenInfo(node.token),
                 ownershipPending: node.ownership_pending,
