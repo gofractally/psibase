@@ -963,6 +963,40 @@ tail taken back after a failed one, the control records).
   not the node's to bound. (Today: the Rust node about 110 kB per
   WebSocket, the C++ about 7 to 10 kB idle and about 100 kB subscribed:
   table below.)
+* **What the 1 kB is, precisely** (correction, owner and coordinator,
+  2026-12-03, written during phase 2; no code yet). An event can be larger
+  than 1 kB (up to `maxUiEventSize`, about 2.6 kB, and a socket's message
+  for a block can hold a run of several), so the budget above must not be
+  read as a budget for event bytes:
+  * **The 1 kB per subscribed socket is for the socket's state and its
+    pending entries** (small references to runs in the ring or in the
+    thread's one shared copy), **never for event bytes. A socket holds no
+    copy of an event in user space.**
+  * **Event bytes go from the thread's one shared copy to the kernel with a
+    vectored write.** A socket's allowance for bytes it has not read yet is
+    its **kernel send buffer, set explicitly** (`SO_SNDBUF`, a node option).
+    It must hold the largest single frame, so at least a few times
+    `maxUiEventSize`. Default I would choose: **16 kB** (six events of the
+    largest size; the smallest value at which a block's run for one socket
+    normally goes out in one write). Worst case if every socket stalls with
+    its buffer full: **2,000 sockets: 32 MB; 100,000 sockets: 1.6 GB** of
+    kernel memory, beside the 2 MB and 100 MB of user space above. (Linux
+    accounts twice the requested value for its own bookkeeping, so the
+    kernel's figure there can read up to 3.2 GB at 100,000; an operator
+    who expects that many stalled sockets sets 8 kB: 0.8 GB, at the price
+    of more frames per large block.) Phase 2 sets and reports the send and
+    receive buffer sizes of every connection already (options
+    `http-send-buffer` / `http-recv-buffer`; "Phase 2 as built").
+  * **A write that cannot be completed** (the kernel buffer is full) means
+    the reader is behind by its whole allowance: by the owner's rule
+    ("dropping any socket that would cause our memory demands to grow") the
+    socket is dropped then, with the existing too-slow close. **No
+    remainder is buffered in user space.** (This replaces "a partial write
+    that is still there when its run expires" above: there is no partial
+    write to keep.) A run larger than the allowance is split into frames no
+    larger than a fixed fraction of it (a quarter: 4 kB at the default,
+    which still holds the largest single event), so that a healthy socket
+    never fails for a large block alone.
 * **Does a client keep every guarantee it has today?** The messages and
   their meaning: yes. What differs: (1) the chain never slows down for
   sockets, so under overload more sockets are reset or closed where the C++

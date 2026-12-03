@@ -72,6 +72,11 @@ pub struct Settings {
     /// The listeners of the HTTP server: the TCP and unix socket endpoints
     /// of `listen` (TLS endpoints are reported, not opened)
     pub http_listen: Vec<psinode_http::server::ListenSpec>,
+    /// `service-threads`: the threads that hold the HTTP connections and
+    /// run queries (plan T32). At least 1.
+    pub service_threads: usize,
+    /// `options::thread_options`
+    pub threads: psinode_options::options::ThreadOptions,
     pub status_interval: u64,
     pub reconnect_seconds: u64,
     pub stop_at_block: Option<u32>,
@@ -118,10 +123,10 @@ impl Settings {
             let name = name.as_str();
             match name {
                 // The HTTP server's
-                "http-timeout" | "database-template" if http => {}
-                "service-threads" if http => not_implemented.push(
-                    "service-threads (queries run on the execution thread, between blocks)".to_string(),
-                ),
+                // (`service-threads`: the threads that hold connections and
+                // run queries, plan T32.)
+                "http-timeout" | "database-template" | "service-threads" if http => {}
+                _ if http && psinode_options::options::THREAD_OPTIONS.contains(&name) => {}
                 "listen" => {
                     for spec in &options.listen {
                         use psinode_http::server::ListenSpec as L;
@@ -198,6 +203,8 @@ impl Settings {
             local_sockets,
             packages,
             http_listen,
+            service_threads: options.service_threads.clamp(1, 60) as usize,
+            threads: options.rust.threads.clone(),
             status_interval: options.rust.status_interval,
             reconnect_seconds: options.rust.reconnect_seconds,
             stop_at_block: options.rust.stop_at_block,

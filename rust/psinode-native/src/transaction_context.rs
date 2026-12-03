@@ -46,7 +46,10 @@ pub fn monotonic_nanos() -> u64 {
 /// execution contexts).
 #[derive(Default)]
 struct TimeoutState {
-    timed_out: AtomicBool,
+    /// With a thread budget (`budget.rs`) this is the thread's flag, which
+    /// is also the interrupt flag of every instance: `interrupters` stays
+    /// empty and its mutex is never taken.
+    timed_out: Arc<AtomicBool>,
     interrupters: Mutex<Vec<psinode_vm::Interrupter>>,
 }
 
@@ -79,6 +82,8 @@ struct TransactionContextImpl {
     /// `None` where the system context has no watchdog manager (a tool
     /// that only applies blocks).
     watchdog: Option<Watchdog>,
+    /// The budget of the thread (`budget.rs`), where it has one.
+    budget: Option<Arc<crate::budget::ThreadBudget>>,
 }
 
 pub struct TransactionContext {
@@ -141,11 +146,22 @@ impl TransactionContext {
     ) -> Rc<TransactionContext> {
         debug_assert!(block_context.writer.is_some() || db_mode.is_read_only());
         let system = &block_context.system_context;
-        let timeout = Arc::new(TimeoutState::default());
-        let watchdog = system.watchdog_manager.borrow().as_ref().map(|manager| {
-            let timeout = timeout.clone();
-            Watchdog::new(manager, Box::new(move || timeout.async_timeout()))
+        let budget = system.thread_budget.borrow().clone();
+        let timeout = Arc::new(match &budget {
+            Some(budget) => TimeoutState {
+                timed_out: budget.flag().clone(),
+                interrupters: Mutex::new(Vec::new()),
+            },
+            None => TimeoutState::default(),
         });
+        let watchdog = match &budget {
+            // The thread's budget limits the run; no watchdog besides.
+            Some(_) => None,
+            None => system.watchdog_manager.borrow().as_ref().map(|manager| {
+                let timeout = timeout.clone();
+                Watchdog::new(manager, Box::new(move || timeout.async_timeout()))
+            }),
+        };
         Rc::new_cyclic(|this| TransactionContext {
             block_context: block_context.clone(),
             signed_transaction,
@@ -176,6 +192,7 @@ impl TransactionContext {
                 started: Instant::now(),
                 timeout,
                 watchdog,
+                budget,
             },
             this: this.clone(),
         })
@@ -567,7 +584,15 @@ impl TransactionContext {
     /// An instance of this context was made: the watchdog stops it too
     /// (C++ `ExecutionContextImpl::interrupter`, fired at once if the
     /// context has timed out already).
-    pub fn add_interrupter(&self, interrupter: psinode_vm::Interrupter) {
+    pub fn watch_instance(&self, instance: &mut psinode_vm::Instance<crate::native_functions::NativeFunctions>) {
+        match &self.imp.budget {
+            // The thread's flag stops the instance: nothing is registered.
+            Some(budget) => instance.set_interrupt_flag(budget.flag().clone()),
+            None => self.add_interrupter(instance.interrupter()),
+        }
+    }
+
+    fn add_interrupter(&self, interrupter: psinode_vm::Interrupter) {
         let mut interrupters = self
             .imp
             .timeout
@@ -591,6 +616,12 @@ impl TransactionContext {
     /// C++ `BillingPause`: `f` (loading or compiling a service) is not
     /// measured against the limit.
     pub fn unbilled<R>(&self, f: impl FnOnce() -> R) -> R {
+        if let Some(budget) = &self.imp.budget {
+            let remaining = budget.pause();
+            let result = f();
+            budget.resume(remaining);
+            return result;
+        }
         match &self.imp.watchdog {
             Some(watchdog) => {
                 watchdog.pause();

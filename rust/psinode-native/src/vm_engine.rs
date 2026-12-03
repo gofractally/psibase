@@ -75,6 +75,15 @@ fn runtimes() -> Result<&'static Runtimes<NativeFunctions>> {
         .map_err(|e| Error::msg(e.clone()))
 }
 
+/// One tick of every engine of this process: every running instance looks
+/// at its interrupt flag (plan T32, `budget.rs`). Nothing if no engine was
+/// made yet.
+pub fn tick_engines() {
+    if let Ok(runtimes) = runtimes() {
+        runtimes.tick();
+    }
+}
+
 /// C++ `WasmCache`: compiled modules in memory (an LRU keyed by code hash,
 /// VM options and code version), over the artifact store if there is one.
 ///

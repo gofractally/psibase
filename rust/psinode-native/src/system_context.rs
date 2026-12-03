@@ -42,6 +42,10 @@ pub struct SystemContext {
     pub keep_events: bool,
     /// C++ `watchdogManager`. `None`: no run has a time limit.
     pub watchdog_manager: RefCell<Option<Arc<WatchdogManager>>>,
+    /// Not in the C++ (plan T32): the time budget of the thread this
+    /// context is on (`budget.rs`). Set on threads that serve queries; a
+    /// transaction context made here is limited by it and by no watchdog.
+    pub thread_budget: RefCell<Option<Arc<crate::budget::ThreadBudget>>>,
     /// C++ `sockets`. `None`: the node has no sockets.
     pub sockets: RefCell<Option<Rc<Sockets>>>,
     /// C++ `files`: the files of node-local services (`file_store.rs`).
@@ -65,6 +69,7 @@ impl SystemContext {
             return_aborts: false,
             keep_events: false,
             watchdog_manager: RefCell::new(None),
+            thread_budget: RefCell::new(None),
             sockets: RefCell::new(None),
             files: RefCell::new(None),
             event_indexer: RefCell::new(None),

@@ -378,12 +378,14 @@ fn listeners() {
     let limits = std::sync::Arc::new(psinode_http::handle_request::Limits {
         max_request_size: 1024,
         idle_timeout_us: (-1).into(),
+        shutdown: false.into(),
     });
     let second = psinode_http::server::Server::start(
         psinode_http::server::ServerConfig {
             listen: vec![psinode_http::server::ListenSpec::Local(node.sock.clone())],
             limits: limits.clone(),
             tls: None,
+            threads: Default::default(),
         },
         std::sync::Arc::new(executor.clone()),
     );
@@ -398,6 +400,7 @@ fn listeners() {
             listen: vec![psinode_http::server::ListenSpec::Local(stale.clone())],
             limits: limits.clone(),
             tls: None,
+            threads: Default::default(),
         },
         std::sync::Arc::new(executor.clone()),
     )
@@ -411,6 +414,7 @@ fn listeners() {
             listen: vec![psinode_http::server::ListenSpec::Tls("127.0.0.1:0".parse().unwrap())],
             limits,
             tls: None,
+            threads: Default::default(),
         },
         std::sync::Arc::new(executor),
     );

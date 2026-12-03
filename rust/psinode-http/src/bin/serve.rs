@@ -137,7 +137,7 @@ fn run() -> Result<(), String> {
             let r = Replayer::new(&psinode_replay::Options {
                 database: database.clone(),
                 until: None,
-                artifacts,
+                artifacts: artifacts.clone(),
                 keep_traces: false,
                 keep_events: false,
                 progress: false,
@@ -158,6 +158,15 @@ fn run() -> Result<(), String> {
         }
     };
 
+    let threads = psinode_http::threads::ThreadsConfig::of(
+        &options,
+        Some(psinode_http::threads::LocalConfig {
+            database: system.shared_database.share(),
+            artifacts: artifacts.clone(),
+            cache_size: 128,
+            logger: std::sync::Arc::new(log),
+        }),
+    );
     let http = HttpConfig::new(options.http_timeout.0, system.shared_database.is_slow())
         .with_native_defaults();
     let node = psinode_http::prepare(
@@ -196,7 +205,7 @@ fn run() -> Result<(), String> {
         }
     }
 
-    let serving = psinode_http::start(node, listen_specs(&options), None)?;
+    let serving = psinode_http::start(node, listen_specs(&options), None, threads)?;
     // SAFETY: the handler only stores to an atomic.
     unsafe {
         signal(15, on_signal);

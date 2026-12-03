@@ -144,7 +144,17 @@ pub struct Node {
     /// server has started; until then they wait in `pending_clients`.
     client: RefCell<Option<crate::server::Client>>,
     pending_clients: RefCell<Vec<ClientStart>>,
+    /// Plan T32: the rings the replies to the service threads' requests go
+    /// back through, one per service thread; this thread is their one
+    /// producer.
+    reply_ports: RefCell<Option<Rc<Vec<crate::server::NodePort>>>>,
     logger: Logger,
+    /// Plan T32: this is the view of a thread that is not the node thread
+    /// (a service thread or a query worker): its system context is attached
+    /// to the database without the writer, its socket set is its own, and
+    /// what it cannot do fails with "needs the node thread"
+    /// ([`Node::new_thread`]).
+    pub thread: bool,
     this: Weak<Node>,
 }
 
@@ -238,7 +248,9 @@ impl Node {
             next_websocket: Cell::new(1),
             client: RefCell::new(None),
             pending_clients: RefCell::new(Vec::new()),
+            reply_ports: RefCell::new(None),
             logger,
+            thread: false,
             this: this.clone(),
         });
         node.system
@@ -269,6 +281,96 @@ impl Node {
                 .map_err(err)?;
         }
         node.write_session_rows(host_config).map_err(err)?;
+        Ok(node)
+    }
+
+    /// Plan T32: the view of a thread that serves requests and is not the
+    /// node thread. `system`: a context of this thread, whose database
+    /// handle was attached (`SharedDatabaseRef::attach`: it reads, and
+    /// keeps what it may write aside). `sockets_base`: the thread's block
+    /// of socket numbers (`psinode_native::socket::thread_socket_base`).
+    ///
+    /// Such a node runs `handle_request` for a request that is answered
+    /// inside its own `serve` and changes nothing outside the thread.
+    /// Everything else fails where it would take effect and leaves
+    /// `system.shared_database.needs_node()` set: a write of a node-local
+    /// row, a socket that is not this request's, `socketOpen`, a peer
+    /// connection, an upgrade to a WebSocket. Its configuration has no
+    /// native endpoint (`/native/` is the node thread's).
+    pub fn new_thread(
+        system: Rc<SystemContext>,
+        limits: Arc<crate::handle_request::Limits>,
+        sockets_base: i32,
+        logger: Logger,
+    ) -> Result<Rc<Node>, String> {
+        let shared = system.shared_database.clone();
+        if shared.is_writer() {
+            return Err("a thread's node needs an attached database handle".into());
+        }
+        let sockets = Sockets::new_thread(shared.clone(), sockets_base);
+        *system.sockets.borrow_mut() = Some(sockets.clone());
+        let writer = shared.create_writer();
+        let mut config = HttpConfig::new(0, None);
+        config.limits = limits;
+        {
+            let mut status = config.status.borrow_mut();
+            status.startup = false;
+            status.needgenesis = false;
+        }
+        let node = Rc::new_cyclic(|this| Node {
+            system,
+            sockets,
+            writer,
+            config,
+            run_queue: RunQueue::new(None),
+            posted: RefCell::new(VecDeque::new()),
+            run_queue_notified: Rc::new(Cell::new(false)),
+            host_config_changed: Rc::new(Cell::new(false)),
+            shutdown_changed: Rc::new(Cell::new(false)),
+            shutdown: RefCell::new(None),
+            stop: Cell::new(false),
+            requests: Cell::new(0),
+            closing: Cell::new(false),
+            next_timer: Cell::new(None),
+            websockets: RefCell::new(HashMap::new()),
+            clients: RefCell::new(HashMap::new()),
+            next_websocket: Cell::new(1),
+            client: RefCell::new(None),
+            pending_clients: RefCell::new(Vec::new()),
+            reply_ports: RefCell::new(None),
+            logger,
+            thread: true,
+            this: this.clone(),
+        });
+        // An outgoing connection is the node thread's. (The handle in the
+        // closure makes a cycle with the handle's own callbacks;
+        // `shutdown_sockets` breaks it.)
+        shared.set_callbacks(Some(Rc::new(DatabaseCallbacks {
+            socket_open: Some(Box::new({
+                let shared = shared.clone();
+                move |_, _| Err(shared.set_needs_node().into())
+            })),
+            ..DatabaseCallbacks::default()
+        })));
+        // The log socket: its row is the node thread's.
+        let weak = node.this.clone();
+        let log = make_log_socket(Box::new(move |record| {
+            if let Some(node) = weak.upgrade() {
+                let level = match record.severity {
+                    0 => Level::Debug,
+                    1 => Level::Info,
+                    2 => Level::Notice,
+                    3 => Level::Warning,
+                    4 => Level::Error,
+                    _ => Level::Critical,
+                };
+                let service = record.service.map(|s| format!("[{s}] ")).unwrap_or_default();
+                node.log(level, &format!("{service}{}", record.message));
+            }
+        }));
+        node.sockets
+            .set_in_place(psibase::SocketRow::LOG, &log)
+            .map_err(|e| e.to_string())?;
         Ok(node)
     }
 
@@ -330,6 +432,48 @@ impl Node {
             start(&client);
         }
         *self.client.borrow_mut() = Some(client);
+    }
+
+    /// The server has started: where the replies to its threads go.
+    pub fn set_reply_ports(&self, ports: Vec<crate::server::NodePort>) {
+        *self.reply_ports.borrow_mut() = Some(Rc::new(ports));
+    }
+
+    /// How a request that service thread `thread` gave to this thread is
+    /// answered: through that thread's ring, to the connection `token`
+    /// names. Dropped without a call, the connection is closed.
+    pub(crate) fn thread_reply(&self, thread: usize, token: u64) -> crate::handle_request::ReplySender {
+        struct Guard {
+            ports: Option<Rc<Vec<crate::server::NodePort>>>,
+            thread: usize,
+            token: u64,
+        }
+        impl Guard {
+            fn send(&mut self, outcome: Option<crate::handle_request::Outcome>) {
+                let Some(ports) = self.ports.take() else {
+                    return;
+                };
+                let Some(port) = ports.get(self.thread) else {
+                    return;
+                };
+                // The ring holds as many replies as the thread may have
+                // requests here, so it has room; were it full all the same,
+                // the connection is closed rather than the node thread held.
+                let _ = port.to.push((self.token, outcome));
+                port.thread.waker.wake();
+            }
+        }
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                self.send(None);
+            }
+        }
+        let mut guard = Guard {
+            ports: self.reply_ports.borrow().clone(),
+            thread,
+            token,
+        };
+        Box::new(move |outcome| guard.send(Some(outcome)))
     }
 
     pub(crate) fn spawn_client(&self, start: ClientStart) {
@@ -417,6 +561,10 @@ impl Node {
                         soft: flag("soft"),
                     };
                     self.config.status.borrow_mut().shutdown = true;
+                    self.config
+                        .limits
+                        .shutdown
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
                     self.log(Level::Info, "Shutdown requested");
                     if let Some(on_shutdown) = &self.config.on_shutdown {
                         on_shutdown(self, &args);

@@ -189,9 +189,10 @@ impl Drop for SocketBase {
     fn drop(&mut self) {
         if let Some(sockets) = self.weak_sockets.borrow().upgrade() {
             if let Ok(mut inner) = sockets.inner.try_borrow_mut() {
-                let id = self.id.get();
-                if id >= 0 && (id as usize) < inner.available.len() {
-                    inner.available[id as usize] = true;
+                if let Some(pos) = inner.slot(self.id.get()) {
+                    if pos < inner.available.len() {
+                        inner.available[pos] = true;
+                    }
                 }
             }
         }
@@ -326,9 +327,9 @@ impl Drop for CloseLock {
             if inner.stopped {
                 return;
             }
-            match inner.sockets.get(self.socket as usize) {
-                Some(Some(socket)) => socket.clone(),
-                _ => return,
+            match inner.at(self.socket) {
+                Some(socket) => socket.clone(),
+                None => return,
             }
         };
         let base = socket.base();
@@ -373,7 +374,7 @@ impl SocketAutoCloseSet {
                 return;
             }
             for id in self.sockets.borrow().iter() {
-                let Some(Some(socket)) = inner.sockets.get(*id as usize) else {
+                let Some(socket) = inner.at(*id) else {
                     continue;
                 };
                 debug_assert!(socket.can_auto_close());
@@ -398,7 +399,7 @@ impl SocketAutoCloseSet {
         }
         let inner = parent.inner.borrow();
         sock.base().auto_closing.get()
-            && matches!(inner.sockets.get(id as usize), Some(Some(s)) if Rc::ptr_eq(s, sock))
+            && matches!(inner.at(id), Some(s) if Rc::ptr_eq(s, sock))
     }
 }
 
@@ -449,6 +450,44 @@ struct Inner {
     sockets: Vec<Option<Rc<dyn Socket>>>,
     available: Vec<bool>,
     stopped: bool,
+    /// 0 in the node's set. In a thread's own set (plan T32) the numbers
+    /// it gives are `base + position`: a block of the thread's own, so
+    /// that no number of it is one of the node's or of another thread's.
+    /// The reserved numbers are themselves in every set.
+    base: i32,
+}
+
+impl Inner {
+    /// Where the socket with this number is, if the number is one of this
+    /// set's.
+    fn slot(&self, id: i32) -> Option<usize> {
+        if id < 0 {
+            None
+        } else if id < SocketRow::UNRESERVED_START || self.base == 0 {
+            Some(id as usize)
+        } else if id >= self.base + SocketRow::UNRESERVED_START {
+            Some((id - self.base) as usize)
+        } else {
+            None
+        }
+    }
+    fn id(&self, pos: usize) -> i32 {
+        if (pos as i32) < SocketRow::UNRESERVED_START {
+            pos as i32
+        } else {
+            pos as i32 + self.base
+        }
+    }
+    fn at(&self, id: i32) -> Option<&Rc<dyn Socket>> {
+        self.sockets.get(self.slot(id)?)?.as_ref()
+    }
+}
+
+/// The block of socket numbers of thread `n` (1, 2, ...) of a node: see
+/// [`Sockets::new_thread`]. The node's own set gives the lowest free
+/// number and stays far below the first block.
+pub fn thread_socket_base(n: u32) -> i32 {
+    ((n.clamp(1, 1023)) as i32) << 20
 }
 
 /// The node's sockets by number, and their `SocketRow`s in `nativeSession`.
@@ -478,9 +517,37 @@ impl Sockets {
                 sockets: Vec::new(),
                 available: Vec::new(),
                 stopped: false,
+                base: 0,
             }),
             this: this.clone(),
         }))
+    }
+
+    /// Not in the C++ (plan T32): the socket set of a thread that serves
+    /// requests and is not the node thread. It holds the sockets of the
+    /// requests that thread is serving and nothing else: their numbers come
+    /// from the thread's own block (`base`, [`thread_socket_base`]), their
+    /// rows are the thread's own (`shared_db` is a handle that is not the
+    /// writer: `SharedDatabase::kv_write_subjective`), and a number that is
+    /// not in the set is not `EBADF` but "needs the node thread": the
+    /// socket may exist there.
+    pub fn new_thread(shared_db: SharedDatabase, base: i32) -> Rc<Sockets> {
+        debug_assert!(base > 0 && !shared_db.is_writer());
+        Rc::new_cyclic(|this| Sockets {
+            shared_db,
+            inner: RefCell::new(Inner {
+                sockets: Vec::new(),
+                available: Vec::new(),
+                stopped: false,
+                base,
+            }),
+            this: this.clone(),
+        })
+    }
+
+    /// Whether this is a thread's own set ([`Sockets::new_thread`]).
+    pub fn is_thread_set(&self) -> bool {
+        self.inner.borrow().base != 0
     }
 
     fn rc(&self) -> Rc<Sockets> {
@@ -498,6 +565,32 @@ impl Sockets {
         }
     }
 
+    /// A thread's own set, after a request that was abandoned (it needs
+    /// the node thread, or it was cut off): whatever socket of the request
+    /// is still here is dropped without its close being run. The reserved
+    /// sockets stay. Whether anything was dropped.
+    pub fn clear_thread(&self) -> bool {
+        let dropped: Vec<Rc<dyn Socket>> = {
+            let mut inner = self.inner.borrow_mut();
+            debug_assert!(inner.base != 0);
+            let start = SocketRow::UNRESERVED_START as usize;
+            let mut dropped = Vec::new();
+            for pos in start..inner.sockets.len() {
+                if let Some(socket) = inner.sockets[pos].take() {
+                    dropped.push(socket);
+                }
+                inner.available[pos] = true;
+            }
+            dropped
+        };
+        for socket in &dropped {
+            *socket.base().weak_sockets.borrow_mut() = Weak::new();
+            socket.base().closed.set(true);
+            socket.abandon();
+        }
+        !dropped.is_empty()
+    }
+
     /// How many sockets there are (Rust only: tests and metrics).
     pub fn count(&self) -> usize {
         self.inner.borrow().sockets.iter().flatten().count()
@@ -513,6 +606,9 @@ impl Sockets {
         head: Option<HeadBlock<'_>>,
     ) -> Result<i32> {
         let Some(socket) = self.get(fd) else {
+            if self.is_thread_set() {
+                return Err(self.shared_db.set_needs_node().into());
+            }
             return Ok(WASI_ERRNO_BADF);
         };
         socket.send_at(writer, buf, flags, head)?;
@@ -543,7 +639,7 @@ impl Sockets {
                 .map(|(pos, _)| pos);
             let base = socket.base();
             if let Some(pos) = pos {
-                base.id.set(pos as i32);
+                base.id.set(inner.id(pos));
                 inner.sockets[pos] = Some(socket.clone());
                 inner.available[pos] = false;
             } else {
@@ -556,7 +652,8 @@ impl Sockets {
                     inner.sockets.push(None);
                     inner.available.push(true);
                 }
-                base.id.set(inner.sockets.len() as i32);
+                let pos = inner.sockets.len();
+                base.id.set(inner.id(pos));
                 inner.sockets.push(Some(socket.clone()));
                 inner.available.push(false);
             }
@@ -587,6 +684,25 @@ impl Sockets {
 
     /// Puts a socket at a reserved number.
     pub fn set(&self, writer: &Writer, fd: i32, socket: &Rc<dyn Socket>) -> Result<()> {
+        if !self.set_in_place(fd, socket)? {
+            let row = SocketRow {
+                fd,
+                info: socket.info(),
+            };
+            self.shared_db.kv_put_subjective(
+                writer,
+                SocketRow::DB,
+                &psio::to_key(&row.key()),
+                &psio::to_pssz(&row),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// [`Sockets::set`] without the row: for a thread's own set, whose
+    /// reserved sockets (the log) have their rows from the node thread.
+    /// Whether a socket was there already.
+    pub fn set_in_place(&self, fd: i32, socket: &Rc<dyn Socket>) -> Result<bool> {
         let existing;
         {
             let mut inner = self.inner.borrow_mut();
@@ -616,19 +732,7 @@ impl Sockets {
             }
             *socket.base().weak_sockets.borrow_mut() = self.this.clone();
         }
-        if !existing {
-            let row = SocketRow {
-                fd,
-                info: socket.info(),
-            };
-            self.shared_db.kv_put_subjective(
-                writer,
-                SocketRow::DB,
-                &psio::to_key(&row.key()),
-                &psio::to_pssz(&row),
-            )?;
-        }
-        Ok(())
+        Ok(existing)
     }
 
     /// C++ `Sockets::remove(writer, socket, db)`.
@@ -641,10 +745,10 @@ impl Sockets {
         let id = socket.base().id.get();
         let matched = {
             let mut inner = self.inner.borrow_mut();
-            match inner.sockets.get(id as usize) {
-                Some(Some(s)) if id >= 0 && Rc::ptr_eq(s, socket) => {
+            match (inner.slot(id), inner.at(id)) {
+                (Some(pos), Some(s)) if Rc::ptr_eq(s, socket) => {
                     socket.base().closed.set(true);
-                    inner.sockets[id as usize] = None;
+                    inner.sockets[pos] = None;
                     true
                 }
                 _ => false,
@@ -677,13 +781,18 @@ impl Sockets {
         *base.weak_sockets.borrow_mut() = Weak::new();
         let removed = {
             let mut inner = self.inner.borrow_mut();
-            if id >= 0 && (id as usize) < inner.available.len() {
-                inner.available[id as usize] = true;
-            }
-            if !inner.stopped && id >= 0 && (id as usize) < inner.sockets.len() {
-                inner.sockets[id as usize].take()
-            } else {
-                None
+            match inner.slot(id) {
+                Some(pos) => {
+                    if pos < inner.available.len() {
+                        inner.available[pos] = true;
+                    }
+                    if !inner.stopped && pos < inner.sockets.len() {
+                        inner.sockets[pos].take()
+                    } else {
+                        None
+                    }
+                }
+                None => None,
             }
         };
         // Dropped outside the borrow: the last reference may go here.
@@ -737,7 +846,11 @@ impl Sockets {
             new.receiving.set(old.receiving.get());
             new.close_locks.set(old.close_locks.get());
         }
-        let previous = self.inner.borrow_mut().sockets[id as usize].replace(other);
+        let previous = {
+            let mut inner = self.inner.borrow_mut();
+            let pos = inner.slot(id).expect("a socket of this set");
+            inner.sockets[pos].replace(other)
+        };
         self.shared_db.kv_put_subjective(
             writer,
             SocketRow::DB,
@@ -759,6 +872,11 @@ impl Sockets {
         diff: Option<&mut Vec<SocketChange>>,
     ) -> i32 {
         let Some(socket) = self.get(fd) else {
+            if self.is_thread_set() {
+                // The caller fails at its next step that could publish; the
+                // request is the node thread's from here.
+                let _ = self.shared_db.set_needs_node();
+            }
             return WASI_ERRNO_BADF;
         };
         if !socket.can_auto_close() {
@@ -821,10 +939,7 @@ impl Sockets {
 
     /// The socket with this id, if there is one.
     pub fn get(&self, fd: i32) -> Option<Rc<dyn Socket>> {
-        if fd < 0 {
-            return None;
-        }
-        self.inner.borrow().sockets.get(fd as usize)?.clone()
+        self.inner.borrow().at(fd).cloned()
     }
 
     /// Marks a socket for closing. This is irreversible and cannot be

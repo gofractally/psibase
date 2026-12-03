@@ -238,7 +238,7 @@ impl ExecutionContext {
                     match created {
                         Err(e) => (ac, Err(Error::from(e))),
                         Ok(mut instance) => {
-                            tc.add_interrupter(instance.interrupter());
+                            tc.watch_instance(&mut instance);
                             instance.host_mut().act_stack.push(ac);
                             self.initializing.set(true);
                             let mut outcome = instance.init(stack, a);

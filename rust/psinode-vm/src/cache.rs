@@ -91,6 +91,15 @@ impl<T: 'static> Runtimes<T> {
     pub fn debug(&self) -> bool {
         self.debug
     }
+
+    /// One tick of every engine: each running store looks at its interrupt
+    /// flag once (see where the store's epoch callback is set). For a flag
+    /// that several instances share (`Instance::set_interrupt_flag`).
+    pub fn tick(&self) {
+        for runtime in self.pooled.iter().chain(self.unpooled.iter()) {
+            runtime.engine().engine.increment_epoch();
+        }
+    }
 }
 
 /// What a compiled module is cached under (`WasmCacheImpl::Key`): code under

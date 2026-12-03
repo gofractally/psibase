@@ -81,6 +81,10 @@ pub struct Limits {
     pub max_request_size: u64,
     /// C++ `idle_timeout_us`; negative: none.
     pub idle_timeout_us: AtomicI64,
+    /// The `shutdown` state of [`HttpStatusFlags`], for the threads that
+    /// are not the node thread (plan T32): replies stop offering
+    /// keep-alive.
+    pub shutdown: std::sync::atomic::AtomicBool,
 }
 
 /// The result of a native handler that can fail: the body, or the reason.
@@ -148,6 +152,7 @@ impl HttpConfig {
             limits: Arc::new(Limits {
                 max_request_size: 20 * 1024 * 1024,
                 idle_timeout_us: AtomicI64::new(idle_timeout_us),
+                shutdown: std::sync::atomic::AtomicBool::new(false),
             }),
             status: RefCell::new(HttpStatusFlags {
                 slow,
@@ -364,6 +369,8 @@ fn lossy(bytes: &[u8]) -> String {
 #[derive(Clone)]
 pub struct HttpReplyBuilder {
     node: Weak<Node>,
+    /// Set where there is no node ([`HttpReplyBuilder::detached`]).
+    limits: Option<Arc<Limits>>,
     req_version: u8,
     req_keep_alive: bool,
     /// Whether replies tell the browser to use https for this host from
@@ -379,6 +386,7 @@ impl HttpReplyBuilder {
     pub fn new(node: &Node, req: &Request, secure: bool) -> HttpReplyBuilder {
         let mut builder = HttpReplyBuilder {
             node: Rc::downgrade(&node.rc()),
+            limits: None,
             req_version: req.version,
             req_keep_alive: req.keep_alive(),
             strict_transport: false,
@@ -412,6 +420,23 @@ impl HttpReplyBuilder {
             }
         }
         builder
+    }
+
+    /// Plan T32: a builder for a reply that a thread writes without a
+    /// node (a full queue, a query cut off). What a reply says about
+    /// keep-alive comes from `limits`.
+    pub fn detached(limits: Arc<Limits>, req: &Request, secure: bool) -> HttpReplyBuilder {
+        let host_only = |h: &str| h.split(':').next().unwrap_or("").to_string();
+        let host = host_only(req.headers.text("host"));
+        HttpReplyBuilder {
+            node: Weak::new(),
+            limits: Some(limits),
+            req_version: req.version,
+            req_keep_alive: req.keep_alive(),
+            strict_transport: secure && host != "localhost" && !host.ends_with(".localhost"),
+            sibling_origin: String::new(),
+            requested_headers: String::new(),
+        }
     }
 
     fn base(&self, status: u16) -> Response {
@@ -462,10 +487,17 @@ impl HttpReplyBuilder {
         }
         let (shutdown, usec) = match self.node.upgrade() {
             Some(node) => (
-                node.config.status.borrow().shutdown,
+                node.config.status.borrow().shutdown
+                    || node.config.limits.shutdown.load(Ordering::Relaxed),
                 node.config.limits.idle_timeout_us.load(Ordering::Relaxed),
             ),
-            None => (true, -1),
+            None => match &self.limits {
+                Some(limits) => (
+                    limits.shutdown.load(Ordering::Relaxed),
+                    limits.idle_timeout_us.load(Ordering::Relaxed),
+                ),
+                None => (true, -1),
+            },
         };
         let keep_alive = self.req_keep_alive && !shutdown;
         res.set_keep_alive(keep_alive);
@@ -575,7 +607,7 @@ pub type ReplySender = Box<dyn FnOnce(Outcome)>;
 pub struct HttpSocket {
     base: SocketBase,
     node: Weak<Node>,
-    req: Request,
+    req: Rc<Request>,
     peer: Peer,
     builder: HttpReplyBuilder,
     reply: RefCell<Option<ReplySender>>,
@@ -644,7 +676,7 @@ fn is_websocket_upgrade(req: &Request, reply: &HttpReply) -> bool {
 }
 
 impl HttpSocket {
-    fn new(node: &Rc<Node>, req: Request, peer: Peer, reply: ReplySender) -> Rc<HttpSocket> {
+    fn new(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: ReplySender) -> Rc<HttpSocket> {
         let builder = HttpReplyBuilder::new(node, &req, peer.secure);
         Rc::new(HttpSocket {
             base: SocketBase::new(),
@@ -726,6 +758,10 @@ impl HttpSocket {
         let Some(node) = self.node.upgrade() else {
             return Ok(());
         };
+        if node.thread {
+            // A WebSocket lives on the node thread (plan T32, phase 2).
+            return Err(node.system.shared_database.set_needs_node().into());
+        }
         let SocketInfo::HttpSocketInfo(info) = self.info() else {
             unreachable!("an HttpSocket's info");
         };
@@ -1050,7 +1086,10 @@ fn is_private_header(name: &str) -> bool {
 }
 
 /// C++ `handle_request`: answers `req`, now or later, through `reply`.
-pub fn handle_request(node: &Rc<Node>, req: Request, peer: Peer, reply: ReplySender) {
+///
+/// On a thread's node ([`Node::new_thread`]) the caller holds the reply
+/// back and looks at `needs_node()` afterwards: see `threads.rs`.
+pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: ReplySender) {
     node.requests.set(node.requests.get() + 1);
     let builder = HttpReplyBuilder::new(node, &req, peer.secure);
     let reply = Rc::new(Cell::new(Some(reply)));

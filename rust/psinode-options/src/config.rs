@@ -251,7 +251,10 @@ impl PsinodeConfig {
             "database-max-size",
             "database-min-free-space",
         ];
-        OPTS.contains(&name) || name.starts_with("logger.") || name.starts_with("service.")
+        OPTS.contains(&name)
+            || crate::options::THREAD_OPTIONS.contains(&name)
+            || name.starts_with("logger.")
+            || name.starts_with("service.")
     }
 
     /// C++ `to_config(const PsinodeConfig&, ConfigFile&)`
@@ -322,6 +325,11 @@ impl PsinodeConfig {
             "mount",
             "passphrase-file",
         ] {
+            file.keep("", key);
+        }
+        // Plan T32: the thread options of psinode-rs are the operator's
+        // and are not in the host configuration either.
+        for key in crate::options::THREAD_OPTIONS {
             file.keep("", key);
         }
         self.loggers.to_config(file).map_err(e)
