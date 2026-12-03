@@ -114,6 +114,20 @@ describe("payment request links", () => {
         });
     });
 
+    it("takes an amount written without the zero before the point", () => {
+        const amount = (text: string) =>
+            parseRequest(new URLSearchParams({ amount: text })).amount;
+        expect(amount(".1")).toBe("0.1");
+        expect(amount(".0500")).toBe("0.0500");
+        expect(amount("0.1")).toBe("0.1");
+        expect(amount("12")).toBe("12");
+        // Not amounts: a point alone, nothing after the point, two points.
+        expect(amount(".")).toBeUndefined();
+        expect(amount("1.")).toBeUndefined();
+        expect(amount("1..2")).toBeUndefined();
+        expect(amount(".1.2")).toBeUndefined();
+    });
+
     it("drops what does not have the right form", () => {
         expect(
             parseRequest(

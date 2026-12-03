@@ -16,7 +16,14 @@ export type PaymentRequest = {
 };
 
 const ACCOUNT = /^[a-z0-9][a-z0-9-]{0,17}$/;
-const DECIMAL = /^\d{1,20}(\.\d{1,18})?$/;
+// An amount as a person writes one. The digits before the point may be
+// left out (".1"); those after it may not ("1.").
+const DECIMAL = /^(?:\d{1,20}(?:\.\d{1,18})?|\.\d{1,18})$/;
+/** A link's amount as it is kept: with the zero that may be left out. */
+const decimal = (text: string | null): string | undefined => {
+    if (!text || !DECIMAL.test(text)) return undefined;
+    return text.startsWith(".") ? `0${text}` : text;
+};
 const SYMBOL = /^[A-Za-z]{3,7}$/;
 
 export function buildRequestLink(origin: string, request: PaymentRequest) {
@@ -44,7 +51,8 @@ export function parseRequest(params: URLSearchParams): PaymentRequest {
         request.symbol = token.toLowerCase();
     }
     const amount = params.get("amount");
-    if (amount && DECIMAL.test(amount)) request.amount = amount;
+    const written = decimal(amount);
+    if (written) request.amount = written;
     const memo = params.get("memo");
     if (memo && byteLength(memo) <= MAX_MEMO_BYTES) request.memo = memo;
     return request;
@@ -184,10 +192,8 @@ export function parsePermissionRequest(
     if (named.token === undefined && bySymbol === undefined)
         return { problem: "It does not say which token." };
     const amount = (name: string) => {
-        const text = params.get(name);
-        return text && DECIMAL.test(text) && /[1-9]/.test(text)
-            ? text
-            : undefined;
+        const text = decimal(params.get(name));
+        return text && /[1-9]/.test(text) ? text : undefined;
     };
     const each = amount("each");
     const total = amount("total");
