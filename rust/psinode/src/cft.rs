@@ -704,6 +704,24 @@ impl Node {
             return Ok(());
         }
         self.update_term(response.term)?;
+        // What a producer that lost its record can still learn of what it
+        // signed (`bft.rs` has the larger case, "What this producer signed
+        // before"). Nobody keeps a vote or a request for a vote and sends
+        // it again: a vote goes to the candidate only, a request is not
+        // stored. The one message that tells this node of a term it was in
+        // is a late answer to a request it made itself, and `update_term`
+        // above has put it in that term like any message of a higher term
+        // does. In that term it asked for votes, so it voted for itself:
+        // it votes for nobody else in it. (It is no candidate now and the
+        // answer elects nobody. Its vote for itself counted for itself
+        // only, so a second vote in that term could not have elected two
+        // leaders; this keeps the record exact all the same.)
+        if response.candidate_id == self.self_
+            && response.term == self.current_term
+            && self.cft.voted_for == AccountNumber::default()
+        {
+            self.cft.voted_for = self.self_;
+        }
         if response.candidate_id == self.self_
             && response.term == self.current_term
             && response.vote_granted

@@ -42,8 +42,8 @@ use crate::cft::producers_text;
 use crate::node::{other, producer_set_eq, same_ptr, Node};
 use psibase::{AccountNumber, Checksum256, Claim, TermNum};
 use psinode_native::fork_db::{
-    order_to_xid, BlockHeaderState, BlockOrder, ConsensusAlgorithm, ForkDb, ForkError, ForkResult,
-    ProducerSet,
+    get_block_num, order_to_xid, BlockHeaderState, BlockOrder, ConsensusAlgorithm, ForkDb, ForkError,
+    ForkResult, ProducerSet,
 };
 use psinode_native::db::ConstRevisionPtr;
 use psinode_native::Error;
@@ -848,7 +848,117 @@ impl Node {
         Ok(r0 || r1)
     }
 
+    // ---- What this producer signed before, as its peers hold it ----
+    //
+    // (C++ `bft.hpp`, the same words.) A producer normally knows what it
+    // has signed from its record. One that lost the record (and waited,
+    // `consensus_record.rs` `RecordState`) starts from its head and from
+    // what a threshold of the others say, and that is not all it promised:
+    // it may have announced a view that the others never entered. They
+    // keep its view change (a view can last for days) and send it back
+    // when it connects (`send_all_view_changes`), and it still counts
+    // toward the next view's quorum (`is_term_ready`), with the best
+    // prepared block it named then. If the producer now prepared and
+    // committed in the view below, a block could be committed there with
+    // its signature while its old view change helps to start the next
+    // view from a root that excludes that block: with f Byzantine
+    // producers, two conflicting commits.
+    //
+    // So a signed message of this producer for a view above its own puts
+    // it in that view. It did announce it, and "it prepares and commits
+    // blocks of this view only" holds again (`can_prepare`, `can_commit`:
+    // the block's view must be `current_term`). It is told when the
+    // message arrives, also while it waits to start its record, so the
+    // first record already names the view.
+    //
+    // What it had seen prepared when it announced the view is in the view
+    // change itself, with the prepares: taken back like a record read from
+    // the file (`restore_record_of_self`), so the view change it signs
+    // next for that view does not say less than the one the others hold.
+    // (Of two view changes of one producer for one view the others keep
+    // the one that is easier to satisfy, `compare_view_change`; one that
+    // named a worse block would replace the old one.) What it prepared or
+    // committed after that view change it does not learn here: in the
+    // view it announced it reports what it has, and below that view it
+    // signs nothing.
+    //
+    // Its own prepares and commits come back too (`post_send_block`): the
+    // block is one it confirmed (`best_confirm`), and a commit says that
+    // it had seen the block prepared (`best_prepared`).
+    //
+    // A peer cannot make any of this up: the signature is checked against
+    // the claim before the message gets here (routing), and the claim
+    // must be this producer's key. A peer can replay an old message of
+    // this producer. The worst that does is put it in the highest view it
+    // ever announced, with the best block it ever reported: where it
+    // promised to be. A producer that has its record is there already,
+    // and nothing changes.
+    fn is_own_key(&self, claim: &Claim) -> bool {
+        (0..2).any(|group| {
+            !self.bft.producer_views[group].is_empty()
+                && self.active_producers[group]
+                    .as_ref()
+                    .is_some_and(|p| p.get_index_with_claim(self.self_, claim).is_some())
+        })
+    }
+
+    fn rejoin_own_view(&mut self, term: TermNum, claim: &Claim) -> ForkResult<()> {
+        if term > self.current_term && self.is_own_key(claim) {
+            log::warn!(
+                target: "consensus",
+                "{} has signed for view {term} before (a peer holds the message), and this node had it in view {}: it is in view {term} and signs nothing for an earlier one",
+                self.self_,
+                self.current_term
+            );
+            self.set_view(term)?;
+        }
+        Ok(())
+    }
+
+    fn recall_own_view_change(&mut self, data: &ViewChangeMessage) -> ForkResult<()> {
+        if data.producer != self.self_ || !self.is_own_key(&data.signer) {
+            return Ok(());
+        }
+        let id = data.best_prepared;
+        if id != Checksum256::default() {
+            let prepared: BlockOrder = (data.best_prepared_term, get_block_num(&id), id);
+            if prepared > self.bft.best_prepared {
+                log::warn!(
+                    target: "consensus",
+                    "{} has named {} as prepared before (a peer holds its view change for view {}): its view changes name no worse block",
+                    self.self_,
+                    crate::node::hex(&id),
+                    data.term
+                );
+                self.bft.best_prepared = prepared;
+                self.cft.record.restored_prepared = id;
+                self.cft.record.proof_id = id;
+                self.cft.record.proof_prepares = data.prepares.clone();
+                self.cft.record.proof_next_prepares = data.nextPrepares.clone();
+            }
+        }
+        // (after best_prepared: entering the view signs a view change)
+        self.rejoin_own_view(data.term, &data.signer)
+    }
+
+    /// \pre the signer is a key of the producer at `state`
+    /// (`validate_producer`)
+    fn recall_own_confirm(&mut self, state: &BlockHeaderState, producer: AccountNumber, commit: bool) {
+        if producer != self.self_ {
+            return;
+        }
+        if state.order() > self.bft.best_confirm {
+            self.bft.best_confirm = state.order();
+        }
+        if commit && state.order() > self.bft.best_prepared {
+            self.bft.best_prepared = state.order();
+        }
+    }
+
     fn do_view_change(&mut self, producer: AccountNumber, claim: &Claim, term: TermNum) -> ForkResult<()> {
+        if producer == self.self_ {
+            self.rejoin_own_view(term, claim)?;
+        }
         if self.set_producer_view(term, producer, claim, None)? {
             self.check_view_change_threshold()?;
         }
@@ -1101,6 +1211,7 @@ impl Node {
             return Ok(());
         }
         self.validate_producer(&state.producers, state.next_producers.as_ref(), data.producer, &data.signer)?;
+        self.recall_own_confirm(&state, data.producer, false);
         self.do_view_change(data.producer, &data.signer, state.info.header.term)?;
         self.on_prepare(&state, data.producer, &data.signer, msg)
     }
@@ -1118,6 +1229,7 @@ impl Node {
             return Ok(());
         }
         self.validate_producer(&state.producers, state.next_producers.as_ref(), data.producer, &data.signer)?;
+        self.recall_own_confirm(&state, data.producer, true);
         self.do_view_change(data.producer, &data.signer, state.info.header.term)?;
         self.on_commit(&state, data.producer, &data.signer, msg)?;
         self.switch_fork()
@@ -1130,6 +1242,7 @@ impl Node {
         data: &ViewChangeMessage,
     ) -> ForkResult<()> {
         let saved_term = self.current_term;
+        self.recall_own_view_change(data)?;
         if self.set_producer_view(data.term, data.producer, &data.signer, Some((msg, data)))? {
             self.check_view_change_threshold()?;
             self.set_root()?;

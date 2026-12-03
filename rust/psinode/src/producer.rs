@@ -384,8 +384,8 @@ impl Node {
     }
 
     /// The callback of C++ `_block_timer` in `start_leader`: the block's
-    /// second is over.
-    pub(crate) fn on_block_timer(&mut self) -> ForkResult<()> {
+    /// second is over. (Public for the tests, which have no timer.)
+    pub fn on_block_timer(&mut self) -> ForkResult<()> {
         self.production.block_timer = None;
         if self.state != ProducerState::Leader {
             return Ok(());
@@ -394,6 +394,22 @@ impl Node {
         // second block of a view at one height is what a prepare must
         // never be given for). Nothing is produced by a producer that may
         // not sign.
+        //
+        // The gap that remains. This save, before finish_block, records
+        // the state from before the block: usually there is nothing new in
+        // it and it writes nothing. So a store that has begun to fail is
+        // first discovered by the save after block B exists (below, and in
+        // do_prepare): B goes out (consensus_on_fork_switch) without this
+        // producer's prepare, and then the leader stands down. The record
+        // does not say that B was produced. A second BLOCK of this view at
+        // B's height (not a second prepare: none was signed for B) then
+        // takes all of: that failed store, which only a sync that fails
+        // (database-sync flush or full) or a record that no longer fits
+        // its file can cause once the file exists; a restart with a
+        // database that has lost B; and the view still being this
+        // producer's. Recording "about to produce at this height" before
+        // finish_block would close it, at the price of one more update of
+        // the record for every block.
         if !self.save_consensus_record() {
             return self.stand_down();
         }
@@ -541,10 +557,34 @@ impl Node {
                     // or any other, so the record of the producer starts
                     // now, with no wait. This is the only place that says
                     // so.
+                    //
+                    // Matching the record to the new chain can fail here,
+                    // in one way: the directory holds a record file of
+                    // another chain and it cannot be renamed
+                    // (resolve_record_chain; a file that names no chain,
+                    // or no file, cannot fail). Then nothing is signed
+                    // until that is put right, and it is said loudly: the
+                    // node has a chain that only it can extend.
+                    // booting_chain stays set for that later attempt, so
+                    // the node does not then wait on its own new chain as
+                    // if it had learned it. (apply_consensus_record clears
+                    // it. A file that cannot be opened at all is an error
+                    // of the boot.)
                     self.cft.record.booting_chain = true;
-                    let loaded = self.load_consensus_record();
-                    self.cft.record.booting_chain = false;
-                    loaded?;
+                    if let Err(e) = self.load_consensus_record() {
+                        self.cft.record.booting_chain = false;
+                        return Err(e);
+                    }
+                    if self.cft.record.store.is_none() {
+                        self.cft.record.booting_chain = false;
+                    } else if !self.cft.record.applied {
+                        log::error!(
+                            target: "consensus",
+                            "This node has booted the chain, but its consensus record file {} could not be made this chain's (see the error above): {} signs nothing and produces no block until the file can be renamed or is moved away",
+                            self.chain.database_directory().join(crate::consensus_record::FILE_NAME).display(),
+                            self.self_
+                        );
+                    }
                     self.set_producers((b.producers.clone(), b.next_producers.clone()))?;
                     self.consensus_on_accept_block(&b)?;
                     self.consensus_on_fork_switch(&b.info.header)?;
@@ -680,6 +720,15 @@ impl Node {
             let Some(data) = self.production.producer_outbox.borrow_mut().pop_front() else {
                 break;
             };
+            // Not held back while this producer may not sign
+            // (`may_sign_now`): what goes out here is a service's data for
+            // the other producers (a transaction that is forwarded to
+            // them), signed so that they know which producer's node sent
+            // it. It is no statement about the chain: nothing a producer
+            // signed before can contradict it, no threshold counts it, and
+            // the record holds nothing about it. Holding it back would
+            // only lose the transactions this node was given during the
+            // wait.
             if !matches!(
                 self.state,
                 ProducerState::Leader | ProducerState::Follower | ProducerState::Candidate

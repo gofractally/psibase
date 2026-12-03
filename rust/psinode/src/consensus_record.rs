@@ -45,6 +45,37 @@
 //! the producer then starts from a promise it has since gone beyond.
 //! Nothing detects that.
 //!
+//! In so many words: **the record does not cover a loss of power unless
+//! sync is turned on.** With `database-sync` `none` the power loss can roll
+//! back the record and the database independently, each to some earlier
+//! state of its own. A BFT leader that had produced and prepared block B
+//! can come back with neither B nor the record of its prepare, find the
+//! view still its own, lead again and prepare another block B' at that
+//! height: two prepares of one producer in one view. What is covered at the
+//! default is the process being killed (and the machine staying up), which
+//! is the common case.
+//!
+//! One more gap, with any sync level, is described where a block is
+//! produced (`producer.rs` `on_block_timer`): a store that begins to fail
+//! is discovered after the block exists.
+//!
+//! **A full disk.** Every byte of the file is written when it is made (it
+//! is not left as a hole). On a file system that allocates what is written
+//! and then writes in place, the blocks are the file's from then on: a full
+//! disk is an error of the update that makes the file, which is reported
+//! and after which nothing is signed, and not a fault (SIGBUS) at the first
+//! write into a mapped page later. No more than that is promised. On a
+//! copy-on-write file system (a write to a mapped page takes a new block:
+//! always on btrfs or ZFS, on APFS for a block that a snapshot or a clone
+//! still holds) and on one that compresses (a run of zeros takes almost
+//! nothing), writing zeros reserves nothing, and a write into the mapped
+//! file on a full disk can still end the process with SIGBUS. That kills
+//! the node before the message that the write was for is sent, so nothing
+//! is signed without its record; the slot being written is left with a
+//! checksum that does not match and the file reads back as before the
+//! update. It is an outage, not a double signature. Keep the node directory
+//! off a disk that fills up.
+//!
 //! **A missing record cannot be told from a first start**, except by the
 //! process that boots the chain. See [`RecordState`] for what a producer
 //! name without a record does (it signs nothing for 5 to 10 minutes from
@@ -717,9 +748,12 @@ impl ConsensusRecordStore {
             options.mode(0o600);
         }
         let mut file = options.open(&tmp).map_err(|e| failed("create", &tmp, e))?;
-        // Every byte is written: the blocks are the file's from here on,
-        // and a disk that has no room for them says so now. `set_len` alone
-        // would leave holes.
+        // Every byte is written, where `set_len` alone would leave holes.
+        // On a file system that allocates what is written and writes in
+        // place, the blocks are the file's from here on, and a disk that
+        // has no room for them says so now. On a copy-on-write or
+        // compressing file system this reserves nothing (the module docs,
+        // "A full disk").
         let mut data = header();
         data.resize(FILE_SIZE, 0);
         let written = file
@@ -842,10 +876,28 @@ pub struct RecordState {
     /// that is still undecided, and its wait is not made. A name the node
     /// is given while it runs waits, or brings its record.
     pub skip_wait: bool,
-    /// C++ `_booting_chain`: set by `push_boot` while it hands the chain it
-    /// has just made to the record: the one case without a wait.
+    /// C++ `_booting_chain`: set by `push_boot` when it hands the chain it
+    /// has just made to the record: the one case without a wait. It stays
+    /// set until the record of the name that booted the chain has been
+    /// applied (or the node is given another name): if the file could not
+    /// be matched to the new chain at that moment (`resolve_record_chain`),
+    /// the next attempt is still that of the node that made the chain, see
+    /// `push_boot`.
     pub booting_chain: bool,
+    /// C++ `_record_failed`: whether the last attempt to write the record
+    /// failed. Nothing is signed then (`save_consensus_record` tries again
+    /// each time).
+    pub failed: bool,
+    /// C++ `_record_error_at`, `_record_errors_held`: a store that keeps
+    /// failing is reported once, and then once a minute: every message
+    /// that asks for a signature tries again, and a line for each would
+    /// bury the log.
+    pub error_at: Option<std::time::Instant>,
+    pub errors_held: usize,
 }
+
+/// How often a store that keeps failing is reported.
+pub const RECORD_ERROR_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// **A producer name without a record: the wait** (C++ `blocknet.hpp`, at
 /// `_record_now`). The rule, one for every case: a node that has a producer
@@ -959,7 +1011,46 @@ impl Default for RecordState {
             draw_wait,
             skip_wait: SKIP_WAIT.load(std::sync::atomic::Ordering::Relaxed),
             booting_chain: false,
+            failed: false,
+            error_at: None,
+            errors_held: 0,
         }
+    }
+}
+
+impl RecordState {
+    /// C++ `record_error_due` and `record_errors_held`: whether a failure
+    /// of the record is to be reported now (the first one, and then one a
+    /// minute, on the clock of the wait), and if so what the report says
+    /// about the failures since the last one.
+    fn error_due(&mut self) -> Option<String> {
+        let now = (self.now)();
+        if self.error_at.is_some_and(|at| now.duration_since(at) < RECORD_ERROR_INTERVAL) {
+            self.errors_held += 1;
+            return None;
+        }
+        self.error_at = Some(now);
+        let held = std::mem::take(&mut self.errors_held);
+        Some(if held == 0 {
+            String::new()
+        } else {
+            format!(" (failed {held} more time(s) since this was last reported)")
+        })
+    }
+
+    /// C++ `record_works`.
+    fn works(&mut self) {
+        if self.failed {
+            let held = if self.errors_held == 0 {
+                String::new()
+            } else {
+                format!(" ({} failure(s) were not reported)", self.errors_held)
+            };
+            log::info!(target: "consensus", "The consensus record can be written again{held}");
+        }
+        self.failed = false;
+        self.errors_held = 0;
+        self.error_at = None;
     }
 }
 
@@ -1022,6 +1113,59 @@ impl Node {
         record.name_taken = (record.now)();
         record.name_from_start = self.active_producers[0].is_none();
         record.wait = None;
+        // (another name did not boot the chain)
+        record.booting_chain = false;
+    }
+
+    /// C++ `may_sign_now`: whether this producer may sign now, without
+    /// trying to write anything: not while it waits to start its record,
+    /// and not after a write of the record that failed (until one works
+    /// again). For what is signed outside the consensus messages and
+    /// changes nothing in the record (the state checksum of a snapshot);
+    /// everything else asks [`Node::save_consensus_record`], which also
+    /// writes.
+    pub fn may_sign_now(&self) -> bool {
+        let record = &self.cft.record;
+        if record.store.is_none() || self.self_ == AccountNumber::default() {
+            return true;
+        }
+        record.applied && record.abstain_until.is_none() && !record.failed
+    }
+
+    /// C++ `state_checksum_signer`: the producer that state checksums are
+    /// signed as: none while this one may not sign.
+    ///
+    /// The signature of a state checksum is not a consensus promise and
+    /// the record holds nothing about it: it says "the state of this
+    /// irreversible block has this hash", which is computed, not chosen. A
+    /// producer that forgot everything signs the same hash again. Two
+    /// different hashes for one block from one honest producer take a
+    /// database that computed a wrong state in one of its lives (a disk
+    /// that was failing before it was lost is such a case) or a chain that
+    /// already has two irreversible blocks at one height. A snapshot is
+    /// accepted on the signatures of f+1 producers
+    /// (`verify_snapshot_signatures`), so one such signature beside f
+    /// Byzantine ones verifies a false state for a node that loads it.
+    /// That is conceivable, so the rule is kept whole: a producer that may
+    /// not sign now (it waits to start its record, or cannot write it)
+    /// does not sign this either. The checksum is still computed and kept,
+    /// and the others' signatures are still collected; only this node's is
+    /// missing for the snapshots that fall into the wait.
+    ///
+    /// (The chain signs inside `commit`, `ForkDb::on_commit`, as whoever
+    /// [`ForkDb::set_me`] names; the node tells it whenever the answer can
+    /// have changed, [`Node::sync_state_signer`].)
+    pub fn state_checksum_signer(&self) -> AccountNumber {
+        if self.may_sign_now() {
+            self.self_
+        } else {
+            AccountNumber::default()
+        }
+    }
+
+    pub(crate) fn sync_state_signer(&mut self) {
+        let signer = self.state_checksum_signer();
+        self.chain.set_me(signer);
     }
 
     /// C++ `load_consensus_record` and `match_consensus_record`, called
@@ -1035,6 +1179,12 @@ impl Node {
     /// Without a chain (an empty database) the file cannot be matched to
     /// one yet, nothing is signed, and nothing is written.
     pub(crate) fn load_consensus_record(&mut self) -> ForkResult<()> {
+        let result = self.load_consensus_record_of_self();
+        self.sync_state_signer();
+        result
+    }
+
+    fn load_consensus_record_of_self(&mut self) -> ForkResult<()> {
         if self.self_ == AccountNumber::default() {
             return Ok(());
         }
@@ -1113,7 +1263,10 @@ impl Node {
         match result {
             Ok(()) => true,
             Err(e) => {
-                log::error!(target: "consensus", "Cannot match the consensus record to the chain, nothing is signed: {e}");
+                self.cft.record.failed = true;
+                if let Some(held) = self.cft.record.error_due() {
+                    log::error!(target: "consensus", "Cannot match the consensus record to the chain, nothing is signed: {e}{held}");
+                }
                 false
             }
         }
@@ -1148,6 +1301,8 @@ impl Node {
     fn apply_consensus_record(&mut self) {
         self.cft.record.applied = true;
         let at_start = self.cft.record.skip_wait && self.cft.record.name_from_start;
+        // (the word of push_boot is used once, here)
+        let booted = std::mem::take(&mut self.cft.record.booting_chain);
         let found = self
             .cft
             .record
@@ -1166,7 +1321,7 @@ impl Node {
                     );
                 }
             }
-            None if self.cft.record.booting_chain => {
+            None if booted => {
                 log::info!(
                     target: "consensus",
                     "New consensus record for {}: this node has booted the chain, nothing was signed on it before",
@@ -1333,6 +1488,12 @@ impl Node {
     /// not become leader, does not count votes for itself, and does not
     /// produce a block.
     pub(crate) fn save_consensus_record(&mut self) -> bool {
+        let result = self.save_consensus_record_of_self();
+        self.sync_state_signer();
+        result
+    }
+
+    fn save_consensus_record_of_self(&mut self) -> bool {
         if self.self_ == AccountNumber::default() || self.cft.record.store.is_none() {
             return true;
         }
@@ -1360,6 +1521,10 @@ impl Node {
             // Nothing recorded is ever taken back
             record.term = record.term.max(saved.term);
             if *saved == record {
+                // (After a failure this is reached when the file could
+                // not be matched to the chain and now could, and the
+                // record read back is the state: nothing to write.)
+                self.cft.record.works();
                 return true;
             }
         }
@@ -1370,10 +1535,14 @@ impl Node {
         match result {
             Ok(()) => {
                 self.cft.record.saved = Some(record);
+                self.cft.record.works();
                 true
             }
             Err(e) => {
-                log::error!(target: "consensus", "Cannot record consensus state, nothing is signed: {e}");
+                self.cft.record.failed = true;
+                if let Some(held) = self.cft.record.error_due() {
+                    log::error!(target: "consensus", "Cannot record consensus state, nothing is signed: {e}{held}");
+                }
                 false
             }
         }

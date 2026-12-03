@@ -1000,10 +1000,19 @@ impl ForkDb {
         Ok(this)
     }
 
-    /// The producer this node signs state checksums as (C++ `blocknet::self`
-    /// in the `onCommit` callback of `load_producers`).
+    /// The producer this node signs state checksums as (C++
+    /// `blocknet::state_checksum_signer` in the `onCommit` callback of
+    /// `load_producers`): the node's producer name, or none while that
+    /// producer may not sign (it waits to start its consensus record, or
+    /// cannot write it; psinode `consensus_record.rs`
+    /// `state_checksum_signer`).
     pub fn set_me(&mut self, me: AccountNumber) {
         self.me = me;
+    }
+
+    /// Who state checksums are signed as now ([`ForkDb::set_me`]).
+    pub fn me(&self) -> AccountNumber {
+        self.me
     }
 
     pub fn system_context(&self) -> &Rc<SystemContext> {
