@@ -642,6 +642,38 @@ def c4_issuer(alice, bob):
     check('nft.credit + symbol.assign' in log_of(alice), 'name_token: nft.credit (nft\'s plugin) + symbol.assign (symbol\'s), one transaction')
     check(a.call('token', {'id': token})['symbol'] == 'cat' and a.call('symbols', PAGE)['edges'] == [], 'the token is CAT again')
 
+    # A symbol OFFERED to alice and not yet accepted (the symbol service
+    # makes one and offers its NFT to her). What somebody was offered is
+    # theirs alone: the symbol app answers it to her in its own view and
+    # to her wallet, and to nobody else.
+    # (Billing is on: the account `symbol` needs fuel to send an action.)
+    push([{'sender': 'prod', 'service': 'tokens2', 'method': 'transfer',
+           'data': {'token_id': 1, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': ''},
+                    'to': {'trustee': 'vserver', 'beneficiary': 'symbol', 'kind': 2, 'tag': ''},
+                    'amount': {'value': 100000000}, 'memo': 'fuel', 'data': '', 'requireAck': False}}])
+    push([{'sender': 'symbol', 'service': 'symbol', 'method': 'admin_create', 'data': {'symbol': 'gift', 'recipient': 'alice'}}])
+
+    def offered_to(user):
+        return [(e['node']['symbol'], e['node']['offered']) for e in user.call('symbol', 'free_symbols', PAGE)['edges']]
+    seen, tries = offered_to(alice), 0
+    while seen != [('gift', True)] and tries < 5:   # a read may be of the block before the push: bounded, never a loop
+        time.sleep(1)
+        seen, tries = offered_to(alice), tries + 1
+    check(seen == [('gift', True)], 'a symbol offered to alice: `clpsi call symbol free_symbols` as alice lists it, offered: true')
+    check(offered_to(bob) == [], 'as bob it is absent')
+    nobody = User('offernobody')
+    nobody.env = dict(nobody.env, CLPSI_HOME=tempfile.mkdtemp(prefix='clpsi-nobody-'))
+    check(nobody.clpsi('whoami').strip() == 'not signed in anywhere' and offered_to(nobody) == [], 'signed out it is absent')
+    check([(e['node']['symbol'], e['node']['offered']) for e in a.call('symbols', PAGE)['edges']] == [('gift', True)],
+          'the wallet\'s own `symbols` list shows it to alice, offered (the wallet\'s plugin is answered by symbol\'s)')
+    # Another app's plugin is not answered, whichever view started it.
+    peeked = alice.call('shop', 'peek', {'to': 'symbol', 'method': 'free_symbols'})
+    check(peeked[0] is False and 'shop' in peeked[1] and 'may not read the symbols you hold or were offered' in peeked[1],
+          'another app\'s plugin (shop) asking symbol\'s for them is refused in words: %s' % peeked[1])
+    peeked = alice.call('shop', 'peek', {'to': 'nft', 'method': 'offers'})
+    check(peeked[0] is False and 'may not read the NFTs offered to you or by you' in peeked[1],
+          'and nft\'s plugin refuses it the NFTs on offer to her: %s' % peeked[1])
+
     # An icon: bytes as hex in JSON; stored through sites' plugin.
     png = b'\x89PNG\r\n\x1a\n' + b'0' * 40
     a.call('set_icon', {'token': token, 'image': png.hex(), 'mime': 'image/png'})

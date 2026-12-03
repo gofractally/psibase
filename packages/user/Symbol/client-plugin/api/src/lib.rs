@@ -6,7 +6,9 @@
 //! a price that moves with demand.
 //!
 //! Two kinds of method:
-//! - reads, for anybody (a price and who holds a symbol are public);
+//! - reads: a price and the symbol on a token are public, for anybody;
+//!   what the user holds free or was OFFERED (`free_symbols`) is the
+//!   user's alone: for this app's own view and the wallet's plugin only;
 //! - `buy_for`, `assign`, `unassign`: these ADD this service's actions to
 //!   a transaction another plugin opened and handed over by its handle
 //!   (`host::open_transaction`). They submit nothing: the opener does, and
@@ -57,10 +59,14 @@ interface! {
         /// own view and for the landing page's plugin, nobody else.
         fn card() -> psibase_client_plugin::card::Card;
 
-        // ---- reads, for anybody ----
+        // ---- reads (public, but for `free_symbols`) ----
         /// What `name` would cost now, and whether it can be bought.
         fn quote(name: String) -> Quote;
-        /// The signed-in user's symbols that are on no token.
+        /// The signed-in user's symbols that are on no token: held, or
+        /// offered and not yet accepted. NOT for anybody: answered to
+        /// this app's own view, and to the wallet's plugin (`tokens2`)
+        /// on a request the wallet's own view started; any other caller
+        /// is refused.
         fn free_symbols(page: Page) -> Connection<FreeSymbol>;
         /// The symbol on a `tokens2` token, if it has one.
         fn assigned(token: u32) -> Option<String>;

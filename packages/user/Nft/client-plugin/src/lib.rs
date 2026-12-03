@@ -66,6 +66,15 @@ impl ApiHandler for Nft {
     }
 
     async fn offers(&self, page: Page) -> Result<Connection<Offer>> {
+        // What the user was offered, and what they offered, is the
+        // user's alone: for this app's own view (the broker writes the
+        // sender and the app whose view started the request). No other
+        // app's plugin reads it; none needs it today.
+        let (sender, origin) = (host::sender(), host::origin());
+        if !(envelope::is_view(&sender) && origin == host::service()) {
+            let who = if sender.is_empty() { "nobody".to_string() } else { sender };
+            return Err(Error::new(format!("{who} may not read the NFTs offered to you or by you: they are shown in the nft app only")));
+        }
         page.size()?;
         let user = host::user();
         if user.is_empty() {
