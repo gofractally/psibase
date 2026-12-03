@@ -646,9 +646,10 @@ namespace psibase::net
       // Call it before load_producers. Throws if there is a file and it
       // cannot be read back: a producer that does not know what it signed
       // must not sign.
-      void open_consensus_record(std::filesystem::path file)
+      void open_consensus_record(std::filesystem::path file,
+                                 ConsensusRecordSync   sync = ConsensusRecordSync::none)
       {
-         _consensus_record = std::make_unique<ConsensusRecordStore>(std::move(file));
+         _consensus_record = std::make_unique<ConsensusRecordStore>(std::move(file), sync);
       }
 
       // The ends of the chains through the consensus mixins (cft, bft)

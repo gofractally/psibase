@@ -1957,11 +1957,16 @@ void run(const std::string&              db_path,
    node.chain().setProofWatchdogLimit(std::chrono::milliseconds(proof_timeout_ms));
    // What this node's producers have voted for and signed. It is not chain
    // state (it is not in the state checksum or in a snapshot, and a fork
-   // switch does not touch it), and the database has no synchronous commit
-   // unless it is configured to, so it is a file of its own beside the
-   // database, synced before anything it records is sent. The Rust node
-   // reads and writes the same file.
-   node.open_consensus_record(std::filesystem::path(db_path) / "consensus-record");
+   // switch does not touch it), so it is a file of its own beside the
+   // database: memory-mapped, updated in place before anything it records
+   // is sent. That survives the process being killed. It is forced to the
+   // disk only where the database is (database-sync), for the same
+   // reasons. The Rust node reads and writes the same file.
+   node.open_consensus_record(
+       std::filesystem::path(db_path) / "consensus-record",
+       db_conf.sync == psibase::storage::durability::full    ? psibase::net::ConsensusRecordSync::full
+       : db_conf.sync == psibase::storage::durability::flush ? psibase::net::ConsensusRecordSync::flush
+                                                             : psibase::net::ConsensusRecordSync::none);
    node.set_producer_id(producer);
    node.load_producers();
 

@@ -162,13 +162,10 @@ TEST_CASE("consensus record format", "[record]")
 
    Checksum256 chain;
    chain.fill(0xee);
-   auto bytes = ConsensusRecordStore::encode(chain, records);
-   INFO(hex(bytes));
-   CHECK(ConsensusRecordStore::decode(bytes) == std::pair{chain, records});
-   CHECK(hex(bytes) ==
-         "70736962636F6E73"  // "psibcons"
-         "02000000"  // version
-         "22010000"  // size of the payload
+   auto payload = ConsensusRecordStore::encode(chain, records);
+   INFO(hex(payload));
+   CHECK(ConsensusRecordStore::decode(payload) == std::pair{chain, records});
+   CHECK(hex(payload) ==
          "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE"  // chain id
          "02000000"  // two records
          "00B82A1B83AEDF04"  // alice: term 7, voted for bob, nothing else
@@ -188,23 +185,132 @@ TEST_CASE("consensus record format", "[record]")
          "0029A41B0B345E0500000000"
          "01"  // nextPrepares
          "01000000"
-         "0023359CC3B7A80501000000FF"
-         // sha256 of the payload
-         "AF7D7C84059087E6367DD3719208E14E5DCCCB20AF4AA461A95D68B0525285A3");
+         "0023359CC3B7A80501000000FF");
 
-   // Anything that is not exactly a record file is refused
-   for (std::size_t i = 0; i < bytes.size(); ++i)
+   // A slot: the checksum, the sequence number, the size, the payload
+   std::vector<char> slot(ConsensusRecordStore::slotSize);
+   ConsensusRecordStore::writeSlot(slot.data(), 0x0102030405, payload);
+   CHECK(hex({slot.begin(), slot.begin() + 44}) ==
+         "01C12320B5424A4CB62D11F7641FCF8E19133EFC3CE103800CB32C1427F22BA1"  // sha256 of the rest
+         "0504030201000000"  // sequence number
+         "22010000");  // size of the payload
+   CHECK(std::vector(slot.begin() + 44, slot.begin() + 44 + payload.size()) == payload);
+   CHECK(std::all_of(slot.begin() + 44 + payload.size(), slot.end(), [](char c) { return c == 0; }));
+
+   // The header, and a whole file
+   auto header = ConsensusRecordStore::header();
+   CHECK(header.size() == 65536);
+   CHECK(hex({header.begin(), header.begin() + 24}) ==
+         "70736962636F6E73"  // "psibcons"
+         "03000000"          // version
+         "00000100"          // size of the header
+         "00000100"          // size of a slot
+         "02000000");        // number of slots
+   CHECK(std::all_of(header.begin() + 24, header.end(), [](char c) { return c == 0; }));
+   std::vector<char> image = header;
+   image.resize(ConsensusRecordStore::fileSize);
+   CHECK(ConsensusRecordStore::read(image).records.empty());
+   CHECK(!ConsensusRecordStore::read(image).slot);
+   std::copy(slot.begin(), slot.end(), image.begin() + 65536 + 65536);
    {
-      auto changed = bytes;
-      changed[i] ^= 1;
-      CHECK_THROWS(ConsensusRecordStore::decode(changed));
+      auto state = ConsensusRecordStore::read(image);
+      CHECK(state.chain == chain);
+      CHECK(state.records == records);
+      CHECK(state.slot == 1u);
+      CHECK(state.sequence == 0x0102030405);
    }
-   for (std::size_t n = 0; n < bytes.size(); ++n)
+
+   // A payload that is not exactly a payload is refused
+   for (std::size_t n = 0; n < payload.size(); ++n)
    {
-      CHECK_THROWS(ConsensusRecordStore::decode(std::span{bytes.data(), n}));
+      CHECK_THROWS(ConsensusRecordStore::decode(std::span{payload.data(), n}));
    }
-   bytes.push_back(0);
-   CHECK_THROWS(ConsensusRecordStore::decode(bytes));
+   payload.push_back(0);
+   CHECK_THROWS(ConsensusRecordStore::decode(payload));
+}
+
+// An update is whole or absent: a process that is killed after any number
+// of bytes of it leaves the state from before the update, and the complete
+// update leaves the new one.
+TEST_CASE("consensus record: an update stopped at any byte leaves the previous record",
+          "[record]")
+{
+   Checksum256 chain;
+   chain.fill(0x42);
+   auto make = [](TermNum term, std::size_t prepares)
+   {
+      ConsensusRecord record{.producer = AccountNumber{"alice"},
+                             .term     = term,
+                             .votedFor = AccountNumber{"bob"}};
+      record.bestConfirm = {term, 100 + term, {}};
+      record.bestConfirm.id.fill(static_cast<std::uint8_t>(term));
+      record.bestPrepared = record.bestConfirm;
+      for (std::size_t i = 0; i < prepares; ++i)
+         record.prepares.push_back({AccountNumber{i + 1}, std::vector<char>(64, char(term))});
+      return std::vector{record};
+   };
+   std::vector<char> image = ConsensusRecordStore::header();
+   image.resize(ConsensusRecordStore::fileSize);
+   auto slotOf = [&](std::uint32_t i)
+   { return image.data() + ConsensusRecordStore::headerSize + i * ConsensusRecordStore::slotSize; };
+
+   // The state before: two updates, so that both slots hold something
+   // (the slot that the next update writes holds an older record, of
+   // another size)
+   auto older = make(1, 5);
+   auto before = make(2, 3);
+   ConsensusRecordStore::writeSlot(slotOf(0), 1, ConsensusRecordStore::encode(chain, older));
+   ConsensusRecordStore::writeSlot(slotOf(1), 2, ConsensusRecordStore::encode(chain, before));
+   REQUIRE(ConsensusRecordStore::read(image).records == before);
+
+   for (std::size_t prepares : {0u, 3u, 4u, 9u})
+   {
+      auto after   = make(3, prepares);
+      auto payload = ConsensusRecordStore::encode(chain, after);
+      auto total   = ConsensusRecordStore::updateSize(payload.size());
+      for (std::size_t stop = 0; stop <= total; ++stop)
+      {
+         auto saved = image;
+         ConsensusRecordStore::writeSlot(slotOf(0), 3, payload, stop);
+         auto state = ConsensusRecordStore::read(image);
+         if (stop < total)
+         {
+            if (state.records != before || state.sequence != 2 || state.slot != 1u)
+               FAIL("stopped after " << stop << " of " << total << " bytes: not the state before");
+         }
+         else
+         {
+            CHECK(state.records == after);
+            CHECK(state.sequence == 3);
+            CHECK(state.slot == 0u);
+         }
+         image = saved;
+      }
+   }
+   // The same on a file that was written once (the other slot is empty)
+   std::fill(slotOf(0), slotOf(0) + ConsensusRecordStore::slotSize, 0);
+   auto payload = ConsensusRecordStore::encode(chain, make(3, 3));
+   auto total   = ConsensusRecordStore::updateSize(payload.size());
+   for (std::size_t stop = 0; stop < total; ++stop)
+   {
+      auto saved = image;
+      ConsensusRecordStore::writeSlot(slotOf(0), 3, payload, stop);
+      auto state = ConsensusRecordStore::read(image);
+      if (state.records != before || state.sequence != 2)
+         FAIL("stopped after " << stop << " of " << total << " bytes: not the state before");
+      image = saved;
+   }
+   // and the very first update of a file: nothing, or the record
+   std::fill(slotOf(1), slotOf(1) + ConsensusRecordStore::slotSize, 0);
+   for (std::size_t stop = 0; stop < total; ++stop)
+   {
+      auto saved = image;
+      ConsensusRecordStore::writeSlot(slotOf(0), 1, payload, stop);
+      auto state = ConsensusRecordStore::read(image);
+      if (!state.records.empty() || state.slot)
+         FAIL("the first update, stopped after " << stop << " bytes: not an empty file");
+      image = saved;
+   }
 }
 
 TEST_CASE("consensus record store", "[record]")
@@ -224,6 +330,14 @@ TEST_CASE("consensus record store", "[record]")
       store.store(alice);
       CHECK(store.writes() == 3);
       CHECK(!std::filesystem::exists(dir.path / "consensus-record.tmp"));
+      // The file has its size from the first update on
+      CHECK(std::filesystem::file_size(file) == ConsensusRecordStore::fileSize);
+      // Another view of the same file sees every update at once: what
+      // the page cache holds is what a process that starts next reads
+      ConsensusRecordStore other{file};
+      alice.term = 6;
+      store.store(alice);
+      CHECK(ConsensusRecordStore{file}.find(alice.producer)->term == 6);
    }
    {
       ConsensusRecordStore store{file};
@@ -268,10 +382,34 @@ TEST_CASE("consensus record store", "[record]")
       }
       return std::string();
    };
+   std::string good;
+   {
+      // (two updates: both slots are written)
+      ConsensusRecordStore store{file};
+      store.store(alice);
+      store.store(bob);
+   }
+   {
+      std::ifstream in(file, std::ios::binary);
+      good.assign(std::istreambuf_iterator<char>(in), {});
+   }
+   auto withByte = [&](std::size_t pos, char value)
+   {
+      auto result = good;
+      result[pos] = value;
+      return result;
+   };
+   // (both slots of the file are written: damaging both leaves no state)
+   auto bothSlots = withByte(65536 + 50, 'x');
+   bothSlots[65536 + 65536 + 50] = 'x';
    for (std::string content : {std::string("psibcons"), std::string("something else"),
-                               // a version 1 file
-                               std::string("psibcons\1\0\0\0\4\0\0\0\0\0\0\0", 20) +
-                                   std::string(32, 'x')})
+                               // a version 2 file
+                               std::string("psibcons\2\0\0\0\4\0\0\0\0\0\0\0", 20) +
+                                   std::string(32, 'x'),
+                               // another version, another layout
+                               withByte(8, 4), withByte(16, 1),
+                               // cut short
+                               good.substr(0, good.size() - 1), bothSlots})
    {
       {
          std::ofstream out(file, std::ios::binary | std::ios::trunc);
@@ -290,6 +428,37 @@ TEST_CASE("consensus record store", "[record]")
           "(BFT) is still undecided; if you cannot tell, keep the node stopped until the chain "
           "has moved to a later term or view (an election or a view change has happened "
           "without it) and then move the file away."));
+   }
+   // One damaged slot is what a kill during an update leaves: the other
+   // slot is the state
+   {
+      std::ofstream out(file, std::ios::binary | std::ios::trunc);
+      out << withByte(65536 + 65536 + 50, 'x');
+   }
+   CHECK(refusal() == "");
+   // With a sync level every update goes to the disk before store() returns
+   for (auto sync : {ConsensusRecordSync::flush, ConsensusRecordSync::full})
+   {
+      std::filesystem::remove(file);
+      ConsensusRecordStore store{file, sync};
+      store.store(alice);
+      store.store(bob);
+      CHECK(*ConsensusRecordStore{file}.find(bob.producer) == bob);
+   }
+   // Records that do not fit a slot: the prepares are left out; what
+   // constrains the producer is kept
+   {
+      std::filesystem::remove(file);
+      ConsensusRecordStore store{file};
+      ConsensusRecord      big = bob;
+      big.bestConfirm.term     = 9;
+      big.prepares.assign(300, {AccountNumber{"alice"}, std::vector<char>(300, 'x')});
+      store.store(big);
+      ConsensusRecordStore again{file};
+      REQUIRE(again.find(bob.producer));
+      CHECK(again.find(bob.producer)->bestConfirm.term == 9);
+      CHECK(again.find(bob.producer)->votedFor == bob.votedFor);
+      CHECK(again.find(bob.producer)->prepares.empty());
    }
    std::filesystem::remove(file);
    // A record that cannot be written is reported

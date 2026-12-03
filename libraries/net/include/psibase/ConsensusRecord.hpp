@@ -5,6 +5,7 @@
 #include <psibase/crypto.hpp>
 #include <psio/to_hex.hpp>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
@@ -19,6 +20,8 @@
 #include <vector>
 
 #include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace psibase::net
@@ -29,9 +32,9 @@ namespace psibase::net
    // None of this is chain state. It is what this node, as this producer,
    // has promised to the others; it is not in the state checksum or in a
    // snapshot, and a fork switch or a loaded snapshot does not change it.
-   // It is kept in a file next to the database (ConsensusRecordStore), in
-   // the same format by the C++ and the Rust node
-   // (rust/psinode/src/consensus_record.rs).
+   // It is kept in a small memory-mapped file next to the database
+   // (ConsensusRecordStore), in the same format by the C++ and the Rust
+   // node (rust/psinode/src/consensus_record.rs).
    //
    // CFT (cft.hpp), the two facts RAFT keeps on stable storage:
    // - term:     the node has voted, asked for votes or confirmed a block
@@ -82,6 +85,27 @@ namespace psibase::net
       friend bool operator==(const ConsensusRecord&, const ConsensusRecord&) = default;
    };
 
+   // When the record is forced to the disk. By default never: the file is
+   // mapped shared and updated in place, which survives the process being
+   // killed at any instruction, and that is the case this record is for.
+   // It does not survive a loss of power, as the database does not at its
+   // default level (psinode's database-sync, which this follows: none,
+   // flush, full).
+   //
+   // After a loss of power without a sync the file can hold a record that
+   // is older than what the producer last signed, and it looks valid: the
+   // producer then starts from a promise it has since gone beyond, as a
+   // producer without any record would, only without the wait. Nothing
+   // detects that; an operator who needs to exclude it runs with
+   // database-sync flush or full and pays for a sync before every
+   // signature (libraries/net/test/record_sync_cost.py measures it).
+   enum class ConsensusRecordSync
+   {
+      none,   // never: the page cache keeps what a killed process wrote
+      flush,  // msync and fsync before the caller may send
+      full    // also the drive's cache (F_FULLFSYNC where it differs)
+   };
+
    // The file is that of one chain, and holds one record for each
    // producer name this node has run as on it. A node that is given
    // another name finds that name's record or none; the old name's record
@@ -91,38 +115,74 @@ namespace psibase::net
    // (StatusRow::chainId). A node directory that is used for another
    // chain must not take over the record: the terms and blocks in it mean
    // nothing there, and a BFT producer would sit in the old chain's view.
-   // A file can be written before the node has a chain (a producer that
+   // A record can be written before the node has a chain (a producer that
    // starts on an empty database); it then carries the zero id, and is
    // given the chain's id as soon as there is one.
    //
-   // Layout, all integers little-endian:
+   // The file has a fixed size: a header that never changes once it is
+   // written, and two slots. All integers are little-endian.
    //
-   //   "psibcons"                 8 bytes
-   //   version = 2                u32
-   //   size of the payload        u32
-   //   payload:
-   //     chain id                 32 bytes (zero: no chain yet)
-   //     number of records        u32
-   //     for each record:
-   //       producer               u64
-   //       term                   u32
-   //       votedFor               u64
-   //       bestConfirm            u32 term, u32 blockNum, 32 bytes id
-   //       bestPrepared           u32 term, u32 blockNum, 32 bytes id
-   //       prepares               u32 count, then for each:
+   //   header, 65536 bytes (so that a slot starts on a page boundary
+   //   whatever the size of a page):
+   //     "psibcons"               8 bytes
+   //     version = 3              u32
+   //     size of the header       u32 (65536)
+   //     size of a slot           u32 (65536)
+   //     number of slots          u32 (2)
+   //     zero                     to the end of the header
+   //   slot, 65536 bytes, twice:
+   //     sha256 of what follows   32 bytes: of the sequence number, the
+   //                              size and the payload
+   //     sequence number          u64
+   //     size of the payload      u32
+   //     payload:
+   //       chain id               32 bytes (zero: no chain yet)
+   //       number of records      u32
+   //       for each record:
+   //         producer             u64
+   //         term                 u32
+   //         votedFor             u64
+   //         bestConfirm          u32 term, u32 blockNum, 32 bytes id
+   //         bestPrepared         u32 term, u32 blockNum, 32 bytes id
+   //         prepares             u32 count, then for each:
    //                                u64 producer, u32 size, signature
-   //       has nextPrepares       u8 (0 or 1)
-   //       nextPrepares           as prepares, if present
-   //   sha256(payload)            32 bytes
+   //         has nextPrepares     u8 (0 or 1)
+   //         nextPrepares         as prepares, if present
    //
-   // It is replaced as a whole: written to a temporary file, synced,
-   // renamed over the old file, and the directory synced. store() returns
-   // when that is done, and only then may the caller send what it recorded.
+   // The state is the payload of the slot whose checksum is right and
+   // whose sequence number is the higher. An update writes the other slot
+   // (the payload, the size, the sequence number, and the checksum last)
+   // and never touches the current one. A process that is killed at any
+   // point of an update leaves the slot it was writing with a checksum
+   // that does not match, or complete; the file then holds the state from
+   // before the update, or the new one, and nothing in between.
+   //
+   // (The chain id is in the payload and not in the header for the same
+   // reason: it changes once, from zero to the chain's, and a header that
+   // was updated in place could be found half written.)
+   //
+   // A payload must fit a slot: 65,492 bytes. That is 100 producers with
+   // 150-byte signatures in both lists of prepares, several times over.
+   // If the records do not fit, the prepares are left out (they constrain
+   // nothing; a restarted producer then cannot lead the view after a
+   // restart until a block is prepared again); if they still do not fit,
+   // store() fails and nothing is signed.
+   //
+   // store() returns when the update is in the mapped file (and on the
+   // disk if a sync level asks for it), and only then may the caller send
+   // what it recorded.
    class ConsensusRecordStore
    {
      public:
-      static constexpr char          magic[8] = {'p', 's', 'i', 'b', 'c', 'o', 'n', 's'};
-      static constexpr std::uint32_t version  = 2;
+      static constexpr char          magic[8]   = {'p', 's', 'i', 'b', 'c', 'o', 'n', 's'};
+      static constexpr std::uint32_t version    = 3;
+      static constexpr std::uint32_t headerSize = 65536;
+      static constexpr std::uint32_t slotSize   = 65536;
+      static constexpr std::uint32_t slotCount  = 2;
+      // checksum, sequence number, size
+      static constexpr std::uint32_t slotHeader = 32 + 8 + 4;
+      static constexpr std::uint32_t maxPayload = slotSize - slotHeader;
+      static constexpr std::size_t   fileSize   = headerSize + std::size_t{slotCount} * slotSize;
 
       // What the operator is told when the file cannot be read back. The
       // same text in the Rust node (consensus_record.rs).
@@ -141,66 +201,52 @@ namespace psibase::net
                 "move the file away.";
       }
 
-      // Reads the file if there is one. A file that cannot be read back
-      // exactly (wrong magic, version, size or checksum) is an error, not
-      // an empty record: the node cannot know what it promised.
-      explicit ConsensusRecordStore(std::filesystem::path file) : _file(std::move(file))
+      // What a file holds: see the layout above.
+      struct Image
       {
-         std::ifstream in(_file, std::ios::binary);
-         if (in)
+         Checksum256                  chain = {};
+         std::vector<ConsensusRecord> records;
+         // The slot that holds the state and its sequence number; no slot
+         // (and sequence 0) in a file that was never written.
+         std::optional<std::uint32_t> slot;
+         std::uint64_t                sequence = 0;
+      };
+
+      // Maps the file if there is one. A file that cannot be read back
+      // (not this format, or both slots written and neither with a right
+      // checksum) is an error, not an empty record: the node cannot know
+      // what it promised.
+      explicit ConsensusRecordStore(std::filesystem::path   file,
+                                    ConsensusRecordSync sync = ConsensusRecordSync::none)
+          : _file(std::move(file)), _sync(sync)
+      {
+         if (std::filesystem::exists(_file))
          {
-            std::vector<char> data{std::istreambuf_iterator<char>(in), {}};
             try
             {
-               std::tie(_chain, _records) = decode(data);
+               map();
+               _image = read({_map, fileSize});
             }
             catch (std::exception& e)
             {
+               unmap();
                throw std::runtime_error(unreadable(_file, e.what()));
             }
          }
-         else if (std::filesystem::exists(_file))
-         {
-            throw std::runtime_error(unreadable(_file, "the file cannot be opened"));
-         }
       }
+      ConsensusRecordStore(const ConsensusRecordStore&)            = delete;
+      ConsensusRecordStore& operator=(const ConsensusRecordStore&) = delete;
+      ~ConsensusRecordStore() { unmap(); }
 
+      const std::filesystem::path&        path() const { return _file; }
+      const std::vector<ConsensusRecord>& records() const { return _image.records; }
       // The chain the records are of; zero if they were written before the
       // node had a chain.
-      const Checksum256& chainId() const { return _chain; }
-
-      // Gives the file the id of the chain (see above). Throws if that
-      // could not be made durable.
-      void setChain(const Checksum256& chain)
-      {
-         write(encode(chain, _records));
-         _chain = chain;
-         ++_writes;
-      }
-
-      // The file is of another chain: it is renamed, not removed (the
-      // operator may have pointed the node at the wrong database), and
-      // this store starts empty for `chain`. Returns the new name.
-      std::filesystem::path setAside(const Checksum256& chain)
-      {
-         auto aside = _file;
-         aside += ".chain-" + psio::to_hex(std::span<const char>{
-                                  reinterpret_cast<const char*>(_chain.data()), 8});
-         if (::rename(_file.c_str(), aside.c_str()) != 0)
-            throw std::runtime_error("cannot rename " + _file.string() + ": " +
-                                     std::strerror(errno));
-         syncDirectory();
-         _records.clear();
-         _chain = chain;
-         return aside;
-      }
-
-      const std::filesystem::path& path() const { return _file; }
-      const std::vector<ConsensusRecord>& records() const { return _records; }
+      const Checksum256& chainId() const { return _image.chain; }
 
       const ConsensusRecord* find(AccountNumber producer) const
       {
-         for (const auto& record : _records)
+         for (const auto& record : _image.records)
          {
             if (record.producer == producer)
                return &record;
@@ -208,11 +254,11 @@ namespace psibase::net
          return nullptr;
       }
 
-      // Makes `record` the record of its producer, durably. Throws if it
-      // could not be made durable; the record in memory is then unchanged.
+      // Makes `record` the record of its producer. Throws if it could not
+      // be written; the state is then unchanged.
       void store(const ConsensusRecord& record)
       {
-         auto next  = _records;
+         auto next  = _image.records;
          bool found = false;
          for (auto& existing : next)
          {
@@ -224,13 +270,46 @@ namespace psibase::net
          }
          if (!found)
             next.push_back(record);
-         write(encode(_chain, next));
-         _records = std::move(next);
-         ++_writes;
+         update(_image.chain, std::move(next));
       }
 
-      // The number of times the file has been written by this object
+      // Gives the records the id of the chain (see above).
+      void setChain(const Checksum256& chain) { update(chain, _image.records); }
+
+      // The file is of another chain: it is renamed, not removed (the
+      // operator may have pointed the node at the wrong database), and
+      // this store starts empty for `chain`. Returns the new name.
+      std::filesystem::path setAside(const Checksum256& chain)
+      {
+         auto aside = _file;
+         aside += ".chain-" + psio::to_hex(std::span<const char>{
+                                  reinterpret_cast<const char*>(_image.chain.data()), 8});
+         unmap();
+         if (::rename(_file.c_str(), aside.c_str()) != 0)
+            throw std::runtime_error("cannot rename " + _file.string() + ": " +
+                                     std::strerror(errno));
+         if (_sync != ConsensusRecordSync::none)
+            syncDirectory();
+         _image       = {};
+         _image.chain = chain;
+         return aside;
+      }
+
+      // The number of times the file has been updated by this object
       std::uint64_t writes() const { return _writes; }
+
+      // ---- the format ----
+
+      static std::vector<char> header()
+      {
+         std::vector<char> result(magic, magic + sizeof(magic));
+         put32(result, version);
+         put32(result, headerSize);
+         put32(result, slotSize);
+         put32(result, slotCount);
+         result.resize(headerSize);
+         return result;
+      }
 
       static std::vector<char> encode(const Checksum256&                  chain,
                                       const std::vector<ConsensusRecord>& records)
@@ -250,33 +329,12 @@ namespace psibase::net
             if (record.nextPrepares)
                putConfirms(payload, *record.nextPrepares);
          }
-         std::vector<char> result(magic, magic + sizeof(magic));
-         put32(result, version);
-         put32(result, static_cast<std::uint32_t>(payload.size()));
-         result.insert(result.end(), payload.begin(), payload.end());
-         auto hash = sha256(payload.data(), payload.size());
-         result.insert(result.end(), reinterpret_cast<const char*>(hash.data()),
-                       reinterpret_cast<const char*>(hash.data()) + hash.size());
-         return result;
+         return payload;
       }
 
       static std::pair<Checksum256, std::vector<ConsensusRecord>> decode(
-          std::span<const char> data)
+          std::span<const char> payload)
       {
-         Reader header{data};
-         if (data.size() < sizeof(magic) || std::memcmp(data.data(), magic, sizeof(magic)) != 0)
-            throw std::runtime_error("consensus record: not a consensus record file");
-         header.pos = sizeof(magic);
-         if (auto v = header.get32(); v != version)
-            throw std::runtime_error("consensus record: version " + std::to_string(v) +
-                                     ", this node reads version " + std::to_string(version));
-         auto size = header.get32();
-         if (data.size() - header.pos != std::size_t{size} + 32)
-            throw std::runtime_error("consensus record: wrong size");
-         auto payload = data.subspan(header.pos, size);
-         auto hash    = sha256(payload.data(), payload.size());
-         if (std::memcmp(hash.data(), data.data() + header.pos + size, 32) != 0)
-            throw std::runtime_error("consensus record: checksum does not match");
          Reader      in{payload};
          Checksum256 chain;
          in.need(chain.size());
@@ -303,6 +361,93 @@ namespace psibase::net
          if (in.pos != payload.size())
             throw std::runtime_error("consensus record: invalid");
          return {chain, std::move(result)};
+      }
+
+      // Writes a slot the way an update does: the payload, the size, the
+      // sequence number, and the checksum last. `limit` stops it after
+      // that many bytes, as a process that is killed is stopped (for the
+      // test that no such stop leaves a state that was never stored).
+      // \pre payload.size() <= maxPayload
+      static void writeSlot(char*                 slot,
+                            std::uint64_t         sequence,
+                            std::span<const char> payload,
+                            std::size_t           limit = ~std::size_t{0})
+      {
+         std::vector<char> head;
+         put64(head, sequence);
+         put32(head, static_cast<std::uint32_t>(payload.size()));
+         std::vector<char> hashed = head;
+         hashed.insert(hashed.end(), payload.begin(), payload.end());
+         auto hash = sha256(hashed.data(), hashed.size());
+         auto copy = [&](char* to, const char* from, std::size_t n)
+         {
+            n = std::min(n, limit);
+            std::memcpy(to, from, n);
+            limit -= n;
+         };
+         copy(slot + slotHeader, payload.data(), payload.size());
+         copy(slot + 40, head.data() + 8, 4);
+         copy(slot + 32, head.data(), 8);
+         copy(slot, reinterpret_cast<const char*>(hash.data()), hash.size());
+      }
+      // The number of bytes an update with this payload writes
+      static std::size_t updateSize(std::size_t payloadSize) { return payloadSize + slotHeader; }
+
+      // Reads a file's bytes. Throws if they are not a record file or hold
+      // no state although one was written.
+      static Image read(std::span<const char> data)
+      {
+         if (data.size() != fileSize)
+            throw std::runtime_error("consensus record: the file has " +
+                                     std::to_string(data.size()) + " bytes, not " +
+                                     std::to_string(fileSize));
+         if (std::memcmp(data.data(), magic, sizeof(magic)) != 0)
+            throw std::runtime_error("consensus record: not a consensus record file");
+         Reader in{data};
+         in.pos = sizeof(magic);
+         if (auto v = in.get32(); v != version)
+            throw std::runtime_error("consensus record: version " + std::to_string(v) +
+                                     ", this node reads version " + std::to_string(version));
+         if (in.get32() != headerSize || in.get32() != slotSize || in.get32() != slotCount)
+            throw std::runtime_error("consensus record: unexpected layout");
+         Image       result;
+         std::size_t damaged = 0;
+         std::optional<std::span<const char>> best;
+         for (std::uint32_t i = 0; i < slotCount; ++i)
+         {
+            auto   slot = data.subspan(headerSize + std::size_t{i} * slotSize, slotSize);
+            Reader head{slot};
+            head.pos      = 32;
+            auto sequence = head.get64();
+            auto size     = head.get32();
+            bool valid = false;
+            if (size <= maxPayload)
+            {
+               auto hash = sha256(slot.data() + 32, 12 + size);
+               valid     = std::memcmp(hash.data(), slot.data(), 32) == 0;
+            }
+            if (!valid)
+            {
+               // (a slot that was never written is all zero)
+               if (std::ranges::any_of(slot.first(slotHeader), [](char c) { return c != 0; }))
+                  ++damaged;
+               continue;
+            }
+            if (!best || sequence > result.sequence)
+            {
+               best            = slot.subspan(slotHeader, size);
+               result.slot     = i;
+               result.sequence = sequence;
+            }
+         }
+         if (best)
+            std::tie(result.chain, result.records) = decode(*best);
+         else if (damaged == slotCount)
+            throw std::runtime_error("consensus record: no slot has a matching checksum");
+         // (No state and a slot that was never written: the file is new,
+         // or its very first update was cut short. Before that update
+         // there was no record, and that is the state.)
+         return result;
       }
 
      private:
@@ -393,42 +538,66 @@ namespace psibase::net
          }
       };
 
-      // fsync returns once the data has been handed to the drive. On macOS
-      // the drive may still hold it in its cache, and only F_FULLFSYNC
-      // waits for it to be on the medium; a power loss is exactly what
-      // this record has to survive.
-      static void sync(int fd, const std::filesystem::path& what)
+      // The update: into the slot that does not hold the state.
+      void update(const Checksum256& chain, std::vector<ConsensusRecord> records)
       {
-         int result;
-         do
+         auto payload = encode(chain, records);
+         if (payload.size() > maxPayload)
          {
-#ifdef F_FULLFSYNC
-            result = ::fcntl(fd, F_FULLFSYNC);
-            if (result < 0 && errno != EINTR)
-               result = ::fsync(fd);
-#else
-            result = ::fsync(fd);
-#endif
-         } while (result < 0 && errno == EINTR);
-         if (result < 0)
-            throw std::runtime_error("cannot sync " + what.string() + ": " +
-                                     std::strerror(errno));
+            // The prepares constrain nothing (see above)
+            for (auto& record : records)
+            {
+               record.prepares.clear();
+               if (record.nextPrepares)
+                  record.nextPrepares->clear();
+            }
+            payload = encode(chain, records);
+            if (payload.size() > maxPayload)
+               throw std::runtime_error("the consensus record does not fit its file: " +
+                                        std::to_string(payload.size()) + " bytes, at most " +
+                                        std::to_string(maxPayload));
+         }
+         if (!_map)
+            create();
+         std::uint32_t target   = _image.slot ? (*_image.slot + 1) % slotCount : 0;
+         auto          sequence = _image.sequence + 1;
+         char*         slot     = _map + headerSize + std::size_t{target} * slotSize;
+         writeSlot(slot, sequence, payload);
+         if (_sync != ConsensusRecordSync::none)
+         {
+            // (the whole slot: it starts and ends on a page boundary)
+            if (::msync(slot, slotSize, MS_SYNC) != 0)
+               throw std::runtime_error("cannot sync " + _file.string() + ": " +
+                                        std::strerror(errno));
+            sync(_fd, _file);
+         }
+         _image.chain    = chain;
+         _image.records  = std::move(records);
+         _image.slot     = target;
+         _image.sequence = sequence;
+         ++_writes;
       }
 
-      void write(const std::vector<char>& data)
+      // A new file appears whole: made under another name, with its
+      // header, and renamed.
+      void create()
       {
          auto tmp = _file;
          tmp += ".tmp";
-         int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+         int fd = ::open(tmp.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0600);
          if (fd < 0)
             throw std::runtime_error("cannot create " + tmp.string() + ": " +
                                      std::strerror(errno));
          try
          {
+            if (::ftruncate(fd, fileSize) != 0)
+               throw std::runtime_error("cannot size " + tmp.string() + ": " +
+                                        std::strerror(errno));
+            auto        data   = header();
             std::size_t offset = 0;
             while (offset < data.size())
             {
-               auto written = ::write(fd, data.data() + offset, data.size() - offset);
+               auto written = ::pwrite(fd, data.data() + offset, data.size() - offset, offset);
                if (written < 0 && errno == EINTR)
                   continue;
                if (written <= 0)
@@ -436,7 +605,8 @@ namespace psibase::net
                                            std::strerror(errno));
                offset += written;
             }
-            sync(fd, tmp);
+            if (_sync != ConsensusRecordSync::none)
+               sync(fd, tmp);
          }
          catch (...)
          {
@@ -447,7 +617,68 @@ namespace psibase::net
          if (::rename(tmp.c_str(), _file.c_str()) != 0)
             throw std::runtime_error("cannot replace " + _file.string() + ": " +
                                      std::strerror(errno));
-         syncDirectory();
+         if (_sync != ConsensusRecordSync::none)
+            syncDirectory();
+         map();
+      }
+
+      void map()
+      {
+         int fd = ::open(_file.c_str(), O_RDWR);
+         if (fd < 0)
+            throw std::runtime_error(std::string("the file cannot be opened: ") +
+                                     std::strerror(errno));
+         struct stat st;
+         if (::fstat(fd, &st) != 0 || static_cast<std::size_t>(st.st_size) != fileSize)
+         {
+            auto size = st.st_size;
+            ::close(fd);
+            throw std::runtime_error("consensus record: the file has " + std::to_string(size) +
+                                     " bytes, not " + std::to_string(fileSize));
+         }
+         void* p = ::mmap(nullptr, fileSize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+         if (p == MAP_FAILED)
+         {
+            ::close(fd);
+            throw std::runtime_error(std::string("the file cannot be mapped: ") +
+                                     std::strerror(errno));
+         }
+         _map = static_cast<char*>(p);
+         _fd  = fd;
+      }
+
+      void unmap()
+      {
+         if (_map)
+            ::munmap(_map, fileSize);
+         if (_fd >= 0)
+            ::close(_fd);
+         _map = nullptr;
+         _fd  = -1;
+      }
+
+      // fsync returns once the data has been handed to the drive. On macOS
+      // the drive may still hold it in its cache, and only F_FULLFSYNC
+      // waits for it to be on the medium.
+      void sync(int fd, const std::filesystem::path& what)
+      {
+         int result;
+         do
+         {
+#ifdef F_FULLFSYNC
+            if (_sync == ConsensusRecordSync::full)
+            {
+               result = ::fcntl(fd, F_FULLFSYNC);
+               if (result < 0 && errno != EINTR)
+                  result = ::fsync(fd);
+            }
+            else
+#endif
+               result = ::fsync(fd);
+         } while (result < 0 && errno == EINTR);
+         if (result < 0)
+            throw std::runtime_error("cannot sync " + what.string() + ": " +
+                                     std::strerror(errno));
       }
 
       // A rename is only durable when the directory is
@@ -472,9 +703,11 @@ namespace psibase::net
          ::close(dirfd);
       }
 
-      std::filesystem::path        _file;
-      Checksum256                  _chain = {};
-      std::vector<ConsensusRecord> _records;
-      std::uint64_t                _writes = 0;
+      std::filesystem::path _file;
+      ConsensusRecordSync   _sync;
+      Image                 _image;
+      char*                 _map    = nullptr;
+      int                   _fd     = -1;
+      std::uint64_t         _writes = 0;
    };
 }  // namespace psibase::net
