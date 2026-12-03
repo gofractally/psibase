@@ -24,6 +24,8 @@ export const stores = (options: {
     store?: string;
     userAgent?: string;
     locks?: boolean;
+    /** `document.cookie` as this document sees it; absent: there is no document (`env.cookie` is not there). */
+    cookies?: string;
 }) => {
     const trace: Trace = [];
     const local = new Proxy(
@@ -93,7 +95,8 @@ export const stores = (options: {
                       return run();
                   },
               };
-    const env: ReaderEnv = { local, idb: idb as unknown as IDBFactory, locks, subtle, userAgent: options.userAgent ?? CHROME };
+    const cookie = options.cookies === undefined ? undefined : () => (trace.push("cookie.read"), options.cookies!);
+    const env: ReaderEnv = { local, idb: idb as unknown as IDBFactory, cookie, locks, subtle, userAgent: options.userAgent ?? CHROME };
     return { env, trace };
 };
 

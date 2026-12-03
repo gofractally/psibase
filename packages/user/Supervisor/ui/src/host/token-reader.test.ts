@@ -1,10 +1,13 @@
 // The direct reader (token-reader.ts) against its rules: it answers what the
 // legacy path wrote, it writes nothing, and anything unexpected is no answer.
-import { describe, expect, it } from "vitest";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { SAFARI, stores, subtle, text, writer } from "./reader-test-stores";
 import fixture from "./token-reader.fixture.json";
-import { readIdentity } from "./token-reader";
+import { browserEnv, readIdentity } from "./token-reader";
 
 const CHAIN = "00000002FB957AC2042A1865BF8B492EBECBBEF8CF4927442928319D4203B57E";
 const KEY = Buffer.alloc(32, 7).toString("base64url");
@@ -44,7 +47,87 @@ describe("the direct reader answers what the legacy path wrote", () => {
     });
 });
 
+describe("on WebKit the client key is read from the cookie the legacy path keeps it in", () => {
+    it("answers { user, token } from the same records, and reads nothing but the cookie and two items (no IndexedDB, nothing set)", async () => {
+        const { local } = await made();
+        const { env, trace } = stores({ local, clientKey: undefined, noDatabase: true, userAgent: SAFARI, cookies: `a=b; __Host-HOSTDB-KEY=${KEY}; c=d` });
+        expect(await readIdentity("tokens2", "alice", CHAIN, env)).toEqual({ ok: true, identity: { user: "alice", token: jwt("alice") } });
+        // (No lock: the cookie is one value set at once. No lock manager is needed for it either.)
+        expect(trace).toEqual(["cookie.read", "local.getItem", "local.getItem"]);
+        const unlocked = stores({ local, noDatabase: true, userAgent: SAFARI, locks: false, cookies: `__Host-HOSTDB-KEY=${KEY}` });
+        expect((await readIdentity("tokens2", "alice", CHAIN, unlocked.env)).ok).toBe(true);
+    });
+    it("the cookie is found as the legacy get finds it: a part that, trimmed, starts with the exact name", async () => {
+        const { local } = await made();
+        const at = (cookies: string) => readIdentity("tokens2", "alice", CHAIN, stores({ local, noDatabase: true, userAgent: SAFARI, cookies }).env);
+        expect((await at(`  __Host-HOSTDB-KEY=${KEY}  `)).ok).toBe(true);
+        expect((await at(`a=1;__Host-HOSTDB-KEY=${KEY};b=2`)).ok).toBe(true);
+        // Not that name: another prefix, a longer name, a name that only ends with it, another case, a space before "=".
+        for (const name of ["HOSTDB-KEY", "__Secure-HOSTDB-KEY", "__Host-HOSTDB-KEY2", "x__Host-HOSTDB-KEY", "__host-hostdb-key", "__Host-HOSTDB-KEY "])
+            expect(await why(at(`${name}=${KEY}`))).toMatch(/sees no cookie/);
+    });
+    it("TWO cookies of that name are no answer, not the first: whether they agree or not", async () => {
+        const { local } = await made();
+        const other = Buffer.alloc(32, 9).toString("base64url");
+        for (const cookies of [`__Host-HOSTDB-KEY=${KEY}; __Host-HOSTDB-KEY=${other}`, `__Host-HOSTDB-KEY=${other}; x=1; __Host-HOSTDB-KEY=${KEY}`, `__Host-HOSTDB-KEY=${KEY}; __Host-HOSTDB-KEY=${KEY}`]) {
+            const { env, trace } = stores({ local, noDatabase: true, userAgent: SAFARI, cookies });
+            expect(await why(readIdentity("tokens2", "alice", CHAIN, env))).toMatch(/more than one cookie/);
+            expect(trace).toEqual(["cookie.read"]);
+        }
+    });
+    it("a cookie with another device's key opens nothing", async () => {
+        const { local } = await made();
+        const other = Buffer.alloc(32, 9).toString("base64url");
+        const { env } = stores({ local, userAgent: SAFARI, cookies: `__Host-HOSTDB-KEY=${other}` });
+        expect((await readIdentity("tokens2", "alice", CHAIN, env)).ok).toBe(false);
+    });
+    it("outside WebKit a cookie of that name is not read at all", async () => {
+        const { local } = await made();
+        const other = Buffer.alloc(32, 9).toString("base64url");
+        const { env, trace } = stores({ local, clientKey: KEY, cookies: `__Host-HOSTDB-KEY=${other}` });
+        expect((await readIdentity("tokens2", "alice", CHAIN, env)).ok).toBe(true);
+        expect(trace).not.toContain("cookie.read");
+    });
+});
+
 describe("the direct reader is read-only in fact", () => {
+    afterEach(() => vi.unstubAllGlobals());
+    it("never sets the cookie: through the browser's own environment a read assigns nothing to document.cookie and asks the node for nothing", async () => {
+        const { local } = await made();
+        const done: string[] = [];
+        const document = {};
+        Object.defineProperty(document, "cookie", {
+            get: () => (done.push("cookie.get"), `__Host-HOSTDB-KEY=${KEY}`),
+            set: (value: string) => done.push(`cookie.set ${value}`),
+        });
+        vi.stubGlobal("document", document);
+        vi.stubGlobal("fetch", (url: unknown) => (done.push(`fetch ${String(url)}`), Promise.reject(new Error("the reader asked the node"))));
+        vi.stubGlobal("window", { localStorage: { getItem: (name: string) => (done.push("local.getItem"), local[name] ?? null), setItem: () => done.push("local.setItem"), removeItem: () => done.push("local.removeItem") }, indexedDB: { open: () => (done.push("idb.open"), {}) } });
+        vi.stubGlobal("navigator", { userAgent: SAFARI, locks: { request: () => (done.push("lock"), Promise.resolve()) } });
+        const env = browserEnv();
+        expect(await readIdentity("tokens2", "alice", CHAIN, env)).toEqual({ ok: true, identity: { user: "alice", token: jwt("alice") } });
+        expect(done).toEqual(["cookie.get", "local.getItem", "local.getItem"]);
+        // The type's whole way to the cookie is one function that takes nothing.
+        expect(Object.keys(env).sort()).toEqual(["cookie", "idb", "local", "locks", "subtle", "userAgent"]);
+        expect(typeof env.cookie).toBe("function");
+        expect(env.cookie!.length).toBe(0);
+    });
+    it("nothing under src/host can set, renew or delete a cookie: no assignment to document.cookie and no request to /common/set-host-cookie in any file that is not a test", () => {
+        const dir = __dirname;
+        const files = readdirSync(dir).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts") && f !== "reader-test-stores.ts");
+        expect(files).toContain("token-reader.ts");
+        for (const file of files) {
+            // (Comments say the address's name; code must not hold it.)
+            const code = readFileSync(join(dir, file), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+            expect(/set-host-cookie/.test(code), `${file} names /common/set-host-cookie`).toBe(false);
+            expect(/\.cookie\s*[-+*/|&^%]?=(?!=)/.test(code), `${file} assigns a cookie`).toBe(false);
+            expect(/cookieStore/.test(code), `${file} uses the Cookie Store`).toBe(false);
+        }
+        // The one read of it is the environment's getter.
+        const reader = readFileSync(join(dir, "token-reader.ts"), "utf8");
+        expect(reader.match(/document\.cookie(?![`'\w])/g)?.length ?? 0).toBeGreaterThan(0);
+        expect(reader).toContain("cookie: () => document.cookie,");
+    });
     it("reads two items and the key, under the writer's lock in shared mode, and does nothing else", async () => {
         const { env, trace } = stores({ local: fixture.local, clientKey: fixture.clientKey });
         expect((await readIdentity(fixture.app, fixture.user, fixture.chain, env)).ok).toBe(true);
@@ -106,9 +189,28 @@ describe("the direct reader fails closed", () => {
         const trace = await fails({ local, clientKey: KEY, locks: false }, /no lock manager/);
         expect(trace).toEqual([]);
     });
-    it("a WebKit browser (the key is in a cookie there)", async () => {
+    it("a WebKit browser whose cookie with the key is not seen (absent, or kept from a framed document): IndexedDB is not asked", async () => {
         const { local } = await made();
-        expect(await fails({ local, clientKey: KEY, userAgent: SAFARI }, /not in IndexedDB/)).toEqual([]);
+        // A key in IndexedDB is not the device's key on WebKit: the legacy path keeps none there.
+        // (This is also the miss "a browser TAKEN FOR WebKit": it has its key in IndexedDB, no such cookie, and gets no answer.)
+        expect(await fails({ local, clientKey: KEY, userAgent: SAFARI, cookies: "" }, /sees no cookie/)).toEqual(["cookie.read"]);
+        expect(await fails({ local, clientKey: KEY, userAgent: SAFARI, cookies: `other=1; __Host-OTHER=${KEY}` }, /sees no cookie/)).toEqual(["cookie.read"]);
+        // No document to read a cookie from (a worker): nothing is touched.
+        expect(await fails({ local, clientKey: KEY, userAgent: SAFARI }, /no document/)).toEqual([]);
+    });
+    it("a WebKit browser whose cookie is not base64url of exactly 32 bytes: empty, shorter, longer, padded, standard base64, quoted, not base64", async () => {
+        const { local } = await made();
+        const standard = Buffer.alloc(32, 0xfb).toString("base64");
+        expect(standard).toMatch(/[+/]/);
+        for (const value of ["", "AAAA", KEY.slice(0, -2), `${KEY}=`, `${KEY}A`, `${KEY}AAAA`, standard, standard.replace(/=+$/, ""), `"${KEY}"`, `${KEY} x`, "not base64 at all!"])
+            await fails({ local, clientKey: KEY, userAgent: SAFARI, cookies: `__Host-HOSTDB-KEY=${value}` }, /not 32 bytes/);
+    });
+    it("a WebKit browser NOT RECOGNIZED as one is read as the others are: the cookie is not looked at, and with no database there is no answer", async () => {
+        const { local } = await made();
+        // Its user agent says Chrome; its key is in the cookie, as the legacy path of a recognized WebKit left it.
+        const trace = await fails({ local, clientKey: undefined, noDatabase: true, cookies: `__Host-HOSTDB-KEY=${KEY}` }, /no key store yet/);
+        expect(trace).not.toContain("cookie.read");
+        expect(trace.some((t) => t.startsWith("local."))).toBe(false);
     });
     it("a key store of another version", async () => {
         const { local } = await made();

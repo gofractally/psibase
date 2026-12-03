@@ -26,8 +26,9 @@
 //   a device the legacy path never ran on          the same: nobody and no accounts. The legacy path would
 //     (no key store, or none with a key): it         answer from an empty store; this file finds no key and
 //     makes a key and finds no record                MAKES NONE.
-//   WebKit                                         no answer, always: the client key is in a cookie there
-//                                                    (token-reader.ts)
+//   WebKit                                         the same records, with the client key read from the cookie
+//                                                    the legacy path keeps it in there (token-reader.ts, WEBKIT);
+//                                                    a cookie this document does not see: no answer, never "nobody"
 // No token is read here and none is returned.
 import { ACCOUNT_FORM, CONNECTED_ACCOUNTS_BUCKET, LOGGED_IN_USER_BUCKET, type ReaderEnv, openStore, recordName } from "./token-reader";
 

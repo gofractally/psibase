@@ -192,10 +192,36 @@ describe("the session reader fails closed", () => {
         expect(await why(readSession(app, chain, env))).toMatch(pattern);
         return trace;
     };
-    it("a WebKit browser, always (the key is in a cookie there): nothing is touched", async () => {
-        expect(await fails({ local: (await made()).local, clientKey: KEY, userAgent: SAFARI }, /not in IndexedDB/)).toEqual([]);
+    it("a WebKit browser whose cookie with the key is not seen: no answer, never \"nobody\" (it may be kept from a framed document)", async () => {
+        expect(await fails({ local: (await made()).local, clientKey: KEY, userAgent: SAFARI, cookies: "" }, /sees no cookie/)).toEqual(["cookie.read"]);
         // Also with nothing stored: not "nobody", but no answer.
-        expect(await fails({ local: {}, clientKey: undefined, noDatabase: true, userAgent: SAFARI }, /not in IndexedDB/)).toEqual([]);
+        expect(await fails({ local: {}, clientKey: undefined, noDatabase: true, userAgent: SAFARI, cookies: "x=y" }, /sees no cookie/)).toEqual(["cookie.read"]);
+        // No document (a worker): nothing is touched.
+        expect(await fails({ local: (await made()).local, clientKey: KEY, userAgent: SAFARI }, /no document/)).toEqual([]);
+    });
+    it("a WebKit browser with the key in its cookie: the session is answered from the same records, another app's too, with no IndexedDB", async () => {
+        const local = { ...(await made()).local, ...(await made({ app: "shop", user: text.encode("bob"), accounts: pssz(["bob"]) })).local };
+        const at = () => stores({ local, clientKey: undefined, noDatabase: true, userAgent: SAFARI, cookies: `__Host-HOSTDB-KEY=${KEY}` });
+        const mine = at();
+        const read = await readSession("tokens2", CHAIN, mine.env);
+        expect(read.ok && read.session).toEqual({ user: "alice", accounts: ["alice", "bob"] });
+        expect(mine.trace).toEqual(["cookie.read", "local.getItem", "local.getItem"]);
+        const other = await readSession("shop", CHAIN, at().env);
+        expect(other.ok && other.session).toEqual({ user: "bob", accounts: ["bob"] });
+        // An app never entered on this device: nobody and no accounts (the key is there, the records are not).
+        const never = await readSession("never", CHAIN, at().env);
+        expect(never.ok && never.session).toEqual({ user: null, accounts: [] });
+    });
+    it("a WebKit browser with two cookies of the key's name, or one that is not 32 bytes: no answer, never \"nobody\"", async () => {
+        const local = (await made()).local;
+        await fails({ local, clientKey: undefined, noDatabase: true, userAgent: SAFARI, cookies: `__Host-HOSTDB-KEY=${KEY}; __Host-HOSTDB-KEY=${KEY}` }, /more than one cookie/);
+        await fails({ local, clientKey: undefined, noDatabase: true, userAgent: SAFARI, cookies: "__Host-HOSTDB-KEY=AAAA" }, /not 32 bytes/);
+    });
+    it("a WebKit browser NOT RECOGNIZED as one: the cookie is not looked at; with no key store under this top-level page the answer is what the legacy path's would be there, nobody", async () => {
+        const { env, trace } = stores({ local: (await made()).local, clientKey: undefined, noDatabase: true, cookies: `__Host-HOSTDB-KEY=${KEY}` });
+        const read = await readSession("tokens2", CHAIN, env);
+        expect(read.ok && read.session).toEqual({ user: null, accounts: [] });
+        expect(trace).not.toContain("cookie.read");
     });
     it("no lock manager", async () => {
         expect(await fails({ local: (await made()).local, clientKey: KEY, locks: false }, /no lock manager/)).toEqual([]);
