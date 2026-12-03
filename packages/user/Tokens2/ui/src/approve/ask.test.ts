@@ -12,8 +12,10 @@ import {
     minutesLeft,
     placeText,
     requestId,
+    requestUser,
     screenFor,
     sender,
+    switchFirst,
     tagName,
 } from "./ask";
 
@@ -65,6 +67,46 @@ describe("the request the address names", () => {
         expect(requestId("?request=short")).toBeUndefined();
         expect(requestId("?request=<script>alert(1)</script>")).toBeUndefined();
         expect(requestId("?id=k3Jf9aQ2mZx7Lp0Bv4Tn8w")).toBeUndefined();
+    });
+});
+
+describe("the account the asking app ran as", () => {
+    it("is read from the address as a name, or not at all", () => {
+        expect(requestUser("?request=k3Jf9aQ2mZx7Lp0Bv4Tn8w&user=alice")).toBe(
+            "alice",
+        );
+        expect(requestUser("?request=k3Jf9aQ2mZx7Lp0Bv4Tn8w")).toBeUndefined();
+        expect(requestUser("?user=Not%20A%20Name")).toBeUndefined();
+        expect(requestUser("?user=<b>alice</b>")).toBeUndefined();
+        expect(requestUser("?user=")).toBeUndefined();
+    });
+
+    it("asks for a switch before anything is read, and names only an account this device knows", () => {
+        // Open as that account, or no hint: nothing to do first.
+        expect(switchFirst("alice", "alice", ["alice", "bob"])).toBeUndefined();
+        expect(switchFirst(undefined, "bob", ["alice", "bob"])).toBeUndefined();
+        // Another account that is connected to the wallet here: named.
+        expect(switchFirst("alice", "bob", ["alice", "bob"])).toEqual({
+            kind: "another-user",
+            askedOf: "alice",
+            openAs: "bob",
+        });
+        expect(switchFirst("alice", null, ["alice"])).toEqual({
+            kind: "another-user",
+            askedOf: "alice",
+            openAs: null,
+        });
+        // One the device does not know: a link's word is not repeated.
+        expect(switchFirst("mallory", "bob", ["alice", "bob"])).toEqual({
+            kind: "another-user",
+            askedOf: null,
+            openAs: "bob",
+        });
+        expect(switchFirst("alice", "bob", [])).toEqual({
+            kind: "another-user",
+            askedOf: null,
+            openAs: "bob",
+        });
     });
 });
 

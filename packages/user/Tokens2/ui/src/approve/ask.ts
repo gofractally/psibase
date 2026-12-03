@@ -66,8 +66,12 @@ export type Screen =
     | { kind: "unknown" }
     /** A request of a kind this page does not show. */
     | { kind: "unsupported"; app: string }
-    /** Made as another account than the wallet is open as. */
-    | { kind: "another-user"; askedOf: string; openAs: string | null }
+    /**
+     * Made as another account than the wallet is open as. `askedOf` is
+     * that account when this device knows it (it is connected to the
+     * wallet here); otherwise nothing is named.
+     */
+    | { kind: "another-user"; askedOf: string | null; openAs: string | null }
     /** To be decided. */
     | { kind: "decide"; ask: Asking }
     /** Decided, expired or withdrawn. */
@@ -78,12 +82,47 @@ export type Screen =
       };
 
 /**
- * The id the address names: `?request=<id>`. Nothing else in the address
- * is read. An id is the plugin's; this only refuses what could not be one.
+ * The id the address names: `?request=<id>`. An id is the plugin's; this
+ * only refuses what could not be one. Nothing of the REQUEST is read from
+ * the address but this.
  */
 export function requestId(search: string): string | undefined {
     const id = new URLSearchParams(search).get("request") ?? "";
     return /^[A-Za-z0-9_-]{8,128}$/.test(id) ? id : undefined;
+}
+
+/**
+ * The account the asking app says it ran as: `&user=<account>` (the
+ * owner's design: the app the user comes from may be open as another
+ * account than the wallet, so it says which). It is a HINT for one thing:
+ * which account to offer to switch the wallet to. It decides nothing. The
+ * request is read only after the wallet is open as that account, and then
+ * the plugin's record under that account is the truth.
+ */
+export function requestUser(search: string): string | undefined {
+    const user = new URLSearchParams(search).get("user") ?? "";
+    return /^[a-z0-9][a-z0-9-]{0,17}$/.test(user) ? user : undefined;
+}
+
+/**
+ * Whether the wallet has to be switched before anything is read, from the
+ * address's hint: the screen to show, or nothing when the wallet is open
+ * as the hinted account (or no account was hinted). The account is named
+ * on the screen only if it is one of those connected to the wallet on
+ * this device: a name the device does not know is not repeated from a
+ * link, and the user chooses in the ordinary chooser.
+ */
+export function switchFirst(
+    hinted: string | undefined,
+    openAs: string | null,
+    connected: string[],
+): Screen | undefined {
+    if (!hinted || hinted === openAs) return undefined;
+    return {
+        kind: "another-user",
+        askedOf: connected.includes(hinted) ? hinted : null,
+        openAs,
+    };
 }
 
 /** Which screen a plugin's answer leads to, for the account the wallet is open as. */
