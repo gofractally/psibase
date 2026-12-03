@@ -527,8 +527,8 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
         kind::BUY_SYMBOL => {
             b.plain("option", "Symbol", None).placeholder = "3 to 7 letters".to_string();
             b.token();
+            // (The most to pay is not asked: the price is shown, to confirm.)
             let most = draft.second.trim().to_string();
-            b.push("second", "At most", true, None);
             form.note = "3 to 7 letters. The price is shown before anything is bought.".to_string();
             // The price first: what is confirmed is the most to pay.
             if most.is_empty() && !draft.option.trim().is_empty() {

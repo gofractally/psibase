@@ -771,8 +771,9 @@ pub mod draft {
     pub const UNNAME_TOKEN: &str = "unname-token";
     /// option (the symbol). A read: the receipt's text is the answer.
     pub const PRICE: &str = "price";
-    /// option (the symbol), token, second (the most to pay; empty: the
-    /// form says the price and what is confirmed).
+    /// option (the symbol), token. `second` is the most to pay: not a
+    /// field (empty: the form says the price, and what is confirmed
+    /// becomes it in the form's draft).
     pub const BUY_SYMBOL: &str = "buy-symbol";
     /// token, option (the symbol).
     pub const NAME_TOKEN: &str = "name-token";

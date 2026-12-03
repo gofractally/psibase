@@ -14198,16 +14198,6 @@
             "problem": "",
             "optional": false,
             "choices": []
-          },
-          {
-            "name": "second",
-            "label": "At most",
-            "unit": "",
-            "value": "",
-            "placeholder": "",
-            "problem": "",
-            "optional": true,
-            "choices": []
           }
         ],
         "note": "3 to 7 letters. The price is shown before anything is bought.",
@@ -14269,7 +14259,6 @@
         "cat",
         "Token",
         "3",
-        "At most",
         "3 to 7 letters. The price is shown before anything is bought.",
         "Buy",
         "CAT costs 1,250.0000 PSI now.",
@@ -14337,16 +14326,6 @@
             "placeholder": "Symbol or number",
             "problem": "",
             "optional": false,
-            "choices": []
-          },
-          {
-            "name": "second",
-            "label": "At most",
-            "unit": "",
-            "value": "",
-            "placeholder": "",
-            "problem": "",
-            "optional": true,
             "choices": []
           }
         ],
@@ -14460,16 +14439,6 @@
             "problem": "",
             "optional": false,
             "choices": []
-          },
-          {
-            "name": "second",
-            "label": "At most",
-            "unit": "",
-            "value": "",
-            "placeholder": "",
-            "problem": "",
-            "optional": true,
-            "choices": []
           }
         ],
         "note": "3 to 7 letters. The price is shown before anything is bought.",
@@ -14582,16 +14551,6 @@
             "problem": "",
             "optional": false,
             "choices": []
-          },
-          {
-            "name": "second",
-            "label": "At most",
-            "unit": "",
-            "value": "1300",
-            "placeholder": "",
-            "problem": "",
-            "optional": true,
-            "choices": []
           }
         ],
         "note": "3 to 7 letters. The price is shown before anything is bought.",
@@ -14646,8 +14605,6 @@
         "cat",
         "Token",
         "3",
-        "At most",
-        "1300",
         "3 to 7 letters. The price is shown before anything is bought.",
         "Buy"
       ]

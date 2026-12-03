@@ -200,6 +200,12 @@ pub struct Wallet {
     /// in this run of the view.
     names_refused: bool,
     /// What the last command came to, or what is going on.
+    /// A form is being asked of the plugin (opened, or checked before it
+    /// is sent): the keys typed meanwhile wait, in order, for its answer,
+    /// so that none is taken for a key of the screen behind.
+    opening: bool,
+    draining: bool,
+    typed_ahead: std::collections::VecDeque<Key>,
     pub message: String,
     /// The accounts written `@name` in it (the plugin's list).
     pub message_names: Vec<String>,
@@ -227,6 +233,9 @@ thread_local! {
         of_token: Vec::new(),
         names: std::collections::BTreeMap::new(),
         names_refused: false,
+        opening: false,
+        draining: false,
+        typed_ahead: std::collections::VecDeque::new(),
         message: String::new(),
         message_names: Vec::new(),
         failed: false,
@@ -702,6 +711,44 @@ price <symbol> · buy <symbol> <token> [at most] · name <token> <symbol> · unn
 sub new <name> <token> <amount> [keep] · sub in|out <name> <token> <amount> · sub move <from> <to> <token> <amount> · \
 allow <app> <token> <each> <total> <days> · revoke <app> <token> · open <address of the wallet's> · q";
 
+/// Whether doing this begins with a question to the plugin whose answer
+/// decides what the next keys mean.
+fn opens(act: &Act) -> bool {
+    matches!(act, Act::Form(_) | Act::Submit | Act::Line(_))
+}
+
+/// The answer is here: the keys typed meanwhile, in order. One that asks
+/// the plugin again stops this; whoever takes that answer goes on.
+async fn opened() {
+    if with(|w| {
+        w.opening = false;
+        std::mem::replace(&mut w.draining, true)
+    }) {
+        return;
+    }
+    loop {
+        let Some(key) = with(|w| if w.opening { None } else { w.typed_ahead.pop_front() }) else { break };
+        let act = with(|w| {
+            let act = w.on_key(&key);
+            w.opening = opens(&act);
+            act
+        });
+        if opens(&act) {
+            // Its own answer goes on from here.
+            let job: std::pin::Pin<Box<dyn std::future::Future<Output = ()>>> = Box::pin(run(act));
+            pcp::spawn(async move {
+                job.await;
+                term::client().hint(with(|w| w.hint()).to_string());
+                Ok(())
+            });
+            break;
+        }
+        let job: std::pin::Pin<Box<dyn std::future::Future<Output = ()>>> = Box::pin(run(act));
+        job.await;
+    }
+    with(|w| w.draining = false);
+}
+
 /// What a form does when it is sent: the plugin places its draft, and
 /// says what that did. An icon's file is the client's to read (the user
 /// named it); a price is confirmed first.
@@ -795,11 +842,19 @@ async fn line(text: String) {
         };
         draft.set(&field.name, word(&value));
     }
-    if rest.len() > asked.fields.len() && asked.fields.is_empty() {
+    // `buy <symbol> <token> <at most>`: the most to pay is said by whoever
+    // writes the line (a form shows the price to confirm instead).
+    if kind == &api::draft::BUY_SYMBOL && rest.len() == asked.fields.len() + 1 {
+        draft.set(&asked.fields[last].name, word(rest[last]));
+        draft.second = word(rest[last + 1]);
+    } else if rest.len() > asked.fields.len() && asked.fields.is_empty() {
         return failed(format!("commands: {HELP}"));
     }
     match plugin().form(draft).await {
-        Ok(form) if form.ready => send(form).await,
+        Ok(form) if form.ready => {
+            opened().await;
+            send(form).await
+        }
         // What is wrong with it, in the plugin's words; a word that is
         // missing: how the command is written.
         Ok(form) => {
@@ -883,8 +938,12 @@ async fn run(act: Act) {
         Act::Line(text) => {
             working().await;
             line(text).await;
+            opened().await;
         }
-        Act::Form(draft) => open_form(draft).await,
+        Act::Form(draft) => {
+            open_form(draft).await;
+            opened().await;
+        }
         Act::Check(name) => {
             redraw();
             check_form().await;
@@ -909,6 +968,8 @@ async fn run(act: Act) {
             match check_form().await {
                 Some(form) if form.ready => {
                     with(|w| w.mode = Mode::Normal);
+                    redraw();
+                    opened().await;
                     send(form).await;
                 }
                 // Not ready: the form stays, with what the plugin says is
@@ -927,6 +988,7 @@ async fn run(act: Act) {
                 None => {}
             }
             redraw();
+            opened().await;
         }
         Act::Place(draft) => {
             working().await;
@@ -1468,7 +1530,21 @@ impl ViewHandler for View {
         if let Some(row) = key.code.strip_prefix("row:").and_then(|row| row.parse::<u16>().ok()) {
             return self.mouse(Mouse { kind: "down".to_string(), x: 0, y: row.saturating_add(draw::FIRST_ROW) }).await;
         }
-        let act = with(|w| w.on_key(&key));
+        // While a form is asked of the plugin, what is typed waits for it.
+        if with(|w| {
+            let wait = w.opening || w.draining;
+            if wait {
+                w.typed_ahead.push_back(key.clone());
+            }
+            wait
+        }) {
+            return Ok(());
+        }
+        let act = with(|w| {
+            let act = w.on_key(&key);
+            w.opening = opens(&act);
+            act
+        });
         run(act).await;
         term::client().hint(with(|w| w.hint()).to_string());
         Ok(())

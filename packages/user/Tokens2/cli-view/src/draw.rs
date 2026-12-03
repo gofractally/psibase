@@ -626,13 +626,13 @@ fn confirm(frame: &mut Frame, area: Rect, f: &api::Form, w: &Wallet) {
     frame.render_widget(block, area);
     let mut lines: Vec<Line> = f.confirm.iter().map(|t| Line::from(said(&format!("  {t}"), &f.names, w))).collect();
     lines.push(Line::from(""));
-    lines.push(Line::from(vec![Span::styled("  Enter  ", DIM), Span::styled(f.action.clone(), HEAD), Span::styled("    Esc: no", DIM)]));
+    lines.push(Line::from(vec![Span::styled("  Enter: ", DIM), Span::styled(f.action.clone(), HEAD), Span::styled("    Esc: no", DIM)]));
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
 
 fn token(frame: &mut Frame, area: Rect, w: &Wallet, token: &api::TokenInfo) {
     let name = w.of_token.first().map_or_else(|| token.label(), |r| r.token_name.clone());
-    let inner = popup(frame, area, 110, 12 + 2 * w.of_token.len().min(6) as u16, &format!(" {name} "));
+    let inner = popup(frame, area, 110, 12 + 2 * w.of_token.len().min(10) as u16, &format!(" {name} "));
     // (A token's facts are its record's members, under the view's own
     // labels; what is the user's of it is the plugin's rows.)
     let mut lines = vec![
@@ -647,7 +647,7 @@ fn token(frame: &mut Frame, area: Rect, w: &Wallet, token: &api::TokenInfo) {
         Line::from(""),
     ];
     let mut group = "";
-    for row in w.of_token.iter().take(6) {
+    for row in w.of_token.iter().take(10) {
         let shown = &row.shown;
         if std::mem::replace(&mut group, &row.group) != row.group {
             lines.push(Line::from(said(&format!("  {}", row.group), &shown.names, w)).style(DIM));
