@@ -1386,7 +1386,80 @@ mod tests {
         assert!(config_file_options().options.iter().all(|o| o.long_name != "skip-consensus-record-wait"));
         // Not in the help, not in the config file
         assert!(!help_text().contains("status-interval"));
-        assert!(config_file_options().options.iter().all(|o| !o.exact_only));
+        // (the thread options of plan T32 are the exception: next test)
+        assert!(config_file_options()
+            .options
+            .iter()
+            .all(|o| !o.exact_only || THREAD_OPTIONS.iter().any(|name| o.long_name == *name)));
+    }
+
+    #[test]
+    fn thread_options_are_read_from_the_command_line_and_the_config_file() {
+        // Defaults
+        let o = read(&["db"]).unwrap();
+        assert_eq!(o.rust.threads, ThreadOptions::default());
+        assert_eq!(
+            o.rust.threads,
+            ThreadOptions {
+                query_threads: 2,
+                query_inline_budget_us: 2000,
+                query_queue_size: 64,
+                node_queue_size: 1024,
+                connection_idle_buffer: 0,
+                connection_send_buffer: 65536,
+                connection_recv_buffer: 16384,
+            }
+        );
+        // The command line
+        let o = read(&[
+            "db", "--query-threads", "3", "--query-inline-budget=500", "--query-queue-size", "8", "--node-queue-size", "9",
+            "--connection-idle-buffer", "1024", "--connection-send-buffer", "0", "--connection-recv-buffer", "4096",
+        ])
+        .unwrap();
+        assert_eq!(
+            o.rust.threads,
+            ThreadOptions {
+                query_threads: 3,
+                query_inline_budget_us: 500,
+                query_queue_size: 8,
+                node_queue_size: 9,
+                connection_idle_buffer: 1024,
+                connection_send_buffer: 0,
+                connection_recv_buffer: 4096,
+            }
+        );
+        // Nothing of them is an argument for the services
+        assert_eq!(o.service.argv.as_deref(), Some(&[][..]));
+        assert_eq!(
+            read(&["db", "--query-threads", "many"]).err().unwrap(),
+            "the argument ('many') for option '--query-threads' is invalid"
+        );
+        // Not by a prefix, and no prefix of a C++ option changes
+        let o = read(&["db", "--query-thr", "3"]).unwrap();
+        assert_eq!(o.rust.threads, ThreadOptions::default());
+        assert_eq!(read(&["db", "--http", "9"]).unwrap().http_timeout, Timeout(9_000_000));
+        // The config file; the command line wins
+        let dir = std::env::temp_dir().join(format!("psinode-rs-integ-options-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("dbt")).unwrap();
+        std::fs::write(
+            dir.join("dbt").join("config"),
+            "query-threads = 5\nquery-inline-budget = 750\nconnection-recv-buffer = 2048\n",
+        )
+        .unwrap();
+        let o = read(&["dbt", "--query-inline-budget", "900"]).unwrap();
+        assert_eq!(o.rust.threads.query_threads, 5);
+        assert_eq!(o.rust.threads.query_inline_budget_us, 900);
+        assert_eq!(o.rust.threads.connection_recv_buffer, 2048);
+        assert_eq!(o.rust.threads.query_queue_size, 64);
+        // A key the services never see (x-admin stops a node on a key it
+        // does not know): not among the service options
+        assert!(o.service.config.keys().all(|name| !THREAD_OPTIONS.iter().any(|t| name == t)));
+        // Not in the C++ help; in the help of psinode-rs's own options
+        for name in THREAD_OPTIONS {
+            assert!(!help_text().contains(name), "{name}");
+            assert!(rust_only_help().contains(&format!("--{name} ")), "{name}");
+            assert!(crate::config::PsinodeConfig::is_native(name));
+        }
     }
 
     #[test]

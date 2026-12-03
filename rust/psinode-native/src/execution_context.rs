@@ -113,6 +113,11 @@ impl ExecutionContext {
         let compiled = match cache.get(&key) {
             Some(compiled) => compiled,
             None => {
+                if cache.defers() {
+                    // This thread does not stop to load a module (plan
+                    // T32): the run goes to a thread that does.
+                    return Err(Error::msg(crate::vm_engine::MODULE_ELSEWHERE));
+                }
                 // Loading or compiling the code is not billed to the
                 // transaction (no watchdog here). The limits may have
                 // changed since the code was stored: it is admitted again

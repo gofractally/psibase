@@ -129,6 +129,10 @@ struct Args {
     body: Option<String>,
     #[clap(long, default_value = "application/json")]
     content_type: String,
+    /// get: one more request header, as `Name: value` (the query budget
+    /// of psinode-rs, plan T32)
+    #[clap(long)]
+    header: Vec<String>,
 }
 
 // ---- limits -------------------------------------------------------------------
@@ -814,6 +818,10 @@ async fn get_connection(args: Arc<Args>, shared: Arc<GetShared>) {
             args.content_type,
             body.len()
         ));
+    }
+    for header in &args.header {
+        request.push_str(header);
+        request.push_str("\r\n");
     }
     request.push_str("\r\n");
     request.push_str(&body);

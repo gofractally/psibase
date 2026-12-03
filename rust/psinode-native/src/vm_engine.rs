@@ -91,23 +91,95 @@ pub fn tick_engines() {
 /// implementation): a clone is the same cache. A node has one system
 /// context and never clones it; `psitest` gives every chain of a test
 /// process the same cache (`state.shared_wasm_cache`).
+///
+/// # Threads (plan T32)
+///
+/// A cache is one thread's (`Rc`). So that a module is loaded once in the
+/// process and not once per thread, every cache also puts what it loads
+/// into [`loaded`], a map of the process, and looks there when it misses:
+/// a compiled module is the engine's and is shared by reference. The map's
+/// mutex is taken on a miss of the thread's own cache only, never for a
+/// module the thread has used.
+///
+/// A thread that must not stop for the tens of milliseconds a module takes
+/// to load or compile (a service thread) makes its cache with
+/// [`WasmCache::deferring`]: a module that no thread has loaded yet is not
+/// loaded there; the run fails with [`MODULE_ELSEWHERE`] and
+/// [`WasmCache::take_deferred`] says so, and the caller gives the request
+/// to a thread that may load (a query worker), after which every thread
+/// finds the module in the map.
 #[derive(Clone)]
 pub struct WasmCache {
     cache: std::rc::Rc<ModuleCache<'static, NativeFunctions>>,
+    defer: bool,
+    deferred: std::rc::Rc<std::cell::Cell<bool>>,
 }
+
+/// The failure of a run on a thread that does not load modules.
+pub const MODULE_ELSEWHERE: &str = "the service's module is not loaded yet: it is loaded on another thread";
+
+const _: fn() = || {
+    fn send_sync<T: Send + Sync>() {}
+    send_sync::<Compiled>();
+    send_sync::<CodeKey>();
+};
+
+/// The modules any thread of this process has loaded.
+fn loaded() -> std::sync::MutexGuard<'static, std::collections::HashMap<CodeKey, Compiled>> {
+    static LOADED: OnceLock<std::sync::Mutex<std::collections::HashMap<CodeKey, Compiled>>> = OnceLock::new();
+    LOADED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+/// More than any node has services in use; beyond it the map starts over.
+const LOADED_MAX: usize = 4096;
 
 impl WasmCache {
     /// `size`: the number of modules kept in memory (the C++ node uses 128).
     pub fn new(size: usize, artifacts: Option<ArtifactCache>) -> Result<WasmCache> {
         Ok(WasmCache {
             cache: std::rc::Rc::new(ModuleCache::new(runtimes()?, size, artifacts)),
+            defer: false,
+            deferred: Default::default(),
         })
     }
+    /// A cache of a thread that does not load modules itself: see the
+    /// type's documentation.
+    pub fn deferring(size: usize, artifacts: Option<ArtifactCache>) -> Result<WasmCache> {
+        let mut cache = WasmCache::new(size, artifacts)?;
+        cache.defer = true;
+        Ok(cache)
+    }
+    /// Whether a module that is not loaded anywhere must not be loaded
+    /// here. Marks the run as one for another thread.
+    pub fn defers(&self) -> bool {
+        if self.defer {
+            self.deferred.set(true);
+        }
+        self.defer
+    }
+    /// Whether a run since the last call met a module it did not load.
+    pub fn take_deferred(&self) -> bool {
+        self.deferred.replace(false)
+    }
     pub fn get(&self, key: &CodeKey) -> Option<Compiled> {
-        self.cache.get(key)
+        if let Some(compiled) = self.cache.get(key) {
+            return Some(compiled);
+        }
+        // Loaded by another thread: this thread's own reference from now.
+        let compiled = loaded().get(key).cloned()?;
+        self.cache.add(key, &compiled);
+        Some(compiled)
     }
     pub fn add(&self, key: &CodeKey, compiled: &Compiled) {
-        self.cache.add(key, compiled)
+        self.cache.add(key, compiled);
+        let mut loaded = loaded();
+        if loaded.len() >= LOADED_MAX {
+            loaded.clear();
+        }
+        loaded.insert(key.clone(), compiled.clone());
     }
     pub fn obtain<E>(
         &self,

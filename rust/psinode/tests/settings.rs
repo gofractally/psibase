@@ -201,7 +201,8 @@ fn defaults_and_empty_values_are_not_named() {
 
 /// With the node-local services of an installation the node serves HTTP:
 /// plain listeners, `host`, `http-timeout` and `database-template` are
-/// acted on; TLS listeners and `service-threads` are still named.
+/// acted on, and so are `service-threads` and the thread options of
+/// `psinode-rs` (plan T32); TLS listeners are still named.
 #[test]
 fn with_local_services_the_http_options_are_acted_on() {
     let scratch = Scratch::new("http");
@@ -210,6 +211,8 @@ fn with_local_services_the_http_options_are_acted_on() {
         &[
             "db", "-l", "db/sock", "-l", "127.0.0.1:8080", "-l", "https://[::1]:8443", "--host", "h.localhost",
             "--http-timeout", "9", "--service-threads", "2", "--database-template", "XDefault", "--mount", "files:/mnt",
+            "--query-threads", "3", "--query-inline-budget", "1500", "--query-queue-size", "8", "--node-queue-size", "16",
+            "--connection-idle-buffer", "512", "--connection-send-buffer", "32768", "--connection-recv-buffer", "8192",
         ],
     );
     let settings = Settings::new(&options, &startup, Some(scratch.0.join("packages"))).unwrap();
@@ -218,8 +221,20 @@ fn with_local_services_the_http_options_are_acted_on() {
         [
             "listen = https://[::1]:8443 (TLS listeners)",
             "mount",
-            "service-threads (queries run on the execution thread, between blocks)",
         ]
+    );
+    assert_eq!(settings.service_threads, 2);
+    assert_eq!(
+        settings.threads,
+        psinode_options::options::ThreadOptions {
+            query_threads: 3,
+            query_inline_budget_us: 1500,
+            query_queue_size: 8,
+            node_queue_size: 16,
+            connection_idle_buffer: 512,
+            connection_send_buffer: 32768,
+            connection_recv_buffer: 8192,
+        }
     );
     use psinode_http::server::ListenSpec;
     assert_eq!(settings.http_listen.len(), 2);

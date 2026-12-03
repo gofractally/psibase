@@ -1190,14 +1190,11 @@ impl Svc {
             let ran = exec.run(shared_request.clone(), peer.clone(), Some(hint.unwrap_or(inline_budget)));
             let ns = started.elapsed().as_nanos() as u64;
             let stats = self.stats();
-            bump(&stats.executed, 1);
-            bump(&stats.exec_ns, ns);
-            if ns > stats.max_exec_ns.load(Ordering::Relaxed) {
-                stats.max_exec_ns.store(ns, Ordering::Relaxed);
-            }
+            stats.ran(ns);
             if ns > self.overrun_ns {
                 bump(&stats.overruns, 1);
             }
+            exec.mirror(stats);
             // Back at the loop: what arrived while the query ran.
             self.dispatch();
             // The run's contexts are gone: the request is this task's
@@ -1208,6 +1205,10 @@ impl Svc {
                 Ran::NeedsNode => {
                     bump(&stats.needs_node, 1);
                     return self.to_node(id, unshare(shared_request), peer).await;
+                }
+                Ran::Elsewhere => {
+                    bump(&stats.module_misses, 1);
+                    request = unshare(shared_request);
                 }
                 Ran::TimedOut(produced) => {
                     if hint.is_some() {
@@ -1268,7 +1269,10 @@ fn service_thread(start: ThreadStart) {
     } = start;
     let exec = match (&shared.config.local, &clock) {
         (Some(local), Some(clock)) => {
-            match LocalExec::new(local, shared.limits.clone(), clock, me.index as u32 + 1) {
+            // With workers, a module is loaded there and not here: this
+            // thread is not away from its loop for a load.
+            let loads_modules = to_workers.is_empty();
+            match LocalExec::new(local, shared.limits.clone(), clock, me.index as u32 + 1, loads_modules) {
                 Ok(exec) => {
                     let _ = me.budget.set(exec.budget().clone());
                     Some(exec)

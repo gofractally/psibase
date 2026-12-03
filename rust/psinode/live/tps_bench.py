@@ -123,6 +123,8 @@ class Node:
         env = dict(os.environ)
         if kind == 'rust':
             argv += ['--artifacts', os.path.join(bench.cache, 'rs-artifacts')]
+            # More options of psinode-rs (the thread options of plan T32)
+            argv += os.environ.get('PSINODE_RS_EXTRA', '').split()
             env['PSINODE_RS_PREFIX'] = bench.build
         else:
             env['PSIBASE_NATIVE_AOT_CACHE'] = os.path.join(bench.cache, 'cpp-aot')

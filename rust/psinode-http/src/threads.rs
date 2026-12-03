@@ -184,7 +184,26 @@ pub struct ThreadStats {
     pub dropped: AtomicU64,
     /// Runs longer than the inline budget plus two ticks of the clock.
     pub overruns: AtomicU64,
+    /// Runs that met a module no thread had loaded and went to a worker.
+    pub module_misses: AtomicU64,
+    /// What this thread did to the node-local databases
+    /// (`SubjectiveStats` of its handle): sections it opened, and (all
+    /// three must stay 0 on a thread that is not the writer) sections that
+    /// took the write lock, sections that published, direct writes to the
+    /// store.
+    pub sections: AtomicU64,
+    pub locked_sections: AtomicU64,
+    pub published_sections: AtomicU64,
+    pub direct_writes: AtomicU64,
+    /// How long the runs on this thread took: `times[i]` counts the runs
+    /// of at least `TIME_FLOOR_US << (i - 1)` and less than
+    /// `TIME_FLOOR_US << i` microseconds (the first: everything under the
+    /// floor; the last: everything above).
+    pub times: [AtomicU64; TIME_BUCKETS],
 }
+
+pub const TIME_BUCKETS: usize = 16;
+pub const TIME_FLOOR_US: u64 = 62;
 
 /// `counter += n`, by the thread that owns the block.
 #[inline]
@@ -197,10 +216,27 @@ pub(crate) fn drop_one(counter: &AtomicU64) {
 }
 
 impl ThreadStats {
+    /// One run of `ns` nanoseconds on the thread that owns the block.
+    #[inline]
+    pub(crate) fn ran(&self, ns: u64) {
+        bump(&self.executed, 1);
+        bump(&self.exec_ns, ns);
+        if ns > self.max_exec_ns.load(Ordering::Relaxed) {
+            self.max_exec_ns.store(ns, Ordering::Relaxed);
+        }
+        let us = ns / 1000;
+        let bucket = if us < TIME_FLOOR_US {
+            0
+        } else {
+            ((us / TIME_FLOOR_US).ilog2() as usize + 1).min(TIME_BUCKETS - 1)
+        };
+        bump(&self.times[bucket], 1);
+    }
+
     fn json(&self, kind: &str, index: usize, cut: u64) -> String {
         let get = |c: &AtomicU64| c.load(Ordering::Relaxed);
         format!(
-            "{{\"kind\":\"{kind}\",\"index\":{index},\"accepted\":{},\"open\":{},\"requests\":{},\"executed\":{},\"execNs\":{},\"maxAwayNs\":{},\"toWorker\":{},\"toNode\":{},\"needsNode\":{},\"restarts\":{},\"timeouts\":{},\"busy\":{},\"dropped\":{},\"overruns\":{},\"cutOff\":{cut}}}",
+            "{{\"kind\":\"{kind}\",\"index\":{index},\"accepted\":{},\"open\":{},\"requests\":{},\"executed\":{},\"execNs\":{},\"maxAwayNs\":{},\"toWorker\":{},\"toNode\":{},\"needsNode\":{},\"restarts\":{},\"timeouts\":{},\"busy\":{},\"dropped\":{},\"overruns\":{},\"moduleMisses\":{},\"sections\":{},\"lockedSections\":{},\"publishedSections\":{},\"directWrites\":{},\"cutOff\":{cut},\"timesFloorUs\":{TIME_FLOOR_US},\"times\":[{}]}}",
             get(&self.accepted),
             get(&self.open),
             get(&self.requests),
@@ -215,6 +251,12 @@ impl ThreadStats {
             get(&self.busy),
             get(&self.dropped),
             get(&self.overruns),
+            get(&self.module_misses),
+            get(&self.sections),
+            get(&self.locked_sections),
+            get(&self.published_sections),
+            get(&self.direct_writes),
+            self.times.iter().map(|t| get(t).to_string()).collect::<Vec<_>>().join(","),
         )
     }
 }
@@ -303,6 +345,10 @@ pub enum Ran {
     NeedsNode,
     /// Cut off. With the reply the failure produced, if it produced one.
     TimedOut(Option<Response>),
+    /// The run met a module no thread has loaded, on a thread that does
+    /// not load modules. Nothing of it is visible; it runs again on a
+    /// query worker, which loads the module for every thread.
+    Elsewhere,
 }
 
 /// A thread's equipment for executing queries. Made on the thread.
@@ -315,23 +361,34 @@ pub struct LocalExec {
     logs: Rc<RefCell<Vec<(Level, String)>>>,
     logger: SharedLogger,
     held: Rc<Cell<Option<Outcome>>>,
-    /// Whether this thread has read the store since it last let go of the
-    /// published values it holds.
-    active: Cell<bool>,
+    /// 2: a run since the last look of the timer; 1: none since then, and
+    /// the thread still holds the published values it last read; 0: it
+    /// holds none.
+    active: Cell<u8>,
 }
 
 impl LocalExec {
     /// `number`: which thread of the node this is (1, 2, ...): its block
     /// of socket numbers.
+    ///
+    /// `loads_modules`: whether this thread loads (or compiles) a module
+    /// that no thread has loaded yet. A service thread with query workers
+    /// does not: [`Ran::Elsewhere`].
     pub fn new(
         config: &LocalConfig,
         limits: Arc<Limits>,
         clock: &BudgetClock,
         number: u32,
+        loads_modules: bool,
     ) -> Result<LocalExec, String> {
         let database = config.database.attach().map_err(|e| e.to_string())?;
         let artifacts = config.artifacts.as_ref().map(psinode_vm::ArtifactCache::in_directory);
-        let cache = WasmCache::new(config.cache_size, artifacts).map_err(|e| e.to_string())?;
+        let cache = if loads_modules {
+            WasmCache::new(config.cache_size, artifacts)
+        } else {
+            WasmCache::deferring(config.cache_size, artifacts)
+        }
+        .map_err(|e| e.to_string())?;
         let system = Rc::new(SystemContext::new(database, cache));
         let budget = clock.register();
         *system.thread_budget.borrow_mut() = Some(budget.clone());
@@ -351,7 +408,7 @@ impl LocalExec {
             logs,
             logger: config.logger.clone(),
             held: Rc::new(Cell::new(None)),
-            active: Cell::new(false),
+            active: Cell::new(0),
         })
     }
 
@@ -363,7 +420,7 @@ impl LocalExec {
     pub fn run(&self, req: Rc<Request>, peer: Peer, limit: Option<Duration>) -> Ran {
         let db = &self.node.system.shared_database;
         db.clear_needs_node();
-        self.active.set(true);
+        self.active.set(2);
         self.held.set(None);
         self.budget.begin(limit);
         handle_request(
@@ -377,6 +434,7 @@ impl LocalExec {
         );
         let cut_off = self.budget.end();
         let needs_node = db.needs_node();
+        let elsewhere = self.node.system.wasm_cache.take_deferred();
         // Nothing of an abandoned run stays: its socket (if its context
         // did not close it) and that socket's row.
         if self.node.sockets.count() > 1 {
@@ -385,6 +443,7 @@ impl LocalExec {
         }
         let ran = match (needs_node, cut_off, self.held.take()) {
             (true, _, _) => Ran::NeedsNode,
+            _ if elsewhere => Ran::Elsewhere,
             (false, true, Some(Outcome::Response(response))) => Ran::TimedOut(Some(response)),
             (false, true, _) => Ran::TimedOut(None),
             (false, false, Some(Outcome::Response(response))) => Ran::Reply(response),
@@ -403,12 +462,31 @@ impl LocalExec {
         ran
     }
 
+    /// Copies what the thread's database handle counted into the thread's
+    /// block (four stores).
+    pub fn mirror(&self, stats: &ThreadStats) {
+        let s = self.node.system.shared_database.subjective_stats();
+        stats.sections.store(s.sections, Ordering::Relaxed);
+        stats.locked_sections.store(s.locked_sections, Ordering::Relaxed);
+        stats.published_sections.store(s.published_sections, Ordering::Relaxed);
+        stats.direct_writes.store(s.direct_writes, Ordering::Relaxed);
+    }
+
     /// The thread is going to be idle: it stops holding the head and the
     /// node-local databases it last read, so that the node thread can
     /// release them.
+    ///
+    /// Called from a timer: the values are let go at the second call in a
+    /// row with no run in between, so a thread that is serving keeps them.
     pub fn idle(&self) {
-        if self.active.replace(false) {
-            self.node.system.shared_database.release_published();
+        match self.active.get() {
+            // Ran since the last call.
+            2 => self.active.set(1),
+            1 => {
+                self.active.set(0);
+                self.node.system.shared_database.release_published();
+            }
+            _ => {}
         }
     }
 
@@ -513,7 +591,7 @@ pub struct WorkerArgs {
 /// A query worker's loop.
 pub fn worker(args: WorkerArgs) {
     let _ = args.shared.thread.set(std::thread::current());
-    let exec = match LocalExec::new(&args.local, args.limits.clone(), &args.clock, args.number) {
+    let exec = match LocalExec::new(&args.local, args.limits.clone(), &args.clock, args.number, true) {
         Ok(exec) => {
             let _ = args.shared.budget.set(exec.budget().clone());
             Some(exec)
@@ -539,14 +617,12 @@ pub fn worker(args: WorkerArgs) {
                     let started = Instant::now();
                     let ran = exec.run(req.clone(), peer.clone(), limit);
                     let ns = started.elapsed().as_nanos() as u64;
-                    bump(&stats.executed, 1);
-                    bump(&stats.exec_ns, ns);
-                    if ns > stats.max_exec_ns.load(Ordering::Relaxed) {
-                        stats.max_exec_ns.store(ns, Ordering::Relaxed);
-                    }
+                    stats.ran(ns);
+                    exec.mirror(stats);
                     let ran = match ran {
                         Ran::Reply(response) => RanSend::Reply(response),
-                        Ran::NeedsNode => {
+                        // (A worker loads modules: `Elsewhere` cannot be.)
+                        Ran::NeedsNode | Ran::Elsewhere => {
                             bump(&stats.needs_node, 1);
                             RanSend::NeedsNode
                         }

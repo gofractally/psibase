@@ -130,7 +130,8 @@ class SockBench(tps_bench.Bench):
     def sockload(self, node, extra, seconds, on_connected=None, docs=None):
         """Runs psibase-sockload; returns its result line. `on_connected` is
         called with the "connected" line while the sockets are open."""
-        argv = [self.args.sockload, '--unix', node.socketpath, '--threads', str(self.args.client_threads)] + extra
+        where = ['--connect', '127.0.0.1:%d' % node.port] if self.args.tcp else ['--unix', node.socketpath]
+        argv = [self.args.sockload] + where + ['--threads', str(self.args.client_threads)] + extra
         child = subprocess.Popen(limited(argv, int(seconds) + 240), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.children.append(child)
         result, limits = None, None
@@ -213,7 +214,43 @@ class SockBench(tps_bench.Bench):
                      result['client_cores'], result['block_interval'], result['load_before']))
         return result
 
-    def gets(self, node, kind, connections):
+    def threads(self, node):
+        """psinode-rs: every thread's counters (`/native/admin/rs/threads`)."""
+        if node.kind != 'rust':
+            return None
+        return json.loads(node.request('GET', '/native/admin/rs/threads', service='x-admin'))
+
+    @staticmethod
+    def thread_delta(before, after):
+        """What the service threads and the workers did between two readings."""
+        if not before or not after or not after.get('server'):
+            return None
+        out = {'node_thread_requests': after['requests'] - before['requests'],
+               'node_thread_locked_sections': after['lockedSections'] - before['lockedSections'],
+               'node_thread_published_sections': after['publishedSections'] - before['publishedSections'],
+               'node_thread_direct_writes': after['directWrites'] - before['directWrites'],
+               'heads_published': after['headVersion'] - before['headVersion']}
+        for kind in ('service', 'worker'):
+            b = [t for t in before['server']['threads'] if t['kind'] == kind]
+            x = [t for t in after['server']['threads'] if t['kind'] == kind]
+            for key in ('requests', 'executed', 'execNs', 'toWorker', 'toNode', 'needsNode', 'restarts', 'timeouts',
+                        'busy', 'overruns', 'cutOff', 'lockedSections', 'publishedSections', 'directWrites'):
+                out['%s_%s' % (kind, key)] = sum(t[key] for t in x) - sum(t[key] for t in b)
+            out['%s_max_away_us' % kind] = max([t['maxAwayNs'] for t in x] + [0]) / 1000.0
+            out['%s_moduleMisses' % kind] = sum(t.get('moduleMisses', 0) for t in x) - sum(t.get('moduleMisses', 0) for t in b)
+            # run times: counts per bucket, bucket i is [floor << (i-1), floor << i) microseconds
+            if x and 'times' in x[0]:
+                times = [sum(t['times'][i] for t in x) - sum(t['times'][i] for t in b) for i in range(len(x[0]['times']))]
+                floor = x[0]['timesFloorUs']
+                total = max(1, sum(times))
+                out['%s_times' % kind] = {('<%d' % (floor << i)): times[i] for i in range(len(times)) if times[i]}
+                over = lambda us: sum(times[i] for i in range(len(times)) if i and (floor << (i - 1)) >= us) / total
+                out['%s_share_over_us' % kind] = {str(us): round(over(us), 4) for us in (992, 1984, 3968, 7936, 15872)}
+            out['%s_requests_by_thread' % kind] = [t['requests'] - s['requests'] for t, s in zip(x, b)]
+            out['%s_executed_by_thread' % kind] = [t['executed'] - s['executed'] for t, s in zip(x, b)]
+        return out
+
+    def gets(self, node, kind, connections, header=None):
         a = self.args
         extra = ['--mode', 'get', '--connections', str(connections), '--seconds', str(a.get_seconds), '--warmup', '2']
         if kind == 'get':
@@ -221,7 +258,19 @@ class SockBench(tps_bench.Bench):
         else:
             extra += ['--service', 'explorer', '--path', '/graphql', '--method', 'POST', '--body', GRAPHQL,
                       '--content-type', 'application/graphql']
+        if header:
+            extra += ['--header', header]
+        before = self.threads(node)
         result = self.windowed(node, lambda: self.sockload(node, extra, a.get_seconds + 2))
+        result['threads'] = self.thread_delta(before, self.threads(node))
+        if result['threads']:
+            t = result['threads']
+            self.note('  threads: service executed %s (by thread %s), to worker %d, to node %d, needs node %d, restarts %d, timeouts %d, busy %d; longest away %.0f us; worker executed %d; node thread: %d requests, %d locked sections, %d publications'
+                      % (str(t['service_executed']) + ' run times ' + json.dumps(t.get('service_times')) + ' share over (us) ' + json.dumps(t.get('service_share_over_us')) + ' module misses ' + str(t['service_moduleMisses']),
+                         t['service_executed_by_thread'], t['service_toWorker'], t['service_toNode'],
+                         t['service_needsNode'], t['service_restarts'], t['service_timeouts'], t['service_busy'],
+                         t['service_max_away_us'], t['worker_executed'], t['node_thread_requests'],
+                         t['node_thread_locked_sections'], t['node_thread_published_sections']))
         lat = result['latency']
         self.note('%s %s c=%-3d: %7.0f/s p50 %.2f ms p99 %.2f ms; statuses %s; node %.2f cores; client %.2f cores; blocks %s; load %s'
                   % (node.name, kind, connections, result['per_s'], lat['p50_us'] / 1000, lat['p99_us'] / 1000,
@@ -464,6 +513,42 @@ class SockBench(tps_bench.Bench):
             result['get'] = {}
             for kind in ('get', 'graphql'):
                 result['get'][kind] = {c: self.gets(node, kind, c) for c in [int(x) for x in a.connections_list.split(',')]}
+        if 'getload' in todo:
+            # The same requests while the node takes transfers
+            # (`tps_bench.py`'s load: --load-connections connections).
+            names, token, pem = self.accounts(node)
+            push = ['--mode', 'push', '--sign', pem, '--token-id', str(token), '--ring', '--signers', '4',
+                    '--queue', '4096', '--expire-seconds', '60']
+            for name in names:
+                push += ['--from', name]
+            conns = [int(x) for x in a.connections_list.split(',')]
+            total = 6 + len(conns) * 2 * (a.get_seconds + 6) + 4
+            argv = self.load_argv(node, push + ['-c', str(a.load_connections), '--duration', str(int(total))])
+            with open(os.path.join(node.dir, 'load.err'), 'w') as err:
+                load = subprocess.Popen(tps_bench.limited(argv, int(total) + 120), stdout=subprocess.PIPE, stderr=err,
+                                        text=True, preexec_fn=tps_bench.raise_files)
+            self.children.append(load)
+            time.sleep(6)
+            result['getload'] = {}
+            for kind in ('get', 'graphql'):
+                result['getload'][kind] = {c: self.gets(node, kind, c) for c in conns}
+            out, _ = load.communicate(timeout=total + 200)
+            try:
+                doc = json.loads(out.strip().splitlines()[-1])
+                result['getload']['transfers'] = doc
+                self.note('%s transfers during the requests: %s' % (node.name, json.dumps(doc)[:400]))
+            except Exception as e:
+                self.note('load: %s' % e)
+        if 'budget' in todo:
+            # Short queries with a few long ones: the GET (short) at
+            # --connections-list's first value while GraphQL queries run
+            # beside it on 4 connections, with and without a hint.
+            result['budget'] = {}
+            conns = [int(x) for x in a.connections_list.split(',')][0]
+            for label, header in (('graphql-no-hint', None), ('graphql-hint-50ms', 'Psibase-Query-Budget: 50'),
+                                  ('graphql-hint-0.05ms', 'Psibase-Query-Budget: 0.05')):
+                result['budget'][label] = self.gets(node, 'graphql', conns, header)
+            result['budget']['get'] = self.gets(node, 'get', conns)
         if 'active' in todo:
             result['active'] = self.active(node)
         if 'idle' in todo:
@@ -517,8 +602,8 @@ class SockBench(tps_bench.Bench):
                 self.gets(node, kind, 1)
                 after = reading()
                 # (the two readings are requests themselves: one of them is in the difference)
-                n = after['requests'] - before['requests']
-                per = {k: round((after[k] - before[k]) / n, 3) for k in after if k not in ('requests', 'headVersion')}
+                n = max(1, after['requests'] - before['requests'])
+                per = {k: round((after[k] - before[k]) / n, 3) for k in after if k not in ('requests', 'headVersion', 'server')}
                 per['requests'] = n
                 per['heads_published'] = after['headVersion'] - before['headVersion']
                 result['stats'][kind] = per
@@ -571,9 +656,14 @@ def main():
     parser.add_argument('--accounts', type=int, default=2)
     parser.add_argument('--fuel', type=float, default=500000)
     parser.add_argument('--out', default='')
+    parser.add_argument('--rs-extra', default='', help='more options for psinode-rs (the thread options)')
+    parser.add_argument('--tcp', action='store_true', help='requests over the loopback port instead of the unix socket')
+    parser.add_argument('--load-connections', type=int, default=16, help='getload: connections of the transfer load')
     args = parser.parse_args()
     args.sockload = os.path.abspath(args.sockload)
     args.counts_file = ''
+    if args.rs_extra:
+        os.environ['PSINODE_RS_EXTRA'] = args.rs_extra
 
     def alarmed(signum, frame):
         raise Exception('time limit')
