@@ -300,3 +300,14 @@ And the block timer above, which moves block times rather than this number.
 
 Raw results of these runs (JSON per run, the two `sample` reports) were left
 in `/tmp/psibase-tps-final`.
+
+## After the measurement: the block timer
+
+The starved block timer found above is fixed in `run.rs` (the loop looks at a
+deadline that has passed against the clock at the top of every pass, before
+anything else but a signal). One run of the same load on the fixed node, on a
+machine far busier than during the measurement (load average 64 to 77, so the
+rate is not comparable): 40 blocks in the 40 s window, block interval median
+1.001 s (0.978 to 1.022), 17,005 transfers accepted in 53 s, none failed. The
+numbers in the tables above are from before the fix and have not been
+measured again.

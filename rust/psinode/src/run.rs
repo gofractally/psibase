@@ -340,10 +340,19 @@ async fn event_loop(
     timers.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     let exit = loop {
+        // A deadline that has passed is looked at here, against the clock,
+        // and not only through a timer of the runtime: the runtime's timers
+        // move when this thread waits, and while requests keep coming it
+        // never does. (Under load a producer made a block every 4 to 5 s
+        // instead of every second: PERF.md.)
+        let due = node
+            .next_deadline()
+            .is_some_and(|at| at <= std::time::Instant::now());
         let step: Result<Option<Exit>, ForkError> = tokio::select! {
             biased;
             _ = sigint.recv() => Ok(Some(Exit::Signal)),
             _ = sigterm.recv() => Ok(Some(Exit::Signal)),
+            _ = std::future::ready(()), if due => node.on_deadline().map(|()| None),
             Some((peer, ok)) = sent_rx.recv() => node.on_sent(peer, ok).map(|()| None),
             Some(task) = tasks_rx.recv() => {
                 task(node);
