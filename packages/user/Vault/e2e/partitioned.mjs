@@ -147,12 +147,11 @@ const prepare = async (context) => {
                 const request = route.request();
                 if (!request.isNavigationRequest() || request.method() !== "GET" || request.frame().parentFrame()) return route.fallback();
                 const url = new URL(request.url());
-                // (A browser with a session on this host is not sent to the entering page: nothing to stand in for.)
-                if ((await context.cookies(url.origin)).some((c) => c.name === "__Host-SESSION" && c.value)) return route.continue();
-                const reply = await route.fetch({ maxRedirects: 0 });
-                const to = reply.headers()["location"] ?? "";
+                // (Asked first without following a redirect: a session cookie may be there and no longer be taken.)
+                const reply = await route.fetch({ maxRedirects: 0, timeout: 15000 }).catch(() => undefined);
+                const to = reply?.headers()["location"] ?? "";
                 // (Anything else is the node's to answer, asked again as the browser asks it.)
-                if (reply.status() !== 302 || !to.startsWith("/common/enter?")) return route.continue();
+                if (!reply || reply.status() !== 302 || !to.startsWith("/common/enter?")) return route.continue();
                 // The redirect, made by the page instead of by the answer: the
                 // address it leads to is then asked for as a request of its own,
                 // which the route above answers.
