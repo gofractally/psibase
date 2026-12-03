@@ -308,30 +308,31 @@ option that only has its default is not reported.
 | `database-max-size`, `database-min-free-space` | given to the store with the C++ value forms (`1 GiB`, `500MB`, ...). **Not ported**: what the C++ node does when the store is full (`storage_full_stop`, "Stopped because the database is full"); what `psinode-rs` does then was not tried |
 | `database-cache-size` | refused with the C++ text (a removed control) |
 | `logger.<name>.*` (config file) | the node's log: `psinode-config`'s loggers (console, file, local socket, pipe; filters; formats). What those do not do that the C++ sinks do (file name patterns, rotation) is in `../psinode-config/NOTES.md` |
-| `-l`, `--listen` | TCP endpoints and unix socket paths: the HTTP server listens there, as in the C++ ("The HTTP server in the node"). **TLS endpoints (`https://`): reported**, not opened. In a node without the local services (no `share/psibase/packages` in the installation) there is no HTTP server: TCP endpoints are reported and a unix socket serves the Rust node's status report only |
+| `-l`, `--listen` | TCP endpoints and unix socket paths: the HTTP server listens there, as in the C++ ("The HTTP server in the node"). TLS endpoints (`https://`) too, with `tls-cert` and `tls-key` ("TLS" below). In a node without the local services (no `share/psibase/packages` in the installation) there is no HTTP server: TCP endpoints are reported and a unix socket serves the Rust node's status report only |
 | `--host` / `-o`, `host =` | the virtual hosts the HTTP server answers for (x-admin reads them from the configuration document, as in the C++). Reported in a node without the local services |
 | `http-timeout` | the idle timeout of HTTP connections |
 | `database-template` | the template of node-local services a new database is initialized from (default `XDefault`). Reported, if given and not empty, in a node without the local services |
 | `service-threads` | **reported**: "queries run on the execution thread, between blocks". The value is in the configuration document the services read; no thread is made |
-| `--peer URL`, `--peer=URL`; `peer = URL` in the file | the peers the node stays connected to. These are service options, as in the C++: they are in the configuration document, x-admin gives them to x-peers, and x-peers dials them through `socketOpen` and dials again on its own schedule ("Peers through services (T20)"). A unix socket path, `host:port`, `http://host:port` (C++ `XPeers::connect`: a TCP peer is reached at `x-peers.<host>`, so the host must be a name whose subdomains resolve); `https` fails to connect (no TLS). In a node without the local services the same options feed `psinode-net`'s connector (`psinode_net::PeerUrl`) |
+| `--peer URL`, `--peer=URL`; `peer = URL` in the file | the peers the node stays connected to. These are service options, as in the C++: they are in the configuration document, x-admin gives them to x-peers, and x-peers dials them through `socketOpen` and dials again on its own schedule ("Peers through services (T20)"). A unix socket path, `host:port`, `http://host:port` (C++ `XPeers::connect`: a TCP peer is reached at `x-peers.<host>`, so the host must be a name whose subdomains resolve); `https` fails to connect (no outgoing TLS). In a node without the local services the same options feed `psinode-net`'s connector (`psinode_net::PeerUrl`) |
 | `--vm-engine`, `PSIBASE_VM_ENGINE` | `wasmtime` or an error, as in a C++ build with that one engine |
 | `-h`, `--help`; `-V`, `--version` | the C++ text, on standard error, exit status 1 |
 | `-k`, `--key` | read by `psinode-prover` (a `ClaimKey` JSON object or a WIF string; a bad one is the C++ error). Each key is checked when the node starts: it must prove its own claim (`run::check_keys`: the prover signs, the native verifier of `psinode-prover` checks). The node signs with them: blocks, state checkpoints, consensus messages ("Production"). `POST /native/admin/keys` adds one and rewrites the `key` lines of the config file. Block and state signatures of *other* nodes are verified by the chain's verify services, as in the C++ (a consensus rule), not by `psinode-prover` |
 | `-p`, `--producer` | the producer name (a text that is not an account name is no producer, silently, as in the C++). With it the node boots a chain (`push_boot`), produces when it is the leader, and votes under CFT and BFT ("Production") |
 | `proof-timeout-ms` | how long the proof of a transaction taken from the queue may run (`ForkDb::set_proof_watchdog_limit`) |
 | `--p2p`, `p2p = on` | x-peers' option, in the configuration document as in the C++: with it any node may connect on `/p2p`, without it only a named peer user (a peer that is refused gets `401`). **Reported** when on in a node without the local services (nobody listens there) |
-| `mount`, `passphrase-file`, `pkcs11-module`, `tls-trustfile`, `tls-cert`, `tls-key`, `max-websockets`, `socket-lag-budget`, `ui-events`, `transaction-traces`, `usage-metering`, `usage-trusted-proxy`, `usage-max-records`, `usage-retention-base`, `usage-retention-per-unit`, `usage-retention-max`, `usage-window`, `usage-flush-interval`, `--debug-services` / `PSIBASE_DEBUG_SERVICES` | **reported** (`passphrase-file` only when not empty). Their values are still checked as the C++ checks them: a bad one is the C++ error and the node does not start |
+| `tls-cert`, `tls-key` | the certificate chain and the key of the TLS listeners, PEM, loaded when the node starts whether or not a TLS endpoint is listed (as the C++ loads them): a file that cannot be read or used, or a key that is not the certificate's, is an error (`use_certificate_chain_file: ...`, `use_private_key_file: ...`) and the node does not start. A TLS endpoint without `tls-cert` is an error too (the C++ node listens and fails every handshake). **Reported** in a node without the local services |
+| `mount`, `passphrase-file`, `pkcs11-module`, `tls-trustfile`, `max-websockets`, `socket-lag-budget`, `ui-events`, `transaction-traces`, `usage-metering`, `usage-trusted-proxy`, `usage-max-records`, `usage-retention-base`, `usage-retention-per-unit`, `usage-retention-max`, `usage-window`, `usage-flush-interval`, `--debug-services` / `PSIBASE_DEBUG_SERVICES` | **reported** (`passphrase-file` only when not empty). Their values are still checked as the C++ checks them: a bad one is the C++ error and the node does not start |
 | any other `--option`, positional argument or config file key | a service option. x-admin stops the C++ node on one it does not know ("Unknown option: ..."), and so does `psinode-rs`, with the same line at `error` and exit status 1 |
 
 So **accepted and not implemented**, complete list for a node with its
-local services: `passphrase-file`, TLS `listen`, `mount`, `tls-trustfile`,
-`tls-cert`, `tls-key`, `pkcs11-module` (the node signs with software keys
+local services: `passphrase-file`, `mount`, `tls-trustfile` (outgoing
+TLS), `pkcs11-module` (the node signs with software keys
 only), `service-threads`, `max-websockets`, `socket-lag-budget`, `ui-events`, `transaction-traces`,
 `usage-metering`, `usage-trusted-proxy`, `usage-max-records`,
 `usage-retention-base`, `usage-retention-per-unit`, `usage-retention-max`,
 `usage-window`, `usage-flush-interval`, `debug-services`. (A node without
-the local services adds TCP `listen`, `host`, `http-timeout`,
-`database-template`, and the service option `p2p`.) The rule is in `src/settings.rs`
+the local services adds TCP `listen`, `tls-cert`, `tls-key`, `host`,
+`http-timeout`, `database-template`, and the service option `p2p`.) The rule is in `src/settings.rs`
 (`IMPLEMENTED` lists what is acted on; everything else that is given is
 reported), so an option cannot be forgotten: it is reported until someone
 adds it to that list.
@@ -640,8 +641,27 @@ not limited, as in the C++. Services see their sockets. Nothing in the live
 gate differs for it: the same block ids and the same state as the C++ nodes
 in every phase ("Results of the HTTP merge").
 
+**TLS** (gofractally/psibase#2389, gap e; branch `claude/rust-node-tls`).
+`--listen https://host:port` (and `listen = https://...` in the config
+file) is a listener of the HTTP server like the plain ones, answered with
+the certificate chain of `tls-cert` and the key of `tls-key`
+(`Settings::tls`, loaded in `Http::prepare` by
+`psinode_http::tls::Acceptor`: rustls 0.23.46 with the `ring` provider, no
+OpenSSL). It is what the C++ context is: TLS 1.3 only, no ALPN (HTTP/1.1),
+no client certificate asked for. Requests and WebSockets over it are
+marked as the C++ marks them (`HttpSocketInfo::tls`, `WebSocketInfo::tls`,
+`Strict-Transport-Security` for a host that is no localhost name), so
+x-http builds `https://` URLs for them. A client whose handshake fails is
+dropped without a reply. Tests: `psinode-http/tests/tls.rs` (the server),
+`tests/tls.rs` (the binary: it serves over TLS; it does not start with a
+key that is missing or not the certificate's, or with a TLS listener and
+no certificate), `tests/settings.rs`. Not there: `tls-trustfile` and TLS
+for outgoing connections (`socketOpen` with `tls`, `https://` peers);
+loading new files or opening a new listener when the configuration changes
+through x-admin (as for every listener: item 7 of "What differs" below).
+
 **Not wired** (each is listed as not ported in `psinode-http`'s notes, or
-is the node's to do): TLS (`server::TlsAcceptor` is a trait nobody fills);
+is the node's to do):
 `mount` and file replies; TLS for `socketOpen`; the log stream
 `/native/admin/log`; UI events; usage metering; the PKCS #11 key endpoints
 (`keys/devices`, `keys/unlock`, `keys/lock` answer as a node without a
@@ -1830,8 +1850,10 @@ the node's binary (`cargo test -p psinode --test cli`, from
 
 1. **`psinode-rs` has no subsystem for most options yet** ("The binary"),
    so what a C++ node does with them after reading them is not there:
-   mounting, listening on TCP, loading TLS files and PKCS #11 modules, the
-   secrets file, service threads. The 4 "accepted, then the node fails"
+   mounting, loading the trust files and PKCS #11 modules, the
+   secrets file. (Written before the HTTP server and TLS: a node with its
+   local services now listens, and fails as the C++ does on a `tls-cert`
+   or `tls-key` it cannot use.) The 4 "accepted, then the node fails"
    entries are this: `psinode-rs` reads those options, reports them as not
    implemented, and runs.
 2. **Error texts that are not the node's own**: OpenSSL's (keys); PSIO's
@@ -2175,8 +2197,9 @@ with real signatures.
    `/native/` (no service route can collide), a name the C++ does not use,
    and looked at only after every C++ target.
 6. **`service-threads` is reported** with its reason; `host`,
-   `http-timeout`, `database-template` and plain `listen` are acted on;
-   TLS listeners are reported.
+   `http-timeout`, `database-template` and plain `listen` are acted on.
+   (TLS listeners were reported then; they are opened since
+   `claude/rust-node-tls`.)
 7. **A configuration change through x-admin is not applied** beyond the
    idle timeout: wiring `on_host_config` to the config file rewriting,
    the loggers and the listeners is its own piece of work with its own
@@ -2507,7 +2530,7 @@ snapshot loaded on top of old state) are in `../psinode-native/NOTES.md`,
 
 * **TLS and TCP peers of the binary.** The link's TCP path is tested in
   `psinode-net`; the binary was only run over unix sockets, and has no TLS
-  connector.
+  connector (outgoing; incoming TLS came later, see "TLS").
 * **A fork on a live network.** No live run produced two blocks at one
   height; fork switching is covered by the unit tests (synthetic blocks)
   and by the code path every block takes.
@@ -2546,8 +2569,8 @@ snapshot loaded on top of old state) are in `../psinode-native/NOTES.md`,
 * **A config file changed by hand between two rewrites**, and files larger
   or stranger than the corpus's.
 * **`--listen` with a scoped IPv6 address**, a path longer than the
-  platform allows on Linux (the limit differs), and `https://` with a real
-  certificate.
+  platform allows on Linux (the limit differs), and `https://` with a
+  certificate a public CA signed (the tests use a CA of their own).
 
 ## Production (plan T23, T24, T25)
 
@@ -3157,7 +3180,7 @@ of the stream, up to the server's `max_request_size`. Tested offline
 `x-proxy`'s outgoing HTTP is the same native function without the upgrade
 and came with it; **it was not run** (no test here uses x-proxy).
 
-**Not there: TLS.** A request that asks for it (`https://` peer) gets a
+**Not there: outgoing TLS.** A request that asks for it (`https://` peer) gets a
 socket that fails like a refused connection, with a warning ("TLS
 connections are not available in this node"); x-peers then retries on its
 schedule. A request to a unix socket with TLS aborts the service's call,
@@ -3314,7 +3337,7 @@ for `psinode`, `psinode-http`, `psinode-native`.
 
 ### What a C++ node does that this one still does not
 
-* **TLS**: `https://` peers, TLS listeners, `tls-*` options.
+* **Outgoing TLS**: `https://` peers, `tls-trustfile`. (TLS listeners exist: "TLS".)
 * **Usage metering of a peer connection** (`setUsage` in `enableP2P`),
   UI events, `socketSubscribe`.
 * **Logging**: no `RemoteEndpoint` attribute on a peer's log lines (the
@@ -3367,7 +3390,7 @@ for `psinode`, `psinode-http`, `psinode-native`.
 
 ### Not verified
 
-* TLS in any form; `x-proxy`; peers changed through x-admin at run time;
+* Outgoing TLS (TLS listeners exist: "TLS"); `x-proxy`; peers changed through x-admin at run time;
   a peer user (`/users`, login tokens) instead of `--p2p`.
 * The hand-over when x-peers rewrites the row outside a section
   (`Sockets::enable_p2p` with no `diff`): x-peers always does it inside
@@ -3854,7 +3877,7 @@ reference and nothing else).
 * **TCP between producers**: the mesh phases use unix sockets;
   `produce-peers` has a C++ node and a Rust node that follow a Rust
   producer over loopback TCP, by name.
-* TLS, peer users instead of `--p2p`, `x-proxy`: as in the two sections
+* Outgoing TLS, peer users instead of `--p2p`, `x-proxy`: as in the two sections
   before.
 * The session change (`websocket_session`) on UI WebSockets and other
   services' sockets: they go through the same loop; only the peers'

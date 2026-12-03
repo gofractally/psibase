@@ -68,6 +68,8 @@ impl Executor for LoopExecutor {
 pub struct Http {
     pub node: Rc<HttpNode>,
     listen: Vec<ListenSpec>,
+    /// The TLS context of the listeners (`tls-cert`, `tls-key`).
+    tls: Option<Arc<dyn psinode_http::server::TlsAcceptor>>,
     executor: Arc<LoopExecutor>,
     jobs: mpsc::UnboundedReceiver<Job>,
     server: Option<Server>,
@@ -113,6 +115,16 @@ impl Http {
         hooks: &crate::producer::HttpHooks,
     ) -> Result<Http, String> {
         let packages = settings.packages.clone().ok_or("no package directory")?;
+        // C++ `main.cpp`, the `ssl::context`: the certificate and the key
+        // are loaded before anything else of the node runs, and a file
+        // that cannot be used ends the start.
+        let tls = match &settings.tls {
+            Some(files) => {
+                let acceptor = psinode_http::tls::Acceptor::from_pem_files(&files.certificate, &files.key)?;
+                Some(acceptor as Arc<dyn psinode_http::server::TlsAcceptor>)
+            }
+            None => None,
+        };
         let status = Rc::new(RefCell::new(String::from("{}")));
         let mut http = HttpConfig::new(options.http_timeout.0, system.shared_database.is_slow())
             .with_native_defaults();
@@ -215,6 +227,7 @@ impl Http {
         Ok(Http {
             node,
             listen: settings.http_listen.clone(),
+            tls,
             executor: Arc::new(LoopExecutor { jobs: tx }),
             jobs,
             server: None,
@@ -231,7 +244,7 @@ impl Http {
         let server = psinode_http::start_on(
             &self.node,
             self.listen.clone(),
-            None,
+            self.tls.clone(),
             self.executor.clone(),
             self.threads.clone(),
         )?;

@@ -31,7 +31,8 @@ C++ node among the tests; clippy is clean.
 
 | Where | What | Ports |
 |---|---|---|
-| `src/server.rs` | listeners (TCP, unix socket, TLS behind a trait), one connection: read with limits, idle timer, keep-alive, pipelining, close; the connection after a `101` | `http.cpp`, `http_session_base.{hpp,cpp}`, `http_session.hpp`, `tcp_` / `unix_` / `tls_http_session.*`, the read and write loops of `websocket.hpp` |
+| `src/server.rs` | listeners (TCP, unix socket, TLS), one connection: read with limits, idle timer, keep-alive, pipelining, close; the connection after a `101` | `http.cpp`, `http_session_base.{hpp,cpp}`, `http_session.hpp`, `tcp_` / `unix_` / `tls_http_session.*`, the read and write loops of `websocket.hpp` |
+| `src/tls.rs` | the accepting side of TLS: the certificate chain and the key from PEM files, TLS 1.3, rustls with `ring` ("TLS listeners" below) | the `ssl::context` of `programs/psinode/main.cpp`, `tls_http_session.{hpp,cpp}` |
 | `src/parser.rs` | one HTTP/1.x request from a connection, as Beast's `request_parser` takes or refuses it; `Reader` (incremental) | the Beast parser as `http_session.hpp:101-113` configures it |
 | `src/message.rs` | request and response, header fields, the bytes of a response | Beast `request<vector_body>`, `response<vector_body>`, `fields`, `keep_alive`, `prepare_payload`, `obsolete_reason` |
 | `src/handle_request.rs` | `handle_request`, `HttpReplyBuilder`, `HttpSocket`, `autoReply`, the native endpoints, `stampBlock`, `callClose`, `HttpConfig` | `handle_request.cpp` (of the reference build, see "The reference is newer than this tree"), `close.cpp`, `http.hpp` |
@@ -54,7 +55,13 @@ already except what `rust/node/psinode` brings (below): `tokio` 1.54.1 (`rt`,
 `net`, `io-util`, `sync`, `time`, `macros`), `httparse` 1.10.1,
 `tokio-tungstenite` / `tungstenite` 0.28.0 (`handshake` only, as
 `psinode-net`), `futures-util`, `serde_json`, `zip` 9.8.1 (`deflate`, as
-`rust/psibase`); dev: `tempfile`, `sha2`.
+`rust/psibase`); dev: `tempfile`, `sha2`. For TLS: `tokio-rustls` 0.26.6
+(`ring` only, no default features), pinned exactly; it, `rustls` 0.23.46
+and `ring` 0.17.14 were in the lock file (reqwest, in `rust/psibase`, uses
+rustls), and the lock file's one change is that `rustls` now depends on
+`ring` beside `aws-lc-rs`. The node's TLS uses the `ring` provider by
+name; nothing installs a process default, so reqwest keeps the provider
+it had.
 
 `psinode-http` depends on `rust/node/psinode-options` (a member of `rust/`) for
 one thing: the test binary reads the C++ command line with it and builds
@@ -350,7 +357,7 @@ pipelined requests; a request after a malformed one is not served; a
 silent, a stalled and a one-byte-at-a-time client dropped at the timeout;
 200 clients that hang up before or while their request is served; 240
 connections open at once (120 unix, 120 TCP), two rounds; listeners (path
-in use, stale path, TLS without an acceptor); 40 WebSockets dropped without
+in use, stale path, TLS without an acceptor; TLS itself: `tests/tls.rs`); 40 WebSockets dropped without
 a close frame, in the middle of a frame, or sending garbage. After each:
 the socket set and the socket table hold the log socket only, and no
 connection is open. Memory is bounded by construction: a connection buffers
@@ -429,11 +436,48 @@ them by those headers alone.
   (T20)" below.
 * The log stream `/native/admin/log`; UI events and `socketSubscribe`
   (T27); usage metering and quotas (T28).
-* TLS itself: `server::TlsAcceptor` is a trait the caller fills; no TLS
-  library is linked and `tls-cert` / `tls-key` / `tls-trustfile` are not
-  read here.
+* `tls-trustfile`, and with it everything of outgoing TLS (the item
+  above). What it needs: a rustls client configuration made from the
+  trust files, or from the system's roots when none is given (C++
+  `set_default_verify_paths`; no crate for that is used yet); the
+  handshake in `send_request::connect` after the TCP connection, with
+  the request's host as the server name and the name checked (C++
+  `host_name_verification`, `SSL_set_tlsext_host_name`); `tls` allowed
+  with an explicit IP endpoint; `HttpClientSocketInfo` and `WebSocketInfo`
+  as the C++ fills them; a test server.
+* Client certificates on the accepting side: the C++ does not ask for
+  one either.
 * Listener reload on a configuration change; restart through
   `PendingShutdownRow`.
+
+## TLS listeners (gofractally/psibase#2389, gap e)
+
+`ListenSpec::Tls` with a `server::TlsAcceptor`; `tls::Acceptor` is the
+node's. As the C++ context (`ssl::context::tlsv13`, then
+`use_certificate_chain_file`, `use_private_key_file`):
+
+| | C++ | here |
+|---|---|---|
+| protocol | TLS 1.3 only | the same |
+| ALPN | none set; HTTP/1.1 | the same |
+| client certificate | not asked for | the same |
+| `tls-cert` | PEM: the server's certificate, then its chain | the same |
+| `tls-key` | PEM: the first private key; must be the certificate's | the same (PKCS #8, PKCS #1, SEC 1); a key known to be another's is refused |
+| a file that cannot be used | Boost's exception ends the start | an error that ends the start; it begins with the C++ call's name, the rest is not OpenSSL's text |
+| a failed handshake (plain HTTP on the port, TLS 1.2, garbage) | the session is dropped, no reply | the same; rustls sends an alert record first where TLS has one |
+| a client that never finishes the handshake | no timer until the handshake is done | dropped after the idle time (`http-timeout`) |
+| a request over TLS | `is_secure()`: `HttpSocketInfo::tls`, `Strict-Transport-Security` unless a localhost name | the same (`Peer::secure`, as before: the listener sets it) |
+| a WebSocket over TLS | `WebSocketInfo::tls` | the same |
+
+`tests/tls.rs` (5 tests; the certificate, its CA and the keys are fixtures
+in `tests/data/tls`, made for the tests and used nowhere else): a request
+and three on one connection, with a client that trusts only the fixture
+CA and checks the name; x-http's redirect of an unbooted node is
+`https://x-admin...` over TLS and `http://...` on the unix socket; the
+`Strict-Transport-Security` header; the version and no ALPN; a plain
+request, garbage, silence and a TLS 1.2 client dropped without a reply;
+wss with the echo service, its socket row marked TLS; every way the two
+files can be unusable.
 
 ## In the C++ (reproduced or avoided, not fixed)
 
@@ -460,7 +504,8 @@ them by those headers alone.
 
 * **Linux, x86-64.**
 * **TCP against the C++** (both nodes were compared over unix sockets; the
-  TCP listener is tested alone), IPv6, TLS.
+  TCP listener is tested alone), IPv6. TLS against the C++, and with a
+  browser: the TLS tests use a rustls client.
 * **A larger chain** (`DevDefault` with its UI sites): the capture has few
   services with pages; static content compared is `x-admin`'s and the 404s
   and redirects of the others.
@@ -561,7 +606,7 @@ the row is `P2PSocketInfo`, 200 messages in order, a write's completion,
 server that answers `404` give the C++ answer "Could not open p2p
 connection" and leave no socket).
 
-**Differences from the C++ here**: no TLS; a connect timeout of 30 s; the
+**Differences from the C++ here**: no outgoing TLS; a connect timeout of 30 s; the
 bound on the manager's unwritten messages; the C++ logs a failed write to a
 peer as a warning ("Broken pipe"), this node logs the connection's end at
 info.

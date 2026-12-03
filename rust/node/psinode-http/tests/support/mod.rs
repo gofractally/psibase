@@ -53,6 +53,8 @@ pub struct TestNode {
     pub dir: tempfile::TempDir,
     pub sock: PathBuf,
     pub tcp: Option<std::net::SocketAddr>,
+    /// The TLS listener (`Setup::tls`).
+    pub tls: Option<std::net::SocketAddr>,
     pub executor: NodeExecutor,
     pub stats: Arc<ServerStats>,
     /// Every thread's counters (plan T32).
@@ -65,6 +67,9 @@ pub struct Setup {
     /// `--http-timeout`
     pub http_timeout: &'static str,
     pub tcp: bool,
+    /// A TLS listener on a loopback port, with the certificate and the key
+    /// of `tests/data/tls` ([`tls_fixture`]).
+    pub tls: bool,
     /// `--host`, in order; the first is the node's own name.
     pub hosts: &'static [&'static str],
     /// `--p2p`, and a peer manager for the test ([`P2P`]): without one a
@@ -130,6 +135,7 @@ impl Default for Setup {
         Setup {
             http_timeout: "4",
             tcp: false,
+            tls: false,
             hosts: &[ROOT],
             p2p: false,
             args: &[],
@@ -260,17 +266,30 @@ impl TestNode {
                     if setup.tcp {
                         listen.push(ListenSpec::Tcp("127.0.0.1:0".parse().unwrap()));
                     }
-                    let serving = psinode_http::start(node, listen, None, threads).unwrap();
-                    let tcp = serving.server.bound.iter().find_map(|b| match b {
+                    let mut acceptor: Option<Arc<dyn psinode_http::server::TlsAcceptor>> = None;
+                    if setup.tls {
+                        listen.push(ListenSpec::Tls("127.0.0.1:0".parse().unwrap()));
+                        acceptor = Some(
+                            psinode_http::tls::Acceptor::from_pem_files(&tls_fixture("cert.pem"), &tls_fixture("key.pem"))
+                                .unwrap(),
+                        );
+                    }
+                    let serving = psinode_http::start(node, listen, acceptor, threads).unwrap();
+                    // In the order they were asked for: plain, then TLS.
+                    let mut ports = serving.server.bound.iter().filter_map(|b| match b {
                         Bound::Tcp(addr) => Some(*addr),
                         _ => None,
                     });
+                    let tcp = if setup.tcp { ports.next() } else { None };
+                    let tls = if setup.tls { ports.next() } else { None };
+                    drop(ports);
                     ready_tx
                         .send((
                             serving.executor.clone(),
                             serving.server.stats.clone(),
                             serving.server.status.clone(),
                             tcp,
+                            tls,
                         ))
                         .unwrap();
                     let psinode_http::Serving {
@@ -286,13 +305,14 @@ impl TestNode {
                 })
                 .unwrap()
         };
-        let (executor, stats, status, tcp) = ready_rx
+        let (executor, stats, status, tcp, tls) = ready_rx
             .recv_timeout(Duration::from_secs(300))
             .expect("the node serves within five minutes");
         Some(TestNode {
             dir,
             sock,
             tcp,
+            tls,
             executor,
             stats,
             status,
@@ -371,6 +391,70 @@ impl Drop for TestNode {
             }
         }
     }
+}
+
+/// A file of `tests/data/tls`: a CA (`ca.pem`), a server certificate for
+/// `psibase.localhost`, `node.example` and their subdomains followed by
+/// that CA (`cert.pem`), its key (`key.pem`), and a key that is not its
+/// (`other-key.pem`). Made with `openssl` for these tests, valid for a
+/// hundred years; the keys are test keys and protect nothing.
+pub fn tls_fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tls").join(name)
+}
+
+/// A node with the echo service of the C++ test packages (`WSEcho.psi`,
+/// which `programs/psinode/tests/test_websocket.py` uses), installed
+/// through `x-admin` the way that test installs it. `None`: the package is
+/// not on this machine.
+pub fn echo_node(name: &str, setup: Setup) -> Option<TestNode> {
+    let Some(prefix) = prefix() else {
+        missing(&format!(
+            "{name}: no share/psibase/packages/index.json; PSINODE_CPP_BUILD (or PSINODE_HTTP_PREFIX) must name the C++ build directory"
+        ));
+        return None;
+    };
+    let package = prefix.join("test-packages/WSEcho.psi");
+    if !package.exists() {
+        missing(&format!(
+            "{name}: {} not found; PSINODE_CPP_BUILD (or PSINODE_HTTP_PREFIX) must name a C++ build directory with test-packages/",
+            package.display()
+        ));
+        return None;
+    }
+    let node = TestNode::start(name, setup)?;
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(&package).unwrap()).unwrap();
+    let mut read = |name: &str| {
+        let mut out = Vec::new();
+        archive.by_name(name).unwrap().read_to_end(&mut out).unwrap();
+        out
+    };
+    let code = read("service/x-echo.wasm");
+    let info: serde_json::Value = serde_json::from_slice(&read("service/x-echo.json")).unwrap();
+    if let Some(server) = info["server"].as_str() {
+        let body = format!(r#"{{"service":"x-echo","server":"{server}"}}"#);
+        let reply = node
+            .exchange(&post("x-http", "/register_server", "application/json", body.as_bytes()))
+            .unwrap();
+        assert_eq!(reply.status, 200, "{}", reply.text());
+    }
+    let flags: Vec<String> = info["flags"]
+        .as_array()
+        .map(|f| f.iter().map(|f| format!("{}=1", f.as_str().unwrap())).collect())
+        .unwrap_or_default();
+    let query = if flags.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", flags.join("&"))
+    };
+    let mut raw = format!(
+        "PUT /services/x-echo{query} HTTP/1.1\r\nHost: x-admin.{ROOT}\r\nContent-Type: application/wasm\r\nContent-Length: {}\r\n\r\n",
+        code.len()
+    )
+    .into_bytes();
+    raw.extend_from_slice(&code);
+    let reply = node.exchange(&raw).unwrap();
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    Some(node)
 }
 
 pub fn host(service: &str) -> String {

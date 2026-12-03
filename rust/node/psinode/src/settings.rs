@@ -70,8 +70,13 @@ pub struct Settings {
     /// endpoint only.
     pub packages: Option<PathBuf>,
     /// The listeners of the HTTP server: the TCP and unix socket endpoints
-    /// of `listen` (TLS endpoints are reported, not opened)
+    /// of `listen`, TLS or not
     pub http_listen: Vec<psinode_http::server::ListenSpec>,
+    /// `tls-cert` and `tls-key`, when `tls-cert` is set and the node
+    /// serves HTTP: the files the TLS listeners answer with. Read when the
+    /// node starts (`http::Http::prepare`), as the C++ reads them: with or
+    /// without a TLS listener, a file that cannot be used stops the node.
+    pub tls: Option<TlsFiles>,
     /// `service-threads`: the threads that hold the HTTP connections and
     /// run queries (plan T32). At least 1.
     pub service_threads: usize,
@@ -88,6 +93,15 @@ pub struct Settings {
     /// The options that were given and are not acted on, each as the text
     /// that follows [`NOT_IMPLEMENTED`] in the log
     pub not_implemented: Vec<String>,
+}
+
+/// C++ `TLSConfig`, without the trust files (outgoing TLS: not there yet).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TlsFiles {
+    /// `tls-cert`: the server's certificate and its chain, PEM
+    pub certificate: PathBuf,
+    /// `tls-key`: the certificate's private key, PEM
+    pub key: PathBuf,
 }
 
 /// C++ `parseSync`. The option reader has refused anything else.
@@ -126,6 +140,8 @@ impl Settings {
                 // (`service-threads`: the threads that hold connections and
                 // run queries, plan T32.)
                 "http-timeout" | "database-template" | "service-threads" if http => {}
+                // The HTTP server's TLS context (`tls` below).
+                "tls-cert" | "tls-key" if http => {}
                 _ if http && psinode_options::options::THREAD_OPTIONS.contains(&name) => {}
                 "listen" => {
                     for spec in &options.listen {
@@ -148,9 +164,7 @@ impl Settings {
                                 http_listen.push(L::Local(startup.current_dir_join(path)));
                             }
                             ListenSpec::Http(a, port) if http => http_listen.push(L::Tcp(addr(a, *port))),
-                            ListenSpec::Https(..) if http => {
-                                not_implemented.push(format!("listen = {spec} (TLS listeners)"))
-                            }
+                            ListenSpec::Https(a, port) if http => http_listen.push(L::Tls(addr(a, *port))),
                             other => not_implemented.push(format!(
                                 "listen = {other} (no HTTP server: the installation has no share/psibase/packages; a unix socket serves GET /native/admin/status)"
                             )),
@@ -188,6 +202,27 @@ impl Settings {
             not_implemented.push("p2p = on (no HTTP server: no incoming peer connections)".to_string());
         }
 
+        // C++ `if (!tls_cert.empty()) { use_certificate_chain_file(tls_cert);
+        // use_private_key_file(tls_key, pem); }`. The paths are the
+        // process's to resolve, as given.
+        let tls = (http && !options.tls_cert.is_empty()).then(|| TlsFiles {
+            certificate: startup.current_dir_join(&options.tls_cert),
+            key: startup.current_dir_join(&options.tls_key),
+        });
+        // The C++ node opens a TLS listener without a certificate and
+        // fails every handshake on it. Here the node does not start: a
+        // listener nobody can connect to is a configuration error.
+        if tls.is_none() {
+            if let Some(psinode_http::server::ListenSpec::Tls(addr)) = http_listen
+                .iter()
+                .find(|l| matches!(l, psinode_http::server::ListenSpec::Tls(_)))
+            {
+                return Err(format!(
+                    "listen = https://{addr} needs a certificate: set tls-cert and tls-key"
+                ));
+            }
+        }
+
         let database = startup.root.clone();
         let artifacts = match options.rust.artifacts.as_deref() {
             Some("none") => None,
@@ -203,6 +238,7 @@ impl Settings {
             local_sockets,
             packages,
             http_listen,
+            tls,
             service_threads: options.service_threads.clamp(1, 60) as usize,
             threads: options.rust.threads.clone(),
             status_interval: options.rust.status_interval,

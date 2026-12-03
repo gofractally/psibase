@@ -202,7 +202,10 @@ fn defaults_and_empty_values_are_not_named() {
 /// With the node-local services of an installation the node serves HTTP:
 /// plain listeners, `host`, `http-timeout` and `database-template` are
 /// acted on, and so are `service-threads` and the thread options of
-/// `psinode-rs` (plan T32); TLS listeners are still named.
+/// `psinode-rs` (plan T32); a TLS listener is one of the HTTP server's,
+/// with `tls-cert` and `tls-key`, and the node does not start with a TLS
+/// listener and no certificate. `tls-trustfile` (outgoing TLS) is still
+/// named.
 #[test]
 fn with_local_services_the_http_options_are_acted_on() {
     let scratch = Scratch::new("http");
@@ -210,6 +213,7 @@ fn with_local_services_the_http_options_are_acted_on() {
         &scratch,
         &[
             "db", "-l", "db/sock", "-l", "127.0.0.1:8080", "-l", "https://[::1]:8443", "--host", "h.localhost",
+            "--tls-cert", "cert.pem", "--tls-key", "keys/key.pem", "--tls-trustfile", "ca.pem",
             "--http-timeout", "9", "--service-threads", "2", "--database-template", "XDefault", "--mount", "files:/mnt",
             "--query-threads", "3", "--query-inline-budget", "1500", "--query-queue-size", "8", "--node-queue-size", "16",
             "--connection-idle-buffer", "512", "--connection-send-buffer", "32768", "--connection-recv-buffer", "8192",
@@ -218,10 +222,28 @@ fn with_local_services_the_http_options_are_acted_on() {
     let settings = Settings::new(&options, &startup, Some(scratch.0.join("packages"))).unwrap();
     assert_eq!(
         settings.not_implemented,
+        ["mount", "tls-trustfile"]
+    );
+    assert_eq!(
+        settings.http_listen,
         [
-            "listen = https://[::1]:8443 (TLS listeners)",
-            "mount",
+            psinode_http::server::ListenSpec::Local(scratch.0.join("db/sock")),
+            psinode_http::server::ListenSpec::Tcp("127.0.0.1:8080".parse().unwrap()),
+            psinode_http::server::ListenSpec::Tls("[::1]:8443".parse().unwrap()),
         ]
+    );
+    assert_eq!(
+        settings.tls,
+        Some(psinode::settings::TlsFiles {
+            certificate: scratch.0.join("cert.pem"),
+            key: scratch.0.join("keys/key.pem"),
+        })
+    );
+    // Without a certificate a TLS listener cannot answer: no start.
+    let (bare, bare_startup) = read(&scratch, &["db", "-l", "https://[::1]:8443"]);
+    assert_eq!(
+        Settings::new(&bare, &bare_startup, Some(scratch.0.join("packages"))).err().as_deref(),
+        Some("listen = https://[::1]:8443 needs a certificate: set tls-cert and tls-key")
     );
     assert_eq!(settings.service_threads, 2);
     assert_eq!(
@@ -236,8 +258,4 @@ fn with_local_services_the_http_options_are_acted_on() {
             connection_recv_buffer: 8192,
         }
     );
-    use psinode_http::server::ListenSpec;
-    assert_eq!(settings.http_listen.len(), 2);
-    assert!(matches!(&settings.http_listen[0], ListenSpec::Local(p) if *p == scratch.0.join("db/sock")));
-    assert!(matches!(&settings.http_listen[1], ListenSpec::Tcp(a) if a.to_string() == "127.0.0.1:8080"));
 }
