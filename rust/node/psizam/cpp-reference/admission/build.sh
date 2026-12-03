@@ -112,8 +112,11 @@ includes+=(
    -I"$PSIBASE_DEPS/psitri/libraries/art/include"
 )
 # Empty when the build found the headers on the compiler's own search path.
+# Nor is /usr/include named: it is on that path already, and naming it
+# again puts it ahead of the C++ library's own headers, whose
+# `#include_next <stdlib.h>` then finds nothing (libstdc++ on Linux).
 for dir in "$BREW_INC" "$OPENSSL_INC"; do
-   if [ -n "$dir" ]; then
+   if [ -n "$dir" ] && [ "$dir" != /usr/include ]; then
       includes+=(-isystem "$dir")
    fi
 done

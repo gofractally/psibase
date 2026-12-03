@@ -119,7 +119,7 @@ endif()
 # psinode-rs, psinode-rs-load-snapshot, psinode-replay and psitest-rs.
 add_test(
     NAME rust-node-build-node
-    COMMAND cargo build -r --locked --manifest-path ${rust_node_manifest} --target-dir ${rust_node_target} -p psinode -p psinode-replay -p psitest
+    COMMAND cargo build -r --locked --manifest-path ${rust_node_manifest} --target-dir ${rust_node_target} -p psinode -p psinode-replay -p psitest --features psinode/crash-points
 )
 # p2p-tap, ws-relay, snapshot-file and p2p-dump, beside them. A command of
 # its own: --bins leaves out what the first command does not need.
@@ -235,7 +235,7 @@ set_tests_properties(rust-node-fixtures-clean PROPERTIES
 add_test(
     NAME rust-node-crates
     COMMAND ${CMAKE_COMMAND} -E env ${rust_node_env} ${rust_node_softhsm_env}
-            cargo test -r --locked --manifest-path ${rust_node_manifest} --target-dir ${rust_node_target} --workspace
+            cargo test -r --locked --manifest-path ${rust_node_manifest} --target-dir ${rust_node_target} --workspace --features psinode/crash-points
             ${rust_node_softhsm_features}
 )
 set_tests_properties(rust-node-crates PROPERTIES

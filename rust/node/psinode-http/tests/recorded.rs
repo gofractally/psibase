@@ -32,6 +32,13 @@ const KNOWN: &[(&str, &str)] = &[
     ("native push_boot, no Content-Type", "as above"),
 ];
 
+/// Exchanges whose body is a file of the build's own x-admin package: the
+/// page names its script and style by a hash of their content, so it is
+/// another file in every build, and the recording is of one build. Status
+/// and headers are still compared. The bodies of both nodes are compared
+/// where both serve the same build: `live/http_diff.py`.
+const BODY_OF_THE_BUILD: &[&str] = &["x-admin /", "x-admin / as a browser", "x-admin /index.html"];
+
 fn unhex(text: &str) -> Vec<u8> {
     (0..text.len())
         .step_by(2)
@@ -93,6 +100,7 @@ fn a_node_without_a_chain_answers_as_the_cpp_node_did() {
             .map(|h| (h[0].as_str().unwrap().to_string(), h[1].as_str().unwrap().to_string()))
             .collect();
         let body_equal = match exchange["body"].as_str() {
+            _ if BODY_OF_THE_BUILD.contains(&name) => !reply.body.is_empty(),
             Some(body) => unhex(body) == reply.body,
             None => {
                 exchange["body_len"].as_u64() == Some(reply.body.len() as u64)

@@ -21,6 +21,11 @@ path = "src/lib.rs"
 name = "psinode-rs"
 path = "src/main.rs"
 
+[features]
+# The test-only crash points of consensus_record.rs in a release build
+# (live/sync_live.py kills a producer right after it signed).
+crash-points = []
+
 [dependencies]
 psibase = { path = "../../psibase" }
 psio = { path = "../../../external/psio/rust/psio" }

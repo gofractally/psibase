@@ -112,8 +112,11 @@ includes+=(
    -I"$PSIBASE_DEPS/psitri/libraries/art/include"
 )
 # Empty when the build found the headers on the compiler's own search path.
+# Nor is /usr/include named: it is on that path already, and naming it
+# again puts it ahead of the C++ library's own headers, whose
+# `#include_next <stdlib.h>` then finds nothing (libstdc++ on Linux).
 for dir in "$BREW_INC" "$OPENSSL_INC"; do
-   if [ -n "$dir" ]; then
+   if [ -n "$dir" ] && [ "$dir" != /usr/include ]; then
       includes+=(-isystem "$dir")
    fi
 done
@@ -134,7 +137,7 @@ flags=(-O2 -DNDEBUG -std=gnu++23 -fbracket-depth=1024)
    -c "$here/vm_reference.cpp" -o "$out/vm_reference.o"
 
 nm -g "$out/PsizamPolicy.o" "$out/vm_reference.o" | sed -n 's/^[0-9a-f]* [TSDB] //p' | sort -u >"$out/defined.txt"
-nm -u "$out/PsizamPolicy.o" "$out/vm_reference.o" | sed -n 's/^ *U //p; /^__Z/p' | grep '^__Z' | sort -u >"$out/undefined.txt"
+nm -u "$out/PsizamPolicy.o" "$out/vm_reference.o" | sed -n 's/^ *U //p; /^__*Z/p' | grep -E '^__?Z' | sort -u >"$out/undefined.txt"
 {
    echo '#include <stdio.h>'
    echo '#include <stdlib.h>'
@@ -156,6 +159,10 @@ nm -u "$out/PsizamPolicy.o" "$out/vm_reference.o" | sed -n 's/^ *U //p; /^__Z/p'
 cc -O1 -c "$out/stubs.c" -o "$out/stubs.o"
 
 # System libraries the Rust standard library needs (psizam/wasmtime/CMakeLists.txt).
-"$CXX" "$out/vm_reference.o" "$out/PsizamPolicy.o" "$out/stubs.o" "$SHIM_LIB" -liconv \
+system_libs=(-lpthread -ldl -lm)
+if [ "$(uname -s)" = Darwin ]; then
+   system_libs=(-liconv)
+fi
+"$CXX" "$out/vm_reference.o" "$out/PsizamPolicy.o" "$out/stubs.o" "$SHIM_LIB" "${system_libs[@]}" \
    -o "$out/vm-reference"
 echo "$out/vm-reference"

@@ -1307,8 +1307,10 @@ impl RecordState {
 /// kill from outside is no more exact than that, and whatever the node
 /// signs in those milliseconds it has recorded like the rest.
 ///
-/// Compiled only into debug builds; a release build has no trace of it.
-#[cfg(debug_assertions)]
+/// Compiled into debug builds, and into a release build only with the
+/// feature `crash-points`, which the CI's test build of the node has; a
+/// release build without it has no trace of this.
+#[cfg(any(debug_assertions, feature = "crash-points"))]
 pub(crate) fn crash_point(what: &str) {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::OnceLock;
@@ -1343,7 +1345,7 @@ pub(crate) fn crash_point(what: &str) {
     }
 }
 
-#[cfg(not(debug_assertions))]
+#[cfg(not(any(debug_assertions, feature = "crash-points")))]
 #[inline(always)]
 pub(crate) fn crash_point(_what: &str) {}
 
