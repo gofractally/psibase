@@ -2211,6 +2211,26 @@ following the C++ structure. What a service observes stays the same.
   transport and nothing above it. A QUIC connection is pinned to a thread by
   the connection id the server chooses (the thread's number in its first
   bits), so a migrating client still reaches the thread that has its state.
+- **Targets (owner, 2026-12-03).** First: 2,000 WebSockets active at once,
+  each sending and receiving about one message a second, with a stated 99th
+  percentile, while the node produces its blocks on time. Then, as the check
+  that nothing in the design grows with the number of sockets: 100,000 idle
+  sockets held by one node, and one broadcast to all of them. The count of
+  sockets is not what limits a node (servers of ordinary applications hold
+  tens of thousands to a hundred thousand connections each); the messages
+  are, because every one runs a service: measured 2026-12-02, the node
+  answers about 2,800 read requests a second on the one thread that also
+  makes blocks (`rust/psinode/PERF.md`).
+- **Order of work.** Phase 0: the baseline on both nodes (idle sockets held,
+  memory per socket, broadcast latency, requests per second) and what
+  `x-http` and the services assume about the socket table. Phase 1: the
+  shared database and revision types cross threads; the head published
+  without a lock. Phase 2: read-only queries on service threads. Phase 3:
+  speculative runs of pushed transactions off the node thread (the transfer
+  rate measured again against the C++ node). Phase 4: WebSockets owned by
+  service threads, the rings, a broadcast encoded once, the lag budget.
+  Phase 5: the query time limit, shutdown, limits. Phase 6: QUIC under the
+  same session and stream interface.
 - Not in T32: TLS for TCP (rustls, T19's remainder), the QUIC transport
   itself, moving the node protocol to QUIC.
 - Acceptance: (1) every HTTP differential of T19 and the live `http` and
