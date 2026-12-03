@@ -8,7 +8,6 @@ use crate::driver::{Answer, Driver};
 use crate::screen::{self, Chrome, Grid};
 use anyhow::{anyhow, bail, Result};
 use crossterm::event::{self as ct, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
-use psibase_client_plugin::envelope::view_address;
 use psibase_client_plugin::term::{self, Key, Mouse};
 use std::io::Write;
 use std::time::{Duration, Instant};
@@ -248,17 +247,16 @@ impl App {
             if let Some(plugin) = plugin {
                 self.driver.broker.add_plugin(service, Box::new(plugin));
             }
-            self.driver.broker.add_view(service, Box::new(view));
-            // What its plugin tells its views is also clpsi's to hear: a
-            // notice is shown on the frame while the app is in the background.
-            self.driver.broker.listen(service);
+            // (What its plugin tells its views is also clpsi's to hear: a
+            // notice is shown on the frame while the app is in the background.)
+            self.driver.open_view(service, Box::new(view));
             self.open.push(service.to_string());
             self.driver.open_apps = self.open.clone();
         }
         self.front = Some(service.to_string());
         self.notice.clear();
         let (_, _, cols, rows) = screen::view_region(self.size.0, self.size.1);
-        self.driver.broker.notify(&view_address(service), "resize", psio::to_pssz(&(cols, rows)));
+        self.driver.tell_view(service, "resize", psio::to_pssz(&(cols, rows)));
         self.settle();
         Ok(())
     }
@@ -298,8 +296,9 @@ impl App {
         }
     }
 
+    /// The app whose view is in front.
     fn view(&self) -> Option<String> {
-        self.front.as_deref().map(view_address)
+        self.front.clone()
     }
 
     /// Carries messages, then hears what plugins told their views: a
@@ -324,7 +323,7 @@ impl App {
 
     pub fn settle(&mut self) {
         self.driver.settle();
-        for message in self.driver.broker.take_outside() {
+        for message in self.driver.heard() {
             if message.in_reply_to.is_some() || message.method != "notice" {
                 continue;
             }
@@ -367,9 +366,9 @@ impl App {
             }
             match self.driver.apps.view(&app).and_then(|code| code.start()) {
                 Ok(view) => {
-                    self.driver.broker.add_view(&app, Box::new(view));
+                    self.driver.open_view(&app, Box::new(view));
                     let (_, _, cols, rows) = screen::view_region(self.size.0, self.size.1);
-                    self.driver.broker.notify(&view_address(&app), "resize", psio::to_pssz(&(cols, rows)));
+                    self.driver.tell_view(&app, "resize", psio::to_pssz(&(cols, rows)));
                     self.driver.settle();
                     self.notice = format!("{app} was updated on the network: {} started again", if plugin { "it was" } else { "its view was" });
                 }
@@ -397,7 +396,7 @@ impl App {
             match self.open(&presentation.app) {
                 Ok(()) => {
                     let body = psio::to_pssz(&(presentation.route.clone(), presentation.request.clone()));
-                    self.driver.broker.notify(&view_address(&presentation.app), "present", body);
+                    self.driver.tell_view(&presentation.app, "present", body);
                     self.presenting = Some((presentation, back));
                     self.driver.settle();
                 }
@@ -489,7 +488,7 @@ impl App {
         self.size = size;
         let (_, _, cols, rows) = screen::view_region(size.0, size.1);
         for service in self.open.clone() {
-            self.driver.broker.notify(&view_address(&service), "resize", psio::to_pssz(&(cols, rows)));
+            self.driver.tell_view(&service, "resize", psio::to_pssz(&(cols, rows)));
         }
         self.settle();
     }
@@ -538,7 +537,7 @@ impl App {
                     // no view can keep the user in.
                     let app = self.front.clone().unwrap_or_default();
                     let before = (key.code == "Esc").then(|| self.driver.frames.get(&app).cloned());
-                    self.driver.broker.notify(&view, "key", psio::to_pssz(&(key,)));
+                    self.driver.tell_view(&view, "key", psio::to_pssz(&(key,)));
                     self.settle();
                     match before {
                         Some(before) => {
@@ -679,7 +678,7 @@ impl App {
                     return self.key(Key { code, ctrl: false, alt: false });
                 }
                 let mouse = Mouse { kind: kind.to_string(), x: x - vx, y: y - vy };
-                self.driver.broker.notify(&view, "mouse", psio::to_pssz(&(mouse,)));
+                self.driver.tell_view(&view, "mouse", psio::to_pssz(&(mouse,)));
                 self.settle();
             }
             // The home screen: a click on an app's row opens it.
