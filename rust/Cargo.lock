@@ -15,7 +15,7 @@ dependencies = [
 [[package]]
 name = "adb"
 version = "0.1.0"
-source = "git+https://github.com/gofractally/psitri.git?rev=e52df935#e52df935e3cf93a5962898052e21371e9bd369cf"
+source = "git+https://github.com/gofractally/psitri.git?rev=7259faf8#7259faf861ca09ac3bfafba820340a7f21d711c7"
 
 [[package]]
 name = "addcheckinit"
@@ -4073,7 +4073,7 @@ dependencies = [
 [[package]]
 name = "psitri"
 version = "0.1.0"
-source = "git+https://github.com/gofractally/psitri.git?rev=e52df935#e52df935e3cf93a5962898052e21371e9bd369cf"
+source = "git+https://github.com/gofractally/psitri.git?rev=7259faf8#7259faf861ca09ac3bfafba820340a7f21d711c7"
 dependencies = [
  "adb",
  "sal",
@@ -4613,7 +4613,7 @@ dependencies = [
 [[package]]
 name = "sal"
 version = "0.1.0"
-source = "git+https://github.com/gofractally/psitri.git?rev=e52df935#e52df935e3cf93a5962898052e21371e9bd369cf"
+source = "git+https://github.com/gofractally/psitri.git?rev=7259faf8#7259faf861ca09ac3bfafba820340a7f21d711c7"
 dependencies = [
  "libc",
  "xxhash-rust",
@@ -4622,7 +4622,7 @@ dependencies = [
 [[package]]
 name = "sal_art_ref"
 version = "0.1.0"
-source = "git+https://github.com/gofractally/psitri.git?rev=e52df935#e52df935e3cf93a5962898052e21371e9bd369cf"
+source = "git+https://github.com/gofractally/psitri.git?rev=7259faf8#7259faf861ca09ac3bfafba820340a7f21d711c7"
 dependencies = [
  "sal",
 ]
