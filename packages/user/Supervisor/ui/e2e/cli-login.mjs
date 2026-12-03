@@ -114,7 +114,10 @@ const freePort = () => new Promise((resolve, reject) => {
 const terminal = async (chain, options = {}) => {
     const p = options.port ?? (await freePort());
     const args = ["sign-in", "--test-key", keyFile, "--port", String(p), "--chain", chain, "--root", root, "--json"];
-    if (options.nonce) args.push("--nonce", options.nonce);
+    // As one argument: a nonce is base64url and may begin with "-", which
+    // the terminal client would otherwise read as an option (one run in 64
+    // failed with "unexpected argument '-N' found").
+    if (options.nonce) args.push(`--nonce=${options.nonce}`);
     const child = spawn(clpsi, args, { env: { ...process.env, CLPSI_TEST_SIGN_IN: "1", CLPSI_SIGNIN_TIMEOUT_S: "120" }, stdio: ["ignore", "pipe", "pipe"] });
     children.push(child);
     const lines = [];
