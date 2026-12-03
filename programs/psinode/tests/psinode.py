@@ -60,6 +60,10 @@ class Cluster(object):
         self.next_id = 0
         self.node_kw = node_kw
         self.nodes = {}
+        # The producer names that a node of this cluster has been started
+        # under. A name in here has signed before, as far as the harness
+        # can know: see Node, new_producer.
+        self.started_producers = set()
     def make_node(self, name=None, **kw):
         '''
         Creates a new Node in this cluster.
@@ -73,6 +77,7 @@ class Cluster(object):
             hostname = name
         for (k,v) in self.node_kw.items():
             kw.setdefault(k, v)
+        kw.setdefault('started_producers', self.started_producers)
         result = Node(dir=os.path.join(self.dir, hostname), hostname=hostname, producer=name, **kw)
         self.nodes[hostname] = result
         return result
@@ -664,7 +669,7 @@ def _has_skip_record_wait(executable):
     return _SKIP_RECORD_WAIT[executable]
 
 class Node(API):
-    def __init__(self, executable='psinode', dir=None, hostname=None, producer=None, p2p=True, listen=[], log_filter=None, log_format=None, database_cache_policy=None, start=True, softhsm=None, trustfile=None, env={}, extra_args=[], new_producer=True):
+    def __init__(self, executable='psinode', dir=None, hostname=None, producer=None, p2p=True, listen=[], log_filter=None, log_format=None, database_cache_policy=None, start=True, softhsm=None, trustfile=None, env={}, extra_args=[], new_producer=True, started_producers=None):
         '''
         Create a new psinode server
         If dir is not specified, the server will reside in a temporary directory
@@ -674,14 +679,34 @@ class Node(API):
         the chain itself (libraries/net: blocknet.hpp, "the wait"). A node
         of a test is made in an empty directory under a name that the test
         has just invented, for a chain that the test boots: its producer
-        has signed nothing before, and the test knows that. So the first
-        start of such a node, and only the first, is given
-        --skip-consensus-record-wait, as an operator who knew the same
-        would give it. Every later start finds the record the first one
-        made, or waits. Pass new_producer=False for a node whose name has
-        signed before (a test of the wait itself, a directory that stands
-        for a lost disk). (An executable that does not have the option, an
-        older build that keeps no record, is not given it.)
+        has signed nothing before, and the test knows that. So a start of
+        such a node is given --skip-consensus-record-wait, as an operator
+        who knew the same would give it.
+
+        Whether a start is such a start is decided when the node is
+        started, from what is there then, and all of this must hold:
+        - the node has a producer name, and new_producer is true;
+        - its directory has neither a database nor a consensus record (a
+          node that was made with start=False and given a database
+          afterwards, by load-snapshot or by a tool, is not in an empty
+          directory when it starts);
+        - no node has been started under that name before: not this Node
+          object, and no other node of its cluster (started_producers,
+          which Cluster.make_node passes). A new Node object on a new
+          directory under a name that was used is what a lost disk looks
+          like, and a test of one written the natural way must get the
+          wait, not the override.
+        Every other start finds the record an earlier one made, or waits.
+
+        A test that knows more says so for one start:
+        start(skip_record_wait=True) (the name is new although its
+        directory is not empty: a database that was just loaded from a
+        snapshot for a producer that never ran), or
+        start(skip_record_wait=False). new_producer=False turns the
+        automatic override off for the node altogether (a test of the wait
+        itself, a directory that stands for a lost disk). (An executable
+        that does not have the option, an older build that keeps no
+        record, is never given it.)
         '''
         if dir is None:
             self.tempdir = tempfile.TemporaryDirectory()
@@ -707,15 +732,31 @@ class Node(API):
         self.listen = listen
         self.p2p = p2p
         self.extra_args = list(extra_args)
-        # (only a directory that has neither a database nor a record)
-        self.skip_record_wait_once = (new_producer and producer is not None
-                                      and not os.path.exists(os.path.join(self.dir, 'state'))
-                                      and not os.path.exists(os.path.join(self.dir, 'consensus-record')))
+        self.new_producer = new_producer
+        # (a node outside a cluster knows of its own starts only)
+        self.started_producers = started_producers if started_producers is not None else set()
         if start:
             self.start(database_cache_policy=database_cache_policy)
     def node_args(self):
         return ['-a', self.url, '--proxy', 'unix:' + self.socketpath]
-    def start(self, database_cache_policy=None):
+    def first_start_of_new_producer(self):
+        '''Whether a start now is the first start of a producer that has
+        signed nothing before, as far as the harness can know: see
+        __init__, new_producer. Looked at when the node is started.'''
+        return (self.new_producer and self.producer is not None
+                and self.producer not in self.started_producers
+                and not os.path.exists(os.path.join(self.dir, 'state'))
+                and not os.path.exists(os.path.join(self.dir, 'consensus-record')))
+    def start(self, database_cache_policy=None, skip_record_wait=None):
+        '''
+        Starts the server.
+
+        skip_record_wait: whether this start is given
+        --skip-consensus-record-wait. None: only the first start of a new
+        producer in an empty directory is (see __init__, new_producer).
+        True: the test knows that this producer has signed nothing that is
+        still undecided, and says so for this start.
+        '''
         args = [self.executable, self.dir, "-l", self.socketpath]
         for interface in self.listen:
             args.extend(['-l', interface])
@@ -729,11 +770,14 @@ class Node(API):
         if database_cache_policy is not None:
             args.extend(['--database-cache-policy', str(database_cache_policy)])
         args.extend(self.extra_args)
-        if self.skip_record_wait_once:
-            # See new_producer
-            self.skip_record_wait_once = False
-            if '--skip-consensus-record-wait' not in args and _has_skip_record_wait(self.executable):
-                args.append('--skip-consensus-record-wait')
+        if skip_record_wait is None:
+            skip_record_wait = self.first_start_of_new_producer()
+        if skip_record_wait and '--skip-consensus-record-wait' not in args and _has_skip_record_wait(self.executable):
+            args.append('--skip-consensus-record-wait')
+        # What this start was given (a test can look)
+        self.skipped_record_wait = '--skip-consensus-record-wait' in args
+        if self.producer is not None:
+            self.started_producers.add(self.producer)
         env = dict(os.environ)
         # Each test node has a new database directory, and with it a new, empty
         # cache of compiled services. Share the user's cache so a service is
