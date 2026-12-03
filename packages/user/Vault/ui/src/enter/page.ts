@@ -45,9 +45,9 @@
 // for the page it is under.
 import { bytesToHex } from "@noble/hashes/utils";
 
-import { readRecord } from "../cli-login/chain-record";
+import { keyId, readRecord, sameKey } from "../cli-login/chain-record";
 import { serviceSecret, settingsKey, stateKey } from "../derive";
-import { accountKeyEpoch, forgetAccountKey, keepsAccountKey, signingKeyForGrant } from "../keystore";
+import { accountKeyEpoch, accountKeyPublicId, forgetAccountKey, keepsAccountKey, signingKeyForGrant } from "../keystore";
 import { take as takeHeld } from "../passkey/held";
 import { accountOfUserId, toB64Url } from "../passkey/labels";
 import { adopt } from "../passkey/ops";
@@ -169,6 +169,14 @@ const stop = async (title: string, detail: string, retry?: { label: string; run:
     return new Promise<never>(() => undefined);
 };
 
+const safeKeyId = (key: string): string | undefined => {
+    try {
+        return keyId(key);
+    } catch {
+        return undefined;
+    }
+};
+
 const seqOf = (name: string): bigint | undefined => {
     const text = query.get(name) ?? "";
     return /^\d{1,20}$/.test(text) ? BigInt(text) : undefined;
@@ -193,6 +201,16 @@ const ownCopy = async (): Promise<Uint8Array | undefined> => {
         v?.fill(0);
         v = undefined;
     }
+    // THE KEY THE CHAIN NAMES. Where this browser is known to the node
+    // (anyone who is signed in to something here), the account's record is
+    // read through this host, as the terminal hand-off reads it: a signing
+    // key kept here that is not the account's present one (it was replaced
+    // on another device) is not handed on. It goes, and the passkey makes
+    // the present one. Where the record cannot be read, what is kept is
+    // taken as it is, and the numbers the sign-in page passed are used.
+    const chain = await readRecord(account).catch(() => undefined);
+    const keptId = await accountKeyPublicId(account);
+    if (chain && keptId !== undefined && keptId !== safeKeyId(chain.active.key)) await forgetAccountKey(account);
     if (record && v && (await keepsAccountKey(account))) return v;
     v?.fill(0);
     // Not here, or not whole: from what the account's passkey unlocked.
@@ -233,15 +251,22 @@ const ownCopy = async (): Promise<Uint8Array | undefined> => {
         // Which of the account's keys: the sign-in page says the numbers
         // the chain has (it read them a moment ago); else the chain is
         // asked through this host, where this browser is known to the node.
-        let ownerSeq = seqOf("owner");
-        let activeSeq = seqOf("active");
+        let ownerSeq = chain?.owner.seq ?? seqOf("owner");
+        let activeSeq = chain?.active.seq ?? seqOf("active");
         if (ownerSeq === undefined || activeSeq === undefined) {
-            const chain = await readRecord(account).catch(() => undefined);
             if (!chain) return await stop("Could not check the account", `Could not ask the network which keys ${account} has now. Try again.`, { label: "Try again", run: () => location.reload() });
             ownerSeq = chain.owner.seq;
             activeSeq = chain.active.seq;
         }
         const adopted = await adopt(kept, account, ownerSeq, activeSeq);
+        if (chain && !sameKey(adopted.active.key, chain.active.key)) {
+            await forgetAccountKey(account);
+            return await stop(
+                "Not a key this passkey makes",
+                `The signing key ${account} has on the network is not one this passkey makes. Its keys were set another way; sign in to ${account} the way it was set up.`,
+                { label: "Use another passkey", run: toPasskey },
+            );
+        }
         if (adopted.vault === "wrong-passkey")
             return await stop(
                 "The vault was not opened",

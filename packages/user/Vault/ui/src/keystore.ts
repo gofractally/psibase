@@ -44,6 +44,13 @@ interface Kept {
     key?: CryptoKey;
     /** The account's epoch when the key was kept (enter/epoch.ts), where the one who kept it could read it. */
     epoch?: number;
+    /**
+     * The account's passkey does not open the vault this browser has for it
+     * (the account was recovered with a new passkey: its vault here was made
+     * with the one before). The key is the account's all the same, and is
+     * not held back by that vault's lock, which this passkey cannot undo.
+     */
+    apart?: boolean;
     iv: Uint8Array;
     data: Uint8Array;
 }
@@ -96,7 +103,7 @@ const lockedByHolder = async (account: string, chain: string): Promise<boolean> 
  * Keeps an account's active key, which the vault has just derived from the
  * account's passkey, under a key of its own that cannot be exported.
  */
-export const keepAccountKey = async (account: string, secret: PrivateKey, epoch?: number): Promise<void> => {
+export const keepAccountKey = async (account: string, secret: PrivateKey, epoch?: number, apart = false): Promise<void> => {
     const id = recordId(idOfPrivate(secret));
     // An account has one active key: one that was kept for it before (its
     // key was replaced since) signs nothing any more, and goes.
@@ -105,7 +112,7 @@ export const keepAccountKey = async (account: string, secret: PrivateKey, epoch?
     }
     const chain = bytesToHex(await chainId());
     const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
-    await store.putRecord({ id, account, chain, key, ...(epoch === undefined ? {} : { epoch }), ...(await seal(key, id, secret)) } satisfies Kept);
+    await store.putRecord({ id, account, chain, key, ...(epoch === undefined ? {} : { epoch }), ...(apart ? { apart } : {}), ...(await seal(key, id, secret)) } satisfies Kept);
 };
 
 /**
@@ -163,6 +170,16 @@ export const signingKeyForGrant = async (account: string): Promise<PrivateKey | 
         if (kept?.account !== account || kept.chain !== chain || !kept.key) continue;
         if (await lockedByHolder(account, chain)) return undefined;
         return unseal(kept.key, kept);
+    }
+    return undefined;
+};
+
+/** The signing key kept here for `account` on this chain, by the name of its public key (keystore-codec.ts); nothing if none is kept. */
+export const accountKeyPublicId = async (account: string): Promise<string | undefined> => {
+    const chain = bytesToHex(await chainId());
+    for (const id of await store.idsWith("key:")) {
+        const kept = await store.getRecord<Kept>(id);
+        if (kept?.account === account && kept.chain === chain) return id.slice("key:".length);
     }
     return undefined;
 };
@@ -231,7 +248,7 @@ export const signWithKept = async (
                 });
             }
             // (The record says which vault: nothing is asked of the network to sign.)
-            if (kept.account && kept.chain && (await lockedByHolder(kept.account, kept.chain)))
+            if (kept.account && kept.chain && !kept.apart && (await lockedByHolder(kept.account, kept.chain)))
                 throw new VaultError("locked", `${kept.account}'s vault is locked. Its passkey unlocks it.`, { account: kept.account });
             secret = await unseal(kept.key ?? (await originKey()), kept);
         }

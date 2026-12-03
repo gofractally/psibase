@@ -179,7 +179,7 @@ export const adopt = async (kept: Unlocked, account: string, ownerSeq: bigint, a
         } catch {
             epoch = undefined;
         }
-        await keepAccountKey(account, { curve: "k1", secret: active }, epoch);
+        await keepAccountKey(account, { curve: "k1", secret: active }, epoch, vault === "wrong-passkey");
     } finally {
         active.fill(0);
     }
@@ -261,6 +261,10 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             // (enter/epoch.ts), and the vault's own page asks for the
             // passkey before it hands the account's keys on again.
             raiseEpoch(String(request.account));
+            // And whatever is in transit for this host (transit.ts) goes
+            // now, not when its two minutes are up: the node clears a
+            // host's transit values where that host's session is ended.
+            await fetch("/common/end-session", { method: "POST", credentials: "same-origin", cache: "no-store" }).catch(() => undefined);
             return {};
         case "pk/place":
             return { shared: await seesOwnPage() };
