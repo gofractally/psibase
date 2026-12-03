@@ -351,14 +351,14 @@ class TestSites(unittest.TestCase):
         with ask('read', {'scope': 'app', 'names': [name(1)]}, who={}) as reply:
             self.assertEqual(reply.status_code, 401)
         self.assertEqual(read([name(1)]), [b'sealed one'])
-        # ... and it is told so in a way its page can read, with credentials
+        # ... and it is told so in a way its page can read; no credentials, the token is attached by hand
         with ask('read', {'scope': 'app', 'names': [name(1)]}) as reply:
             self.assertEqual(reply.headers['Access-Control-Allow-Origin'], sup['Origin'])
-            self.assertEqual(reply.headers['Access-Control-Allow-Credentials'], 'true')
+            self.assertNotIn('Access-Control-Allow-Credentials', reply.headers)
         with a.request('OPTIONS', '/common/store/write', 'foo', headers=dict(sup, **{'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'content-type'})) as reply:
             self.assertEqual(reply.status_code // 100, 2, reply.text)
             self.assertEqual(reply.headers['Access-Control-Allow-Origin'], sup['Origin'])
-            self.assertEqual(reply.headers['Access-Control-Allow-Credentials'], 'true')
+            self.assertIn('authorization', reply.headers['Access-Control-Allow-Headers'])
 
         # A change that does not find what it expects writes nothing of its batch
         self.assertEqual(write([{'name': name(2), 'value': b64(b'two')},
