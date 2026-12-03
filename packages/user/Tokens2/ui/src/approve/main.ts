@@ -12,6 +12,7 @@ import {
 
 import {
     type Asking,
+    type Requested,
     type Screen,
     type Words,
     approveLabel,
@@ -20,6 +21,8 @@ import {
     backAddress,
     balanceText,
     historyWords,
+    isNoRequest,
+    labelOf,
     meaningWords,
     minutesLeft,
     requestId,
@@ -27,6 +30,7 @@ import {
     screenFor,
     sender,
     siteOf,
+    standingWords,
     switchFirst,
 } from "./ask";
 
@@ -39,9 +43,13 @@ type Page = {
 type TokenInfo = { id: number; precision: number; symbol: string };
 type BalanceLine = { token: TokenInfo; amount: string };
 type Methods = {
-    /** One request by its id; null for one the plugin does not know. */
-    decision: { args: { id: string }; result: Asking | null };
-    decide: { args: { id: string; allow: boolean }; result: unknown };
+    /**
+     * One request by its id, for the account the wallet is open as. An id
+     * nothing can be shown under here is the failure `no-request`.
+     */
+    request: { args: { id: string }; result: Requested };
+    /** The user's decision; answers the path to go back to on the asking app's site. */
+    decide: { args: { id: string; allow: boolean }; result: { back: string } };
     token: { args: { id: number }; result: TokenInfo | null };
     balances: {
         args: { page: Page };
@@ -49,7 +57,8 @@ type Methods = {
     };
 };
 type Events = {
-    request_changed: Record<string, never>;
+    /** A request appeared or changed state (also when it is found expired). */
+    decisions_changed: Record<string, never>;
     balance_changed: { balance: BalanceLine };
 };
 
@@ -106,6 +115,9 @@ let state: ClientPluginState = plugin.state();
 let asked: Asking | null = null;
 let have: { balance?: string; precision?: number } = {};
 let pressing = false;
+const now = () => Date.now() / 1000;
+const screenOf = (ask: Asking | null): Screen =>
+    screenFor(ask, state.user || null, now());
 
 // ------------------------------------------------------------- drawing
 
@@ -160,6 +172,7 @@ const drawDecide = (ask: Asking) => {
     show("left", left ? [left.text] : []);
     $("left").className = left && !left.enough ? "bad" : "";
     put($("history"), historyWords(ask));
+    show("standing", standingWords(ask));
     show(
         "caution",
         CAUTION_ON_FIRST_APPROVAL && ask.first_time
@@ -174,26 +187,21 @@ const drawDecide = (ask: Asking) => {
     approve.textContent = approveLabel(ask);
     approve.disabled = pressing || (!!left && !left.enough);
     $<HTMLButtonElement>("decline").disabled = pressing;
-    const minutes = minutesLeft(ask, Date.now() / 1000);
+    const minutes = minutesLeft(ask, now());
     $("time").textContent =
-        minutes === undefined
-            ? ""
-            : minutes <= 1
-              ? "This request can be decided for less than a minute more."
-              : `This request can be decided for ${minutes} more minutes.`;
+        minutes <= 1
+            ? "This request can be decided for less than a minute more."
+            : `This request can be decided for ${minutes} more minutes.`;
 };
 
-const drawOver = (
-    ask: Asking,
-    how: "allowed" | "declined" | "expired" | "overtaken",
-) => {
+const drawOver = (ask: Asking, how: "approved" | "declined" | "expired") => {
     const app = asker(ask);
-    const back = backAddress(ask, host);
+    const back = backAddress(ask.back, app, host);
     const backLink = {
         label: `Back to @${app}`,
         href: back ?? siteOf(app, host),
     };
-    if (how === "allowed")
+    if (how === "approved")
         return other(
             ["You approved this"],
             askWords(ask, state.user),
@@ -207,16 +215,9 @@ const drawOver = (
             undefined,
             backLink,
         );
-    if (how === "expired")
-        return other(
-            ["This request has expired"],
-            ["Nothing was moved. Go back to ", acct(app), " and ask again."],
-            undefined,
-            backLink,
-        );
     return other(
-        ["This request was withdrawn"],
-        [acct(app), " took it back. Nothing was moved."],
+        ["This request has expired"],
+        ["Nothing was moved. Go back to ", acct(app), " and ask again."],
         undefined,
         backLink,
     );
@@ -285,7 +286,7 @@ const draw = (screen: Screen) => {
             return other(
                 ["This request is not known here"],
                 [
-                    "It may have been decided already, have expired, or have been made in another browser or on another device. Go back to the app that sent you and ask again.",
+                    "It may have been used already, have expired, have been withdrawn, or have been made as another account or in another browser. Go back to the app that sent you and ask again.",
                 ],
                 undefined,
                 walletLink,
@@ -305,14 +306,14 @@ const drawWho = () => {
 const FIRST: Page = { first: 100, after: null, last: null, before: null };
 
 /** What the user has of the token, for "what is left". Nothing if it cannot be had. */
-const readBalance = async (ask: Asking) => {
+const readBalance = async (ask: Requested) => {
     try {
         const [token, mine] = await Promise.all([
-            plugin.call("token", { id: ask.token_id }),
+            plugin.call("token", { id: ask.token }),
             plugin.call("balances", { page: FIRST }),
         ]);
         const line = mine.edges.find(
-            (edge) => edge.node.token.id === ask.token_id,
+            (edge) => edge.node.token.id === ask.token,
         )?.node;
         have = {
             precision: token?.precision,
@@ -321,6 +322,17 @@ const readBalance = async (ask: Asking) => {
     } catch {
         have = {};
     }
+};
+
+/**
+ * A record with the label of its token. A token the plugin cannot name is
+ * called by its number: the amount is the record's either way.
+ */
+const labelled = async (record: Requested): Promise<Asking> => {
+    const token = await plugin
+        .call("token", { id: record.token })
+        .catch(() => null);
+    return { ...record, label: labelOf(token, record.token) };
 };
 
 let reading = 0;
@@ -340,10 +352,19 @@ const read = async () => {
             return draw(first);
         }
     }
+    let record: Asking;
     try {
-        asked = await plugin.call("decision", { id });
+        record = await labelled(await plugin.call("request", { id }));
     } catch (e) {
         if (mine !== reading) return;
+        if (isNoRequest(why(e))) {
+            // A request this page was showing whose time has run out is
+            // said to have expired: the page read when it ends. Any other
+            // id says nothing of itself.
+            const was = asked && screenOf(asked);
+            if (was?.kind !== "over" || was.how !== "expired") asked = null;
+            return draw(was?.kind === "over" ? was : { kind: "unknown" });
+        }
         // No answer is not "no such request": say what happened and offer to ask again.
         return other(
             ["The request could not be read"],
@@ -353,7 +374,8 @@ const read = async () => {
         );
     }
     if (mine !== reading) return;
-    const screen = screenFor(asked, state.user || null);
+    asked = record;
+    const screen = screenOf(asked);
     if (screen.kind === "decide") await readBalance(screen.ask);
     if (mine !== reading) return;
     draw(screen);
@@ -368,24 +390,26 @@ const decide = (allow: boolean) => {
     status.className = "";
     status.textContent = allow ? "Approving" : "Declining";
     if (asked) drawDecide(asked);
+    const deciding = asked;
     plugin
         .call("decide", { id, allow })
-        // The decision is the plugin's to keep: read it back, with where to go.
-        .then(() => plugin.call("decision", { id }))
-        .then((after) => {
-            asked = after;
-            const back = after && backAddress(after, host);
-            if (back) return window.location.assign(back);
-            draw(screenFor(after, state.user || null));
+        .then(({ back }) => {
+            // The plugin recorded the decision and says where the asking
+            // app wants the user back: there, if it is on that app's site.
+            const to = deciding && backAddress(back, asker(deciding), host);
+            if (to) return window.location.assign(to);
+            // Nowhere to go: show what the plugin now holds.
+            return read();
         })
         .catch((e) => {
+            // Decided or gone meanwhile: what the plugin holds is the truth.
+            if (isNoRequest(why(e))) return read();
             status.className = "bad";
             status.textContent = `Not ${allow ? "approved" : "declined"}: ${why(e)}`;
         })
         .finally(() => {
             pressing = false;
-            if (asked && screenFor(asked, state.user || null).kind === "decide")
-                drawDecide(asked);
+            if (asked && screenOf(asked).kind === "decide") drawDecide(asked);
         });
 };
 $("approve").addEventListener("click", () => decide(true));
@@ -397,10 +421,14 @@ const quietly = () =>
     void read().catch((e) => console.error("approve:", why(e)));
 
 // Subscribe first, then read.
-plugin.on("request_changed", quietly);
+plugin.on("decisions_changed", quietly);
 plugin.on("balance_changed", () => {
-    if (asked && screenFor(asked, state.user || null).kind === "decide")
-        void readBalance(asked).then(() => asked && drawDecide(asked));
+    const showing = asked;
+    if (showing && screenOf(showing).kind === "decide")
+        void readBalance(showing).then(() => {
+            if (asked === showing && screenOf(showing).kind === "decide")
+                drawDecide(showing);
+        });
 });
 // Another account, or the plugin was started again: everything read is void.
 plugin.onSession(() => {
@@ -421,10 +449,15 @@ plugin.onState((next) => {
     }
 });
 // The minutes left are counted here; when they are gone the plugin is asked what became of it.
+let ranOut: Asking | null = null;
 window.setInterval(() => {
-    if (!asked || screenFor(asked, state.user || null).kind !== "decide")
-        return;
-    if (minutesLeft(asked, Date.now() / 1000) === 0) quietly();
-    else if (!pressing) drawDecide(asked);
+    if (!asked || asked.state !== "pending" || asked === ranOut) return;
+    const screen = screenOf(asked);
+    if (screen.kind === "over") {
+        // Its time ran out while it was shown: say so once, and let the plugin find it gone.
+        ranOut = asked;
+        draw(screen);
+        quietly();
+    } else if (screen.kind === "decide" && !pressing) drawDecide(asked);
 }, 15000);
 if (!id) draw({ kind: "unknown" });
