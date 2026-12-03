@@ -1362,6 +1362,13 @@ class Live(cc.Capture):
         # ---- a C++ node syncs the whole chain from the Rust producer ----
         self.say('produce: C++ node x starts empty; its only peer is the Rust producer')
         x.start()
+        # The producer has x as `--peer`, and x-peers has been trying since
+        # the producer started: its next try is up to 30 s away (60 s,
+        # ... after more failures). Told to connect now. (Until the Rust
+        # node's peers were x-peers' its own connector tried every second;
+        # the check below of x's first verified checkpoint assumes x is
+        # connected within a few blocks of its start.)
+        self.step('the producer is told to connect to x', lambda: a.connect(x))
         t0 = time.time()
         want = self.head(a)['blockNum']
         try:
