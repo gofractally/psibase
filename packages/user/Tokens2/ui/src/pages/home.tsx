@@ -1,6 +1,12 @@
 import { Actions } from "@/components/actions";
 import { Panel, PanelHeading } from "@/components/screen";
-import { Banner, Summary, TokenList, tokenRows } from "@/components/token-list";
+import {
+    Banner,
+    Summary,
+    TokenList,
+    tokenRows,
+    waitingTokens,
+} from "@/components/token-list";
 
 import { useIsDesktop } from "@/hooks/use-is-desktop";
 import { useWallet } from "@/hooks/use-wallet";
@@ -17,13 +23,14 @@ import { TokenScreen } from "./token";
  * until another is chosen.
  */
 export const Home = () => {
-    const { user, wallet } = useWallet();
+    const { user, view, home } = useWallet();
     const desktop = useIsDesktop();
-    const rows = tokenRows(wallet, user);
+    const rows = tokenRows(view.accounts);
 
     if (desktop) {
-        return rows.length > 0 ? (
-            <TokenScreen key={rows[0].tokenId} tokenId={rows[0].tokenId} />
+        const first = rows[0]?.balance.token.id;
+        return first !== undefined ? (
+            <TokenScreen key={first} tokenId={first} />
         ) : (
             <div
                 className="flex flex-1 flex-col px-2 pt-6"
@@ -31,7 +38,7 @@ export const Home = () => {
             >
                 <div className="px-5 pb-4">
                     <h1 className="text-2xl font-bold tracking-tight">
-                        Your wallet is empty
+                        {home.empty}
                     </h1>
                     <p className="text-muted-foreground mt-1 max-w-md text-sm">
                         To receive tokens, give the sender your account name,{" "}
@@ -48,12 +55,16 @@ export const Home = () => {
 
     return (
         <div className="flex flex-1 flex-col">
-            <Summary wallet={wallet} user={user} rows={rows} />
+            <Summary home={home} />
             <Actions />
-            <Banner wallet={wallet} user={user} />
+            <Banner home={home} />
             <Panel data-testid="your-tokens">
                 <PanelHeading>Your tokens</PanelHeading>
-                <TokenList wallet={wallet} user={user} rows={rows} />
+                <TokenList
+                    home={home}
+                    rows={rows}
+                    waiting={waitingTokens(view.waiting)}
+                />
             </Panel>
         </div>
     );

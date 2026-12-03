@@ -1,153 +1,91 @@
-// What the plugin returns, checked before it is shown.
+// The shapes the page's own forms are written for. What the page DRAWS as
+// the wallet has the client plugin's types (./plugin.ts); these are what
+// the legacy write forms read (a token's places, a balance to check an
+// amount against) and what the legacy plugin answers about standing
+// permissions, which is checked before it is shown.
 import { z } from "zod";
 
-export const zTokenInfo = z.object({
-    id: z.number().int(),
-    precision: z.number().int(),
+export type TokenInfo = {
+    id: number;
+    precision: number;
     /** The token's symbol ("cfe"); empty if it has none. */
-    symbol: z.string(),
-    unrecallable: z.boolean(),
-    issued: z.string(),
-    burned: z.string(),
-    maxIssued: z.string(),
-    iconHash: z.string(),
-});
+    symbol: string;
+    unrecallable: boolean;
+    issued: string;
+    burned: string;
+    maxIssued: string;
+    iconHash: string;
+};
 
-export const zOwnedToken = z.object({
-    token: zTokenInfo,
-    ownershipPending: z.boolean(),
-});
-
-/** The first hundred tokens a user owns, and whether there are more. */
-export const zOwnedTokens = z.object({
-    tokens: zOwnedToken.array(),
-    more: z.boolean(),
-});
+export type OwnedToken = { token: TokenInfo; ownershipPending: boolean };
 
 /**
  * What the user does with deposits of a token to their balance: they wait
  * to be accepted (ask, the default), they land (accept), or they fail
  * (reject).
  */
-export const zTokenState = z.enum(["ask", "accept", "reject"]);
+export type TokenState = "ask" | "accept" | "reject";
 
-const zBalance = z.object({
-    tokenId: z.number().int(),
+export type Balance = {
+    tokenId: number;
     /** What the user can spend. */
-    amount: z.string(),
+    amount: string;
     /** The total others hold that the user could withdraw. */
-    heldForMe: z.string(),
+    heldForMe: string;
     /** The total the user holds for others. */
-    heldForOthers: z.string(),
-    state: zTokenState,
-});
+    heldForOthers: string;
+    state: TokenState;
+};
 
 /** A transfer that waits: `creditor` sent it, `debitor` has not accepted it. */
-const zPendingTransfer = z.object({
-    tokenId: z.number().int(),
-    creditor: z.string(),
-    debitor: z.string(),
-    amount: z.string(),
-    /** What the sender said it is for. */
-    memo: z.string(),
-    /** Which transfer this is. */
-    tag: z.string(),
-});
+export type PendingTransfer = {
+    tokenId: number;
+    creditor: string;
+    debitor: string;
+    amount: string;
+    memo: string;
+    tag: string;
+};
 
 /** Tokens `custodian` holds for `account`. */
-const zHeld = z.object({
-    custodian: z.string(),
-    account: z.string(),
-    tokenId: z.number().int(),
-    amount: z.string(),
+export type Held = {
+    custodian: string;
+    account: string;
+    tokenId: number;
+    amount: string;
     /** The type of the escrow: 2 is fuel. */
-    kind: z.number().int(),
+    kind: number;
     /** Which of several escrows this is; empty for the one without a tag. */
-    tag: z.string(),
+    tag: string;
     /** The account may take these back itself. */
-    withdrawable: z.boolean(),
+    withdrawable: boolean;
     /** They leave only all at once. */
-    wholeOnly: z.boolean(),
-});
+    wholeOnly: boolean;
+};
 
 /** What a custodian would take from the user and holds for them. */
-export const zCustody = z.object({
-    takesDeposits: z.boolean(),
-    withdrawable: z.boolean(),
-    wholeOnly: z.boolean(),
+export type Custody = {
+    takesDeposits: boolean;
+    withdrawable: boolean;
+    wholeOnly: boolean;
     /** There is a holding there already; it may be empty. */
-    opened: z.boolean(),
-    held: z.string(),
-});
+    opened: boolean;
+    held: string;
+};
 
-export const zWallet = z.object({
-    user: z.string(),
-    block: z.number().int(),
-    /** The block the view was read at. */
-    since: z.number().int(),
-    /** Movements naming the user that the view has taken since then. */
-    moves: z.number().int(),
-    tokens: zTokenInfo.array(),
-    balances: zBalance.array(),
+/** The raw rows the write forms check against (see `forForms` in ./store.ts). */
+export type Wallet = {
+    user: string;
+    tokens: TokenInfo[];
+    balances: Balance[];
     /** Transfers that wait, either way. */
-    pending: zPendingTransfer.array(),
+    pending: PendingTransfer[];
     /** What others hold for the user, other than waiting transfers. */
-    heldForMe: zHeld.array(),
-    /**
-     * Whether the user has more of each list than is here: the wallet
-     * holds the first hundred rows of each, and counts nothing past them.
-     */
-    moreBalances: z.boolean(),
-    morePending: z.boolean(),
-    moreHeld: z.boolean(),
-});
-
-/** `state` is opaque: it goes back to the plugin as it came. */
-export const zLiveView = z.object({
-    state: z.custom<Uint8Array>((value) => value != null),
-    wallet: zWallet,
-    restart: z.boolean(),
-});
-
-export const zActivity = z.object({
-    cursor: z.string(),
-    kind: z.string(),
-    tokenId: z.number().int(),
-    /**
-     * Where the funds were: `fromHolder` held them for `fromOwner` (the
-     * same account twice is its own balance), and where they went.
-     */
-    fromHolder: z.string(),
-    fromOwner: z.string(),
-    toHolder: z.string(),
-    toOwner: z.string(),
-    /** What it did to the user's own balance. */
-    effect: z.enum(["neither", "incoming", "outgoing"]),
-    amount: z.string(),
-    memo: z.string(),
-    time: z.string(),
-});
-
-export const zActivityPage = z.object({
-    items: zActivity.array(),
-    next: z.string(),
-    /** The block the page was read at: the history is complete up to it. */
-    block: z.number(),
-});
-
-export type TokenInfo = z.infer<typeof zTokenInfo>;
-export type OwnedToken = z.infer<typeof zOwnedToken>;
-export type Wallet = z.infer<typeof zWallet>;
-export type Balance = z.infer<typeof zBalance>;
-export type TokenState = z.infer<typeof zTokenState>;
-export type PendingTransfer = z.infer<typeof zPendingTransfer>;
-export type Held = z.infer<typeof zHeld>;
-export type Custody = z.infer<typeof zCustody>;
-export type Activity = z.infer<typeof zActivity>;
-export type ActivityPage = z.infer<typeof zActivityPage>;
+    heldForMe: Held[];
+};
 
 // What the user lets an app take without being asked each time
-// (the plugin's `standing` interface).
+// (the legacy plugin's `standing` interface).
 export const zStandingPayment = z.object({
     at: z.union([z.number(), z.bigint()]).transform((at) => Number(at)),
     amount: z.string(),

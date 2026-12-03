@@ -1,5 +1,6 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { Coins, List, Plus, Settings, Wallet } from "lucide-react";
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { Link, NavLink, Outlet, useLocation, useMatch } from "react-router-dom";
 
 import { siblingUrl } from "@psibase/common-lib";
@@ -7,19 +8,28 @@ import { siblingUrl } from "@psibase/common-lib";
 import { LiveIndicator } from "@/components/live-indicator";
 import { SignInCard } from "@/components/sign-in-card";
 import { TokenIcon } from "@/components/token-icon";
-import { Banner, Summary, TokenList, tokenRows } from "@/components/token-list";
+import {
+    Banner,
+    Summary,
+    TokenList,
+    tokenRows,
+    waitingTokens,
+} from "@/components/token-list";
 
-import { useAfterPaint } from "@/hooks/use-after-paint";
 import { useIsDesktop } from "@/hooks/use-is-desktop";
-import { useLiveWallet } from "@/hooks/use-live-wallet";
 import { useOwnedTokens } from "@/hooks/use-tokens";
-import { WalletContext, type WalletContextValue } from "@/hooks/use-wallet";
+import {
+    WalletContext,
+    type WalletContextValue,
+    useWalletStore,
+} from "@/hooks/use-wallet";
 import { formatAmount } from "@/lib/decimal";
 import { tokenName } from "@/lib/wallet";
 
 import { AccountMenu } from "@shared/components/account-menu";
 import { NetworkLogo } from "@shared/components/network-logo";
 import { useCurrentUser } from "@shared/hooks/use-current-user";
+import SharedQueryKey from "@shared/lib/query-keys";
 import { cn } from "@shared/lib/utils";
 import { Skeleton } from "@shared/shadcn/ui/skeleton";
 
@@ -44,7 +54,7 @@ const useIsHere = () => {
 };
 
 /** The four places of the wallet, along the bottom of a phone. */
-const TabBar = ({ waiting }: { waiting: number }) => {
+const TabBar = ({ waiting }: { waiting: string }) => {
     const isHere = useIsHere();
     return (
         <nav
@@ -68,10 +78,10 @@ const TabBar = ({ waiting }: { waiting: number }) => {
                 >
                     <Icon className="size-5" />
                     {label}
-                    {to === "/" && waiting > 0 && (
+                    {to === "/" && waiting && (
                         <span
                             aria-hidden
-                            title={`${waiting} waiting for you`}
+                            title={waiting}
                             className="absolute right-4 top-0 size-2 rounded-full bg-amber-400"
                         />
                     )}
@@ -118,12 +128,7 @@ const TopNav = () => {
  * is minted and looked after.
  */
 const Issued = ({ user }: { user: string }) => {
-    // This list is asked for only once the wallet beside it has been
-    // PAINTED: it mounts in the same render as the first balances, and
-    // asked at once it sometimes held that first paint back by the whole
-    // round trip (about 300 ms at 150 ms a request; see useAfterPaint).
-    const painted = useAfterPaint();
-    const owned = useOwnedTokens(user, painted);
+    const owned = useOwnedTokens(user);
     return (
         <>
             <h3 className="text-muted-foreground mx-5 mb-1 mt-2 text-xs font-semibold uppercase tracking-wider">
@@ -178,13 +183,17 @@ const Issued = ({ user }: { user: string }) => {
  * (the account, what waits, the tokens), always there, with the token
  * whose screen is open beside it marked.
  */
-const Sidebar = ({ user, wallet }: WalletContextValue) => {
-    const rows = tokenRows(wallet, user);
+const Sidebar = ({ user, view, home }: WalletContextValue) => {
+    const rows = tokenRows(view.accounts);
     const open = useMatch("/token/:id")?.params.id;
-    const home = useMatch("/") !== null;
+    const atHome = useMatch("/") !== null;
     // On the Wallet place with nothing chosen, the first token is shown.
     const selected =
-        open !== undefined ? Number(open) : home ? rows[0]?.tokenId : undefined;
+        open !== undefined
+            ? Number(open)
+            : atHome
+              ? rows[0]?.balance.token.id
+              : undefined;
     return (
         <aside
             className="bg-card/40 w-80 shrink-0 border-r"
@@ -192,16 +201,16 @@ const Sidebar = ({ user, wallet }: WalletContextValue) => {
         >
             {/* Stays in view while a long history beside it scrolls. */}
             <div className="sticky top-0 max-h-svh overflow-y-auto pt-3">
-                <Summary wallet={wallet} user={user} rows={rows} />
-                <Banner wallet={wallet} user={user} />
+                <Summary home={home} />
+                <Banner home={home} />
                 <h3 className="text-muted-foreground mx-5 mb-1 mt-2 text-xs font-semibold uppercase tracking-wider">
                     Your tokens
                 </h3>
                 <div className="px-1.5 pb-2">
                     <TokenList
-                        wallet={wallet}
-                        user={user}
+                        home={home}
                         rows={rows}
+                        waiting={waitingTokens(view.waiting)}
                         selected={selected}
                         brief
                     />
@@ -221,22 +230,40 @@ const Sidebar = ({ user, wallet }: WalletContextValue) => {
  * and whatever is open (a token, a form, Activity, Issue, Settings)
  * beside it. One page that adapts; the screens are the same.
  *
- * It holds the one live wallet and gives it to the pages; a page is
- * rendered only for a signed-in user whose wallet has arrived, so nothing
- * private is shown, or asked for, before that.
+ * It gives the pages the wallet the store keeps (the client plugin's
+ * rows); a page is rendered only for a signed-in user whose wallet has
+ * arrived, so nothing private is shown, or asked for, before that.
+ *
+ * WHO is signed in is asked of the legacy supervisor, as the account menu
+ * does; the wallet shown is the plugin's, of the account its host runs
+ * as. Only a wallet of that same account is shown. While the two differ
+ * (an account was switched in another tab) the page waits: the host
+ * starts the plugin for the new account and the store reads again, and
+ * who is signed in is asked once more.
  */
 export const Layout = () => {
     const { data: user, isPending } = useCurrentUser();
-    const { wallet, status } = useLiveWallet(user);
+    const { home, liveness, view } = useWalletStore();
     const desktop = useIsDesktop();
+    const queryClient = useQueryClient();
+
+    const shown = home?.user;
+    useEffect(() => {
+        if (isPending || shown === undefined || shown === (user ?? "")) return;
+        void queryClient.invalidateQueries({
+            queryKey: SharedQueryKey.currentUser(),
+        });
+    }, [isPending, shown, user, queryClient]);
 
     const value = useMemo(
-        () => (user && wallet ? { user, wallet, status } : null),
-        [user, wallet, status],
+        () =>
+            user && home && view && view.user === user
+                ? { user, view, home, wallet: view.forms }
+                : null,
+        [user, home, view],
     );
-    const waiting = value
-        ? value.wallet.pending.filter((p) => p.debitor === value.user).length
-        : 0;
+    // The mark on the Wallet place: something waits for the user.
+    const waiting = value?.home.banner ? value.home.waiting : "";
 
     return (
         <WalletContext.Provider value={value}>
@@ -262,7 +289,7 @@ export const Layout = () => {
                         </Link>
                         {desktop && value && <TopNav />}
                         <span className="ml-auto">
-                            {user && <LiveIndicator status={status} />}
+                            {user && <LiveIndicator liveness={liveness} />}
                         </span>
                         <AccountMenu />
                     </header>
@@ -273,22 +300,15 @@ export const Layout = () => {
                         )}
                     >
                         {isPending ? null : !user ? (
-                            <SignInCard />
+                            <SignInCard said={home?.user ? "" : home?.empty} />
                         ) : !value ? (
                             <div className="w-full space-y-4 p-5">
                                 <Skeleton className="h-24 w-full" />
                                 <Skeleton className="h-48 w-full" />
-                                {status === "reconnecting" && (
+                                {(liveness?.state === "failed" ||
+                                    liveness?.state === "ended") && (
                                     <p className="text-muted-foreground text-sm">
-                                        Your wallet could not be loaded yet.
-                                        Trying again.
-                                    </p>
-                                )}
-                                {status === "not-live" && (
-                                    <p className="text-muted-foreground text-sm">
-                                        The network is busy and your wallet
-                                        could not be loaded yet. Trying again in
-                                        about a minute.
+                                        {liveness.title}
                                     </p>
                                 )}
                             </div>

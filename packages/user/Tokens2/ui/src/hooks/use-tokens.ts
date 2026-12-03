@@ -1,27 +1,25 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect } from "react";
 
+import { first } from "@/lib/plugin";
 import QueryKey from "@/lib/query-keys";
-import { zOwnedTokens, zTokenInfo } from "@/lib/schemas";
-import { TOKEN_NAME_PATTERN, followsToken, noteTokens } from "@/lib/wallet";
+import { tokenInfo } from "@/lib/store";
+import { TOKEN_NAME_PATTERN, noteTokens } from "@/lib/wallet";
+import { walletPlugin } from "@/lib/wallet-plugin";
 
-import { callPluginFunction, tokens2 } from "@shared/lib/plugins";
-
-const fetchToken = async (tokenId: number) => {
-    const token =
-        zTokenInfo
-            .nullish()
-            .parse(await callPluginFunction(tokens2.queries.token, [tokenId])) ??
-        null;
-    if (token) noteTokens([token]);
-    return token;
-};
+import { walletStore } from "./use-wallet";
 
 /** A token's public details, for a token the wallet does not hold. */
 export const useToken = (tokenId: number | undefined, enabled = true) =>
     useQuery({
         queryKey: QueryKey.token(tokenId),
         enabled: enabled && tokenId !== undefined,
-        queryFn: () => fetchToken(tokenId!),
+        queryFn: async () => {
+            const found = await walletPlugin().call("token", { id: tokenId! });
+            const token = found ? tokenInfo(found) : null;
+            if (token) noteTokens([token]);
+            return token;
+        },
     });
 
 /**
@@ -35,14 +33,10 @@ export const useFoundToken = (name: string) => {
         queryKey: QueryKey.tokenNamed(text),
         enabled: TOKEN_NAME_PATTERN.test(text),
         queryFn: async () => {
-            const token =
-                zTokenInfo
-                    .nullish()
-                    .parse(
-                        await callPluginFunction(tokens2.queries.findToken, [
-                            text,
-                        ]),
-                    ) ?? null;
+            const found = await walletPlugin().call("find_token", {
+                name: text,
+            });
+            const token = found ? tokenInfo(found) : null;
             if (token) noteTokens([token]);
             return token;
         },
@@ -50,34 +44,35 @@ export const useFoundToken = (name: string) => {
 };
 
 /**
- * Reads the symbols of tokens the wallet does not mention (a history
- * entry of a token the user no longer holds), so that they are named as
- * every other token is. They are read each time: a symbol can be taken
- * off a token and put on another, and nothing tells this page when that
- * happens to a token outside the wallet. A token that cannot be read
- * keeps the name it had.
- */
-export const nameTokens = async (tokenIds: readonly number[]) => {
-    const others = [...new Set(tokenIds)].filter((id) => !followsToken(id));
-    await Promise.all(
-        others.map((id) => fetchToken(id).catch(() => undefined)),
-    );
-};
-
-/**
  * The tokens the signed-in user owns (may mint, recall, configure), and
- * those whose ownership waits for the user to accept it. `enabled` false
- * holds the question back (see `Issued` in the layout for why one would).
+ * those whose ownership waits for the user to accept it: the first
+ * hundred, and whether there are more. Read again when the plugin says
+ * they changed (`owned_changed`).
  */
-export const useOwnedTokens = (user: string, enabled = true) =>
-    useQuery({
+export const useOwnedTokens = (user: string) => {
+    const queryClient = useQueryClient();
+    useEffect(
+        () =>
+            walletStore().onOwned(
+                () =>
+                    void queryClient.invalidateQueries({
+                        queryKey: QueryKey.ownedTokens(user),
+                    }),
+            ),
+        [queryClient, user],
+    );
+    return useQuery({
         queryKey: QueryKey.ownedTokens(user),
-        enabled,
         queryFn: async () => {
-            const owned = zOwnedTokens.parse(
-                await callPluginFunction(tokens2.queries.ownedTokens, []),
-            );
-            noteTokens(owned.tokens.map((o) => o.token));
-            return owned;
+            const got = await walletPlugin().call("owned_tokens", {
+                page: first(100),
+            });
+            const tokens = got.edges.map(({ node }) => ({
+                token: tokenInfo(node.token),
+                ownershipPending: node.ownership_pending,
+            }));
+            noteTokens(tokens.map((owned) => owned.token));
+            return { tokens, more: got.pageInfo.hasNextPage };
         },
     });
+};

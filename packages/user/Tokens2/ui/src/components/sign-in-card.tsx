@@ -10,8 +10,11 @@ import {
     CardTitle,
 } from "@shared/shadcn/ui/card";
 
-/** Shown in place of every page while nobody is signed in. */
-export const SignInCard = () => {
+/**
+ * Shown in place of every page while nobody is signed in. `said`: what
+ * the wallet's plugin says to a visitor it knows nobody of.
+ */
+export const SignInCard = ({ said }: { said?: string }) => {
     const { mutate: login, isPending } = useConnectAccount();
 
     return (
@@ -24,6 +27,11 @@ export const SignInCard = () => {
                 <CardDescription>
                     Hold, send and receive tokens, and create your own.
                 </CardDescription>
+                {said && (
+                    <CardDescription data-testid="signed-out">
+                        {said}
+                    </CardDescription>
+                )}
                 <CardDescription>Log in to continue</CardDescription>
             </CardHeader>
             <CardFooter className="flex justify-end">

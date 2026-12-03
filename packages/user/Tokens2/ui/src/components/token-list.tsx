@@ -1,149 +1,107 @@
-import type { Wallet } from "@/lib/schemas";
+import type { AccountRow, Home, WaitingRow } from "@/lib/plugin";
 
 import { Link } from "react-router-dom";
 
+import { Said, figureOf } from "@/components/said";
 import { TokenIcon } from "@/components/token-icon";
-
-import { formatAmount, fromUnits, isZero, sumAmounts } from "@/lib/decimal";
-import { listedBalances, tokenName, tokenOf } from "@/lib/wallet";
 
 import { cn } from "@shared/lib/utils";
 
-/** One token of the user's, with everything of theirs that is not in its balance. */
-export type Row = {
-    tokenId: number;
-    /** What they can spend; zero, written as the token writes it, if none. */
-    amount: string;
-    /** The total that waits for them to accept, if any. */
-    waiting?: string;
-    /** The total others hold for them, and who, if it is one holder. */
-    held?: { amount: string; by?: string };
-};
+/** The user's own balance of a token: the row a token is listed by. */
+export const isBalance = (row: AccountRow) =>
+    row.keeper === "" &&
+    row.address.kind === 0 &&
+    row.address.tag === "" &&
+    row.address.trustee === row.address.beneficiary;
 
 /**
- * The user's tokens: those they have some of or chose to accept, and any
- * other of which something waits for them or is held for them, so that
- * nothing of theirs is anywhere but on this list.
+ * One token of the user's as the list shows it: its balance, and with it
+ * the user's other accounts of that token (a sub-account, what a keeper
+ * holds for them), so that nothing of theirs is anywhere but on this
+ * list. The plugin lists the accounts; this only puts each under its
+ * token's balance.
  */
-export function tokenRows(wallet: Wallet, user: string): Row[] {
-    const ids = new Set(listedBalances(wallet).map((b) => b.tokenId));
-    const incoming = wallet.pending.filter((p) => p.debitor === user);
-    const held = wallet.heldForMe.filter((h) => !isZero(h.amount));
-    for (const p of incoming) ids.add(p.tokenId);
-    for (const h of held) ids.add(h.tokenId);
+export type TokenRow = { balance: AccountRow; others: AccountRow[] };
 
-    return [...ids]
-        .sort((a, b) => a - b)
-        .map((tokenId) => {
-            const precision = tokenOf(wallet, tokenId)?.precision ?? 0;
-            const row: Row = {
-                tokenId,
-                amount:
-                    wallet.balances.find((b) => b.tokenId === tokenId)
-                        ?.amount ?? fromUnits(0n, precision),
-            };
-            const waits = incoming.filter((p) => p.tokenId === tokenId);
-            if (waits.length) {
-                row.waiting = sumAmounts(
-                    waits.map((p) => p.amount),
-                    precision,
-                );
-            }
-            const holds = held.filter((h) => h.tokenId === tokenId);
-            if (holds.length) {
-                const holders = new Set(holds.map((h) => h.custodian));
-                row.held = {
-                    amount: sumAmounts(
-                        holds.map((h) => h.amount),
-                        precision,
-                    ),
-                    by: holders.size === 1 ? holds[0].custodian : undefined,
-                };
-            }
-            return row;
-        });
-}
+export const tokenRows = (accounts: readonly AccountRow[]): TokenRow[] =>
+    accounts.filter(isBalance).map((balance) => ({
+        balance,
+        others: accounts.filter(
+            (row) => row.token.id === balance.token.id && !isBalance(row),
+        ),
+    }));
+
+/** The tokens of which a transfer waits for the user. */
+export const waitingTokens = (waiting: readonly WaitingRow[]) =>
+    new Set(
+        waiting
+            .filter(({ transfer }) => transfer.incoming)
+            .map(({ transfer }) => transfer.token_id),
+    );
 
 /** The account, how many tokens it has, and how many transfers wait. */
-export const Summary = ({
-    wallet,
-    user,
-    rows,
-}: {
-    wallet: Wallet;
-    user: string;
-    rows: Row[];
-}) => {
-    const waiting = wallet.pending.filter((p) => p.debitor === user).length;
-    // The wallet holds the first hundred of each list and counts nothing
-    // past them: with more than that, it says so instead of a number
-    // that would be wrong.
-    return (
-        <div className="px-5 pb-3.5 pt-1.5">
-            <div className="text-muted-foreground text-[13px]">{user}</div>
-            <div className="my-1 text-3xl font-bold tracking-tight">
-                {wallet.moreBalances
-                    ? `${rows.length} tokens and more`
-                    : rows.length === 1
-                      ? "1 token"
-                      : `${rows.length} tokens`}
-            </div>
-            <div className="text-muted-foreground text-[13px]">
-                {wallet.morePending
-                    ? `${waiting} transfers waiting for you, and more`
-                    : waiting === 0
-                      ? "Nothing is waiting for you"
-                      : waiting === 1
-                        ? "1 transfer waiting for you"
-                        : `${waiting} transfers waiting for you`}
-            </div>
+export const Summary = ({ home }: { home: Home }) => (
+    <div className="px-5 pb-3.5 pt-1.5">
+        <div className="text-muted-foreground text-[13px]">{home.user}</div>
+        <div className="my-1 text-3xl font-bold tracking-tight">
+            {home.title}
         </div>
-    );
-};
+        <div className="text-muted-foreground text-[13px]">{home.waiting}</div>
+    </div>
+);
 
 /**
  * The newest transfer that needs a decision: who sent how much of what,
  * and what they said it is for. It opens the token, where it is accepted
  * or declined.
  */
-export const Banner = ({ wallet, user }: { wallet: Wallet; user: string }) => {
-    const incoming = wallet.pending.filter((p) => p.debitor === user);
-    const newest = incoming[incoming.length - 1];
-    if (!newest) return null;
-    return (
+export const Banner = ({ home }: { home: Home }) =>
+    home.banner ? (
         <Link
-            to={`/token/${newest.tokenId}`}
+            to={`/token/${home.banner_token}`}
             data-testid="banner"
             className="mx-4 mb-3 block rounded-2xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-[13px] text-amber-700 dark:text-amber-300"
         >
             <b className="text-foreground">
-                {newest.creditor} sent you {formatAmount(newest.amount)}{" "}
-                {tokenName(newest.tokenId)}
+                <Said text={home.banner} names={home.names} />
             </b>
-            {newest.memo && <> · “{newest.memo}”</>}
+            {home.banner_memo && <> · “{home.banner_memo}”</>}
             <br />
-            Tap to accept or decline
-            {incoming.length > 1 &&
-                `. ${incoming.length - 1} more ${incoming.length === 2 ? "is" : "are"} waiting.`}
+            {home.banner_hint}
         </Link>
+    ) : null;
+
+/** What the row of one of a token's other accounts says: how much, and where it is. */
+const Other = ({ row }: { row: AccountRow }) => {
+    const [figure] = figureOf(row.shown.amount, row.token_name);
+    return (
+        <div className="text-muted-foreground text-xs">
+            <span className="tabular-nums">{figure}</span>{" "}
+            {row.keeper ? (
+                <Said text={row.group} names={row.shown.names} />
+            ) : (
+                row.shown.what
+            )}
+        </div>
     );
 };
 
 /**
  * One row per token: its mark, what it is called, the balance, and on the
  * row anything of the user's that is not in the balance (what waits, what
- * is held). A row opens the token.
+ * is kept elsewhere). A row opens the token.
  */
 export const TokenList = ({
-    wallet,
-    user,
+    home,
     rows,
+    waiting,
     selected,
     brief,
 }: {
-    wallet: Wallet;
-    user: string;
-    rows: Row[];
+    home: Home;
+    rows: TokenRow[];
+    /** The tokens of which a transfer waits for the user: their rows are marked. */
+    waiting?: ReadonlySet<number>;
     /** The token whose screen is open beside the list, if any. */
     selected?: number;
     /** Beside a pane that already says how to get some: only that there are none. */
@@ -152,80 +110,80 @@ export const TokenList = ({
     rows.length === 0 ? (
         brief ? (
             <p className="text-muted-foreground px-3.5 py-2 text-sm">
-                You have no tokens yet
+                {home.empty}
             </p>
         ) : (
             <div className="px-6 py-8 text-center">
-                <p className="font-medium">You have no tokens yet</p>
+                <p className="font-medium">{home.empty}</p>
                 <p className="text-muted-foreground mx-auto mt-1 max-w-sm text-sm">
                     To receive some, give the sender your account name,{" "}
-                    <span className="font-mono">{user}</span>, or send them a
-                    request.
+                    <span className="font-mono">{home.user}</span>, or send them
+                    a request.
                 </p>
             </div>
         )
     ) : (
         <ul>
-            {rows.map((row) => (
-                <li key={row.tokenId}>
-                    <Link
-                        to={`/token/${row.tokenId}`}
-                        data-testid="token-row"
-                        data-token={row.tokenId}
-                        aria-current={
-                            row.tokenId === selected ? "true" : undefined
-                        }
-                        className={cn(
-                            "hover:bg-muted/60 flex items-center gap-3 rounded-2xl px-3.5 py-2.5",
-                            row.tokenId === selected && "bg-muted",
-                        )}
-                    >
-                        <TokenIcon
-                            tokenId={row.tokenId}
-                            iconHash={tokenOf(wallet, row.tokenId)?.iconHash}
-                            className="size-10 text-[15px]"
-                        />
-                        <div className="min-w-0 flex-1">
-                            <div className="font-semibold">
-                                <span data-testid="token-name">
-                                    {tokenName(row.tokenId)}
-                                </span>
-                                {row.waiting && (
-                                    <span
-                                        aria-hidden
-                                        className="ml-1.5 inline-block size-2 rounded-full bg-amber-400"
-                                    />
+            {rows.map(({ balance, others }) => {
+                const { token, shown } = balance;
+                const [figure] = figureOf(shown.amount, balance.token_name);
+                return (
+                    <li key={token.id}>
+                        <Link
+                            to={`/token/${token.id}`}
+                            data-testid="token-row"
+                            data-token={token.id}
+                            aria-current={
+                                token.id === selected ? "true" : undefined
+                            }
+                            className={cn(
+                                "hover:bg-muted/60 flex items-center gap-3 rounded-2xl px-3.5 py-2.5",
+                                token.id === selected && "bg-muted",
+                            )}
+                        >
+                            <TokenIcon
+                                tokenId={token.id}
+                                symbol={token.symbol}
+                                iconHash={token.icon_hash}
+                                className="size-10 text-[15px]"
+                            />
+                            <div className="min-w-0 flex-1">
+                                <div className="font-semibold">
+                                    <span data-testid="token-name">
+                                        {shown.what}
+                                    </span>
+                                    {waiting?.has(token.id) && (
+                                        <span
+                                            aria-hidden
+                                            className="ml-1.5 inline-block size-2 rounded-full bg-amber-400"
+                                        />
+                                    )}
+                                </div>
+                                {token.symbol && (
+                                    <div className="text-muted-foreground text-xs">
+                                        Token #{token.id}
+                                    </div>
                                 )}
                             </div>
-                            {tokenOf(wallet, row.tokenId)?.symbol && (
-                                <div className="text-muted-foreground text-xs">
-                                    Token #{row.tokenId}
+                            <div className="text-right">
+                                <div
+                                    className="font-semibold tabular-nums"
+                                    data-testid="token-amount"
+                                >
+                                    {figure}
                                 </div>
-                            )}
-                        </div>
-                        <div className="text-right">
-                            <div
-                                className="font-semibold tabular-nums"
-                                data-testid="token-amount"
-                            >
-                                {formatAmount(row.amount)}
+                                {shown.status && (
+                                    <div className="text-muted-foreground text-xs tabular-nums">
+                                        {shown.status}
+                                    </div>
+                                )}
+                                {others.map((row) => (
+                                    <Other key={row.route} row={row} />
+                                ))}
                             </div>
-                            {row.waiting && (
-                                <div className="text-muted-foreground text-xs tabular-nums">
-                                    +{formatAmount(row.waiting)} waiting
-                                </div>
-                            )}
-                            {row.held && (
-                                <div className="text-muted-foreground text-xs tabular-nums">
-                                    {formatAmount(row.held.amount)} held
-                                    {row.held.by
-                                        ? ` by ${row.held.by}`
-                                        : " for you"}
-                                </div>
-                            )}
-                        </div>
-                    </Link>
-                </li>
-            ))}
+                        </Link>
+                    </li>
+                );
+            })}
         </ul>
     );

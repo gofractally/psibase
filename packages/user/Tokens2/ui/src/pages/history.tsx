@@ -12,7 +12,7 @@ import { useWallet } from "@/hooks/use-wallet";
  * who want the whole feed. What still needs a decision is pinned above it.
  */
 export const History = () => {
-    const { user, wallet } = useWallet();
+    const { user, view, wallet } = useWallet();
     return (
         <div className="flex flex-1 flex-col">
             <div className="px-5 pb-3.5 pt-1.5 lg:px-7 lg:pt-6">
@@ -21,10 +21,10 @@ export const History = () => {
                     Every token, newest first
                 </div>
             </div>
-            <WaitingForYou wallet={wallet} user={user} />
-            <AwaitingAcceptance wallet={wallet} user={user} />
+            <WaitingForYou waiting={view.waiting} wallet={wallet} />
+            <AwaitingAcceptance waiting={view.waiting} />
             <Panel>
-                <ActivityList user={user} wallet={wallet} tokenId={0} />
+                <ActivityList user={user} tokenId={0} />
             </Panel>
         </div>
     );

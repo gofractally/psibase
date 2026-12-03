@@ -16,27 +16,15 @@ export const stateOf = (wallet: Wallet, tokenId: number): TokenState =>
 // The symbols of the tokens this page has been told about. A token is
 // called by its symbol where it has one ("CFE") and by its number where
 // it has not ("Token #3"); a symbol is never all digits, so the two never
-// look alike. Every answer of the plugin that carries token details is
-// noted here, so that a token can be named from its number alone.
+// look alike. Every answer that carries token details is noted here, so
+// that a form or a mark can name a token from its number alone. (Where the
+// page draws one of the client plugin's rows the name is the row's own;
+// this is for the legacy write forms, until they are the plugin's forms.)
 const symbols = new Map<number, string>();
 
 export const noteTokens = (tokens: readonly TokenInfo[]) => {
     for (const token of tokens) symbols.set(token.id, token.symbol);
 };
-
-// The tokens the live wallet mentions. Their symbols are kept current by
-// the wallet's events; the symbol of any other token is only as fresh as
-// the last time it was read.
-let followed = new Set<number>();
-
-/** Notes the tokens of a wallet as it arrives. */
-export const noteWalletTokens = (tokens: readonly TokenInfo[]) => {
-    followed = new Set(tokens.map((token) => token.id));
-    noteTokens(tokens);
-};
-
-/** Whether the live wallet keeps this token's symbol current. */
-export const followsToken = (tokenId: number) => followed.has(tokenId);
 
 /** The token's symbol as this page knows it; empty if it has none. */
 export const tokenSymbol = (tokenId: number) => symbols.get(tokenId) ?? "";

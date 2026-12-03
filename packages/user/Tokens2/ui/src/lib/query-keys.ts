@@ -6,10 +6,9 @@ type QueryKeyGenerator<Prefix extends string = string> = (
 type OptionalUser = string | undefined | null;
 
 const QueryKey = {
-    /** Every history list of a user, whatever the token. */
-    historyOf: (user: OptionalUser) => ["history", user] as const,
-    history: (user: OptionalUser, tokenId: number) =>
-        ["history", user, tokenId] as const,
+    /** A history list as the plugin words it: of one token, or of all (0). */
+    activity: (user: OptionalUser, tokenId: number, fuelUse: boolean) =>
+        ["activity", user, tokenId, fuelUse] as const,
     ownedTokens: (user: OptionalUser) => ["ownedTokens", user] as const,
     token: (tokenId: number | undefined) => ["token", tokenId] as const,
     /** What a symbol would cost to buy now. */

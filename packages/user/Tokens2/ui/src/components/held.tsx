@@ -1,41 +1,31 @@
-import type { Held, Wallet } from "@/lib/schemas";
+import type { AccountRow } from "@/lib/plugin";
 
-import { Link } from "react-router-dom";
+import { siblingUrl } from "@psibase/common-lib";
 
-import { formatAmount, isZero } from "@/lib/decimal";
-import { FIRST_CUSTODIAN_KIND, custodyLink } from "@/lib/request-link";
-import { tokenName } from "@/lib/wallet";
+import { HeldRow } from "@/components/held-row";
+import { isBalance } from "@/components/token-list";
 
 import { tokens2, usePluginFunctionMutation } from "@shared/lib/plugins";
-import { Button } from "@shared/shadcn/ui/button";
 
-// What somebody else holds for the user: a deposit at an exchange, fuel
-// at the resource service. It is the user's, and it is not in the balance
-// they spend from. Some of it they can take back themselves; some only
-// its holder moves.
-
-/** The type the resource service holds fuel in. */
-const FUEL = 2;
-
-/** How to get it back, in one sentence. */
-const way = (held: Held) =>
-    held.withdrawable
-        ? `It is yours, and ${held.custodian} keeps it until you take it back.`
-        : held.kind === FUEL
-          ? `It pays for this account's transactions. Only ${held.custodian} moves it.`
-          : `It is yours, but only ${held.custodian} can move it.`;
+// What is the user's and is not in the balance they spend from: what
+// somebody else keeps for them (a deposit at an exchange, fuel at the
+// resource service) and what they set apart themselves. Each is one of
+// the plugin's account rows, drawn as it says it: the amount, who keeps
+// it, how it comes back, and what can be done.
 
 /**
- * What others hold for the user, of one token or of all. Shown only when
- * there is any.
+ * The user's accounts other than their balances, of one token or of all.
+ * Shown only when there is any.
  */
 export const HeldForYou = ({
-    wallet,
+    accounts,
     tokenId,
 }: {
-    wallet: Wallet;
+    accounts: readonly AccountRow[];
     tokenId?: number;
 }) => {
+    // The write is the legacy plugin's, as before, with what the row's
+    // action carries.
     const withdraw = usePluginFunctionMutation(tokens2.transfer.withdraw, {
         toast: {
             loading: "Withdrawing",
@@ -43,75 +33,39 @@ export const HeldForYou = ({
             error: "Could not withdraw",
         },
     });
-    const rows = wallet.heldForMe.filter(
-        (held) =>
-            !isZero(held.amount) &&
-            (tokenId === undefined || held.tokenId === tokenId),
+    const rows = accounts.filter(
+        (row) =>
+            !isBalance(row) &&
+            (tokenId === undefined || row.token.id === tokenId),
     );
     if (rows.length === 0) return null;
     return (
-        <section
-            className="space-y-2.5 px-3.5 pb-3"
-            data-testid="held-for-you"
-        >
-            {rows.map((held) => (
-                <div
-                    key={`${held.custodian}/${held.kind}/${held.tag}/${held.tokenId}`}
-                    data-testid="held"
-                    className="rounded-2xl border border-dashed px-3.5 py-2.5 text-[13px]"
-                >
-                    <div className="font-semibold">
-                        <span className="tabular-nums">
-                            {formatAmount(held.amount)}
-                        </span>
-                        {tokenId === undefined &&
-                            ` ${tokenName(held.tokenId)}`}{" "}
-                        {held.kind === FUEL ? "of fuel is" : "more is"} held
-                        for you by {held.custodian}.
-                    </div>
-                    <div className="text-muted-foreground">{way(held)}</div>
-                    {held.withdrawable && (
-                        <Button
-                            size="sm"
-                            variant="secondary"
-                            className="mt-2 rounded-xl"
-                            disabled={withdraw.isPending}
-                            onClick={() =>
-                                withdraw.mutate([
-                                    held.tokenId,
-                                    held.custodian,
-                                    held.kind,
-                                    held.tag,
-                                    held.amount,
-                                ])
-                            }
-                        >
-                            Withdraw
-                        </Button>
-                    )}
-                    {/* A custodian's own holding, the one without a tag:
-                        the pages that add to it and take part of it. */}
-                    {held.kind >= FIRST_CUSTODIAN_KIND && held.tag === "" && (
-                        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
-                            <Link
-                                className="underline underline-offset-2"
-                                to={custodyLink("deposit", held)}
-                                data-testid="held-deposit"
-                            >
-                                Deposit more
-                            </Link>
-                            {held.withdrawable && !held.wholeOnly && (
-                                <Link
-                                    className="underline underline-offset-2"
-                                    to={custodyLink("withdraw", held)}
-                                    data-testid="held-withdraw-part"
-                                >
-                                    Withdraw part
-                                </Link>
-                            )}
-                        </div>
-                    )}
-                </div>
+        <section className="space-y-2.5 px-3.5 pb-3" data-testid="held-for-you">
+            {rows.map((row) => (
+                <HeldRow
+                    key={row.route}
+                    row={row}
+                    showToken={tokenId === undefined}
+                    sites={
+                        // A keeper is an app: its name leads to its site.
+                        row.keeper
+                            ? { [row.keeper]: siblingUrl(null, row.keeper) }
+                            : undefined
+                    }
+                    busy={withdraw.isPending}
+                    onWithdraw={
+                        row.keeper
+                            ? ({ draft }) =>
+                                  withdraw.mutate([
+                                      draft.token,
+                                      draft.account,
+                                      Number(draft.type_text),
+                                      draft.tag,
+                                      draft.amount,
+                                  ])
+                            : undefined
+                    }
+                />
             ))}
         </section>
     );
