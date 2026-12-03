@@ -3,6 +3,7 @@
 #include <psibase/dispatch.hpp>
 #include <services/system/Transact.hpp>
 #include <services/user/EventIndex.hpp>
+#include <algorithm>
 #include "SchemaCache.hpp"
 
 using namespace psibase;
@@ -90,6 +91,122 @@ void Events::addCompositeIndex(psibase::EventDb       db,
          return;
    }
    row->indexes.push_back(info);
+   secondary.put(*row);
+   to<EventIndex>().withFlags(CallFlags::runModeCallback).update(db, service, event);
+}
+
+namespace
+{
+   // The type of a column a group may have, and how many bytes its value
+   // has in a key at least
+   std::size_t groupColumnKeySize(const EventColumn& column)
+   {
+      check(!column.optional, "A group's column is not optional: " + column.name);
+      switch (column.kind)
+      {
+         case ColumnKind::integer:
+            return (std::get<psio::schema_types::Int>(column.scalar->value).bits + 7) / 8;
+         case ColumnKind::account:
+            return 8;
+         case ColumnKind::text:
+         case ColumnKind::blob:
+            return 2;
+         default:
+            abortMessage(
+                "A group's column is an integer, an account, a string or bytes: " +
+                column.name);
+      }
+   }
+   bool alike(const EventColumn& lhs, const EventColumn& rhs)
+   {
+      if (lhs.kind != rhs.kind)
+         return false;
+      if (lhs.kind == ColumnKind::integer)
+         return std::get<psio::schema_types::Int>(lhs.scalar->value) ==
+                std::get<psio::schema_types::Int>(rhs.scalar->value);
+      return true;
+   }
+}  // namespace
+
+void Events::addGroupIndex(psibase::EventDb                       db,
+                           psibase::AccountNumber                 service,
+                           psibase::MethodNumber                  event,
+                           std::string                            name,
+                           std::vector<std::vector<std::uint8_t>> members,
+                           std::uint8_t                           second)
+{
+   check(getSender() == service, "Wrong sender");
+   const EventSchema* type = SchemaCache::instance().getSchemaType({}, db, service, event);
+   check(!!type, "Unknown event");
+   const auto& columns = type->columns;
+
+   // The name: what the hidden columns <name>_0, ... are called in SQL
+   check(!name.empty() && name.size() <= ColumnGroup::maxNameSize && name[0] >= 'a' &&
+             name[0] <= 'z' &&
+             std::ranges::all_of(name,
+                                 [](char c)
+                                 {
+                                    return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                                           c == '_';
+                                 }),
+         "A group's name is a lower-case letter and then letters, digits and _, at most 32 "
+         "characters");
+   check(name != "any_account", "any_account is not a group's name");
+   for (const auto& column : columns)
+      check(!column.name.starts_with(name + "_"),
+            "The event has a column named as the group's would be: " + column.name);
+
+   check(!members.empty() && members.size() <= ColumnGroup::maxMembers,
+         "A group has from 1 to 4 members");
+   const auto k = members[0].size();
+   check(k >= 1 && k <= ColumnGroup::maxComponents, "A group's member is from 1 to 6 columns");
+   check(second < columns.size(), "Unknown column");
+   std::size_t keySize = groupColumnKeySize(columns[second]);
+   for (std::size_t m = 0; m < members.size(); ++m)
+   {
+      const auto& member = members[m];
+      check(member.size() == k, "A group's members are of one length");
+      for (std::size_t i = 0; i < k; ++i)
+      {
+         check(member[i] < columns.size(), "Unknown column");
+         check(member[i] != second, "A group's second column is in none of its members");
+         check(std::ranges::count(member, member[i]) == 1, "A member with a column twice");
+         const auto size = groupColumnKeySize(columns[member[i]]);
+         if (m == 0)
+            keySize += size;
+         check(alike(columns[member[i]], columns[members[0][i]]),
+               "A group's members are alike in type, column by column: " +
+                   columns[member[i]].name + " and " + columns[members[0][i]].name);
+      }
+      check(std::ranges::count(members, member) == 1, "A group with a member twice");
+   }
+   check(keySize <= ColumnGroup::maxKeySize,
+         "The values of a group's member and its second column are at most 88 bytes in a key");
+
+   auto secondary = EventConfig{}.open<SecondaryIndexTable>();
+   auto row       = secondary.getIndex<0>().get(std::tuple(db, service, event));
+   if (!row)
+      row = SecondaryIndexRecord{db, service, event, std::vector{SecondaryIndexInfo{}}};
+   std::size_t slot = 0;
+   for (const auto& group : row->groups)
+   {
+      if (group.name == name)
+      {
+         // Declared once
+         check(group.members == members && group.second == second,
+               "The group is declared, with other columns: " + name);
+         return;
+      }
+      slot += group.members.size();
+   }
+   check(slot + members.size() <= SecondaryIndexInfo::maxTupleSlots,
+         "The groups of an event have at most 15 members in all");
+   for (std::size_t m = 0; m < members.size(); ++m)
+      row->indexes.push_back(SecondaryIndexInfo::tuple(static_cast<std::uint8_t>(slot + m)));
+   row->groups.push_back(ColumnGroup{.name      = std::move(name),
+                                     .second    = second,
+                                     .members   = std::move(members),
+                                     .firstSlot = static_cast<std::uint8_t>(slot)});
    secondary.put(*row);
    to<EventIndex>().withFlags(CallFlags::runModeCallback).update(db, service, event);
 }

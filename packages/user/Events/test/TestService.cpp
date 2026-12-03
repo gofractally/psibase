@@ -50,4 +50,29 @@ void TestService::fillLedger(std::uint32_t first, std::uint32_t count)
                               row.to_kind, row.tag, row.amount, row.memo);
    }
 }
+
+void TestService::fillEscrow(std::uint32_t first, std::uint32_t count)
+{
+   for (std::uint32_t i = first; i != first + count; ++i)
+   {
+      auto row = escrowRow(i);
+      emit().history().escrow(row.token_id, row.kind, row.a, row.b, row.c, row.d, row.from_kind,
+                              row.to_kind, row.from_tag, row.to_tag, row.amount, row.memo);
+   }
+}
+
+void TestService::sendEscrow(std::uint32_t          token_id,
+                             psibase::AccountNumber a,
+                             psibase::AccountNumber b,
+                             psibase::AccountNumber c,
+                             psibase::AccountNumber d,
+                             std::uint8_t           from_kind,
+                             std::uint8_t           to_kind,
+                             std::string            from_tag,
+                             std::string            to_tag,
+                             std::string            memo)
+{
+   emit().history().escrow(token_id, 0, a, b, c, d, from_kind, to_kind, from_tag, to_tag, 0, memo);
+}
+
 PSIBASE_DISPATCH(TestService)

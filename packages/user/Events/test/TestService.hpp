@@ -118,6 +118,115 @@ struct TestService : psibase::Service
       return row;
    }
 
+   // Rows [first, first + count) of the escrow table (escrowRow)
+   void fillEscrow(std::uint32_t first, std::uint32_t count);
+   // One row of the escrow table
+   void sendEscrow(std::uint32_t          token_id,
+                   psibase::AccountNumber a,
+                   psibase::AccountNumber b,
+                   psibase::AccountNumber c,
+                   psibase::AccountNumber d,
+                   std::uint8_t           from_kind,
+                   std::uint8_t           to_kind,
+                   std::string            from_tag,
+                   std::string            to_tag,
+                   std::string            memo);
+
+   // A table with exactly the columns of tokens2's `activity`: the address
+   // funds left is (a, b, from_kind, from_tag), the address they are at
+   // now (c, d, to_kind, to_tag). One escrow address, `escrowAddress`, is
+   // in rows on the from side, on the to side and on both; other rows
+   // have addresses that differ from it in one of its four parts, or have
+   // it in another token; most rows have nothing to do with it.
+   struct EscrowRow
+   {
+      std::uint32_t          token_id;
+      std::uint8_t           kind;
+      psibase::AccountNumber a, b, c, d;
+      std::uint8_t           from_kind;
+      std::uint8_t           to_kind;
+      std::string            from_tag;
+      std::string            to_tag;
+      std::uint64_t          amount;
+      std::string            memo;
+   };
+   struct Address
+   {
+      psibase::AccountNumber trustee, beneficiary;
+      std::uint8_t           kind;
+      std::string            tag;
+      friend bool            operator==(const Address&, const Address&) = default;
+   };
+   static constexpr const char* escrowTag = "00112233445566778899aabbccddeeff";
+   static Address               escrowAddress()
+   {
+      return {psibase::AccountNumber{"bank"}, psibase::AccountNumber{"alice"}, 1, escrowTag};
+   }
+   // The addresses that have three of its four parts (j: which differs)
+   static Address nearAddress(std::uint32_t j)
+   {
+      auto result = escrowAddress();
+      switch (j % 4)
+      {
+         case 0: result.trustee = psibase::AccountNumber{"bank2"}; break;
+         case 1: result.beneficiary = psibase::AccountNumber{"bob"}; break;
+         case 2: result.kind = 2; break;
+         case 3: result.tag = "00112233445566778899aabbccddeefe"; break;
+      }
+      return result;
+   }
+   static constexpr std::uint32_t escrowRows = 12000;
+   static EscrowRow               escrowRow(std::uint32_t i)
+   {
+      using psibase::AccountNumber;
+      const Address own{AccountNumber{"u" + std::to_string(i % 50)},
+                        AccountNumber{"u" + std::to_string(i % 50)}, 0, ""};
+      const Address fees{AccountNumber{"fees"}, AccountNumber{"fees"}, 0, ""};
+      Address       from = own, to = fees;
+      std::uint32_t token = 1;
+      switch (i % 11)
+      {
+         case 1:  // out of the escrow
+            from = escrowAddress();
+            to   = own;
+            break;
+         case 2:  // into it
+            to = escrowAddress();
+            break;
+         case 3:  // within it (both sides), every other time
+            if (i % 2)
+               from = to = escrowAddress();
+            break;
+         case 4:  // addresses that are nearly it
+            from = nearAddress(i / 11);
+            to   = nearAddress(i / 11 + 1);
+            break;
+         case 5:  // it, in another token
+            from  = escrowAddress();
+            token = 2;
+            break;
+         case 6:  // the address with no tag, every 20th time
+            if ((i / 11) % 20 == 0)
+            {
+               to     = escrowAddress();
+               to.tag = "";
+            }
+            break;
+      }
+      return {.token_id  = token,
+              .kind      = 0,
+              .a         = from.trustee,
+              .b         = from.beneficiary,
+              .c         = to.trustee,
+              .d         = to.beneficiary,
+              .from_kind = from.kind,
+              .to_kind   = to.kind,
+              .from_tag  = from.tag,
+              .to_tag    = to.tag,
+              .amount    = i,
+              .memo      = std::to_string(i)};
+   }
+
    struct Events
    {
       struct History
@@ -146,6 +255,18 @@ struct TestService : psibase::Service
                      std::string            tag,
                      std::uint64_t          amount,
                      std::string            memo);
+         void escrow(std::uint32_t          token_id,
+                     std::uint8_t           kind,
+                     psibase::AccountNumber a,
+                     psibase::AccountNumber b,
+                     psibase::AccountNumber c,
+                     psibase::AccountNumber d,
+                     std::uint8_t           from_kind,
+                     std::uint8_t           to_kind,
+                     std::string            from_tag,
+                     std::string            to_tag,
+                     std::uint64_t          amount,
+                     std::string            memo);
       };
    };
 };
@@ -157,7 +278,9 @@ PSIO_REFLECT(TestService,
              method(sendAccount, a),
              method(sendTime, t),
              method(fillActivity, first, count),
-             method(fillLedger, first, count))
+             method(fillLedger, first, count),
+             method(fillEscrow, first, count),
+             method(sendEscrow, token_id, a, b, c, d, from_kind, to_kind, from_tag, to_tag, memo))
 
 PSIBASE_REFLECT_HISTORY_EVENTS(TestService,
                                method(testEvent, i, d, v, s),
@@ -177,6 +300,19 @@ PSIBASE_REFLECT_HISTORY_EVENTS(TestService,
                                       from_kind,
                                       to_kind,
                                       tag,
+                                      amount,
+                                      memo),
+                               method(escrow,
+                                      token_id,
+                                      kind,
+                                      a,
+                                      b,
+                                      c,
+                                      d,
+                                      from_kind,
+                                      to_kind,
+                                      from_tag,
+                                      to_tag,
                                       amount,
                                       memo));
 
