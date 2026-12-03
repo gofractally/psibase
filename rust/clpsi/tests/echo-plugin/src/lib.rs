@@ -88,6 +88,11 @@ interface! {
         /// "no such method" (`Error::is_unknown_method`), which is what a
         /// plugin falls back on, and its words.
         fn ask_newer_host() -> (bool, String);
+        /// Asks ANOTHER app's plugin (`to`) for a list of its own
+        /// (`method`, whose one argument is a page), as an app that has
+        /// no business reading it would: whether it was answered, and the
+        /// other plugin's words if it was not.
+        fn peek(to: String, method: String) -> (bool, String);
     }
 }
 
@@ -218,6 +223,12 @@ impl ApiHandler for Echo {
         match Remote::to("host").call_raw("a_service_of_a_newer_host", Vec::new()).await {
             Ok(_) => Ok((false, "the host answered".to_string())),
             Err(error) => Ok((error.is_unknown_method(), error.message().to_string())),
+        }
+    }
+    async fn peek(&self, to: String, method: String) -> Result<(bool, String)> {
+        match Remote::to(&to).call_raw(&method, psio::to_pssz(&(pcp::Page::first(10),))).await {
+            Ok(bytes) => Ok((true, format!("answered {} bytes", bytes.len()))),
+            Err(error) => Ok((false, error.message().to_string())),
         }
     }
     async fn shout(&self, text: String, times: u32) -> Result<()> {

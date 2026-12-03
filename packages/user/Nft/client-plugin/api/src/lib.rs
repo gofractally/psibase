@@ -29,7 +29,9 @@ interface! {
     pub trait Api = "nft" {
         fn login(user: String, service: String, chain: String);
 
-        /// The NFTs on offer to the signed-in user, or by them.
+        /// The NFTs on offer to the signed-in user, or by them. The
+        /// user's alone: answered to this app's own view; any other
+        /// caller is refused.
         fn offers(page: Page) -> Connection<Offer>;
 
         // ---- into a transaction handed over by another plugin ----
