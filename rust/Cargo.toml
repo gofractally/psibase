@@ -14,18 +14,6 @@ members = [
     "psibase_vault",
     "clpsi",
     "psibase_service",
-    "psinode-admission",
-    "psinode-difftest",
-    "psinode-config",
-    # The node itself (rust/psinode) is a member of the node workspace; what it
-    # reads before it starts is this crate, which needs no engine.
-    "psinode-options",
-    # psinode-native is a member of the node workspace (rust/psinode-vm):
-    # it depends on the node's wasmtime, which this workspace's lock file
-    # cannot hold (rust/psinode-native/NOTES.md, "Workspaces").
-    "psinode-net",
-    "psinode-prover",
-    "psinode-storage",
     "reserved-names",
     # must be present for `caro hakari` to find the workspace-hack
     "rust-workspace-hack",
@@ -40,8 +28,8 @@ members = [
     "test_subjective",
 ]
 
-# Members of the node workspace, whose root is psinode-vm/Cargo.toml.
-exclude = ["psinode-vm", "psinode-native", "psinode-replay", "psinode", "psinode-http", "psitest"]
+# The Rust node is a workspace of its own, with its own lock file.
+exclude = ["node"]
 
 default-members = [
     "burst-transfer",
@@ -56,7 +44,6 @@ default-members = [
     "psibase_broker",
     "psibase_vault",
     "clpsi",
-    "psinode-admission",
     "reserved-names",
 ]
 

@@ -43,12 +43,14 @@ def main():
     print('C++   psizam   %s' % cpp_psizam)
 
     # psitri: the revision the Rust crate asks for, and what each lock file resolved it to
-    manifest = src / 'rust' / 'psinode-storage' / 'Cargo.toml'
+    manifest = src / 'rust' / 'node' / 'psinode-storage' / 'Cargo.toml'
     asked = one(r'psitri\s*=\s*\{[^}]*rev\s*=\s*"([0-9a-f]+)"', manifest, 'psitri rev')
     print('Rust  psitri   %s  (%s)' % (asked, manifest.relative_to(src)))
     if not cpp_psitri.startswith(asked):
         problems.append('psitri: C++ pins %s, %s asks for %s' % (cpp_psitri, manifest.relative_to(src), asked))
-    for lock in [src / 'rust' / 'Cargo.lock', src / 'rust' / 'psinode-vm' / 'Cargo.lock']:
+    # The node workspace is rust/node; the SDK workspace (rust/) has no psitri.
+    node_lock = src / 'rust' / 'node' / 'Cargo.lock'
+    for lock in [node_lock]:
         got = set(re.findall(r'gofractally/psitri\.git\?[^#"]*#([0-9a-f]{40})', lock.read_text()))
         print('Rust  psitri   %s  (%s)' % (' '.join(sorted(got)) or 'none', lock.relative_to(src)))
         if got != {cpp_psitri}:
@@ -61,12 +63,12 @@ def main():
     engine = r'(?m)^wasmtime\s*=\s*\{[^}]*rev\s*=\s*"([0-9a-f]{40})"'
     cpp_wasmtime = one(engine, shim, 'wasmtime rev')
     print('C++   wasmtime %s  (psizam wasmtime/shim/Cargo.toml)' % cpp_wasmtime)
-    for manifest in [src / 'rust' / 'psinode-vm' / 'Cargo.toml', src / 'rust' / 'psitest' / 'Cargo.toml']:
+    for manifest in [src / 'rust' / 'node' / 'psinode-vm' / 'Cargo.toml', src / 'rust' / 'node' / 'psitest' / 'Cargo.toml']:
         got = one(engine, manifest, 'wasmtime rev')
         print('Rust  wasmtime %s  (%s)' % (got, manifest.relative_to(src)))
         if got != cpp_wasmtime:
             problems.append('wasmtime: psizam\'s shim pins %s, %s pins %s' % (cpp_wasmtime, manifest.relative_to(src), got))
-    lock = src / 'rust' / 'psinode-vm' / 'Cargo.lock'
+    lock = node_lock
     got = set(re.findall(r'gofractally/wasmtime\?[^#"]*#([0-9a-f]{40})', lock.read_text()))
     print('Rust  wasmtime %s  (%s)' % (' '.join(sorted(got)) or 'none', lock.relative_to(src)))
     if got != {cpp_wasmtime}:

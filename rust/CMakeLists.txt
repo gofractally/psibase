@@ -66,8 +66,8 @@ if(NPROC)
 endif()
 
 # ---------------------------------------------------------------------------
-# The Rust node (rust/psinode*, rust/psitest) against the C++ build of this
-# commit: `ctest -L rust-node`. rust/psinode/NOTES.md, section "CI", says
+# The Rust node (the workspace rust/node) against the C++ build of this
+# commit: `ctest -L rust-node`. rust/node/psinode/NOTES.md, section "CI", says
 # what each variable is and how to run the same commands by hand.
 #
 # The tests run with PSINODE_REQUIRE=1: a test that would pass without an
@@ -77,18 +77,17 @@ endif()
 # removes that directory when the tests that need it have run.
 #
 # Cargo writes only below the build directory: rust-node-target for the
-# node crates that are members of rust/, rust-node-vm-target for the node
-# workspace (rust/psinode-vm), and a target directory of its own for the
+# node workspace (rust/node), and a target directory of its own for the
 # state-dump tool, in the fixtures directory.
 find_package(Python COMPONENTS Interpreter)
 
 set(rust_node_fixtures ${CMAKE_BINARY_DIR}/rust-node-fixtures)
 set(rust_node_target ${CMAKE_CURRENT_BINARY_DIR}/rust-node-target)
-set(rust_node_vm_target ${CMAKE_CURRENT_BINARY_DIR}/rust-node-vm-target)
-set(rust_node_tools ${rust_node_vm_target}/release)
-set(rust_node_vm_manifest ${CMAKE_CURRENT_SOURCE_DIR}/psinode-vm/Cargo.toml)
+set(rust_node_tools ${rust_node_target}/release)
+set(rust_node_dir ${CMAKE_CURRENT_SOURCE_DIR}/node)
+set(rust_node_manifest ${rust_node_dir}/Cargo.toml)
 set(rust_node_state_dump ${rust_node_fixtures}/state-dump-target/wasm32-wasip1/release/state-dump.wasm)
-set(rust_node_ci ${Python_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/psinode/ci/rust_node_ci.py)
+set(rust_node_ci ${Python_EXECUTABLE} ${rust_node_dir}/psinode/ci/rust_node_ci.py)
 set(rust_node_ci_inputs --build ${CMAKE_BINARY_DIR} --fixtures ${rust_node_fixtures} --tools ${rust_node_tools} --state-dump ${rust_node_state_dump})
 
 # What every test of the node is told. PSINODE_CPP_BUILD is the one name of
@@ -120,25 +119,24 @@ endif()
 # psinode-rs, psinode-rs-load-snapshot, psinode-replay and psitest-rs.
 add_test(
     NAME rust-node-build-node
-    COMMAND cargo build -r --locked --manifest-path ${rust_node_vm_manifest} --target-dir ${rust_node_vm_target} -p psinode -p psinode-replay -p psitest
+    COMMAND cargo build -r --locked --manifest-path ${rust_node_manifest} --target-dir ${rust_node_target} -p psinode -p psinode-replay -p psitest
 )
 # p2p-tap, ws-relay, snapshot-file and p2p-dump, beside them. A command of
-# its own: cargo cannot select a member of the workspace and a path
-# dependency of it together.
+# its own: --bins leaves out what the first command does not need.
 add_test(
     NAME rust-node-build-difftest-tools
-    COMMAND cargo build -r --locked --manifest-path ${rust_node_vm_manifest} --target-dir ${rust_node_vm_target} -p psinode-difftest --bins
+    COMMAND cargo build -r --locked --manifest-path ${rust_node_manifest} --target-dir ${rust_node_target} -p psinode-difftest --bins
 )
 set_tests_properties(rust-node-build-node rust-node-build-difftest-tools PROPERTIES
     FIXTURES_SETUP rust-node-tools
-    RESOURCE_LOCK rust-node-vm-target
+    RESOURCE_LOCK rust-node-target
     LABELS rust-node
     TIMEOUT 7200
 )
 # state-dump.wasm, which the C++ psitest runs to dump a node's databases.
 add_test(
     NAME rust-node-build-state-dump
-    COMMAND cargo build --release --locked --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/psinode-difftest/state-dump/Cargo.toml --target wasm32-wasip1 --target-dir ${rust_node_fixtures}/state-dump-target
+    COMMAND cargo build --release --locked --manifest-path ${rust_node_dir}/psinode-difftest/state-dump/Cargo.toml --target wasm32-wasip1 --target-dir ${rust_node_fixtures}/state-dump-target
 )
 set_tests_properties(rust-node-build-state-dump PROPERTIES
     FIXTURES_SETUP rust-node-state-dump
@@ -198,7 +196,7 @@ endif()
 add_test(
     NAME rust-node-build-admission-reference
     COMMAND ${CMAKE_COMMAND} -E env PSINODE_CPP_BUILD=${CMAKE_BINARY_DIR} OUT=${rust_node_fixtures}/admission-reference ${rust_node_reference_cxx}
-            bash ${CMAKE_CURRENT_SOURCE_DIR}/psinode-admission/cpp-reference/build.sh
+            bash ${rust_node_dir}/psinode-admission/cpp-reference/build.sh
 )
 set_tests_properties(rust-node-build-admission-reference PROPERTIES
     FIXTURES_SETUP rust-node-admission-reference
@@ -208,7 +206,7 @@ set_tests_properties(rust-node-build-admission-reference PROPERTIES
 add_test(
     NAME rust-node-build-vm-reference
     COMMAND ${CMAKE_COMMAND} -E env PSINODE_CPP_BUILD=${CMAKE_BINARY_DIR} OUT=${rust_node_fixtures}/vm-reference ${rust_node_reference_cxx}
-            bash ${CMAKE_CURRENT_SOURCE_DIR}/psinode-vm/cpp-reference/build.sh
+            bash ${rust_node_dir}/psinode-vm/cpp-reference/build.sh
 )
 set_tests_properties(rust-node-build-vm-reference PROPERTIES
     FIXTURES_SETUP rust-node-vm-reference
@@ -233,30 +231,16 @@ set_tests_properties(rust-node-fixtures-clean PROPERTIES
 
 # ---- the tests -------------------------------------------------------------
 
-# The node crates that are members of rust/.
+# Every crate of the node workspace.
 add_test(
     NAME rust-node-crates
     COMMAND ${CMAKE_COMMAND} -E env ${rust_node_env} ${rust_node_softhsm_env}
-            cargo test -r --locked --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${rust_node_target}
-            -p psinode-options -p psinode-config -p psinode-prover -p psinode-net -p psinode-storage -p psinode-difftest -p psinode-admission
+            cargo test -r --locked --manifest-path ${rust_node_manifest} --target-dir ${rust_node_target} --workspace
             ${rust_node_softhsm_features}
 )
 set_tests_properties(rust-node-crates PROPERTIES
-    FIXTURES_REQUIRED "rust-node-capture"
-    RESOURCE_LOCK rust-node-target
-    LABELS rust-node
-    TIMEOUT 7200
-)
-# The node workspace: psinode-vm, psinode-native, psinode-replay, psinode,
-# psinode-http and psitest.
-add_test(
-    NAME rust-node-vm-crates
-    COMMAND ${CMAKE_COMMAND} -E env ${rust_node_env}
-            cargo test -r --locked --manifest-path ${rust_node_vm_manifest} --target-dir ${rust_node_vm_target} --workspace
-)
-set_tests_properties(rust-node-vm-crates PROPERTIES
     FIXTURES_REQUIRED "rust-node-capture;rust-node-state-dump"
-    RESOURCE_LOCK rust-node-vm-target
+    RESOURCE_LOCK rust-node-target
     LABELS rust-node
     TIMEOUT 10800
 )
@@ -266,7 +250,7 @@ set_tests_properties(rust-node-vm-crates PROPERTIES
 add_test(
     NAME rust-node-admission-live
     COMMAND ${CMAKE_COMMAND} -E env ${rust_node_env} PSINODE_ADMISSION_REFERENCE=${rust_node_fixtures}/admission-reference/admission-reference
-            cargo test -r --locked --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${rust_node_target}
+            cargo test -r --locked --manifest-path ${rust_node_manifest} --target-dir ${rust_node_target}
             -p psinode-admission --test differential -- --ignored live_
 )
 set_tests_properties(rust-node-admission-live PROPERTIES
@@ -280,22 +264,22 @@ set_tests_properties(rust-node-admission-live PROPERTIES
 add_test(
     NAME rust-node-vm-live
     COMMAND ${CMAKE_COMMAND} -E env ${rust_node_env} PSINODE_VM_REFERENCE=${rust_node_fixtures}/vm-reference/vm-reference
-            cargo test -r --locked --manifest-path ${rust_node_vm_manifest} --target-dir ${rust_node_vm_target}
+            cargo test -r --locked --manifest-path ${rust_node_manifest} --target-dir ${rust_node_target}
             -p psinode-vm --test differential -- --ignored live_reference
 )
 set_tests_properties(rust-node-vm-live PROPERTIES
     FIXTURES_REQUIRED "rust-node-vm-reference"
-    RESOURCE_LOCK rust-node-vm-target
+    RESOURCE_LOCK rust-node-target
     LABELS rust-node
     TIMEOUT 7200
 )
 
 # psitest-rs against the C++ psitest: every *-test.wasm of the build under
-# both, case by case (rust/psitest/NOTES.md). The reports stay in
+# both, case by case (rust/node/psitest/NOTES.md). The reports stay in
 # ${CMAKE_BINARY_DIR}/rust-node-psitest-compare.
 add_test(
     NAME rust-node-psitest-compare
-    COMMAND ${Python_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/psitest/compare.py --build ${CMAKE_BINARY_DIR}
+    COMMAND ${Python_EXECUTABLE} ${rust_node_dir}/psitest/compare.py --build ${CMAKE_BINARY_DIR}
             --rs ${rust_node_tools}/psitest-rs --out ${CMAKE_BINARY_DIR}/rust-node-psitest-compare --time-limit 1200
 )
 set_tests_properties(rust-node-psitest-compare PROPERTIES

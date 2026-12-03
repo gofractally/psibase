@@ -13,11 +13,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "adb"
-version = "0.1.0"
-source = "git+https://github.com/gofractally/psitri.git?rev=7259faf8#7259faf861ca09ac3bfafba820340a7f21d711c7"
-
-[[package]]
 name = "addcheckinit"
 version = "0.29.0"
 dependencies = [
@@ -2722,7 +2717,6 @@ dependencies = [
  "cfg-if 1.0.0",
  "ecdsa",
  "elliptic-curve",
- "once_cell",
  "sha2",
 ]
 
@@ -3390,7 +3384,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8ed6a7761f76e3b9f92dfb0a60a6a6477c61024b775147ff0973a02653abaf2"
 dependencies = [
  "digest",
- "hmac",
 ]
 
 [[package]]
@@ -3965,90 +3958,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "psinode-admission"
-version = "0.29.0"
-dependencies = [
- "wasmparser 0.263.0",
-]
-
-[[package]]
-name = "psinode-config"
-version = "0.29.0"
-dependencies = [
- "flate2",
- "libc",
- "psibase",
- "psio",
- "serde_json",
-]
-
-[[package]]
-name = "psinode-difftest"
-version = "0.29.0"
-dependencies = [
- "anyhow",
- "flate2",
- "psibase",
- "psinode-net",
- "psio",
- "secp256k1",
- "tungstenite",
-]
-
-[[package]]
-name = "psinode-net"
-version = "0.29.0"
-dependencies = [
- "futures-util",
- "httparse",
- "log",
- "psibase",
- "psio",
- "rand 0.9.2",
- "tempfile",
- "tokio",
- "tokio-tungstenite",
-]
-
-[[package]]
-name = "psinode-options"
-version = "0.29.0"
-dependencies = [
- "libc",
- "psibase",
- "psinode-config",
- "psinode-prover",
- "psio",
- "serde_json",
-]
-
-[[package]]
-name = "psinode-prover"
-version = "0.29.0"
-dependencies = [
- "aes-gcm",
- "cryptoki",
- "flate2",
- "k256",
- "p256",
- "psibase",
- "psinode-difftest",
- "psinode-net",
- "psio",
- "rand_core 0.6.4",
- "scrypt",
- "serde_json",
- "sha2",
-]
-
-[[package]]
-name = "psinode-storage"
-version = "0.29.0"
-dependencies = [
- "psitri",
-]
-
-[[package]]
 name = "psio"
 version = "0.1.0"
 dependencies = [
@@ -4068,16 +3977,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 1.0.109",
-]
-
-[[package]]
-name = "psitri"
-version = "0.1.0"
-source = "git+https://github.com/gofractally/psitri.git?rev=7259faf8#7259faf861ca09ac3bfafba820340a7f21d711c7"
-dependencies = [
- "adb",
- "sal",
- "sal_art_ref",
 ]
 
 [[package]]
@@ -4611,32 +4510,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sal"
-version = "0.1.0"
-source = "git+https://github.com/gofractally/psitri.git?rev=7259faf8#7259faf861ca09ac3bfafba820340a7f21d711c7"
-dependencies = [
- "libc",
- "xxhash-rust",
-]
-
-[[package]]
-name = "sal_art_ref"
-version = "0.1.0"
-source = "git+https://github.com/gofractally/psitri.git?rev=7259faf8#7259faf861ca09ac3bfafba820340a7f21d711c7"
-dependencies = [
- "sal",
-]
-
-[[package]]
-name = "salsa20"
-version = "0.10.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "97a22f5af31f73a954c10289c93e8a50cc23d971e80ee446f1f6f7137a088213"
-dependencies = [
- "cipher",
-]
-
-[[package]]
 name = "same-file"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4703,17 +4576,6 @@ name = "scratch"
 version = "1.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a3cf7c11c38cb994f3d40e8a8cde3bbd1f72a435e4c49e85d6553d8312306152"
-
-[[package]]
-name = "scrypt"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0516a385866c09368f0b5bcd1caff3366aace790fcd46e2bb032697bb172fd1f"
-dependencies = [
- "pbkdf2",
- "salsa20",
- "sha2",
-]
 
 [[package]]
 name = "seahash"
@@ -6203,16 +6065,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wasmparser"
-version = "0.263.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4f5fa0a054ae153606df820eb0a84213e28cda41bbe04ba2628e71b6ba100fcb"
-dependencies = [
- "bitflags 2.11.0",
- "indexmap",
-]
-
-[[package]]
 name = "wasmprinter"
 version = "0.201.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7013,12 +6865,6 @@ name = "writeable"
 version = "0.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e9df38ee2d2c3c5948ea468a8406ff0db0b29ae1ffde1bcf20ef305bcc95c51"
-
-[[package]]
-name = "xxhash-rust"
-version = "0.8.21"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "40de123dbb523ebcc00d61ec01840ad192578afc378d859f3429caa38308fad5"
 
 [[package]]
 name = "yoke"
