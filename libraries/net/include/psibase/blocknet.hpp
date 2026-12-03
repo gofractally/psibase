@@ -712,26 +712,53 @@ namespace psibase::net
              << " prepared=" << loggers::to_string(record.bestPrepared.id);
       }
 
+      // Whether `self` is a producer, or about to be one, as of the head
+      // block or as of the last irreversible block.
+      bool is_producer_of_chain()
+      {
+         auto in = [&](const BlockHeaderState* state)
+         {
+            return state && ((state->producers && state->producers->isProducer(self)) ||
+                             (state->nextProducers && state->nextProducers->isProducer(self)));
+         };
+         return in(chain().get_head_state()) ||
+                in(chain().get_state(chain().get_block_id(chain().commit_index())));
+      }
+
       // The record of `self` on this chain, now that the file is known to
       // be this chain's.
       //
-      // A producer name without a record on a chain that exists is a node
-      // that ran before records were kept, a node that was given its
-      // producer name after it had synced, or a node whose record was lost
-      // (a restored backup, a deleted file, a record of another chain).
-      // They cannot be told apart, and the third may have signed things it
-      // no longer knows. Nothing makes that safe; what is done is to sign
-      // nothing for _missing_record_wait, so that a vote or a prepare it
-      // gave just before it stopped has been counted or has timed out
-      // before it signs again. Whether such a producer should rather stay
-      // silent until its operator says so is a decision for the operator
-      // of the network (see the notes).
+      // A producer name without a record on a chain that exists:
+      //
+      // - The name is not a producer of the chain, neither at the head nor
+      //   at the last irreversible block (a node that synced, or loaded a
+      //   snapshot, and may be made a producer later). Whatever it signed
+      //   when it was a producer before, if it ever was, it signed as a
+      //   member of a producer set that the chain has irreversibly left;
+      //   as a member of a set to come it has signed nothing. It gets its
+      //   record at once.
+      // - The name is a producer: this is a node that ran before records
+      //   were kept, or a node whose record was lost (a restored backup, a
+      //   deleted file, a record of another chain). They cannot be told
+      //   apart, and the second may have signed things it no longer knows.
+      //   Nothing makes that safe; what is done is to sign nothing for
+      //   _missing_record_wait, so that a vote or a prepare it gave just
+      //   before it stopped has been counted or has timed out before it
+      //   signs again. Whether such a producer should rather stay silent
+      //   until its operator says so is a decision for the operator of the
+      //   network (see the notes).
       void apply_consensus_record()
       {
          _record_applied = true;
          if (auto* record = _consensus_record->find(self))
          {
             restore_record_of_self(*record);
+         }
+         else if (!is_producer_of_chain())
+         {
+            PSIBASE_LOG(logger, info)
+                << "New consensus record for " << self.str() << ": it is not a producer now";
+            save_consensus_record();
          }
          else
          {
