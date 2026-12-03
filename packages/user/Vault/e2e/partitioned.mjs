@@ -149,9 +149,14 @@ const prepare = async (context) => {
                 const framed = request.frame().parentFrame() !== null;
                 const url = new URL(request.url());
                 // (Asked first without following a redirect: a session cookie may be there and no longer be taken.)
-                // (By a request of the script's own, with the browser's cookies and headers: the browser's
-                // own request is then let go as it is, or answered here.)
-                const reply = await context.request.get(request.url(), { maxRedirects: 0, timeout: 15000, headers: request.headers() }).catch(() => undefined);
+                // A browser the node takes for somebody on this host is not sent to the entering page:
+                // nothing to stand in for, and its request is let go as it is. (The node is asked who it
+                // takes the browser for: a session cookie may be there and no longer be taken.)
+                if ((await context.cookies(url.origin)).some((c) => c.name === "__Host-SESSION" && c.value)) {
+                    const who = await context.request.get(`${url.origin}/common/whoami`, { timeout: 10000 }).then((r) => r.json()).catch(() => undefined);
+                    if (who?.account) return route.continue();
+                }
+                const reply = await route.fetch({ maxRedirects: 0, timeout: 15000 }).catch(() => undefined);
                 const to = reply?.headers()["location"] ?? "";
                 // (Anything else is the node's to answer, asked again as the browser asks it.)
                 if (!reply || reply.status() !== 302 || !to.startsWith("/common/enter?")) return route.continue();
