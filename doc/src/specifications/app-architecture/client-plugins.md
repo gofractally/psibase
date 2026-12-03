@@ -244,6 +244,35 @@ kind `out-of-fuel`.
   drawn in a colour no view may use; in a browser, the address bar) says who asked and which
   app the user is now in. *Why saved:* in a browser this is a page navigation, and nothing in
   memory may be assumed to survive it.
+- **In a browser, a request made for another app's page always comes back to that page, with
+  its id.** The user is looking at the asking app's tab, and a page cannot bring another
+  app's page to the front. So there `present`, asked while serving a chain of requests that
+  ANOTHER app's page started (the broker's stamp of the origin is not the plugin's own app),
+  is never a presentation, whether or not a page of the asked app happens to be open: the
+  broker records nothing and holds nothing for it, by any answer of the host or none
+  (`Broker::set_presents_own_only`, which `supervisor.wasm` sets), the plugin hears at once
+  that its view was not shown, and its `needs-user` with the id is the asking page's answer
+  at once. The asking page then sends the user to the asked app's own page with that id.
+  Open pages of the asked app are TOLD that a request waits, as a HINT: an event of the
+  host's own (`host:request-waiting`, a name no plugin's event is passed on under) carrying
+  the asked plugin's own route, the id, and who asked as the broker stamped it; no text,
+  title or address of the asker's. A page may say so ("a request from shop is waiting"); it
+  is not `present`, and **a page that navigates on a hint has let another app steer the
+  user's wallet**. Bringing a view to the front from another app's page is not built. A
+  chain the asked app's OWN page started is a real presentation there as everywhere: held
+  until `dismiss`. The terminal presents across apps (it can bring a view to the front). A
+  plugin does not know which host it is under: the difference is only in what `present`
+  answers.
+- **A plugin awaits `present` before it refuses its caller.** Then the refusal is sent
+  knowing whether a view is being shown. **Nothing is replayed without a decision.** A
+  presentation the HOST ends with nothing decided (the view could not be shown: the browser's
+  glue says so when the host answers `present` with an error, the terminal when nobody is
+  there; or, in the terminal, the user left the view or the terminal is gone) delivers
+  NOTHING to the plugin again (`Broker::presentation_undecided`): a refusal sent afterwards
+  is the caller's answer at once, and one that was parked is released to the caller as the
+  plugin sent it, once. The call is delivered once more in ONE case: the plugin's own
+  `dismiss`, which says a decision was made, so that its answer now is another (the data, or
+  `declined`).
 - **`host.ask` is only for the host's own questions**, such as the vault's passphrase.
 - **While the user decides, no caller's clock runs.** The broker holds the request that needs
   the decision, and tells its requester and every requester up the chain (to the view that
@@ -996,10 +1025,14 @@ const receipt = await tokens.call("send", { token: 1, to: "bob", amount: "1.5000
   service. `signInUrls` (common-lib) are the five addresses of the sign-in pages, spelled
   once, always for the page's own app: signing in, switching, connecting and logging out are
   visits there, never calls.
-- **A request about this app's data from another app** arrives as `onPresent`: only this
-  app's page can explain it, so the page shows it from what its plugin recorded and tells the
-  plugin the decision. (Bringing this app's page to the front from another app's page is a
-  navigation and is not built.)
+- **A request about this app's data that this app's own page started** (through another
+  app's plugin and back) arrives as `onPresent`: only this app's page can explain it, so the
+  page shows it from what its plugin recorded and tells the plugin the decision. A request
+  ANOTHER app's page started never arrives so: that page is answered at once with the id and
+  sends the user here (see "Asking the user"); an open page of this app hears only the hint,
+  `plugin.on("host:request-waiting", ({ route, request, asker, origin }) => ...)`, which it
+  may show and must not navigate on. (Bringing this app's page to the front from another
+  app's page is a navigation and is not built.)
 
 To prove a page against a node: `packages/user/Supervisor/ui/e2e/client-host.mjs` (Chromium,
 a virtual passkey, harness pages at the apps' origins).
