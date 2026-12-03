@@ -392,6 +392,91 @@ const firstScreenUrl = () =>
         destination.explicit ? { app: destination.app, path: destination.path, ...enterParams() } : {},
     )}`;
 
+/**
+ * A sign-up through a provider, begun by the visitor's press on this page.
+ *
+ * THE REQUEST FIRST. In a browser that keeps the vault's storage apart under
+ * each site, a new account's keys for the app's pages are made ready on the
+ * vault's passkey page in the visit that makes the passkey (signup.ts,
+ * `newAccountParams`), sealed to a request of the vault's frame in the app's
+ * entering page. A page that was opened from that entering page has the
+ * request (and so has one opened by a page that asked the frame itself, as
+ * the home page does). One that was not (the app's own menu led here) has
+ * none, and the sign-up then ended with the long way
+ * round: to the entering page for a request, back here, to the vault's own
+ * page, back here, and only then into the app. So the request is fetched
+ * now, before the provider: the visitor goes by the app's entering page,
+ * which sends them back here with it, and the sign-up goes on by itself
+ * (`resumeSignupFirst`): two loads now for four later.
+ *
+ * What is kept meanwhile says only which provider's button was pressed, for
+ * which app and path, in this tab, for a minute.
+ */
+const REQUEST_FIRST_KEY = "psibase.sign-in.request-first.v1";
+interface RequestFirst {
+    app: string;
+    path: string;
+    provider: string;
+    beside: boolean;
+    at: number;
+}
+const startSignup = async (provider: SignupProvider, beside: boolean) => {
+    // (`beside` only: somebody has an account on this browser, so the vault's own page has been
+    // open in it, and its frame here knows whether it sees that page's storage. On a browser
+    // nobody has signed in on the frame cannot tell yet, and says "apart" in every browser:
+    // going round for a request there would cost most browsers two loads for nothing. A first
+    // sign-up has its request from the page that sent the visitor here.)
+    if (beside && destination.explicit && !fromEnteringPage() && window.top === window && !(await vaultSharesStorage())) {
+        working("One moment");
+        window.sessionStorage.setItem(
+            REQUEST_FIRST_KEY,
+            JSON.stringify({ app: servedAt, path: destination.path, provider: provider.name, beside, at: Date.now() } satisfies RequestFirst),
+        );
+        // (In place of this page, as every hop of the round.)
+        window.location.replace(`${await resolveAppOrigin(destination.app)}/common/enter?${new URLSearchParams({ path: destination.path })}`);
+        return new Promise<void>(() => undefined);
+    }
+    if (beside) window.sessionStorage.setItem(SIGNUP_BESIDE_KEY, "1");
+    await beginSignup(signupEnv(), provider);
+};
+
+/**
+ * At page load: back from the app's entering page, where `startSignup` sent
+ * the visitor for a request. The sign-up they pressed for goes on to the
+ * provider. True if it did. (With or without a request: an entering page
+ * whose frame could make none sends the visitor back all the same, and the
+ * sign-up then ends as it did before.) Once: the note is taken first.
+ */
+const resumeSignupFirst = async (): Promise<boolean> => {
+    let kept: RequestFirst | undefined;
+    try {
+        kept = JSON.parse(window.sessionStorage.getItem(REQUEST_FIRST_KEY) ?? "null") as RequestFirst;
+    } catch {
+        kept = undefined;
+    }
+    window.sessionStorage.removeItem(REQUEST_FIRST_KEY);
+    if (!kept || kept.app !== servedAt || kept.path !== destination.path || !(Date.now() - kept.at < 60_000)) return false;
+    // (Only a plain return from the entering page: an address that asks for a step of its own is not one.)
+    if (step || query.has("signup")) return false;
+    const provider = (await signupProviders()).find((p) => p.name === kept.provider);
+    if (!provider) return false;
+    working("One moment");
+    if (kept.beside) window.sessionStorage.setItem(SIGNUP_BESIDE_KEY, "1");
+    try {
+        await beginSignup(signupEnv(), provider);
+    } catch (e) {
+        window.sessionStorage.removeItem(SIGNUP_BESIDE_KEY);
+        window.sessionStorage.setItem(SAY_ONCE_KEY, describeFailure(e) ?? "");
+        // Somebody signed in pressed it beside their accounts: back to those, not on into the app by itself.
+        if (kept.beside) {
+            go("account");
+            return true;
+        }
+        return false;
+    }
+    return true;
+};
+
 /** The buttons under "New here?": one per provider. None for someone who has an account here. */
 const renderProviders = async () => {
     const section = $("start-new");
@@ -406,7 +491,7 @@ const renderProviders = async () => {
         button.textContent = providerButtonLabel(provider);
         button.addEventListener("click", () => {
             setNotice();
-            void beginSignup(signupEnv(), provider).catch((e) => {
+            void startSignup(provider, false).catch((e) => {
                 renderWelcome();
                 setNotice(describeFailure(e));
             });
@@ -1512,10 +1597,7 @@ const pageContext = (session: GuestSession): PageContext => ({
     signupOptions: async () =>
         (await signupProviders()).map((provider) => ({
             label: providerButtonLabel(provider),
-            start: () => {
-                window.sessionStorage.setItem(SIGNUP_BESIDE_KEY, "1");
-                return beginSignup(signupEnv(), provider);
-            },
+            start: () => startSignup(provider, true),
         })),
     // `signedIn`: the account step has just signed the visitor in as the account they made,
     // recovered or brought in there (account.ts): their act, which the vault's page is told of.
@@ -1795,6 +1877,8 @@ const start = async () => {
         }
     }
     const back = await returning;
+    // Back from the app's entering page with the request a sign-up was sent for: on to the provider.
+    if (await resumeSignupFirst()) return;
     // A sign-up under way (signup.ts): back from the provider, choosing
     // the username, back from the vault's page with the passkey that was
     // made for it, or come back to after the page was left. It has a
