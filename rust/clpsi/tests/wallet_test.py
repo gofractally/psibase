@@ -290,6 +290,10 @@ class Session:
 PAGE = {'page': {'first': 10}}
 
 
+# Every clpsi of this run has a broker of its own ($CLPSI_PRIVATE): no broker process.
+PRIVATE = bool(os.environ.get('CLPSI_PRIVATE'))
+
+
 def balance_of(session, token=1):
     for edge in session.call('balances', PAGE)['edges']:
         if edge['node']['token']['id'] == token:
@@ -2022,6 +2026,48 @@ def tcp(alice_name):
     s.close()
 
 
+def two_terminals_of_one_process(bob, terminal):
+    # Two terminals attached to ONE broker process (one plugin instance, one
+    # vault client). What one person is asked is asked at THAT terminal;
+    # the passphrase the other terminal gave beforehand is the other's, and
+    # does not sign this one's transaction.
+    def ended(process):
+        try:
+            return process.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            return process.communicate()
+
+    w = bob.session('tokens2')
+    before = balance_of(w)
+    w.close()
+    bob.clpsi('vault', 'stop')
+    log = lambda: open(bob.home + '/dev.log').read()
+    runs = log().count('the broker process of bob runs')
+    env = bob.env
+    try:
+        # (This one has $CLPSI_PASSPHRASE: it came with its hello.)
+        gave = terminal('until:PSI dump wait:16000 dump', app='tokens2')
+        time.sleep(4)
+        bob.env = {k: v for k, v in env.items() if k != 'CLPSI_PASSPHRASE'}
+        asked = terminal('until:PSI s text:alice Tab text:0.01 Tab Tab Enter until:Passphrase_of_your_key dump wait:12000 dump Esc wait:1500 dump', app='tokens2')
+        other, _ = ended(gave)
+        out, _ = ended(asked)
+    finally:
+        bob.env = env
+    mine, others = out.split('\n----\n'), other.split('\n----\n')
+    check(len(mine) >= 3 and 'Passphrase of your key' in mine[0] and 'Passphrase of your key' in mine[1],
+          'two terminals, one broker process: the terminal that sent is asked the passphrase of the key, and the question stays open there')
+    check(len(others) >= 2 and 'PSI' in others[0] and 'Passphrase' not in other and 'Sign this' not in other,
+          'the other terminal, attached all the while, is asked nothing and shows its own screen')
+    check(log().count('the broker process of bob runs') <= runs + 1 and 'second view' not in out + other,
+          'both were terminals of one broker process (none is a second view)')
+    w = bob.session('tokens2')
+    check(balance_of(w) == before and 'Sent' not in out,
+          'the passphrase the other terminal gave beforehand did not sign this terminal\'s transaction: nothing was sent (%s)' % before)
+    w.close()
+
+
 def c18_two_terminals(bob):
     print('C18: two clpsi of one user on one home: the user\'s lock, the second view says it is one, and a sign-out in one ends the other\'s session')
 
@@ -2037,11 +2083,19 @@ def c18_two_terminals(bob):
     second = bob.headless('until:Your_apps dump', size='110x24', app=None)
     out, _ = first.communicate(timeout=60)
     check('second view' not in out and 'Your apps' in out, 'the first clpsi of a user has the lock and says nothing of it')
-    check('bob (second view: separate from the first)' in second.splitlines()[0], 'a second one says on its title bar that it is a second, separate view: ' + second.splitlines()[0].strip()[:70])
+    if PRIVATE:
+        check('bob (second view: separate from the first)' in second.splitlines()[0], 'a second one says on its title bar that it is a second, separate view: ' + second.splitlines()[0].strip()[:70])
+    else:
+        # One broker process for every terminal of the user: nobody is a second view.
+        attached = [line for line in open(bob.home + '/dev.log').read().splitlines() if 'the broker process: terminal' in line and 'attached' in line]
+        check('second view' not in second and 'Your apps' in second and attached and attached[-1].endswith('attached (2 now)'),
+              'a second terminal while one is attached is a terminal of the same broker process (no second view): ' + (attached[-1][-40:] if attached else 'no line'))
     lock = [os.path.join(d, 'broker.lock') for d, _, files in os.walk(bob.home) if 'broker.lock' in files]
     check(len(lock) == 1 and lock[0].endswith('/bob/broker.lock'), 'the lock is one file of the user\'s on this home: %s' % [l[len(bob.home):] for l in lock])
     again = bob.headless('until:Your_apps dump', size='110x24', app=None)
     check('second view' not in again, 'with the first gone the next is the first: the lock went with the process')
+    if not PRIVATE:
+        two_terminals_of_one_process(bob, terminal)
     check(json.loads(bob.clpsi('call', 'tokens2', 'summary', '{}')) is not None, '`clpsi call` takes no lock and is not told of one')
 
     # OBSERVED (the report's item 2): what one process's plugin wrote to a

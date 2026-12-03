@@ -14,7 +14,8 @@ window's size, and reads what clpsi writes back, through a small terminal
       Enter, Esc, F1, Ctrl-G; presses of the pointer; the window's size
       changed (TIOCSWINSZ, and the SIGWINCH it sends) redraws at the new size; a second
       `clpsi open` in another pty while the first is attached is a
-      private second view and says so; Ctrl-C leaves: the tty is as it
+      second terminal of the same broker process (its keys move nothing
+      on the first's screen); Ctrl-C leaves: the tty is as it
       was found (termios equal, the alternate screen left, the cursor
       shown, the mouse let go of); the broker process ends after its
       grace: no process, no socket, the lock free
@@ -283,13 +284,15 @@ class Terminal:
     ended (`__ENDED <code>__`), and stays, holding the tty, so that the
     tty's state after clpsi can be read."""
 
-    def __init__(self, user, *args, cols=100, rows=30, env=None, command='open'):
+    def __init__(self, user, *args, cols=100, rows=30, env=None, command='open', browser=False):
         self.user = user
         self.master, self.slave = os.openpty()
         fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
         self.before = termios.tcgetattr(self.slave)
         self.screen = Screen(cols, rows)
-        command = [w.CLPSI, *user.node, *user.dev, '--no-browser', command, *args]
+        # (`browser`: without `--no-browser`. What would be opened is the
+        # stand-in first on this test's PATH, never a browser: `main`.)
+        command = [w.CLPSI, *user.node, *user.dev, *([] if browser else ['--no-browser']), command, *args]
         script = '"$@"; printf "\\n__ENDED %s__\\n" "$?"; read _'
         self.sh = subprocess.Popen(['/bin/sh', '-c', script, 'sh', *command], stdin=self.slave, stdout=self.slave,
                                    stderr=self.slave, env=env or user.env, start_new_session=True,
@@ -593,16 +596,18 @@ def p1_attached(bob, broker, transcripts):
           'attached: it is a terminal of the broker process (pid %s), which it started; no second view' % pid)
     # A second `clpsi open`, in another pty, while the first is attached.
     second = Terminal(bob)
-    bar = landing(second, second_view=True)
-    check('%s (second view: separate from the first)' % bob.name in bar, 'a second terminal while one is attached is a private second view, and says so on its bar: `%s`' % bar[:70].strip())
+    bar = landing(second)
+    check('second view' not in bar, 'a second terminal while one is attached is a terminal of the same broker process, and no second view: `%s`' % bar[:70].strip())
     second.send(b'\x1b[B')
-    second.until(lambda s: '▸ 2  Profiles' in s.text(), 'the second view takes keys')
-    check(broker.pid() == pid and broker.started() == started + 1, 'the second view started no broker process and took nothing from the first\'s')
-    leaves(second, 'the second view')
+    second.until(lambda s: '▸ 2  Profiles' in s.text(), 'the second terminal takes keys')
+    first.pump(1)
+    check('▸ 2  Profiles' not in first.screen.text(), 'a key at the second terminal moved nothing on the first\'s screen')
+    check(broker.pid() == pid and broker.started() == started + 1, 'the second terminal started no broker process: it is attached to the first\'s')
+    leaves(second, 'the second terminal')
     second.close()
     first.send(b'\x1b[B')
     first.until(lambda s: '▸ 2  Profiles' in s.text(), 'the first terminal still takes keys')
-    check(broker.pid() == pid, 'the first terminal goes on with its broker process when the second view has left')
+    check(broker.pid() == pid, 'the first terminal goes on with its broker process when the second terminal has left')
     leaves(first, 'attached')
     broker.none_left(pid, 'after Ctrl-C')
     transcripts += [first.screen.transcript, second.screen.transcript]
@@ -900,6 +905,91 @@ def p8_the_link_at_once(bob, broker, transcripts):
         subprocess.run([w.CLPSI, 'vault', 'stop'], env=other.env, capture_output=True)
 
 
+def p9_a_browser_is_each_terminals_own(bob, broker, transcripts):
+    print('P9: two terminals of one broker process, one with --no-browser and one without: a browser is opened for the second, never for the first')
+    opened = OPENER + '/opened.txt'
+    said = lambda: open(opened).read().split('\n')[:-1] if os.path.exists(opened) else []
+    check(said() == [], 'nothing was handed to the system\'s opener (this test\'s stand-in for it) before this phase')
+    bob.env['CLPSI_BROKER_GRACE_MS'] = SHORT_GRACE
+    # A broker process of this phase's own.
+    before = broker.pid()
+    if before:
+        broker.stop()
+        check(wait_exit(before, WAIT), 'the broker process of the phase before is ended')
+    started = broker.started()
+    at_menu = lambda s: 'I have a key file' in s.text() and '▸ Sign in with your browser' in s.text()
+    at_link = lambda s: '/cli-login.html#v=1&k=' in s.text() and 'Waiting for your browser' in s.text()
+    key_of = lambda link: link.split('k=', 1)[1][:16]
+    quiet = Terminal(bob)
+    landing(quiet)
+    loud = Terminal(bob, browser=True)
+    landing(loud)
+    pid = broker.pid()
+    check(pid and broker.started() == started + 1 and 'second view' not in quiet.screen.row(0) + loud.screen.row(0),
+          'both are terminals of one broker process (pid %s), started once; they differ only in --no-browser' % pid)
+    # The terminal with --no-browser: the link is shown, and nothing is opened.
+    quiet.send(b's')
+    quiet.until(at_menu, 'clpsi\'s sign-in screen on the terminal with --no-browser')
+    quiet.send(b'\r')
+    quiet.until(at_link, 'the link, on the terminal with --no-browser')
+    time.sleep(2)
+    check(said() == [], 'the terminal with --no-browser: the link is on its screen and no browser is opened')
+    # The other terminal of the same process: its link is opened.
+    loud.send(b's')
+    loud.until(at_menu, 'clpsi\'s sign-in screen on the terminal without --no-browser')
+    loud.send(b'\r')
+    text = loud.until(at_link, 'the link, on the terminal without --no-browser')
+    end = time.time() + WAIT
+    while said() == [] and time.time() < end:
+        time.sleep(0.2)
+    links = said()
+    check(len(links) == 1 and '/cli-login.html#v=1&k=' in links[0] and key_of(links[0]) in text and key_of(links[0]) not in quiet.screen.text(),
+          'the terminal without it, attached to the SAME process: its own link is handed to the opener, once (%d), and it is not the other terminal\'s link' % len(links))
+    # The first again, after the second: its own word still holds.
+    quiet.send(b'\x1b')
+    quiet.until(lambda s: at_menu(s) and 'The sign-in was cancelled' in s.text(), 'the sign-in cancelled on the terminal with --no-browser')
+    quiet.send(b'\r')
+    quiet.until(at_link, 'a new link on the terminal with --no-browser')
+    time.sleep(2)
+    check(said() == links and broker.pid() == pid,
+          'the terminal with --no-browser asks for a link again AFTER the other one opened a browser: still none is opened for it (the setting is the terminal\'s, not the process\'s)')
+    for terminal, what in ((quiet, 'the terminal with --no-browser'), (loud, 'the terminal without it')):
+        terminal.send(b'\x1b')
+        terminal.until(lambda s: at_menu(s) and 'The sign-in was cancelled' in s.text(), 'the sign-in cancelled')
+        terminal.send(b'\x1b')
+        landing(terminal)
+        leaves(terminal, what + ', after its sign-in screen')
+        transcripts.append(terminal.screen.transcript)
+        terminal.close()
+    check(said() == links, 'and nothing more was opened')
+    broker.none_left(pid, 'after both left')
+
+
+OPENER = None
+
+
+def stand_in_for_the_opener():
+    """No browser is opened by this test: the programs clpsi hands a link
+    to (`open`, `xdg-open`) are stand-ins of the test's own, FIRST on the
+    PATH of every process it starts; each writes the link it was given to
+    a file. (Before any clpsi is started, and for the whole run.)"""
+    global OPENER
+    OPENER = os.path.realpath(w.CHAIN + '-opener')
+    if os.path.exists(OPENER):
+        os.makedirs('/tmp/trash', exist_ok=True)
+        os.rename(OPENER, '/tmp/trash/clpsi-opener-%d' % int(time.time() * 1000))
+    os.makedirs(OPENER)
+    for name in ('open', 'xdg-open'):
+        path = os.path.join(OPENER, name)
+        with open(path, 'w') as file:
+            file.write('#!/bin/sh\nprintf \'%%s\\n\' "$1" >> "%s/opened.txt"\n' % OPENER)
+        os.chmod(path, 0o755)
+    os.environ['PATH'] = OPENER + os.pathsep + os.environ.get('PATH', '')
+    found = subprocess.run(['/bin/sh', '-c', 'command -v open; command -v xdg-open'], capture_output=True, text=True).stdout.split()
+    if found != [os.path.join(OPENER, 'open'), os.path.join(OPENER, 'xdg-open')]:
+        sys.exit('the stand-in for the system\'s opener is not first on the PATH (%s): not run' % found)
+
+
 def main():
     home = os.path.realpath(w.CHAIN + '-homes')
     own = os.path.realpath(os.path.expanduser('~'))
@@ -909,6 +999,7 @@ def main():
                  w.APPS + '/profiles/cli.view.wasm', w.APPS + '/shop/cli.view.wasm', w.APPS + '/www/client-plugin.wasm', w.APPS + '/www/cli.view.wasm']:
         if not os.path.exists(path):
             sys.exit('missing: %s (rust/clpsi/dev-build.sh builds the modules; see the head of wallet_test.py)' % path)
+    stand_in_for_the_opener()
     w.boot()
     bob = w.User('bob')
     broker = Broker(bob)
@@ -923,6 +1014,7 @@ def main():
         p5_the_process_dies(bob, broker, transcripts)
         p6_private(bob, broker, transcripts)
         p7_the_vault_is_no_terminals(bob, broker, transcripts)
+        p9_a_browser_is_each_terminals_own(bob, broker, transcripts)
         p8_the_link_at_once(bob, broker, transcripts)
         secrets_kept(bob, transcripts)
         print('\n%d checks passed' % w.checks)

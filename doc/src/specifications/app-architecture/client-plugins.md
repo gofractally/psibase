@@ -1028,9 +1028,10 @@ plugin first.
 
 ## The terminal's host is a process of its own
 
-(Decided. STAGE 1 IS BUILT: the process, and one terminal attached to it; see "What is
-built" for exactly what, and for the one place the built thing departs from this text: the
-socket's path.)
+(Decided. STAGE 1 IS BUILT: the process, and one terminal attached to it; STAGES 2a AND 2b
+are built: every attended terminal of a user in the one process; see "What is built" for
+exactly what, and for the one place the built thing departs from this text: the socket's
+path.)
 
 The broker is a process of its own, as the vault is: `clpsi broker serve`, one per (home,
 chain, user). It is started on demand by the first clpsi that finds none; it takes the
@@ -1272,7 +1273,8 @@ Also on head, terminal only (every item is covered by `wallet_test.py` against a
   text and JSON; a compiled query with a packed answer is another content type). Query text
   and answer parsing are in one module per plugin.
 - Failures carry a kind (`declined`, `chain`, `unknown-outcome`, `instance-ended`,
-  `not-signed-in`, `host`, `needs-user`, `refused`); a subscription's end too (`no-place`,
+  `not-signed-in`, `host`, `needs-user`, `refused`; `needs-user: no-terminal: …` is the
+  terminal host's word for "nobody is there to be asked", which is not `declined`); a subscription's end too (`no-place`,
   `lost`, `too-slow`, `reset`), and the wait before a full node is asked again is the host's.
 
 On the branch `claude/clpsi-next` (terminal only; each covered by `wallet_test.py` and native
@@ -1486,7 +1488,72 @@ Known shortcuts and gaps in the prototype:
   host question routed to the terminal whose input caused it, and the tests with several
   processes. A connection from another uid is refused by one comparison that a unit test
   holds; no test makes such a connection (it needs a second account on the machine).
-- Two `clpsi` of one user AT ONCE are still two brokers; they share only the plugins' persistent tables
+- **The terminal's host as a process of its own, stage 2a and 2b: every terminal of a user in
+  ONE process** (`rust/clpsi/src/views.rs`, `driver.rs` `Terminal`, `brokerd.rs` `serve`).
+  Nobody is told `busy`: a second, third `clpsi open` of a signed-in user attaches to the
+  process that runs, and there is one instance of each plugin, one event socket and one
+  vault client for all of them. *Views* are run by the process OUTSIDE the broker, a set per
+  terminal (the broker has room for one view per app); to the broker the process is an
+  outside requester whose requests it stamps as the app's view's. *What is a terminal's
+  own:* its screen (what its views drew), what is in front, its sign-in screen, its
+  notice, its questions, and what its person gave beforehand (`--yes`, the passphrase of
+  its hello, `--at-least-block`, whether a browser may be opened). *Whose a host call is:*
+  the terminal whose view made the request at the root of the chain of requests the call
+  serves (the broker's `root`; the process keeps which terminal's view made it, also for
+  a message a view sent without wanting an answer). A question (`host.ask`, "Sign this
+  transaction?", the passphrase of the key) is put before THAT terminal and is answered
+  only there; a view is presented (`host.present`) on that terminal; `--yes` and the
+  passphrase one terminal gave are never used for another terminal's transaction; a
+  read's and a push's block (`--at-least-block`) is the asking terminal's. *What is
+  nobody's* (a plugin acted of its own accord, on an event or a timer; or the terminal has
+  left) is never put before whoever is attached, and it is not the user's "no" either:
+  a question, a transaction that crosses apps and a locked key's passphrase are refused
+  with the host's OWN refusal, `needs-user: no-terminal: <sentence>` (the kind
+  `needs-user`; `Error::needed()` is none for it), never `declined`; a presentation is
+  answered `needs-user` "no view can be shown now". Nobody-to-ask consumes nothing (no
+  question shown, nothing approved or signed, the transaction forgotten whole) and
+  leaves the request askable: the same call for a terminal that is there is asked there.
+  (Before, with no terminal attached, such a question waited for the next terminal that
+  came.) *Told to
+  every terminal:* a plugin's events (each terminal's views of the app, and its notice),
+  a module that changed on the network (each starts its own view again), a replaced key,
+  a decision made (`host.dismiss`: each looks whether it is the one it shows), and the
+  home's session changed by another process (the whole-screen notice; each goes on when
+  its own person presses Enter). *A terminal that leaves* takes its open questions (they
+  are refused as nobody's, `no-terminal`: its person did not say no), what it lent (its
+  passphrase, what it lent of the passphrases clpsi keeps), its undecided presentations and its views with it; the others go on.
+  *A terminal that signs out or in as another* ends with that; the process was that
+  session's, takes no terminal with other settings meanwhile, and ends with its last
+  terminal (the others are told by the home's session, as above) with no grace. *Still
+  the process's, not a terminal's:* the pause of WAITS while a question is open (ANY
+  terminal's open question stops the time a module has to answer another, 120 s, and the
+  fuel app's 8 s; these are the only deadlines the pause moves), and the vault's unlocked
+  key (once a passphrase has unlocked it, the key is unlocked for the user, as with one
+  terminal). *Never paused, by any terminal's question:* what EXPIRES. The one expiry on
+  the broker's clock, a request held for a decision in a presented view (30 minutes, with
+  the requests it was made for), is not moved by `Broker::expire`'s pause, and the host
+  tells the broker the time also while a question is open; the others never were on that
+  clock (a plugin's own request lifetimes read the system's time; the sign-in link's
+  countdown; a transaction's expiration). *A terminal's own, carried with it and in no
+  variable of the process:* whether a browser is opened for its sign-in (from its hello
+  to its sign-in screen), what its sign-in came to (the app to open next, the passphrase
+  to keep), and what it lent of the passphrases clpsi keeps (tried for its own
+  transaction and on its own sign-in screen only; every terminal of the user lends from
+  the same store, so "the other terminal is asked" holds only for typed passphrases). NOT built: `clpsi call` / `clpsi session`
+  attaching (stage 2d); the tests with two real terminals beyond `wallet_test.py` C18's
+  (one is asked, the other is not and its passphrase signs nothing) and `pty_test.py` P1's
+  second terminal (stage 2c: a permission given in A shown on B's open screen, a question
+  raised in A not answerable from B through real keys, the process killed under two).
+  Unit tests: `views.rs` (9, a real broker and fake modules), `driver.rs` (a driver
+  with two terminals: whose question, nobody's, a terminal that leaves, `--yes`, the
+  screen, events, the floor, the clock, a clpsi with a broker of its own unchanged; and
+  nobody-to-ask as the host's own refusal, consuming nothing, askable again; an expiry
+  passing while another terminal sits at a question, a wait not), `brokerd.rs` (two
+  hellos that differ in the browser setting, down to each one's sign-in screen; what a
+  terminal lent gone when it detaches from a live driver), `psibase_broker` (the pause
+  moves waits and never what is held). `pty_test.py` P9: two real terminals of one
+  process, with and without `--no-browser`.
+- Two `clpsi` of one user AT ONCE in their own processes (`--private`, a guest) are still two brokers; they share only the plugins' persistent tables
   (a file, written whole under a lock). What was built
   toward one broker per user before stage 1 (step A): the first attended `clpsi` of a user on a home holds that user's
   lock (`<home>/<chain>/<user>/broker.lock`, held while its session lasts; `clpsi call`
