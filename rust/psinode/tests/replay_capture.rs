@@ -330,16 +330,19 @@ fn follower_of_a_cluster_on_link_b_a() {
     follow_cluster(&["relay-b-a"], ["a", "b"]);
 }
 
-/// What the C++ accepts as a proof of irreversibility, reproduced as it is
-/// (`bft.hpp` `verifyMsig`: the check that confirmations are in ascending
-/// producer order compares each producer with a variable that is never
-/// advanced, so nothing makes them distinct). Every `BlockConfirm` of the
-/// BFT phase is rewritten here to hold its first commit as many times as it
+/// One producer's commit, repeated, is not a proof of irreversibility
+/// (gofractally/psibase#2389, review notes item 0; `bft.rs` `verify_msig`,
+/// the same rule as the C++ `verifyMsig`). Every `BlockConfirm` of the BFT
+/// phase is rewritten here to hold its first commit as many times as it
 /// held commits, and the bare prepares and commits are withheld, so the
-/// proofs are the node's only source of commits: irreversibility advances
-/// all the same, on one producer's signature. See NOTES.md, "In the C++".
+/// proofs are the node's only source of commits. Each rewritten proof is
+/// refused for its order, the peer that sent it is dropped, and
+/// irreversibility does not advance on any of them.
+///
+/// Until 2026-12-02 both nodes took such a proof (the order check compared
+/// with a variable that was never advanced) and this test asserted that.
 #[test]
-fn a_proof_of_one_producer_repeated_advances_irreversibility_as_in_the_cpp() {
+fn a_proof_of_one_producer_repeated_does_not_advance_irreversibility() {
     let Some(corpus) = corpus() else { return };
     record_log();
     let dir = tempfile::tempdir().unwrap();
@@ -349,8 +352,10 @@ fn a_proof_of_one_producer_repeated_advances_irreversibility_as_in_the_cpp() {
     let mut peers: BTreeMap<(u8, bool), i32> = BTreeMap::new();
     let mut rewritten = 0;
     let mut withheld = 0;
-    let mut bft_commits = Vec::new();
+    let mut advanced_on_a_rewritten_proof = Vec::new();
+    let mut refusals = Vec::new();
     for record in records.iter().filter(|r| r.is_frame()) {
+        let mut carries_rewritten_proof = false;
         let key = (record.link, record.dir == Dir::ToClient);
         let next = peers.len() as i32;
         let peer = *peers.entry(key).or_insert(next);
@@ -382,6 +387,7 @@ fn a_proof_of_one_producer_repeated_advances_irreversibility_as_in_the_cpp() {
                     }
                     signed.auxConsensusData = Some(psio::to_pssz(&confirm));
                     rewritten += 1;
+                    carries_rewritten_proof = true;
                 }
                 psinode_net::Message::Block(psinode_net::BlockMessage {
                     block: psio::pssz::Nested::unchecked(psio::to_pssz(&signed)),
@@ -390,23 +396,31 @@ fn a_proof_of_one_producer_repeated_advances_irreversibility_as_in_the_cpp() {
             other => other,
         };
         let before = harness.node.chain.commit_index();
-        harness.recv(peer, message).unwrap();
-        let bft = harness.node.active_producers[0]
-            .as_ref()
-            .is_some_and(|p| p.to_string().starts_with("BFT:"));
-        if bft && harness.node.chain.commit_index() != before {
-            bft_commits.push(harness.node.chain.commit_index());
+        let errors = harness.node.stats.peers_disconnected_for_error;
+        // A refused message drops the peer; the replay goes on with the
+        // frames of that link as a peer that reconnected would send them.
+        let _ = harness.recv(peer, message);
+        if carries_rewritten_proof {
+            if harness.node.chain.commit_index() != before {
+                advanced_on_a_rewritten_proof.push(harness.node.chain.commit_index());
+            }
+            if harness.node.stats.peers_disconnected_for_error != errors {
+                refusals.push(harness.node.stats.last_peer_error.clone());
+            }
         }
     }
     eprintln!(
-        "{rewritten} proofs rewritten to one producer's commit, {withheld} prepares and commits withheld; commits under BFT: {bft_commits:?}"
+        "{rewritten} proofs rewritten to one producer's commit, {withheld} prepares and commits withheld; refusals: {refusals:?}"
     );
     assert!(rewritten >= 5);
-    assert!(harness.disconnected.is_empty(), "{:?}", harness.node.stats.last_peer_error);
     assert!(
-        bft_commits.len() >= 5,
-        "irreversibility advanced under BFT on rewritten proofs alone"
+        advanced_on_a_rewritten_proof.is_empty(),
+        "irreversibility advanced on one producer's commit repeated: {advanced_on_a_rewritten_proof:?}"
     );
+    assert!(!refusals.is_empty(), "no rewritten proof was refused");
+    for refusal in &refusals {
+        assert_eq!(refusal.as_deref(), Some("Confirmations must be ordered by producer"));
+    }
 }
 
 /// A block whose header and signature are genuine and whose body was
