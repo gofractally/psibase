@@ -67,15 +67,26 @@ namespace UserService
       /// Requests an index. Indexes can improve the performance of queries involving
       /// the column. The indexes are subjective and MAY be adjusted by individual nodes.
       ///
-      /// What an index costs, and who bears it: every index of an event
-      /// is one more key written for each such event. History events are
-      /// indexed by the node's indexer (`x-index`, which calls `deliver`
-      /// below) on a thread of its own, in a call that belongs to the
-      /// block and to no transaction (native EventIndexer::run,
-      /// BlockContext::execIndexerAction). So the work is the node's, for
-      /// every block that has such events; it is NOT charged to the
-      /// transaction that emitted the event, which pays for emitting it
-      /// (the `emitEvent` host call) and nothing per index.
+      /// What an index costs, and who pays for it TODAY: nobody. Every
+      /// index of an event is one more key written for each such event.
+      /// By the design of the event pipeline the cost of indexing a kind
+      /// of event is to be priced objectively into publishing that kind
+      /// (by its size and the number of its indexes), and when the
+      /// indexer cannot keep up the chain waits and the price of that
+      /// kind rises (gofractally/psibase#2223, #2218). None of that is
+      /// built. As it is, history events are indexed by the node's
+      /// indexer (`x-index`, which calls `deliver` below) on a thread of
+      /// its own, in a call that belongs to the block and to no
+      /// transaction (native EventIndexer::run,
+      /// BlockContext::execIndexerAction): the transaction that emitted
+      /// the event is charged for emitting it and nothing for any index,
+      /// and the work is every node's, in every block that has such
+      /// events. So an index is not free because no one is billed for
+      /// it. Measured (roughly, on a loaded machine, in the tester): the
+      /// two indexes of a group over tokens2's activity (addGroupIndex:
+      /// two tuples of four columns and the token) are about 10 us and
+      /// 118 to 182 bytes of keys for each movement, on top of the eight
+      /// indexes that event had.
       void addIndex(EventDb                db,
                     psibase::AccountNumber service,
                     psibase::MethodNumber  event,
