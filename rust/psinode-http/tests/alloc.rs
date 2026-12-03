@@ -360,7 +360,7 @@ fn an_idle_websocket_holds_a_small_fixed_amount() {
         entry.1 += size;
     }
     let mut by_site: Vec<_> = by_site.into_iter().collect();
-    by_site.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
+    by_site.sort_by_key(|site| std::cmp::Reverse(site.1 .1));
     println!("held per idle WebSocket, by the site that allocated it (bytes, allocations; over 20 sockets):");
     for (site, (count, bytes)) in &by_site {
         println!("  {:8.0} {:6.2}  {site}", *bytes as f64 / 20.0, *count as f64 / 20.0);

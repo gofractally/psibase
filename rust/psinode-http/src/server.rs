@@ -1129,7 +1129,9 @@ impl Svc {
     }
 
     /// Hands a query to a worker, or gives it back if every worker's ring
-    /// is full.
+    /// is full. (The error is the query itself, moved, not copied: the
+    /// caller answers `503` with it.)
+    #[allow(clippy::result_large_err)]
     fn push_worker(&self, mut item: WorkItem) -> Result<(), WorkItem> {
         let n = self.to_workers.len();
         for _ in 0..n {

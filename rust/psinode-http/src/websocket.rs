@@ -142,21 +142,21 @@ impl Commands {
 pub struct CommandSender(Arc<Commands>);
 
 impl CommandSender {
-    /// `Err`: the connection is gone and the command with it (a message's
-    /// completion is told `false` as it is dropped).
-    pub fn send(&self, command: WsCommand) -> std::result::Result<(), ()> {
+    /// `false`: the connection is gone and the command with it (a
+    /// message's completion is told `false` as it is dropped).
+    pub fn send(&self, command: WsCommand) -> bool {
         {
             let mut state = self.0.state();
             if !state.abandoned {
                 state.queue.push_back(command);
                 drop(state);
                 self.0.waker.wake();
-                return Ok(());
+                return true;
             }
         }
         // Dropped outside the lock: a completion runs.
         drop(command);
-        Err(())
+        false
     }
 }
 

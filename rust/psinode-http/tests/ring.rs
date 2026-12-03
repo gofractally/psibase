@@ -71,7 +71,7 @@ fn run(capacity: usize, count: u64, slow_consumer: bool) {
                     item.check();
                     assert_eq!(item.seq, expected, "in order, each once");
                     expected += 1;
-                    if slow_consumer && expected % 1024 == 0 {
+                    if slow_consumer && expected.is_multiple_of(1024) {
                         std::thread::yield_now();
                     }
                 }
@@ -106,7 +106,9 @@ fn capacity_is_a_bound_and_leftovers_are_dropped() {
     for seq in 0..8 {
         assert!(tx.push(Item::new(seq, &drops)).is_ok());
     }
-    let back = tx.push(Item::new(8, &drops)).err().expect("full");
+    let Err(back) = tx.push(Item::new(8, &drops)) else {
+        panic!("full");
+    };
     assert_eq!(back.seq, 8);
     drop(back);
     assert_eq!(rx.pop().unwrap().seq, 0);

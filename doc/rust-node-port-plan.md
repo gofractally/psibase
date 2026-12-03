@@ -2231,6 +2231,14 @@ following the C++ structure. What a service observes stays the same.
   service threads, the rings, a broadcast encoded once, the lag budget.
   Phase 5: the query time limit, shutdown, limits. Phase 6: QUIC under the
   same session and stream interface.
+  *State, 2026-12-03:* phases 0 and 1 done (`rust-node-threads`); **phase 2
+  done** (`rust-node-threads2`), and with it, by the owner's additions of
+  that day, two kinds of thread (service threads and query workers), an
+  enforced inline budget with a client hint, and phase 5's query time
+  limit and shutdown for HTTP requests: `rust/psinode-http/NOTES.md`,
+  "Phase 2 as built" and "Phase 2: measured". Of the acceptance list
+  below, (2) and (3) are met in the form "counted, listed and held", not
+  "zero": the notes say exactly what remains and whose it is.
 - Not in T32: TLS for TCP (rustls, T19's remainder), the QUIC transport
   itself, moving the node protocol to QUIC.
 - Acceptance: (1) every HTTP differential of T19 and the live `http` and
