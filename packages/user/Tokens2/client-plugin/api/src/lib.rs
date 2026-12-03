@@ -140,11 +140,12 @@ pub struct Held {
 /// holding it for themselves. On the chain it is an escrow whose trustee
 /// and beneficiary are both the user, of a type of the user's own and a
 /// 16-byte tag (tokens2 keeps no names: "named sub-accounts became
-/// escrows"). The tag is DERIVED from the name, so the same name is the
-/// same sub-account on every device; the name itself is kept on this
-/// device (a persistent table), so a sub-account made on another device
-/// is listed here without a name (`named` false, `name` its tag's first
-/// digits) until the user says its name once (`name_sub_account`).
+/// escrows"). THE NAME IS THE TAG ([`tag_of_name`]): its UTF-8 bytes,
+/// 1 to 16 of them, padded with zero bytes at the end. So the name is
+/// read back from the ledger on any device (`named` true). A tag that is
+/// not such a name (one made by an older wallet, which hashed the name;
+/// or by anything else) is listed by its hex digits (`named` false)
+/// unless this device was told its name then (`name_sub_account`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct SubAccount {
     pub token_id: u32,
@@ -171,6 +172,186 @@ pub mod sub_account {
     pub const KEPT_SETTINGS: u8 = 16 | 8;
     pub const PASSING_SETTINGS: u8 = 16;
 }
+
+/// The most bytes of a name that is a tag.
+pub const MAX_NAME: usize = 16;
+
+/// Why a text is not a name that can be a tag, in words; `None`: it is one.
+/// The rule, the same wherever a name is a tag: UTF-8, 1 to 16 BYTES, no
+/// zero byte, printable characters only, no space at either end, compared
+/// exactly (no case folding).
+pub fn name_refusal(name: &str) -> Option<String> {
+    if name.is_empty() {
+        return Some("a name has at least one character".to_string());
+    }
+    if name.len() > MAX_NAME {
+        return Some(format!(
+            "that name is {} bytes long: a name is stored on the chain as it is written, in 16 bytes at most (a letter with an accent, or an emoji, is more than one)",
+            name.len()
+        ));
+    }
+    if name.chars().any(|c| c.is_control() || (c.is_whitespace() && c != ' ')) {
+        return Some("a name has printable characters only".to_string());
+    }
+    if name.starts_with(' ') || name.ends_with(' ') {
+        return Some("a name has no space at its beginning or end".to_string());
+    }
+    None
+}
+
+/// The tag a name is: its bytes, then zero bytes up to 16, as 32 hex digits.
+pub fn tag_of_name(name: &str) -> std::result::Result<String, String> {
+    if let Some(why) = name_refusal(name) {
+        return Err(why);
+    }
+    let mut bytes = [0u8; MAX_NAME];
+    bytes[..name.len()].copy_from_slice(name.as_bytes());
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// The name a tag is, if it is one (32 hex digits that are a name's bytes
+/// padded with zeros at the end). None: shown as its hex digits.
+pub fn name_of_tag(tag: &str) -> Option<String> {
+    if tag.len() != 2 * MAX_NAME || !tag.is_ascii() {
+        return None;
+    }
+    let bytes = (0..MAX_NAME).map(|i| u8::from_str_radix(&tag[2 * i..2 * i + 2], 16).ok()).collect::<Option<Vec<u8>>>()?;
+    let end = bytes.iter().rposition(|b| *b != 0).map_or(0, |last| last + 1);
+    let name = std::str::from_utf8(&bytes[..end]).ok()?;
+    (name_refusal(name).is_none() && !name.contains('\0')).then(|| name.to_string())
+}
+
+/// A tokens2 address, as text: the trustee holds for the beneficiary; an
+/// account's own balance is that account as both, type 0, no tag.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Address {
+    pub trustee: String,
+    pub beneficiary: String,
+    pub kind: u8,
+    /// Empty, or 32 hex digits.
+    pub tag: String,
+    /// The tag as the name it is ([`name_of_tag`]); empty when it is not
+    /// one. Written by the wallet's plugin; ignored where an app gives an
+    /// address.
+    pub name: String,
+}
+
+impl Address {
+    /// An account's own balance.
+    pub fn own(account: impl Into<String>) -> Address {
+        let account = account.into();
+        Address { trustee: account.clone(), beneficiary: account, ..Address::default() }
+    }
+    /// What `trustee` holds for `beneficiary` under its type `kind`, no tag.
+    pub fn held(trustee: impl Into<String>, beneficiary: impl Into<String>, kind: u8) -> Address {
+        Address { trustee: trustee.into(), beneficiary: beneficiary.into(), kind, ..Address::default() }
+    }
+    pub fn is_own(&self) -> bool {
+        self.trustee == self.beneficiary && self.kind == 0 && self.tag.is_empty()
+    }
+    /// In words: "alice", "exchange for alice (type 16)", "alice's sub-account savings".
+    pub fn words(&self) -> String {
+        let tag = match (self.tag.is_empty(), self.name.is_empty()) {
+            (true, _) => String::new(),
+            (false, false) => format!(" \"{}\"", self.name),
+            (false, true) => format!(" tag {}", self.tag),
+        };
+        if self.is_own() {
+            self.trustee.clone()
+        } else if self.trustee == self.beneficiary {
+            format!("{}'s own holding of type {}{tag}", self.trustee, self.kind)
+        } else {
+            format!("what {} holds for {} (type {}{tag})", self.trustee, self.beneficiary, self.kind)
+        }
+    }
+}
+
+/// The limits of a standing permission, as asked for or as given.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Limits {
+    /// The most one payment may be, and the most in any `days` days.
+    pub each: String,
+    pub total: String,
+    pub days: u32,
+}
+
+/// Another app's request, as the wallet's OWN view is given it by its id
+/// (`request(id)`): everything an approval screen shows comes from here
+/// and nothing from an address or from the asking app's words.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Requested {
+    pub id: String,
+    /// The app whose VIEW started it, and the app whose PLUGIN sent it
+    /// (the same when one app did both): the broker's stamps, never an
+    /// argument.
+    pub asker: String,
+    pub sender: String,
+    /// The account it was made as.
+    pub user: String,
+    /// `what::*`. A view shows the kinds it knows and treats any other as
+    /// a request it cannot show, never as a payment.
+    pub what: String,
+    pub token: u32,
+    /// For a payment: the amount with the token's places, exactly as the
+    /// action will carry it, and the same in the smallest unit, as digits.
+    pub amount: String,
+    pub units: String,
+    /// For a payment: where from (the user's) and where to.
+    pub from: Address,
+    pub to: Address,
+    pub memo: String,
+    /// The standing permission the asker asked for, if it asked for one.
+    pub standing: Option<Limits>,
+    /// Seconds since 1970.
+    pub made: u64,
+    pub expires: u64,
+    /// `request_state::*`. A decided request still answers until it
+    /// expires or its asker has used it.
+    pub state: String,
+    /// Whether this user has never approved anything here for this
+    /// (asker, sender, destination), and when they first did. Written
+    /// only by an approval in the wallet's own view.
+    pub first_time: bool,
+    pub first_approved: Option<u64>,
+    /// Where to go back, ONCE DECIDED (never while pending): a path on the
+    /// ASKER's own origin (it begins with `/`), or empty where the host
+    /// returns by itself.
+    pub back: Option<String>,
+}
+
+pub mod request_state {
+    pub const PENDING: &str = "pending";
+    pub const APPROVED: &str = "approved";
+    pub const DECLINED: &str = "declined";
+}
+
+/// Where the user goes after a decision: see [`Requested::back`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Back {
+    pub back: String,
+}
+
+/// The failure kind of `request`, `decide` and `decide_standing` for an id
+/// nothing can be decided under HERE and NOW: never asked, used, expired,
+/// withdrawn, or asked of another account. One kind and one sentence for
+/// all of them, so that an id tells nothing; and a kind of its own, so
+/// that a view never shows "the host did not answer" as "no such request".
+pub const NO_REQUEST: &str = "no-request";
+
+/// Whether a failure is [`NO_REQUEST`]. The failure's message begins
+/// `no-request: ` (the form every failure with a kind travels in); the
+/// runtime's `Error::kind()` knows the kinds of the runtime only, so a
+/// view asks this, and a page tests that beginning.
+pub fn is_no_request(error: &psibase_client_plugin::Error) -> bool {
+    error.message().strip_prefix(NO_REQUEST).is_some_and(|rest| rest.starts_with(": "))
+}
+/// How long a PAYMENT request waits for the user, and an approval for its
+/// asker, in seconds.
+pub const PAYMENT_WITHIN: u64 = 900;
+/// The most requests of one app that wait for one user at a time.
+pub const MAX_WAITING: usize = 8;
+/// The longest return path a request records.
+pub const MAX_BACK: usize = 512;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct OwnedToken {
@@ -269,6 +450,10 @@ pub struct StandingPermission {
     pub since: u64,
     /// The latest payments, newest first.
     pub payments: Vec<StandingPayment>,
+    /// (Added later: a trailing optional.) Where its payments go, when
+    /// that is not the app's own balance: a permission given on a payment
+    /// request is for one destination.
+    pub to: Option<Address>,
 }
 
 /// What another app asked of the wallet that only the user can decide, in
@@ -308,11 +493,11 @@ pub mod what {
     pub const PERMISSION: &str = "permission";
     /// To read which tokens the user holds and how much of each.
     pub const BALANCES: &str = "balances";
-    /// Reserved names: a deposit into an app's custody, and one payment.
-    /// No request of these kinds is recorded today (a deposit is consented
-    /// to with the transaction it is in, a payment by its standing
-    /// permission); a view that knows them shows `amount`.
+    /// A reserved name: a deposit into an app's custody (none is recorded
+    /// under it: a deposit is asked for as a payment).
     pub const DEPOSIT: &str = "deposit";
+    /// One movement of the user's tokens to an address, into a transaction
+    /// the asking app is building (`request_payment`).
     pub const PAYMENT: &str = "payment";
 }
 
@@ -324,10 +509,6 @@ pub mod decision {
     pub const EXPIRED: &str = "expired";
     /// The app that asked withdrew it: it can no longer be allowed.
     pub const OVERTAKEN: &str = "overtaken";
-    /// What `decision(id)` says of a request that was asked of another
-    /// account than the one the wallet is entered as: `asked_of` names
-    /// that account, and nothing else of the request is given.
-    pub const ASKED_OF_ANOTHER: &str = "asked-of-another";
 }
 
 /// The kinds of failure of `decide`, `decide_standing` and
@@ -339,11 +520,6 @@ pub mod decide_failure {
     pub const DECIDED: &str = "decided";
     /// Its time to be decided has passed.
     pub const EXPIRED: &str = "expired";
-    /// Limits wider than the app asked for: the user may narrow what was
-    /// asked, not widen it.
-    pub const WIDER: &str = "wider-than-asked";
-    /// Asked of another account than the one the wallet is entered as.
-    pub const ANOTHER_ACCOUNT: &str = "another-account";
     /// Only the app that asked withdraws a request.
     pub const NOT_THE_ASKER: &str = "not-the-asker";
 }
@@ -571,20 +747,38 @@ interface! {
         /// `days` days of `token`. For the wallet's own view.
         fn allow(app: String, token: u32, each: String, total: String, days: u32);
         fn revoke(app: String, token: u32);
+        /// The standing permissions given on payment requests: each for
+        /// one app, one token and ONE DESTINATION (`to`). And taking one
+        /// back. For the wallet's own view.
+        fn payment_permissions(page: Page) -> Connection<StandingPermission>;
+        fn revoke_payment(app: String, token: u32, to: Address);
         /// What other apps asked that waits for the user (and decisions
         /// the asking app has not heard yet). For the wallet's own view.
         fn decisions(page: Page) -> Connection<Asking>;
-        fn decision(id: String) -> Option<Asking>;
+        /// One request by its id, for the wallet's OWN view (the stamped
+        /// sender a view and the stamped origin this app) and nobody
+        /// else: everybody else is refused in the same words whatever the
+        /// id. An id nothing can be decided or shown under here (never
+        /// asked, used, expired, withdrawn, another account's): the ONE
+        /// failure [`NO_REQUEST`].
+        fn request(id: String) -> Requested;
         /// The user's decision of a request, given in the wallet's own
-        /// view and nowhere else.
-        fn decide(id: String, allow: bool);
-        /// Allows a request for a standing permission with limits of the
-        /// user's own: no wider than the app asked (`each` and `total` no
-        /// more; `days`, the span the total is counted over, no fewer),
-        /// and within the wallet's own limits for any permission. Wider
-        /// is the failure `wider-than-asked`. Decided at most once, as
-        /// `decide`. From the wallet's own view only.
-        fn decide_standing(id: String, each: String, total: String, days: u32);
+        /// view and nowhere else. A payment is approved or declined AS
+        /// ASKED: the approval covers exactly the recorded request, once,
+        /// and is used up when the asker asks again. Answers where to go
+        /// back. Callers and ids as `request`; a request decided already
+        /// is the failure `decided`.
+        fn decide(id: String, allow: bool) -> Back;
+        /// Approves, and lets the asker do the like in future without
+        /// asking, within limits that are the USER's, whatever the app
+        /// asked (what it named is a proposal the view shows; the user may
+        /// give less or more, within the wallet's own limits for any
+        /// permission). For a request for a standing permission
+        /// (`request_permission`): the permission is given to the asking
+        /// app for that token. For a PAYMENT: this payment is approved as
+        /// asked, and a permission is given to the asking app for that
+        /// token TO THAT DESTINATION.
+        fn decide_standing(id: String, each: String, total: String, days: u32) -> Back;
         /// For the app that asked: withdraws its own request that still
         /// waits. Its state is `overtaken`; it can no longer be allowed.
         /// Anybody else is refused (`not-the-asker`).
@@ -618,7 +812,32 @@ interface! {
         /// wallet's own view explains the limits and takes the decision:
         /// until then the answer is the failure `needs-user` (see
         /// `balances_of_user`). True if it was given, false if declined.
+        /// The limits named here are a PROPOSAL: the user sets the limits
+        /// of what is given, less or more (read them with `my_permission`).
         fn request_permission(token: u32, each: String, total: String, days: u32) -> bool;
+        /// The calling app asks the wallet to move `amount` of `token` from
+        /// `from` (the user's: an address whose beneficiary is the user;
+        /// all empty: the user's own balance) to `to`, with `memo`, AS PART
+        /// OF THE TRANSACTION `tx` the caller opened; and, with `standing`,
+        /// whether it may do the like in future without asking (the scope
+        /// is the caller, this token and this destination; the limits it
+        /// names are a proposal, the user sets them).
+        ///
+        /// Who asks is the broker's word (the plugin that sent this and the
+        /// app whose view started it), never an argument. The wallet adds
+        /// ITS OWN action to `tx` and answers true when a standing
+        /// permission covers it or the user approved exactly this request;
+        /// false when the user declined it (for this request only: do not
+        /// ask again unasked). Otherwise the request is recorded, the
+        /// wallet's own view is asked for, and the answer is the failure
+        /// `needs-user` with the request's id: ask again, the same, when
+        /// the user is back. Nothing is submitted here.
+        ///
+        /// `back`: where the user returns after deciding, for a host that
+        /// does not return by itself: a PATH on the asking app's own origin
+        /// (it begins with `/`); empty where there is no address. The view
+        /// that started the request knows which; a plugin passes it on.
+        fn request_payment(tx: u64, token: u32, amount: String, from: Address, to: Address, memo: String, standing: Option<Limits>, back: String) -> bool;
         fn to_units(token: u32, amount: String) -> u64;
         fn to_decimal(token: u32, units: u64) -> String;
         /// Adds, to a transaction the calling app's plugin opened, a

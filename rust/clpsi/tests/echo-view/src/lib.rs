@@ -4,6 +4,11 @@
 //! in front when its plugin asks the wallet's for something only the user
 //! can decide. `p` asks for a standing permission (2 a payment, 5 in 30
 //! days, of token 1), `b` for the user's balances; what came back is shown.
+//! `y` buys: one transaction of the wallet's payment (1.5 of token 1 to
+//! the account `prod`, which the wallet's plugin adds if the user lets it) and this app's
+//! own action (`mint` with no NFT named: what the `nft` service takes, for
+//! the test that runs this view as that app); `Y` the same, asking also to
+//! do it in future without asking.
 
 use psibase_client_plugin::term::{self, view::ApiHandler as ViewHandler, Key, Mouse, Screen};
 use psibase_client_plugin::{self as pcp, host, Remote, Result};
@@ -21,7 +26,7 @@ thread_local! {
     static SHOP: RefCell<Shop> = RefCell::new(Shop::default());
 }
 
-const HINT: &str = "p ask for a standing permission   b read the balances   q leave";
+const HINT: &str = "p ask for a standing permission   b read the balances   y buy   Y buy, and in future   q leave";
 
 fn redraw() {
     SHOP.with(|s| {
@@ -96,6 +101,28 @@ impl ViewHandler for View {
                         Err(error) => format!("permission: {error}"),
                     },
                     Err(error) => format!("PERMISSION: {}", failed(&error)),
+                });
+            }
+            code @ ("y" | "Y") => {
+                say("buying: the wallet is asked for the payment…".to_string());
+                // (A terminal has no address to return to: the client goes back by itself.)
+                let args = psio::to_pssz(&(
+                    1u32,
+                    "1.5".to_string(),
+                    "prod".to_string(),
+                    "tea".to_string(),
+                    "mint".to_string(),
+                    psio::to_pssz(&(Option::<u32>::None,)),
+                    code == "Y",
+                    String::new(),
+                ));
+                say(match plugin().call_raw("shop_buy", args).await {
+                    Ok(bytes) => match psio::from_pssz::<String>(&bytes) {
+                        Ok(said) if said == "declined" => "BUY DECLINED".to_string(),
+                        Ok(said) => format!("BOUGHT: {said}"),
+                        Err(error) => format!("buy: {error}"),
+                    },
+                    Err(error) => format!("BUY: {}", failed(&error)),
                 });
             }
             "b" => {

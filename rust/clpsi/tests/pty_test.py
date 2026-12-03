@@ -900,6 +900,49 @@ def p8_the_link_at_once(bob, broker, transcripts):
         subprocess.run([w.CLPSI, 'vault', 'stop'], env=other.env, capture_output=True)
 
 
+def p9_another_app_asks_for_a_payment(bob, broker, transcripts):
+    print('P9: an app asks the wallet to move tokens: the approval screen comes by itself, one key approves, the asker is back')
+    saved = bob.dev
+    bob.new_session()
+    bob.dev = w.asker_dev(bob)
+    try:
+        terminal = Terminal(bob, 'nft', cols=110, rows=34)
+        last = lambda s: 'Ctrl-C leaves' in s.row(s.rows - 1)
+        terminal.until(lambda s: 'The shop' in s.text() and s.row(0).startswith(' clpsi  nft │ bob') and last(s), 'the asking app\'s own view')
+        # y: its plugin opens a transaction and asks the wallet's plugin for
+        # the payment. Nothing is typed after that but ONE key.
+        terminal.send(b'y')
+        terminal.until(lambda s: '@nft asks the wallet to move your tokens' in s.text() and 'a   Approve 1.5000 PSI for @nft' in s.text()
+                       and 'd   Decline' in s.text() and 'You are now in tokens2' in s.row(0) and 'F1 back, undecided' in s.row(s.rows - 1),
+                       'the wallet\'s approval screen, in front by itself, naming the asker on the approve key')
+        asked = terminal.screen.text()
+        check('Pay     1.5000 PSI' in asked and 'From    your balance (@bob)' in asked and 'To      @prod' in asked and 'Memo    tea' in asked,
+              'the screen came by itself, with exactly what is asked: 1.5000 PSI from @bob to @prod, memo tea')
+        check('You have not approved anything for @nft on this device before.' in asked and not re.search(r'[0-9a-f]{32}', asked),
+              'it says this is the first approval for @nft here, and shows no id')
+        terminal.send(b'a')
+        # (TODAY the host still asks about a transaction two apps added to.)
+        terminal.until(lambda s: 'Sign this transaction?' in s.text() and 'nft.mint' in s.text() and s.row(0).startswith(' clpsi  nft │ bob'),
+                       'one key approved: the asker is in front again, and clpsi asks its own question for a transaction that crosses apps')
+        check(True, 'one key (a) approved; the asker\'s view is back by itself; clpsi\'s own question follows (today\'s signing rule)')
+        terminal.send(b'\r')
+        terminal.until(lambda s: re.search(r'BOUGHT: paid [0-9a-f]{64}', s.text()) and 'The shop' in s.text() and s.row(0).startswith(' clpsi  nft │ bob') and last(s),
+                       'the asker\'s screen, with its transaction')
+        check('tokens2.transfer + nft.mint' in w.log_of(bob), 'the asker\'s screen is back with ONE transaction of both actions: tokens2.transfer + nft.mint')
+        # A second time, declined: back at the asker, told no.
+        terminal.send(b'y')
+        terminal.until(lambda s: 'You first approved @nft here on ' in s.text() and 'd   Decline' in s.text() and 'F1 back, undecided' in s.row(s.rows - 1), 'asked again: it says when the first approval was')
+        terminal.send(b'd')
+        terminal.until(lambda s: 'BUY DECLINED' in s.text() and s.row(0).startswith(' clpsi  nft │ bob') and last(s), 'declined: the asker\'s screen, told no')
+        check(w.log_of(bob).count('tokens2.transfer + nft.mint') == 1, 'declined with one key: back at the asker, and nothing more was signed')
+        leaves(terminal, 'the asker\'s terminal')
+        transcripts.append(terminal.screen.transcript)
+        terminal.close()
+    finally:
+        bob.new_session()
+        bob.dev = saved
+
+
 def main():
     home = os.path.realpath(w.CHAIN + '-homes')
     own = os.path.realpath(os.path.expanduser('~'))
@@ -924,6 +967,7 @@ def main():
         p6_private(bob, broker, transcripts)
         p7_the_vault_is_no_terminals(bob, broker, transcripts)
         p8_the_link_at_once(bob, broker, transcripts)
+        p9_another_app_asks_for_a_payment(bob, broker, transcripts)
         secrets_kept(bob, transcripts)
         print('\n%d checks passed' % w.checks)
     finally:
