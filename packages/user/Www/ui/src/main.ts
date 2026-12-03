@@ -43,6 +43,65 @@ const signedInAs = async (): Promise<string | null | undefined> => {
 };
 
 // ---------------------------------------------------------------------
+// THE REQUEST A SIGN-IN ROUND NEEDS, asked for before the visitor leaves.
+//
+// In a browser that keeps a framed origin's storage apart under each site,
+// this page's keys are sealed to a request of the vault's frame UNDER THIS
+// PAGE (gofractally/psibase#2334, #2380). An app that is not public gets
+// it from the node's entering page, which every signed-out visit passes.
+// This page is public and is not sent there; a round begun here without a
+// request went to the entering page for one at its END, and then round by
+// the sign-in page and the vault's page again: four loads. So, when the
+// visitor presses "Sign in" (and never before: nothing is fetched for a
+// visitor who has not asked), this page does what the entering page does
+// first: it holds the vault's frame (`/enter.html`), asks it to make ready
+// (`enter/begin`), and carries the request to the sign-in page unread. The
+// frame's contract is the entering page's: `v: 1`, an id of this page's,
+// the vault's origin and the frame's own window only, one answer. No
+// answer in time, or any other: the plain link, and the round as before.
+// The return is the entering page's (the sign-in page posts there when it
+// was opened with a request), so the other half is the node's as ever.
+const enterRequest = (): Promise<string | undefined> =>
+    new Promise((resolve) => {
+        const vault = originOf("vault");
+        const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+        const frame = document.createElement("iframe");
+        frame.hidden = true;
+        frame.title = "";
+        frame.setAttribute("aria-hidden", "true");
+        let over = false;
+        const end = (request?: string) => {
+            if (over) return;
+            over = true;
+            window.clearTimeout(timer);
+            window.removeEventListener("message", heard);
+            resolve(request);
+        };
+        const heard = (event: MessageEvent) => {
+            if (event.origin !== vault || event.source !== frame.contentWindow) return;
+            const answer = event.data as { v?: unknown; id?: unknown; type?: unknown; request?: unknown } | null;
+            if (!answer || answer.v !== 1 || answer.id !== id) return;
+            end(
+                answer.type === "enter/begun" && typeof answer.request === "string" && /^[A-Za-z0-9._~-]{1,512}$/.test(answer.request)
+                    ? answer.request
+                    : undefined,
+            );
+        };
+        window.addEventListener("message", heard);
+        // (A press is not kept waiting for a frame that does not come.)
+        const timer = window.setTimeout(() => end(), 2500);
+        frame.addEventListener(
+            "load",
+            () => {
+                if (!over) frame.contentWindow?.postMessage({ v: 1, id, type: "enter/begin" }, vault);
+            },
+            { once: true },
+        );
+        frame.src = `${vault}/enter.html`;
+        document.body.append(frame);
+    });
+
+// ---------------------------------------------------------------------
 // The landing page. Its words and pictures are in index.html; this fills
 // in where its links go and lets each part arrive as it scrolls into view.
 
@@ -52,8 +111,18 @@ const landing = () => {
         app: SELF,
         path: "/",
     })}`;
-    for (const a of document.querySelectorAll<HTMLAnchorElement>("[data-sign-in]"))
+    for (const a of document.querySelectorAll<HTMLAnchorElement>("[data-sign-in]")) {
         a.href = signIn;
+        // Pressed: with the request the round needs, asked for now (`enterRequest`). A press that
+        // opens another tab, or one something else has dealt with, is the plain link.
+        a.addEventListener("click", (event) => {
+            if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            void enterRequest().then((request) =>
+                location.assign(request ? `${signIn}&${new URLSearchParams({ enter: request })}` : signIn),
+            );
+        });
+    }
     for (const a of document.querySelectorAll<HTMLAnchorElement>("[data-app-link]"))
         a.href = `${originOf(a.dataset.appLink!)}/`;
     for (const el of document.querySelectorAll<HTMLElement>("[data-root]"))
@@ -115,14 +184,18 @@ const enterIfSignedIn = () => {
         done();
         if (event.data.signedIn !== true) return;
         sessionStorage.setItem(ENTERED_KEY, "1");
-        location.replace(
-            `${supervisor}/sign-in.html?${new URLSearchParams({
-                app: SELF,
-                path: location.pathname + location.search,
-                // Nobody asked to be signed in: if it takes a question,
-                // the visitor is sent back to this page instead.
-                quiet: "1",
-            })}`,
+        // (With the request, as a press on "Sign in" has it: this browser is signed in.)
+        void enterRequest().then((request) =>
+            location.replace(
+                `${supervisor}/sign-in.html?${new URLSearchParams({
+                    app: SELF,
+                    path: location.pathname + location.search,
+                    // Nobody asked to be signed in: if it takes a question,
+                    // the visitor is sent back to this page instead.
+                    quiet: "1",
+                    ...(request ? { enter: request } : {}),
+                })}`,
+            ),
         );
     };
     window.addEventListener("message", heard);
