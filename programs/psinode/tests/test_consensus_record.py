@@ -32,6 +32,7 @@ import os
 import random
 import re
 import struct
+import subprocess
 import time
 import unittest
 
@@ -261,6 +262,39 @@ class TestConsensusRecord(unittest.TestCase):
             self.assertEqual(twice, {}, 'its peers had prepares or commits from it for two blocks at one height in one view')
 
         self.assertGreater(same_chain(self, prods), start)
+
+    @testutil.psinode_test
+    def test_unreadable_record(self, cluster):
+        # A record that cannot be read back: the node does not start, and
+        # says what the operator can do and what it risks
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer'])
+        a.wait(new_block())
+        a.shutdown()
+        path = os.path.join(a.dir, 'consensus-record')
+        self.assertTrue(os.path.exists(path))
+        with open(path, 'r+b') as f:
+            f.seek(20)
+            f.write(b'\xff\xff\xff\xff')
+        args = [a.executable, a.dir, '-l', a.socketpath, '-p', a.producer, '--host', a.hostname, '--host', 'psibase.localhost', '--p2p']
+        result = subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=120)
+        output = result.stderr.decode(errors='replace')
+        print(output[-2000:])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('The consensus record %s cannot be read (' % path, output)
+        self.assertIn('Otherwise move the file away and start the node: it then signs nothing for its first 30 seconds on this chain and keeps a new record. '
+                      'That is safe only if nothing this producer signed in the current term (CFT) or view (BFT) is still undecided', output)
+
+        # The operator moves it away: the node starts, signs nothing at
+        # first, and then goes on (it is the only producer)
+        os.rename(path, path + '.unreadable')
+        offset = os.path.getsize(a.logpath)
+        a.start()
+        self.assertIn('No consensus record for %s on an existing chain' % a.producer, read_log(a, offset))
+        with self.assertRaises(TimeoutError):
+            a.wait(new_block(), timeout=10)
+        a.wait(new_block(), timeout=60)
+        self.assertIsNotNone(read_record(a)[1])
 
 if __name__ == '__main__':
     testutil.main()
