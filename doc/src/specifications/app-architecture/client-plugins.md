@@ -276,7 +276,7 @@ script-written storage after seven idle days were not checked). A document of th
 supervisor's origin framed under one app's page wrote to every kind of storage; the same
 document framed under ANOTHER app's page, and opened as a page of its own, then saw: no
 `localStorage`, no IndexedDB, another `SharedWorker` of the same name, not the Web Lock, no
-`BroadcastChannel` message; cookies, set by script or by the node, it saw, and they were
+`BroadcastChannel` message; cookies, set by script or by the server, it saw, and they were
 sent with its requests. A second tab of the same app saw everything. So on Safari the
 partition is per top-level ORIGIN (two subdomains of one domain are apart), the frame's
 storage is not even what the supervisor's own top-level pages have, and **cookies are the
