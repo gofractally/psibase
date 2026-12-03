@@ -245,6 +245,20 @@ set_tests_properties(rust-node-crates PROPERTIES
     TIMEOUT 10800
 )
 
+# psizam without features (admission alone) has no dependency, and no file
+# of its admission module names a crate other than the standard library's.
+# Part of rust-node-crates too; an entry of its own so that it has a name.
+add_test(
+    NAME rust-node-psizam-no-dependencies
+    COMMAND cargo test -r --locked --manifest-path ${rust_node_manifest} --target-dir ${rust_node_target}
+            -p psizam --test no_dependencies
+)
+set_tests_properties(rust-node-psizam-no-dependencies PROPERTIES
+    RESOURCE_LOCK rust-node-target
+    LABELS rust-node
+    TIMEOUT 3600
+)
+
 # The ignored tests named live_* of psizam's admission: the C++ admission run
 # on every input, line against line.
 add_test(

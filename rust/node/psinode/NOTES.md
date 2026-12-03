@@ -232,6 +232,7 @@ is selected, and `rust-node-fixtures-clean` afterwards.
 | `rust-node-build-admission-reference`, `rust-node-build-vm-reference` | `psizam/cpp-reference/admission/build.sh` and `psizam/cpp-reference/engine/build.sh` (clang; the pinned checkouts in `external/` that the configure step made) |
 | `rust-node-fixtures-clean` | removes `<build>/rust-node-fixtures`: every directory a step made, by name, then the directory. A run leaves no generated input behind. |
 | `rust-node-crates` | `cargo test --workspace` of the node workspace (`rust/node`): every node crate. (Until 2026-12-03 there were two entries, `rust-node-crates` and `rust-node-vm-crates`, one per workspace.) |
+| `rust-node-psizam-no-dependencies` | `cargo test -p psizam --test no_dependencies`: psizam without features has no dependency, and no file of `src/admission` names a crate but the standard library's |
 | `rust-node-admission-live`, `rust-node-vm-live` | the ignored `live_*` tests of `psizam` against the reference tools (`--test admission_differential`; `--features engine --test engine_differential`) |
 | `rust-node-psitest-compare` | `psitest/compare.py`; reports in `<build>/rust-node-psitest-compare` |
 | `rust-node-live-<phase>` | `live/sync_live.py`, phases `single`, `produce`, `produce-cft`, `produce-bft`, `snapshot`, one at a time; databases in a `/tmp` directory removed at the end; reports in `<build>/rust-node-live/<phase>`, removed when the phase passes (about 260 MB of state dumps for `single`), kept when it fails |

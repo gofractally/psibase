@@ -19,7 +19,8 @@ default = []
 # feature the crate is `admission` alone and depends on nothing: the decision
 # is a port of the C++ node's check (psizam's parser under PsizamPolicy), and
 # it must not change when a crate is upgraded. See NOTES-admission.md, "Why
-# not wasmparser in the decision".
+# not wasmparser in the decision". tests/no_dependencies.rs holds the crate
+# to it.
 engine = ["dep:wasmtime", "dep:wasmparser", "dep:psm", "dep:libc", "dep:sha2"]
 
 [dependencies]

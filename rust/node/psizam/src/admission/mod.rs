@@ -35,6 +35,10 @@
 //! assert_eq!(refusal.reason, "truncated native WASM declaration");
 //! ```
 
+// The decision is plain safe Rust over the standard library alone.
+// tests/no_dependencies.rs holds the module to the second half.
+#![forbid(unsafe_code)]
+
 mod body;
 mod host;
 mod module;
