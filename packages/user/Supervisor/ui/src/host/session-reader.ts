@@ -29,7 +29,32 @@
 //   WebKit                                         no answer, always: the client key is in a cookie there
 //                                                    (token-reader.ts)
 // No token is read here and none is returned.
-import { ACCOUNT_FORM, CONNECTED_ACCOUNTS_BUCKET, LOGGED_IN_USER_BUCKET, type ReaderEnv, openStore, recordName } from "./token-reader";
+//
+// THE TABLE ABOVE IS THIS LINE'S: the records are items of this browser's
+// localStorage, and there "a key and no record" really is nobody.
+//
+// WHEN THE RECORDS ARE ON THE NODE (the team's PR #2134; the source is then
+// the node's, ./hostdb-rows.ts; exercised here by tests against a fake node
+// and NOT used on this line) a record that is not found proves nothing by
+// itself: this browser may have reached another node, the device may have
+// been collected, the request may have failed. THE RULE there, agreed with
+// the reviewer (gofractally/psibase#2376):
+//   - "nobody" (and "no accounts") may be answered only where the node
+//     POSITIVELY says it holds nothing under the record's name, and it must
+//     have answered for BOTH records in one answer. A node that says it has
+//     never seen this device says exactly that (it holds nothing), and only
+//     the read route can say it, because it never makes a device known;
+//   - a 401 (the node was shown no device), any other status, a failure of
+//     the request, an answer of another shape, a row the answer deferred, a
+//     404 of a plain `GET` (which a node that has never seen the device
+//     answers too, making it known as it does), a row that does not open or
+//     is of another layout: NO ANSWER. Never "nobody", never a user
+//     remembered from before;
+//   - a device with no client key cannot ask at all: NO ANSWER, unless the
+//     legacy path's own light start is given (`ReaderEnv.start`), after
+//     which the node is asked and answers for a device it has never seen.
+import type { Row } from "./hostdb-rows";
+import { ACCOUNT_FORM, CONNECTED_ACCOUNTS_BUCKET, LOGGED_IN_USER_BUCKET, type ReaderEnv, type Store, plainName, readRows, sourceOf } from "./token-reader";
 
 /**
  * The bytes of `ConnectedAccounts { accounts: Vec<String> }` as
@@ -107,6 +132,35 @@ export type SessionRead =
 
 const no = (why: string): SessionRead => ({ ok: false, why });
 
+/** The session two rows state, by the rule of whichever source they came from; or why there is no answer. */
+export const sessionOf = async (
+    store: Store,
+    names: { user: string; accounts: string },
+    userRow: Row,
+    accountsRow: Row,
+): Promise<{ ok: true; session: Session } | { ok: false; why: string }> => {
+    // A row the source did not answer for is not "no record": nothing is said of either.
+    if (userRow.state === "unanswered") return { ok: false, why: `who the app is entered as was not answered: ${userRow.why}` };
+    if (accountsRow.state === "unanswered") return { ok: false, why: `the connected accounts were not answered: ${accountsRow.why}` };
+    let user: string | null = null;
+    if (userRow.state === "held") {
+        const bytes = await store.open(names.user, userRow.sealed);
+        if (!bytes) return { ok: false, why: "the record of who the app is entered as does not open" };
+        const name = store.utf8(bytes);
+        if (name === undefined || !ACCOUNT_FORM.test(name)) return { ok: false, why: "the record of who the app is entered as is not an account's name" };
+        user = name;
+    }
+    let accounts: string[] = [];
+    if (accountsRow.state === "held") {
+        const bytes = await store.open(names.accounts, accountsRow.sealed);
+        if (!bytes) return { ok: false, why: "the record of the connected accounts does not open" };
+        const list = connectedAccountsOf(bytes);
+        if (!list) return { ok: false, why: "the record of the connected accounts is of another layout" };
+        accounts = list;
+    }
+    return { ok: true, session: { user, accounts } };
+};
+
 /**
  * `app`'s session as the legacy key store has it NOW. `chain` is the chain
  * id as `/common/chainid` gives it. The app is the caller's to establish
@@ -116,42 +170,25 @@ const no = (why: string): SessionRead => ({ ok: false, why });
  */
 export const readSession = async (app: string, chain: string, env: ReaderEnv): Promise<SessionRead> => {
     try {
-        if (!app || !chain) return no("nothing to read for");
-        const opened = await openStore(env);
-        if (!opened.ok) {
-            // The legacy path has sealed nothing on this device: nobody, and no accounts.
-            if (opened.neverWritten) return { ok: true, session: { user: null, accounts: [] }, names: undefined };
-            return no(opened.why);
+        // (The chain id is part of a name only in this browser's storage.)
+        if (!app || (!chain && sourceOf(env).kind === "local")) return no("nothing to read for");
+        // The two names first, then BOTH records in one read: in localStorage
+        // one synchronous step (the legacy writer changes them in one turn of
+        // its own, so what is read is one state of the store, not half of
+        // two); on the node one request, one answer.
+        const read = await readRows(env, (source) => [
+            plainName(source, chain, LOGGED_IN_USER_BUCKET, app),
+            plainName(source, chain, CONNECTED_ACCOUNTS_BUCKET, app),
+        ]);
+        if (!read.ok) {
+            // The legacy path has sealed nothing on this device: nobody, and no accounts. (Said only
+            // where the records are this browser's own: `readRows`.)
+            if (read.neverWritten) return { ok: true, session: { user: null, accounts: [] }, names: undefined };
+            return no(read.why);
         }
-        const { nameOf, open, utf8 } = opened.store;
-
-        // The two names first, then BOTH items in one synchronous step: the
-        // legacy writer changes them in one turn of its own, so what is read
-        // is one state of the store, not half of two.
-        const names = {
-            user: await nameOf(recordName(chain, LOGGED_IN_USER_BUCKET, app)),
-            accounts: await nameOf(recordName(chain, CONNECTED_ACCOUNTS_BUCKET, app)),
-        };
-        const userValue = env.local.getItem(names.user);
-        const accountsValue = env.local.getItem(names.accounts);
-
-        let user: string | null = null;
-        if (userValue !== null) {
-            const bytes = await open(names.user, userValue);
-            if (!bytes) return no("the record of who the app is entered as does not open");
-            const name = utf8(bytes);
-            if (name === undefined || !ACCOUNT_FORM.test(name)) return no("the record of who the app is entered as is not an account's name");
-            user = name;
-        }
-        let accounts: string[] = [];
-        if (accountsValue !== null) {
-            const bytes = await open(names.accounts, accountsValue);
-            if (!bytes) return no("the record of the connected accounts does not open");
-            const list = connectedAccountsOf(bytes);
-            if (!list) return no("the record of the connected accounts is of another layout");
-            accounts = list;
-        }
-        return { ok: true, session: { user, accounts }, names };
+        const names = { user: read.names[0], accounts: read.names[1] };
+        const session = await sessionOf(read.store, names, read.rows[0], read.rows[1]);
+        return session.ok ? { ok: true, session: session.session, names } : no(session.why);
     } catch (e) {
         return no(`unexpected: ${(e as Error)?.message ?? e}`);
     }
