@@ -92,6 +92,17 @@ The design is gofractally/psibase#2311: read it before designing events. It is b
 
 `packages/user/Tokens/` is not a model for events. Its amounts are strings, its three events are told apart by an `action` string, several actions emit nothing (`setUserConf`, `setBalConf`, `createSub`, `deleteSub`), and a recall does not say which balance it took from.
 
+## Showing an account name
+
+The owner's rule (2 December 2026): **an account name that is referred to is never plain text.** Wherever a view shows the name of an account (a person, an app, a custodian, the signed-in user), in a browser or in the terminal, it is shown the same way everywhere:
+
+- with the `@` mark in front (`@exchange`, `@alice`), which is the indicator that does not depend on colour, and in one distinct style (the shared component in a page; the reserved name colour in the terminal). Never by colour alone.
+- whole and exact: never shortened in the middle, never re-cased, never broken across lines; a name too long for its place wraps as a unit or the place grows.
+- through ONE function or component per kind of client (the shared-ui component in a React page; one function in a plain page; the terminal's one helper), so no view formats a name by hand.
+- as a link where there is something to open: an app's name goes to its site (`https://<account>.<root>`), a trustee's "your account" to its `/account`; a name with nothing to open is styled the same and is not a link.
+- only for names the PROGRAM put there. Text a user or another app wrote (a memo, a message) is never scanned for `@words` and styled as an account: that would let a memo impersonate one.
+- in a sentence that asks the user to decide something (an approval, a transfer), the name that matters stands out more than the words around it, and is repeated on the button.
+
 ## Asking another app for something
 
 This is the owner's flow for one app asking another to act for the user (decided 2026-12-02; the example is the exchange asking the wallet to move the user's tokens). It applies to every request across apps: a payment, a read of private data, a permission. **Use it; do not invent another.** What is built is listed at the end.
