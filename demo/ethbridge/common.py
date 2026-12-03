@@ -25,6 +25,16 @@ def http(path,service='ethbridge'):
  req=urllib.request.Request(f'http://127.0.0.1:{NODE_PORT}{path}',headers={'Host':f'{service}.psibase.localhost:{NODE_PORT}'})
  with urllib.request.urlopen(req,timeout=60) as r:return json.load(r)
 def snapshot():return http('/snapshot')
+def gql(query,service='ethbridge'):
+ # What the bridge answers anybody (its GraphQL): there is no REST list, and an
+ # account's own rows are answered to that account only.
+ req=urllib.request.Request(f'http://127.0.0.1:{NODE_PORT}/graphql',data=json.dumps({'query':query}).encode(),headers={'Host':f'{service}.psibase.localhost:{NODE_PORT}','Content-Type':'application/json'})
+ with urllib.request.urlopen(req,timeout=60) as r:answer=json.load(r)
+ if answer.get('errors'):raise ValueError(answer['errors'])
+ return answer['data']
+def credited(id):return gql('{depositCredited(id:"%d")}'%id)['depositCredited']
+BATCHES='{batches(last:100){edges{node{nonce status published gathered calldata payments{address amount}}}}}'
+def batches():return [e['node'] for e in gql(BATCHES)['batches']['edges']]
 def push(actions):
  with LOCK:
   r=subprocess.run([CLI,'push','-a',API,'--trace','json','--console=false',*signing_flags(a['sender'] for a in actions),'-'],input=json.dumps(actions),capture_output=True,text=True,timeout=180)

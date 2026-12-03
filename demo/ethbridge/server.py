@@ -3,6 +3,7 @@
 No Psibase write/impersonation endpoint and no custody/auth secrets are exposed.
 """
 from common import *
+from common import credited as is_credited
 from run import beacon,evidence
 from http.server import ThreadingHTTPServer,BaseHTTPRequestHandler
 from urllib.parse import urlsplit,parse_qs
@@ -40,7 +41,7 @@ def transaction_steps(txid,kind='deposit',batch=None):
   for pos in positions:
    if kind=='deposit':
     id=int(tx['logs'][pos]['data'][2:66],16)
-    if http('/deposit?id='+str(id)) is not None:credited+=1;continue
+    if is_credited(id):credited+=1;continue
    p=evidence('receipt',txid,pos);steps.append({'fact':p['fact'],'witness':p['witness'],'block':tx['blockHash'][2:],'batch':batch,'child':None})
   return {'pending':False,'steps':steps,'already_credited':credited,'txid':txid}
 class Handler(BaseHTTPRequestHandler):

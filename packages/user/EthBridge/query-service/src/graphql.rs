@@ -7,15 +7,33 @@
 //! read of all of it; `pageInfo.hasNextPage` says there is more. A cursor
 //! is the row's id as digits.
 //!
-//! `deposits` and `withdrawals` take `owner`: one account's rows, read
-//! from that account's own stretch of the by-owner index, so "mine" is
-//! never found by reading everybody's.
+//! WHO IS ANSWERED WHAT. The chain's content is private: only what is
+//! listed here as public is answered to anybody.
 //!
-//! Everything here is public (a bridge's deposits, withdrawals and
-//! batches are public chain history, as its explorer has always shown
-//! them) but `heldFor`, which is told to the account it is of and nobody
-//! else. Nothing here reads a balance: what an account can spend is the
-//! token service's to say, to that account.
+//! - An account's own rows, to that account and nobody else: `deposits`,
+//!   `deposit`, `withdrawals`, `withdrawal`, `heldFor`. "That account" is
+//!   the session of THIS app's own host (`Query::user`: no request that
+//!   came through another app's host, see `lib.rs`). `deposits` and
+//!   `withdrawals` REQUIRE `owner` and read that account's own stretch of
+//!   the by-owner index: there is no list of everybody's, for anybody.
+//!   (That Ethereum's log shows a deposit's recipient and amount does not
+//!   make this a list of every account's; and which Ethereum address an
+//!   account withdraws to is on no chain but this one.)
+//! - Public, because the bridge cannot work without it or because it is
+//!   the bridge's own and no account's: `state` (settings, totals, custody
+//!   keys, the relay), `header`, `accountNumber` (arithmetic on a name),
+//!   `depositCredited` (whether a deposit of the vault's, by the VAULT's
+//!   id, was proved here: what whoever publishes proofs must know, and
+//!   what the `deposit` action tells any sender anyway by refusing a
+//!   second proof), and `batches` / `batch`: a batch's status, signature
+//!   counts, digest, total and the payments it makes on Ethereum
+//!   (addresses and amounts: what the three signers sign and what the
+//!   call that anybody may send to Ethereum carries). A batch does NOT
+//!   say which request, and so which account, a payment is of: an account
+//!   finds its own payment by its own withdrawal's `batch`.
+//!
+//! Nothing here reads a balance: what an account can spend is the token
+//! service's to say, to that account.
 //!
 //! 64-bit numbers (ids, amounts in 10-gwei units, slots) are decimal
 //! digits in a string: a JSON number cannot hold them.
@@ -251,10 +269,10 @@ impl Withdrawal {
     }
 }
 
-/// One payment of a batch.
+/// One payment of a batch, as Ethereum will see it: no request and no
+/// account (whose it is, is its owner's to know).
 #[derive(SimpleObject, psio::GraphqlObject)]
 pub struct Payment {
-    pub request: String,
     pub address: String,
     pub amount: String,
 }
@@ -267,7 +285,6 @@ pub struct Batch {
     pub payments_hash: String,
     pub digest: String,
     pub total: String,
-    pub requests: Vec<String>,
     /// For each of the three signers: its provider has published its
     /// signature (so `gather` for that signer can succeed).
     pub published: Vec<bool>,
@@ -283,9 +300,9 @@ pub struct Batch {
 
 impl Batch {
     fn new(row: ethbridge::Batch) -> Batch {
+        // The row's payments name their requests: not read here.
         #[derive(serde::Deserialize)]
         struct Paid {
-            request: u64,
             address: String,
             amount: u64,
         }
@@ -301,12 +318,11 @@ impl Batch {
             nonce: row.nonce.to_string(),
             payments: payments
                 .into_iter()
-                .map(|p| Payment { request: p.request.to_string(), address: p.address, amount: p.amount.to_string() })
+                .map(|p| Payment { address: p.address, amount: p.amount.to_string() })
                 .collect(),
             payments_hash: row.payments_hash,
             digest: row.digest,
             total: row.total.to_string(),
-            requests: row.requests.iter().map(|id| id.to_string()).collect(),
             published,
             gathered: row.signatures.iter().map(|s| !s.is_empty()).collect(),
             calldata: row.calldata,
@@ -341,8 +357,31 @@ fn read_page<R>(slice: &Slice, forward: impl FnOnce(usize) -> Vec<R>, backward: 
 }
 
 pub struct Query {
-    /// The account signed in to this app's own host, if one is.
+    /// The account signed in to this app's own host, if one is (and the
+    /// request did not come through another app's host).
     pub user: Option<AccountNumber>,
+}
+
+impl Query {
+    /// `owner`'s own rows are answered to `owner`, on this app's own
+    /// host, and to nobody else.
+    fn own(&self, owner: AccountNumber) -> async_graphql::Result<()> {
+        if self.user != Some(owner) {
+            return Err(async_graphql::Error::new(format!(
+                "permission denied: these are {owner}'s own, answered to {owner} on the bridge's own host"
+            )));
+        }
+        Ok(())
+    }
+
+    /// One row by its id, for the account it is of: nobody is signed in,
+    /// or the row is another account's, is refused in the same words.
+    fn own_row(&self, owner: AccountNumber) -> async_graphql::Result<()> {
+        if self.user != Some(owner) {
+            return Err("permission denied: a row is answered to the account it is of, on the bridge's own host".into());
+        }
+        Ok(())
+    }
 }
 
 // Both engines read this one block: async-graphql for a query sent as
@@ -408,71 +447,91 @@ impl Query {
         }
     }
 
-    /// Credited deposits by id; with `owner`, that account's only.
+    /// `owner`'s credited deposits by id: for `owner` only.
     async fn deposits(
         &self,
-        owner: Option<String>,
+        owner: String,
         first: Option<i32>,
         last: Option<i32>,
         before: Option<String>,
         after: Option<String>,
     ) -> async_graphql::Result<Connection<String, Deposit>> {
+        let owner = AccountNumber::from_exact(&owner).map_err(|_| "not an account")?;
+        self.own(owner)?;
         let s = slice(first, last, &before, &after)?;
         let table = ethbridge::DepositTable::read();
-        let rows = match account(&owner)? {
-            Some(owner) => read_page(
-                &s,
-                |n| table.get_index_by_owner().range((owner, s.low)..=(owner, s.high)).take(n).collect(),
-                |n| table.get_index_by_owner().range((owner, s.low)..=(owner, s.high)).rev().take(n).collect(),
-            ),
-            None => read_page(
-                &s,
-                |n| table.get_index_pk().range(s.low..=s.high).take(n).collect(),
-                |n| table.get_index_pk().range(s.low..=s.high).rev().take(n).collect(),
-            ),
-        };
+        let rows = read_page(
+            &s,
+            |n| table.get_index_by_owner().range((owner, s.low)..=(owner, s.high)).take(n).collect(),
+            |n| table.get_index_by_owner().range((owner, s.low)..=(owner, s.high)).rev().take(n).collect(),
+        );
         Ok(connection(&s, rows, |row| row.id, Deposit::new))
     }
 
-    /// One deposit, by the vault's id for it.
+    /// One deposit, by the vault's id for it: for the account it was
+    /// credited to only. None: no such deposit was credited.
     async fn deposit(&self, id: String) -> async_graphql::Result<Option<Deposit>> {
         let id = id_from_cursor(&id).ok_or("not an id")?;
-        Ok(ethbridge::DepositTable::read().get_index_pk().get(&id).map(Deposit::new))
+        if self.user.is_none() {
+            return Err("permission denied: a row is answered to the account it is of, on the bridge's own host".into());
+        }
+        match ethbridge::DepositTable::read().get_index_pk().get(&id) {
+            Some(row) => {
+                self.own_row(row.owner)?;
+                Ok(Some(Deposit::new(row)))
+            }
+            None => Ok(None),
+        }
     }
 
-    /// Withdrawal requests by id; with `owner`, that account's only.
+    /// Whether the vault's deposit `id` was proved and credited here. For
+    /// anybody: it is what a publisher of proofs must know before making
+    /// one (and what the `deposit` action says to any sender by refusing a
+    /// second proof); it names no account and no amount.
+    async fn deposit_credited(&self, id: String) -> async_graphql::Result<bool> {
+        let id = id_from_cursor(&id).ok_or("not an id")?;
+        Ok(ethbridge::DepositTable::read().get_index_pk().get(&id).is_some())
+    }
+
+    /// `owner`'s withdrawal requests by id: for `owner` only.
     async fn withdrawals(
         &self,
-        owner: Option<String>,
+        owner: String,
         first: Option<i32>,
         last: Option<i32>,
         before: Option<String>,
         after: Option<String>,
     ) -> async_graphql::Result<Connection<String, Withdrawal>> {
+        let owner = AccountNumber::from_exact(&owner).map_err(|_| "not an account")?;
+        self.own(owner)?;
         let s = slice(first, last, &before, &after)?;
         let table = ethbridge::RequestTable::read();
-        let rows = match account(&owner)? {
-            Some(owner) => read_page(
-                &s,
-                |n| table.get_index_by_owner().range((owner, s.low)..=(owner, s.high)).take(n).collect(),
-                |n| table.get_index_by_owner().range((owner, s.low)..=(owner, s.high)).rev().take(n).collect(),
-            ),
-            None => read_page(
-                &s,
-                |n| table.get_index_pk().range(s.low..=s.high).take(n).collect(),
-                |n| table.get_index_pk().range(s.low..=s.high).rev().take(n).collect(),
-            ),
-        };
+        let rows = read_page(
+            &s,
+            |n| table.get_index_by_owner().range((owner, s.low)..=(owner, s.high)).take(n).collect(),
+            |n| table.get_index_by_owner().range((owner, s.low)..=(owner, s.high)).rev().take(n).collect(),
+        );
         Ok(connection(&s, rows, |row| row.id, Withdrawal::new))
     }
 
-    /// One withdrawal request.
+    /// One withdrawal request: for the account that made it only. None:
+    /// there is no such request.
     async fn withdrawal(&self, id: String) -> async_graphql::Result<Option<Withdrawal>> {
         let id = id_from_cursor(&id).ok_or("not an id")?;
-        Ok(ethbridge::RequestTable::read().get_index_pk().get(&id).map(Withdrawal::new))
+        if self.user.is_none() {
+            return Err("permission denied: a row is answered to the account it is of, on the bridge's own host".into());
+        }
+        match ethbridge::RequestTable::read().get_index_pk().get(&id) {
+            Some(row) => {
+                self.own_row(row.owner)?;
+                Ok(Some(Withdrawal::new(row)))
+            }
+            None => Ok(None),
+        }
     }
 
-    /// Batches by nonce.
+    /// Batches by nonce: for anybody, and with nothing that says whose a
+    /// payment is.
     async fn batches(
         &self,
         first: Option<i32>,
@@ -490,7 +549,7 @@ impl Query {
         Ok(connection(&s, rows, |row: &ethbridge::Batch| row.nonce, Batch::new))
     }
 
-    /// One batch.
+    /// One batch: as `batches`.
     async fn batch(&self, nonce: String) -> async_graphql::Result<Option<Batch>> {
         let nonce = id_from_cursor(&nonce).ok_or("not a nonce")?;
         Ok(ethbridge::BatchTable::read().get_index_pk().get(&nonce).map(Batch::new))
@@ -501,9 +560,7 @@ impl Query {
     /// back. For that account only.
     async fn held_for(&self, owner: String) -> async_graphql::Result<String> {
         let owner = AccountNumber::from_exact(&owner).map_err(|_| "not an account")?;
-        if self.user != Some(owner) {
-            return Err("permission denied: what the bridge holds for an account is told to that account".into());
-        }
+        self.own(owner)?;
         if ethbridge::ConfigTable::read().get_index_pk().get(&()).is_none() {
             return Ok("0".to_string());
         }
@@ -529,13 +586,6 @@ impl Query {
             state_root: h.state_root,
             receipts_root: h.receipts_root,
         }))
-    }
-}
-
-fn account(given: &Option<String>) -> Result<Option<AccountNumber>, &'static str> {
-    match given {
-        None => Ok(None),
-        Some(name) => AccountNumber::from_exact(name).map(Some).map_err(|_| "not an account"),
     }
 }
 

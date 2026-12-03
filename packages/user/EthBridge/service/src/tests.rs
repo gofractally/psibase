@@ -181,6 +181,189 @@ fn proof_rejection_and_objective_commitment_binding(chain: Chain) -> Result<(), 
     );
     Ok(())
 }
+/// A GraphQL query of the bridge's query service on `host`'s host, with
+/// `token` (a session) or with none.
+fn ask(chain: &Chain, host: AccountNumber, token: Option<&str>, query: &str) -> Value {
+    chain
+        .graphql_auth(host, query, token.unwrap_or(""))
+        .expect("a GraphQL reply")
+}
+fn refused(reply: &Value) -> bool {
+    reply["errors"].as_array().is_some_and(|e| !e.is_empty())
+}
+/// The same query asked from another app's page, through the node
+/// (`https://<app>/proxy/ethbridge/graphql`), with that app's session.
+fn ask_through(chain: &Chain, app: AccountNumber, token: &str, query: &str) -> Value {
+    let body = HttpBody::graphql(query);
+    chain
+        .http(&HttpRequest {
+            host: format!("{app}.psibase.io"),
+            method: "POST".into(),
+            target: "/proxy/ethbridge/graphql".into(),
+            contentType: body.contentType,
+            body: body.body,
+            headers: vec![HttpHeader::new("Authorization", &format!("Bearer {token}"))],
+        })
+        .expect("a reply")
+        .json()
+        .expect("a GraphQL reply")
+}
+
+/// The privacy rule, on a chain where alice has one credited deposit
+/// (the vault's id 1) and one withdrawal request (`request`, to `address`,
+/// in batch 0): what is an account's own is answered to that account on
+/// the bridge's own host, and to nobody else by any door; there is no
+/// list of everybody's; what is public says nothing of whose a payment is.
+fn an_accounts_rows_are_answered_to_that_account_and_nobody_else(
+    chain: &Chain,
+    request: u64,
+    address: &str,
+) -> Result<(), Error> {
+    let (alice, other) = (account!("alice"), account!("publisher"));
+    let hers = chain.login(alice, SERVICE)?;
+    let theirs = chain.login(other, SERVICE)?;
+    const PAGE: &str = "first: 5) { edges { node { id owner amount } } pageInfo { hasNextPage } }";
+    let lists = |owner: &str| {
+        [
+            format!("{{ deposits(owner: \"{owner}\", {PAGE} }}"),
+            format!("{{ withdrawals(owner: \"{owner}\", {PAGE} }}"),
+        ]
+    };
+    let points = [
+        "{ deposit(id: \"1\") { id owner amount credited } }".to_string(),
+        format!("{{ withdrawal(id: \"{request}\") {{ id owner address amount batch }} }}"),
+        "{ heldFor(owner: \"alice\") }".to_string(),
+    ];
+    let of_alice: Vec<String> = lists("alice").into_iter().chain(points.clone()).collect();
+
+    // The owner, signed in on the bridge's own host, gets her own.
+    for query in &of_alice {
+        let reply = ask(chain, SERVICE, Some(&hers), query);
+        assert!(!refused(&reply), "{query}: {reply}");
+    }
+    let reply = ask(chain, SERVICE, Some(&hers), &lists("alice")[0]);
+    assert_eq!(reply["data"]["deposits"]["edges"].as_array().unwrap().len(), 1);
+    assert_eq!(reply["data"]["deposits"]["edges"][0]["node"]["owner"], "alice");
+    let reply = ask(chain, SERVICE, Some(&hers), &points[1]);
+    assert_eq!(
+        reply["data"]["withdrawal"],
+        json!({"id":request.to_string(),"owner":"alice","address":address,"amount":"800000","batch":"0"})
+    );
+    assert_eq!(ask(chain, SERVICE, Some(&hers), &points[2])["data"]["heldFor"], "198000");
+    // A row that does not exist is nothing, to an account that asks.
+    let none = ask(chain, SERVICE, Some(&hers), "{ deposit(id: \"77\") { id } withdrawal(id: \"77\") { id } }");
+    assert!(!refused(&none) && none["data"]["deposit"].is_null() && none["data"]["withdrawal"].is_null(), "{none}");
+
+    // ANOTHER account (signed in on the bridge's own host) and a caller
+    // with no session are refused each list and each point lookup, and
+    // nothing of hers is in the reply.
+    let nothing_of_hers = |who: &str, query: &str, reply: &Value| {
+        assert!(refused(reply), "{who} was answered {query}: {reply}");
+        let data = reply["data"].to_string();
+        assert!(!data.contains(address) && !data.contains("800000") && !data.contains("999000"), "{who}, {query}: {data}");
+    };
+    for query in &of_alice {
+        nothing_of_hers("another account", query, &ask(chain, SERVICE, Some(&theirs), query));
+        nothing_of_hers("nobody", query, &ask(chain, SERVICE, None, query));
+    }
+    // The other account's own lists are its own: empty (that it PUBLISHED
+    // her deposit's proof does not make the deposit its row).
+    for query in lists("publisher") {
+        let reply = ask(chain, SERVICE, Some(&theirs), &query);
+        assert!(!refused(&reply), "{query}: {reply}");
+        assert_eq!(reply["data"].as_object().unwrap().values().next().unwrap()["edges"], json!([]), "{query}");
+        // ... and are not hers to read.
+        assert!(refused(&ask(chain, SERVICE, Some(&hers), &query)), "{query}");
+    }
+    // There is no list of everybody's, for anybody (the owner is required).
+    for list in ["deposits", "withdrawals"] {
+        let everybody = format!("{{ {list}({PAGE} }}");
+        for token in [Some(hers.as_str()), Some(theirs.as_str()), None] {
+            assert!(refused(&ask(chain, SERVICE, token, &everybody)), "{everybody}");
+        }
+    }
+
+    // Not by another door: the same query service on another host, with
+    // her session of THAT host; and another app's page asking through the
+    // node (`/proxy/ethbridge/...`, which the node marks X-Psibase-Via),
+    // with her session of that app.
+    let alias = account!("ethalias");
+    chain.new_account(alias)?;
+    psibase::services::http_server::Wrapper::push_from(chain, alias)
+        .registerServer(AccountNumber::from_exact("ethbridge+1").unwrap())
+        .get()?;
+    let at_alias = chain.login(alice, alias)?;
+    for query in &of_alice {
+        nothing_of_hers("another host", query, &ask(chain, alias, Some(&at_alias), query));
+        nothing_of_hers("another host, the bridge's session", query, &ask(chain, alias, Some(&hers), query));
+        nothing_of_hers("through another app", query, &ask_through(chain, alias, &at_alias, query));
+        nothing_of_hers("through another app, the bridge's session", query, &ask_through(chain, alias, &hers, query));
+    }
+    // What is public IS answered through another app (the door works; it
+    // is the account's own that it does not open).
+    let public = ask_through(chain, alias, &at_alias, "{ depositCredited(id: \"1\") }");
+    assert_eq!(public["data"]["depositCredited"], true, "{public}");
+
+    // The REST lists and rows are gone, whoever asks.
+    for path in ["/deposits", "/deposits?limit=100", "/withdrawals", "/withdrawals?limit=100", "/batches", "/batches?limit=100", "/deposit?id=1"] {
+        for token in [hers.as_str(), theirs.as_str(), ""] {
+            let status = chain.get_auth(SERVICE, path, token)?.status;
+            assert_ne!(status, 200, "{path} still answers");
+        }
+    }
+    // `/held` is the session's own account's and nobody's without one.
+    assert_eq!(chain.get_auth(SERVICE, "/held", "")?.status, 401);
+    let held: Value = chain.get_auth(SERVICE, "/held", &hers)?.json()?;
+    assert_eq!((held["owner"].as_str(), held["units"].as_str()), (Some("alice"), Some("198000")));
+    let held: Value = chain.get_auth(SERVICE, "/held", &theirs)?.json()?;
+    assert_eq!((held["owner"].as_str(), held["units"].as_str()), (Some("publisher"), Some("500")));
+    assert_eq!(chain.get_auth(alias, "/held", &at_alias)?.status, 401);
+
+    // What anybody is answered: the batch as Ethereum will see it (the
+    // signers sign it, anybody may execute it), and whether a deposit of
+    // the vault's was proved here. Neither says an account, and a batch
+    // does not say which request a payment is of.
+    let batch = ask(
+        chain,
+        SERVICE,
+        None,
+        "{ batch(nonce: \"0\") { nonce total status digest payments { address amount } } batches(first: 5) { edges { node { nonce } } } depositCredited(id: \"1\") no: depositCredited(id: \"2\") }",
+    );
+    assert!(!refused(&batch), "{batch}");
+    assert_eq!(batch["data"]["batch"]["payments"], json!([{"address":address,"amount":"800000"}]));
+    assert_eq!((&batch["data"]["depositCredited"], &batch["data"]["no"]), (&json!(true), &json!(false)));
+    assert!(!batch["data"].to_string().contains("alice"), "{batch}");
+    for hidden in ["{ batch(nonce: \"0\") { requests } }", "{ batch(nonce: \"0\") { payments { request } } }", "{ batches(first: 1) { edges { node { requests } } } }"] {
+        for token in [Some(hers.as_str()), None] {
+            assert!(refused(&ask(chain, SERVICE, token, hidden)), "{hidden}");
+        }
+    }
+    let snapshot = String::from_utf8(chain.get(SERVICE, "/snapshot")?.body.to_vec())?;
+    assert!(!snapshot.contains("alice") && !snapshot.contains(address), "{snapshot}");
+
+    // The service's own read of what it holds for an account is for its
+    // query service: no account can ask it in a transaction, not even for
+    // itself (it asks the query service, which knows who is signed in).
+    for who in [alice, other, SERVICE] {
+        assert!(Wrapper::push_from(chain, who)
+            .heldFor(alice)
+            .trace
+            .error_text()
+            .is_some_and(|e| e.contains("For the bridge's query service")));
+    }
+    // Nobody may call the query service's handler but the node.
+    assert!(ethbridge_pkg::r_ethbridge::Wrapper::push_from(chain, alice)
+        .serveSys(
+            HttpRequest { method: "GET".into(), target: "/held".into(), host: "ethbridge.psibase.io".into(), ..Default::default() },
+            None,
+            Some(alice),
+        )
+        .trace
+        .error
+        .is_some());
+    Ok(())
+}
+
 #[psibase::test_case(packages("EthBridge", "Signing"))]
 fn backed_deposit_deterministic_signing_and_finalized_withdrawal(
     chain: Chain,
@@ -352,6 +535,11 @@ fn backed_deposit_deterministic_signing_and_finalized_withdrawal(
     );
     let batch = committed.get()?;
     assert_eq!(batch, 0);
+    an_accounts_rows_are_answered_to_that_account_and_nobody_else(
+        &chain,
+        request,
+        f["evm"]["payments"][0]["address"].as_str().unwrap(),
+    )?;
     assert!(Wrapper::push_from(&chain, owner)
         .cancel(request)
         .trace

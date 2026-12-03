@@ -19,27 +19,27 @@ def cycle():
  logs=rpc('eth_getLogs',{'address':vault,'fromBlock':'0x0','toBlock':'latest','topics':[DEPOSIT_TOPIC]})
  for log in logs[-200:]:
   id=int(log['data'][2:66],16)
-  if http('/deposit?id='+str(id)) is None:
+  if not credited(id):
    prepared=transaction_steps(log['transactionHash'])
    if not prepared.get('pending'):apply(prepared['steps'])
- requests=http('/withdrawals?limit=100')['rows']
- if any(r['status']==0 for r in requests) and c['active'] is None:call('publisher','ethbridge','makeBatch')
- batches=http('/batches?limit=100')['rows']
- for b in batches:
+ # Something is queued exactly when allowances are locked and no batch is
+ # outstanding (a batch's requests stay locked until it is finalized): the
+ # bridge's own totals say it, and nobody's requests are read.
+ if int(c['escrow'])>0 and c['active'] is None:call('publisher','ethbridge','makeBatch')
+ for b in batches():
   nonce=int(b['nonce'])
   if b['status']!=0:continue
-  for i,request in enumerate(b['signing_requests']):
-   if b['signatures'][i]:continue
-   r=call('publisher','signhash','getRequest',request=int(request))
-   if r['complete']:call('publisher','ethbridge','gather',batch=nonce,signer=i)
-  b=next(x for x in http('/batches?limit=100')['rows'] if int(x['nonce'])==nonce)
+  for i in range(3):
+   # published: the signer's provider has published its signature; gathered: the bridge has it.
+   if b['published'][i] and not b['gathered'][i]:call('publisher','ethbridge','gather',batch=nonce,signer=i)
+  b=next(x for x in batches() if int(x['nonce'])==nonce)
   if not b['calldata']:continue
   events=rpc('eth_getLogs',{'address':vault,'fromBlock':'0x0','toBlock':'latest','topics':[BATCH_TOPIC]});event=next((e for e in events if int(e['data'][2:66],16)==nonce),None)
   txid=event['transactionHash'] if event else rpc('eth_sendTransaction',{'from':funder,'to':vault,'data':'0x'+b['calldata'],'gas':'0x989680'})
   prepared=transaction_steps(txid,'complete',nonce)
   if not prepared.get('pending'):
    apply(prepared['steps'])
-   for payment in json.loads(b['payments']):
+   for payment in b['payments']:
     # Publicly collect the allocation into the exact signed recipient. Gas is
     # sponsored by a disposable devnet account, never charged to custody reserves.
     data='0xddeae033'+payment['address'].rjust(64,'0')

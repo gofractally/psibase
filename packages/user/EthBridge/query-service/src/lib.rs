@@ -1,4 +1,9 @@
-//! Bounded, public explorer. No transaction construction or account impersonation.
+//! The ETH bridge's query service. What is one account's (its deposits,
+//! its withdrawals, what the bridge holds for it) is answered to that
+//! account, signed in on this app's own host, and to nobody else; what is
+//! the bridge's own (settings, totals, custody keys, the relay, batches
+//! without their requests) is answered to anybody. See `graphql.rs`.
+//! No transaction construction or account impersonation.
 pub mod graphql;
 #[psibase::service(name = "ethbridge+1")]
 #[allow(non_snake_case)]
@@ -54,7 +59,7 @@ pub mod service {
             "Native HTTP server required"
         );
         let target = request.target.to_string_lossy();
-        let (path, query) = target.split_once('?').unwrap_or((&target, ""));
+        let (path, _) = target.split_once('?').unwrap_or((&target, ""));
         // Who is asking, for what is one account's own: the session of
         // THIS app's host, and not a request another app's page made
         // through the node (`/proxy/ethbridge/...`).
@@ -77,13 +82,6 @@ pub mod service {
                         .get(&id.to_lowercase())),
                 );
             }
-            if let Some(id) = request.target.to_string_lossy().strip_prefix("/deposit?id=") {
-                let id = id.parse::<u64>().ok()?;
-                return reply(
-                    200,
-                    json!(ethbridge::DepositTable::read().get_index_pk().get(&id)),
-                );
-            }
             // What the bridge holds for the signed-in account, for that
             // account only. (An account's balance is the token service's to
             // say, to that account: nothing here reads one.)
@@ -104,46 +102,13 @@ pub mod service {
                     json!({"config":ethbridge::ConfigTable::read().get_index_pk().get(&()),"amounts":ethbridge::ConfigTable::read().get_index_pk().get(&()).map(|c|json!({"reserve":c.reserve.to_string(),"liability":c.liability.to_string(),"withdrawal_fee":c.withdrawal_fee.to_string()})),"custody":ethbridge::CustodyTable::read().get_index_pk().iter().take(3).collect::<Vec<_>>(),"relay":foreign::<_,ethrelay::RelayTable>().get_index_pk().get(&()),"depositSelector":"13765838","vaultCodeHash":ethbridge::VAULT_CODE_HASH.trim(),"now":psibase::services::transact::Wrapper::call().currentBlock().time.floor::<psibase::psio::time::Seconds>().ticks()}),
                 );
             }
-            let values: std::collections::BTreeMap<_, _> =
-                query.split('&').filter_map(|v| v.split_once('=')).collect();
-            let after = values.get("after").unwrap_or(&"0").parse::<u64>();
-            let limit = values.get("limit").unwrap_or(&"50").parse::<usize>();
-            let (Ok(after), Ok(limit)) = (after, limit) else {
-                return reply(400, json!({"error":"Invalid page cursor"}));
-            };
-            if !(1..=100).contains(&limit) {
-                return reply(400, json!({"error":"Page size limit"}));
-            }
-            macro_rules! page {($table:ty,$id:ident)=>{{let rows:Vec<_>=<$table>::read().get_index_pk().range(after..).filter(|r|r.$id>after).take(limit+1).collect();let more=rows.len()>limit;let shown:Vec<_>=rows.into_iter().take(limit).collect();let next=if more{shown.last().map(|r|r.$id)}else{None};return reply(200,json!({"rows":shown,"next":next}));}}}
-            match path {
-                "/deposits" => page!(ethbridge::DepositTable, id),
-                "/withdrawals" => page!(ethbridge::RequestTable, id),
-                "/batches" => {
-                    // Batch nonce zero is valid; first-page cursor is omitted rather than zero.
-                    let from = if values.contains_key("after") {
-                        after.checked_add(1).unwrap_or(u64::MAX)
-                    } else {
-                        0
-                    };
-                    let rows: Vec<_> = ethbridge::BatchTable::read()
-                        .get_index_pk()
-                        .range(from..)
-                        .take(limit + 1)
-                        .collect();
-                    let more = rows.len() > limit;
-                    let shown: Vec<_> = rows.into_iter().take(limit).collect();
-                    let next = if more {
-                        shown.last().map(|r| r.nonce)
-                    } else {
-                        None
-                    };
-                    return reply(200, json!({"rows":shown,"next":next}));
-                }
-                _ => {}
-            }
+            // There is no REST list and no REST row: the lists the legacy
+            // page read here (`/deposits`, `/withdrawals`, `/batches`,
+            // `/deposit?id=`) answered anybody with every account's rows.
+            // GraphQL below answers an account its own.
         }
         // What a client plugin reads: one root for both doors (pql packed,
-        // GraphQL as text). The REST answers above stay for the legacy page.
+        // GraphQL as text).
         let root = crate::graphql::Query { user: own_user };
         None.or_else(|| serve_pql(&request, &root))
             .or_else(|| serve_graphql(&request, root))
