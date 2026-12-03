@@ -7,6 +7,7 @@ suites read, so neither implementation can change a format alone.
 | File | Read by (C++) | Read by (Rust) |
 |---|---|---|
 | `peer-messages.json` | `libraries/net/test/test_vectors.cpp` (target `test_vectors`) | `rust/node/psinode-net/tests/golden.rs` |
+| `consensus-record.bin`, `consensus-record.json` | the same file, test case `consensus record: the file the Rust node wrote` | `rust/node/psinode/tests/consensus_record_vector.rs` |
 
 ## The rule
 
@@ -97,7 +98,36 @@ An irreversibility proof: the `BlockConfirm` a later block carries in
 | `commits` | for each entry of the proof, in its order (ascending producer): `producer`, `signature`, the producer's claim as `signer`, and `preimage` and `sha256` of the `CommitMessage{blockId, producer, signer}` rebuilt for it (type byte 39, then its PSSZ) |
 | `nextCommits` | the same for the proof's `nextCommits`, or `null` |
 
-## Regenerating
+## `consensus-record.bin`
+
+A consensus record file (`ConsensusRecord.hpp`,
+`rust/node/psinode/src/consensus_record.rs`: what a producer keeps across a
+restart), 196,608 bytes, written by the Rust node's store from fixed values
+in three updates: both slots hold a state, and the one to read is the one
+with the higher sequence number. `consensus-record.json` lists what a reader
+must find in it:
+
+| Member | |
+|---|---|
+| `size`, `sha256` | of the file |
+| `headerSize`, `slotSize`, `slotCount` | the constants of the layout |
+| `slot`, `sequence` | the slot that holds the state, and its sequence number |
+| `payload` | the payload of that slot: what the encoder gives for the state |
+| `chain` | the chain id |
+| `records` | for each producer: `producer`, `term`, `votedFor`, `bestConfirm` and `bestPrepared` (`term`, `blockNum`, `id`), `prepares` and `nextPrepares` (`producer`, `signature`; `nextPrepares` may be `null`) |
+
+Each side reads the file with the reader its node uses, compares with the
+list, and encodes the state back to `payload`. The Rust test also fails when
+the file is not what its store writes today for the same values. To write
+the file and the list again:
+
+```sh
+cd rust/node
+PSIBASE_WRITE_RECORD_VECTOR=1 cargo test --offline --locked --release -p psinode --test consensus_record_vector
+cargo test --offline --locked --release -p psinode --test consensus_record_vector
+```
+
+## Regenerating `peer-messages.json`
 
 The `frame` vectors are captures: their `message`, `enveloped`, `frame` and
 `log` members are the input and are edited by hand (a new frame is added as

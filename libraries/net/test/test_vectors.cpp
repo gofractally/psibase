@@ -1,6 +1,8 @@
 // The shared peer and consensus vectors, doc/consensus/vectors/peer-messages.json:
 // frames a C++ psinode sent, one of each message type, what was signed in
-// them, a block signature, a state signature and an irreversibility proof.
+// them, a block signature, a state signature and an irreversibility proof;
+// and the shared consensus record file, consensus-record.bin beside it,
+// which the Rust node wrote and ConsensusRecordStore reads here.
 //
 // The Rust node's tests read the same file
 // (rust/node/psinode-net/tests/golden.rs), so the two nodes are held to the
@@ -19,6 +21,7 @@
 // * the four messages of the x-peers service (types 64 to 67), which are
 //   private to packages/local/XPeers/src/XPeers.cpp. They are declared again
 //   below, member for member.
+#include <psibase/ConsensusRecord.hpp>
 #include <psibase/SnapshotHeader.hpp>
 #include <psibase/bft.hpp>
 #include <psibase/block.hpp>
@@ -43,6 +46,7 @@
 #include <catch2/catch_all.hpp>
 
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <memory>
@@ -813,4 +817,102 @@ TEST_CASE("peer vectors: irreversibility proof", "[vectors]")
       else
          CHECK(member(v, "nextCommits").is_null());
    }
+}
+
+// The consensus record file (ConsensusRecord.hpp) is the same bytes in both
+// nodes: consensus-record.bin was written by the Rust node's store
+// (rust/node/psinode/tests/consensus_record_vector.rs) and is read here by
+// the C++ reader, which must find what consensus-record.json lists.
+TEST_CASE("consensus record: the file the Rust node wrote", "[vectors][record]")
+{
+   auto slurp = [](const std::string& path)
+   {
+      std::ifstream in(path, std::ios::binary);
+      if (!in)
+         throw std::runtime_error("cannot open " + path);
+      std::stringstream content;
+      content << in.rdbuf();
+      return content.str();
+   };
+   const std::string file     = slurp(PSIBASE_RECORD_VECTOR);
+   const json        expected = psio::from_ijson<json>(slurp(PSIBASE_RECORD_VECTOR_LIST));
+
+   using Store = ConsensusRecordStore;
+   REQUIRE(file.size() == Store::fileSize);
+   CHECK(file.size() == number(expected, "size"));
+   CHECK(Store::headerSize == number(expected, "headerSize"));
+   CHECK(Store::slotSize == number(expected, "slotSize"));
+   CHECK(Store::slotCount == number(expected, "slotCount"));
+   CHECK(hex(sha256(file.data(), file.size())) == text(expected, "sha256"));
+   CHECK(hex(Store::header()) == hex(std::string_view(file).substr(0, Store::headerSize)));
+
+   auto checkBlock = [](const ConsensusRecordBlock& block, const json& item)
+   {
+      CHECK(block.term == number(item, "term"));
+      CHECK(block.blockNum == number(item, "blockNum"));
+      CHECK(hex(block.id) == text(item, "id"));
+   };
+   auto checkConfirms = [](const std::vector<ConsensusRecordConfirm>& confirms, const json& list)
+   {
+      const auto* items = list.as_array();
+      REQUIRE(items);
+      REQUIRE(items->size() == confirms.size());
+      for (std::size_t i = 0; i < confirms.size(); ++i)
+      {
+         CHECK(confirms[i].producer.str() == text((*items)[i], "producer"));
+         CHECK(hex(confirms[i].signature) == text((*items)[i], "signature"));
+      }
+   };
+   auto checkRecords = [&](const Checksum256& chain, const std::vector<ConsensusRecord>& records)
+   {
+      CHECK(hex(chain) == text(expected, "chain"));
+      const auto* items = member(expected, "records").as_array();
+      REQUIRE(items);
+      REQUIRE(items->size() == records.size());
+      CHECK(records.size() == 3);
+      for (std::size_t i = 0; i < records.size(); ++i)
+      {
+         const auto& record = records[i];
+         const auto& item   = (*items)[i];
+         INFO("record of " << record.producer.str());
+         CHECK(record.producer.str() == text(item, "producer"));
+         CHECK(record.term == number(item, "term"));
+         CHECK(record.votedFor.str() == text(item, "votedFor"));
+         checkBlock(record.bestConfirm, member(item, "bestConfirm"));
+         checkBlock(record.bestPrepared, member(item, "bestPrepared"));
+         checkConfirms(record.prepares, member(item, "prepares"));
+         if (record.nextPrepares)
+            checkConfirms(*record.nextPrepares, member(item, "nextPrepares"));
+         else
+            CHECK(member(item, "nextPrepares").is_null());
+      }
+   };
+
+   // The reader a node uses, on the bytes of the file
+   auto image = Store::read(std::span<const char>(file.data(), file.size()));
+   REQUIRE(image.slot);
+   CHECK(*image.slot == number(expected, "slot"));
+   CHECK(image.sequence == number(expected, "sequence"));
+   checkRecords(image.chain, image.records);
+   // The payload of that slot is what the C++ encoder gives for the state
+   CHECK(hex(Store::encode(image.chain, image.records)) == text(expected, "payload"));
+
+   // And through the store, on a copy (the store maps its file for writing,
+   // and this one belongs to the source tree)
+   auto dir = std::filesystem::temp_directory_path() /
+              ("psibase-record-vector-" + std::to_string(::getpid()));
+   std::filesystem::create_directories(dir);
+   auto copy = dir / "consensus-record";
+   {
+      std::ofstream out(copy, std::ios::binary | std::ios::trunc);
+      out.write(file.data(), static_cast<std::streamsize>(file.size()));
+   }
+   {
+      Store store{copy, ConsensusRecordSync::none, false};
+      checkRecords(store.chainId(), store.records());
+      CHECK(store.records() == image.records);
+   }
+   CHECK(slurp(copy.string()) == file);
+   std::filesystem::remove(copy);
+   std::filesystem::remove(dir);
 }
