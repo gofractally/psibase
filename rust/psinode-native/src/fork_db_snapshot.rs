@@ -522,6 +522,12 @@ impl ForkDb {
         }
     }
 
+    /// The database's sync level (`database-sync`): what else the node
+    /// keeps in its directory is forced to the disk where the database is.
+    pub fn database_sync(&self) -> psinode_storage::Durability {
+        self.system_context.shared_database.sync()
+    }
+
     /// C++ `ForkDb::chainId`: the id of the chain (the id of its first
     /// block, `StatusRow::chainId`), or zero while this node has no block
     /// of it. A node that started from a snapshot has it with the

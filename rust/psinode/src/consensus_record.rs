@@ -8,8 +8,7 @@
 //! snapshot, and a fork switch or a loaded snapshot does not change it. It
 //! is a file beside the database, `consensus-record` in the database
 //! directory, in the same format as the C++ node's: either node continues a
-//! directory of the other. (The database has no synchronous commit unless
-//! it is configured to, so the record cannot be a row of it.)
+//! directory of the other.
 //!
 //! CFT (`cft.rs`), the two facts RAFT keeps on stable storage:
 //! * `term`: the node has voted, asked for votes or confirmed a block in
@@ -32,12 +31,19 @@
 //!
 //! **Before anything is signed** ([`Node::save_consensus_record`]): every
 //! place that signs a consensus message calls it first and sends nothing if
-//! it fails. It writes, and syncs, only when something changed since the
-//! last write: the messages of one decision cost one sync.
+//! it fails. It writes only when something changed since the last write:
+//! the messages of one decision cost one update.
 //!
-//! **Durable** means: written to a temporary file, synced (`sync_all`,
-//! which is `F_FULLFSYNC` on macOS), renamed over the old file, and the
-//! directory synced.
+//! **The file** is small, memory-mapped and updated in place, in one of two
+//! slots, so that a process that is killed at any instruction leaves the
+//! record from before the update or the new one ([`ConsensusRecordStore`]).
+//! That is the case this record is for. It is forced to the disk only where
+//! the database is (`database-sync` `flush` or `full`, [`RecordSync`]); at
+//! the default it does not survive a loss of power, as the database does
+//! not. After a loss of power without a sync the file can hold a record
+//! that is older than what the producer last signed, and it looks valid:
+//! the producer then starts from a promise it has since gone beyond.
+//! Nothing detects that.
 //!
 //! **A missing record cannot be told from a first start**, except on an
 //! empty chain. See [`Node::load_consensus_record`] for what a producer
@@ -55,7 +61,7 @@ use std::path::{Path, PathBuf};
 pub const FILE_NAME: &str = "consensus-record";
 
 const MAGIC: &[u8; 8] = b"psibcons";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 /// What the operator is told when the file cannot be read back. The same
 /// text as the C++ node's (`ConsensusRecordStore::unreadable`).
@@ -89,35 +95,89 @@ fn invalid(text: &str) -> String {
     format!("consensus record: {text}")
 }
 
-/// The bytes of the file. Layout, all integers little-endian:
+/// When the record is forced to the disk (C++ `ConsensusRecordSync`): what
+/// the database's sync level says (`database-sync`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RecordSync {
+    /// never: the page cache keeps what a killed process wrote
+    #[default]
+    None,
+    /// msync and fsync before the caller may send
+    Flush,
+    /// also the drive's cache (F_FULLFSYNC where it differs)
+    Full,
+}
+
+/// The size of the header: 65536 bytes, so that a slot starts on a page
+/// boundary whatever the size of a page.
+pub const HEADER_SIZE: usize = 65536;
+pub const SLOT_SIZE: usize = 65536;
+pub const SLOT_COUNT: usize = 2;
+/// checksum, sequence number, size
+pub const SLOT_HEADER: usize = 32 + 8 + 4;
+pub const MAX_PAYLOAD: usize = SLOT_SIZE - SLOT_HEADER;
+pub const FILE_SIZE: usize = HEADER_SIZE + SLOT_COUNT * SLOT_SIZE;
+
+/// The header of a file: it never changes once it is written.
+pub fn header() -> Vec<u8> {
+    let mut result = MAGIC.to_vec();
+    result.extend_from_slice(&VERSION.to_le_bytes());
+    result.extend_from_slice(&(HEADER_SIZE as u32).to_le_bytes());
+    result.extend_from_slice(&(SLOT_SIZE as u32).to_le_bytes());
+    result.extend_from_slice(&(SLOT_COUNT as u32).to_le_bytes());
+    result.resize(HEADER_SIZE, 0);
+    result
+}
+
+/// The payload of a slot. The file, all integers little-endian:
 ///
 /// ```text
-/// "psibcons"                 8 bytes
-/// version = 2                u32
-/// size of the payload        u32
-/// payload:
-///   chain id                 32 bytes (zero: no chain yet)
-///   number of records        u32
-///   for each record:
-///     producer               u64
-///     term                   u32
-///     votedFor               u64
-///     bestConfirm            u32 term, u32 blockNum, 32 bytes id
-///     bestPrepared           u32 term, u32 blockNum, 32 bytes id
-///     prepares               u32 count, then for each:
+/// header, 65536 bytes:
+///   "psibcons"               8 bytes
+///   version = 3              u32
+///   size of the header       u32 (65536)
+///   size of a slot           u32 (65536)
+///   number of slots          u32 (2)
+///   zero                     to the end of the header
+/// slot, 65536 bytes, twice:
+///   sha256 of what follows   32 bytes: of the sequence number, the size
+///                            and the payload
+///   sequence number          u64
+///   size of the payload      u32
+///   payload:
+///     chain id               32 bytes (zero: no chain yet)
+///     number of records      u32
+///     for each record:
+///       producer             u64
+///       term                 u32
+///       votedFor             u64
+///       bestConfirm          u32 term, u32 blockNum, 32 bytes id
+///       bestPrepared         u32 term, u32 blockNum, 32 bytes id
+///       prepares             u32 count, then for each:
 ///                              u64 producer, u32 size, signature
-///     has nextPrepares       u8 (0 or 1)
-///     nextPrepares           as prepares, if present
-/// sha256(payload)            32 bytes
+///       has nextPrepares     u8 (0 or 1)
+///       nextPrepares         as prepares, if present
 /// ```
 ///
-/// The file is that of one chain, named by its id (the id of its first
+/// The state is the payload of the slot whose checksum is right and whose
+/// sequence number is the higher. An update writes the other slot (the
+/// payload, the size, the sequence number, and the checksum last) and never
+/// touches the current one: a process that is killed at any point of an
+/// update leaves the state from before the update, or the new one.
+///
+/// The records are those of one chain, named by its id (the id of its first
 /// block, `StatusRow::chainId`). A node directory that is used for another
 /// chain must not take over the record: the terms and blocks in it mean
 /// nothing there, and a BFT producer would sit in the old chain's view. A
-/// file can be written before the node has a chain (a producer that starts
-/// on an empty database); it then carries the zero id, and is given the
-/// chain's id as soon as there is one.
+/// record can be written before the node has a chain (a producer that
+/// starts on an empty database); it then carries the zero id, and is given
+/// the chain's id as soon as there is one. (The chain id is in the payload
+/// and not in the header because it changes once, and a header updated in
+/// place could be found half written.)
+///
+/// A payload must fit a slot: 65,492 bytes. If the records do not fit, the
+/// prepares are left out (they constrain nothing); if they still do not
+/// fit, the update fails and nothing is signed.
 pub fn encode(chain: &Checksum256, records: &[ConsensusRecord]) -> Vec<u8> {
     fn put_block(out: &mut Vec<u8>, block: &BlockOrder) {
         out.extend_from_slice(&block.0.to_le_bytes());
@@ -146,12 +206,7 @@ pub fn encode(chain: &Checksum256, records: &[ConsensusRecord]) -> Vec<u8> {
             put_confirms(&mut payload, next);
         }
     }
-    let mut result = MAGIC.to_vec();
-    result.extend_from_slice(&VERSION.to_le_bytes());
-    result.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-    result.extend_from_slice(&payload);
-    result.extend_from_slice(&psibase::sha256(&payload));
-    result
+    payload
 }
 
 struct Reader<'a> {
@@ -197,26 +252,8 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Anything that is not exactly a record file is an error.
-pub fn decode(data: &[u8]) -> Result<(Checksum256, Vec<ConsensusRecord>), String> {
-    if data.len() < MAGIC.len() || &data[..MAGIC.len()] != MAGIC {
-        return Err(invalid("not a consensus record file"));
-    }
-    let mut header = Reader {
-        data: &data[MAGIC.len()..],
-    };
-    let version = header.u32()?;
-    if version != VERSION {
-        return Err(invalid(&format!("version {version}, this node reads version {VERSION}")));
-    }
-    let size = header.u32()? as usize;
-    if header.data.len() != size + 32 {
-        return Err(invalid("wrong size"));
-    }
-    let payload = header.take(size)?;
-    if psibase::sha256(payload)[..] != *header.data {
-        return Err(invalid("checksum does not match"));
-    }
+/// A payload that is not exactly a payload is an error.
+pub fn decode(payload: &[u8]) -> Result<(Checksum256, Vec<ConsensusRecord>), String> {
     let mut input = Reader { data: payload };
     let chain: Checksum256 = input.take(32)?.try_into().expect("32 bytes");
     let mut result = Vec::new();
@@ -249,6 +286,124 @@ pub fn decode(data: &[u8]) -> Result<(Checksum256, Vec<ConsensusRecord>), String
     Ok((chain, result))
 }
 
+/// C++ `ConsensusRecordStore::writeSlot`: writes a slot the way an update
+/// does: the payload, the size, the sequence number, and the checksum
+/// last. `limit` stops it after that many bytes, as a process that is
+/// killed is stopped (for the test that no such stop leaves a state that
+/// was never stored).
+///
+/// # Safety
+/// `slot` points to `SLOT_SIZE` writable bytes; `payload.len() <= MAX_PAYLOAD`.
+pub unsafe fn write_slot(slot: *mut u8, sequence: u64, payload: &[u8], limit: usize) {
+    let mut head = sequence.to_le_bytes().to_vec();
+    head.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    let mut hashed = head.clone();
+    hashed.extend_from_slice(payload);
+    let hash = psibase::sha256(&hashed);
+    let mut limit = limit;
+    let mut copy = |to: usize, from: &[u8]| {
+        let n = from.len().min(limit);
+        // SAFETY: the caller's promise; every range is within the slot.
+        unsafe { std::ptr::copy_nonoverlapping(from.as_ptr(), slot.add(to), n) };
+        limit -= n;
+    };
+    copy(SLOT_HEADER, payload);
+    copy(40, &head[8..12]);
+    copy(32, &head[0..8]);
+    copy(0, &hash);
+}
+
+/// The number of bytes an update with this payload writes.
+pub fn update_size(payload_size: usize) -> usize {
+    payload_size + SLOT_HEADER
+}
+
+/// What a file holds (C++ `ConsensusRecordStore::Image`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Image {
+    pub chain: Checksum256,
+    pub records: Vec<ConsensusRecord>,
+    /// The slot that holds the state and its sequence number; no slot (and
+    /// sequence 0) in a file that was never written.
+    pub slot: Option<usize>,
+    pub sequence: u64,
+}
+
+/// Reads a file's bytes. An error if they are not a record file, or if both
+/// slots were written and neither has a right checksum. (No state and a
+/// slot that was never written: the file is new, or its very first update
+/// was cut short. Before that update there was no record, and that is the
+/// state.)
+pub fn read(data: &[u8]) -> Result<Image, String> {
+    if data.len() != FILE_SIZE {
+        return Err(invalid(&format!("the file has {} bytes, not {FILE_SIZE}", data.len())));
+    }
+    if &data[..MAGIC.len()] != MAGIC {
+        return Err(invalid("not a consensus record file"));
+    }
+    let mut head = Reader {
+        data: &data[MAGIC.len()..],
+    };
+    let version = head.u32()?;
+    if version != VERSION {
+        return Err(invalid(&format!("version {version}, this node reads version {VERSION}")));
+    }
+    if head.u32()? as usize != HEADER_SIZE || head.u32()? as usize != SLOT_SIZE || head.u32()? as usize != SLOT_COUNT {
+        return Err(invalid("unexpected layout"));
+    }
+    let mut result = Image::default();
+    let mut damaged = 0;
+    let mut best: Option<&[u8]> = None;
+    for i in 0..SLOT_COUNT {
+        let slot = &data[HEADER_SIZE + i * SLOT_SIZE..][..SLOT_SIZE];
+        let sequence = u64::from_le_bytes(slot[32..40].try_into().expect("8 bytes"));
+        let size = u32::from_le_bytes(slot[40..44].try_into().expect("4 bytes")) as usize;
+        let valid = size <= MAX_PAYLOAD && psibase::sha256(&slot[32..SLOT_HEADER + size])[..] == slot[..32];
+        if !valid {
+            // (a slot that was never written is all zero)
+            if slot[..SLOT_HEADER].iter().any(|b| *b != 0) {
+                damaged += 1;
+            }
+            continue;
+        }
+        if best.is_none() || sequence > result.sequence {
+            best = Some(&slot[SLOT_HEADER..SLOT_HEADER + size]);
+            result.slot = Some(i);
+            result.sequence = sequence;
+        }
+    }
+    match best {
+        Some(payload) => {
+            let (chain, records) = decode(payload)?;
+            result.chain = chain;
+            result.records = records;
+        }
+        None if damaged == SLOT_COUNT => return Err(invalid("no slot has a matching checksum")),
+        None => {}
+    }
+    Ok(result)
+}
+
+/// The three calls of the C library that `std` does not have. (No crate:
+/// the node takes no dependency for them.)
+mod sys {
+    use std::ffi::c_void;
+    use std::os::raw::c_int;
+    extern "C" {
+        pub fn mmap(addr: *mut c_void, len: usize, prot: c_int, flags: c_int, fd: c_int, offset: i64) -> *mut c_void;
+        pub fn munmap(addr: *mut c_void, len: usize) -> c_int;
+        pub fn msync(addr: *mut c_void, len: usize, flags: c_int) -> c_int;
+        pub fn fsync(fd: c_int) -> c_int;
+    }
+    pub const PROT_READ: c_int = 1;
+    pub const PROT_WRITE: c_int = 2;
+    pub const MAP_SHARED: c_int = 1;
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    pub const MS_SYNC: c_int = 0x10;
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    pub const MS_SYNC: c_int = 4;
+}
+
 /// C++ `ConsensusRecordStore`: the file, with one record for each producer
 /// name this node has run as. A node that is given another name finds that
 /// name's record or none; the old name's record stays for when the name
@@ -256,56 +411,51 @@ pub fn decode(data: &[u8]) -> Result<(Checksum256, Vec<ConsensusRecord>), String
 #[derive(Debug)]
 pub struct ConsensusRecordStore {
     file: PathBuf,
-    chain: Checksum256,
-    records: Vec<ConsensusRecord>,
+    sync: RecordSync,
+    image: Image,
+    /// The mapped file (`FILE_SIZE` bytes, shared), once there is one.
+    map: *mut u8,
+    handle: Option<std::fs::File>,
     writes: u64,
 }
 
+impl Drop for ConsensusRecordStore {
+    fn drop(&mut self) {
+        self.unmap();
+    }
+}
+
 impl ConsensusRecordStore {
-    /// Reads the file if there is one. A file that cannot be read back
-    /// exactly is an error, not an empty record: the node cannot know what
-    /// it promised.
+    /// Maps the file if there is one. A file that cannot be read back is an
+    /// error, not an empty record: the node cannot know what it promised.
     pub fn open(file: &Path) -> Result<ConsensusRecordStore, String> {
-        let (chain, records) = match std::fs::read(file) {
-            Ok(data) => decode(&data).map_err(|e| unreadable(file, &e))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Checksum256::default(), Vec::new()),
-            Err(_) => return Err(unreadable(file, "the file cannot be opened")),
-        };
-        Ok(ConsensusRecordStore {
+        let mut store = ConsensusRecordStore {
             file: file.to_path_buf(),
-            chain,
-            records,
+            sync: RecordSync::None,
+            image: Image::default(),
+            map: std::ptr::null_mut(),
+            handle: None,
             writes: 0,
-        })
+        };
+        if file.exists() {
+            let image = store.map().and_then(|()| {
+                // SAFETY: `map` succeeded: FILE_SIZE mapped bytes.
+                read(unsafe { std::slice::from_raw_parts(store.map, FILE_SIZE) })
+            });
+            match image {
+                Ok(image) => store.image = image,
+                Err(e) => {
+                    store.unmap();
+                    return Err(unreadable(file, &e));
+                }
+            }
+        }
+        Ok(store)
     }
 
-    /// The chain the records are of; zero if they were written before the
-    /// node had a chain.
-    pub fn chain_id(&self) -> &Checksum256 {
-        &self.chain
-    }
-
-    /// Gives the file the id of the chain. Fails if that could not be made
-    /// durable.
-    pub fn set_chain(&mut self, chain: &Checksum256) -> Result<(), String> {
-        self.write(&encode(chain, &self.records))?;
-        self.chain = *chain;
-        self.writes += 1;
-        Ok(())
-    }
-
-    /// The file is of another chain: it is renamed, not removed (the
-    /// operator may have pointed the node at the wrong database), and this
-    /// store starts empty for `chain`. Returns the new name.
-    pub fn set_aside(&mut self, chain: &Checksum256) -> Result<PathBuf, String> {
-        let mut aside = self.file.clone().into_os_string();
-        aside.push(format!(".chain-{}", psio::hex::to_hex(&self.chain[..8]).to_uppercase()));
-        let aside = PathBuf::from(aside);
-        std::fs::rename(&self.file, &aside).map_err(|e| format!("cannot rename {}: {e}", self.file.display()))?;
-        self.sync_directory()?;
-        self.records.clear();
-        self.chain = *chain;
-        Ok(aside)
+    /// When updates are forced to the disk (the database's sync level).
+    pub fn set_sync(&mut self, sync: RecordSync) {
+        self.sync = sync;
     }
 
     pub fn path(&self) -> &Path {
@@ -313,53 +463,193 @@ impl ConsensusRecordStore {
     }
 
     pub fn records(&self) -> &[ConsensusRecord] {
-        &self.records
+        &self.image.records
+    }
+
+    /// The chain the records are of; zero if they were written before the
+    /// node had a chain.
+    pub fn chain_id(&self) -> &Checksum256 {
+        &self.image.chain
     }
 
     pub fn find(&self, producer: AccountNumber) -> Option<&ConsensusRecord> {
-        self.records.iter().find(|r| r.producer == producer)
+        self.image.records.iter().find(|r| r.producer == producer)
     }
 
-    /// The number of times the file has been written by this object.
+    /// The number of times the file has been updated by this object.
     pub fn writes(&self) -> u64 {
         self.writes
     }
 
-    /// Makes `record` the record of its producer, durably. Fails if it
-    /// could not be made durable; the records in memory are then unchanged.
+    /// Makes `record` the record of its producer. Fails if it could not be
+    /// written; the state is then unchanged.
     pub fn store(&mut self, record: &ConsensusRecord) -> Result<(), String> {
-        let mut next = self.records.clone();
+        let mut next = self.image.records.clone();
         match next.iter_mut().find(|r| r.producer == record.producer) {
             Some(existing) => *existing = record.clone(),
             None => next.push(record.clone()),
         }
-        self.write(&encode(&self.chain, &next))?;
-        self.records = next;
+        let chain = self.image.chain;
+        self.update(&chain, next)
+    }
+
+    /// Gives the records the id of the chain.
+    pub fn set_chain(&mut self, chain: &Checksum256) -> Result<(), String> {
+        let records = self.image.records.clone();
+        self.update(chain, records)
+    }
+
+    /// The file is of another chain: it is renamed, not removed (the
+    /// operator may have pointed the node at the wrong database), and this
+    /// store starts empty for `chain`. Returns the new name.
+    pub fn set_aside(&mut self, chain: &Checksum256) -> Result<PathBuf, String> {
+        let mut aside = self.file.clone().into_os_string();
+        aside.push(format!(".chain-{}", psio::hex::to_hex(&self.image.chain[..8]).to_uppercase()));
+        let aside = PathBuf::from(aside);
+        self.unmap();
+        std::fs::rename(&self.file, &aside).map_err(|e| format!("cannot rename {}: {e}", self.file.display()))?;
+        if self.sync != RecordSync::None {
+            self.sync_directory()?;
+        }
+        self.image = Image {
+            chain: *chain,
+            ..Image::default()
+        };
+        Ok(aside)
+    }
+
+    /// The update: into the slot that does not hold the state.
+    fn update(&mut self, chain: &Checksum256, mut records: Vec<ConsensusRecord>) -> Result<(), String> {
+        let mut payload = encode(chain, &records);
+        if payload.len() > MAX_PAYLOAD {
+            // The prepares constrain nothing
+            for record in &mut records {
+                record.prepares.clear();
+                if let Some(next) = &mut record.next_prepares {
+                    next.clear();
+                }
+            }
+            payload = encode(chain, &records);
+            if payload.len() > MAX_PAYLOAD {
+                return Err(format!(
+                    "the consensus record does not fit its file: {} bytes, at most {MAX_PAYLOAD}",
+                    payload.len()
+                ));
+            }
+        }
+        if self.map.is_null() {
+            self.create()?;
+        }
+        let target = self.image.slot.map_or(0, |slot| (slot + 1) % SLOT_COUNT);
+        let sequence = self.image.sequence + 1;
+        // SAFETY: the file is mapped (FILE_SIZE bytes) and the slot is
+        // within it; the payload fits a slot.
+        let slot = unsafe { self.map.add(HEADER_SIZE + target * SLOT_SIZE) };
+        unsafe { write_slot(slot, sequence, &payload, usize::MAX) };
+        if self.sync != RecordSync::None {
+            // (the whole slot: it starts and ends on a page boundary)
+            // SAFETY: a mapped range.
+            if unsafe { sys::msync(slot.cast(), SLOT_SIZE, sys::MS_SYNC) } != 0 {
+                return Err(format!("cannot sync {}: {}", self.file.display(), std::io::Error::last_os_error()));
+            }
+            let handle = self.handle.as_ref().expect("a mapped file is open");
+            Self::sync_file(self.sync, handle).map_err(|e| format!("cannot sync {}: {e}", self.file.display()))?;
+        }
+        self.image = Image {
+            chain: *chain,
+            records,
+            slot: Some(target),
+            sequence,
+        };
         self.writes += 1;
         Ok(())
     }
 
-    fn write(&self, data: &[u8]) -> Result<(), String> {
+    /// fsync returns once the data has been handed to the drive. On macOS
+    /// the drive may still hold it in its cache, and only F_FULLFSYNC
+    /// (`sync_all`) waits for it to be on the medium.
+    fn sync_file(sync: RecordSync, file: &std::fs::File) -> std::io::Result<()> {
+        match sync {
+            RecordSync::None => Ok(()),
+            RecordSync::Full => file.sync_all(),
+            RecordSync::Flush => {
+                use std::os::fd::AsRawFd;
+                loop {
+                    // SAFETY: an open descriptor.
+                    if unsafe { sys::fsync(file.as_raw_fd()) } == 0 {
+                        return Ok(());
+                    }
+                    let e = std::io::Error::last_os_error();
+                    if e.kind() != std::io::ErrorKind::Interrupted {
+                        return Err(e);
+                    }
+                }
+            }
+        }
+    }
+
+    /// A new file appears whole: made under another name, with its header,
+    /// and renamed.
+    fn create(&mut self) -> Result<(), String> {
         let mut tmp = self.file.clone().into_os_string();
         tmp.push(".tmp");
         let tmp = PathBuf::from(tmp);
         let failed = |what: &str, path: &Path, e: std::io::Error| format!("cannot {what} {}: {e}", path.display());
         let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
+        options.read(true).write(true).create(true).truncate(true);
         {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
         let mut file = options.open(&tmp).map_err(|e| failed("create", &tmp, e))?;
-        file.write_all(data).map_err(|e| failed("write", &tmp, e))?;
-        // `sync_all` waits for the data to be on the medium (on macOS it is
-        // F_FULLFSYNC, not fsync): a power loss is exactly what this record
-        // has to survive.
-        file.sync_all().map_err(|e| failed("sync", &tmp, e))?;
+        file.set_len(FILE_SIZE as u64).map_err(|e| failed("size", &tmp, e))?;
+        file.write_all(&header()).map_err(|e| failed("write", &tmp, e))?;
+        Self::sync_file(self.sync, &file).map_err(|e| failed("sync", &tmp, e))?;
         drop(file);
         std::fs::rename(&tmp, &self.file).map_err(|e| failed("replace", &self.file, e))?;
-        self.sync_directory()
+        if self.sync != RecordSync::None {
+            self.sync_directory()?;
+        }
+        self.map()
+    }
+
+    fn map(&mut self) -> Result<(), String> {
+        use std::os::fd::AsRawFd;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&self.file)
+            .map_err(|e| format!("the file cannot be opened: {e}"))?;
+        let size = file.metadata().map_err(|e| format!("the file cannot be opened: {e}"))?.len();
+        if size != FILE_SIZE as u64 {
+            return Err(invalid(&format!("the file has {size} bytes, not {FILE_SIZE}")));
+        }
+        // SAFETY: a new shared mapping of an open file of that size.
+        let map = unsafe {
+            sys::mmap(
+                std::ptr::null_mut(),
+                FILE_SIZE,
+                sys::PROT_READ | sys::PROT_WRITE,
+                sys::MAP_SHARED,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        if map as isize == -1 {
+            return Err(format!("the file cannot be mapped: {}", std::io::Error::last_os_error()));
+        }
+        self.map = map.cast();
+        self.handle = Some(file);
+        Ok(())
+    }
+
+    fn unmap(&mut self) {
+        if !self.map.is_null() {
+            // SAFETY: the mapping made by `map`.
+            unsafe { sys::munmap(self.map.cast(), FILE_SIZE) };
+        }
+        self.map = std::ptr::null_mut();
+        self.handle = None;
     }
 
     /// A rename is only durable when the directory is.
@@ -369,7 +659,7 @@ impl ConsensusRecordStore {
             _ => Path::new("."),
         };
         std::fs::File::open(dir)
-            .and_then(|dir| dir.sync_all())
+            .and_then(|dir| Self::sync_file(self.sync, &dir))
             .map_err(|e| format!("cannot sync {}: {e}", dir.display()))
     }
 }
@@ -501,7 +791,14 @@ impl Node {
         if self.cft.record.store.is_none() {
             let file = self.chain.database_directory().join(FILE_NAME);
             // A producer that does not know what it signed must not sign.
-            self.cft.record.store = Some(ConsensusRecordStore::open(&file).map_err(other)?);
+            let mut store = ConsensusRecordStore::open(&file).map_err(other)?;
+            // It is forced to the disk where the database is, and only there
+            store.set_sync(match self.chain.database_sync() {
+                psinode_storage::Durability::None => RecordSync::None,
+                psinode_storage::Durability::Flush => RecordSync::Flush,
+                psinode_storage::Durability::Full => RecordSync::Full,
+            });
+            self.cft.record.store = Some(store);
         }
         self.cft.record.loaded_for = self.self_;
         self.cft.record.saved = None;
@@ -765,8 +1062,12 @@ mod tests {
         name.parse().unwrap()
     }
 
-    /// The bytes of the file: the same record and the same bytes as the C++
-    /// test "consensus record format" (`libraries/net/test/
+    fn hex(bytes: &[u8]) -> String {
+        psio::hex::to_hex(bytes).to_uppercase()
+    }
+
+    /// The bytes of the file: the same records and the same bytes as the
+    /// C++ test "consensus record format" (`libraries/net/test/
     /// test_consensus_record.cpp`).
     #[test]
     fn format() {
@@ -799,49 +1100,152 @@ mod tests {
         };
         let records = vec![cft, bft];
         let chain = [0xee; 32];
-        let bytes = encode(&chain, &records);
-        assert_eq!(decode(&bytes).unwrap(), (chain, records));
+        let mut payload = encode(&chain, &records);
+        assert_eq!(decode(&payload).unwrap(), (chain, records.clone()));
         let expected = concat!(
-            "70736962636F6E73", // "psibcons"
-            "02000000",         // version
-            "22010000",         // size of the payload
             "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE", // chain id
-            "02000000",         // two records
+            "02000000", // two records
             "00B82A1B83AEDF04", // alice: term 7, voted for bob, nothing else
             "07000000",
             "0029A41B0B345E05",
             "00000000000000000000000000000000000000000000000000000000000000000000000000000000", // bestConfirm
             "00000000000000000000000000000000000000000000000000000000000000000000000000000000", // bestPrepared
-            "00000000",         // no prepares
-            "00",               // no nextPrepares
+            "00000000", // no prepares
+            "00", // no nextPrepares
             "0029A41B0B345E05", // bob: term 0x01020304, no vote
             "04030201",
             "0000000000000000",
             "0900000014131211ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB", // bestConfirm
             "0800000024232221CDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCD", // bestPrepared
-            "02000000",         // two prepares
+            "02000000", // two prepares
             "00B82A1B83AEDF0403000000010203",
             "0029A41B0B345E0500000000",
-            "01",               // nextPrepares
+            "01", // nextPrepares
             "01000000",
             "0023359CC3B7A80501000000FF",
-            // sha256 of the payload
-            "AF7D7C84059087E6367DD3719208E14E5DCCCB20AF4AA461A95D68B0525285A3",
         );
-        assert_eq!(psio::hex::to_hex(&bytes).to_uppercase(), expected);
+        assert_eq!(hex(&payload), expected);
 
-        // Anything that is not exactly a record file is refused
-        for i in 0..bytes.len() {
-            let mut changed = bytes.clone();
-            changed[i] ^= 1;
-            assert!(decode(&changed).is_err(), "byte {i}");
+        // A slot: the checksum, the sequence number, the size, the payload
+        let mut slot = vec![0u8; SLOT_SIZE];
+        unsafe { write_slot(slot.as_mut_ptr(), 0x0102030405, &payload, usize::MAX) };
+        assert_eq!(
+            hex(&slot[..44]),
+            concat!(
+                "01C12320B5424A4CB62D11F7641FCF8E19133EFC3CE103800CB32C1427F22BA1", // sha256 of the rest
+                "0504030201000000", // sequence number
+                "22010000", // size of the payload
+            )
+        );
+        assert_eq!(&slot[44..44 + payload.len()], &payload[..]);
+        assert!(slot[44 + payload.len()..].iter().all(|b| *b == 0));
+
+        // The header, and a whole file
+        let head = header();
+        assert_eq!(head.len(), 65536);
+        assert_eq!(
+            hex(&head[..24]),
+            concat!(
+                "70736962636F6E73", // "psibcons"
+                "03000000",         // version
+                "00000100",         // size of the header
+                "00000100",         // size of a slot
+                "02000000",         // number of slots
+            )
+        );
+        assert!(head[24..].iter().all(|b| *b == 0));
+        let mut image = head;
+        image.resize(FILE_SIZE, 0);
+        assert_eq!(read(&image).unwrap(), Image::default());
+        image[65536 + 65536..].copy_from_slice(&slot);
+        assert_eq!(
+            read(&image).unwrap(),
+            Image {
+                chain,
+                records,
+                slot: Some(1),
+                sequence: 0x0102030405
+            }
+        );
+
+        // A payload that is not exactly a payload is refused
+        for n in 0..payload.len() {
+            assert!(decode(&payload[..n]).is_err(), "{n} bytes");
         }
-        for n in 0..bytes.len() {
-            assert!(decode(&bytes[..n]).is_err(), "{n} bytes");
+        payload.push(0);
+        assert!(decode(&payload).is_err());
+    }
+
+    /// An update is whole or absent: a process that is killed after any
+    /// number of bytes of it leaves the state from before the update, and
+    /// the complete update leaves the new one.
+    #[test]
+    fn an_update_stopped_at_any_byte_leaves_the_previous_record() {
+        let chain = [0x42; 32];
+        let make = |term: u32, prepares: usize| {
+            vec![ConsensusRecord {
+                producer: account("alice"),
+                term,
+                voted_for: account("bob"),
+                best_confirm: (term, 100 + term, [term as u8; 32]),
+                best_prepared: (term, 100 + term, [term as u8; 32]),
+                prepares: (0..prepares)
+                    .map(|i| ProducerConfirm {
+                        producer: AccountNumber::new(i as u64 + 1),
+                        signature: vec![term as u8; 64],
+                    })
+                    .collect(),
+                next_prepares: None,
+            }]
+        };
+        let mut image = header();
+        image.resize(FILE_SIZE, 0);
+        let write = |image: &mut Vec<u8>, slot: usize, sequence: u64, payload: &[u8], limit: usize| unsafe {
+            write_slot(image.as_mut_ptr().add(HEADER_SIZE + slot * SLOT_SIZE), sequence, payload, limit)
+        };
+        // The state before: two updates, so that both slots hold something
+        // (the slot that the next update writes holds an older record, of
+        // another size)
+        let before = make(2, 3);
+        write(&mut image, 0, 1, &encode(&chain, &make(1, 5)), usize::MAX);
+        write(&mut image, 1, 2, &encode(&chain, &before), usize::MAX);
+        assert_eq!(read(&image).unwrap().records, before);
+
+        for prepares in [0, 3, 4, 9] {
+            let after = make(3, prepares);
+            let payload = encode(&chain, &after);
+            let total = update_size(payload.len());
+            for stop in 0..=total {
+                let mut copy = image.clone();
+                write(&mut copy, 0, 3, &payload, stop);
+                let state = read(&copy).unwrap();
+                if stop < total {
+                    assert!(
+                        state.records == before && state.sequence == 2 && state.slot == Some(1),
+                        "stopped after {stop} of {total} bytes: not the state before"
+                    );
+                } else {
+                    assert_eq!((state.records, state.sequence, state.slot), (after.clone(), 3, Some(0)));
+                }
+            }
         }
-        let mut longer = bytes.clone();
-        longer.push(0);
-        assert!(decode(&longer).is_err());
+        // The same on a file that was written once (the other slot is empty)
+        image[HEADER_SIZE..HEADER_SIZE + SLOT_SIZE].fill(0);
+        let payload = encode(&chain, &make(3, 3));
+        let total = update_size(payload.len());
+        for stop in 0..total {
+            let mut copy = image.clone();
+            write(&mut copy, 0, 3, &payload, stop);
+            let state = read(&copy).unwrap();
+            assert!(state.records == before && state.sequence == 2, "stopped after {stop} bytes");
+        }
+        // and the very first update of a file: nothing, or the record
+        image[HEADER_SIZE + SLOT_SIZE..].fill(0);
+        for stop in 0..total {
+            let mut copy = image.clone();
+            write(&mut copy, 0, 1, &payload, stop);
+            assert_eq!(read(&copy).unwrap(), Image::default(), "stopped after {stop} bytes");
+        }
     }
 
     #[test]
@@ -868,6 +1272,13 @@ mod tests {
             store.store(&alice).unwrap();
             assert_eq!(store.writes(), 3);
             assert!(!dir.path().join("consensus-record.tmp").exists());
+            // The file has its size from the first update on
+            assert_eq!(std::fs::metadata(&file).unwrap().len(), FILE_SIZE as u64);
+            // Another view of the same file sees every update at once: what
+            // the page cache holds is what a process that starts next reads
+            alice.term = 6;
+            store.store(&alice).unwrap();
+            assert_eq!(ConsensusRecordStore::open(&file).unwrap().find(alice.producer).unwrap().term, 6);
         }
         {
             let store = ConsensusRecordStore::open(&file).unwrap();
@@ -893,13 +1304,33 @@ mod tests {
             assert!(store.records().is_empty());
             store.store(&bob).unwrap();
             assert_eq!(*ConsensusRecordStore::open(&file).unwrap().chain_id(), [0x77; 32]);
+            // (two updates: both slots are written)
+            store.store(&alice).unwrap();
         }
         // A file that cannot be read back is not an empty record, and the
         // operator is told what can be done about it and at what risk (the
         // same words as the C++ node's)
-        let mut version1 = b"psibcons\x01\0\0\0\x04\0\0\0\0\0\0\0".to_vec();
-        version1.extend_from_slice(&[b'x'; 32]);
-        for content in [b"psibcons".to_vec(), b"something else".to_vec(), version1] {
+        let good = std::fs::read(&file).unwrap();
+        let with_byte = |pos: usize, value: u8| {
+            let mut result = good.clone();
+            result[pos] = value;
+            result
+        };
+        let mut version2 = b"psibcons\x02\0\0\0\x04\0\0\0\0\0\0\0".to_vec();
+        version2.extend_from_slice(&[b'x'; 32]);
+        let mut both_slots = with_byte(65536 + 50, b'x');
+        both_slots[65536 + 65536 + 50] = b'x';
+        for content in [
+            b"psibcons".to_vec(),
+            b"something else".to_vec(),
+            version2,
+            // another version, another layout
+            with_byte(8, 4),
+            with_byte(16, 1),
+            // cut short
+            good[..good.len() - 1].to_vec(),
+            both_slots,
+        ] {
             std::fs::write(&file, content).unwrap();
             let message = ConsensusRecordStore::open(&file).unwrap_err();
             assert!(
@@ -920,6 +1351,40 @@ mod tests {
                 ),
                 "{message}"
             );
+        }
+        // One damaged slot is what a kill during an update leaves: the
+        // other slot is the state
+        std::fs::write(&file, with_byte(65536 + 65536 + 50, b'x')).unwrap();
+        assert!(ConsensusRecordStore::open(&file).is_ok());
+        // With a sync level every update goes to the disk before it returns
+        for sync in [RecordSync::Flush, RecordSync::Full] {
+            std::fs::remove_file(&file).unwrap();
+            let mut store = ConsensusRecordStore::open(&file).unwrap();
+            store.set_sync(sync);
+            store.store(&alice).unwrap();
+            store.store(&bob).unwrap();
+            assert_eq!(ConsensusRecordStore::open(&file).unwrap().find(bob.producer), Some(&bob));
+        }
+        // Records that do not fit a slot: the prepares are left out; what
+        // constrains the producer is kept
+        {
+            std::fs::remove_file(&file).unwrap();
+            let mut store = ConsensusRecordStore::open(&file).unwrap();
+            let mut big = bob.clone();
+            big.best_confirm.0 = 9;
+            big.prepares = vec![
+                ProducerConfirm {
+                    producer: account("alice"),
+                    signature: vec![b'x'; 300]
+                };
+                300
+            ];
+            store.store(&big).unwrap();
+            let again = ConsensusRecordStore::open(&file).unwrap();
+            let found = again.find(bob.producer).unwrap();
+            assert_eq!(found.best_confirm.0, 9);
+            assert_eq!(found.voted_for, bob.voted_for);
+            assert!(found.prepares.is_empty());
         }
         std::fs::remove_file(&file).unwrap();
         // A record that cannot be written is reported

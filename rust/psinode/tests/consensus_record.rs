@@ -104,8 +104,19 @@ impl Script {
     /// The node as producer `name` on an empty database directory, with
     /// the chain's first block.
     fn new(genesis: SignedBlock) -> Script {
-        common::record_log();
+        Script::new_in(genesis, tempfile::tempdir().unwrap())
+    }
+
+    /// A node whose record file cannot be made: every update fails. (The
+    /// file is made under a temporary name, which is taken by a directory.)
+    fn new_unwritable(genesis: SignedBlock) -> Script {
         let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("consensus-record.tmp")).unwrap();
+        Script::new_in(genesis, dir)
+    }
+
+    fn new_in(genesis: SignedBlock, dir: tempfile::TempDir) -> Script {
+        common::record_log();
         let mut script = Script {
             dir,
             node: None,
@@ -387,18 +398,14 @@ fn cft_a_name_given_at_run_time_finds_its_record() {
 /// A producer that cannot record its vote does not vote.
 #[test]
 fn cft_no_vote_without_a_record_of_it() {
-    let mut script = Script::new(cft_genesis());
-    // The temporary file cannot be created: every write fails
-    std::fs::create_dir(script.dir.path().join("consensus-record.tmp")).unwrap();
-    let writes = script.writes();
+    let mut script = Script::new_unwritable(cft_genesis());
     script.request_vote("a", 5);
     assert!(common::logged().iter().all(|(_, _, text)| !text.starts_with("Signed vote")));
     // Nor does it ask for votes, or become leader on its own vote
     script.node().request_vote().unwrap();
     assert_ne!(script.node().state, ProducerState::Leader);
-    assert_eq!(script.writes(), writes);
-    let store = ConsensusRecordStore::open(&script.record_file()).unwrap();
-    assert!(store.find(account("b")).is_none_or(|record| record.term == 0));
+    assert_eq!(script.writes(), 0);
+    assert!(!script.record_file().exists());
 }
 
 // ---- BFT ----
@@ -559,25 +566,21 @@ fn bft_a_leader_whose_database_lost_its_block_does_not_lead_the_view_again() {
 /// A producer that cannot record what it signs does not sign.
 #[test]
 fn bft_no_prepare_without_a_record_of_it() {
-    let mut script = Script::new(bft_genesis());
+    let mut script = Script::new_unwritable(bft_genesis());
     let root = id_of(&script.genesis.clone());
     let (b1, _) = siblings(&root);
-    std::fs::create_dir(script.dir.path().join("consensus-record.tmp")).unwrap();
-    let writes = script.writes();
-    let signed = || {
-        common::logged()
-            .into_iter()
-            .filter(|(_, _, text)| text.starts_with("Signed "))
-            .count()
-    };
-    let before = signed();
     script.enter_view(2);
     let id1 = script.block(&b1);
     assert_eq!(*script.node().chain.get_head_state().block_id(), id1);
     assert!(!script.prepared_by_me(&id1));
-    // no view change for view 2 either
-    assert_eq!(signed(), before);
-    assert_eq!(script.writes(), writes);
+    // no view change either
+    let signed = common::logged()
+        .into_iter()
+        .filter(|(_, _, text)| text.starts_with("Signed "))
+        .count();
+    assert_eq!(signed, 0);
+    assert_eq!(script.writes(), 0);
+    assert!(!script.record_file().exists());
 }
 
 /// Writes happen when a promise is made, not otherwise.

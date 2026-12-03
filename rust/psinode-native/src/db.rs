@@ -668,6 +668,10 @@ impl SharedDatabase {
     pub fn directory(&self) -> PathBuf {
         self.imp.trie.directory().to_path_buf()
     }
+    /// The sync level the store was opened with (`database-sync`).
+    pub fn sync(&self) -> storage::Durability {
+        self.imp.trie.sync()
+    }
 
     pub fn set_callbacks(&self, callbacks: Option<Rc<DatabaseCallbacks>>) {
         *self.imp.callbacks.borrow_mut() = callbacks;
