@@ -1,0 +1,137 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>D. Accounts, as a bank shows them</title>
+<link rel="stylesheet" href="mock.css">
+<style>
+ .screen { background: #0f1116; color: #f3f4f7; }
+ .back { padding: 4px 18px 0; font-size: 14px; opacity: .8; }
+ .hero { text-align: center; padding: 8px 20px 12px; }
+ .hero .mark { margin: 0 auto 8px; }
+ .hero .name { font-weight: 600; } .hero .sym { font-size: 12px; opacity: .6; }
+ .big { font-size: 28px; font-weight: 700; letter-spacing: -.02em; margin: 6px 0 0; font-variant-numeric: tabular-nums; }
+ .actions { display: flex; gap: 10px; padding: 0 16px 12px; }
+ .actions a { flex: 1; background: #1c2029; color: #f3f4f7; border-radius: 14px; padding: 10px 0; text-align: center;
+              font-size: 13px; font-weight: 600; text-decoration: none; }
+ .actions a.primary { background: #6b7cff; }
+ .list { background: #161920; border-radius: 22px 22px 0 0; padding: 6px 6px 0; height: 100%; }
+ /* A holder: whose keeping the accounts under it are in. */
+ .holder { display: flex; align-items: baseline; justify-content: space-between; margin: 14px 14px 2px; }
+ .holder .who { font-size: 13px; font-weight: 600; }
+ .holder .go { font-size: 12px; opacity: .75; text-decoration: none; }
+ .acct-row { padding: 10px 14px; border-radius: 14px; }
+ .acct-row .label { font-weight: 600; } .acct-row .amt { font-weight: 600; font-variant-numeric: tabular-nums; }
+ .new { padding: 9px 14px; font-size: 13px; opacity: .8; }
+ /* An account name, wherever one is written: the mark, one colour and weight, whole on one line. */
+ .account-name { color: #8ab4ff; font-weight: 650; white-space: nowrap; }
+ a.account-name { text-decoration: none; }
+ .card { margin: 0 14px 10px; background: #1c2029; border-radius: 16px; padding: 12px 14px; font-size: 13px; line-height: 1.45; }
+ .act { padding: 10px 14px; } .act .who { font-weight: 600; font-size: 14px; }
+ .ico { width: 34px; height: 34px; border-radius: 50%; background: #232733; display: grid; place-items: center; font-size: 15px; flex: none; }
+ .day { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; opacity: .5; margin: 10px 14px 2px; }
+ .form { padding: 6px 16px 0; }
+ .form label { display: block; font-size: 12px; opacity: .65; margin: 12px 2px 4px; }
+ .field { background: #1c2029; border: 1px solid #2a2f3b; border-radius: 12px; padding: 11px 12px; font-size: 14px;
+          display: flex; justify-content: space-between; align-items: center; }
+ .field .caret { opacity: .5; }
+ .two { display: flex; gap: 8px; } .two .field { flex: 1; }
+ .hint { font-size: 12px; opacity: .65; margin: 6px 2px 0; line-height: 1.4; }
+ .go-btn { display: block; margin: 16px 0 0; background: #6b7cff; color: #fff; border-radius: 14px; padding: 13px 0;
+           text-align: center; font-weight: 600; font-size: 14px; }
+ .tabbar { background: #161920; border-top: 1px solid #232733; }
+ table { border-collapse: collapse; margin-top: 26px; background: #fff; border-radius: 12px; overflow: hidden; font-size: 14px; max-width: 980px; }
+ th, td { text-align: left; padding: 10px 14px; border-bottom: 1px solid #eef0f4; vertical-align: top; }
+ th { background: #f6f7fa; }
+ .page .account-name.on-light { color: #1d4ed8; }
+</style>
+<div class="page">
+<h1>D. Accounts, as a bank shows them</h1>
+<p class="lede">A token's screen lists every place you have that token, the way a bank lists your accounts: grouped by who keeps it, with your own first. An account opens to its own activity. Sending, moving, depositing and taking out are one form. A mockup for the direction of 2 December 2026; stage (a) of three. <a href="index.html">All layouts</a></p>
+<div class="screens">
+
+ <div>
+  <div class="phone"><div class="screen">
+   <div class="statusbar"><span>9:41</span><span>● Live</span></div>
+   <div class="scroll">
+    <div class="back">‹ Wallet</div>
+    <div class="hero"><div class="mark lg c5">P</div><div class="name">PSI</div><div class="sym">the network's token</div>
+     <div class="big">112.8700</div><div class="small muted">in 4 accounts</div></div>
+    <div class="actions"><a class="primary">Send</a><a>Move</a><a>Receive</a></div>
+    <div class="list">
+     <div class="holder"><span class="who">Yours</span></div>
+     <div class="acct-row row"><div class="grow"><div class="label">Balance</div><div class="small muted">what you spend from</div></div><div class="right"><div class="amt">100.0000</div></div></div>
+     <div class="acct-row row"><div class="grow"><div class="label">savings</div><div class="small muted">an account you made</div></div><div class="right"><div class="amt">10.0000</div></div></div>
+     <div class="new">＋ New account</div>
+     <div class="holder"><span class="who">Kept by <a class="account-name">@exchange</a></span><a class="go">your account there ›</a></div>
+     <div class="acct-row row"><div class="grow"><div class="label">Trading balance</div><div class="small muted">you can take any part out</div></div><div class="right"><div class="amt">0.8700</div></div></div>
+     <div class="holder"><span class="who">Kept by <a class="account-name">@ethbridge</a></span><a class="go">your account there ›</a></div>
+     <div class="acct-row row"><div class="grow"><div class="label">Leaving to Ethereum</div><div class="small muted">all of it, or nothing</div></div><div class="right"><div class="amt">2.0000</div></div></div>
+    </div>
+   </div>
+   <div class="tabbar"><div class="on"><i>◉</i>Wallet</div><div><i>≡</i>Activity</div><div><i>✦</i>Issue</div><div><i>⚙</i>Settings</div></div>
+  </div></div>
+  <p class="caption"><b>1. A token.</b> One line for each place you have it. First what is yours outright (the balance you spend from, and accounts you named yourself); then one group for each app that keeps some for you, under the app's account name, which is a link. The line under an amount says what you may do with it. The app gives its accounts their names ("Trading balance"); without one the line says "account 16". One read of the ledger, already in the order shown.</p>
+ </div>
+
+ <div>
+  <div class="phone"><div class="screen">
+   <div class="statusbar"><span>9:41</span><span>● Live</span></div>
+   <div class="scroll">
+    <div class="back">‹ PSI</div>
+    <div class="hero"><div class="small muted">PSI · kept by <a class="account-name">@exchange</a></div><div class="name" style="margin-top:4px">Trading balance</div>
+     <div class="big">0.8700</div></div>
+    <div class="actions"><a class="primary">Add</a><a>Take out</a></div>
+    <div class="card">This is yours. <a class="account-name">@exchange</a> keeps it and gives it back under its own rules: here, any part, whenever you ask.<br><a class="go" style="display:inline-block;margin-top:6px">See your account at <span class="account-name">@exchange</span> ›</a></div>
+    <div class="list">
+     <div class="day">Today</div>
+     <div class="act row"><div class="ico">↓</div><div class="grow"><div class="who">You took out</div><div class="small muted">to your balance</div></div><div class="right"><div class="small">−1.0000</div></div></div>
+     <div class="act row"><div class="ico">⇄</div><div class="grow"><div class="who"><span class="account-name">@exchange</span> moved</div><div class="small muted">“sold 4.1300 PSI for 12.39 CFE”</div></div><div class="right"><div class="small">−4.1300</div></div></div>
+     <div class="day">Yesterday</div>
+     <div class="act row"><div class="ico">↑</div><div class="grow"><div class="who">You added</div><div class="small muted">from your balance</div></div><div class="right"><div class="small pos">+5.0000</div></div></div>
+     <div class="act row"><div class="ico">↑</div><div class="grow"><div class="who">You added</div><div class="small muted">from your balance</div></div><div class="right"><div class="small pos">+1.0000</div></div></div>
+    </div>
+   </div>
+   <div class="tabbar"><div class="on"><i>◉</i>Wallet</div><div><i>≡</i>Activity</div><div><i>✦</i>Issue</div><div><i>⚙</i>Settings</div></div>
+  </div></div>
+  <p class="caption"><b>2. One account.</b> Its amount and only ITS activity: what you put in and took out, and what the app did with it, in the app's own words (its memo). "See your account at @exchange" goes to the app's own page (a fixed address every such app serves), where the same account is shown with the app's history: your trades. That page links back here. Reading one account's activity needs an index by account in the node's history, which is being designed; until it exists this list is not built.</p>
+ </div>
+
+ <div>
+  <div class="phone"><div class="screen">
+   <div class="statusbar"><span>9:41</span><span>● Live</span></div>
+   <div class="scroll">
+    <div class="back">‹ PSI</div>
+    <div class="form">
+     <div class="name" style="font-weight:700;font-size:20px;margin-top:6px">Move</div>
+     <label>Token</label>
+     <div class="field"><span>PSI</span><span class="caret">▾</span></div>
+     <label>From</label>
+     <div class="field"><span>Yours · Balance <span class="muted">100.0000</span></span><span class="caret">▾</span></div>
+     <label>To</label>
+     <div class="two"><div class="field"><span class="account-name">@exchange</span><span class="caret">▾</span></div><div class="field"><span>Trading balance</span><span class="caret">▾</span></div></div>
+     <div class="hint">Or yourself (another of your accounts), or another person's account name.</div>
+     <label>Amount</label>
+     <div class="field"><span>.5</span><span class="muted">PSI</span></div>
+     <div class="hint">It stays yours: <span class="account-name">@exchange</span> keeps it for you and gives it back under its own rules.</div>
+     <div class="go-btn">Move 0.5000 PSI to @exchange</div>
+    </div>
+   </div>
+   <div class="tabbar"><div class="on"><i>◉</i>Wallet</div><div><i>≡</i>Activity</div><div><i>✦</i>Issue</div><div><i>⚙</i>Settings</div></div>
+  </div></div>
+  <p class="caption"><b>3. One form.</b> Choose the token, where it comes from and where it goes: who keeps it, then which account. Sending to a person, moving between your own accounts, putting some with an app and taking part of it out are the same form; the sentence under the amount says what will be true afterwards. An amount is whatever you type (.5). Between two apps it is two transfers in one transaction. The addresses other apps link to (/deposit, /withdraw) open this form filled in.</p>
+ </div>
+</div>
+
+<table>
+ <tr><th>The ledger's word</th><th>On these screens</th><th>Why</th></tr>
+ <tr><td>trustee</td><td>"Kept by <span class="account-name on-light">@exchange</span>", and "Yours" for what you keep yourself</td><td>The wallet has kept the ledger's words off its screens so far ("held for you by exchange"). "Trustee" could be used instead if that is preferred: one word to change.</td></tr>
+ <tr><td>sub-account (an escrow of yours)</td><td>"account", by its name: "savings"</td><td>The name is the 16 bytes the ledger keeps with the account (decided 2 December), so it is the same on every device. At most 16 letters.</td></tr>
+ <tr><td>an escrow an app holds, by type</td><td>the app's own name for it: "Trading balance"</td><td>The app says what its accounts are called; the ledger stores no label. With no name: "account 16".</td></tr>
+ <tr><td>beneficiary</td><td>never said: it is always you</td><td></td></tr>
+ <tr><td>settings (partial, kept at zero…)</td><td>the line under the amount: "you can take any part out", "all of it, or nothing"</td><td></td></tr>
+</table>
+
+<div class="note"><b>To be decided before this is built.</b>
+ (1) The words in the table: "Kept by" and "account", or "trustee" and "sub-account".
+ (2) What a person's account name links to (an app's goes to its site; a keeper's "your account there" goes to its account page).
+ (3) Whether one account's activity may be shown by filtering your whole history of the token before the node's index exists (proposed: no, wait for the index).
+ (4) The wallet's page is rebuilt on the same client plugin the terminal wallet uses, screen by screen; this screen is the first.
+ These screens come after the rename of the service to <i>tokens</i>, so that their addresses are right from the start.</div>
+</div></html>
