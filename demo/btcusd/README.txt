@@ -4,7 +4,7 @@ THE EXCHANGE, TO PLAY WITH: a BTC/USD market with a market maker pegged to the r
 A chain of its own runs for this on this Mac: port 8767, everything in ~/exchange-demo.
 On it: the Exchange (from the branch demo/exchange-btcusd: NOT on bytemaster/head, see the
 end), the wallet (Tokens2 with its /deposit and /withdraw pages), the Supervisor, Profiles.
-One market, BTC/USD (#1). A market maker reads the real BTC/USD price every 4 seconds and
+One market, BTC/USD (#1). A market maker reads the real BTC/USD price every few seconds and
 keeps five bids and five asks around it; a small taker trades at random so the tape moves.
 BTC and USD here are TEST TOKENS of this chain: not Bitcoin, not dollars, worth nothing.
 
@@ -128,7 +128,7 @@ THE MARKET, and why these numbers
   ~/exchange-demo/keys); the chain's own are prod (the treasury of PSI) and the services.
 
 THE MARKET MAKER  (~/exchange-demo/maker/maker.py, Python 3, standard library only)
-  Every 4 s: the real price (Coinbase's public ticker, mid of bid and ask; Kraken, then
+  Every tick (4 s apart, about 8 s with the work itself): the real price (Coinbase's public ticker, mid of bid and ask; Kraken, then
   Bitstamp if it does not answer; no key, no account, nothing sent but the request), the
   market's relay and its own orders (the exchange's GraphQL, as the account `maker`), then
   ONE transaction with whatever changed:
@@ -168,7 +168,8 @@ START, STOP, LOGS
   Logs: ~/exchange-demo/logs/psinode.log, maker.log, taker.log (they grow: about 4 MB a day
   for the maker; move one away while its program is stopped if it bothers).
   Pids: chain/psinode.pid, maker/maker.pid, maker/taker.pid.
-  FUEL: every transaction costs fuel (PSI). The maker uses about 16,000 PSI a day and has
+  FUEL: every transaction costs fuel (PSI). The maker uses about 16,000 PSI a day (measured
+  over its first quarter of an hour) and has
   2,000,000 (about four months); the taker has 500,000.
      ~/exchange-demo/scripts/fuel.sh maker          what is left (ten-thousandths of a PSI)
      ~/exchange-demo/refuel.sh <account> [PSI]      more, from the chain's treasury (also for you)
@@ -228,4 +229,5 @@ KNOWN LIMITS OF THIS DEMO
     "R Renew lending term" (terminal, Funds) renews it.
   - The exchange is not made public: every page here needs a sign-in (the node's identity
     gate is on, as on the browser tests' chains).
-  - A leftover: three earlier throwaway accounts (try.....) hold test funds; harmless.
+  - A leftover: the proof's four throwaway accounts (try.....) hold test funds, and one of
+    them a small loan and a lending position; harmless.
