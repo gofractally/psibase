@@ -605,7 +605,11 @@ const submitSession = async (session: GuestSession, visitorOnly = false, account
     // `vg=1` and the sealed grant in the address fragment, and the session
     // is handed over then (`resumeHandOver`). Where storage is shared,
     // nothing of this happens.
-    if (account && !(await vaultSharesStorage())) {
+    // (Not where this page is itself in a frame, as under Supervisor's prompt
+    // page, which frames the app that asks: the vault's own page refuses to
+    // be framed, and nothing can be approved in a frame. The app in the
+    // frame is entered with no key placed.)
+    if (account && window.top === window && !(await vaultSharesStorage())) {
         // WITHOUT A REQUEST of the vault's frame under the app (this page
         // was not opened from the app's entering page, or the request was
         // lost on the way: a provider's page sends the visitor back to an

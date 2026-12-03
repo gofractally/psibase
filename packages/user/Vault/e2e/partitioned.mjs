@@ -145,7 +145,8 @@ const prepare = async (context) => {
             (url) => /^[a-z][a-z0-9-]*\./.test(url.host) && !/^(vault|supervisor)\./.test(url.host) && !url.pathname.startsWith("/common/"),
             async (route) => {
                 const request = route.request();
-                if (!request.isNavigationRequest() || request.method() !== "GET" || request.frame().parentFrame()) return route.fallback();
+                if (!request.isNavigationRequest() || request.method() !== "GET") return route.fallback();
+                const framed = request.frame().parentFrame() !== null;
                 const url = new URL(request.url());
                 // (Asked first without following a redirect: a session cookie may be there and no longer be taken.)
                 const reply = await route.fetch({ maxRedirects: 0, timeout: 15000 }).catch(() => undefined);
@@ -155,12 +156,19 @@ const prepare = async (context) => {
                 // The redirect, made by the page instead of by the answer: the
                 // address it leads to is then asked for as a request of its own,
                 // which the route above answers.
+                // AN APP'S PAGE IN A FRAME (Supervisor's prompt page frames the app that asks): the node
+                // sends that to the entering page too, which refuses to be framed, so the frame stays
+                // empty. Here it is sent where the gate sent it before there was an entering page: the
+                // sign-in page, with the app and the path.
+                const target = framed
+                    ? `https://supervisor.${parts(url).root}/sign-in.html?${new URLSearchParams({ app: parts(url).app, path: new URLSearchParams(to.slice(to.indexOf("?") + 1)).get("path") ?? "/" })}`
+                    : to;
                 const cookies = reply.headersArray().filter((h) => h.name.toLowerCase() === "set-cookie").map((h) => h.value);
                 return route.fulfill({
                     status: 200,
                     contentType: "text/html",
                     headers: { "Cache-Control": "no-store", ...(cookies.length ? { "set-cookie": cookies.join("\n") } : {}) },
-                    body: `<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=${attr(to)}"><title>Signing in</title>`,
+                    body: `<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=${attr(target)}"><title>Signing in</title>`,
                 });
             },
         );
