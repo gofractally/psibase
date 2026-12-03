@@ -16,7 +16,10 @@ import {
     fixedSubSeed,
     phraseOf,
     rootFrom,
+    serviceSecret,
+    settingsKey,
     slip10P256Derive,
+    stateKey,
     wrapKey,
 } from "./derive";
 
@@ -36,7 +39,54 @@ describe("account numbers", () => {
     });
 });
 
+// THE PER-SERVICE STEP (gofractally/psibase#2376): a service's sub-seeds are
+// made from that service's own secret, V_S = K(V, 4, service), not from V.
+// These are the vectors of the derivation as it is now; every app key
+// differs from what the first form (sub-seeds straight from V) made.
+describe("the per-service step", () => {
+    const vs = serviceSecret(V, scope, "btcwallet");
+    it("has these values (V = 2a x32, chain = 07 x32, account alice, service btcwallet)", () => {
+        expect(bytesToHex(stateKey(V, scope))).toBe("adaf40b7e673c7b3a010e21f8af40c76ed9a228ae22169a01f9390cb85d8a453");
+        expect(bytesToHex(vs)).toBe("1c5e74d45b37bb46e613266185f9154ff72ec7ae2ff4c0111cc9f4a8a504f1e5");
+        expect(bytesToHex(fixedSubSeed(vs, scope, "btcwallet", "bitcoin"))).toBe("acd6afdad235782d4d36302186f7b97505d8be883003fb92b25c6b99936ec732");
+        expect(bytesToHex(erasableSubSeed(vs, scope, "btcwallet", "erasable/1", new Uint8Array(32).fill(1)))).toBe(
+            "575d1cdfc1500980d74ee4c417d08375ecaae532fdda488b28fc94c028e15ac5",
+        );
+        expect(bytesToHex(settingsKey(vs, scope, "btcwallet"))).toBe("598fbec887626b36085357a4c41c72e6c5351043d31dd961d55a2d05ad8b7e25");
+    });
+    it("is another secret for another service, account, network and V; and is not V, the state key or a sub-seed", () => {
+        const all = [
+            V,
+            vs,
+            serviceSecret(V, scope, "tokens2"),
+            serviceSecret(V, { ...scope, account: "bob" }, "btcwallet"),
+            serviceSecret(V, { ...scope, chainId: new Uint8Array(32).fill(8) }, "btcwallet"),
+            serviceSecret(new Uint8Array(32).fill(43), scope, "btcwallet"),
+            stateKey(V, scope),
+            fixedSubSeed(vs, scope, "btcwallet", "bitcoin"),
+            settingsKey(vs, scope, "btcwallet"),
+        ].map(bytesToHex);
+        expect(new Set(all).size).toBe(all.length);
+    });
+    it("one service's keys from its secret alone are the keys the whole vault makes for it, and no other service's are there", () => {
+        const whole = new Keys(V, scope, new Map([["btcwallet\nimported/1", "abandon ".repeat(11) + "about"]]), new Map([["btcwallet\nerasable/1", new Uint8Array(32).fill(1)]]));
+        const part = Keys.forService("btcwallet", vs, scope, new Map([["btcwallet\nimported/1", "abandon ".repeat(11) + "about"]]), new Map([["btcwallet\nerasable/1", new Uint8Array(32).fill(1)]]));
+        for (const seed of ["bitcoin", "erasable/1", "imported/1"]) {
+            const ref = { seed, suite: "bip39-bip32-k1-v1" as const, path: [h(84), h(0), h(0), 0, 0] };
+            expect(bytesToHex(part.publicKey("btcwallet", ref))).toBe(bytesToHex(whole.publicKey("btcwallet", ref)));
+        }
+        expect(bytesToHex(part.settingsKey("btcwallet"))).toBe(bytesToHex(whole.settingsKey("btcwallet")));
+        expect(bytesToHex(part.deriveSecret("btcwallet", "s", "l", 32))).toBe(bytesToHex(whole.deriveSecret("btcwallet", "s", "l", 32)));
+        const ref = { seed: "bitcoin", suite: "bip39-bip32-k1-v1" as const, path: [0] };
+        expect(() => part.publicKey("tokens2", ref)).toThrow(VaultError);
+        expect(() => part.settingsKey("tokens2")).toThrow(/not kept under this app's pages/);
+        // (The whole vault makes them: it has V.)
+        expect(whole.publicKey("tokens2", ref)).toHaveLength(33);
+    });
+});
+
 describe("what a sub-seed depends on", () => {
+    // (A sub-seed is made from its service's secret; here V stands for one: any 32 bytes.)
     const base = fixedSubSeed(V, scope, "btcwallet", "bitcoin");
     it("is the same every time", () => {
         expect(bytesToHex(fixedSubSeed(V, scope, "btcwallet", "bitcoin"))).toBe(bytesToHex(base));

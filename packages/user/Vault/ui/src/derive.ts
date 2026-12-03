@@ -5,10 +5,25 @@
 //   root      = H(1, passkey secret[32])
 //   wrap key  = H(7, root[32], account u64le)            unlocks V; changes with the passkey
 //
-//   K(kind, fields...) = HMAC-SHA-256( key = V,
+//   K(key, kind, fields...) = HMAC-SHA-256( key,
 //                          u32le(1) || u8(kind) || chainId[32] || account u64le || fields... )
-//   fixed sub-seed    = K(2, service u64le, u8(len) || name)
-//   erasable sub-seed = K(3, service u64le, u8(len) || name, e[32])
+//
+//   from V (which never leaves the vault's own page's storage):
+//   state key         = K(V, 1)                     encrypts what cannot be derived
+//   V_S               = K(V, 4, service u64le)      one service's secret
+//   (kind 5 is kept free for a key per account that has no service in it: a
+//    host key, K(V, 5), if it is decided on. Nothing makes it today.)
+//
+//   from V_S (which is what an app's partition is given, and all it is given):
+//   fixed sub-seed    = K(V_S, 2, service u64le, u8(len) || name)
+//   erasable sub-seed = K(V_S, 3, service u64le, u8(len) || name, e[32])
+//   settings key      = K(V_S, 6, service u64le)    32 bytes: encrypts that
+//                       app's settings and records that the node stores, so
+//                       that the node keeps ciphertext it cannot read
+//
+// The per-service step is what lets a browser that keeps a framed origin's
+// storage apart per top-level site (gofractally/psibase#2376) hold, under
+// one app's pages, what makes that app's keys and nobody else's.
 //
 // Nothing in this module stores anything or talks to anyone.
 import { p256 } from "@noble/curves/p256";
@@ -126,10 +141,10 @@ export interface Scope {
     account: string;
 }
 
-const K = (v: Uint8Array, scope: Scope, kind: number, ...fields: Uint8Array[]) =>
+const K = (key: Uint8Array, what: string, scope: Scope, kind: number, ...fields: Uint8Array[]) =>
     hmac(
         sha256,
-        need(v, 32, "vault secret"),
+        need(key, 32, what),
         concatBytes(
             u32le(VAULT_SUITE),
             Uint8Array.of(kind),
@@ -146,26 +161,36 @@ const named = (name: string) => {
     return concatBytes(Uint8Array.of(bytes.length), bytes);
 };
 
-export const stateKey = (v: Uint8Array, scope: Scope) => K(v, scope, 1);
+export const stateKey = (v: Uint8Array, scope: Scope) => K(v, "vault secret", scope, 1);
 
 /**
- * K(4): the key the account's own active key is kept under in the key
- * store (keystore.ts), so that it can be used only while V is at hand.
+ * V_S: one service's secret, from V. Everything a service's keys are made
+ * from is made from this, so a place that holds V_S can make that service's
+ * keys and no other's.
  */
-export const keystoreKey = (v: Uint8Array, scope: Scope) => K(v, scope, 4);
+export const serviceSecret = (v: Uint8Array, scope: Scope, service: string) =>
+    K(v, "vault secret", scope, 4, u64le(numberOf(service, "service")));
 
-/** A sub-seed that exists for as long as V does. */
-export const fixedSubSeed = (v: Uint8Array, scope: Scope, service: string, name: string) =>
-    K(v, scope, 2, u64le(numberOf(service, "service")), named(name));
+/** A sub-seed that exists for as long as V does. `vs` is the service's own secret (`serviceSecret`). */
+export const fixedSubSeed = (vs: Uint8Array, scope: Scope, service: string, name: string) =>
+    K(vs, "service secret", scope, 2, u64le(numberOf(service, "service")), named(name));
 
 /** A sub-seed that is gone once `e` is forgotten. */
 export const erasableSubSeed = (
-    v: Uint8Array,
+    vs: Uint8Array,
     scope: Scope,
     service: string,
     name: string,
     e: Uint8Array,
-) => K(v, scope, 3, u64le(numberOf(service, "service")), named(name), need(e, 32, "e"));
+) => K(vs, "service secret", scope, 3, u64le(numberOf(service, "service")), named(name), need(e, 32, "e"));
+
+/**
+ * The settings key of one account in one app: 32 bytes for encrypting that
+ * app's settings and records where the node stores them (through
+ * Supervisor), so that the node keeps ciphertext it cannot read.
+ */
+export const settingsKey = (vs: Uint8Array, scope: Scope, service: string) =>
+    K(vs, "service secret", scope, 6, u64le(numberOf(service, "service")));
 
 // ---------------------------------------------------------------- suites
 

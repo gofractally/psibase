@@ -23,6 +23,8 @@ import {
     derivedSecret,
     erasableSubSeed,
     fixedSubSeed,
+    serviceSecret,
+    settingsKey,
     phraseOf,
     slip10P256Derive,
     slip10P256Master,
@@ -47,7 +49,9 @@ export class VaultError extends Error {
             | "wrong-passkey"
             | "invalid-input"
             | "unsupported-suite"
-            | "expected-public-key-mismatch",
+            | "expected-public-key-mismatch"
+            /** This place holds one app's keys, and another service's were asked for. */
+            | "not-here",
         message: string,
         /** What the one who asked can act on, beside the words: never anything secret. */
         readonly detail?: Record<string, unknown>,
@@ -119,7 +123,14 @@ export class Keys {
     private k1 = new Map<string, HDKey>();
     private r1 = new Map<string, Slip10Key>();
 
+    /**
+     * Set where this object is ONE service's keys only (an app's partition,
+     * which was given that service's secret and not V): the service.
+     */
+    private only?: string;
+
     constructor(
+        /** V; or, with `forService`, one service's secret. */
         private readonly v: Uint8Array,
         private readonly scope: Scope,
         /** Phrases brought in from outside, by `${owner}\n${name}`. */
@@ -128,6 +139,31 @@ export class Keys {
         private readonly erasable: ReadonlyMap<string, Uint8Array> = new Map(),
     ) {}
 
+    /**
+     * The keys of one service, from that service's secret (V_S) and its own
+     * entries of the vault's state: what an app's partition holds. Any
+     * other owner's keys are not here (`not-here`).
+     */
+    static forService(
+        service: string,
+        vs: Uint8Array,
+        scope: Scope,
+        imported: ReadonlyMap<string, string> = new Map(),
+        erasable: ReadonlyMap<string, Uint8Array> = new Map(),
+    ): Keys {
+        const keys = new Keys(vs, scope, imported, erasable);
+        keys.only = service;
+        return keys;
+    }
+
+    /** The owner's own secret, from which its sub-seeds are made. */
+    private secretOf(owner: string): Uint8Array {
+        if (this.only === undefined) return serviceSecret(this.v, this.scope, owner);
+        if (owner !== this.only)
+            throw new VaultError("not-here", `the keys of ${owner} are not kept under this app's pages in this browser`, { service: owner });
+        return this.v;
+    }
+
     private subSeed(owner: string, seed: string) {
         if (seed.startsWith(IMPORTED))
             throw new VaultError("unsupported-suite", "an imported phrase is a secp256k1 hierarchy");
@@ -135,9 +171,14 @@ export class Keys {
             const e = this.erasable.get(`${owner}\n${seed}`);
             if (!e)
                 throw new VaultError("invalid-input", "that sub-seed was destroyed, or was never made");
-            return erasableSubSeed(this.v, this.scope, owner, seed, e);
+            return erasableSubSeed(this.secretOf(owner), this.scope, owner, seed, e);
         }
-        return fixedSubSeed(this.v, this.scope, owner, seed);
+        return fixedSubSeed(this.secretOf(owner), this.scope, owner, seed);
+    }
+
+    /** The owner's settings key (derive.ts `settingsKey`). */
+    settingsKey(owner: string): Uint8Array {
+        return settingsKey(this.secretOf(owner), this.scope, owner);
     }
 
     /** The owner's erasable sub-seeds that still exist, by name. */
