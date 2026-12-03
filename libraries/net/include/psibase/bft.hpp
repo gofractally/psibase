@@ -1084,7 +1084,12 @@ namespace psibase::net
          {
             if (is_view_outdated())
             {
-               _sync_term_timer.expires_after(std::chrono::seconds(30));
+               // (A producer that is waiting because it has no record
+               // announces its view when the wait is over.)
+               if (this->_abstain_until)
+                  _sync_term_timer.expires_at(*this->_abstain_until);
+               else
+                  _sync_term_timer.expires_after(std::chrono::seconds(30));
                _sync_term_timer.async_wait(
                    [this](const std::error_code& ec)
                    {

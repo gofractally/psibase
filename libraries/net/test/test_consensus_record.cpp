@@ -557,9 +557,7 @@ TEST_CASE("cft: the record belongs to the producer name", "[cft][record]")
       CHECK(store.find(AccountNumber{"c"}) == nullptr);
    }
    // Later it does, and what it then votes as "c" is the record of "c"
-   node.disconnect();
-   runFor(node.ctx, 31s);
-   node.connect();
+   node.a()._abstain_until = mock_clock::now();
    auto term = node.a().current_term + 10;
    node.send(RequestVoteRequest{term, AccountNumber{"a"}, head.header.blockNum, head.header.term,
                                 Claim{}});
@@ -829,9 +827,7 @@ TEST_CASE("bft: a producer whose record is lost signs nothing at first", "[bft][
    CHECK(ConsensusRecordStore{node.record}.find(AccountNumber{"a"}) == nullptr);
 
    // After the wait it takes part again, in a later view
-   node.disconnect();
-   runFor(node.ctx, 31s);
-   node.connect();
+   node.a()._abstain_until = mock_clock::now();
    auto block3 = makeBlock(node.headState(), "b", 9);
    node.enterView(9);
    node.send(block3);
@@ -875,8 +871,9 @@ TEST_CASE("the record of another chain is set aside", "[cft][bft][record]")
    // On this chain the producer has no record: it signs nothing at first,
    // and then keeps a record of this chain
    CHECK(!!node.a()._abstain_until);
+   node.a()._abstain_until = mock_clock::now();
    node.disconnect();
-   runFor(node.ctx, 40s);
+   runFor(node.ctx, 10s);
    REQUIRE(std::filesystem::exists(file));
    ConsensusRecordStore store{file};
    CHECK(store.chainId() == second);
@@ -907,6 +904,116 @@ TEST_CASE("a record from before the chain becomes the chain's", "[cft][record]")
    CHECK(ConsensusRecordStore{file}.chainId() == chain);
    CHECK(!nodes[0]._abstain_until);
    CHECK(nodes[0].chain().get_head_state()->blockNum() > 2);
+}
+
+// How long a producer without a record waits: a time drawn for each start,
+// between five and ten minutes.
+TEST_CASE("the wait of a producer without a record", "[bft][record]")
+{
+   TEST_START(logger);
+   BftRestart node;
+   auto block1 = makeBlock(node.headState(), "b", 5);
+   node.enterView(5);
+   node.send(block1);
+   REQUIRE(node.prepared(block1.id()));
+
+   // As the node draws it: in the range, and not the same at every start
+   std::vector<mock_clock::duration> waits;
+   for (int i = 0; i < 6; ++i)
+   {
+      std::filesystem::remove(node.record);
+      node.restart();
+      REQUIRE(!!node.a()._abstain_until);
+      auto wait = *node.a()._abstain_until - mock_clock::now();
+      CHECK(wait >= 300s);
+      CHECK(wait <= 600s);
+      waits.push_back(wait);
+   }
+   CHECK(std::ranges::any_of(waits, [&](auto w) { return w != waits[0]; }));
+
+   // With the draw and the bounds chosen: the wait is the draw between
+   // the bounds, nothing is signed before it is over, and then a record
+   // is started and the producer signs
+   std::filesystem::remove(node.record);
+   node.restart(true, false);
+   std::vector<std::pair<std::chrono::milliseconds, std::chrono::milliseconds>> asked;
+   node.a()._missing_record_wait_min = 5s;
+   node.a()._missing_record_wait_max = 10s;
+   node.a()._draw_record_wait        = [&](auto min, auto max)
+   {
+      asked.push_back({min, max});
+      return min + (max - min) / 4;
+   };
+   node.a().load_consensus_record();
+   REQUIRE(asked == std::vector{std::pair{std::chrono::milliseconds{5000},
+                                          std::chrono::milliseconds{10000}}});
+   REQUIRE(!!node.a()._abstain_until);
+   CHECK(*node.a()._abstain_until - mock_clock::now() == 6250ms);
+   node.connect();
+   auto block2 = makeBlock(node.headState(), "b", 9);
+   auto block3 = makeBlock(block2, "b", 9);
+   node.enterView(9);
+   node.send(block2);
+   CHECK(node.head().blockId == block2.id());
+   CHECK(!node.prepared(block2.id()));
+   CHECK(ConsensusRecordStore{node.record}.find(AccountNumber{"a"}) == nullptr);
+   // (the mock clock moves from timer to timer)
+   timer_type timer(node.ctx);
+   auto       wait = [&](mock_clock::duration d)
+   {
+      timer.expires_after(d);
+      timer.async_wait([](const std::error_code&) {});
+      runFor(node.ctx, d);
+   };
+   wait(6s);
+   REQUIRE(mock_clock::now() < *node.a()._abstain_until);
+   node.send(makePrepare(block2, "b"));
+   CHECK(!node.prepared(block2.id()));
+   wait(1s);
+   REQUIRE(mock_clock::now() >= *node.a()._abstain_until);
+   node.send(block3);
+   CHECK(node.prepared(block3.id()));
+   CHECK(!node.a()._abstain_until);
+   CHECK(ConsensusRecordStore{node.record}.find(AccountNumber{"a"}) != nullptr);
+}
+
+// The operator's word that the producer has signed nothing that is still
+// undecided ends the wait.
+TEST_CASE("the wait of a producer without a record can be skipped", "[bft][record]")
+{
+   TEST_START(logger);
+   BftRestart node;
+   auto block1 = makeBlock(node.headState(), "b", 5);
+   node.enterView(5);
+   node.send(block1);
+   REQUIRE(node.prepared(block1.id()));
+
+   std::filesystem::remove(node.record);
+   node.restart();
+   REQUIRE(!!node.a()._abstain_until);
+   // (as psinode --skip-consensus-record-wait sets it before the record
+   // is looked for)
+   node.a()._skip_record_wait = true;
+   node.a().load_consensus_record();
+   CHECK(!node.a()._abstain_until);
+   CHECK(!!node.a()._saved_record);
+   auto block2 = makeBlock(node.headState(), "b", 9);
+   node.enterView(9);
+   node.send(block2);
+   CHECK(node.prepared(block2.id()));
+
+   // With a record there is nothing to skip: the record holds
+   node.restart(true, false);
+   node.a()._skip_record_wait = true;
+   node.a().load_consensus_record();
+   CHECK(!node.a()._abstain_until);
+   CHECK(node.a().current_term == 9);
+   CHECK(orderToXid(node.a().best_confirm).id() == block2.id());
+   node.connect();
+   auto block3 = makeSibling(block2);
+   node.enterView(9);
+   node.send(block3);
+   CHECK(!node.prepared(block3.id()));
 }
 
 // A producer that cannot record what it signs does not sign.
