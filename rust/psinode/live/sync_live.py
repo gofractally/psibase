@@ -2020,7 +2020,10 @@ class Live(cc.Capture):
                 return False
             victim.session.close()
             victim.env['PSINODE_RS_CRASH_AFTER'] = None
-            return victim.child.returncode == -signal.SIGKILL
+            # (SIGABRT: what the crash point does if it could not start
+            # `kill`, on a machine that is out of processes. No destructor
+            # and no flush either.)
+            return victim.child.returncode in (-signal.SIGKILL, -signal.SIGABRT)
 
         def must_die(victim, timeout):
             if not died(victim, timeout):
@@ -2416,7 +2419,14 @@ class Live(cc.Capture):
                 # C++ producers cause it as Rust producers do.
                 dropped = re.findall(r'Received message: to (\S+): wasm prod: producer=(\S+)\s*\n[^\n]*\[warning\][^\n]*Wrong message type', log)
                 wrong = [line for line in p2p if 'Wrong message type' in line]
-                other_lines = [line for line in p2p if 'Wrong message type' not in line]
+                # A peer that was killed with SIGKILL while this node was
+                # writing to it: "Broken pipe", once per kill at most.
+                broken = [line for line in p2p if line.rstrip().endswith('Broken pipe')]
+                if broken:
+                    self.note('%s: %d "Broken pipe" (%d producers were killed with SIGKILL or by a crash point)'
+                              % (n.hostname, len(broken), len(kills) + len(crashes)))
+                other_lines = [line for line in p2p if 'Wrong message type' not in line
+                               and not (line in broken and len(broken) <= len(kills) + len(crashes))]
                 # In a mesh the producers that are stopped, killed and
                 # restarted are this node's direct peers: what the
                 # transport says about a connection that broke or a dial

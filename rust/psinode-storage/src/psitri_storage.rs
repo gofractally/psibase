@@ -1449,6 +1449,10 @@ impl Database {
     pub fn directory(&self) -> &Path {
         &self.view.state.path
     }
+    /// The sync level the store was opened with (`database-sync`).
+    pub fn sync(&self) -> Durability {
+        self.view.state.config.sync
+    }
     pub fn read_only(&self) -> bool {
         self.view.state.readonly
     }

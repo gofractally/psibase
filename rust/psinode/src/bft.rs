@@ -1347,8 +1347,14 @@ impl Node {
         // tries again.
         if self.is_producer(self.self_) && !self.save_consensus_record() {
             if self.is_view_outdated() {
-                self.bft.sync_term_timer =
-                    Some(std::time::Instant::now() + std::time::Duration::from_secs(30));
+                // (A producer that is waiting because it has no record
+                // announces its view when the wait is over.)
+                self.bft.sync_term_timer = Some(
+                    self.cft
+                        .record
+                        .abstain_until
+                        .unwrap_or_else(|| std::time::Instant::now() + std::time::Duration::from_secs(30)),
+                );
             }
             return Ok(());
         }
@@ -1439,15 +1445,29 @@ impl Node {
     }
 
     /// C++ `is_confirmed_in_chain`: whether the block this producer last
-    /// confirmed is in its chain: among the blocks from the last
-    /// irreversible one to the head, or behind them. A producer that was
-    /// restarted can have confirmed a block that became irreversible while
-    /// it was away; every block of the chain builds on it.
+    /// confirmed (C) is in its chain: among the blocks from the last
+    /// irreversible one to the head (`in_best_chain`), or an ancestor of
+    /// the last irreversible block (`in_irreversible_chain`). The second
+    /// case is what a producer needs that was restarted: the block of its
+    /// record can have become irreversible while it was away, and is then
+    /// behind the blocks that `in_best_chain` knows.
+    ///
+    /// Why the second case admits nothing that the rule forbids. The rule
+    /// (`is_forbidden_fork`) forbids signing for a block S that is not on
+    /// one chain with C, unless S is of a later view than C. It lets S pass
+    /// without looking at the view only if S is in the best chain and C is
+    /// in this producer's chain. The best chain is one chain that starts at
+    /// the last irreversible block L. If C is an ancestor of L, then L
+    /// descends from C, S descends from L (or is L), so S descends from C:
+    /// S and C are on one chain, which is the very thing the first case
+    /// establishes. Nothing is assumed about C being irreversible
+    /// "somewhere": the test is that C is the block at its height on L's
+    /// own chain, read from L's own state. If that cannot be read (C is
+    /// behind a snapshot, or on another fork), the answer is no and the
+    /// view rule decides, as before.
     fn is_confirmed_in_chain(&self) -> ForkResult<bool> {
         let confirmed = order_to_xid(&self.bft.best_confirm);
-        Ok(self.chain.in_best_chain(&confirmed)
-            || (confirmed.num < self.chain.commit_index()
-                && self.chain.get_block_id(confirmed.num)? == confirmed.id))
+        Ok(self.chain.in_best_chain(&confirmed) || self.chain.in_irreversible_chain(&confirmed)?)
     }
 
     /// C++ `is_forbidden_fork`.
