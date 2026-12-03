@@ -148,6 +148,12 @@ pub struct BlockContext {
     /// The block being executed, while the callbacks of a transaction
     /// applied in it run; 0 at any other time (see `BlockStamp::in_block`).
     pub reporting_in_block: Cell<BlockNum>,
+    /// C++ `indexing`: the block's history events are indexed when it is
+    /// complete (`begin_indexing`).
+    indexing: Cell<bool>,
+    /// C++ `indexerFinished`: set by `eventsWait` in the context the
+    /// indexer's service runs in, once it has been given every event.
+    pub indexer_finished: Cell<bool>,
     this: Weak<BlockContext>,
 }
 
@@ -221,6 +227,8 @@ impl BlockContext {
             deferral: RefCell::new(None),
             transaction_traces: RefCell::new(Vec::new()),
             reporting_in_block: Cell::new(0),
+            indexing: Cell::new(false),
+            indexer_finished: Cell::new(false),
             this: this.clone(),
         })
     }
@@ -804,14 +812,79 @@ impl BlockContext {
         let proof = prover.prove(&BlockSignatureInfo::new(&block_id).data, claim)?;
         self.db
             .kv_put(DbId::BlockProof, &current.header.blockNum, &proof)?;
+        let block_num = current.header.blockNum;
         drop(current);
 
         self.call_on_block()?;
+
+        // The block waits for its history index and stores the tree the
+        // indexer built beside the state. What this context wrote to that
+        // database itself goes on top of it.
+        if self.indexing.replace(false) {
+            let indexer = self.system_context.event_indexer.borrow().clone();
+            if let Some(indexer) = indexer {
+                let events = self
+                    .events
+                    .borrow()
+                    .iter()
+                    .filter(|e| e.kind == crate::event_indexer::EVENT_KIND_HISTORY)
+                    .map(|e| (e.service, e.event.clone()))
+                    .collect();
+                if let Some(index) =
+                    indexer.index_block(block_num, self.db.get_base_revision(), events)
+                {
+                    self.db.adopt_root(DbId::WriteOnly, &index)?;
+                }
+            }
+        }
 
         let Some(session) = self.session.borrow_mut().take() else {
             return Err(Error::msg("Session ended; can not create revision"));
         };
         Ok((session.write_revision(&block_id)?, block_id))
+    }
+
+    /// C++ `beginIndexing` (a tester calls it itself, once the block is
+    /// started): the history events of this block are indexed when the
+    /// block is complete. Does nothing without an indexer
+    /// (`SystemContext::event_indexer`), and nothing in a node.
+    pub fn begin_indexing(&self) {
+        if self.indexing.get()
+            || self.is_read_only
+            || self.system_context.event_indexer.borrow().is_none()
+        {
+            return;
+        }
+        // This context's own changes to the history database stay aside
+        // until the indexer's tree is there to put them on. (Not possible
+        // once something was written to it: then the block is not indexed.)
+        if self.db.defer_fold(DbId::WriteOnly).is_err() {
+            return;
+        }
+        self.indexing.set(true);
+    }
+
+    /// C++ `execIndexerAction`: one call of the indexer's service, in the
+    /// context made for it. Returns whether the service was given every
+    /// event of the block.
+    pub fn exec_indexer_action(&self, action: Action) -> Result<bool> {
+        let tc = TransactionContext::new(
+            &self.rc(),
+            Rc::new(SignedTransaction::default()),
+            DbMode::callback(),
+        );
+        self.indexer_finished.set(false);
+        let result = tc.exec_non_trx_action(0, action);
+        // Nothing is written into the instance's memory once the call is
+        // over, however it ended.
+        if let Some(port) = &*self.system_context.indexer_port.borrow() {
+            port.release_region();
+        }
+        if result.is_err() {
+            tc.set_failed();
+        }
+        result?;
+        Ok(self.indexer_finished.get())
     }
 
     /// C++ `blockContext.session.writeRevision(blockId)`, which `psitest`'s
@@ -1105,7 +1178,7 @@ impl BlockContext {
         }
         count[k] += 1;
         self.event_count.set(count);
-        if self.system_context.keep_events {
+        if self.system_context.keep_events || self.indexing.get() {
             self.events.borrow_mut().push(EmittedEvent {
                 service,
                 kind,

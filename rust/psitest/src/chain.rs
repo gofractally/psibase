@@ -18,6 +18,8 @@ use psinode_native::block_context::BlockContext;
 use psinode_native::db::{ConstRevisionPtr, SharedDatabase, Writer, WriterPtr};
 use psinode_native::db_mode::DbMode;
 use psinode_native::error::{check, Error, Result};
+use psinode_native::event_indexer::EventIndexer;
+use psinode_native::file_store::FileStore;
 use psinode_native::log_socket::make_log_socket;
 use psinode_native::prover::FixedProver;
 use psinode_native::socket::{Socket, SocketBase, Sockets};
@@ -29,6 +31,7 @@ use psinode_storage::{DatabaseConfig, OpenMode};
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -184,11 +187,14 @@ pub struct HttpSocket {
     /// C++ `chain != nullptr`: the request's own run is over, so a reply
     /// that arrives now is logged when it arrives.
     pub chain: RefCell<Option<(String, Option<BlockTime>)>>,
+    /// The chain's file store: a reply may be part of a file.
+    pub files: Option<Rc<FileStore>>,
 }
 
 impl HttpSocket {
-    pub fn new() -> Rc<HttpSocket> {
+    pub fn new(files: Option<Rc<FileStore>>) -> Rc<HttpSocket> {
         Rc::new(HttpSocket {
+            files,
             base: SocketBase::new(),
             response: RefCell::new(Vec::new()),
             trace: RefCell::new(TransactionTrace {
@@ -273,17 +279,30 @@ impl Socket for HttpSocket {
     fn send(self: Rc<Self>, _writer: &Writer, data: &[u8], flags: u32) -> Result<()> {
         if flags == SEND_FILE_FLAG {
             // A reply whose body is part of a file. A node sends it from
-            // the file as the client takes it; a test gets it whole. This
-            // tool has no file store (plan T29): the file is not found.
+            // the file as the client takes it; a test gets it whole.
             if !self.response.borrow().is_empty() {
                 return Ok(());
             }
-            let reply = HttpReply {
-                status: 404,
-                contentType: "text/plain".into(),
-                body: Vec::new(),
-                headers: Vec::new(),
-            };
+            // C++ `HttpFileReply`: reply, service, file, offset, length
+            type HttpFileReply = (HttpReply, AccountNumber, String, u64, u64);
+            let (mut reply, service, file, offset, length): HttpFileReply = psio::from_pssz(data)
+                .map_err(|e| Error::msg(format!("HttpFileReply: {e}")))?;
+            let body = self
+                .files
+                .as_ref()
+                .and_then(|files| files.read(service, file.as_bytes(), offset, length as usize))
+                .filter(|body| body.len() as u64 == length);
+            match body {
+                Some(body) => reply.body = body,
+                None => {
+                    reply = HttpReply {
+                        status: 404,
+                        contentType: "text/plain".into(),
+                        body: Vec::new(),
+                        headers: Vec::new(),
+                    };
+                }
+            }
             self.send_impl(psio::to_pssz(&reply));
             return Ok(());
         }
@@ -371,6 +390,34 @@ impl TestChain {
         }
         // A test can read back what a block emitted (takeEvents).
         sys.keep_events = true;
+        // Plain files of node-local services live beside the chain's data.
+        // Chains of one test process can share a database directory (one
+        // is cloned from another), and files are not part of a database,
+        // so each chain gets a directory of its own.
+        {
+            static NEXT_FILE_STORE: AtomicU32 = AtomicU32::new(0);
+            let number = NEXT_FILE_STORE.fetch_add(1, Ordering::Relaxed);
+            *sys.files.borrow_mut() = Some(Rc::new(FileStore::new(
+                db.directory().join("files").join(number.to_string()),
+            )));
+        }
+        // History is indexed as on a node, by the node-local service
+        // x-index, in a system context of its own that keeps no trace; the
+        // block waits for it. So a test that pushes a transaction and then
+        // asks for history gets it.
+        {
+            let db = db.clone();
+            let wasm_cache = shared.wasm_cache.clone();
+            let watchdog_manager = shared.watchdog_manager.clone();
+            let sockets = sockets.clone();
+            *sys.event_indexer.borrow_mut() = Some(Rc::new(EventIndexer::new(Box::new(move || {
+                let mut context = SystemContext::new(db.clone(), wasm_cache.clone());
+                *context.watchdog_manager.borrow_mut() = Some(watchdog_manager.clone());
+                *context.sockets.borrow_mut() = Some(sockets.clone());
+                context.trace = false;
+                Ok(context)
+            }))));
+        }
         let head = db.get_head();
         Ok(TestChain {
             db,
@@ -475,6 +522,7 @@ impl TestChain {
         let bc = BlockContext::new(&self.sys, self.head.clone(), self.writer.clone(), true)?;
         self.block_context = Some(bc.clone());
         bc.start(time, producer, term, commit_num)?;
+        bc.begin_indexing();
         Ok(())
     }
 

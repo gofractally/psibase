@@ -323,7 +323,7 @@ fn http_request(
     ))?;
     native(bc.start(None, AccountNumber::default(), 0, 0))?;
 
-    let socket = HttpSocket::new();
+    let socket = HttpSocket::new(chain.sys.files.borrow().clone());
     *socket.request.borrow_mut() = RequestInfo {
         method: request.method.clone(),
         target: request.target.as_bytes().to_vec(),

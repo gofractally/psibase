@@ -35,6 +35,7 @@ Exit status: 0 if every case of every module is equal, 1 otherwise.
 """
 
 import argparse
+import html
 import json
 import os
 import re
@@ -188,26 +189,39 @@ def compare_logs(cpp, cpp2, rs):
     }
 
 
-def compare_module(module, args, opts, env):
-    name = os.path.basename(module)
-    result = {"module": name, "runs": {}}
-    outputs = {}
+def spec_of(case_name):
+    """The Catch2 test specification that selects exactly this case."""
+    text = html.unescape(case_name)
+    return "".join("\\" + c if c in ',[]\\"' else c for c in text)
+
+
+def run_testers(name, args, tag, opts, env, reuse):
+    """Runs the three testers. Returns ({tester: (status, seconds)},
+    {tester: (cases, log lines, raw log)})."""
+    runs, outputs = {}, {}
     for tester, binary, cwd in (("cpp", opts.cpp, opts.cpp_cwd), ("cpp2", opts.cpp, opts.cpp_cwd),
                                 ("rs", opts.rs_bin, opts.rs_cwd)):
-        out = os.path.join(opts.out, f"{name}.{tester}.out")
-        err = os.path.join(opts.out, f"{name}.{tester}.err")
-        if opts.reuse and tester != "rs" and os.path.exists(out + ".status"):
+        out = os.path.join(opts.out, f"{name}{tag}.{tester}.out")
+        err = os.path.join(opts.out, f"{name}{tag}.{tester}.err")
+        if reuse and tester != "rs" and os.path.exists(out + ".status"):
             status, seconds = json.load(open(out + ".status"))
         else:
             command = [binary] + opts.tester_args + [name] + args
             status, seconds = run(command, cwd, out, err, opts.time_limit, env)
             json.dump([status, seconds], open(out + ".status", "w"))
-        result["runs"][tester] = {"status": status, "seconds": round(seconds, 1)}
+        runs[tester] = {"status": status, "seconds": round(seconds, 1)}
         with open(out, errors="replace") as f:
             xml = f.read()
         with open(err, errors="replace") as f:
             log = f.read()
         outputs[tester] = (cases(xml), log_lines(log), log)
+    return runs, outputs
+
+
+def compare_module(module, args, opts, env):
+    name = os.path.basename(module)
+    result = {"module": name}
+    result["runs"], outputs = run_testers(name, args, "", opts, env, opts.reuse)
 
     cpp_cases, cpp_log, cpp_raw = outputs["cpp"]
     cpp2_cases, cpp2_log, _ = outputs["cpp2"]
@@ -225,6 +239,31 @@ def compare_module(module, args, opts, env):
                 by_name[key] = {}
                 order.append(key)
             by_name[key][tester] = (verdict, lines)
+
+    # A test module ends at its first failed REQUIRE (it is built without
+    # exceptions): the cases after it did not run. Each case a tester did
+    # not get to is run by itself, under all testers, so that every case has
+    # a result of its own.
+    alone = [key for key in order
+             if any(by_name[key].get(t, ("cut",))[0] == "cut" or t not in by_name[key] for t in ("cpp", "rs"))
+             and " #" not in key]
+    cut_at = [key for key in order
+              if any(by_name[key].get(t, (None,))[0] == "cut" for t in ("cpp", "rs"))]
+    result["cut_at"] = cut_at
+    result["alone"] = []
+    for index, key in enumerate(alone):
+        if key in cut_at:
+            # The case a run stopped in has its result: it is what stopped
+            # the run.
+            continue
+        _, single = run_testers(name, [spec_of(key)] + args, f".case{index}", opts, env, False)
+        for tester in ("cpp", "cpp2", "rs"):
+            found = [c for c in single[tester][0] if c[0] == key]
+            if found:
+                by_name[key][tester] = (found[0][1], found[0][2])
+            else:
+                by_name[key].pop(tester, None)
+        result["alone"].append(key)
 
     equal, different, varying = 0, [], 0
     for key in order:
@@ -347,6 +386,8 @@ def main():
         for tester in ("cpp", "rs"):
             for line in runs[tester].get("last", []):
                 print(f"    {tester} last: {line}")
+        if result["alone"]:
+            print(f"    a run stopped in {result['cut_at']}; {len(result['alone'])} cases after it were run one by one")
     json.dump(results, open(os.path.join(opts.out, "results.json"), "w"), indent=1)
     total = sum(r["cases"] for r in results)
     equal = sum(r["equal"] for r in results)
