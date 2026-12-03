@@ -271,7 +271,7 @@ member's request to another member's service pass without confirmation, creates 
 permission and touches no spending: STANDING is still the record
 `vouch[chain][u][s][p]` for that one pair of apps, made by the user in `s`'s own view.
 Whether a group should ever be the unit of a standing permission is an open question of this
-design, to be decided once for both, by the owner.
+design, to be decided once for both.
 
 *A limit on WebKit (Safari), and it is one of function, not of speed:* who an app is entered
 as is read from the key store's sealed record, which a frame cannot read there (the client
