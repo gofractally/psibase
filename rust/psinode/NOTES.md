@@ -3637,8 +3637,13 @@ and the three C++-only observations of "In the C++". Read from the code
 and not provoked: that the jobs `Http::stop` runs had no loan before the
 merge (no `push_boot` was sent to a stopping node); the bound on the time
 between a peer's message and the next deadline ("When the flush runs").
-The second mesh runs asked for by the brief's "prove the combination" are
-one run each with the final script, plus one each with binary 1.
+Each mesh phase was run twice with binary 2 (the second runs, with the
+final script: `live-C-produce-bft-mesh.log` 129 of 129, 6 nodes on block
+244, pairings 11 / 17 / 18 / 10; `live-C-produce-cft-mesh.log` 74 of 74,
+5 nodes on block 149, pairings C++ -> C++ 2, C++ -> Rust 14, Rust -> C++
+1, Rust -> Rust 10; no "Wrong message type" on any C++ node in either)
+and once with binary 1; `produce-peers` once with binary 2 and twice with
+binary 1.
 
 ### Judgment calls (2026-12-02, nobody to ask)
 
@@ -3734,7 +3739,11 @@ reference and nothing else).
   phases tell diallers to connect at once), duplicate connections between
   producers.
 * **`produce-peers` and the mesh phases were each run a few times** (the
-  runs are listed below); no run produced a fork.
+  runs are listed above); no run produced a fork. Which pairings a mesh
+  run sees depends on who is elected: the CFT mesh has few C++ leaders
+  with a Rust non-leader (1 such push in its second run), so its "all
+  four pairings" check can fail on a run where none occurs; the BFT mesh
+  saw each pairing 10 times or more in all three runs.
 * **TCP between producers**: the mesh phases use unix sockets;
   `produce-peers` has a C++ node and a Rust node that follow a Rust
   producer over loopback TCP, by name.

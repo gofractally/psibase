@@ -776,3 +776,10 @@ Binary 2, as they finish (`/tmp/psinode-rs-merge2-build/live-A-*.log`,
 Final state: every one of the 13 older phases and the 3 new ones passes
 with binary 2; offline tests and clippy on the final tree are clean; the
 binary that ran is byte-identical to a build of the final tree.
+
+Second runs of the mesh phases with the final script
+(`live-C-produce-*-mesh.log`): `produce-bft-mesh` 129 of 129,
+`produce-cft-mesh` 74 of 74.
+
+Nothing is left running (checked: no process whose command line names
+`/tmp/psinode-rs-merge2`). Not pushed.
