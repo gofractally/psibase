@@ -130,21 +130,37 @@ export const claimsOf = (packed: Uint8Array): PackedClaim[] =>
     read(packed).claims.map((c: { service: bigint; rawData: Uint8Array }) => ({ service: c.service, data: c.rawData }));
 
 /**
- * A packed `SignedTransaction` as what was signed and what proves its
- * claims: the packed `Transaction` and the proofs, in the claims' order.
- * Throws on bytes that are not exactly one.
+ * A packed `SignedTransaction`, read strictly: the packed `Transaction` and
+ * the proofs. Throws on bytes that are not exactly one IN ITS ONE FORM:
+ *   - `subjectiveData` is ABSENT (this host packs none, and no signer of a
+ *     client plugin's transaction adds any: bytes that carry some are not
+ *     what was checked, whatever they hold);
+ *   - the outer record is canonical: packing the same transaction and
+ *     proofs again gives the same bytes (so nothing rides in the record
+ *     beside what is read: no unknown field, no spare bytes, no second way
+ *     of writing "absent").
+ * The inner `Transaction` is read strictly by `actionsOf` / `claimsOf`.
  */
-export const signedOf = (packed: Uint8Array): { transaction: Uint8Array; proofs: Uint8Array[] } => {
+const readSigned = (packed: Uint8Array): { transaction: Uint8Array; proofs: Uint8Array[] } => {
     if (!SignedTransaction.validate(packed).ok) throw new Error("not a packed signed transaction");
     const signed = SignedTransaction.decode(packed);
-    return { transaction: signed.transaction as Uint8Array, proofs: [...(signed.proofs as Uint8Array[])] };
+    if (signed.subjectiveData !== null && signed.subjectiveData !== undefined) throw new Error("a signed transaction with subjective data");
+    const transaction = signed.transaction as Uint8Array;
+    const proofs = [...(signed.proofs as Uint8Array[])];
+    const again = SignedTransaction.encodeChecked({ transaction, proofs, subjectiveData: null });
+    if (again.length !== packed.length || again.some((b: number, i: number) => b !== packed[i])) throw new Error("not a packed signed transaction in its one form");
+    return { transaction, proofs };
 };
 
-/** The packed `Transaction` inside a packed `SignedTransaction` (what was hashed and signed). Throws on bytes that are not one. */
-export const transactionOfSigned = (packed: Uint8Array): Uint8Array => {
-    if (!SignedTransaction.validate(packed).ok) throw new Error("not a packed signed transaction");
-    return SignedTransaction.decode(packed).transaction as Uint8Array;
-};
+/**
+ * A packed `SignedTransaction` as what was signed and what proves its
+ * claims: the packed `Transaction` and the proofs, in the claims' order.
+ * Throws on bytes that are not exactly one in its one form (`readSigned`).
+ */
+export const signedOf = (packed: Uint8Array): { transaction: Uint8Array; proofs: Uint8Array[] } => readSigned(packed);
+
+/** The packed `Transaction` inside a packed `SignedTransaction` (what was hashed and signed). Throws as `signedOf` does. */
+export const transactionOfSigned = (packed: Uint8Array): Uint8Array => readSigned(packed).transaction;
 
 /** A packed `SignedTransaction` of a packed `Transaction` and its proofs. */
 export const packSignedTransaction = (transaction: Uint8Array, proofs: Uint8Array[]): Uint8Array =>
