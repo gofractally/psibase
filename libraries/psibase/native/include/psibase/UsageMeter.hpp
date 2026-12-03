@@ -341,4 +341,13 @@ namespace psibase
                        bool                  writerIsLocal,
                        std::span<const char> key,
                        std::span<const char> value);
+
+   // A SocketIdentityRow written to nativeSession says whose a socket's
+   // requests are, and so whom the node charges for them
+   // (gofractally/psibase#2372). It is taken from the local service x-http
+   // (proxyServiceNum) only: x-http is the code that verified the request's
+   // login token. Any local service that is privileged can hold a handle to
+   // nativeSession; a chain service that has the name is not the node's
+   // x-http. Throws otherwise, with metering on or off.
+   void checkSocketIdentityWriter(AccountNumber writer, bool writerIsLocal);
 }  // namespace psibase

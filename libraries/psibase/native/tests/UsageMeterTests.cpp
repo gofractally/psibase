@@ -646,6 +646,21 @@ TEST_CASE("usage meter: only x-run's code may say which account a run is posted 
    CHECK(f.t.meter.runOrigin(7)->identity == id("account:alice"));
 }
 
+TEST_CASE("usage meter: only x-http's code may say whose a socket's requests are")
+{
+   const auto refused = Catch::Matchers::ContainsSubstring("Only x-http");
+   CHECK_NOTHROW(checkSocketIdentityWriter(AccountNumber{"x-http"}, true));
+   // Other local services that can write nativeSession, and near names
+   for (auto other : {"x-run", "x-admin", "x-timer", "r-transact", "http-server", "x-htt", "x-httpp"})
+   {
+      INFO(other);
+      CHECK_THROWS_WITH(checkSocketIdentityWriter(AccountNumber{other}, true), refused);
+   }
+   CHECK_THROWS_WITH(checkSocketIdentityWriter(AccountNumber{}, true), refused);
+   // A chain service that has the name is not the node's x-http
+   CHECK_THROWS_WITH(checkSocketIdentityWriter(AccountNumber{"x-http"}, false), refused);
+}
+
 TEST_CASE("usage meter: a run origin for a run that does not exist is refused")
 {
    RunOriginFixture f;
