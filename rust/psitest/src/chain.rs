@@ -290,8 +290,8 @@ impl Socket for HttpSocket {
             }
             // C++ `HttpFileReply`: reply, service, file, offset, length
             type HttpFileReply = (HttpReply, AccountNumber, String, u64, u64);
-            let (mut reply, service, file, offset, length): HttpFileReply = psio::from_pssz(data)
-                .map_err(|e| Error::msg(format!("HttpFileReply: {e}")))?;
+            let (mut reply, service, file, offset, length): HttpFileReply =
+                psio::from_pssz(data).map_err(|e| Error::msg(format!("HttpFileReply: {e}")))?;
             let body = self
                 .files
                 .as_ref()
@@ -415,13 +415,14 @@ impl TestChain {
             let wasm_cache = shared.wasm_cache.clone();
             let watchdog_manager = shared.watchdog_manager.clone();
             let sockets = sockets.clone();
-            *sys.event_indexer.borrow_mut() = Some(Rc::new(EventIndexer::new(Box::new(move || {
-                let mut context = SystemContext::new(db.clone(), wasm_cache.clone());
-                *context.watchdog_manager.borrow_mut() = Some(watchdog_manager.clone());
-                *context.sockets.borrow_mut() = Some(sockets.clone());
-                context.trace = false;
-                Ok(context)
-            }))));
+            *sys.event_indexer.borrow_mut() =
+                Some(Rc::new(EventIndexer::new(Box::new(move || {
+                    let mut context = SystemContext::new(db.clone(), wasm_cache.clone());
+                    *context.watchdog_manager.borrow_mut() = Some(watchdog_manager.clone());
+                    *context.sockets.borrow_mut() = Some(sockets.clone());
+                    context.trace = false;
+                    Ok(context)
+                }))));
         }
         let head = db.get_head();
         Ok(TestChain {
@@ -604,8 +605,7 @@ impl TestChain {
             "may not call writeRevision while building a block",
         )?;
         if let Some(alt) = self.alt_block_context.clone() {
-            let status: Option<StatusRow> =
-                alt.db.kv_get(StatusRow::DB, &psibase::status_key())?;
+            let status: Option<StatusRow> = alt.db.kv_get(StatusRow::DB, &psibase::status_key())?;
             let Some(head) = status.and_then(|s| s.head) else {
                 return Err(Error::msg("missing status record"));
             };
@@ -701,7 +701,11 @@ mod tests {
             assert_eq!(delivered.len(), packed.len());
             assert_eq!(body_of(&delivered), (caller.value, (1 << 3) | (1 << 57)));
             // Nothing else changed.
-            let differing = delivered.iter().zip(&packed).filter(|(a, b)| a != b).count();
+            let differing = delivered
+                .iter()
+                .zip(&packed)
+                .filter(|(a, b)| a != b)
+                .count();
             assert!(differing <= 16);
             // The UI kind is bit 56.
             let ui = checked_record(caller, 0, &packed).unwrap();

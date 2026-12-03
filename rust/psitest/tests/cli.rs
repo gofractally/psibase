@@ -58,8 +58,18 @@ fn psitest(args: &[&str], env: &[(&str, &str)]) -> Outcome {
     };
     let mut stdout = String::new();
     let mut stderr = String::new();
-    child.stdout.take().unwrap().read_to_string(&mut stdout).unwrap();
-    child.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut stdout)
+        .unwrap();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
     Outcome {
         status: status.code().unwrap_or(-1),
         stdout,
@@ -75,8 +85,16 @@ fn path(p: &std::path::Path) -> &str {
 fn version_names_the_engine() {
     let o = psitest(&["--version"], &[]);
     assert_eq!(o.status, 0);
-    assert!(o.stderr.contains("test module engine: wasmtime ("), "{}", o.stderr);
-    assert!(o.stderr.contains("service engine: wasmtime"), "{}", o.stderr);
+    assert!(
+        o.stderr.contains("test module engine: wasmtime ("),
+        "{}",
+        o.stderr
+    );
+    assert!(
+        o.stderr.contains("service engine: wasmtime"),
+        "{}",
+        o.stderr
+    );
 }
 
 #[test]
@@ -96,12 +114,21 @@ fn a_runaway_module_is_stopped() {
         "psitest: the test module was stopped: it ran longer than the 1 s it was given (--timeout)\n"
     );
     // And by the environment variable, with a fraction.
-    let o = psitest(&[path(&cpp_module("runaway.wat"))], &[("PSITEST_TIMEOUT", "0.25")]);
+    let o = psitest(
+        &[path(&cpp_module("runaway.wat"))],
+        &[("PSITEST_TIMEOUT", "0.25")],
+    );
     assert_eq!(o.status, 124);
     assert!(o.stderr.contains("longer than the 0.25 s"), "{}", o.stderr);
-    let o = psitest(&[path(&cpp_module("exit.wat"))], &[("PSITEST_TIMEOUT", "soon")]);
+    let o = psitest(
+        &[path(&cpp_module("exit.wat"))],
+        &[("PSITEST_TIMEOUT", "soon")],
+    );
     assert_eq!(o.status, 1);
-    assert_eq!(o.stderr, "PSITEST_TIMEOUT is not a number of seconds: soon\n");
+    assert_eq!(
+        o.stderr,
+        "PSITEST_TIMEOUT is not a number of seconds: soon\n"
+    );
 }
 
 #[test]
@@ -136,9 +163,15 @@ fn the_command_line() {
     assert_eq!(o.status, 1);
     assert_eq!(o.stderr, format!("unknown option: --bogus\n{usage}"));
     let o = psitest(&["--timeout"], &[]);
-    assert_eq!(o.stderr, format!("--timeout needs a number of seconds\n{usage}"));
+    assert_eq!(
+        o.stderr,
+        format!("--timeout needs a number of seconds\n{usage}")
+    );
     let o = psitest(&["--log-filter"], &[]);
-    assert_eq!(o.stderr, format!("Missing argument for --log-filter\n{usage}"));
+    assert_eq!(
+        o.stderr,
+        format!("Missing argument for --log-filter\n{usage}")
+    );
     // The C++ tool's help describes --subst and its parser does not take it.
     let o = psitest(&["-s", "a.wasm", "b.wasm", "x.wasm"], &[]);
     assert_eq!(o.stderr, format!("unknown option: -s\n{usage}"));
@@ -146,8 +179,14 @@ fn the_command_line() {
     assert_eq!(o.status, 0);
     assert!(o.stderr.starts_with(usage) && o.stderr.contains("--debug-services"));
     let o = psitest(&["/nonexistent/module.wasm"], &[]);
-    assert_eq!((o.status, o.stderr.as_str()), (1, "std::exception: wasm file not found\n"));
-    let o = psitest(&["--log-filter", "Severity >", path(&cpp_module("exit.wat"))], &[]);
+    assert_eq!(
+        (o.status, o.stderr.as_str()),
+        (1, "std::exception: wasm file not found\n")
+    );
+    let o = psitest(
+        &["--log-filter", "Severity >", path(&cpp_module("exit.wat"))],
+        &[],
+    );
     assert_eq!(o.status, 1);
     assert!(o.stderr.starts_with("std::exception: "), "{}", o.stderr);
 }
@@ -167,7 +206,10 @@ fn abort_message_says_where_and_what() {
     let lines: Vec<&str> = o.stderr.lines().collect();
     assert_eq!(lines[0], "Generating backtrace...");
     assert!(lines[1].ends_with(": inner"), "{}", o.stderr);
-    assert_eq!(*lines.last().unwrap(), "tester wasm asserted: the test said no");
+    assert_eq!(
+        *lines.last().unwrap(),
+        "tester wasm asserted: the test said no"
+    );
 }
 
 #[test]
@@ -191,5 +233,8 @@ fn a_chain_and_its_databases() {
 fn a_chain_that_is_not_there() {
     let o = psitest(&[path(&module("no-chain.wat"))], &[]);
     assert_eq!(o.status, 1);
-    assert_eq!(o.stderr, "std::exception: chain does not exist or was destroyed\n");
+    assert_eq!(
+        o.stderr,
+        "std::exception: chain does not exist or was destroyed\n"
+    );
 }

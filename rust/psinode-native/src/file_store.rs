@@ -122,7 +122,13 @@ impl FileStore {
     }
 
     /// At most `length` bytes of the file `name` from `offset`.
-    pub fn read(&self, service: AccountNumber, name: &[u8], offset: u64, length: usize) -> Option<Vec<u8>> {
+    pub fn read(
+        &self,
+        service: AccountNumber,
+        name: &[u8],
+        offset: u64,
+        length: usize,
+    ) -> Option<Vec<u8>> {
         if !Self::valid_name(name) {
             return None;
         }
@@ -151,7 +157,8 @@ mod tests {
 
     #[test]
     fn a_file_is_appended_committed_read_and_removed() {
-        let root = std::env::temp_dir().join(format!("psinode-rs-filestore-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("psinode-rs-filestore-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let store = FileStore::new(&root);
         let service: AccountNumber = "x-ipfs".parse().unwrap();

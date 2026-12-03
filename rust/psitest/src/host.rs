@@ -110,13 +110,10 @@ fn with_db<R>(
         Access::Section(id) => {
             native(db.checkout_subjective())?;
             let result = native(f(db, id));
-            let committed = native(
-                db.commit_subjective_sockets(&chain.sockets, &tc.owned_sockets),
-            )?;
+            let committed =
+                native(db.commit_subjective_sockets(&chain.sockets, &tc.owned_sockets))?;
             if !committed {
-                return std_fail(
-                    "commitSubjective failure should not happen without concurrency",
-                );
+                return std_fail("commitSubjective failure should not happen without concurrency");
             }
             result
         }
@@ -175,7 +172,12 @@ fn set_error(trace: &mut TransactionTrace, error: &Error) {
 }
 
 /// `testerRunAction`
-fn run_action(chain: &mut TestChain, mode: u32, head: bool, action: Action) -> HostResult<TransactionTrace> {
+fn run_action(
+    chain: &mut TestChain,
+    mode: u32,
+    head: bool,
+    action: Action,
+) -> HostResult<TransactionTrace> {
     let db_mode = match u8::try_from(mode).ok().map(RunMode).map(DbMode::from) {
         Some(Ok(db_mode)) => db_mode,
         Some(Err(text)) => return std_fail(text),
@@ -237,12 +239,11 @@ fn push_transaction(
             !proof_bc.is_genesis_block.get() || signed.proofs.is_empty(),
             "Genesis block may not have proofs",
         )?;
-        let claims = psio::pssz::try_from_pssz_trusted::<psibase::Transaction>(
-            signed.transaction.bytes(),
-        )
-        .map_err(|e| Error::msg(format!("invalid transaction: {e}")))?
-        .claims
-        .len();
+        let claims =
+            psio::pssz::try_from_pssz_trusted::<psibase::Transaction>(signed.transaction.bytes())
+                .map_err(|e| Error::msg(format!("invalid transaction: {e}")))?
+                .claims
+                .len();
         psinode_native::error::check(
             signed.proofs.len() == claims,
             "proofs and claims must have same size",
@@ -407,7 +408,11 @@ pub fn link(linker: &mut Linker<State>) -> Result<(), wasmtime::Error> {
     linker.func_wrap(
         M,
         "getResult",
-        |mut caller: Caller<'_, State>, dest: u32, dest_size: u32, offset: u32| -> HostResult<u32> {
+        |mut caller: Caller<'_, State>,
+         dest: u32,
+         dest_size: u32,
+         offset: u32|
+         -> HostResult<u32> {
             let span = check_span(memory_size(&mut caller), dest, dest_size)?;
             let (memory, state) = memory_and_state(&mut caller);
             let dest = slice_mut(memory, span);
@@ -436,7 +441,12 @@ pub fn link(linker: &mut Linker<State>) -> Result<(), wasmtime::Error> {
     linker.func_wrap(
         M,
         "kvGet",
-        |mut caller: Caller<'_, State>, chain: u32, db: u32, key: u32, key_len: u32| -> HostResult<u32> {
+        |mut caller: Caller<'_, State>,
+         chain: u32,
+         db: u32,
+         key: u32,
+         key_len: u32|
+         -> HostResult<u32> {
             let span = check_span(memory_size(&mut caller), key, key_len)?;
             let (memory, state) = memory_and_state(&mut caller);
             let key = slice(memory, span).to_vec();
@@ -500,7 +510,12 @@ pub fn link(linker: &mut Linker<State>) -> Result<(), wasmtime::Error> {
     linker.func_wrap(
         M,
         "kvMax",
-        |mut caller: Caller<'_, State>, chain: u32, db: u32, key: u32, key_len: u32| -> HostResult<u32> {
+        |mut caller: Caller<'_, State>,
+         chain: u32,
+         db: u32,
+         key: u32,
+         key_len: u32|
+         -> HostResult<u32> {
             let span = check_span(memory_size(&mut caller), key, key_len)?;
             let (memory, state) = memory_and_state(&mut caller);
             let key = slice(memory, span).to_vec();
@@ -541,7 +556,12 @@ pub fn link(linker: &mut Linker<State>) -> Result<(), wasmtime::Error> {
     linker.func_wrap(
         M,
         "kvRemove",
-        |mut caller: Caller<'_, State>, chain: u32, db: u32, key: u32, key_len: u32| -> HostResult<()> {
+        |mut caller: Caller<'_, State>,
+         chain: u32,
+         db: u32,
+         key: u32,
+         key_len: u32|
+         -> HostResult<()> {
             let span = check_span(memory_size(&mut caller), key, key_len)?;
             let (memory, state) = memory_and_state(&mut caller);
             let key = slice(memory, span).to_vec();
@@ -549,7 +569,9 @@ pub fn link(linker: &mut Linker<State>) -> Result<(), wasmtime::Error> {
             state.result_value.clear();
             let chain = chain_of(state, chain)?;
             let access = db_write(chain, db)?;
-            with_db(chain, access, |database, id| database.kv_remove_raw(id, &key))
+            with_db(chain, access, |database, id| {
+                database.kv_remove_raw(id, &key)
+            })
         },
     )?;
 

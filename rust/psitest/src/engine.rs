@@ -163,9 +163,7 @@ pub fn artifact_directory() -> Option<std::path::PathBuf> {
 /// The text of an error without the wasm frames wasmtime attaches to it
 /// (the shim's `message`).
 pub fn message(error: &wasmtime::Error) -> String {
-    let frames = error
-        .downcast_ref::<WasmBacktrace>()
-        .map(|b| b.to_string());
+    let frames = error.downcast_ref::<WasmBacktrace>().map(|b| b.to_string());
     let parts: Vec<String> = error
         .chain()
         .map(|part| part.to_string())
@@ -233,7 +231,9 @@ pub fn demangle(name: &str) -> String {
             &mut status,
         );
         let result = if status == 0 && !text.is_null() {
-            std::ffi::CStr::from_ptr(text).to_string_lossy().into_owned()
+            std::ffi::CStr::from_ptr(text)
+                .to_string_lossy()
+                .into_owned()
         } else {
             name.to_string()
         };

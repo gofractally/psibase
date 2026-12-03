@@ -416,7 +416,14 @@ pub fn link(linker: &mut Linker<State>) -> Result<(), wasmtime::Error> {
             check_pointer(memory_size(&mut caller), stat, 24)?;
             let (memory, state) = memory_and_state(&mut caller);
             if fd == 0 {
-                write_fdstat(memory, stat, FILETYPE_CHARACTER_DEVICE, 0, RIGHTS_FD_READ, 0);
+                write_fdstat(
+                    memory,
+                    stat,
+                    FILETYPE_CHARACTER_DEVICE,
+                    0,
+                    RIGHTS_FD_READ,
+                    0,
+                );
                 return Ok(0);
             }
             if fd == 1 || fd == 2 {
@@ -761,7 +768,12 @@ pub fn link(linker: &mut Linker<State>) -> Result<(), wasmtime::Error> {
     linker.func_wrap(
         WASI,
         "fd_read",
-        |mut caller: Caller<'_, State>, fd: u32, iovs: u32, iovs_len: u32, nread: u32| -> HostResult<u32> {
+        |mut caller: Caller<'_, State>,
+         fd: u32,
+         iovs: u32,
+         iovs_len: u32,
+         nread: u32|
+         -> HostResult<u32> {
             check_pointer(memory_size(&mut caller), nread, 4)?;
             let (memory, state) = memory_and_state(&mut caller);
             let Some(file) = file_of(state, fd) else {
@@ -775,7 +787,8 @@ pub fn link(linker: &mut Linker<State>) -> Result<(), wasmtime::Error> {
                 // SAFETY: `at..at+buf_len` is inside the memory; an open
                 // stream of the table.
                 let (bytes_read, error) = unsafe {
-                    let n = libc::fread(memory[at..].as_mut_ptr().cast(), 1, buf_len as usize, file);
+                    let n =
+                        libc::fread(memory[at..].as_mut_ptr().cast(), 1, buf_len as usize, file);
                     (n, libc::ferror(file) != 0)
                 };
                 total = total.wrapping_add(bytes_read as u32);

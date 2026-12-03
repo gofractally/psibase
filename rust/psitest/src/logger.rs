@@ -10,9 +10,9 @@
 //! name as `Host` and the time of the block being built as `TimeStamp`
 //! (`BOOST_LOG_SCOPED_THREAD_TAG` in the C++): [`ChainScope`].
 
+use psibase::Checksum256;
 use psinode_config::log::config::Config;
 use psinode_config::log::core::Core;
-use psibase::Checksum256;
 use psinode_config::log::{Level, Record, TimeStamp, Value};
 use std::cell::RefCell;
 

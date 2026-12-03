@@ -104,7 +104,10 @@ struct RunOptions {
 enum Failure {
     Timeout,
     Assert(Vec<u8>),
-    Trap { text: String, interrupt: bool },
+    Trap {
+        text: String,
+        interrupt: bool,
+    },
     HostMemory(String),
     /// `wt::error`: the engine refuses the module, or anything else it
     /// reports.
@@ -251,7 +254,8 @@ fn run(wasm: &str, args: Vec<String>, options: &RunOptions) -> Result<(), Failur
     });
 
     let stack = engine::NATIVE_STACK_BYTES as usize;
-    let instance = psinode_vm::run_on_native_stack(stack, || linker.instantiate(&mut store, &module));
+    let instance =
+        psinode_vm::run_on_native_stack(stack, || linker.instantiate(&mut store, &module));
     let instance = match instance {
         Ok(instance) => instance,
         Err(e) => return Err(failure_of(e).0),
@@ -311,7 +315,11 @@ fn parse_timeout(text: &str) -> Option<Duration> {
     let seconds = unsafe { libc::strtod(c_text.as_ptr(), &mut end) };
     // SAFETY: `end` points into `c_text`.
     let consumed = unsafe { end.offset_from(c_text.as_ptr()) } as usize;
-    if consumed == 0 || consumed != text.len() || seconds.is_nan() || seconds <= 0.0 || seconds > 1e9
+    if consumed == 0
+        || consumed != text.len()
+        || seconds.is_nan()
+        || seconds <= 0.0
+        || seconds > 1e9
     {
         return None;
     }
@@ -323,14 +331,7 @@ fn format_g(value: f64) -> String {
     let mut buf = [0u8; 64];
     // SAFETY: the buffer is large enough for any %g and NUL-terminated by
     // snprintf.
-    let n = unsafe {
-        libc::snprintf(
-            buf.as_mut_ptr().cast(),
-            buf.len(),
-            c"%g".as_ptr(),
-            value,
-        )
-    };
+    let n = unsafe { libc::snprintf(buf.as_mut_ptr().cast(), buf.len(), c"%g".as_ptr(), value) };
     String::from_utf8_lossy(&buf[..(n.max(0) as usize).min(buf.len() - 1)]).into_owned()
 }
 
@@ -355,8 +356,7 @@ fn real_main() -> i32 {
     let mut show_version = false;
     let mut verbose = 0;
     let mut filter = logger::DEFAULT_FILTER.to_string();
-    let mut debug_services =
-        std::env::var_os("PSIBASE_DEBUG_SERVICES").is_some_and(|v| v == "1");
+    let mut debug_services = std::env::var_os("PSIBASE_DEBUG_SERVICES").is_some_and(|v| v == "1");
     let mut options = RunOptions {
         timing: false,
         timeout: None,
@@ -457,7 +457,9 @@ fn real_main() -> i32 {
     match outcome {
         Ok(()) => 0,
         Err(Failure::Timeout) => {
-            let seconds = options.timeout.map_or(0.0, |t| t.as_millis() as f64 / 1000.0);
+            let seconds = options
+                .timeout
+                .map_or(0.0, |t| t.as_millis() as f64 / 1000.0);
             err(&format!(
                 "psitest: the test module was stopped: it ran longer than the {} s it was given (--timeout)\n",
                 format_g(seconds)
@@ -467,7 +469,10 @@ fn real_main() -> i32 {
         Err(Failure::Assert(message)) => {
             let mut text = b"tester wasm asserted: ".to_vec();
             // (what() of a C++ exception: up to the first NUL.)
-            let end = message.iter().position(|b| *b == 0).unwrap_or(message.len());
+            let end = message
+                .iter()
+                .position(|b| *b == 0)
+                .unwrap_or(message.len());
             text.extend_from_slice(&message[..end]);
             text.push(b'\n');
             wasi::write_stderr(&text);

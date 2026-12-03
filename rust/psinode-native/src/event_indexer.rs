@@ -286,10 +286,16 @@ mod tests {
         assert_eq!(memory[27], 4);
         // Reading past what was given is refused; all read: finished.
         assert!(port.wait_events((64, 8192), &mut memory, 29).is_err());
-        assert_eq!(port.wait_events((64, 8192), &mut memory, 28).unwrap(), FINISHED);
+        assert_eq!(
+            port.wait_events((64, 8192), &mut memory, 28).unwrap(),
+            FINISHED
+        );
         port.release_region();
         port.working.set(false);
-        assert_eq!(port.wait_events((64, 8192), &mut memory, 0).unwrap(), ABANDONED);
+        assert_eq!(
+            port.wait_events((64, 8192), &mut memory, 0).unwrap(),
+            ABANDONED
+        );
         assert!(port.register_region((64, 8192)).is_err());
     }
 
@@ -301,13 +307,22 @@ mod tests {
         let mut memory = vec![0u8; 4096];
         port.register_region((0, 4096)).unwrap();
         assert_eq!(port.wait_events((0, 4096), &mut memory, 0).unwrap(), 4024);
-        assert_eq!(port.wait_events((0, 4096), &mut memory, 4024).unwrap(), RESTART);
+        assert_eq!(
+            port.wait_events((0, 4096), &mut memory, 4024).unwrap(),
+            RESTART
+        );
         assert_eq!(port.wait_events((0, 4096), &mut memory, 0).unwrap(), 2012);
         assert_eq!(memory[12], 2);
         // All of it was read and another event might not fit: once more
         // from the front, where there is nothing left.
-        assert_eq!(port.wait_events((0, 4096), &mut memory, 2012).unwrap(), RESTART);
-        assert_eq!(port.wait_events((0, 4096), &mut memory, 0).unwrap(), FINISHED);
+        assert_eq!(
+            port.wait_events((0, 4096), &mut memory, 2012).unwrap(),
+            RESTART
+        );
+        assert_eq!(
+            port.wait_events((0, 4096), &mut memory, 0).unwrap(),
+            FINISHED
+        );
     }
 
     #[test]
@@ -315,6 +330,9 @@ mod tests {
         let port = port_with(&[]);
         let mut memory = vec![0u8; 4096];
         port.register_region((0, 4096)).unwrap();
-        assert_eq!(port.wait_events((0, 4096), &mut memory, 0).unwrap(), FINISHED);
+        assert_eq!(
+            port.wait_events((0, 4096), &mut memory, 0).unwrap(),
+            FINISHED
+        );
     }
 }
