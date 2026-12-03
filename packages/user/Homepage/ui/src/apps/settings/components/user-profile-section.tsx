@@ -1,16 +1,19 @@
 import { Trash, Upload } from "lucide-react";
+import { useState } from "react";
 
 import { FormProfile } from "@/components/form-profile";
+import { Panel } from "@/components/page-header";
+
+import { colorFor } from "@/lib/colors";
 
 import { Avatar } from "@shared/components/avatar";
 import { useAvatar } from "@shared/hooks/use-avatar";
-import { useCacheBust } from "@shared/hooks/use-cache-bust";
 import { useCurrentUser } from "@shared/hooks/use-current-user";
 import { useProfile } from "@shared/hooks/use-profile";
 import { Button } from "@shared/shadcn/ui/button";
 import { Input } from "@shared/shadcn/ui/input";
-import { toast } from "@shared/shadcn/ui/sonner";
 
+import { AvatarCropDialog } from "../../contacts/components/avatar-crop-dialog";
 import { useRemoveAvatar } from "../../contacts/hooks/use-remove-avatar";
 import { useSetProfile } from "../../contacts/hooks/use-set-profile";
 import { useUploadAvatar } from "../../contacts/hooks/use-upload-avatar";
@@ -23,8 +26,6 @@ export const UserProfileSection = () => {
     const { mutateAsync: removeAvatar, isPending: isRemovingAvatar } =
         useRemoveAvatar();
 
-    const { setBustedUser } = useCacheBust();
-
     const { data: currentUser } = useCurrentUser();
     const {
         data: profile,
@@ -33,28 +34,18 @@ export const UserProfileSection = () => {
         isFetching,
         error,
     } = useProfile(currentUser, true, {});
-    const { mutateAsync: uploadAvatar, isPending: isUploadingAvatar } =
+    const { mutate: uploadAvatar, isPending: isUploadingAvatar } =
         useUploadAvatar();
 
     const isPending = isSettingProfile || isRemovingAvatar || isUploadingAvatar;
 
-    const handleImageChange = async (
-        e: React.ChangeEvent<HTMLInputElement>,
-    ) => {
-        const file = e.target.files?.[0];
-        if (file) {
-            const buffer = await file.arrayBuffer();
-            await uploadAvatar({
-                avatar: {
-                    contentType: file.type,
-                    content: new Uint8Array(buffer),
-                },
-            });
-            toast.success("Avatar uploaded");
+    const [fileToCrop, setFileToCrop] = useState<File | null>(null);
 
-            if (currentUser) {
-                setBustedUser(currentUser);
-            }
+    const handleImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        e.target.value = "";
+        if (file) {
+            setFileToCrop(file);
         }
     };
 
@@ -64,30 +55,44 @@ export const UserProfileSection = () => {
     };
 
     return (
-        <div className="space-y-6">
-            <div>
-                <h2 className="mb-2 text-2xl font-bold">User Profile</h2>
-                <p className="text-muted-foreground text-sm">
-                    All information is public.
-                </p>
-            </div>
-
-            <div className="flex items-center justify-between space-x-4">
+        <Panel
+            title="Public profile"
+            description="Shown to everyone, in every app on the network"
+            className="self-start"
+        >
+            <div className="bg-muted/20 flex items-center gap-4 border-b px-4 py-4">
                 <Avatar
                     account={currentUser || ""}
                     src={avatarSrc}
-                    className="h-24 w-24 transition-opacity duration-200"
+                    className="bg-card size-20 shrink-0 border-2 object-cover transition-opacity duration-200"
+                    style={{ borderColor: colorFor(currentUser || "") }}
                     alt={`Avatar of ${currentUser}`}
                 />
-                <div className="flex flex-1 flex-col justify-center gap-2">
+                <div className="flex min-w-0 flex-1 flex-col gap-2">
                     <div>
-                        <Button asChild disabled={isPending}>
+                        <div className="text-muted-foreground text-[11px] font-medium uppercase tracking-wider">
+                            Avatar
+                        </div>
+                        <p className="text-muted-foreground text-xs">
+                            {type === "uploaded"
+                                ? "Using your uploaded image."
+                                : "Using a generated identicon. Upload an image to replace it."}
+                        </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                            asChild
+                            size="sm"
+                            variant="outline"
+                            className="h-7 text-xs"
+                            disabled={isPending}
+                        >
                             <label
                                 htmlFor="icon-upload"
                                 className="cursor-pointer"
                             >
-                                <Upload className="mr-2 h-5 w-5" />
-                                Upload avatar
+                                <Upload className="size-3.5" />
+                                Upload
                             </label>
                         </Button>
                         <Input
@@ -95,43 +100,60 @@ export const UserProfileSection = () => {
                             type="file"
                             accept="image/*"
                             onChange={handleImageChange}
+                            disabled={isPending}
                             className="hidden"
                         />
-                    </div>
-                    <div>
                         {type === "uploaded" && (
                             <Button
                                 type="button"
+                                size="sm"
+                                variant="ghost"
+                                className="hover:text-destructive h-7 text-xs"
                                 disabled={isPending}
                                 onClick={() => {
                                     removeImage();
                                 }}
-                                variant="destructive"
                             >
-                                <Trash className="mr-2 h-5 w-5" />
-                                Delete avatar
+                                <Trash className="size-3.5" />
+                                Remove
                             </Button>
                         )}
                     </div>
                 </div>
             </div>
 
-            {(isLoading || profile === undefined) && <UserProfileSkeleton />}
-            {profile !== undefined && !isFetching && (
-                <FormProfile
-                    initialData={profile?.profile ?? undefined}
-                    onSubmit={async (data) => {
-                        await setProfile({
-                            bio: data.bio,
-                            displayName: data.displayName,
-                        });
-                        return data;
+            <div className="p-4">
+                {(isLoading || profile === undefined) && (
+                    <UserProfileSkeleton />
+                )}
+                {profile !== undefined && !isFetching && (
+                    <FormProfile
+                        initialData={profile?.profile ?? undefined}
+                        onSubmit={async (data) => {
+                            await setProfile({
+                                bio: data.bio,
+                                displayName: data.displayName,
+                            });
+                            return data;
+                        }}
+                    />
+                )}
+                {isError && (
+                    <div className="text-destructive mt-2 text-xs">
+                        {error?.message}
+                    </div>
+                )}
+            </div>
+            {fileToCrop && (
+                <AvatarCropDialog
+                    file={fileToCrop}
+                    onCancel={() => setFileToCrop(null)}
+                    onConfirm={(crop) => {
+                        uploadAvatar({ file: fileToCrop, crop });
+                        setFileToCrop(null);
                     }}
                 />
             )}
-            {isError && (
-                <div className="text-destructive">{error?.message}</div>
-            )}
-        </div>
+        </Panel>
     );
 };

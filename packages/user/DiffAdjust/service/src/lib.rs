@@ -88,7 +88,7 @@ pub mod tables {
             Self::check_window_seconds(window_seconds);
             Self::check_decrease_ppm(decrease_ppm);
 
-            let nft_id = Nft::call().mint();
+            let nft_id = Nft::call().mint(None);
             let sender = get_sender();
             Nft::call().credit(nft_id, sender, "RateLimit administration NFT".into());
 
@@ -139,7 +139,9 @@ pub mod tables {
                 !diff_as_f64.is_nan(),
                 "diffadjust increase computation resulted in NaN",
             );
-            diff_as_f64 as u64
+            let next = diff_as_f64 as u64;
+            // Integer truncation can erase a small increase; always move by at least 1.
+            next.max(difficulty.saturating_add(1))
         }
 
         fn apply_decrease(mut difficulty: u64, factor: f64, times: u32, floor: u64) -> u64 {
@@ -187,6 +189,7 @@ pub mod tables {
                     );
                 }
             }
+            self.active_difficulty = self.active_difficulty.max(self.floor_difficulty);
             self.active_difficulty
         }
 

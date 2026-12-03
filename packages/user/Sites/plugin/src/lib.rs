@@ -64,7 +64,12 @@ impl Sites for SitesPlugin {
     fn upload(file: File, compression_quality: u8) -> Result<(), Error> {
         assert_authorized_with_whitelist(
             FunctionName::upload,
-            vec!["workshop".into(), "profiles".into(), "packages".into()],
+            vec![
+                "workshop".into(),
+                "profiles".into(),
+                "packages".into(),
+                "branding".into(),
+            ],
         )?;
 
         validate_compression_quality(compression_quality)?;
@@ -156,7 +161,10 @@ impl Sites for SitesPlugin {
     }
 
     fn remove(path: String) -> Result<(), Error> {
-        assert_authorized_with_whitelist(FunctionName::remove, vec!["workshop".into()])?;
+        assert_authorized_with_whitelist(
+            FunctionName::remove,
+            vec!["workshop".into(), "branding".into()],
+        )?;
 
         Transact::add_action_to_transaction("remove", &Actions::remove { path }.packed())
     }

@@ -53,17 +53,27 @@ fn post_to_app(app: &str, endpoint: &str, body: String) -> HttpRequest {
     }
 }
 
+const COOKIE_MAX_AGE: u64 = 30 * 24 * 60 * 60;
+const SET_HOST_COOKIE_PATH: &str = "/common/set-host-cookie";
+
+fn session_cookie_body(value: &str, max_age: u64) -> String {
+    format!(
+        r#"{{"name": "SESSION", "value": "{}", "maxAge": {}, "httpOnly": true}}"#,
+        value, max_age
+    )
+}
+
 fn set_auth_cookie(query_token: &str, app: &str) {
     let req = post_to_app(
         app,
-        "/common/set-auth-cookie",
-        format!("{{\"accessToken\": \"{}\"}}", query_token),
+        SET_HOST_COOKIE_PATH,
+        session_cookie_body(query_token, COOKIE_MAX_AGE),
     );
     Supervisor::send_request(&req, true).unwrap();
 }
 
 fn remove_auth_cookie(app: &str) {
-    let req = post_to_app(app, "/common/remove-auth-cookie", "{}".to_string());
+    let req = post_to_app(app, SET_HOST_COOKIE_PATH, session_cookie_body("", 0));
     Supervisor::send_request(&req, true).unwrap();
 }
 
@@ -72,8 +82,8 @@ fn remove_auth_cookie(app: &str) {
 impl Api for HostAuth {
     fn set_session(user: String, app: String, token: String) {
         check_caller(&["host"], "set-session@host:auth/api");
-        query_tokens_table(&user).set(&app, &token.packed());
         set_auth_cookie(&token, &app);
+        query_tokens_table(&user).set(&app, &token.packed());
     }
 
     fn clear_session(user: String, app: String) {

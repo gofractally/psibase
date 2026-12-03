@@ -342,6 +342,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "auth-none"
+version = "0.29.0"
+dependencies = [
+ "psibase-plugin-workspace-hack",
+ "wit-bindgen-rt",
+]
+
+[[package]]
 name = "auth-sig"
 version = "0.29.0"
 dependencies = [
@@ -1072,8 +1080,10 @@ dependencies = [
  "futures",
  "psibase",
  "psibase-plugin-workspace-hack",
+ "psibase_plugin",
  "serde",
  "serde_json",
+ "thiserror 2.0.18",
  "wit-bindgen-rt",
 ]
 
@@ -1441,6 +1451,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
+name = "hkdf"
+version = "0.12.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b5f8eb2ad728638ea2c7d47a21db23b7b58a72ed6a38256b8a1849f15fbbdf7"
+dependencies = [
+ "hmac",
+]
+
+[[package]]
 name = "hmac"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1451,6 +1470,14 @@ dependencies = [
 
 [[package]]
 name = "homepage"
+version = "0.29.0"
+dependencies = [
+ "psibase-plugin-workspace-hack",
+ "wit-bindgen-rt",
+]
+
+[[package]]
+name = "homepage-explorer"
 version = "0.29.0"
 dependencies = [
  "psibase-plugin-workspace-hack",
@@ -1500,9 +1527,13 @@ dependencies = [
 name = "host-db"
 version = "0.29.0"
 dependencies = [
+ "hex 0.4.3",
+ "hkdf",
+ "hmac",
  "psibase",
  "psibase-plugin-workspace-hack",
  "regex",
+ "sha2",
  "wit-bindgen-rt",
 ]
 
@@ -2150,6 +2181,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
+name = "nix"
+version = "0.31.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cf20d2fde8ff38632c426f1165ed7436270b44f199fc55284c38276f9db47c3d"
+dependencies = [
+ "bitflags 2.11.0",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+]
+
+[[package]]
 name = "num-traits"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2583,6 +2626,7 @@ version = "0.29.0"
 dependencies = [
  "colored-diff",
  "darling 0.20.11",
+ "indexmap",
  "proc-macro-error",
  "proc-macro2",
  "psibase-rust-workspace-hack",
@@ -4589,14 +4633,15 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "7.4.0"
+version = "9.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc12baa6db2b15a140161ce53d72209dacea594230798c24774139b54ecaa980"
+checksum = "6e04976da629d3b04204ba8105b396a193af8ad2583b2c79bfb3ab8af580a11e"
 dependencies = [
  "crc32fast",
  "flate2",
  "indexmap",
  "memchr",
+ "nix",
  "typed-path",
  "zopfli",
 ]
