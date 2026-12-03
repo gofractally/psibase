@@ -590,11 +590,20 @@ await step("the only tab loaded again RIGHT AFTER a receipt (the host that held 
 
 await step("the same with the host IN THE FRAME (no SharedWorker: every reload ends the host): the first read after the reload is not below the write", async () => {
     return hostFrame("in-frame", async () => {
+        // (The frame's address, once the browser lists the frame under it: right after a load it may not yet, and
+        // one run of this step failed there with no frame to ask.)
+        const frameAddress = async () => {
+            for (let i = 0; i < 100 && !supFrame(); ++i) await page.waitForTimeout(100);
+            return supFrame()?.url() ?? "no frame of the supervisor's";
+        };
+        const inFrame = (address) => address.startsWith("https://") && new URL(address).search === "?host=frame";
         await harness("tokens2");
-        expect(new URL(supFrame().url()).search === "?host=frame", `the supervisor's frame is at ${supFrame().url()}`);
+        const first = await frameAddress();
+        expect(inFrame(first), `the supervisor's frame is at ${first}`);
         await page.evaluate(() => window.live());
         const note = await reloadedAfterWrite("98.5000");
-        expect(new URL(supFrame().url()).search === "?host=frame", `after the reload the supervisor's frame is at ${supFrame().url()}`);
+        const second = await frameAddress();
+        expect(inFrame(second), `after the reload the supervisor's frame is at ${second}`);
         return note;
     });
 });
@@ -1041,6 +1050,10 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
     //   PSIBASE=<psibase> CHAIN_DIR=<the chain's directory> \
     //   SHOP_PLUGIN=<dir>/wasm32-unknown-unknown/release/echo_plugin.wasm node client-host.mjs <port>
     // Without them these steps print one SKIP line and assert nothing.
+    // For a transaction with EVIDENCE to be APPLIED (and a wrong proof refused by the chain), also:
+    //   VERIFY_WASM=<build>/VerifyMirror.wasm VERIFY_SCHEMA=<build>/VerifyMirror-schema.json
+    // the test packages' verify service (packages/psibase_tests/src/VerifyMirror.cpp; the `wasm` build's
+    // target VerifyMirror). Without them the evidence steps hold what is PUSHED and expect the node's refusal.
     const SHOP = "echo";
     const cli = process.env.PSIBASE;
     const socket = process.env.CHAIN_DIR && path.join(process.env.CHAIN_DIR, "socket");
@@ -1303,30 +1316,62 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
             // WHICH verify service the shop's plugin may name is the HOST's word, read from the chain
             // (src/host/verifiers.ts): its own account, here, since it has no package. What is held to is the
             // transaction that is PUSHED: the claims and the proofs, read from the bytes by this script.
-            // The chain's own answer depends on what the shop's account runs: with VERIFY_WASM (and
-            // VERIFY_SCHEMA) naming a service that takes any action, deployed here on the shop's account, the
-            // transaction applies; without it the node refuses it (the account runs nothing), which is the
-            // NODE's refusal of what the host signed and sent, and is said as that.
+            // THE CHAIN'S OWN ANSWER depends on what the shop's account runs. With VERIFY_WASM and VERIFY_SCHEMA
+            // naming the test packages' verify service `VerifyMirror` (packages/psibase_tests: it accepts a proof
+            // that is the claim's bytes in REVERSE order and aborts otherwise; any other action it takes and
+            // does nothing), it is deployed here on the shop's account WITH THE VERIFY FLAG, and then a
+            // transaction with evidence is APPLIED through the browser host, and one with a wrong proof is
+            // signed and sent by the host (the bytes are the plugin's: no host reads them) and REFUSED BY THE
+            // CHAIN. Without them the node refuses both (the account runs nothing), which is the NODE's refusal
+            // of what the host signed and sent, and is said as that.
             const prove = (verify, claim, proof, method = "anything") =>
                 pushedBy(() => shopTab.evaluate((args) => window.plugin.call("prove", args), { method, arguments: [], verify, claim, proof }));
             const verifyWasm = process.env.VERIFY_WASM;
             const accepting = !!verifyWasm && fs.existsSync(verifyWasm) && !!process.env.VERIFY_SCHEMA && fs.existsSync(process.env.VERIFY_SCHEMA);
             const SIGNERS = ["verify-sig", "verify-k1", "verify-r1", "verify-br1"].map(accountNumber);
             const hexOf = (bytes) => Buffer.from(bytes).toString("hex");
-            await step(`EVIDENCE: the shop's own transaction carries a claim for its own account to check, with its proof: what is pushed has the signer's claim and signature FIRST, then exactly the plugin's claim and proof${accepting ? "; the chain applies it" : ""}`, async () => {
-                if (accepting) P(["deploy", SHOP, verifyWasm, process.env.VERIFY_SCHEMA]);
-                const { result, sent } = await prove(SHOP, "c0ffee", "a proof the shop's own service checks");
+            // A claim the mirror service accepts with this proof: the proof is the claim's bytes in reverse.
+            const CLAIM_TEXT = "a deposit of 7";
+            const CLAIM = hexOf(Buffer.from(CLAIM_TEXT));
+            const PROOF = [...CLAIM_TEXT].reverse().join("");
+            /** CodeRow::isVerify (libraries/psibase/common/include/psibase/nativeTables.hpp). */
+            const IS_VERIFY = 2;
+            await step(`EVIDENCE: the shop's own transaction carries a claim for its own account to check, with its proof: what is pushed has the signer's claim and signature FIRST, then exactly the plugin's claim and proof${accepting ? "; the shop's account runs a service with the VERIFY flag, and THE CHAIN APPLIES IT" : ""}`, async () => {
+                if (accepting) {
+                    P(["deploy", SHOP, verifyWasm, process.env.VERIFY_SCHEMA]);
+                    // The verify flag, as a package's install sets it: setcode's own action (a development chain: its account
+                    // signs with no key). On a chain that bills, its sender pays: fuel for it from the treasury first, as the shop got.
+                    const token = Number(fs.readFileSync(path.join(process.env.CHAIN_DIR, "psi-token"), "utf8").trim() || 1);
+                    const treasury = { trustee: "prod", beneficiary: "prod", kind: 0, tag: "" };
+                    const fuel = { trustee: "vserver", beneficiary: "setcode", kind: 2, tag: "" };
+                    P(["push", "-"], JSON.stringify([{ sender: "prod", service: "tokens2", method: "transfer", data: { token_id: token, from: treasury, to: fuel, amount: { value: 5000000 }, memo: "fuel from the treasury", data: "", requireAck: false } }]));
+                    P(["push", "-"], JSON.stringify([{ sender: "setcode", service: "setcode", method: "setFlags", data: { service: SHOP, flags: IS_VERIFY } }]));
+                }
+                const { result, sent } = await prove(SHOP, CLAIM, PROOF);
                 expect(sent.length === 1, `pushed ${sent.length} transaction(s); the call ${result.ok ? "passed" : `failed: ${said(result)}`}`);
                 const [p] = sent;
                 expect(p.claims && p.proofs, "the pushed transaction's claims could not be read");
                 expect(p.actions.length >= 1 && p.actions.at(-1).service === SHOP_N && p.actions.at(-1).sender === ME, `the pushed actions are ${words(sent)}`);
                 expect(p.claims.length === 2 && p.proofs.length === 2, `pushed ${p.claims.length} claim(s) and ${p.proofs.length} proof(s)`);
                 expect(SIGNERS.includes(p.claims[0].service), "the first claim is not the signer's key");
-                expect(p.claims[1].service === SHOP_N && hexOf(p.claims[1].data) === "c0ffee", `the second claim is of service #${p.claims[1].service}, ${hexOf(p.claims[1].data)}`);
-                expect(p.proofs[1].toString("utf8") === "a proof the shop's own service checks", `the second proof is ${hexOf(p.proofs[1]).slice(0, 80)}`);
+                expect(p.claims[1].service === SHOP_N && hexOf(p.claims[1].data) === CLAIM, `the second claim is of service #${p.claims[1].service}, ${hexOf(p.claims[1].data)}`);
+                expect(p.proofs[1].toString("utf8") === PROOF, `the second proof is ${hexOf(p.proofs[1]).slice(0, 80)}`);
                 if (accepting) expect(result.ok && applied(p), `the chain refused it: ${result.ok ? JSON.stringify(p.error) : said(result)}`);
                 else expect(!result.ok && !/^host: |evidence: /.test(said(result)), `expected the NODE's refusal (the shop's account runs no service); the call ${result.ok ? "passed" : `failed with: ${said(result)}`}`);
-                return `claims: [the signer's key (${p.claims[0].data.length} bytes), ${SHOP} c0ffee]; proofs: [a signature of ${p.proofs[0].length} bytes, the plugin's ${p.proofs[1].length} bytes]; ${accepting ? "applied" : `the node: ${said(result).slice(0, 120)}`}`;
+                return `claims: [the signer's key (${p.claims[0].data.length} bytes), ${SHOP} "${CLAIM_TEXT}"]; proofs: [a signature of ${p.proofs[0].length} bytes, the plugin's "${PROOF}"]; ${accepting ? `APPLIED (the node answered ${p.status})` : `the node: ${said(result).slice(0, 120)}`}`;
+            });
+
+            await step(`EVIDENCE: a WRONG proof is the plugin's bytes all the same: the host signs and sends it, and ${accepting ? "THE CHAIN's verify service refuses it: nothing is applied" : "the node refuses it"}`, async () => {
+                const wrong = `${PROOF.slice(0, -1)}!`;
+                const { result, sent } = await prove(SHOP, CLAIM, wrong);
+                expect(sent.length === 1, `pushed ${sent.length} transaction(s); the call ${result.ok ? "passed" : `failed: ${said(result)}`}`);
+                const [p] = sent;
+                expect(p.claims?.length === 2 && p.proofs?.length === 2 && p.proofs[1].toString("utf8") === wrong, `pushed ${p.claims?.length} claim(s), ${p.proofs?.length} proof(s)`);
+                expect(!result.ok && !applied(p), `a wrong proof was ${result.ok ? "accepted" : "refused"}; applied: ${applied(p)}`);
+                // The refusal is the chain's, not the host's: the host said nothing against it.
+                expect(!/^host: |evidence: /.test(said(result)), `refused by the host, not the chain: ${said(result)}`);
+                if (accepting) expect(/proof is not the claim's bytes in reverse order/.test(`${said(result)} ${JSON.stringify(p.error)}`), `refused, but not by the verify service: ${said(result)} | ${JSON.stringify(p.error).slice(0, 300)}`);
+                return `the node: ${said(result).slice(0, 160)}`;
             });
 
             await step("EVIDENCE: without evidence the same call is a plain transaction: one claim and one proof, the signer's", async () => {
