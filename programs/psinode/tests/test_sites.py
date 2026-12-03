@@ -341,6 +341,14 @@ class TestSites(unittest.TestCase):
             with switch(cookie=cookie) as reply:
                 self.assertEqual(reply.status_code, 403, cookie)
                 self.assertNotIn('Set-Cookie', reply.headers)
+        # The token has to be a live session of an account: otherwise nothing is set and the host
+        # stays entered as it was (a token that is no session, a token of another network's
+        # making, one cut short)
+        for token in ['abc.def.ghi', alice[:-4] + 'AAAA', bob.rsplit('.', 1)[0] + '.']:
+            with switch(data=dict(form, token=token)) as reply:
+                self.assertEqual(reply.status_code, 403, token)
+                self.assertNotIn('Set-Cookie', reply.headers)
+                self.assertNotIn('Location', reply.headers)
         # What the form may say
         for bad in [dict(form, mode='other'), dict(form, mode=''), dict(form, visitorOnly='1'),
                     dict(form, path='//evil.example/'), dict(form, path='https://evil.example/'),

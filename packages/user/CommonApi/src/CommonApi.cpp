@@ -7,6 +7,7 @@
 #include <psio/json.hpp>
 #include <services/local/XHttp.hpp>
 #include <services/system/HttpServerRequest.hpp>
+#include <services/system/RTransact.hpp>
 #include <services/system/Transact.hpp>
 
 #include <algorithm>
@@ -657,6 +658,18 @@ namespace SystemService
                if (!request.getHeader(SystemService::http_detail::hostSessionHeader))
                   return plain(HttpStatus::forbidden,
                                "No account is entered on this host: enter by the sign-in page");
+               // The token has to be a live session of an account of this
+               // network before anything is set: a switch that fails leaves
+               // the host entered as it was, never signed out. Asked as
+               // the transaction service reads any request's token.
+               auto token = formField(body, "token");
+               auto named = to<SystemService::RTransact>().getUser(
+                   HttpRequest{.host    = request.host,
+                               .method  = "GET",
+                               .target  = "/",
+                               .headers = {{"Authorization", "Bearer " + std::string{*token}}}});
+               if (!named)
+                  return plain(HttpStatus::forbidden, "Not an account's session");
                cookies->push_back({"Location", e.path});
                cookies->push_back({"Cache-Control", "no-store"});
                return HttpReply{.status      = HttpStatus::seeOther,
