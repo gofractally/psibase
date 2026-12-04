@@ -17,8 +17,10 @@
 //     a session of its own, of which nothing is left afterwards;
 //   - the first screen logs in: a name that is not an account is said to
 //     be none, and is not turned into a sign-up;
-//   - a further account is named on the first screen by someone who has
-//     one, gets a passkey of its own, and is created by their account;
+//   - a further account is made as a first one is, through the sign-in
+//     provider, from the accounts' own button, and gets a passkey of its
+//     own; the sign-in page makes no account from one the visitor has
+//     (a new account has to be funded, which an app with the wallet does);
 //   - a passkey is only ever asked for on the vault's host;
 //   - signing in is a name and one passkey prompt, with no account chooser
 //     and no password field for a passkey that needs none;
@@ -222,7 +224,7 @@ const toFirstScreen = async (page) => {
  * app, doing what a visitor would at each screen, each thing once. Returns
  * what it did.
  */
-const carryOn = async (p, name, { password, host = `${app}.${root}`, creator } = {}) => {
+const carryOn = async (p, name, { password, host = `${app}.${root}` } = {}) => {
     const { page } = p;
     const did = [];
     const once = async (what, run) => {
@@ -270,8 +272,6 @@ const carryOn = async (p, name, { password, host = `${app}.${root}`, creator } =
                 await page.fill("#login", p.handle ?? name);
                 await page.click("#approve");
             });
-        } else if (creator && (await visible(page, `#acct-list button:has-text("with ${creator}")`))) {
-            await once("creator", () => page.click(`#acct-list button:has-text("with ${creator}")`));
         }
         await page.waitForTimeout(300);
     }
@@ -392,14 +392,28 @@ await step(a, `${A} logs in: the name and one passkey prompt, no chooser, no pas
     return `prompts: ${JSON.stringify(made)}`;
 });
 
-await step(a, `signed in as ${A}, ${B} is made the same way: a name, a passkey of its own, created by ${A}`, async (page) => {
+/**
+ * Somebody who is signed in makes a further account: through the sign-in provider, from the
+ * accounts' own button, as another of the provider's identities (it gives each one account).
+ */
+const anotherThroughProvider = async (p, name) => {
+    await p.page.goto(`${SIGN_IN}?step=account&app=${app}&path=/`);
+    await p.page.click('#acct-list button[data-signup="provider"]', { timeout: T });
+    const as = { ...p, handle: `person-${name}` };
+    const did = await carryOn(as, name);
+    p.nameForm = as.nameForm;
+    return did;
+};
+
+await step(a, `signed in as ${A}, ${B} is made through the provider from the accounts' own button, with a passkey of its own; the sign-in page offers no way to create an account from ${A}`, async (page) => {
+    // The address that led to "which of your accounts creates it" is the accounts now, and they do not offer it.
     await page.goto(`${SIGN_IN}?step=account&intent=new&app=${app}&path=/`);
-    await welcome(page);
-    check((await page.inputValue("#start-name")) === "", "a name is filled in");
-    await page.fill("#start-name", B);
-    await buttonSays(page, "Sign up");
-    await page.click("#btn-create:not([disabled])", { timeout: 4000 }).catch(() => {});
-    const did = await carryOn(a, B, { creator: A });
+    await page.waitForSelector(`#view-account:not([hidden]) #acct-list button:has-text("Continue as ${A}")`, { timeout: T });
+    await page.waitForSelector('#acct-list button[data-signup="provider"]', { timeout: T });
+    const offered = await page.locator("#acct-list button").allInnerTexts();
+    check(!offered.some((t) => /Create another account|from one of yours|Create with/.test(t)), `the accounts offer: ${offered.join(" | ")}`);
+    check(!(await visible(page, "#view-welcome:not([hidden])")), "the first screen is shown to name a further account");
+    const did = await anotherThroughProvider(a, B);
     const made = prompts(a);
     check(made.create === 1, `${made.create} passkeys were created`);
     const keys = await passkeys(a);
@@ -407,7 +421,7 @@ await step(a, `signed in as ${A}, ${B} is made the same way: a name, a passkey o
     check(keys.map((k) => k.says).sort().join() === [says(A), says(B)].sort().join(), `the passkeys say ${keys.map((k) => k.says)}`);
     check((await sessionSub(a)) === B, `the app's session is ${await sessionSub(a)}`);
     const r = await record(a, B);
-    check(r?.partner === A, `the recovery partner of ${B} is ${r?.partner}`);
+    check(!!r && r.partner !== A, `${B} has ${A} for its recovery partner: it was created by ${A}`);
     const device = (await remembered(a)).accounts ?? { accounts: [] };
     // (read on the app's page: nothing of the supervisor's is there)
     return `prompts: ${JSON.stringify(made)}; did: ${did.join(", ")}; partner ${r.partner}; ${device.accounts?.length ?? 0} accounts readable from the app's page`;
@@ -648,15 +662,11 @@ await step(f, `${F} is taken while its owner is choosing it: "Create ${F}" asks 
     await page.fill("#acct-name", F);
     await page.waitForSelector("#acct-create:not([disabled])", { timeout: T });
     check((await nameHint(page)) === `${F} is available.`, `the screen says: "${await nameHint(page)}"`);
-    // Meanwhile somebody else, already signed in, creates an account of
-    // that name.
-    await d.page.goto(`${SIGN_IN}?step=account&intent=new&app=${app}&path=/`);
-    await welcome(d.page);
-    await d.page.fill("#start-name", F);
-    await buttonSays(d.page, "Sign up");
-    await d.page.click("#btn-create:not([disabled])", { timeout: 4000 }).catch(() => {});
-    await carryOn(d, F, { creator: D2 });
-    check((await record(d, F))?.partner === D2, `${F} was not created by ${D2}`);
+    // Meanwhile somebody else, already signed in, makes an account of
+    // that name (through the provider, as every account is made).
+    await anotherThroughProvider(d, F);
+    const theirs = JSON.stringify(await record(d, F));
+    check(theirs !== "null" && theirs !== undefined, `${F} was not made by the other visitor`);
     // The first visitor goes on with the name the screen called available.
     f.log.length = 0;
     await page.click("#acct-create");
@@ -676,8 +686,8 @@ await step(f, `${F} is taken while its owner is choosing it: "Create ${F}" asks 
     check((await sessionSub(f)) === F2, `the app's session is ${await sessionSub(f)}`);
     const now = await passkeys(f);
     check(now.length === 1 && now[0].says === says(F2), `the device's passkeys say ${now.map((k) => k.says)}`);
-    const owner = await record(f, F);
-    check(owner?.partner === D2, `${F} changed hands: its partner is ${owner?.partner}`);
+    const owner = JSON.stringify(await record(f, F));
+    check(owner === theirs, `${F} changed hands: its record was ${theirs} and is ${owner}`);
     return `"${said}"; no passkey for ${F}; then ${F2}: ${did.join(", ")}, passkeys say ${now.map((k) => k.says).join(", ")}`;
 });
 
@@ -764,6 +774,8 @@ const h = await person("H", true);
 const H = `fi${rand()}1`;
 h.handle = `person-${rand()}`;
 
+/** The record of the account the other visitor made under the name, as it was made. */
+let madeH;
 await step(h, `a passkey made for ${H}, which went to somebody else: a browser that cannot remove it is told to delete it; picked for ${H} later, it is said to be what it is and removed`, async (page) => {
     // First on a browser that has no way to tell a password manager to
     // drop a passkey (an older one), while the mark below is set.
@@ -791,12 +803,9 @@ await step(h, `a passkey made for ${H}, which went to somebody else: a browser t
     let held = 0;
     await page.route(creation, async (route) => {
         if (held++ === 0) {
-            await d.page.goto(`${SIGN_IN}?step=account&intent=new&app=${app}&path=/`);
-            await welcome(d.page);
-            await d.page.fill("#start-name", H);
-            await buttonSays(d.page, "Sign up");
-            await d.page.click("#btn-create:not([disabled])", { timeout: 4000 }).catch(() => {});
-            await carryOn(d, H, { creator: D2 });
+            // (Through the provider, as every account is made.)
+            await anotherThroughProvider(d, H);
+            madeH = JSON.stringify(await record(d, H));
         }
         await route.continue();
     });
@@ -804,7 +813,7 @@ await step(h, `a passkey made for ${H}, which went to somebody else: a browser t
     await page.waitForSelector("#acct-notice:not([hidden])", { timeout: 90000 });
     await page.unroute(creation);
     check(held > 0, "the account's creation was never asked for");
-    check((await record(d, H))?.partner === D2, `${H} was not created by ${D2}`);
+    check(!!madeH && madeH !== "null", `${H} was not made by the other visitor`);
     const first = await acctNotice(page);
     check(first.includes(`${H} can't be used any more`) && first.includes("you can delete it from your password manager"), `the page said: "${first}"`);
     check((await passkeys(h)).some((k) => k.says === says(H)), "the passkey is gone from a device that was never told to drop it");
@@ -830,7 +839,7 @@ await step(h, `a passkey made for ${H}, which went to somebody else: a browser t
     const left = await remembered(h);
     check(!left.session && !left.passkey, `left behind: ${JSON.stringify(left)}`);
     check(prompts(h).create === 0 && prompts(h).get === 1, `prompts: ${JSON.stringify(prompts(h))}`);
-    check((await record(d, H))?.partner === D2, `${H} changed hands`);
+    check(JSON.stringify(await record(d, H)) === madeH, `${H} changed hands: its record was ${madeH} and is ${JSON.stringify(await record(d, H))}`);
     return `first: "${first}"; then: "${said}"`;
 });
 

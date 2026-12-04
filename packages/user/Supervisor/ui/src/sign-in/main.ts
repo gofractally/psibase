@@ -30,10 +30,10 @@ import { clearHostState } from "../host/storage-keys";
 import { ACCOUNT_NAME, readDestination, resolveAppOrigin, siblingOrigin } from "./destination";
 import { enterParams, enteringAgain, fromEnteringPage, lastStep, vaultPageAddress } from "./enter";
 import { clearFast } from "./fast-switch";
-import { dropHeld, heldHandle, holdRoot, takeHeldRoot } from "./held-root";
 import { takeKeyMissing, takeVaultLocked } from "../vault-locked";
 import {
     type GuestSigner,
+    SIGNUP_BESIDE_KEY,
     type SignupEnv,
     beginSignup,
     endSignUp,
@@ -59,7 +59,6 @@ import {
     setCurrent,
     loadDevice,
     loginFor,
-    notePending,
 } from "./device";
 import {
     Cancelled,
@@ -212,13 +211,12 @@ const forgetPasskeyHint = () => {
     window.localStorage.removeItem(WHO_KEY);
 };
 
-// The first screen logs in. A first account is signed up for with the
-// provider buttons under it (signup.ts), so for a stranger the button only
-// ever says "Log in". Someone who has an account on this browser can also
-// name a further one here, which one of their accounts then creates: for
-// them the button says what it will do with the name as typed, "Log in"
-// for a name that is an account, "Sign up" for one that is free, and both
-// while that is not known.
+// The first screen logs in, and only that: its button only ever says
+// "Log in". An account is made through a sign-in provider, with the
+// buttons under it (signup.ts), whoever the visitor is. This page does not
+// make an account from an account the visitor already has: a new account
+// has to be funded, which is the work of an app that has the wallet, and
+// not of the page that signs in.
 //
 // "LOG IN TO ANOTHER ACCOUNT" (`step=account&intent=login`, from the
 // accounts' own button): the same form and the same `signIn`, for an
@@ -228,8 +226,7 @@ const forgetPasskeyHint = () => {
 // as for a stranger, and the ways to make an account are the accounts' two
 // other buttons.
 const logInScreen = step === "account" && query.get("intent") === "login" && !query.get("name");
-const mayCreateAnother = () => !logInScreen && heldAccounts().length > 0;
-const neutralButton = () => (mayCreateAnother() ? "Sign up or log in" : "Log in");
+const LOG_IN = "Log in";
 /** What is said of a name that is no account, where one cannot be made from it. */
 const noSuchAccount = async (name: string) => {
     if (logInScreen) return `There is no account called ${name}. Check the spelling.`;
@@ -259,60 +256,44 @@ const cleanName = (typed: string) =>
 /**
  * The first screen's button follows the name in the field.
  *
- * Logging in is for an account that exists: on a browser with no account
- * of its own the button is greyed out until the name typed is one, and a
- * name that is not is said to be none, with the way to make an account.
- * (If the network cannot be asked, the button is left usable.)
- *
- * On a browser that has an account, the same field also names a further
- * account to make, and the button says which of the two it will do.
+ * Logging in is for an account that exists: the button is greyed out
+ * until the name typed is one, and a name that is not is said to be none,
+ * with the way to make an account. (If the network cannot be asked, the
+ * button is left usable.)
  */
-/** The name the button was last settled for (and in which mode). */
+/** The name the button was last settled for. */
 let labelled: string | undefined;
 const labelButtonForName = async (delay = 0) => {
     const button = $<HTMLButtonElement>("btn-create");
     const name = cleanName($<HTMLInputElement>("start-name").value);
-    const loginOnly = !mayCreateAnother();
     // Asked about this very name already, and nothing else since: the
     // button stays as it is. (Leaving the field to press the button says
     // "changed" once more; greying the button out for a moment then would
     // swallow the press.)
-    if (labelled === `${loginOnly}:${name}`) return;
+    if (labelled === name) return;
     labelled = undefined;
     const seq = ++labelSeq;
     window.clearTimeout(labelTimer);
-    if (!ANY_NAME_RULE.test(name)) {
-        setButton(neutralButton());
-        button.disabled = loginOnly;
-        return;
-    }
+    setButton(LOG_IN);
     // Not known yet whether it is an account.
-    button.disabled = loginOnly;
-    if (loginOnly) setButton(neutralButton());
+    button.disabled = true;
+    if (!ANY_NAME_RULE.test(name)) return;
     await new Promise((r) => (labelTimer = window.setTimeout(r, delay)));
     if (seq !== labelSeq) return;
-    let label = neutralButton();
-    let usable = true;
     let missing = false;
     try {
-        const found = await lookUpName(name);
-        if (found.exists) label = "Log in";
-        else if (loginOnly) {
-            usable = false;
-            missing = true;
-        } else if (!found.problem && NAME_RULE.test(name) && !name.endsWith("-")) label = "Sign up";
+        missing = !(await lookUpName(name)).exists;
     } catch {
-        // Not known; the button stays neutral, and usable.
+        // Not known; the button is usable.
     }
     if (seq !== labelSeq || $("view-welcome").hidden) return;
-    setButton(label);
-    button.disabled = !usable;
-    labelled = `${loginOnly}:${name}`;
+    button.disabled = missing;
+    labelled = name;
     if (missing) {
         const said = await noSuchAccount(name);
         if (seq !== labelSeq || $("view-welcome").hidden) return;
         setNotice(said);
-    } else if (loginOnly && /^There is no account called /.test($("notice").textContent ?? "")) {
+    } else if (/^There is no account called /.test($("notice").textContent ?? "")) {
         setNotice();
     }
 };
@@ -475,12 +456,12 @@ const resumeSignupFirst = async (): Promise<boolean> => {
     return true;
 };
 
-/** The buttons under "New here?": one per provider. None for someone who has an account here. */
+/** The buttons under "New here?": one per provider. */
 const renderProviders = async () => {
     const section = $("start-new");
     const list = $("start-providers");
     // (Nor on "Log in to another account": that screen makes no account.)
-    const providers = logInScreen || mayCreateAnother() ? [] : await signupProviders();
+    const providers = logInScreen ? [] : await signupProviders();
     list.textContent = "";
     for (const provider of providers) {
         const button = document.createElement("button");
@@ -508,13 +489,11 @@ const renderWelcome = () => {
     const holder = knownPasskey ? verifiedHolder : {};
     const greeting = holder.displayName ?? holder.name;
     $("headline").textContent = greeting ? `Welcome back, ${greeting}` : "Log in";
-    $("lede").textContent = mayCreateAnother()
-        ? "Enter your username. For another account, pick a new name: it gets a passkey of its own."
-        : "Enter your username, and your passkey signs you in.";
+    $("lede").textContent = "Enter your username, and your passkey signs you in.";
     void renderProviders();
     const name = $<HTMLInputElement>("start-name");
     if (!logInScreen && !name.value && holder.name) name.value = holder.name;
-    setButton(neutralButton());
+    setButton(LOG_IN);
     void labelButtonForName();
     if (accountStep) {
         // Asked to connect an account without being signed in: the passkey
@@ -650,7 +629,6 @@ const signOutEverywhere = async () => {
     forgetPasskeyHint();
     clearDevice();
     clearGuestSession();
-    await dropHeld();
     // And a sign-up that was under way, with the session it made for itself.
     await endSignUp();
     // Nor what the host of client plugins kept on this device: its rows
@@ -761,7 +739,7 @@ const submitSession = async (session: GuestSession, visitorOnly = false, account
             again: last.again,
             back: back.href,
         });
-        const handle = heldHandle() ?? lastHandle();
+        const handle = lastHandle();
         // (In place of this page: Back from the app is not to land in the middle of the round.)
         window.location.replace(
             vaultPageAddress(siblingOrigin("vault"), query, {
@@ -798,9 +776,6 @@ const isQuiet = (): boolean => {
         return query.get("quiet") === "1";
     }
 };
-
-/** Set while a sign-up through the provider is under way that someone signed in began from the chooser (account.ts). */
-const SIGNUP_BESIDE_KEY = "psibase.sign-up.beside.v1";
 
 /** What is kept, for this tab, while the visitor is on the vault's own page on the way into the app (last-step.ts `HandOver`). */
 const HAND_OVER_KEY = "psibase.sign-in.hand-over.v1";
@@ -1193,8 +1168,8 @@ const obtainPasskey = async (
 // ------------------------------------------------------- the first screen
 
 // The name typed on the first screen, and whether an account has it.
-let wanted: { name: string; exists: boolean } | undefined;
-/** Whether an account of this name exists, and if not whether it could be made. */
+let wanted: { name: string } | undefined;
+/** Whether an account of this name exists. */
 const lookUpName = async (
     name: string,
 ): Promise<{ exists: boolean; problem?: string }> => {
@@ -1209,7 +1184,7 @@ const lookUpName = async (
 };
 
 /** Reads the first screen. Nothing (and a notice) when it cannot go on. */
-const readStart = async (): Promise<{ name: string; exists: boolean } | undefined> => {
+const readStart = async (): Promise<{ name: string } | undefined> => {
     const input = $<HTMLInputElement>("start-name");
     const name = cleanName(input.value);
     input.value = name;
@@ -1224,24 +1199,15 @@ const readStart = async (): Promise<{ name: string; exists: boolean } | undefine
     }
     working("Checking that name");
     const found = await lookUpName(name);
-    if (!found.exists && !mayCreateAnother()) {
+    if (!found.exists) {
         // Logging in is for an account that exists. A name that is not one
-        // is never turned into a sign-up here: a first account starts with
-        // the buttons under "New here?".
+        // is never turned into a sign-up here: an account starts with the
+        // buttons under "New here?".
         renderWelcome();
         setNotice(await noSuchAccount(name));
         return undefined;
     }
-    if (!found.exists && (found.problem || !NAME_RULE.test(name) || name.endsWith("-"))) {
-        renderWelcome();
-        setNotice(
-            `There is no account called ${name}. ` +
-                (found.problem ??
-                    "A new name needs 8 to 10 lowercase letters, digits or hyphens, starting with a letter."),
-        );
-        return undefined;
-    }
-    return { name, exists: found.exists };
+    return { name };
 };
 
 const network = (session: GuestSession): Network => ({
@@ -1272,7 +1238,7 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }) => {
     setNotice();
     let unlocked: Unlocked | undefined;
     try {
-        const start = back ? { name: back.resume.name, exists: back.resume.exists } : await readStart();
+        const start = back ? { name: back.resume.name } : await readStart();
         if (!start) return;
         if (back) $<HTMLInputElement>("start-name").value = start.name;
         wanted = start;
@@ -1280,21 +1246,14 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }) => {
         // A new passkey is made under the name, so the password manager
         // shows it under something its holder recognises.
         chosenLabel = { account: name, name, displayName: name };
-        // Each account has a passkey of its own. An existing account is
-        // signed in to with its passkey: the one this browser knows opened
-        // it, or, on a browser that does not know, whichever the visitor
-        // picks from those they have (it is checked against the chain
-        // below). A passkey is never created for a name that is taken. A
-        // free name (only someone with an account on this browser gets
-        // this far with one) is a further account and gets a new passkey;
-        // one of their accounts then creates it.
-        const resume: Resume = { kind: "signin", name, exists: start.exists };
+        // Each account has a passkey of its own. The account is signed in
+        // to with its passkey: the one this browser knows opened it, or,
+        // on a browser that does not know, whichever the visitor picks
+        // from those they have (it is checked against the chain below). A
+        // passkey is never created here.
+        const resume: Resume = { kind: "signin", name };
         if (back?.error) throw back.error;
-        unlocked =
-            back?.unlocked ??
-            (start.exists
-                ? await obtainPasskey("existing", resume, credentialFor(name) ?? madeFor(name))
-                : await obtainPasskey("create", resume, undefined, true));
+        unlocked = back?.unlocked ?? (await obtainPasskey("existing", resume, credentialFor(name) ?? madeFor(name)));
         working("Signing you in", "Checking your keys with the network.");
         // A sign-in that opens nothing leaves this browser as it was: with
         // the session it had, if it had one, and never with a session for
@@ -1314,45 +1273,41 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }) => {
         // is the only test; the name a passkey carries is a label.
         let unusable = false;
         let opened = false;
-        if (start.exists) {
-            try {
-                const result = await claimByName(network(session), unlocked, name);
-                unusable = result === "not-usable";
-                opened = result === "held";
-            } catch (e) {
-                console.warn("Could not check the account against the chain", e);
-                // Not checked, so nobody is entered. That this browser
-                // lists the account says nothing about the passkey that
-                // was just presented: the test is whether it derives the
-                // account's key on the chain, and it could not be made.
-                unlocked.wipe();
-                putBack();
-                renderWelcome();
-                setNotice(
-                    `Could not check ${name} with the network, so nobody was signed in. Try again.`,
-                );
-                return;
-            }
+        try {
+            const result = await claimByName(network(session), unlocked, name);
+            unusable = result === "not-usable";
+            opened = result === "held";
+        } catch (e) {
+            console.warn("Could not check the account against the chain", e);
+            // Not checked, so nobody is entered. That this browser
+            // lists the account says nothing about the passkey that
+            // was just presented: the test is whether it derives the
+            // account's key on the chain, and it could not be made.
+            unlocked.wipe();
+            putBack();
+            renderWelcome();
+            setNotice(
+                `Could not check ${name} with the network, so nobody was signed in. Try again.`,
+            );
+            return;
         }
         // Which account the passkey says it is for, to name it if it was
         // the wrong one.
         const labelled = accountOfUserId(unlocked.userId, bytesHex(unlocked.chainId));
 
-        if (start.exists) unlocked.wipe();
+        unlocked.wipe();
 
-        if (opened || unusable || !start.exists) rememberPasskey();
+        if (opened || unusable) rememberPasskey();
 
         if (opened) {
             // Theirs: signed in, and this app is entered as it. They named
             // the account and proved it is theirs, so they are not then
             // asked which account to continue as. Only a visit that came
             // for something else (the manage step, or recovering or
-            // importing an account) goes on to that. A visit that came to
-            // create another account and named one that exists is simply
-            // signed in to it.
+            // importing an account) goes on to that.
             setCurrent(name);
             const intent = query.get("intent");
-            if (step === "manage" || (accountStep && intent && intent !== "new" && intent !== "login")) {
+            if (step === "manage" || (accountStep && intent && intent !== "login")) {
                 const kept = new URLSearchParams(window.location.search);
                 kept.delete("failed");
                 window.location.replace(`${window.location.pathname}?${kept}`);
@@ -1385,83 +1340,69 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }) => {
             await goToDestination(session, true);
             return;
         }
-        if (start.exists && unusable) {
+        if (unusable) {
             // Theirs, but paused or frozen: the manage step says what can
             // be done.
             go("manage", { account: name });
             return;
         }
-        if (start.exists) {
-            // An account, but not one these keys open.
-            putBack();
-            renderWelcome();
-            if (unlocked.passwordUsed) {
-                // The password is half of the keys: a wrong one derives
-                // keys that match nothing. It is asked for again, on the
-                // vault's page, at the next try.
-                setNotice(
-                    `That password does not open ${name} with this passkey. Check the entry for ${name} in your password manager.`,
-                );
-                return;
-            }
-            // The passkey that was made for this very name at sign-up, on
-            // this chain, and the account's keys are not its: the name
-            // went to somebody else before the account was made, or the
-            // account was recovered since with a new passkey. It can never
-            // open the account again. A password manager that lists it
-            // beside the one that does gives nothing to tell the two
-            // apart, so it is taken out where the browser can. Only with
-            // the account's record in hand: no record yet could be the
-            // visitor's own creation still on its way. (A passkey that
-            // needs its password never gets here; the wrong password is
-            // the likelier reason, above.)
-            if (labelled && labelled.here && labelled.own && labelled.account === name) {
-                const record = await fetchRecord(siblingOrigin("auth-sig"), name, session.token).catch(
-                    () => undefined,
-                );
-                if (record) {
-                    const removed =
-                        (await canDiscardPasskey()) &&
-                        (await discardPasskey(session.credentialId).then(
-                            () => true,
-                            () => false,
-                        ));
-                    if (window.localStorage.getItem(HAS_PASSKEY_KEY) === session.credentialId) {
-                        forgetPasskeyHint();
-                    }
-                    setNotice(
-                        `That passkey was made for ${name}, but it does not open ${name} any more` +
-                            (removed
-                                ? ", so your password manager was told to remove it."
-                                : "; you can delete it from your password manager.") +
-                            ` If you have another passkey for ${name}, choose that one.`,
-                    );
-                    offerOwnAccount(name);
-                    return;
-                }
-            }
-            // The device offered every passkey it has for this site and
-            // another account's was picked: say whose, so the right one
-            // can be picked.
+        // An account, but not one these keys open.
+        putBack();
+        renderWelcome();
+        if (unlocked.passwordUsed) {
+            // The password is half of the keys: a wrong one derives
+            // keys that match nothing. It is asked for again, on the
+            // vault's page, at the next try.
             setNotice(
-                labelled && labelled.here && labelled.account !== name
-                    ? `That is the passkey for ${labelled.account}. Choose the one named ${name}.`
-                    : `${name} is taken, and this passkey does not control it.`,
+                `That password does not open ${name} with this passkey. Check the entry for ${name} in your password manager.`,
             );
-            offerOwnAccount(name);
             return;
         }
-        // A free name: the next step makes the account, which one of the
-        // visitor's own accounts creates. Which passkey was made for it is
-        // noted too.
-        notePending(name, session.credentialId);
-        // What the passkey unlocked is kept for that step (held-root.ts),
-        // so the visitor is not asked for it again a page later.
-        await holdRoot(unlocked);
-        unlocked.wipe();
-        // The name goes along, so the next step creates that account
-        // instead of asking what to call it.
-        go("account", { intent: "new", name });
+        // The passkey that was made for this very name at sign-up, on
+        // this chain, and the account's keys are not its: the name
+        // went to somebody else before the account was made, or the
+        // account was recovered since with a new passkey. It can never
+        // open the account again. A password manager that lists it
+        // beside the one that does gives nothing to tell the two
+        // apart, so it is taken out where the browser can. Only with
+        // the account's record in hand: no record yet could be the
+        // visitor's own creation still on its way. (A passkey that
+        // needs its password never gets here; the wrong password is
+        // the likelier reason, above.)
+        if (labelled && labelled.here && labelled.own && labelled.account === name) {
+            const record = await fetchRecord(siblingOrigin("auth-sig"), name, session.token).catch(
+                () => undefined,
+            );
+            if (record) {
+                const removed =
+                    (await canDiscardPasskey()) &&
+                    (await discardPasskey(session.credentialId).then(
+                        () => true,
+                        () => false,
+                    ));
+                if (window.localStorage.getItem(HAS_PASSKEY_KEY) === session.credentialId) {
+                    forgetPasskeyHint();
+                }
+                setNotice(
+                    `That passkey was made for ${name}, but it does not open ${name} any more` +
+                        (removed
+                            ? ", so your password manager was told to remove it."
+                            : "; you can delete it from your password manager.") +
+                        ` If you have another passkey for ${name}, choose that one.`,
+                );
+                offerOwnAccount(name);
+                return;
+            }
+        }
+        // The device offered every passkey it has for this site and
+        // another account's was picked: say whose, so the right one
+        // can be picked.
+        setNotice(
+            labelled && labelled.here && labelled.account !== name
+                ? `That is the passkey for ${labelled.account}. Choose the one named ${name}.`
+                : `${name} is taken, and this passkey does not control it.`,
+        );
+        offerOwnAccount(name);
     } catch (e) {
         unlocked?.wipe();
         if (e instanceof Unsupported) {
@@ -1471,22 +1412,14 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }) => {
         }
         renderWelcome();
         if (e instanceof NoPasskeyChosen) {
-            // The browser found nothing to use, or the visitor closed its
-            // dialog. The same button now creates a passkey.
-            if (wanted?.exists) {
+            // The browser found nothing to use, or the visitor closed its dialog.
+            if (wanted) {
                 setNotice(`No passkey was used. ${wanted.name} needs the passkey it was created with.`);
                 offerOwnAccount(wanted.name);
                 return;
             }
-            ++labelSeq; // The label below stands until the name changes.
-            setButton("Create a passkey");
-            setBelow("No passkey was used. New here? Create one.", {
-                label: "Look again",
-                run: () => void signIn(),
-            });
-            return;
         }
-        if (e instanceof Cancelled && wanted?.exists) {
+        if (e instanceof Cancelled && wanted) {
             // No passkey was used for a name that is an account: say what
             // it needs, and how someone whose account it is can go on.
             setNotice(`No passkey was used. ${wanted.name} needs the passkey it was created with.`);
@@ -1585,31 +1518,12 @@ const pageContext = (session: GuestSession): PageContext => ({
         returnedAction = undefined;
         return action;
     },
-    unlock: async (why, detail, account, creating, carry) => {
-        if (creating) {
-            // Creating the account the visitor just asked for: what their
-            // passkey unlocked a page ago is still here (held-root.ts).
-            const kept = await takeHeldRoot(session.credentialId);
-            if (kept) {
-                if (kept.guest.publicKey === session.publicKey) return kept;
-                kept.wipe();
-            }
-        }
-        // A new account's keys come from the passkey that was made for it.
-        // If this browser no longer knows which that is, any passkey the
-        // visitor picked would do, and the account would be some other
-        // account's passkey's: it starts again instead.
-        if (creating && !loadRememberedCredential()) {
-            throw new Error(
-                "This sign-up was interrupted. Start again from the first screen: pick the name, and its passkey is made there.",
-            );
-        }
+    unlock: async (why, detail, account, carry) => {
         working(why, detail);
         // The account's own passkey where this browser knows it; otherwise
-        // the one last signed in with, which is the new account's when one
-        // is being created and the one an account is being moved to when it
-        // is recovered or converted.
-        const known = !creating && account ? credentialFor(account) : undefined;
+        // the one last signed in with, which is the one an account is
+        // being moved to when it is recovered or converted.
+        const known = account ? credentialFor(account) : undefined;
         const wantedId = known ?? loadRememberedCredential();
         // The visitor was sent to the vault's page for this (the browser
         // would not let the frame ask, or the passkey works with a
@@ -2008,25 +1922,11 @@ const start = async () => {
         const who = device.current ?? "No account yet";
         $("foot-id").textContent = device.displayName ? `${device.displayName} · ${who}` : who;
         forget.hidden = false;
-        // A new account always starts the same way, signed in or not: a
-        // name on the first screen, then a passkey of its own. Asking for
-        // "another account" without a name is asking for that screen.
         // "Log in to another account", from the accounts: the first
         // screen's form, for an account that exists (see `logInScreen`).
         if (logInScreen) {
             $<HTMLInputElement>("start-name").value = "";
             renderWelcome();
-            return;
-        }
-        if (query.get("intent") === "new" && !query.get("name")) {
-            renderWelcome();
-            $<HTMLInputElement>("start-name").value = "";
-            $("headline").textContent = "Another account";
-            $("lede").textContent =
-                "Pick a name for it. It gets a passkey of its own. Or enter the name of an account you already have, to sign in to it here.";
-            setButton(neutralButton());
-            // (To the accounts: the step before this one is not an entry of its own to go back to.)
-            setBelow("", { label: "Back", run: () => go("account") });
             return;
         }
 // Sent from the account step: this account's key is not in the

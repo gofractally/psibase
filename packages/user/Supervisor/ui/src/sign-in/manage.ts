@@ -95,7 +95,7 @@ export const runManageStep = async (ctx: PageContext) => {
         let unlocked: Unlocked | undefined;
         let message: string | void = undefined;
         try {
-            unlocked = await ctx.unlock("Confirm with your passkey", why, name, false, { what, account: name, arg });
+            unlocked = await ctx.unlock("Confirm with your passkey", why, name, { what, account: name, arg });
             const found = await keysFor(net, unlocked, name);
             if (!found || !found.ownsIt) {
                 throw new Error(
@@ -631,7 +631,6 @@ export const runManageStep = async (ctx: PageContext) => {
                       { label: `Home (${ctx.rootName})`, run: () => window.location.assign(home) },
                   ]),
             { label: "Choose an account", run: () => ctx.go("account") },
-            { label: "Create another account", run: () => ctx.go("account", { intent: "new" }) },
             { label: "Recover an account", run: () => ctx.go("account", { intent: "recover" }) },
         ]);
         ctx.show("manage");

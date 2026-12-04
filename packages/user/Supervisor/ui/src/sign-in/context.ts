@@ -29,16 +29,11 @@ export interface PageContext {
      * not known here (it is being brought to this browser), the passkey
      * this browser last signed in with is asked for. The caller checks that
      * what comes back opens the account, and wipes it when it is finished.
-     *
-     * `creating`: this is the creation of the account the visitor asked for
-     * on the first screen, which may use what their passkey unlocked there
-     * instead of asking again.
      */
     unlock: (
         why: string,
         detail?: string,
         account?: string,
-        creating?: boolean,
         /**
          * What the passkey is for, so that the step can finish it when the
          * visitor is back from the vault's page (`carried`).

@@ -186,7 +186,7 @@ export const toFirstScreen = async (page) => {
  * app, doing what a visitor would at each screen, each thing once. Returns
  * what it did.
  */
-export const carryOn = async (p, name, { password, host = `${app}.${root}`, creator } = {}) => {
+export const carryOn = async (p, name, { password, host = `${app}.${root}` } = {}) => {
     const { page } = p;
     const did = [];
     const once = async (what, run) => {
@@ -237,8 +237,6 @@ export const carryOn = async (p, name, { password, host = `${app}.${root}`, crea
                 await page.fill("#login", p.handle ?? name);
                 await page.click("#approve");
             });
-        } else if (creator && (await visible(page, `#acct-list button:has-text("with ${creator}")`))) {
-            await once("creator", () => page.click(`#acct-list button:has-text("with ${creator}")`));
         }
         await page.waitForTimeout(300);
     }

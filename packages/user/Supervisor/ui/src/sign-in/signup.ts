@@ -122,7 +122,12 @@ const saveSignUp = (signUp: SignUp) => window.sessionStorage.setItem(KEY, JSON.s
  */
 export const endSignUp = async (): Promise<void> => {
     window.sessionStorage.removeItem(KEY);
+    // (And the mark that it was begun beside somebody's accounts: it says nothing once the sign-up is over.)
+    window.sessionStorage.removeItem(SIGNUP_BESIDE_KEY);
 };
+
+/** Set, for the tab, while a sign-up through the provider is under way that someone signed in began from the accounts (account.ts). */
+export const SIGNUP_BESIDE_KEY = "psibase.sign-up.beside.v1";
 
 // ------------------------------------------------------------ the pages
 

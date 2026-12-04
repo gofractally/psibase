@@ -143,7 +143,6 @@ const FLOWS = [
     { id: "x4-stale-tab-send", start: "x", state: 4, choice: "the tab left open, showing the first account and a transfer filled in, presses Send", end: "nothing is sent by either account; the tab says who is signed in now and shows the wallet as that account", max: 0, why: "no load: the wallet's page is refused the transfer and draws itself again as the account it is now", passkey: 0, presses: 0, asked: 0 },
     { id: "x4-accounts-listed", start: "x", state: 4, choice: "the wallet's page reads the accounts it may list to switch to (`account.accounts`), in a browser that also has an account the wallet was never entered as", end: "exactly the accounts the wallet has been entered as; not the one that only entered the home page", max: 0, why: "no load: the supervisor's frame under the wallet's page answers, from its own record of the wallet's accounts or (as Safari) from the vault's frame beside it", passkey: 0, presses: 0, asked: 0 },
     { id: "x4-window-hostile", start: "x", state: 4, choice: "pages that open the switching page's window by themselves, with \"Don't ask again\" set for the wallet: a page of another app, and a page that is not on this network, each for the wallet; and the wallet's own page, for an account it was never entered as", end: "refused each time: no question, nothing switched", max: 0, why: "no load of the wallet, and no switch", passkey: 0, presses: 1, asked: 0 },
-    { id: "d4-create-another", start: "d", state: 4, choice: "\"Create another account from one of yours\"", end: "the wallet, as the further account", max: [8, 9], why: ["S S K S S L R A (the name; its passkey; which account creates it)", "S S K S S G S R A: the request came with the visitor from the wallet's page, so only the vault's page is left before R A"], passkey: 1, presses: 3, asked: 0 },
     { id: "m4-accounts-and-keys", start: "m", state: 4, choice: "\"Return to\" the app", end: "the wallet, as before", max: 2, why: "S A", passkey: 0, presses: 1, asked: 0 },
     { id: "f3-open-deep", start: "f", state: 3, choice: "none", end: "the page that was asked for, as the account", max: 5, why: "E S L R A (as Safari too: the wallet's pages hold the account's keys, and the vault's page is not visited)", passkey: 0, presses: 0, asked: 0 },
     { id: "e4-logout", start: "e", state: 4, choice: "none", end: "the accounts, to choose again; nobody is signed in to the wallet", max: 3, why: "S, the wallet's own answer (E), S", passkey: 0, presses: 0, asked: 0 },
@@ -1656,27 +1655,6 @@ await flow("x4-window-hostile", async (r) => {
     p.broken = true;
 });
 
-await flow("d4-create-another", async (r) => {
-    const p = await pairMember("two");
-    const third = newName("fd");
-    p.accounts.push(third);
-    await measure(r, p, {
-        act: async () => {
-            await toChooser(p);
-            await press(p, '#acct-list button:has-text("Create another account from one of yours")');
-            await welcome(p.page);
-            await p.page.fill("#start-name", third);
-            await p.page.waitForFunction(() => document.getElementById("btn-create-label")?.textContent?.trim() === "Sign up", null, { timeout: T });
-            await press(p, "#btn-create");
-            const did = await carryOn(p, third, { host: `${wallet}.${root}`, creator: p.name });
-            p.presses += did.length;
-            await arrived(p, wallet);
-        },
-        end: { host: wallet, as: third },
-        back: { names: [third] },
-    });
-});
-
 // ---- V9: the Bitcoin wallet, an app whose account is common-lib's `account` (gofractally/psibase#2390).
 
 /** A visitor signed up on the way to the Bitcoin wallet, resting on it as their account. */
@@ -1983,7 +1961,9 @@ await flow("d5-login-another", async (r) => {
     const prompts = p.log.filter((l) => l.includes("PASSKEY_PROMPT"));
     expect(r, before.includes(`Continue as ${p.name}`) && !before.some((t) => t.includes(other)), `before, the accounts offered: ${before.join(" | ")}`);
     const at = (text) => before.findIndex((t) => t.startsWith(text));
-    expect(r, at("Log in to another account") > at("Continue as") && at("Log in to another account") < at("New account:") && at("New account:") < at("Create another account"), `the accounts' buttons are in another order: ${before.join(" | ")}`);
+    expect(r, at("Log in to another account") > at("Continue as") && at("Log in to another account") < at("New account:"), `the accounts' buttons are in another order: ${before.join(" | ")}`);
+    // The sign-in page makes no account from one the visitor has: the accounts do not offer it.
+    expect(r, !before.some((t) => /Create another account|from one of yours/.test(t)), `the accounts offer to create an account from an existing one: ${before.join(" | ")}`);
     expect(r, screen.headline === "Log in to another account" && screen.lede === "Enter its username. Its passkey signs you in.", `the screen says "${screen.headline}" / "${screen.lede}"`);
     expect(r, screen.button === "Log in" && screen.disabled, `for a name that is no account the button says "${screen.button}" and is ${screen.disabled ? "off" : "ON"}`);
     expect(r, /^There is no account called \S+\. Check the spelling\.$/.test(screen.notice), `for a name that is no account the screen says "${screen.notice}"`);
@@ -2241,9 +2221,6 @@ await target("t-sign-out-of-browser", async (t) => {
     await p.page.goto(`${SIGN_IN}?step=manage&app=${wallet}&path=/`);
     await p.page.waitForSelector("#view-manage:not([hidden])", { timeout: T });
     met.push(`Accounts & keys: ${(await visible(p, "#btn-forget:not([hidden])")) ? `shown, as "${(await p.page.locator("#btn-forget").innerText()).trim()}"` : "not shown"}`);
-    await p.page.goto(`${SIGN_IN}?step=account&intent=new&app=${wallet}&path=/`);
-    await welcome(p.page);
-    met.push(`"Another account": ${(await visible(p, "#btn-forget:not([hidden])")) ? "shown" : "not shown"}`);
     t.loads = "-";
     t.shows = met.join("; ");
 });
