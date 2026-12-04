@@ -558,6 +558,317 @@ fn an_exact_read_answers_what_it_always_did() {
     assert_eq!(read(&r, &root, b"empty", true, true), (true, vec![], vec![false]));
 }
 
+/// The exact read against the read it replaced (gofractally/psibase#2402),
+/// on a tree large enough to have many pages and to have had them split,
+/// edited in place, emptied and given new prefixes. The old read is written
+/// here from the range read, which still is what the exact read was: a lower
+/// bound, a key compare and the value or the roots through the cursor. A
+/// model (a `BTreeMap`) is the third opinion. `PsitriDatabaseTests.cpp` has
+/// the same test ("an exact read agrees with the cursor read on a tree of
+/// many pages").
+#[test]
+fn an_exact_read_agrees_with_the_cursor_read_on_a_tree_of_many_pages() {
+    use common::Rng;
+    use std::collections::{BTreeMap, BTreeSet};
+    type Answer = (bool, Vec<u8>, String);
+
+    let base = Scratch::new("point-many");
+    let db = Database::open(&base.join("point-many"), &config(), OpenMode::CreateNew).unwrap();
+    let w = db.start_write_session();
+    let r = db.start_read_session();
+    let mut rng = Rng(2402);
+    fn random(rng: &mut Rng, n: usize) -> Vec<u8> {
+        (0..n).map(|_| rng.next() as u8).collect()
+    }
+    fn text(rng: &mut Rng, n: usize, alphabet: u64) -> Vec<u8> {
+        (0..n).map(|_| b'a' + rng.below(alphabet) as u8).collect()
+    }
+    fn shuffle<T>(rng: &mut Rng, items: &mut [T]) {
+        for i in (1..items.len()).rev() {
+            items.swap(i, rng.below(i as u64 + 1) as usize);
+        }
+    }
+
+    // The trees the root lists hold: each says which it is.
+    let leaves: Vec<SharedRoot> = (0..8)
+        .map(|i| {
+            let mut leaf = SharedRoot::null();
+            put(&w, &mut leaf, b"id", i.to_string().as_bytes());
+            leaf
+        })
+        .collect();
+    let signature = |list: &[SharedRoot]| -> String {
+        list.iter()
+            .map(|x| {
+                if x.is_null() {
+                    "-,".to_string()
+                } else {
+                    String::from_utf8(get(&r, x, b"id")).unwrap() + ","
+                }
+            })
+            .collect()
+    };
+    let random_list = |rng: &mut Rng| -> Vec<SharedRoot> {
+        (0..rng.below(5))
+            .map(|_| {
+                if rng.below(4) != 0 {
+                    leaves[rng.below(8) as usize].clone()
+                } else {
+                    SharedRoot::null()
+                }
+            })
+            .collect()
+    };
+
+    // bytes, or the signature of a root list
+    let mut model: BTreeMap<Vec<u8>, std::result::Result<Vec<u8>, String>> = BTreeMap::new();
+    let mut root = SharedRoot::null();
+    let mut large_left = 6;
+    let mut random_value = |rng: &mut Rng| -> Vec<u8> {
+        match rng.below(100) {
+            0..=14 => Vec::new(),
+            15..=84 => {
+                let n = 1 + rng.below(60) as usize;
+                random(rng, n)
+            }
+            99 if large_left > 0 => {
+                large_left -= 1;
+                random(rng, 300_000) // in several allocations
+            }
+            _ => {
+                let n = 2000 + rng.below(4000) as usize;
+                random(rng, n) // outside the page, one allocation
+            }
+        }
+    };
+
+    // Keys: the empty key; short ones over four letters, so most are a
+    // strict prefix or an extension of others; a long prefix in common; 1024
+    // bytes; a long tail after a short head; and binary ones.
+    let mut made: BTreeSet<Vec<u8>> = BTreeSet::from([Vec::new()]);
+    let common = text(&mut rng, 200, 26);
+    let kilo = random(&mut rng, 1000);
+    while made.len() < 5_000 {
+        let n = 1 + rng.below(8) as usize;
+        made.insert(text(&mut rng, n, 4));
+    }
+    while made.len() < 10_000 {
+        let n = 1 + rng.below(7) as usize;
+        made.insert([&common[..], &text(&mut rng, n, 5)].concat());
+    }
+    while made.len() < 10_300 {
+        made.insert(if rng.below(2) == 1 {
+            [&kilo[..], &random(&mut rng, 24)].concat()
+        } else {
+            random(&mut rng, 1024)
+        });
+    }
+    while made.len() < 11_300 {
+        made.insert([text(&mut rng, 2, 26), random(&mut rng, 500)].concat());
+    }
+    while made.len() < 21_000 {
+        let n = 1 + rng.below(40) as usize;
+        made.insert(random(&mut rng, n));
+    }
+    let mut keys: Vec<Vec<u8>> = made.into_iter().collect();
+    shuffle(&mut rng, &mut keys);
+    for key in &keys {
+        let value = random_value(&mut rng);
+        put(&w, &mut root, key, &value);
+        model.insert(key.clone(), Ok(value));
+    }
+    // Root lists: under a 1024-byte key, under a key that is a prefix of
+    // others, under one that extends others, and under ordinary ones.
+    let mut lists = vec![
+        [&kilo[..], &random(&mut rng, 24)].concat(),
+        common.clone(),
+        [&common[..], b"abcabcabc"].concat(),
+        text(&mut rng, 3, 4),
+    ];
+    for _ in 0..4 {
+        lists.push(random(&mut rng, 20));
+    }
+    for (i, key) in lists.iter().enumerate() {
+        let list = if i == 0 {
+            vec![leaves[1].clone(), SharedRoot::null(), leaves[2].clone()]
+        } else {
+            random_list(&mut rng)
+        };
+        w.upsert_roots(&mut root, key, &list).unwrap();
+        model.insert(key.clone(), Err(signature(&list)));
+    }
+    let becomes_list = keys.remove(0);
+
+    let stale = b"stale".to_vec();
+    let stale_roots = signature(&leaves[..1]);
+    let exact = |s: &ReadSession, root: &SharedRoot, key: &[u8], value: bool, roots: bool| -> Answer {
+        let mut v = stale.clone();
+        let mut l = vec![leaves[0].clone()];
+        let found = s
+            .get_into(root, key, value.then_some(&mut v), roots.then_some(&mut l))
+            .unwrap();
+        (found, v, signature(&l))
+    };
+    // The read as it was: the first key >= key, which must be the key, and
+    // what `read_value` gives for the cursor's position.
+    let cursor = |s: &ReadSession, root: &SharedRoot, key: &[u8], value: bool, roots: bool| -> Answer {
+        let mut v = stale.clone();
+        let mut l = vec![leaves[0].clone()];
+        let mut at = Vec::new();
+        let found = s
+            .get_greater_equal(root, key, Some(&mut at), None, None)
+            .unwrap()
+            && at == key;
+        if found {
+            s.get_greater_equal(
+                root,
+                key,
+                Some(&mut at),
+                value.then_some(&mut v),
+                roots.then_some(&mut l),
+            )
+            .unwrap();
+        }
+        (found, v, signature(&l))
+    };
+    let mut compared = 0u64;
+    let mut compare = |root: &SharedRoot,
+                       model: &BTreeMap<Vec<u8>, std::result::Result<Vec<u8>, String>>,
+                       key: &[u8]| {
+        for s in [&r, &*w] {
+            for (value, roots) in [(true, false), (true, true), (false, false), (false, true)] {
+                let expected: Answer = match model.get(key) {
+                    None => (false, stale.clone(), stale_roots.clone()),
+                    Some(Ok(bytes)) => (
+                        true,
+                        if value { bytes.clone() } else { stale.clone() },
+                        if roots { String::new() } else { stale_roots.clone() },
+                    ),
+                    Some(Err(list)) => (
+                        true,
+                        if value { Vec::new() } else { stale.clone() },
+                        if roots { list.clone() } else { stale_roots.clone() },
+                    ),
+                };
+                let got = exact(s, root, key, value, roots);
+                assert!(
+                    got == cursor(s, root, key, value, roots) && got == expected,
+                    "the exact read differs at key {} bytes: {:02x?} (value {value}, roots {roots})",
+                    key.len(),
+                    &key[..key.len().min(48)]
+                );
+                compared += 1;
+            }
+        }
+    };
+    // Every key ever used, and each one byte shorter, one byte longer and
+    // with its last byte changed.
+    let mut used = keys.clone();
+    used.extend(lists.iter().cloned());
+    used.push(becomes_list.clone());
+    let mut compare_all = |rng: &mut Rng,
+                           root: &SharedRoot,
+                           model: &BTreeMap<Vec<u8>, std::result::Result<Vec<u8>, String>>| {
+        for key in &used {
+            compare(root, model, key);
+            let mut longer = key.clone();
+            longer.push(rng.next() as u8);
+            compare(root, model, &longer);
+            if let Some((last, shorter)) = key.split_last() {
+                compare(root, model, shorter);
+                let mut flipped = key.clone();
+                *flipped.last_mut().unwrap() = last ^ (1 + rng.below(255) as u8);
+                compare(root, model, &flipped);
+            }
+        }
+    };
+    compare_all(&mut rng, &root, &model);
+
+    // A third removed, a third written again, and the kind of value changed
+    // both ways.
+    shuffle(&mut rng, &mut keys);
+    let third = keys.len() / 3;
+    for key in &keys[..third] {
+        w.remove(&mut root, key).unwrap();
+        model.remove(key);
+    }
+    for key in &keys[third..2 * third] {
+        let value = random_value(&mut rng);
+        put(&w, &mut root, key, &value);
+        model.insert(key.clone(), Ok(value));
+    }
+    w.remove(&mut root, &lists[2]).unwrap();
+    model.remove(&lists[2]);
+    put(&w, &mut root, &lists[3], b"bytes where a root list was");
+    model.insert(lists[3].clone(), Ok(b"bytes where a root list was".to_vec()));
+    for (key, list) in [
+        (
+            &lists[4],
+            vec![
+                leaves[7].clone(),
+                leaves[6].clone(),
+                SharedRoot::null(),
+                SharedRoot::null(),
+                leaves[5].clone(),
+            ],
+        ),
+        (&becomes_list, vec![SharedRoot::null(), leaves[3].clone()]),
+    ] {
+        w.upsert_roots(&mut root, key, &list).unwrap();
+        model.insert(key.clone(), Err(signature(&list)));
+    }
+    assert!(model.len() > 13_000);
+    compare_all(&mut rng, &root, &model);
+
+    // Through changes kept aside: they answer for the keys they name, also
+    // where the tree has a root list; any other key is the exact read.
+    let mut changes = Delta::new();
+    let mut pending: BTreeMap<Vec<u8>, Option<Vec<u8>>> = BTreeMap::new();
+    let mut set = |key: &[u8], value: Option<Vec<u8>>| {
+        match &value {
+            Some(value) => changes.put(key, value).unwrap(),
+            None => changes.erase(key),
+        }
+        pending.insert(key.to_vec(), value);
+    };
+    set(&lists[0], None); // removed over a root list
+    set(&lists[1], Some(b"bytes over a list".to_vec())); // bytes over a root list
+    for _ in 0..500 {
+        set(&keys[rng.below(keys.len() as u64) as usize], None);
+        let n = rng.below(80) as usize;
+        let value = random(&mut rng, n);
+        set(&keys[rng.below(keys.len() as u64) as usize], Some(value));
+        let (k, n) = (1 + rng.below(12) as usize, rng.below(80) as usize);
+        let (key, value) = (random(&mut rng, k), random(&mut rng, n));
+        set(&key, Some(value));
+    }
+    // a root list over bytes, not named by the changes
+    assert!(!pending.contains_key(&becomes_list) && !pending.contains_key(&lists[4]));
+    for key in used.iter().chain(pending.keys()) {
+        for s in [&r, &*w] {
+            let mut v = stale.clone();
+            let found = s.get_through(&root, &changes, key, Some(&mut v)).unwrap();
+            let there = s.get_through(&root, &changes, key, None).unwrap();
+            let want = match pending.get(key) {
+                Some(named) => (named.is_some(), named.clone().unwrap_or(stale.clone())),
+                None => {
+                    let (found, value, _) = cursor(s, &root, key, true, false);
+                    (found, value)
+                }
+            };
+            assert!(
+                (found, &v) == (want.0, &want.1) && there == want.0,
+                "the exact read through changes differs at key {} bytes: {:02x?}",
+                key.len(),
+                &key[..key.len().min(48)]
+            );
+            compared += 1;
+        }
+    }
+    println!("{compared} reads compared");
+    assert!(compared > 1_000_000);
+}
+
 // ---- identity_io_contract.cpp ------------------------------------------------
 
 fn digest(path: &std::path::Path) -> Vec<String> {

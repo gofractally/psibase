@@ -717,30 +717,29 @@ impl ReadSession {
         self.reading(|session| {
             let mut c = session.borrow_cursor(&root.tree)?;
             let (mut value, mut roots) = (value, roots);
-            // Bytes, which is nearly every read: the store's point read,
-            // which keeps no cursor position, copied once into the caller's
-            // buffer (gofractally/psibase#2402). What the caller is given is
-            // what `read_value` gives.
-            let point = match value.as_deref_mut() {
-                Some(value) => c.get_point_into(key, value),
-                None => c.get_point_with(key, |_| {}),
-            };
-            match point {
-                Ok(engine::PointRead::NotFound) => return Ok(false),
-                Ok(engine::PointRead::Found) => {
-                    if let Some(roots) = roots.as_deref_mut() {
-                        roots.clear();
+            // A caller with a buffer for the bytes, which is nearly every
+            // read: the store's point read, which keeps no cursor position,
+            // copied once into the buffer (gofractally/psibase#2402). What
+            // the caller is given is what `read_value` gives.
+            if let Some(value) = value.as_deref_mut() {
+                match c.get_point_into(key, value) {
+                    Ok(engine::PointRead::NotFound) => return Ok(false),
+                    Ok(engine::PointRead::Found) => {
+                        if let Some(roots) = roots.as_deref_mut() {
+                            roots.clear();
+                        }
+                        return Ok(true);
                     }
-                    return Ok(true);
+                    Ok(engine::PointRead::Subtree) => {}
+                    // Not bytes and not a tree (nothing the node writes):
+                    // answered below, as it always was.
+                    Err(psitri::Error::InvalidType { .. }) => {}
+                    Err(e) => return Err(e.into()),
                 }
-                Ok(engine::PointRead::Subtree) => {}
-                // Not bytes and not a tree (nothing the node writes):
-                // answered below, as it always was.
-                Err(psitri::Error::InvalidType { .. }) => {}
-                Err(e) => return Err(e.into()),
             }
-            // A root list: the cursor says so and hands out the trees.
-            // Unchanged.
+            // A root list, and a caller that asks only whether the key is
+            // there (or only for roots): the cursor, which does not read the
+            // value. The point read would. Unchanged.
             if !c.lower_bound(key)? || c.key() != key {
                 return Ok(false);
             }
