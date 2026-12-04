@@ -465,6 +465,10 @@ namespace SystemService
          return cookies;
       }
 
+      // How much may be in transit on one host at once, in characters of
+      // values: the slots are cookies, sent with every request to the host.
+      constexpr std::size_t transitBudget = 4096;
+
       // The names (without the `__Host-` prefix) of the transit cookies a
       // request carries: `TRANSIT-<slot>`, slot as the transit routes take it.
       std::vector<std::string> transitCookies(const HttpRequest& req)
@@ -486,9 +490,11 @@ namespace SystemService
                if (!name.starts_with(prefix))
                   continue;
                auto slot = name.substr(prefix.size());
-               if (!slot.empty() && slot.size() <= 16 &&
-                   std::ranges::all_of(slot, [](char c) { return c >= 'a' && c <= 'z'; }) &&
-                   names.size() < 8)
+               // A name, or a kind and an app (`otk-tokens`)
+               if (!slot.empty() && slot.size() <= 25 &&
+                   std::ranges::all_of(slot, [](char c)
+                                       { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'; }) &&
+                   names.size() < 24)
                   names.push_back("TRANSIT-" + std::string{slot});
             }
          }
@@ -561,30 +567,95 @@ namespace SystemService
          };
          auto rest = target.substr(std::string_view{"/common/transit/"}.size());
          bool take = rest.ends_with("/take");
-         if (take)
+         bool peek = !take && rest.ends_with("/peek");
+         if (take || peek)
             rest.remove_suffix(5);
-         if (rest.empty() || rest.size() > 16 ||
-             !std::ranges::all_of(rest, [](char c) { return c >= 'a' && c <= 'z'; }))
+         // A slot is a name (the first slots: one of a kind per host, two
+         // minutes), or a kind and an app (gofractally/psibase#2390: one of
+         // each kind per app, so that two apps' rounds do not meet; the
+         // kind decides how long it lasts and how large it may be).
+         //
+         // The route cannot tell which app a frame of this host is under:
+         // its requests name this host as their origin whoever holds the
+         // frame. So the app in the name is this host's own code's word,
+         // and what is enforced here is only that it is this host's own
+         // pages asking.
+         struct Kind
+         {
+            std::string_view name;
+            int              seconds;
+            std::size_t      size;
+            bool             peekable;
+         };
+         static constexpr Kind kinds[] = {{"otk", 1800, 256, true},
+                                          {"keys", 600, 1024, false},
+                                          {"login", 300, 1024, false}};
+         Kind        kind{"", 120, 2048, false};
+         std::string name = "TRANSIT-";
+         if (auto slash = rest.find('/'); slash != std::string_view::npos)
+         {
+            auto app   = rest.substr(slash + 1);
+            auto which = std::ranges::find(kinds, rest.substr(0, slash), &Kind::name);
+            if (which == std::end(kinds) || app.empty() || app.size() > 18 ||
+                !std::ranges::all_of(app, [](char c)
+                                     { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'; }))
+               return plain(HttpStatus::notFound, "No such slot");
+            kind = *which;
+            name += std::string{kind.name} + "-" + std::string{app};
+         }
+         else
+         {
+            if (rest.empty() || rest.size() > 16 ||
+                !std::ranges::all_of(rest, [](char c) { return c >= 'a' && c <= 'z'; }))
+               return plain(HttpStatus::notFound, "No such slot");
+            name += std::string{rest};
+         }
+         if (peek && !kind.peekable)
             return plain(HttpStatus::notFound, "No such slot");
          if (!fromOwnHost(request))
             return plain(HttpStatus::forbidden, "Only this host's own pages");
-         std::string name = "TRANSIT-" + std::string{rest};
-         if (take)
+         if (take || peek)
          {
             if (request.method != "POST")
                return plain(HttpStatus::methodNotAllowed, "POST");
             auto value = cookieValue(request, "__Host-" + name);
             if (!value || value->empty())
                return plain(HttpStatus::notFound, "Nothing in transit");
+            if (peek)
+               return plain(HttpStatus::ok, *value);
             return plain(HttpStatus::ok, *value, {setCookieHeader(name, "", 0, true)});
          }
          if (request.method != "PUT")
             return plain(HttpStatus::methodNotAllowed, "PUT");
          std::string value{request.body.data(), request.body.size()};
-         if (value.empty() || value.size() > 2048 || !isValidCookieValue(value))
+         if (value.empty() || value.size() > kind.size || !isValidCookieValue(value))
             return plain(HttpStatus::badRequest, "Not a value that can be carried");
+         // Every slot of this host travels with every request to it, and a
+         // request's headers are bounded: what is in transit at once is
+         // too. The slot being replaced counts at its new size.
+         std::size_t carried = value.size();
+         for (const auto& header : request.headers)
+         {
+            if (!header.matches("cookie"))
+               continue;
+            std::string_view all{header.value};
+            while (!all.empty())
+            {
+               auto item = all.substr(0, all.find(';'));
+               all.remove_prefix(std::min(all.size(), item.size() + 1));
+               while (!item.empty() && item.front() == ' ')
+                  item.remove_prefix(1);
+               auto eq = item.find('=');
+               if (eq == std::string_view::npos || !item.starts_with("__Host-TRANSIT-"))
+                  continue;
+               if (item.substr(0, eq) != "__Host-" + name)
+                  carried += item.size() - eq - 1;
+            }
+         }
+         if (carried > transitBudget)
+            return plain(HttpStatus::conflict, "Too much in transit");
          return HttpReply{.status  = HttpStatus::noContent,
-                          .headers = {setCookieHeader(name, value, 120, true),
+                          .headers = {setCookieHeader(name, value, kind.seconds, true),
                                       {"Cache-Control", "no-store"}}};
       }
       if (request.target == "/common/enter.js" &&
