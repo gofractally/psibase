@@ -318,10 +318,24 @@ impl Auth for TransactPlugin {
         let claims: Vec<psibase::Claim> = claims.into_iter().map(Into::into).collect();
         let actions: Vec<psibase::Action> = actions.into_iter().map(Into::into).collect();
 
-        let expiration = TimePointSec::from_chrono_floor(chrono::Utc::now() + chrono::Duration::seconds(3)).unwrap();
+        let now = chrono::Utc::now();
+        let expiration = TimePointSec::from_chrono_floor(now + chrono::Duration::seconds(3)).unwrap();
+        // A login is good once: the node refuses one it has already exchanged
+        // for a token (gofractally/psibase#2390). Its expiry is a whole second,
+        // so two logins of one account to one app made within the same second
+        // were the same bytes, and the second was refused as a replay of the
+        // first (seen where two frames of the supervisor each ask for a token:
+        // a browser that keeps a frame's storage apart under each site). The
+        // millisecond the login is made in goes into a field of the reference
+        // block, which a login that is never broadcast has no other use for,
+        // so each login is its own. (The clock, not a random number: while a
+        // call waits for the vault's signature it is run again from the start
+        // and must build the same bytes that were signed; the supervisor holds
+        // the plugins' clock still for that.)
+        let made_at = (now.timestamp_millis() as u64 & 0xffff_ffff) as u32;
         let tapos = Tapos {
             expiration,
-            refBlockSuffix: 0,
+            refBlockSuffix: made_at,
             flags: Tapos::DO_NOT_BROADCAST_FLAG,
             refBlockIndex: 0,
         };
