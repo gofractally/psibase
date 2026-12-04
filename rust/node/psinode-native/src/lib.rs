@@ -43,6 +43,7 @@ pub mod execution_context;
 pub mod file_store;
 pub mod fork_db;
 pub mod header_validation;
+pub mod health;
 pub mod log_socket;
 pub mod native_functions;
 pub mod prover;
