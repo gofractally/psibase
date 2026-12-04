@@ -6,17 +6,19 @@
 //! # The answer (the C++ `Perf`, written as I-JSON)
 //!
 //! ```text
-//! {"timestamp":"<microseconds, monotonic>",
-//!  "memory":{"database":"<bytes>"|null,"databaseAttribution":"file-backed"|"unavailable",
-//!            "code":"<bytes>","data":"<bytes>","wasmMemory":"<bytes>",
-//!            "wasmCode":"<bytes>","unclassified":"<bytes>"} | null,
+//! {"timestamp":<microseconds, monotonic>,
+//!  "memory":{"database":<bytes>|null,"databaseAttribution":"file-backed"|"unavailable",
+//!            "code":<bytes>,"data":<bytes>,"wasmMemory":<bytes>,
+//!            "wasmCode":<bytes>,"unclassified":<bytes>} | null,
 //!  "tasks":[{"id":<number>,"group":"chain"|"http"|"database"|"",
-//!            "user":"<microseconds>","system":"<microseconds>",
-//!            "pageFaults":"<count>","read":"<bytes>","written":"<bytes>"}] | null,
+//!            "user":<microseconds>,"system":<microseconds>,
+//!            "pageFaults":<count>,"read":<bytes>,"written":<bytes>}] | null,
 //!  "events":null}
 //! ```
 //!
-//! Integers of 64 bits are strings (I-JSON); `id` is a number.
+//! An integer of 64 bits is written by PSIO's I-JSON rule, as the C++ node
+//! writes it: a number up to 2^53 - 1, a decimal string beyond ([`I`]). A
+//! reader takes either. `id` is always a number.
 //!
 //! On Linux the C++ node sums `Rss` of `/proc/self/smaps` per mapping:
 //! a mapping inside a range the wasm engine reported is `wasmCode` or
@@ -365,19 +367,33 @@ fn group(is_chain: bool, name: &str) -> &'static str {
     }
 }
 
+/// A 64-bit integer as PSIO's I-JSON writes it: a number up to 2^53 - 1,
+/// a decimal string beyond, where a reader's double would lose digits.
+struct I(u64);
+
+impl std::fmt::Display for I {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.0 <= (1 << 53) - 1 {
+            write!(f, "{}", self.0)
+        } else {
+            write!(f, "\"{}\"", self.0)
+        }
+    }
+}
+
 /// The body of the answer. `timestamp`: microseconds of the monotonic
 /// clock.
 pub fn json(timestamp: u64, memory: Option<&MemStats>, tasks: Option<&[ThreadInfo]>) -> Vec<u8> {
     use std::fmt::Write;
     let mut out = String::new();
-    let _ = write!(out, r#"{{"timestamp":"{timestamp}","memory":"#);
+    let _ = write!(out, r#"{{"timestamp":{},"memory":"#, I(timestamp));
     match memory {
         None => out.push_str("null"),
         Some(m) => {
             out.push_str(r#"{"database":"#);
             match m.database {
                 Some(v) => {
-                    let _ = write!(out, r#""{v}""#);
+                    let _ = write!(out, "{}", I(v));
                 }
                 None => out.push_str("null"),
             }
@@ -385,8 +401,13 @@ pub fn json(timestamp: u64, memory: Option<&MemStats>, tasks: Option<&[ThreadInf
             // escape.
             let _ = write!(
                 out,
-                r#","databaseAttribution":"{}","code":"{}","data":"{}","wasmMemory":"{}","wasmCode":"{}","unclassified":"{}"}}"#,
-                m.database_attribution, m.code, m.data, m.wasm_memory, m.wasm_code, m.unclassified
+                r#","databaseAttribution":"{}","code":{},"data":{},"wasmMemory":{},"wasmCode":{},"unclassified":{}}}"#,
+                m.database_attribution,
+                I(m.code),
+                I(m.data),
+                I(m.wasm_memory),
+                I(m.wasm_code),
+                I(m.unclassified)
             );
         }
     }
@@ -401,8 +422,14 @@ pub fn json(timestamp: u64, memory: Option<&MemStats>, tasks: Option<&[ThreadInf
                 }
                 let _ = write!(
                     out,
-                    r#"{{"id":{},"group":"{}","user":"{}","system":"{}","pageFaults":"{}","read":"{}","written":"{}"}}"#,
-                    t.id, t.group, t.user, t.system, t.page_faults, t.read, t.written
+                    r#"{{"id":{},"group":"{}","user":{},"system":{},"pageFaults":{},"read":{},"written":{}}}"#,
+                    t.id,
+                    t.group,
+                    I(t.user),
+                    I(t.system),
+                    I(t.page_faults),
+                    I(t.read),
+                    I(t.written)
                 );
             }
             out.push(']');
@@ -1117,16 +1144,21 @@ mod tests {
         assert_eq!(
             text,
             concat!(
-                r#"{"timestamp":"10","memory":{"database":"1","databaseAttribution":"file-backed","#,
-                r#""code":"2","data":"3","wasmMemory":"4","wasmCode":"5","unclassified":"6"},"#,
-                r#""tasks":[{"id":7,"group":"http","user":"8","system":"9","pageFaults":"0","read":"0","written":"0"}],"#,
+                r#"{"timestamp":10,"memory":{"database":1,"databaseAttribution":"file-backed","#,
+                r#""code":2,"data":3,"wasmMemory":4,"wasmCode":5,"unclassified":6},"#,
+                r#""tasks":[{"id":7,"group":"http","user":8,"system":9,"pageFaults":0,"read":0,"written":0}],"#,
                 r#""events":null}"#
             )
         );
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(value["tasks"][0]["id"], 7);
         let none = String::from_utf8(json(10, None, None)).unwrap();
-        assert_eq!(none, r#"{"timestamp":"10","memory":null,"tasks":null,"events":null}"#);
+        assert_eq!(none, r#"{"timestamp":10,"memory":null,"tasks":null,"events":null}"#);
+        // The edge of what a double holds, as the C++ node's writer has it.
+        let edge = String::from_utf8(json(9007199254740991, None, None)).unwrap();
+        assert!(edge.starts_with(r#"{"timestamp":9007199254740991,"#), "{edge}");
+        let over = String::from_utf8(json(9007199254740992, None, None)).unwrap();
+        assert!(over.starts_with(r#"{"timestamp":"9007199254740992","#), "{over}");
     }
 
     #[test]
