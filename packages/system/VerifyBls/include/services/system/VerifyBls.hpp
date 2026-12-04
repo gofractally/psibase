@@ -21,9 +21,10 @@ namespace SystemService
    ///
    /// Adding keys up is only sound for keys whose holders have shown that
    /// they hold the private key (otherwise a key can be made up that cancels
-   /// the others out). `verifyPop` checks that proof. Whoever lets a key
-   /// into a set that `verifyAgg` is used on checks it first, once: the
-   /// `producers` service does, when a producer registers its finality key.
+   /// the others out). `verifyPop` checks that proof, which is made for one
+   /// account. Whoever lets a key into a set that `verifyAgg` is used on
+   /// checks it first, once: the `producers` service does, when a producer
+   /// registers its finality key.
    ///
    /// Encodings, all of them the only form accepted:
    /// - A key (a claim's `rawData`): 48 bytes, the compressed point of G1 as
@@ -64,14 +65,34 @@ namespace SystemService
                      std::vector<std::vector<char>> keys,
                      std::vector<char>              proof);
 
-      /// A proof of possession: `proof` is the signature, under
-      /// `possessionTag`, of the 48 bytes of `key` by `key` itself.
-      void verifyPop(std::vector<char> key, std::vector<char> proof);
+      /// A proof of possession, made for one account: `proof` is the
+      /// signature, under `possessionTag`, by `key` itself, of 56 bytes: the
+      /// account's number (8 bytes, least significant first, as an
+      /// AccountNumber is packed) and then the 48 bytes of `key`.
+      ///
+      /// The account is part of what is signed so that the proof serves
+      /// that account only: a proof is public once it has been used, and one
+      /// over the key alone (the IETF scheme's own PopProve) could be
+      /// presented by anybody, for any account.
+      void verifyPop(psibase::AccountNumber account,
+                     std::vector<char>      key,
+                     std::vector<char>      proof);
+
+      /// The bytes a proof of possession signs
+      static std::vector<char> possessionMessage(psibase::AccountNumber  account,
+                                                 const std::vector<char>& key)
+      {
+         std::vector<char> result(sizeof(account.value));
+         for (std::size_t i = 0; i < sizeof(account.value); ++i)
+            result[i] = static_cast<char>(account.value >> (8 * i));
+         result.insert(result.end(), key.begin(), key.end());
+         return result;
+      }
    };
    PSIO_REFLECT(VerifyBls,
                 method(verifySys, transactionHash, claim, proof),
                 method(verifyAgg, hash, keys, proof),
-                method(verifyPop, key, proof))
+                method(verifyPop, account, key, proof))
    PSIBASE_REFLECT_TABLES(VerifyBls)
 
    /// The arguments of `VerifyBls::verifyAgg`, as an action's data
@@ -86,8 +107,9 @@ namespace SystemService
    /// The arguments of `VerifyBls::verifyPop`, as an action's data
    struct VerifyPopArgs
    {
-      std::vector<char> key;
-      std::vector<char> proof;
-      PSIO_REFLECT(VerifyPopArgs, key, proof)
+      psibase::AccountNumber account;
+      std::vector<char>      key;
+      std::vector<char>      proof;
+      PSIO_REFLECT(VerifyPopArgs, account, key, proof)
    };
 }  // namespace SystemService
