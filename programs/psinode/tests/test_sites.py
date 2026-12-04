@@ -3,7 +3,7 @@
 from predicates import *
 from test_psibase import TestPackage, make_package_repository
 import testutil
-from services import Transact
+from services import Transact, Accounts
 import json
 import tempfile
 import unittest
@@ -388,6 +388,42 @@ class TestSites(unittest.TestCase):
             self.assertEqual(reply.text, 'an app page')
             self.assertNotIn('Server-Timing', reply.headers)
 
+        # A signed login is exchanged once, may be signed before its account exists, and may not
+        # expire far ahead (gofractally/psibase#2390)
+        import urllib3
+        from psinode import Transaction, Action
+        import psio
+        def signed_login(account, seconds):
+            tapos = a.get_tapos(timeout=seconds, flags=1)
+            root = urllib3.util.parse_url(a.url).host
+            return a.pack_signed_transaction(Transaction(tapos, actions=[
+                Action(account, 'transact', 'loginSys', rawData=psio.to_pssz((root,), tuple[str]))], claims=[]), [])
+        def present(packed):
+            return transact.post('/login', headers={'Content-Type': 'application/octet-stream', 'Accept': 'application/json'}, data=packed)
+        once = signed_login('alice', 120)
+        with present(once) as reply:
+            self.assertEqual(reply.status_code, 200, reply.text)
+            self.assertIn('access_token', reply.json())
+        with present(once) as reply:
+            self.assertEqual(reply.status_code, 400, reply.text)
+            self.assertIn('already used', reply.text)
+        # another login of the same account is another login
+        with present(signed_login('alice', 121)) as reply:
+            self.assertEqual(reply.status_code, 200, reply.text)
+        with present(signed_login('alice', 3600)) as reply:
+            self.assertEqual(reply.status_code, 400, reply.text)
+            self.assertIn('too far ahead', reply.text)
+        # signed before the account exists: refused without being spent, then good once
+        early = signed_login('carolina1', 300)
+        with present(early) as reply:
+            self.assertEqual(reply.status_code, 404, reply.text)
+        Accounts(a).new_account('carolina1')
+        a.wait(new_block())
+        with present(early) as reply:
+            self.assertEqual(reply.status_code, 200, reply.text)
+        with present(early) as reply:
+            self.assertEqual(reply.status_code, 400, reply.text)
+
         # The older route that sets a host's cookie (gofractally/psibase#2393): only the supervisor's
         # origin, the supervisor's own pages included; never a page of the app's own origin, another
         # app's, another site's, or a request that names no origin
@@ -620,11 +656,68 @@ class TestSites(unittest.TestCase):
             for value in ['abc', 'def', 'ghi']:
                 self.assertNotIn(value, reply.text)
 
+        # Slots of a kind, one per app (gofractally/psibase#2390): the one-time public key (read any
+        # number of times, half an hour), the sealed keys and the signed sign-in (taken once)
+        def slot(method, path, data=None, cookie=None, who=own):
+            headers = dict(who)
+            if cookie is not None:
+                headers['Cookie'] = cookie
+            return a.request(method, '/common/transit/' + path, 'vault', data=data, headers=headers)
+        for kind, age, most in [('otk', 1800, 256), ('keys', 600, 1024), ('login', 300, 1024)]:
+            with slot('PUT', kind + '/tokens2', data='v' * most) as reply:
+                self.assertEqual(reply.status_code, 204, reply.text)
+                cookie = reply.headers['Set-Cookie']
+                self.assertTrue(cookie.startswith('__Host-TRANSIT-%s-tokens2=%s;' % (kind, 'v' * most)), cookie)
+                for part in ['HttpOnly', 'Secure', 'SameSite=Strict', 'Path=/', 'Max-Age=%d' % age]:
+                    self.assertIn(part, cookie)
+            with slot('PUT', kind + '/tokens2', data='v' * (most + 1)) as reply:
+                self.assertEqual(reply.status_code, 400, kind)
+            with slot('POST', kind + '/tokens2/take', cookie='__Host-TRANSIT-%s-tokens2=mine; __Host-TRANSIT-%s-www=theirs' % (kind, kind)) as reply:
+                self.assertEqual((reply.status_code, reply.text), (200, 'mine'))
+                self.assertIn('__Host-TRANSIT-%s-tokens2=;' % kind, reply.headers['Set-Cookie'])
+                self.assertNotIn('www', reply.headers['Set-Cookie'])
+            with slot('POST', kind + '/tokens2/take') as reply:
+                self.assertEqual(reply.status_code, 404)
+            with slot('POST', kind + '/tokens2/peek', cookie='__Host-TRANSIT-%s-tokens2=mine' % kind) as reply:
+                if kind == 'otk':
+                    self.assertEqual((reply.status_code, reply.text), (200, 'mine'))
+                    self.assertNotIn('Set-Cookie', reply.headers)
+                else:
+                    self.assertEqual(reply.status_code, 404, kind)
+                    self.assertNotIn('mine', reply.text)
+            # only this host's own pages
+            for who in [{}, {'Origin': origin('foo')}, {'Origin': origin('supervisor')}, {'Origin': 'http://evil.example'}]:
+                with slot('PUT', kind + '/tokens2', data='v', who=who) as reply:
+                    self.assertEqual(reply.status_code, 403, (kind, who))
+                    self.assertNotIn('Set-Cookie', reply.headers)
+                with slot('POST', kind + '/tokens2/take', cookie='__Host-TRANSIT-%s-tokens2=mine' % kind, who=who) as reply:
+                    self.assertEqual(reply.status_code, 403, (kind, who))
+                    self.assertNotIn('mine', reply.text)
+        # an app is named as a host spells it; a kind is one of the three
+        for bad in ['otk/', 'otk/Tokens', 'otk/a_b', 'otk/' + 'a' * 19, 'other/tokens2', 'otk/a/b', 'key/tokens2']:
+            with slot('PUT', bad, data='v') as reply:
+                self.assertEqual(reply.status_code, 404, bad)
+        with slot('PUT', 'otk/a-b-9', data='v') as reply:
+            self.assertEqual(reply.status_code, 204)
+        # What is in transit on a host at once is bounded: the slots ride on every request to it
+        full = '; '.join('__Host-TRANSIT-keys-app%d=%s' % (n, 'k' * 1000) for n in range(4))
+        with slot('PUT', 'otk/tokens2', data='v' * 200, cookie=full) as reply:
+            self.assertEqual(reply.status_code, 409, reply.text)
+            self.assertNotIn('Set-Cookie', reply.headers)
+        with slot('PUT', 'otk/tokens2', data='v' * 90, cookie=full) as reply:
+            self.assertEqual(reply.status_code, 204, reply.text)
+        # ... and replacing a slot counts what it will hold, not what it held
+        with slot('PUT', 'keys/app0', data='k' * 1024, cookie=full) as reply:
+            self.assertEqual(reply.status_code, 204, reply.text)
+        # other cookies of the host are not in transit and are not counted
+        with slot('PUT', 'otk/tokens2', data='v' * 90, cookie=full + '; __Host-SESSION=' + 's' * 900) as reply:
+            self.assertEqual(reply.status_code, 204, reply.text)
+
         # Signing out leaves nothing of a sign-in in flight on that host
-        with a.post('/common/end-session', 'vault', headers={'Origin': origin('supervisor'), 'Cookie': '__Host-TRANSIT-key=abc; __Host-TRANSIT-chosen=def; __Host-OTHER=ghi'}) as reply:
+        with a.post('/common/end-session', 'vault', headers={'Origin': origin('supervisor'), 'Cookie': '__Host-TRANSIT-key=abc; __Host-TRANSIT-chosen=def; __Host-TRANSIT-otk-tokens2=jkl; __Host-TRANSIT-login-a-b-9=mno; __Host-OTHER=ghi'}) as reply:
             self.assertEqual(reply.status_code, 200, reply.text)
             cleared = reply.headers['Set-Cookie']
-            for name in ['__Host-TRANSIT-key=;', '__Host-TRANSIT-chosen=;', '__Host-SESSION=;']:
+            for name in ['__Host-TRANSIT-key=;', '__Host-TRANSIT-chosen=;', '__Host-TRANSIT-otk-tokens2=;', '__Host-TRANSIT-login-a-b-9=;', '__Host-SESSION=;']:
                 self.assertIn(name, cleared)
             self.assertNotIn('__Host-OTHER', cleared)
 

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <format>
+#include <map>
 #include <psibase/HttpHeaders.hpp>
 #include <psibase/base64.hpp>
 #include <psibase/dispatch.hpp>
@@ -9,8 +10,10 @@
 #include <psio/json_value.hpp>
 #include <psio/to_hex.hpp>
 #include <services/local/XAdmin.hpp>
+#include <services/local/XDb.hpp>
 #include <services/local/XHttp.hpp>
 #include <services/local/XKeys.hpp>
+#include <services/local/XTimer.hpp>
 #include <services/system/Accounts.hpp>
 #include <services/system/AuthSig.hpp>
 #include <services/system/RTransact.hpp>
@@ -53,9 +56,51 @@ namespace
    // refuses them here (MIN_ALLOWED_ACCOUNT_LENGTH in Accounts.cpp).
    constexpr std::size_t minAccountNameLength = 8;
 
+   // The vault's pages are the only ones that finalise a sign-up.
+   constexpr auto vault = AccountNumber{"vault"};
+   // A ticket lives this long after the last step of its sign-up.
+   constexpr auto ticketTtl = std::chrono::minutes(60);
+   // One guest session keeps this many tickets; the oldest goes first.
+   constexpr std::size_t maxTicketsPerGuest = 8;
+   // How long the creation transaction of a finalise stays valid. The node
+   // pushes it itself, at once, so it needs far less than `creationSeconds`.
+   constexpr std::uint32_t finaliseSeconds = 20;
+   // How long a creation is awaited, and so how long a finalise request is
+   // held: the name is held for the ticket that long as well. It leaves ten
+   // seconds after the transaction has expired, so that when the wait ends
+   // without an account there will be none from that transaction.
+   constexpr auto finaliseAwait = std::chrono::seconds(30);
+   // Held finalise requests are looked at this often.
+   constexpr auto finalisePollInterval = std::chrono::milliseconds(500);
+   // The most finalise requests held at once. One more is answered
+   // `not-confirmed` at once; its ticket lives on and can ask again.
+   constexpr std::size_t maxHeldFinalise = 64;
+   // A ticket, a name and two public keys as hex are well under this.
+   constexpr std::size_t maxFinaliseBody = 4096;
+   // What a new account is given on a network that funds its new accounts
+   // (WELCOME_BALANCE in packages/user/Genesis): with less than this left,
+   // the creation is certain to fail, and is not tried.
+   constexpr std::uint64_t welcomeBalance = 100 * 10000;
+
    TimePointUSec wallNow()
    {
       return std::chrono::time_point_cast<MicroSeconds>(std::chrono::system_clock::now());
+   }
+
+   MonotonicTimePointUSec monotonicNow()
+   {
+      return std::chrono::time_point_cast<MicroSeconds>(std::chrono::steady_clock::now());
+   }
+
+   // Whether this node has a chain. Without one there are no accounts to
+   // ask the chain's services about.
+   bool chainIsBooted()
+   {
+      auto mode   = KvMode::read;
+      auto prefix = std::span<const char>();
+      auto native = Native::Tables{to<XDb>().open(DbId::native, prefix, mode), mode};
+      auto row    = native.open<StatusTable>().get({});
+      return row && row->head;
    }
 
    // Lowercase, to match what browsers and RTransact's guest ids use.
@@ -894,8 +939,11 @@ namespace
       PSIO_REFLECT(CreateReply, transaction, valid_seconds)
    };
 
-   // Why a name cannot be used, or nothing if it can.
-   std::optional<std::string> nameProblem(std::string_view text)
+   constexpr auto nameTaken = "That name is taken.";
+
+   // Why text cannot be the name of a new account whoever has which
+   // accounts, or nothing if it can.
+   std::optional<std::string> nameShapeProblem(std::string_view text)
    {
       if (text.size() < minAccountNameLength)
          return "Names need at least " + std::to_string(minAccountNameLength) + " characters.";
@@ -905,8 +953,16 @@ namespace
          return "That name doesn't fit. Try a shorter one, or fewer digits and hyphens.";
       if (text.ends_with('-') || text.starts_with("x-") || name.subaccount())
          return "That is not a valid account name.";
-      if (to<Accounts>().getAccount(name))
-         return "That name is taken.";
+      return std::nullopt;
+   }
+
+   // Why a name cannot be used, or nothing if it can.
+   std::optional<std::string> nameProblem(std::string_view text)
+   {
+      if (auto problem = nameShapeProblem(text))
+         return problem;
+      if (to<Accounts>().getAccount(AccountNumber{text}))
+         return nameTaken;
       return std::nullopt;
    }
 
@@ -937,14 +993,26 @@ namespace
       return json(req, NameReply{!problem, problem.value_or(""), taken});
    }
 
+   // A quantity of the network's token, in its smallest unit, as the chain
+   // service below returns it
+   struct GenesisQuantity
+   {
+      std::uint64_t value = 0;
+      PSIO_REFLECT(GenesisQuantity, value)
+   };
+
    // The chain service that funds new accounts, as much of it as is called here
    // (packages/user/Genesis).
    struct Genesis : psibase::Service
    {
       static constexpr auto service = AccountNumber{"genesis"};
-      void                  welcome(AccountNumber account);
-      bool                  is_sponsor(AccountNumber account);
-      PSIO_REFLECT(Genesis, method(welcome, account), method(is_sponsor, account))
+      void            welcome(AccountNumber account);
+      bool            is_sponsor(AccountNumber account);
+      GenesisQuantity get_remaining();
+      PSIO_REFLECT(Genesis,
+                   method(welcome, account),
+                   method(is_sponsor, account),
+                   method(get_remaining))
    };
 
    // Whether the chain has that service and it lets this sponsor fund the
@@ -953,6 +1021,33 @@ namespace
    {
       return to<Accounts>().getAccount(Genesis::service).has_value() &&
              to<Genesis>().is_sponsor(sponsor);
+   }
+
+   // The actions of the transaction that creates `name` for `sponsor`.
+   std::vector<Action> creationActions(AccountNumber           sponsor,
+                                       AccountNumber           name,
+                                       const AuthSig::KeySpec& owner,
+                                       const AuthSig::KeySpec& active,
+                                       bool                    funded)
+   {
+      Action create{.sender  = sponsor,
+                    .service = AuthSig::AuthSig::service,
+                    .method  = MethodNumber{"newAccount"},
+                    // The sponsor, as the sender, becomes the account's
+                    // recovery partner.
+                    .rawData = psio::to_pssz(std::tuple{name, owner, active})};
+      std::vector<Action> actions{std::move(create)};
+      // On a network that funds its new accounts (gofractally/psibase#2331), the
+      // sponsor has the account funded in the transaction that creates it: PSI
+      // in its balance and fuel, so that it can act from the start. If the funds
+      // for new accounts are used up, that action fails, and the account is not
+      // created.
+      if (funded)
+         actions.push_back(Action{.sender  = sponsor,
+                                  .service = Genesis::service,
+                                  .method  = MethodNumber{"welcome"},
+                                  .rawData = psio::to_pssz(std::tuple{name})});
+      return actions;
    }
 
    HttpReply serveCreate(const HttpRequest& req, const SessionInfo& session)
@@ -993,25 +1088,637 @@ namespace
          XSignup{}.open<SignupLinkTable>().put(link);
       }
 
-      Action create{.sender  = config.sponsor,
-                    .service = AuthSig::AuthSig::service,
-                    .method  = MethodNumber{"newAccount"},
-                    // The sponsor, as the sender, becomes the account's
-                    // recovery partner.
-                    .rawData = psio::to_pssz(std::tuple{name, *owner, *active})};
-      std::vector<Action> actions{std::move(create)};
-      // On a network that funds its new accounts (gofractally/psibase#2331), the
-      // sponsor has the account funded in the transaction that creates it: PSI
-      // in its balance and fuel, so that it can act from the start. If the funds
-      // for new accounts are used up, that action fails, and the account is not
-      // created.
-      if (fundsNewAccounts(config.sponsor))
-         actions.push_back(Action{.sender  = config.sponsor,
-                                  .service = Genesis::service,
-                                  .method  = MethodNumber{"welcome"},
-                                  .rawData = psio::to_pssz(std::tuple{name})});
-      auto trx = to<XKeys>().signTxFor(std::move(actions), creationSeconds);
+      auto trx = to<XKeys>().signTxFor(
+          creationActions(config.sponsor, name, *owner, *active, fundsNewAccounts(config.sponsor)),
+          creationSeconds);
       return json(req, CreateReply{psio::to_pssz(trx), creationSeconds});
+   }
+
+   // ------------------------------------------------------------- tickets
+
+   std::string newTicketId()
+   {
+      char bytes[32];
+      raw::getRandom(bytes, sizeof(bytes));
+      return toBase64Url(std::string_view{bytes, sizeof(bytes)});
+   }
+
+   // 32 bytes as base64url without padding
+   bool validTicketId(std::string_view text)
+   {
+      return text.size() == 43 && std::ranges::all_of(text, [](unsigned char c) {
+                return std::isalnum(c) || c == '-' || c == '_';
+             });
+   }
+
+   // Makes the ticket of a new sign-up. With `link` the provider step is
+   // already complete (the guest of the present flow, after /oauth/finish).
+   // Without it the ticket is `started`: it is verified when `guest` gets a
+   // link (see finaliseTicket), or when a later step sets its `provider` and
+   // `subject`.
+   SignupTicket issueTicket(const std::optional<SignupLink>& link, std::string_view guest)
+   {
+      auto         now = wallNow();
+      SignupTicket ticket{.ticket  = newTicketId(),
+                          .guest   = std::string{guest},
+                          .expires = now + ticketTtl};
+      if (link)
+      {
+         ticket.provider = link->provider;
+         ticket.subject  = link->subject;
+         ticket.state    = SignupTicket::verified;
+      }
+      PSIBASE_SUBJECTIVE_TX
+      {
+         auto table = XSignup{}.open<SignupTicketTable>();
+         // An expired ticket is kept for a while, so that its holder is told
+         // that it expired and not that it never was.
+         std::vector<SignupTicket> gone;
+         for (auto row : table.getIndex<1>())
+         {
+            if (row.expires + ticketTtl > now)
+               break;
+            gone.push_back(std::move(row));
+         }
+         for (const auto& row : gone)
+            table.remove(row);
+         if (!guest.empty())
+         {
+            std::vector<SignupTicket> mine;
+            for (auto row : table.getIndex<2>().subindex(std::string{guest}))
+               mine.push_back(std::move(row));
+            while (mine.size() >= maxTicketsPerGuest)
+            {
+               // The one that expires first, of those not awaiting a creation
+               auto oldest = mine.end();
+               for (auto pos = mine.begin(); pos != mine.end(); ++pos)
+                  if (pos->state != SignupTicket::submitted &&
+                      (oldest == mine.end() || pos->expires < oldest->expires))
+                     oldest = pos;
+               if (oldest == mine.end())
+                  break;
+               table.remove(*oldest);
+               mine.erase(oldest);
+            }
+         }
+         table.put(ticket);
+      }
+      return ticket;
+   }
+
+   std::optional<SignupTicket> readTicket(std::string_view id)
+   {
+      std::optional<SignupTicket> result;
+      PSIBASE_SUBJECTIVE_TX
+      {
+         result = XSignup{}.open<SignupTicketTable>().get(std::string{id});
+      }
+      return result;
+   }
+
+   // A step was taken with the ticket: it lives for another `ticketTtl`.
+   void touchTicket(SignupTicket& row)
+   {
+      auto expires = wallNow() + ticketTtl;
+      PSIBASE_SUBJECTIVE_TX
+      {
+         auto table = XSignup{}.open<SignupTicketTable>();
+         if (auto current = table.get(row.ticket))
+         {
+            current->expires = expires;
+            table.put(*current);
+         }
+      }
+      row.expires = expires;
+   }
+
+   // Stores what was noticed about a submitted creation (that it landed, or
+   // that it was given up), unless the ticket has moved on meanwhile.
+   void storeOutcome(const SignupTicket& row)
+   {
+      PSIBASE_SUBJECTIVE_TX
+      {
+         auto table   = XSignup{}.open<SignupTicketTable>();
+         auto current = table.get(row.ticket);
+         if (current && current->state == SignupTicket::submitted &&
+             current->deadline == row.deadline)
+         {
+            auto next    = row;
+            next.expires = current->expires;
+            table.put(next);
+         }
+      }
+   }
+
+   // The provider step of a ticket is complete: it belongs to `link`.
+   void bindTicket(SignupTicket& row, const SignupLink& link)
+   {
+      row.provider = link.provider;
+      row.subject  = link.subject;
+      if (row.state == SignupTicket::started)
+         row.state = SignupTicket::verified;
+      PSIBASE_SUBJECTIVE_TX
+      {
+         auto table = XSignup{}.open<SignupTicketTable>();
+         if (auto current = table.get(row.ticket); current && current->provider.empty())
+         {
+            current->provider = row.provider;
+            current->subject  = row.subject;
+            if (current->state == SignupTicket::started)
+               current->state = SignupTicket::verified;
+            table.put(*current);
+         }
+      }
+   }
+
+   // The lines of a finalise answer
+   struct CreatedLine
+   {
+      bool          created = true;
+      AccountNumber account;
+      PSIO_REFLECT(CreatedLine, created, account)
+   };
+   struct ErrorLine
+   {
+      std::string error;
+      std::string code;
+      PSIO_REFLECT(ErrorLine, attr(error, utf8), attr(code, utf8))
+   };
+   struct StatusLine
+   {
+      std::string status;
+      PSIO_REFLECT(StatusLine, attr(status, utf8))
+   };
+
+   template <typename T>
+   std::vector<char> lineOf(const T& value)
+   {
+      std::vector<char> line;
+      psio::to_ijson(value, line);
+      line.push_back('\n');
+      return line;
+   }
+
+   std::vector<char> errorLine(std::string_view code, std::string_view text)
+   {
+      return lineOf(ErrorLine{std::string{text}, std::string{code}});
+   }
+
+   constexpr auto notConfirmed = "The account is not confirmed yet. Ask again in a moment.";
+
+   // An error line with the usual words for its code
+   std::vector<char> errorLine(std::string_view code)
+   {
+      std::string_view text = notConfirmed;
+      if (code == "ticket-unknown")
+         text = "This sign-up is not known here. Start again.";
+      else if (code == "ticket-expired")
+         text = "This sign-up has expired. Start again.";
+      else if (code == "not-verified")
+         text = "Sign in with a provider before creating an account.";
+      else if (code == "closed")
+         text = "This node is not creating accounts.";
+      else if (code == "no-funds")
+         text = "The funds for new accounts are used up.";
+      else if (code == "name-taken")
+         text = nameTaken;
+      return errorLine(code, text);
+   }
+
+   // Where a ticket's sign-up stands
+   struct Standing
+   {
+      enum Kind
+      {
+         created,  // the account exists; `line` says so
+         pending,  // a creation was handed in and is awaited
+         failed,   // the last attempt ended with the error in `line`
+         idle,     // no account has been asked for
+      };
+      Kind              kind = idle;
+      std::vector<char> line;
+   };
+
+   // Where `row`'s sign-up stands now. Notices that a submitted creation has
+   // landed (the account exists with the owner key it was asked for with) or
+   // that the wait for it is over, and stores that.
+   Standing standingOf(SignupTicket& row)
+   {
+      if (row.state == SignupTicket::submitted)
+      {
+         if (row.name && hasOwnerKey(*row.name, row.owner_key))
+         {
+            row.state = SignupTicket::created;
+            storeOutcome(row);
+         }
+         else if (row.deadline <= wallNow())
+         {
+            row.state = SignupTicket::failed;
+            row.error = notConfirmed;
+            row.code  = "not-confirmed";
+            storeOutcome(row);
+         }
+         else
+            return Standing{Standing::pending, {}};
+      }
+      if (row.state == SignupTicket::created && row.name)
+         return Standing{Standing::created, lineOf(CreatedLine{true, *row.name})};
+      if (row.state == SignupTicket::failed)
+         return Standing{Standing::failed, errorLine(row.code, row.error)};
+      return Standing{Standing::idle, {}};
+   }
+
+   struct FinaliseRequest
+   {
+      std::string                ticket;
+      // The three come together, or not at all: without them the request
+      // asks where the sign-up stands.
+      std::optional<std::string> name;
+      std::optional<KeyInput>    owner;
+      std::optional<KeyInput>    active;
+      PSIO_REFLECT(FinaliseRequest, attr(ticket, utf8), attr(name, utf8), owner, active)
+   };
+
+   // What a finalise request is answered with
+   struct FinaliseOutcome
+   {
+      // The request waits for the account (see holdFinalise)
+      bool hold = false;
+      // This request handed a creation transaction to the node
+      bool submitted = false;
+      // The last line of the answer, when the request does not wait
+      std::vector<char> line;
+   };
+
+   // An attempt that ended before anything was handed in. The error is
+   // kept, so that asking again is answered with it.
+   FinaliseOutcome refuse(SignupTicket& row, std::string_view code, std::string_view text)
+   {
+      if (row.state == SignupTicket::verified || row.state == SignupTicket::failed)
+      {
+         row.state = SignupTicket::failed;
+         row.error = std::string{text};
+         row.code  = std::string{code};
+         PSIBASE_SUBJECTIVE_TX
+         {
+            auto table   = XSignup{}.open<SignupTicketTable>();
+            auto current = table.get(row.ticket);
+            if (current && (current->state == SignupTicket::verified ||
+                            current->state == SignupTicket::failed))
+            {
+               current->state = SignupTicket::failed;
+               current->error = row.error;
+               current->code  = row.code;
+               table.put(*current);
+            }
+         }
+      }
+      return FinaliseOutcome{.line = errorLine(code, text)};
+   }
+
+   // The work of POST /finalise, once the request is known to be the
+   // vault's and well formed. `owner` and `active` are the keys of `body`
+   // as auth-sig takes them, set when `body` has them.
+   FinaliseOutcome finaliseTicket(const FinaliseRequest&                 body,
+                                  const std::optional<AuthSig::KeySpec>& owner,
+                                  const std::optional<AuthSig::KeySpec>& active)
+   {
+      auto answer = [](std::vector<char> line) { return FinaliseOutcome{.line = std::move(line)}; };
+      if (!validTicketId(body.ticket))
+         return answer(errorLine("ticket-unknown"));
+      // Before a chain there are no accounts and no sponsor.
+      if (!chainIsBooted())
+         return answer(errorLine("closed"));
+      auto found = readTicket(body.ticket);
+      if (!found)
+         return answer(errorLine("ticket-unknown"));
+      auto row = std::move(*found);
+      if (row.expires <= wallNow())
+         return answer(errorLine("ticket-expired"));
+      touchTicket(row);
+
+      // A creation that is in progress or done is what this ticket has:
+      // whatever name and keys this request brings, it is answered with
+      // that one's state, and nothing more is signed.
+      auto standing = standingOf(row);
+      if (standing.kind == Standing::created)
+         return answer(std::move(standing.line));
+      if (standing.kind == Standing::pending)
+         return FinaliseOutcome{.hold = true};
+
+      // A ticket made before the provider step takes the link of the guest
+      // session that made it, once that guest has one.
+      if (row.provider.empty() && !row.guest.empty())
+         if (auto link = linkOfGuest(row.guest))
+            bindTicket(row, *link);
+
+      if (!body.name || !owner || !active)
+      {
+         if (standing.kind == Standing::failed)
+            return answer(std::move(standing.line));
+         if (row.provider.empty())
+            return answer(errorLine("not-verified"));
+         return answer(
+             errorLine("not-confirmed", "No account has been asked for with this ticket yet."));
+      }
+
+      auto config = readConfig();
+      if (!config.open || !sponsorReady(config))
+         return answer(errorLine("closed"));
+
+      // The provider identity the ticket belongs to
+      if (row.provider.empty())
+         return answer(errorLine("not-verified"));
+      std::optional<SignupLink> link;
+      PSIBASE_SUBJECTIVE_TX
+      {
+         link = XSignup{}.open<SignupLinkTable>().get(std::tuple{row.provider, row.subject});
+      }
+      if (!link)
+         return answer(errorLine("not-verified"));
+      // One provider identity, one account: as /create.
+      auto settled = settle(std::move(*link));
+      if (settled.account)
+         return answer(errorLine("not-verified",
+                                 "This sign-in has already been used to create the account " +
+                                     settled.account->str() + "."));
+
+      if (auto problem = nameShapeProblem(*body.name))
+         return refuse(row, "name-invalid", *problem);
+      AccountNumber name{*body.name};
+      if (to<Accounts>().getAccount(name))
+         return refuse(row, "name-taken", nameTaken);
+      if (settled.pending && *settled.pending != name)
+         return answer(errorLine("not-confirmed", "Still finishing " + settled.pending->str() +
+                                                      ". Try again in a moment."));
+      bool funded = fundsNewAccounts(config.sponsor);
+      if (funded && to<Genesis>().get_remaining().value < welcomeBalance)
+         return refuse(row, "no-funds", "The funds for new accounts are used up.");
+
+      // Hold the name for this ticket before signing, in one step with the
+      // look at the ticket: of two requests that come together one signs,
+      // and the other waits for what that one started.
+      auto deadline = wallNow() + finaliseAwait;
+      bool won      = false;
+      PSIBASE_SUBJECTIVE_TX
+      {
+         won          = false;
+         auto tickets = XSignup{}.open<SignupTicketTable>();
+         auto links   = XSignup{}.open<SignupLinkTable>();
+         auto current = tickets.get(row.ticket);
+         auto held    = links.get(std::tuple{row.provider, row.subject});
+         if (!current || current->state == SignupTicket::submitted ||
+             current->state == SignupTicket::created || !held || held->account ||
+             (held->pending && *held->pending != name))
+            continue;
+         held->pending       = name;
+         held->pending_key   = owner->key.data;
+         held->pending_until = deadline;
+         links.put(*held);
+         row.state     = SignupTicket::submitted;
+         row.name      = name;
+         row.owner_key = owner->key.data;
+         row.deadline  = deadline;
+         row.error.clear();
+         row.code.clear();
+         row.expires = current->expires;
+         tickets.put(row);
+         won = true;
+      }
+      if (!won)
+         return finaliseTicket(FinaliseRequest{.ticket = body.ticket}, std::nullopt, std::nullopt);
+
+      auto trx = to<XKeys>().signTxFor(
+          creationActions(config.sponsor, name, *owner, *active, funded), finaliseSeconds);
+      // The node takes it from here, as it takes a pushed transaction.
+      to<RTransact>().submit(trx);
+      return FinaliseOutcome{.hold = true, .submitted = true};
+   }
+
+   // The origin of the vault's pages if `req` names it as its Origin:
+   // https, or http on a localhost name; the host `vault.<root>`; the port
+   // the request came on. Nothing for any other Origin, or none.
+   std::optional<std::string> vaultOrigin(const HttpRequest& req)
+   {
+      auto header = req.getHeader("origin");
+      if (!header)
+         return std::nullopt;
+      std::string_view origin = *header;
+      std::string_view rest;
+      bool             plain = false;
+      if (origin.starts_with("https://"))
+         rest = origin.substr(8);
+      else if (origin.starts_with("http://"))
+      {
+         rest  = origin.substr(7);
+         plain = true;
+      }
+      else
+         return std::nullopt;
+      auto root = to<XHttp>().rootHost(req.host);
+      if (root.empty())
+         return std::nullopt;
+      auto host = vault.str() + "." + root;
+      if (plain && !host.ends_with(".localhost"))
+         return std::nullopt;
+      host += hostHeaderPortSuffix(req);
+      if (rest != host)
+         return std::nullopt;
+      return std::string{origin};
+   }
+
+   std::vector<HttpHeader> finaliseHeaders(std::string_view origin)
+   {
+      return {{"Access-Control-Allow-Origin", std::string{origin}},
+              {"Cache-Control", "no-store"},
+              {"Vary", "Origin"}};
+   }
+
+   HttpReply finaliseReply(std::string_view origin, std::vector<char> lines)
+   {
+      return HttpReply{.contentType = "application/x-ndjson",
+                       .body        = std::move(lines),
+                       .headers     = finaliseHeaders(origin)};
+   }
+
+   // Keeps the request on `socket` waiting for `ticket`'s account. Returns
+   // false, and keeps nothing, when as many requests wait as may.
+   //
+   // What a waiting request costs is its row here and its socket. A client
+   // that goes away costs no more than one that stays: its row is dropped
+   // and its socket answered (to nobody) when its time is up, like any
+   // other. The node's idle timeout (http-timeout) does not cut a waiting
+   // request off: it applies to a connection with nothing in progress.
+   bool holdFinalise(std::int32_t socket, const std::string& ticket, const std::string& origin)
+   {
+      bool held = false;
+      auto now  = monotonicNow();
+      PSIBASE_SUBJECTIVE_TX
+      {
+         held              = false;
+         auto        table = XSignup{}.open<SignupFinaliseWaitTable>();
+         std::size_t count = 0;
+         for (auto row : table.getIndex<0>())
+            if (++count >= maxHeldFinalise)
+               break;
+         if (count >= maxHeldFinalise)
+            continue;
+         table.put(SignupFinaliseWait{.client   = socket,
+                                      .ticket   = ticket,
+                                      .origin   = origin,
+                                      .deadline = now + finaliseAwait});
+         to<XHttp>().autoClose(socket, false);
+         // The looks at the waiting requests are all arranged here, one
+         // every `finalisePollInterval` until just after this request's
+         // time is up: a timer's callback cannot set the next timer (x-timer
+         // is not entered again while it runs one). The looks serve every
+         // waiting request, so only those past the last one arranged are
+         // added: at most 61 for a request, and none for one that comes
+         // right after another.
+         auto pollTable = XSignup{}.open<SignupFinalisePollTable>();
+         auto poll      = pollTable.get({}).value_or(SignupFinalisePoll{});
+         auto last      = now + finaliseAwait + finalisePollInterval;
+         auto next      = std::max(poll.until, now) + finalisePollInterval;
+         for (; next <= last; next += finalisePollInterval)
+         {
+            to<XTimer>().runAt(next, MethodNumber{"onPoll"});
+            poll.until = next;
+         }
+         pollTable.put(poll);
+         held = true;
+      }
+      return held;
+   }
+
+   // Answers a waiting request, if it still waits.
+   void answerHeld(const SignupFinaliseWait& waiting, const std::vector<char>& last)
+   {
+      // The row goes first, in a step of its own: whatever happens to the
+      // reply, the request is not looked at again.
+      bool mine = false;
+      PSIBASE_SUBJECTIVE_TX
+      {
+         mine       = false;
+         auto table = XSignup{}.open<SignupFinaliseWaitTable>();
+         if (auto row = table.get(waiting.client); row && row->ticket == waiting.ticket)
+         {
+            table.remove(*row);
+            mine = true;
+         }
+      }
+      if (!mine)
+         return;
+      // A request waits only for a creation that was handed in.
+      auto lines = lineOf(StatusLine{"submitted"});
+      lines.insert(lines.end(), last.begin(), last.end());
+      auto reply = finaliseReply(waiting.origin, std::move(lines));
+      PSIBASE_SUBJECTIVE_TX
+      {
+         to<XHttp>().autoClose(waiting.client, true);
+         to<XHttp>().sendReply(waiting.client, reply);
+      }
+   }
+
+   // Looks at every waiting finalise request, and answers the ones whose
+   // account exists, whose creation was given up, or whose time is up.
+   void pollFinalise()
+   {
+      std::vector<SignupFinaliseWait> waiting;
+      auto                            now = monotonicNow();
+      // The looks were all arranged when the requests were taken
+      // (holdFinalise), so one that fails does not end the looking.
+      PSIBASE_SUBJECTIVE_TX
+      {
+         waiting.clear();
+         for (auto row : XSignup{}.open<SignupFinaliseWaitTable>().getIndex<0>())
+            waiting.push_back(std::move(row));
+      }
+      std::map<std::string, Standing> standings;
+      for (const auto& request : waiting)
+      {
+         auto pos = standings.find(request.ticket);
+         if (pos == standings.end())
+         {
+            Standing standing{Standing::failed, errorLine("ticket-unknown")};
+            if (auto row = readTicket(request.ticket))
+               standing = standingOf(*row);
+            pos = standings.emplace(request.ticket, std::move(standing)).first;
+         }
+         const auto& standing = pos->second;
+         if (standing.kind == Standing::created || standing.kind == Standing::failed)
+            answerHeld(request, standing.line);
+         else if (standing.kind == Standing::idle || request.deadline <= now)
+            answerHeld(request, errorLine("not-confirmed"));
+      }
+   }
+
+   struct TicketReply
+   {
+      std::string ticket;
+      PSIO_REFLECT(TicketReply, attr(ticket, utf8))
+   };
+
+   // POST /ticket: a ticket for the calling guest's sign-up.
+   HttpReply serveTicket(const HttpRequest& req, const SessionInfo& session)
+   {
+      return json(req, TicketReply{issueTicket(linkOfGuest(session.guest), session.guest).ticket});
+   }
+
+   // POST /finalise, and its preflight
+   std::optional<HttpReply> serveFinalise(const HttpRequest& req, std::int32_t socket)
+   {
+      auto origin = vaultOrigin(req);
+      if (!origin)
+         return failNoCors(HttpStatus::forbidden, "Only the vault's pages finalise a sign-up.");
+      if (req.method == "OPTIONS")
+         return HttpReply{.headers = {{"Access-Control-Allow-Origin", *origin},
+                                      {"Access-Control-Allow-Methods", "POST"},
+                                      {"Access-Control-Allow-Headers", "content-type"},
+                                      {"Vary", "Origin"}}};
+      if (req.method != "POST")
+      {
+         auto reply    = HttpReply::methodNotAllowed(req);
+         reply.headers = finaliseHeaders(*origin);
+         return reply;
+      }
+      auto bad = [&](std::string_view message)
+      {
+         auto reply    = failNoCors(HttpStatus::badRequest, message);
+         reply.headers = finaliseHeaders(*origin);
+         return reply;
+      };
+      if (req.contentType != "application/json")
+         return bad("Content-Type must be application/json");
+      if (req.body.size() > maxFinaliseBody)
+         return bad("That is too long to be a finalise request.");
+      FinaliseRequest body;
+      if (!psio::decode_json_checked(psio::ijson{}, std::span<const char>{req.body}, body).ok())
+         return bad("Malformed request.");
+      bool some = body.name || body.owner || body.active;
+      bool all  = body.name && body.owner && body.active;
+      if (some && !all)
+         return bad("A name, an owner key and an active key come together.");
+      std::optional<AuthSig::KeySpec> owner, active;
+      if (all)
+      {
+         owner  = body.owner->spec();
+         active = body.active->spec();
+         if (!owner || !active)
+            return bad("Unsupported public key.");
+      }
+
+      auto              outcome = finaliseTicket(body, owner, active);
+      std::vector<char> lines;
+      if (outcome.submitted)
+         lines = lineOf(StatusLine{"submitted"});
+      if (outcome.hold)
+      {
+         if (holdFinalise(socket, body.ticket, *origin))
+            return std::nullopt;
+         outcome.line = errorLine("not-confirmed");
+      }
+      lines.insert(lines.end(), outcome.line.begin(), outcome.line.end());
+      return finaliseReply(*origin, std::move(lines));
    }
 
    // ------------------------------------------------------- account lists
@@ -1356,6 +2063,9 @@ auto XSignup::serveSys(HttpRequest request, std::optional<std::int32_t> socket)
       return reply;
 
    auto target = request.path();
+   // The vault's pages only, and no session: the ticket is the credential.
+   if (target == "/finalise")
+      return serveFinalise(request, *socket);
    if (request.method == "OPTIONS")
       return HttpReply{.headers = cors(request)};
 
@@ -1389,7 +2099,7 @@ auto XSignup::serveSys(HttpRequest request, std::optional<std::int32_t> socket)
    }
 
    if (target == "/oauth/start" || target == "/oauth/finish" || target == "/create" ||
-       target.starts_with("/partner/"))
+       target == "/ticket" || target.starts_with("/partner/"))
    {
       if (request.method != "POST")
          return HttpReply::methodNotAllowed(request);
@@ -1404,6 +2114,8 @@ auto XSignup::serveSys(HttpRequest request, std::optional<std::int32_t> socket)
          return serveFinish(request, socket, session);
       if (target == "/create")
          return serveCreate(request, session);
+      if (target == "/ticket")
+         return serveTicket(request, session);
       auto what = std::string_view{target}.substr(9);
       if (what == "confirm" || what == "reject" || what == "end-pause" || what == "unfreeze")
          return servePartner(request, session, what);
@@ -1481,6 +2193,12 @@ void XSignup::onError(std::int32_t socket, std::optional<HttpReply> reply)
    auto pending = takePending(socket);
    replyToBrowser(pending, failNoCors(HttpStatus::badGateway,
                                       "Could not reach the sign-in provider."));
+}
+
+void XSignup::onPoll(std::uint64_t)
+{
+   check(getSender() == XTimer::service, "Wrong sender");
+   pollFinalise();
 }
 
 PSIBASE_DISPATCH(XSignup)

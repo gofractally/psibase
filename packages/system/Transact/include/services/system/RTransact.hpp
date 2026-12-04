@@ -271,6 +271,20 @@ namespace SystemService
    };
    PSIO_REFLECT(IssuedLogin, attr(token, utf8), attr(id, utf8), exp)
 
+   /// A signed login that has been exchanged for a token
+   /// (gofractally/psibase#2390): it is good once. Nothing in what is
+   /// signed tells one use from the next, so until it expires whoever held
+   /// a copy could have exchanged it again. Kept until the login expires.
+   struct SpentLoginRow
+   {
+      // sha256 of the packed login transaction
+      psibase::Checksum256 id;
+      std::int64_t         exp;
+   };
+   PSIO_REFLECT(SpentLoginRow, id, exp)
+   using SpentLoginTable = psibase::Table<SpentLoginRow, &SpentLoginRow::id>;
+   PSIO_REFLECT_TYPENAME(SpentLoginTable)
+
    struct LoginReply
    {
       std::string access_token;
@@ -392,10 +406,12 @@ namespace SystemService
                                                                 ReverifySignaturesTable,
                                                                 SpeculativeTransactionTable,
                                                                 TxStatsTable,
-                                                                // Last: a table's place in
-                                                                // this list is its number
-                                                                // in a node's database.
-                                                                RetiredTokenTable>;
+                                                                // New tables go last: a
+                                                                // table's place in this
+                                                                // list is its number in a
+                                                                // node's database.
+                                                                RetiredTokenTable,
+                                                                SpentLoginTable>;
       using Session                 = psibase::SessionTables<TraceClientTable,
                                                              HeldTransactionTable,
                                                              HeldDataTable,
@@ -413,6 +429,19 @@ namespace SystemService
       // for a later block (push_transaction?after=N) is handed on when it
       // is released and not before: `after` does not travel between nodes.
       void recv(psio::pssz_view<psibase::SignedTransaction> transaction);
+      // Takes a transaction from this node's own sign-up service (x-signup),
+      // which had the node's sponsor key sign it, and handles it as recv
+      // handles one from another node: it is validated, verified, run and
+      // queued like any pushed transaction, and nobody waits for its trace.
+      //
+      // Only x-signup may call this. A transaction otherwise enters through
+      // push_transaction, where the request is identified, bounded and
+      // billed by the HTTP service; a method open to any service would let
+      // code running on chain feed the queue from inside a transaction,
+      // around all of that. x-signup is node-local code that the operator
+      // installed, it is reached only through its own HTTP routes, and no
+      // chain account can have its name (accounts refuses the `x-` prefix).
+      void submit(psio::pssz_view<psibase::SignedTransaction> transaction);
       // The head has changed, or a held transaction's time is up (x-timer)
       void onHeld(std::uint64_t timer);
       // Puts a held transaction through what a pushed one goes through
@@ -483,7 +512,8 @@ namespace SystemService
                 method(getUser, request),
                 method(getSession, request),
                 method(retireToken, request),
-                method(newAnonToken, rootHost))
+                method(newAnonToken, rootHost),
+                method(submit, transaction))
    PSIBASE_REFLECT_TABLES(RTransact,
                           RTransact::Subjective,
                           RTransact::Session,
