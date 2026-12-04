@@ -965,6 +965,21 @@ namespace SystemService
       appliedSenders.clear();
    }
 
+   // Asks the event indexer for the merkle root of the events and writes it
+   // into the status row. On its own and not inlined, for the same reason as
+   // announceApplied: the status row is large (it holds up to four consensus
+   // records), a copy of it and the optional it comes in are two of them, and
+   // in processTransactionImpl's frame they would be on the stack under
+   // everything that function calls, the check of authority among it.
+   [[gnu::noinline]] static void saveEventMerkleRoot(AccountNumber indexer)
+   {
+      auto mroot       = to<EventIndexerInterface>(indexer).saveMerkle();
+      auto statusTable = Native::tables().open<StatusTable>();
+      auto status      = statusTable.get({}).value();
+      status.current.eventMerkleRoot = mroot;
+      statusTable.put(status);
+   }
+
    static ActionResults processTransactionImpl(
        psio::pssz_view<psio::shared_pssz<psibase::Transaction>> arg,
        bool                                                          speculative)
@@ -1088,11 +1103,7 @@ namespace SystemService
          //
          // Therefore, we do one more event indexer sync, which will only index the new events (and uses
          // cached service schemas so isn't as expensive).
-         auto mroot       = to<EventIndexerInterface>(eventIndexer->service).saveMerkle();
-         auto statusTable = Native::tables().open<StatusTable>();
-         auto status      = statusTable.get({}).value();
-         status.current.eventMerkleRoot = mroot;
-         statusTable.put(status);
+         saveEventMerkleRoot(eventIndexer->service);
       }
 
       trxData = std::span<const char>{};
