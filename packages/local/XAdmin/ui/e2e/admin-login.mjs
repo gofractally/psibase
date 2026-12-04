@@ -678,7 +678,8 @@ await step("an admin by other means, with a passkey enrolled: the sign-in screen
     const s = await shown(a);
     same(s.screen, "sign-in", "what is shown");
     const state = last(a, "/admin-login/state");
-    same([state.answer.enrolled, state.answer.signedIn, state.answer.authorized], [true, false, true], "the state");
+    // (The node itself no longer takes a loopback visitor for an admin once a passkey is in use: only the unix socket is one.)
+    same([state.answer.enrolled, state.answer.signedIn, state.answer.authorized], [true, false, !REAL], "the state");
     expect(await a.page.locator('button:has-text("Sign in with your passkey")').isVisible(), "no \"Sign in with your passkey\"");
     same(await a.page.locator('[data-sidebar="sidebar"], [data-slot="sidebar"], [data-testid="admin-sign-out"], [data-testid="admin-sign-in"], [data-testid="admin-enroll"]').count(), 0, "anything of the admin pages beside the screen");
     await a.page.waitForTimeout(1000);

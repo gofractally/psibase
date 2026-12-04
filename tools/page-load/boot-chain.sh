@@ -54,6 +54,12 @@ mkdir -p "$DIR"
 cd "$BUILD"
 [ -x ./psinode ] && [ -x ./rust/release/psibase ] || { echo "no psinode / psibase in $BUILD" >&2; exit 1; }
 
+# A node with a listener starts only if it has an admin passkey or is given a
+# one-time password to enrol one with (gofractally/psibase#2395). A fresh
+# chain has no passkey, so it is given one: the caller's, or one made here.
+# It is printed at the end with the admin page's address; it is good once.
+: "${PSIBASE_ADMIN_ENROLL_PASSWORD:=$(python3 -c "import secrets;print('-'.join(secrets.token_hex(3) for _ in range(4)))")}"
+export PSIBASE_ADMIN_ENROLL_PASSWORD
 nohup ./psinode "$DIR" --producer prod --host $HOST \
     --listen "https://127.0.0.1:$PORT" --listen "$DIR/socket" \
     --tls-cert "$CERT" --tls-key "$KEY" ${PSINODE_ARGS:-} > "$DIR/node.log" 2>&1 &
@@ -92,3 +98,5 @@ echo "signup status: $(curl -sS $R "https://x-signup.$HOST:$PORT/status")"
 echo "chain: $DIR"
 echo "pid:   $PID"
 echo "url:   https://$HOST:$PORT"
+echo "admin: https://x-admin.$HOST:$PORT   one-time password: $PSIBASE_ADMIN_ENROLL_PASSWORD"
+echo "$PSIBASE_ADMIN_ENROLL_PASSWORD" > "$DIR/admin-enroll-password.txt"

@@ -84,5 +84,6 @@ echo '[{"sender":"prod","service":"genesis","method":"set_sponsor","data":{"acco
 echo "$TOKEN" > "$CHAIN/psi-token"
 echo "token #$TOKEN is PSI; prod holds the treasury"
 echo "open:  https://$HOST:$PORT"
+echo "admin: https://x-admin.$HOST:$PORT   one-time password: $(cat "$CHAIN/admin-enroll-password.txt" 2>/dev/null)"
 echo "then:  CHAIN=$CHAIN $HERE/give.sh <your account>     (sends it another 100.0000 PSI)"
 echo "and:   CHAIN=$CHAIN $HERE/store.sh     (a small store that is paid through the wallet)"
