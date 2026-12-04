@@ -1377,15 +1377,55 @@ TEST_CASE("x-signup: the ticket rides the provider's round trip")
       REQUIRE(pos != std::string::npos);
       return url.substr(pos + 7, url.find('&', pos + 7) - pos - 7);
    };
-   auto callback = [&](const std::string& query)
-   { return f.t.http(XSignup::service).get<HttpReply>("/oauth/callback?" + query); };
+   // The way back from the provider, in a browser that holds `cookie`
+   // ("name=value"), or none
+   auto callback = [&](const std::string& query, const std::string& cookie = "")
+   {
+      auto client = f.t.http(XSignup::service);
+      if (!cookie.empty())
+         client.header("Cookie", cookie);
+      return client.get<HttpReply>("/oauth/callback?" + query);
+   };
+   // A sign-up begun with the provider that has a page: what the page is
+   // told, and the cookie the browser is given
+   struct Begun
+   {
+      BeginReply  told;
+      std::string cookie;  // "name=value"
+      std::string attributes;
+   };
+   auto begin = [&](const std::string& path)
+   {
+      auto reply = f.begin("x", "homepage", path);
+      REQUIRE(reply.status == HttpStatus::ok);
+      Begun result{
+          psio::from_ijson<BeginReply>(std::string(reply.body.begin(), reply.body.end()))};
+      auto set  = headerOf(reply, "set-cookie");
+      auto end  = set.find(';');
+      REQUIRE(end != std::string::npos);
+      result.cookie     = set.substr(0, end);
+      result.attributes = set.substr(end);
+      return result;
+   };
+   const std::string back = "/?app=homepage&path=%2Fwelcome%3Ffrom%3Dmenu&provider_error=";
 
-   auto begun = f.begun("x", "homepage", "/welcome?from=menu");
+   auto mine  = begin("/welcome?from=menu");
+   auto begun = mine.told;
+   // The browser that begins is given a secret of its own, for this host
+   // only, that no script reads, and that comes back with a navigation
+   // from the provider's site for the ten minutes the round trip may take.
+   CHECK(mine.cookie.starts_with("__Host-SIGNUP-"));
+   CHECK(mine.cookie.find('=') == std::string("__Host-SIGNUP-").size() + 8);
+   CHECK(mine.cookie.size() == std::string("__Host-SIGNUP-").size() + 8 + 1 + 43);
+   CHECK(mine.attributes == "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600");
+   // The development provider has no round trip, and sets none.
+   CHECK(headerOf(f.begin("dev", "homepage", "/"), "set-cookie").empty());
    REQUIRE(begun.url);
    CHECK(begun.url->starts_with("https://x.com/i/oauth2/authorize?"));
    CHECK(begun.url->find("%2F%2Fx-signup.psibase.io%2Foauth%2Fcallback&") != std::string::npos);
-   // The ticket is not in what the provider is sent.
+   // Neither the ticket nor the secret is in what the provider is sent.
    CHECK(begun.url->find(begun.ticket) == std::string::npos);
+   CHECK(begun.url->find(mine.cookie.substr(mine.cookie.find('=') + 1)) == std::string::npos);
    auto info = f.infoOf(begun.ticket);
    CHECK(info.state == "started");
    CHECK(info.handle.empty());
@@ -1398,25 +1438,61 @@ TEST_CASE("x-signup: the ticket rides the provider's round trip")
       CHECK(codeOf(f.finalise(f.finaliseBody(begun.ticket, "ridden001", o, a))) == "not-verified");
    }
 
-   // The visitor said no at the provider: back to the first page, which
-   // is given the app and the page again.
-   auto state = stateOf(*begun.url);
-   auto reply = callback("error=access_denied&state=" + state);
-   CHECK(reply.status == HttpStatus::seeOther);
-   CHECK(headerOf(reply, "location") ==
-         "/?app=homepage&path=%2Fwelcome%3Ffrom%3Dmenu&provider_error=cancelled");
-   CHECK(headerOf(reply, "referrer-policy") == "no-referrer");
-   // The round trip is over: its state is good once.
-   reply = callback("code=abc&state=" + state);
-   CHECK(reply.status == HttpStatus::found);
-   CHECK(headerOf(reply, "location").find("supervisor.psibase.io/sign-in.html") !=
-         std::string::npos);
+   // A second sign-up, begun in another tab or another browser, has a
+   // cookie of its own beside the first.
+   auto other = begin("/welcome?from=menu");
+   CHECK(other.cookie.substr(0, 22) != mine.cookie.substr(0, 22));
+   auto state      = stateOf(*begun.url);
+   auto otherState = stateOf(*other.told.url);
+   auto nameOf     = [](const std::string& cookie) { return cookie.substr(0, cookie.find('=')); };
+   auto valueOf    = [](const std::string& cookie) { return cookie.substr(cookie.find('=') + 1); };
+
+   // The way back in a browser that did not begin: with no cookie, with
+   // the other sign-up's, with the other's secret under this one's name.
+   // The provider is not asked, the visitor is told, and nothing is spent.
+   for (const std::string cookie :
+        {std::string{}, other.cookie, nameOf(mine.cookie) + "=" + valueOf(other.cookie),
+         nameOf(mine.cookie) + "=", nameOf(mine.cookie) + "=" + std::string(43, 'A')})
+   {
+      INFO(cookie);
+      auto reply = callback("code=abc&state=" + state, cookie);
+      CHECK(reply.status == HttpStatus::seeOther);
+      CHECK(headerOf(reply, "location") == back + "other-browser");
+      CHECK(headerOf(reply, "set-cookie").empty());
+      reply = callback("error=access_denied&state=" + state, cookie);
+      CHECK(headerOf(reply, "location") == back + "other-browser");
+   }
    CHECK(f.infoOf(begun.ticket).state == "started");
 
-   // A state nobody was given goes where it went before.
+   // The browser that began still completes its round trip. Here the
+   // visitor said no at the provider: back to the first page, which is
+   // given the app and the page again, and the cookie is cleared.
+   auto reply = callback("error=access_denied&state=" + state, mine.cookie + "; " + other.cookie);
+   CHECK(reply.status == HttpStatus::seeOther);
+   CHECK(headerOf(reply, "location") == back + "cancelled");
+   CHECK(headerOf(reply, "referrer-policy") == "no-referrer");
+   CHECK(headerOf(reply, "set-cookie") ==
+         nameOf(mine.cookie) + "=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0");
+   // The round trip is over: its state is good once, and coming here
+   // again goes to the first page, with the app to go back to.
+   reply = callback("code=abc&state=" + state, mine.cookie);
+   CHECK(reply.status == HttpStatus::seeOther);
+   CHECK(headerOf(reply, "location") == back + "unknown");
+   // ... which another browser is still not told apart from any other.
+   CHECK(headerOf(callback("code=abc&state=" + state), "location") == back + "other-browser");
+   CHECK(f.infoOf(begun.ticket).state == "started");
+
+   // The other sign-up is untouched by all of that, and ends by itself.
+   reply = callback("error=access_denied&state=" + otherState, other.cookie);
+   CHECK(headerOf(reply, "location") == back + "cancelled");
+   CHECK(headerOf(reply, "set-cookie").starts_with(nameOf(other.cookie) + "=;"));
+
+   // A state nobody was given: the first page, with no app to name.
    reply = callback("code=abc&state=" + std::string(64, 'a'));
-   CHECK(reply.status == HttpStatus::found);
-   CHECK(headerOf(reply, "location").find("provider_error=expired") != std::string::npos);
+   CHECK(reply.status == HttpStatus::seeOther);
+   CHECK(headerOf(reply, "location") == "/?provider_error=unknown");
+   reply = callback("code=abc", mine.cookie);
+   CHECK(headerOf(reply, "location") == "/?provider_error=unknown");
 
    // The sign-in page's own round trip is as it was: its state comes back
    // to the sign-in page.
@@ -1427,6 +1503,11 @@ TEST_CASE("x-signup: the ticket rides the provider's round trip")
       reply = callback("code=abc&state=" + stateOf(start.url));
       CHECK(reply.status == HttpStatus::found);
       CHECK(headerOf(reply, "location").find("sign-in.html?step=account&state=") !=
+            std::string::npos);
+      // ... and coming again with it is answered as that flow always did.
+      reply = callback("code=abc&state=" + stateOf(start.url));
+      CHECK(reply.status == HttpStatus::found);
+      CHECK(headerOf(reply, "location").find("sign-in.html?step=account&provider_error=expired") !=
             std::string::npos);
    }
 }
