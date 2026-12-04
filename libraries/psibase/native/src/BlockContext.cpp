@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <psibase/EventIndexer.hpp>
 #include <psibase/HealthCounters.hpp>
 #include <psibase/TransactionContext.hpp>
@@ -11,6 +12,30 @@
 
 namespace psibase
 {
+   namespace
+   {
+      // A service wrote to its console in this action or one it called.
+      bool wroteConsole(const ActionTrace& action)
+      {
+         for (const auto& inner : action.innerTraces)
+         {
+            if (auto* console = std::get_if<ConsoleTrace>(&inner.inner))
+            {
+               if (!console->console.empty())
+                  return true;
+            }
+            else if (wroteConsole(std::get<ActionTrace>(inner.inner)))
+               return true;
+         }
+         return false;
+      }
+      bool wroteConsole(const TransactionTrace& trace)
+      {
+         return std::ranges::any_of(trace.actionTraces,
+                                    [](const auto& action) { return wroteConsole(action); });
+      }
+   }  // namespace
+
    BlockContext::BlockContext(psibase::SystemContext&         systemContext,
                               std::shared_ptr<const Revision> revision,
                               WriterPtr                       writer,
@@ -1095,9 +1120,13 @@ namespace psibase
          BOOST_LOG_SCOPED_LOGGER_TAG(trxLogger, "Trace", trace);
          // Counted, not told (gofractally/psibase#2401): the block's
          // transactions are in the health record and in the log's activity
-         // line. A tool that shows each transaction (psitest) asks for it.
-         BOOST_LOG_SEV(trxLogger, logEveryTransaction ? loggers::level::info
-                                                      : loggers::level::debug)
+         // line. A tool that shows each transaction (psitest) asks for it,
+         // and a transaction in which a service wrote to its console is
+         // told as before: that output is what its developer is looking
+         // for, and it is carried by this line's trace.
+         BOOST_LOG_SEV(trxLogger, logEveryTransaction || wroteConsole(trace)
+                                      ? loggers::level::info
+                                      : loggers::level::debug)
              << "Transaction succeeded";
          return result;
       }
