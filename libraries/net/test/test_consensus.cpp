@@ -27,9 +27,9 @@ namespace psibase
    std::ostream& operator<<(std::ostream& os, const CftConsensus& consensus)
    {
       os << "CFT:";
-      for (const auto& [name, auth] : consensus.producers)
+      for (const auto& prod : consensus.producers)
       {
-         os << " " << name.str();
+         os << " " << prod.name.str();
       }
       return os;
    }
@@ -37,9 +37,9 @@ namespace psibase
    std::ostream& operator<<(std::ostream& os, const BftConsensus& consensus)
    {
       os << "BFT:";
-      for (const auto& [name, auth] : consensus.producers)
+      for (const auto& prod : consensus.producers)
       {
-         os << " " << name.str();
+         os << " " << prod.name.str();
       }
       return os;
    }

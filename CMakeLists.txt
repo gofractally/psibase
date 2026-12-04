@@ -229,6 +229,38 @@ if(DEFINED WASI_SDK_PREFIX)
         COMMAND ${CMAKE_COMMAND} -E copy_directory <SOURCE_DIR>/inc <INSTALL_DIR>/include/bearssl
     )
 
+    # blst (BLS12-381 signatures) for verify-bls. A release, pinned by hash,
+    # built by this command and not by blst's own script: one translation
+    # unit (src/server.c) in blst's portable C, which is what blst itself
+    # builds for wasm32 (bindings/rust/build.rs): no assembly, 32-bit limbs.
+    #
+    # 64-bit limbs (as the other two libraries above use) are not a
+    # configuration blst has for a 32-bit target. Forcing them compiles, and
+    # the G2 scalar multiplication then traps, so it is not done.
+    set(WASM_BLST_VERSION 0.3.17)
+    ExternalProject_Add(wasm-blst
+        URL https://github.com/supranational/blst/archive/refs/tags/v${WASM_BLST_VERSION}.tar.gz
+        URL_HASH SHA256=c3fef37b566b67419703b2bbb648e15176276af9a880c22aa8f5f2e8cecc2e4d
+        DOWNLOAD_NAME blst-${WASM_BLST_VERSION}.tar.gz
+        DEPENDS ${wasm-deps}
+        PREFIX ${CMAKE_CURRENT_BINARY_DIR}/wasm/blst-${WASM_BLST_VERSION}
+        INSTALL_DIR ${CMAKE_CURRENT_BINARY_DIR}/wasm/deps
+        BUILD_IN_SOURCE 1
+        TEST_EXCLUDE_FROM_MAIN 1
+        CONFIGURE_COMMAND ""
+        BUILD_COMMAND ${WASI_SDK_PREFIX}/bin/clang
+            --target=wasm32-wasip1 --sysroot=${WASI_SDK_PREFIX}/share/wasi-sysroot
+            -O3 -msign-ext -mnontrapping-fptoint -mbulk-memory -mwide-arithmetic
+            -ffreestanding -fno-builtin -Wno-unused-function
+            -D__BLST_NO_ASM__ -D__BLST_PORTABLE__
+            -c <SOURCE_DIR>/src/server.c -o <SOURCE_DIR>/blst-wasm.o
+        COMMAND ${CMAKE_COMMAND} -E rm -f <SOURCE_DIR>/libblst.a
+        COMMAND ${WASI_SDK_PREFIX}/bin/llvm-ar rcs <SOURCE_DIR>/libblst.a <SOURCE_DIR>/blst-wasm.o
+        INSTALL_COMMAND ${CMAKE_COMMAND} -E copy <SOURCE_DIR>/libblst.a <INSTALL_DIR>/lib/libblst.a
+        COMMAND ${CMAKE_COMMAND} -E make_directory <INSTALL_DIR>/include/blst
+        COMMAND ${CMAKE_COMMAND} -E copy <SOURCE_DIR>/bindings/blst.h <SOURCE_DIR>/bindings/blst_aux.h <INSTALL_DIR>/include/blst/
+    )
+
     ExternalProject_Add(wasm-catch2
         SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/external/Catch2
         BINARY_DIR catch2
@@ -274,7 +306,7 @@ if(DEFINED WASI_SDK_PREFIX)
         Nop Packages Producers HttpServer Sites RAccounts
         RAuthSig RAuthDelegate RDynLd REvents RInvite RPackages RProducers
         RHttpServer RSetCode RTransact SetCode
-        Transact VerifyBr1 VerifyK1 VerifyR1 XAdmin XBasic XDb XHttp XKeys XRun XSites XTimer XTransact
+        Transact VerifyBls VerifyBr1 VerifyK1 VerifyR1 XAdmin XBasic XDb XHttp XKeys XRun XSites XTimer XTransact
         PSubjectiveService CounterService AsyncQueryService
         SubjectiveCounterService KeepSocketService Loop
         XPackages XPeers XProxy XSignup XUsage XIpfs XEvents XIndex XSocketListService WSEcho XDelay ServerId
@@ -286,7 +318,7 @@ if(DEFINED WASI_SDK_PREFIX)
 
     ExternalProject_Add(wasm
         SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/wasm
-        DEPENDS ${wasm-deps} wasm-botan wasm-secp256k1 wasm-bearssl wasm-catch2 psitest
+        DEPENDS ${wasm-deps} wasm-botan wasm-secp256k1 wasm-bearssl wasm-blst wasm-catch2 psitest
         BINARY_DIR wasm
         INSTALL_COMMAND ""
         BUILD_ALWAYS 1
@@ -936,6 +968,20 @@ psibase_package(
     SERVICE verify-br1
         WASM ${CMAKE_CURRENT_BINARY_DIR}/VerifyBr1.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/VerifyBr1-schema.json
+        FLAGS isVerify
+    DEPENDS wasm
+)
+
+# Not a dependency of any package: a network that proves finality with one
+# aggregated signature (gofractally/psibase#2399) installs it.
+psibase_package(
+    OUTPUT ${SERVICE_DIR}/VerifyBls.psi
+    NAME VerifyBls
+    VERSION ${PSIBASE_VERSION}.0
+    DESCRIPTION "Verifies BLS12-381 signatures, alone or one signature of several keys"
+    SERVICE verify-bls
+        WASM ${CMAKE_CURRENT_BINARY_DIR}/VerifyBls.wasm
+        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/VerifyBls-schema.json
         FLAGS isVerify
     DEPENDS wasm
 )
@@ -1793,7 +1839,7 @@ endfunction()
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi CpuLimit Credentials Db DevDefault ProdDefault ProdWithFG PrivDefault
     Docs DiffAdjust DynLd Events EventsService Evaluations FaucetTok Favor Fractals FractalCore FractalGen FractalTester Genesis Guilds Explorer Host HostLoginPrompt Identity Invite InviteService Kdf Kvtests Nft Nop Minimal Packages Permissions Producers Profiles SingleProd TestDefault HttpServer Registry
-    Sites SetCode StagedTx Subgroups Supervisor Symbol TokenUsers Tokens Tokens2 TokenStream TokenSwap NameMarket Transact TransactService Homepage VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop WsAuth Www Config
+    Sites SetCode StagedTx Subgroups Supervisor Symbol TokenUsers Tokens Tokens2 TokenStream TokenSwap NameMarket Transact TransactService Homepage VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop WsAuth Www Config
     XAdmin XBasic XCommonApi XDb XDefault XEvents XIndex XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
@@ -1874,6 +1920,7 @@ install(
           ${SERVICE_DIR}/TokenUsers.psi
           ${SERVICE_DIR}/Transact.psi
           ${SERVICE_DIR}/TransactService.psi
+          ${SERVICE_DIR}/VerifyBls.psi
           ${SERVICE_DIR}/VerifyBr1.psi
           ${SERVICE_DIR}/VerifyK1.psi
           ${SERVICE_DIR}/VerifyR1.psi

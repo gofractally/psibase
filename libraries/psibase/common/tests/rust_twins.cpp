@@ -44,6 +44,7 @@
 #include <services/system/SetCode.hpp>
 #include <services/system/StagedTx.hpp>
 #include <services/system/Transact.hpp>
+#include <services/system/VerifyBls.hpp>
 #include <services/system/VerifyBr1.hpp>
 #include <services/system/VerifyK1.hpp>
 #include <services/system/VerifyR1.hpp>
@@ -310,9 +311,23 @@ namespace
       f.add<GenesisActionData>("GenesisActionData",
                                {GenesisActionData{}, GenesisActionData{"boot", {genesisService}}});
       f.add<Claim>("Claim", {Claim{}, claim});
-      f.add<Producer>("Producer", {Producer{}, producer});
+      // A producer whose finality key is another than its block key, and a
+      // consensus that proves finality by one aggregated signature
+      // (gofractally/psibase#2399)
+      const Claim    finalityClaim{AccountNumber{"verify-bls"}, bytes};
+      const Producer finalityProducer{AccountNumber{"prod2"}, claim, finalityClaim};
+      f.add<Producer>("Producer", {Producer{}, producer, finalityProducer});
       f.add<CftConsensus>("CftConsensus", {CftConsensus{}, CftConsensus{{producer, Producer{}}}});
-      f.add<BftConsensus>("BftConsensus", {BftConsensus{}, BftConsensus{{producer}}});
+      f.add<BftConsensus>("BftConsensus",
+                          {BftConsensus{}, BftConsensus{{producer}},
+                           BftConsensus{{producer, finalityProducer}}});
+      f.add<Consensus>(
+          "Consensus",
+          {Consensus{}, Consensus{BftConsensus{{producer}}, {}, {}, {}},
+           Consensus{BftConsensus{{finalityProducer}},
+                     {BlockHeaderAuthAccount{AccountNumber{"verify-bls"}, digest, 1, 1}},
+                     {},
+                     AccountNumber{"verify-bls"}}});
       f.add<BlockHeaderAuthAccount>(
           "BlockHeaderAuthAccount",
           {BlockHeaderAuthAccount{}, BlockHeaderAuthAccount{AccountNumber{"verify-k1"}, digest, 1, 1}});
@@ -536,6 +551,7 @@ namespace
       f.interfaceNames<SystemService::SetCode>("setcode");
       f.interfaceNames<SystemService::Sites>("sites");
       f.interfaceNames<SystemService::Transact>("transact");
+      f.interfaceNames<SystemService::VerifyBls>("verify-bls");
       f.interfaceNames<SystemService::VerifyBr1>("verify-br1");
       f.interfaceNames<SystemService::VerifyK1>("verify-k1");
       f.interfaceNames<SystemService::VerifyR1>("verify-r1");

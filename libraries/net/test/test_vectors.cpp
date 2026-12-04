@@ -638,8 +638,8 @@ namespace
 
 TEST_CASE("peer vectors: every vector has a known kind and its own name", "[vectors]")
 {
-   const std::set<std::string> kinds = {"frame", "signed-preimage", "block-signature",
-                                        "state-signature", "bft-proof"};
+   const std::set<std::string> kinds = {"frame",           "signed-preimage", "block-signature",
+                                        "state-signature", "bft-proof",       "bft-proof-aggregate"};
    std::set<std::string>       names;
    for (const auto& v : vectors())
    {
@@ -647,7 +647,7 @@ TEST_CASE("peer vectors: every vector has a known kind and its own name", "[vect
       CHECK(kinds.contains(text(v, "kind")));
       CHECK(names.insert(text(v, "name")).second);
    }
-   CHECK(names.size() >= 34);
+   CHECK(names.size() >= 36);
 }
 
 TEST_CASE("peer vectors: frames decode, encode back and print as logged", "[vectors]")
@@ -817,6 +817,285 @@ TEST_CASE("peer vectors: irreversibility proof", "[vectors]")
       else
          CHECK(member(v, "nextCommits").is_null());
    }
+}
+
+// An irreversibility proof by one aggregated signature
+// (gofractally/psibase#2399): a bitmap over the producers in ascending order
+// of their names, and the sum of the signatures that the producers named each
+// made, with their finality keys, of the SHA-256 of AggregateCommitInfo: the
+// same bytes for every producer.
+//
+// What is checked here is everything but the signatures themselves, which
+// need the curve: the Rust reader verifies them (psinode-net/tests/golden.rs),
+// and the verify-bls service's own test verifies the same construction from
+// doc/consensus/vectors/bls.json (packages/system/VerifyBls/test).
+TEST_CASE("peer vectors: irreversibility proof by one aggregated signature", "[vectors]")
+{
+   std::size_t seen = 0;
+   for (const auto& v : ofKind("bft-proof-aggregate"))
+   {
+      INFO(text(v, "name"));
+      auto              aux   = bytes(v, "auxConsensusData");
+      auto              proof = psio::from_pssz<BlockConfirm>(span(aux));
+      std::vector<char> again;
+      psio::to_pssz(proof, again);
+      CHECK(hex(again) == hex(aux));
+      CHECK(proof.blockNum == number(v, "blockNum"));
+      auto      packed = bytes(v, "header");
+      BlockInfo info{psio::from_pssz<BlockHeader>(span(packed))};
+      CHECK(info.header.blockNum == proof.blockNum);
+      CHECK(hex(info.blockId) == text(v, "blockId"));
+
+      AggregateCommitInfo   commit{info.blockId};
+      std::span<const char> preimage = commit;
+      CHECK(preimage.size() == 36);
+      CHECK(hex(std::vector<char>(preimage.begin(), preimage.end())) == text(v, "preimage"));
+      CHECK(hex(sha256(preimage.data(), preimage.size())) == text(v, "sha256"));
+      CHECK(proof.commits.size() == number(v, "commits"));
+      CHECK(!proof.nextCommits);
+
+      auto check = [&](const std::optional<AggregateConfirm>& confirm, const json& expected)
+      {
+         if (!confirm)
+         {
+            CHECK(expected.is_null());
+            return;
+         }
+         CHECK(hex(std::vector<char>(confirm->signers.begin(), confirm->signers.end())) ==
+               text(expected, "signers"));
+         CHECK(hex(confirm->signature) == text(expected, "signature"));
+         CHECK(confirm->signature.size() == 96);
+         const auto* producers = member(expected, "producers").as_array();
+         REQUIRE(producers);
+         // The bitmap: ceil(n / 8) bytes, producer i at bit (i % 8) of byte
+         // (i / 8), nothing set past the last producer.
+         REQUIRE(confirm->signers.size() == (producers->size() + 7) / 8);
+         AccountNumber prevAccount{};
+         for (std::size_t i = 0; i < confirm->signers.size() * 8; ++i)
+         {
+            bool named = (confirm->signers[i / 8] >> (i % 8)) & 1;
+            if (i >= producers->size())
+            {
+               CHECK(!named);
+               continue;
+            }
+            const auto&   item = (*producers)[i];
+            AccountNumber prod{text(item, "producer")};
+            INFO("producer " << prod.str());
+            CHECK(prevAccount < prod);
+            prevAccount = prod;
+            const auto* signed_ = member(item, "signed").as_bool();
+            REQUIRE(signed_);
+            CHECK(named == *signed_);
+            Claim finality = claimOf(member(item, "finality"));
+            CHECK(finality.service == AccountNumber{"verify-bls"});
+            CHECK(finality.rawData.size() == 48);
+            // A producer whose finality key is another than its block key
+            Producer producer{prod, Claim{}, finality};
+            CHECK(producer.finalityClaim() == finality);
+         }
+      };
+      check(proof.aggregate, member(v, "aggregate"));
+      check(proof.nextAggregate, member(v, "nextAggregate"));
+      CHECK((proof.aggregate || proof.nextAggregate));
+      ++seen;
+   }
+   CHECK(seen == 2);
+}
+
+// A proof in the form of one signature of each producer has the bytes it
+// had before the aggregated form existed.
+TEST_CASE("peer vectors: a proof by commits has no aggregate members", "[vectors]")
+{
+   for (const auto& v : ofKind("bft-proof"))
+   {
+      auto aux   = bytes(v, "auxConsensusData");
+      auto proof = psio::from_pssz<BlockConfirm>(span(aux));
+      CHECK(!proof.aggregate);
+      CHECK(!proof.nextAggregate);
+   }
+}
+
+// ---- How finality is proved, in the consensus (gofractally/psibase#2399)
+
+namespace
+{
+   // The declarations as they were before Producer::finality and
+   // Consensus::aggregateFinality existed, kept to show that a consensus
+   // without the two members has the bytes it had then.
+   namespace before
+   {
+      struct Producer
+      {
+         AccountNumber name;
+         Claim         auth;
+         PSIO_REFLECT(Producer, name, auth);
+      };
+      struct CftConsensus
+      {
+         std::vector<Producer> producers;
+         PSIO_REFLECT(CftConsensus, producers);
+      };
+      struct BftConsensus
+      {
+         std::vector<Producer> producers;
+         PSIO_REFLECT(BftConsensus, producers);
+      };
+      using ConsensusData = std::variant<CftConsensus, BftConsensus>;
+      struct Consensus
+      {
+         ConsensusData                       data;
+         std::vector<BlockHeaderAuthAccount> services;
+         BlockHeaderWasmConfig               wasmConfig;
+         PSIO_REFLECT(Consensus, data, services, wasmConfig)
+      };
+      struct PendingConsensus
+      {
+         Consensus consensus;
+         BlockNum  blockNum;
+         PSIO_REFLECT(PendingConsensus, consensus, blockNum)
+      };
+      struct JointConsensus
+      {
+         Consensus                       current;
+         std::optional<PendingConsensus> next;
+         PSIO_REFLECT(JointConsensus, current, next)
+      };
+
+      Consensus consensus(const psibase::Consensus& c)
+      {
+         auto producers = [](const std::vector<psibase::Producer>& list)
+         {
+            std::vector<Producer> result;
+            for (const auto& p : list)
+               result.push_back({p.name, p.auth});
+            return result;
+         };
+         return {std::visit(
+                     [&](const auto& data) -> ConsensusData
+                     {
+                        if constexpr (std::is_same_v<std::decay_t<decltype(data)>,
+                                                     psibase::CftConsensus>)
+                           return CftConsensus{producers(data.producers)};
+                        else
+                           return BftConsensus{producers(data.producers)};
+                     },
+                     c.data),
+                 c.services, c.wasmConfig};
+      }
+   }  // namespace before
+
+   Checksum256 checksum(const std::vector<char>& b)
+   {
+      Checksum256 result;
+      REQUIRE(b.size() == result.size());
+      std::memcpy(result.data(), b.data(), result.size());
+      return result;
+   }
+}  // namespace
+
+// doc/consensus/vectors/consensus-finality.json: each consensus is built here
+// from the members the file lists, and must have the bytes, the consensus
+// state and the block id the file pins. The Rust node's test
+// (psinode-difftest/tests/consensus_vectors.rs) wrote the file and reads it
+// the same way.
+TEST_CASE("consensus vectors: the members that say how finality is proved", "[vectors]")
+{
+   const std::string path = PSIBASE_CONSENSUS_FINALITY_VECTORS;
+   std::ifstream     in(path);
+   REQUIRE(in);
+   std::stringstream contents;
+   contents << in.rdbuf();
+   auto        all   = psio::from_ijson<json>(contents.str());
+   const auto* cases = all.as_array();
+   REQUIRE(cases);
+   std::size_t                seen = 0;
+   std::optional<Checksum256> plainState;
+   for (const auto& v : *cases)
+   {
+      INFO(text(v, "name"));
+      std::vector<Producer> producers;
+      bool                  hasMembers = false;
+      for (const auto& p : *member(v, "producers").as_array())
+      {
+         Producer producer{AccountNumber{text(p, "name")}, claimOf(member(p, "auth")), {}};
+         if (!member(p, "finality").is_null())
+         {
+            producer.finality = claimOf(member(p, "finality"));
+            hasMembers        = true;
+            CHECK(producer.finalityClaim() == *producer.finality);
+         }
+         else
+            CHECK(producer.finalityClaim() == producer.auth);
+         producers.push_back(std::move(producer));
+      }
+      Consensus consensus;
+      if (text(v, "algorithm") == "bft")
+         consensus.data = BftConsensus{std::move(producers)};
+      else
+         consensus.data = CftConsensus{std::move(producers)};
+      for (const auto& s : *member(v, "services").as_array())
+         consensus.services.push_back({AccountNumber{text(s, "codeNum")},
+                                       checksum(bytes(s, "codeHash")),
+                                       static_cast<std::uint8_t>(number(s, "vmType")),
+                                       static_cast<std::uint8_t>(number(s, "vmVersion"))});
+      if (!member(v, "aggregateFinality").is_null())
+      {
+         consensus.aggregateFinality = AccountNumber{text(v, "aggregateFinality")};
+         hasMembers                  = true;
+      }
+      const bool* expectedMembers = member(v, "hasMembers").as_bool();
+      REQUIRE(expectedMembers);
+      CHECK(hasMembers == *expectedMembers);
+
+      auto packed = psio::to_pssz(consensus);
+      CHECK(hex(packed) == text(v, "consensus"));
+      CHECK(psio::from_pssz<Consensus>(span(packed)) == consensus);
+
+      JointConsensus joint{consensus, {}};
+      if (!member(v, "pending").is_null())
+         joint.next = PendingConsensus{consensus, static_cast<BlockNum>(number(v, "pending"))};
+      auto jointPacked = psio::to_pssz(joint);
+      CHECK(hex(jointPacked) == text(v, "jointConsensus"));
+      // As BlockContext computes a header's consensusState
+      auto state = sha256(joint);
+      CHECK(hex(state) == text(v, "consensusState"));
+
+      const auto& h = member(v, "header");
+      BlockHeader header{};
+      header.previous       = checksum(bytes(h, "previous"));
+      header.blockNum       = static_cast<BlockNum>(number(h, "blockNum"));
+      header.producer       = AccountNumber{text(h, "producer")};
+      header.term           = static_cast<TermNum>(number(h, "term"));
+      header.commitNum      = static_cast<BlockNum>(number(h, "commitNum"));
+      header.consensusState = state;
+      header.newConsensus   = consensus;
+      CHECK(hex(psio::to_pssz(header)) == text(h, "packed"));
+      CHECK(hex(BlockInfo{header}.blockId) == text(h, "blockId"));
+
+      if (!hasMembers)
+      {
+         // The bytes and the state of the declarations as they were
+         auto old = before::consensus(consensus);
+         CHECK(hex(psio::to_pssz(old)) == hex(packed));
+         before::JointConsensus oldJoint{old, {}};
+         if (joint.next)
+            oldJoint.next = before::PendingConsensus{old, joint.next->blockNum};
+         CHECK(hex(psio::to_pssz(oldJoint)) == hex(jointPacked));
+         CHECK(sha256(oldJoint) == state);
+         // What was written then reads as a consensus without the members
+         CHECK(psio::from_pssz<Consensus>(span(psio::to_pssz(old))) == consensus);
+         if (!joint.next)
+            plainState = state;
+      }
+      else
+      {
+         // The members are part of what the state commits to
+         CHECK(plainState != state);
+      }
+      ++seen;
+   }
+   CHECK(seen == 5);
 }
 
 // The consensus record file (ConsensusRecord.hpp) is the same bytes in both

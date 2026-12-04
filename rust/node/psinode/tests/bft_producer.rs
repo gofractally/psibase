@@ -175,11 +175,13 @@ fn script() -> (Script, Checksum256) {
                 .map(|name| Producer {
                     name: account(name),
                     auth: Claim::default(),
+                    finality: None,
                 })
                 .collect(),
         }),
         services: Vec::new(),
         wasmConfig: Default::default(),
+        aggregateFinality: None,
     });
     let root = script.block(&genesis);
     assert_eq!(*script.node.chain.get_head_state().block_id(), root);
@@ -315,6 +317,8 @@ fn block_with_proof(previous: &Checksum256, num: u32, committed: u32, who: &[&st
         blockNum: committed,
         commits: confirms(who),
         nextCommits: None,
+        aggregate: None,
+        nextAggregate: None,
     }));
     b
 }

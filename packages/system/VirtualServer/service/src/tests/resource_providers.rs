@@ -120,6 +120,7 @@ fn register_and_query_resource_provider(chain: psibase::Chain) -> Result<(), psi
         .setProducers(vec![Producer {
             name: account!("prod2"),
             auth: Claim::default(),
+            finality: None,
         }])
         .get()?;
     // Consensus updates land on `current` after several blocks (see Producers tests).

@@ -20,6 +20,7 @@ fn set_producers_action(name: AccountNumber, key: Claim) -> Action {
     producers::Wrapper::pack().setProducers(vec![Producer {
         name: name,
         auth: key,
+        finality: None,
     }])
 }
 

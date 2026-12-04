@@ -81,9 +81,12 @@ namespace psibase
          const auto& [alg, prods] = std::visit([](auto& c) { return split(c); }, c);
          algorithm                = alg;
          decltype(activeProducers)::sequence_type result;
-         for (const auto& [name, claim] : prods)
+         // (The key a producer signs blocks and its own messages with.
+         // Producer::finality, the key of an aggregated finality proof, is
+         // not kept here yet: gofractally/psibase#2399.)
+         for (const auto& prod : prods)
          {
-            result.emplace_back(name, claim);
+            result.emplace_back(prod.name, prod.auth);
          }
          activeProducers.adopt_sequence(std::move(result));
       }

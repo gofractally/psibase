@@ -14,8 +14,13 @@ namespace SystemService
       psibase::AccountNumber account;
       std::string            endpoint;
       psibase::Claim         claim;
+      // The key the account signs for a block's finality with, where the
+      // consensus proves finality by one aggregated signature
+      // (`regFinality`). Its proof of possession was checked when it was
+      // registered.
+      std::optional<psibase::Claim> finality;
    };
-   PSIO_REFLECT(CandidateInfo, account, attr(endpoint, utf8), claim)
+   PSIO_REFLECT(CandidateInfo, account, attr(endpoint, utf8), claim, finality)
    using CandidateInfoTable = psibase::Table<CandidateInfo, &CandidateInfo::account>;
    PSIO_REFLECT_TYPENAME(CandidateInfoTable)
 
@@ -63,6 +68,32 @@ namespace SystemService
       void setProducers(std::vector<psibase::Producer> producers);
       void regCandidate(const std::string& endpoint, psibase::Claim claim);
       void unregCand();
+
+      /// Registers the key the sender signs for a block's finality with
+      /// (gofractally/psibase#2399), or, with no key, removes it.
+      ///
+      /// The sender is a registered candidate. `finality` names a verify
+      /// service that proves finality by one signature of several keys
+      /// (`verify-bls`) and holds the key; `proof` is the key's proof of
+      /// possession, which that service checks here (`verifyPop`), once.
+      /// Signatures of several keys can only be added up safely if each
+      /// key's holder has shown to hold its private key, so only a key
+      /// registered here can be a producer's finality key (`setProducers`,
+      /// `setConsensus`). A proof can be copied, so two candidates can
+      /// register one key; no two producers of a set can have the same one.
+      ///
+      /// The key of an active or scheduled producer cannot be changed or
+      /// removed here: its key changes with the producers.
+      void regFinality(std::optional<psibase::Claim> finality, std::vector<char> proof);
+
+      /// Chooses how a block's finality is proved: with `service`, by one
+      /// signature that is the sum of the producers' (checked by that verify
+      /// service); with none, by one signature of each producer.
+      ///
+      /// A change of consensus, like `setProducers`: it takes effect as the
+      /// current block becomes irreversible. With a service, every producer
+      /// has a finality key of that service.
+      void setFinality(std::optional<psibase::AccountNumber> service);
 
       std::optional<CandidateInfo> getCandidate(psibase::AccountNumber account);
 
@@ -116,6 +147,8 @@ namespace SystemService
                 method(setProducers, producers),
                 method(regCandidate, attr(endpoint, utf8), claim),
                 method(unregCand),
+                method(regFinality, finality, proof),
+                method(setFinality, service),
                 method(getCandidate, account),
                 method(getProducers),
                 method(setMaxProds, maxProds),

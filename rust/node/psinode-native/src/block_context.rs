@@ -742,6 +742,7 @@ impl BlockContext {
                     prods.push(Producer {
                         name: current.header.producer,
                         auth: Claim::default(),
+                        finality: None,
                     });
                 }
                 current.header.newConsensus = Some(next.consensus.clone());
@@ -1345,6 +1346,7 @@ fn update_auth_services(
                         data: status.consensus.current.data.clone(),
                         services: modified_auth_services,
                         wasmConfig: new_wasm_config,
+                        aggregateFinality: status.consensus.current.aggregateFinality,
                     },
                     blockNum: status.current.blockNum,
                 });

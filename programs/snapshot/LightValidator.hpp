@@ -98,12 +98,25 @@ namespace psibase
    };
    PSIO_REFLECT(ProducerConfirm, producer, signature)
 
+   // As in psibase/bft.hpp
+   struct AggregateConfirm
+   {
+      std::vector<std::uint8_t> signers;
+      std::vector<char>         signature;
+      PSIO_REFLECT(AggregateConfirm, signers, signature)
+   };
+
+   // As in psibase/bft.hpp. The two trailing members are the proof by one
+   // aggregated signature (gofractally/psibase#2399); this validator reads
+   // them and does not verify them yet.
    struct BlockConfirm
    {
       BlockNum                                    blockNum;
       std::vector<ProducerConfirm>                commits;
       std::optional<std::vector<ProducerConfirm>> nextCommits;
-      PSIO_REFLECT(BlockConfirm, blockNum, commits, nextCommits)
+      std::optional<AggregateConfirm>             aggregate;
+      std::optional<AggregateConfirm>             nextAggregate;
+      PSIO_REFLECT(BlockConfirm, blockNum, commits, nextCommits, aggregate, nextAggregate)
    };
 
    inline std::size_t strongThreshold(const BftConsensus& c)
@@ -202,10 +215,10 @@ namespace psibase
             static const Claim empty;
             return empty;
          }
-         for (const auto& [name, auth] : producers)
+         for (const auto& producer : producers)
          {
-            if (prod == name)
-               return auth;
+            if (prod == producer.name)
+               return producer.auth;
          }
          abortMessage(prod.str() + " is not an active producer");
       }

@@ -94,8 +94,15 @@ fn every_vector_has_a_known_kind_and_its_own_name() {
     for vector in load() {
         let kind = text(&vector, "kind");
         assert!(
-            ["frame", "signed-preimage", "block-signature", "state-signature", "bft-proof"]
-                .contains(&kind),
+            [
+                "frame",
+                "signed-preimage",
+                "block-signature",
+                "state-signature",
+                "bft-proof",
+                "bft-proof-aggregate"
+            ]
+            .contains(&kind),
             "{}: kind {}",
             vector["name"],
             kind
@@ -342,6 +349,92 @@ fn bft_proof_commits() {
             Some(next) => check(next, &vector["nextCommits"]),
             None => assert!(vector["nextCommits"].is_null(), "{}", name),
         }
+    }
+}
+
+/// An irreversibility proof by one aggregated signature
+/// (gofractally/psibase#2399): a bitmap over the producers in ascending
+/// order of their names, and the sum of the signatures that the producers
+/// named each made, with their finality keys, of the SHA-256 of
+/// `00 ce a8 'F'` and the block's id.
+#[test]
+fn bft_proof_aggregate() {
+    use vectors::bls;
+    let mut seen = 0;
+    for vector in of_kind("bft-proof-aggregate") {
+        let name = text(&vector, "name");
+        let aux = bytes(&vector, "auxConsensusData");
+        let proof: BlockConfirm = psio::from_pssz(&aux).unwrap();
+        assert_eq!(psio::to_pssz(&proof), aux, "{}", name);
+        assert_eq!(proof.blockNum as u64, vector["blockNum"].as_u64().unwrap(), "{}", name);
+        let packed = bytes(&vector, "header");
+        let header: BlockHeader = psio::from_pssz(&packed).unwrap();
+        assert_eq!(header.blockNum, proof.blockNum, "{}", name);
+        let id = block_id(&header);
+        assert_eq!(hex(&id), text(&vector, "blockId"), "{}", name);
+        let preimage = aggregate_commit_preimage(&id);
+        assert_eq!(preimage.to_vec(), bytes(&vector, "preimage"), "{}", name);
+        assert_eq!(preimage[..4], [0x00, 0xce, 0xa8, b'F']);
+        let hash = sha256(&preimage);
+        assert_eq!(hex(&hash), text(&vector, "sha256"), "{}", name);
+        assert_eq!(proof.commits.len() as u64, vector["commits"].as_u64().unwrap(), "{}", name);
+        assert!(proof.nextCommits.is_none(), "{}", name);
+
+        let check = |confirm: &Option<AggregateConfirm>, expected: &Value| {
+            let Some(confirm) = confirm else {
+                assert!(expected.is_null(), "{}", name);
+                return;
+            };
+            assert_eq!(confirm.signers, bytes(expected, "signers"), "{}", name);
+            assert_eq!(confirm.signature, bytes(expected, "signature"), "{}", name);
+            let producers = expected["producers"].as_array().unwrap();
+            let names: Vec<AccountNumber> =
+                producers.iter().map(|p| text(p, "producer").parse().unwrap()).collect();
+            for pair in names.windows(2) {
+                assert!(pair[0] < pair[1], "{}: producers out of order", name);
+            }
+            // The bitmap is the one encoding of who signed
+            let signed = bls::signers(&confirm.signers, producers.len()).unwrap();
+            let mut keys = Vec::new();
+            for (producer, signed) in producers.iter().zip(&signed) {
+                assert_eq!(producer["signed"].as_bool().unwrap(), *signed, "{}", name);
+                let finality = claim(&producer["finality"]);
+                assert_eq!(finality.service.to_string(), "verify-bls", "{}", name);
+                // Each producer's own signature of the common bytes
+                assert!(
+                    bls::verify(&finality.rawData, &hash, &bytes(producer, "signature")),
+                    "{}: {}",
+                    name,
+                    producer["producer"]
+                );
+                if *signed {
+                    keys.push(finality.rawData.to_vec());
+                }
+            }
+            assert!(bls::verify_aggregate(&keys, &hash, &confirm.signature), "{}", name);
+            // Not of the keys of all, unless all signed
+            if signed.iter().any(|s| !s) {
+                let all: Vec<Vec<u8>> =
+                    producers.iter().map(|p| claim(&p["finality"]).rawData.to_vec()).collect();
+                assert!(!bls::verify_aggregate(&all, &hash, &confirm.signature), "{}", name);
+            }
+        };
+        check(&proof.aggregate, &vector["aggregate"]);
+        check(&proof.nextAggregate, &vector["nextAggregate"]);
+        assert!(proof.aggregate.is_some() || proof.nextAggregate.is_some(), "{}", name);
+        seen += 1;
+    }
+    assert_eq!(seen, 2);
+}
+
+/// A proof in the form of one signature of each producer has the bytes it
+/// had before the aggregated form existed: the captured proof decodes with
+/// the two new members absent.
+#[test]
+fn bft_proof_commit_list_is_unchanged() {
+    for vector in of_kind("bft-proof") {
+        let proof: BlockConfirm = psio::from_pssz(&bytes(&vector, "auxConsensusData")).unwrap();
+        assert!(proof.aggregate.is_none() && proof.nextAggregate.is_none());
     }
 }
 

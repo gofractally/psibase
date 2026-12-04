@@ -398,6 +398,7 @@ fn rust_and_cpp_declare_the_same_types() {
     same_key::<Producer>(&f, "Producer");
     same_schema_and_bytes::<CftConsensus>(&mut f, "CftConsensus");
     same_schema_and_bytes::<BftConsensus>(&mut f, "BftConsensus");
+    same_schema_and_bytes::<Consensus>(&mut f, "Consensus");
     same_schema_and_bytes::<BlockHeaderAuthAccount>(&mut f, "BlockHeaderAuthAccount");
     same_key::<BlockHeaderAuthAccount>(&f, "BlockHeaderAuthAccount");
     same_schema_and_bytes::<HttpRequest>(&mut f, "HttpRequest");
@@ -611,6 +612,7 @@ fn rust_callers_pack_what_cpp_packs() {
     let producer = Producer {
         name: account!("prod1"),
         auth: Claim { service: account!("verify-k1"), rawData: bytes.clone() },
+        finality: None,
     };
 
     let start_boot = transact::Wrapper::pack().startBoot(vec![digest, [0; 32]]);
@@ -783,7 +785,7 @@ fn rust_views_name_parameters_as_the_implementation_does() {
         "auth-none" => auth_none, "auth-sig" => auth_sig, "cpu-limit" => cpu_limit, "db" => db,
         "dyn-ld" => dyn_ld, "http" => http_server, "packages" => packages,
         "producers" => producers, "setcode" => setcode, "sites" => sites, "transact" => transact,
-        "verify-br1" => verify_br1, "verify-k1" => verify_k1, "verify-r1" => verify_r1, "x-admin" => x_admin, "x-db" => x_db, "x-http" => x_http,
+        "verify-bls" => verify_bls, "verify-br1" => verify_br1, "verify-k1" => verify_k1, "verify-r1" => verify_r1, "x-admin" => x_admin, "x-db" => x_db, "x-http" => x_http,
         "x-keys" => x_keys, "x-packages" => x_packages, "x-sites" => x_sites,
         "credential" => credentials, "nft" => nft, "staged-tx" => staged_tx, "symbol" => symbol,
         "tokens" => tokens, "vserver" => virtual_server, "wsauth" => ws_auth,

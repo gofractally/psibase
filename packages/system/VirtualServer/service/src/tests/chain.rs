@@ -848,10 +848,12 @@ fn disk_accounting_invariant(chain: psibase::Chain) -> Result<(), psibase::Error
             psibase::Producer {
                 name: PRODUCER_ACCOUNT,
                 auth: auth_any.clone(),
+                finality: None,
             },
             psibase::Producer {
                 name: account!("prod2"),
                 auth: auth_any,
+                finality: None,
             },
         ])
         .get()?;
