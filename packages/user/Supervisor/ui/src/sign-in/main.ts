@@ -31,15 +31,7 @@ import { ACCOUNT_NAME, readDestination, resolveAppOrigin, siblingOrigin } from "
 import { enterParams, enteringAgain, fromEnteringPage, lastStep, vaultPageAddress } from "./enter";
 import { clearFast } from "./fast-switch";
 import { takeKeyMissing, takeVaultLocked } from "../vault-locked";
-import {
-    type GuestSigner,
-    SIGNUP_BESIDE_KEY,
-    type SignupEnv,
-    beginSignup,
-    endSignUp,
-    loadSignUp,
-    runSignupStep,
-} from "./signup";
+import type { GuestSigner } from "./signup";
 import {
     NETWORK_KEY,
     type Network,
@@ -310,6 +302,8 @@ let providersAsked: Promise<SignupProvider[]> | undefined;
 const signupProviders = () =>
     (providersAsked ??= fetch(`${siblingOrigin("x-signup")}/status`)
         .then((res) => (res.ok ? res.json() : { open: false, providers: [] }))
+        // (How a new account is made is the sign-up service's own, on its own pages: one way there, whatever it offers.)
+        .then((status: { open?: boolean; providers?: SignupProvider[] }) => ({ ...status, providers: status.providers?.length ? [{ name: "new", label: "Create an account" }] : [] }))
         .then((status: { open?: boolean; providers?: SignupProvider[] }) =>
             status.open ? (status.providers ?? []) : [],
         )
@@ -319,142 +313,27 @@ const signupProviders = () =>
         }));
 
 // The development provider keeps its own label; it is no identity check.
-const providerButtonLabel = (provider: SignupProvider) =>
-    provider.name === "dev" ? provider.label : `Continue with ${provider.label}`;
-
-const signupEnv = (): SignupEnv => ({
-    $,
-    show,
-    working,
-    app: () => destination.app,
-    appHost: () => servedAt,
-    path: destination.path,
-    rootName,
-    siblingOrigin,
-    guestLogin: async (signer) => {
-        const reply = await guestLoginWith(signer);
-        return { token: reply.access_token, guest: reply.guest, exp: reply.exp };
-    },
-    passkeySession: async (unlocked) => {
-        const session = await guestLogin(unlocked);
-        saveGuestSession(session);
-        warmSupervisor();
-        await nameForPlugins(session);
-        window.localStorage.setItem(HAS_PASSKEY_KEY, session.credentialId);
-        return session;
-    },
-    rememberedPasskey: () => window.localStorage.getItem(HAS_PASSKEY_KEY) ?? undefined,
-    forgetPasskey: forgetPasskeyHint,
-    // The end of a sign-up: the visitor made this account, on their way to this app, just now.
-    // The vault's own page takes that as their choice and does not ask again (`tellVaultChosen`).
-    enterApp: async (session, name, grant) => {
-        await tellVaultChosen(destination.app, name);
-        await enterApp(session, name, true, grant);
-    },
-    firstScreen: (notice) => {
-        if (notice) window.sessionStorage.setItem(SAY_ONCE_KEY, notice);
-        window.location.replace(firstScreenUrl());
-    },
-    logIn: (name, notice) => {
-        if (notice) window.sessionStorage.setItem(SAY_ONCE_KEY, notice);
-        window.sessionStorage.setItem(LOG_IN_KEY, name);
-        window.location.replace(firstScreenUrl());
-    },
-});
-
-// An account this page has just found to be the visitor's own, made by a
-// sign-up that did not get to its end: the first screen logs in to it
-// without the name being typed again. Kept for the tab, not the address.
-const LOG_IN_KEY = "psibase.sign-in.log-in.v1";
-
-const firstScreenUrl = () =>
-    `${window.location.pathname}?${new URLSearchParams(
-        destination.explicit ? { app: destination.app, path: destination.path, ...enterParams() } : {},
-    )}`;
+const providerButtonLabel = (provider: SignupProvider) => provider.label;
 
 /**
- * A sign-up through a provider, begun by the visitor's press on this page.
+ * "Create an account": to the node's sign-up service, whose pages take it from there (the ways it
+ * offers, the name) and send the visitor to the vault's own page, which makes the account and goes
+ * to the app (gofractally/psibase#2390). This page is not come back to.
  *
- * THE REQUEST FIRST. In a browser that keeps the vault's storage apart under
- * each site, a new account's keys for the app's pages are made ready on the
- * vault's passkey page in the visit that makes the passkey (signup.ts,
- * `newAccountParams`), sealed to a request of the vault's frame in the app's
- * entering page. A page that was opened from that entering page has the
- * request (and so has one opened by a page that asked the frame itself, as
- * the home page does). One that was not (the app's own menu led here) has
- * none, and the sign-up then ended with the long way
- * round: to the entering page for a request, back here, to the vault's own
- * page, back here, and only then into the app. So the request is fetched
- * now, before the provider: the visitor goes by the app's entering page,
- * which sends them back here with it, and the sign-up goes on by itself
- * (`resumeSignupFirst`): two loads now for four later.
- *
- * What is kept meanwhile says only which provider's button was pressed, for
- * which app and path, in this tab, for a minute.
+ * The vault's page seals the app's keys to the one-time key that the vault's frame under the app's
+ * entering page left with the node. Where this page was not opened from that entering page (the
+ * accounts, the home page's button), the visitor goes by it, so that the key is there: it sends
+ * them on to the sign-up service (`signup=1`).
  */
-const REQUEST_FIRST_KEY = "psibase.sign-in.request-first.v1";
-interface RequestFirst {
-    app: string;
-    path: string;
-    provider: string;
-    beside: boolean;
-    at: number;
-}
-const startSignup = async (provider: SignupProvider, beside: boolean) => {
-    // (`beside` only: somebody has an account on this browser, so the vault's own page has been
-    // open in it, and its frame here knows whether it sees that page's storage. On a browser
-    // nobody has signed in on the frame cannot tell yet, and says "apart" in every browser:
-    // going round for a request there would cost most browsers two loads for nothing. A first
-    // sign-up has its request from the page that sent the visitor here.)
-    if (beside && destination.explicit && !fromEnteringPage() && window.top === window && !(await vaultSharesStorage())) {
-        working("One moment");
-        window.sessionStorage.setItem(
-            REQUEST_FIRST_KEY,
-            JSON.stringify({ app: servedAt, path: destination.path, provider: provider.name, beside, at: Date.now() } satisfies RequestFirst),
-        );
-        // (In place of this page, as every hop of the round.)
-        window.location.replace(`${await resolveAppOrigin(destination.app)}/common/enter?${new URLSearchParams({ path: destination.path })}`);
-        return new Promise<void>(() => undefined);
-    }
-    if (beside) window.sessionStorage.setItem(SIGNUP_BESIDE_KEY, "1");
-    await beginSignup(signupEnv(), provider);
-};
-
-/**
- * At page load: back from the app's entering page, where `startSignup` sent
- * the visitor for a request. The sign-up they pressed for goes on to the
- * provider. True if it did. (With or without a request: an entering page
- * whose frame could make none sends the visitor back all the same, and the
- * sign-up then ends as it did before.) Once: the note is taken first.
- */
-const resumeSignupFirst = async (): Promise<boolean> => {
-    let kept: RequestFirst | undefined;
-    try {
-        kept = JSON.parse(window.sessionStorage.getItem(REQUEST_FIRST_KEY) ?? "null") as RequestFirst;
-    } catch {
-        kept = undefined;
-    }
-    window.sessionStorage.removeItem(REQUEST_FIRST_KEY);
-    if (!kept || kept.app !== servedAt || kept.path !== destination.path || !(Date.now() - kept.at < 60_000)) return false;
-    // (Only a plain return from the entering page: an address that asks for a step of its own is not one.)
-    if (step || query.has("signup")) return false;
-    const provider = (await signupProviders()).find((p) => p.name === kept.provider);
-    if (!provider) return false;
+const startSignup = async (_provider: SignupProvider, _beside: boolean) => {
     working("One moment");
-    if (kept.beside) window.sessionStorage.setItem(SIGNUP_BESIDE_KEY, "1");
-    try {
-        await beginSignup(signupEnv(), provider);
-    } catch (e) {
-        window.sessionStorage.removeItem(SIGNUP_BESIDE_KEY);
-        window.sessionStorage.setItem(SAY_ONCE_KEY, describeFailure(e) ?? "");
-        // Somebody signed in pressed it beside their accounts: back to those, not on into the app by itself.
-        if (kept.beside) {
-            go("account");
-            return true;
-        }
-        return false;
-    }
-    return true;
+    const to = new URLSearchParams({ app: servedAt, path: destination.path });
+    const direct = fromEnteringPage() || !destination.explicit || window.top !== window;
+    // (In place of this page, as every hop of the round.)
+    window.location.replace(
+        direct ? `${siblingOrigin("x-signup")}/?${to}` : `${await resolveAppOrigin(destination.app)}/common/enter?${new URLSearchParams({ path: destination.path, signup: "1" })}`,
+    );
+    return new Promise<void>(() => undefined);
 };
 
 /** The buttons under "New here?": one per provider. */
@@ -630,8 +509,6 @@ const signOutEverywhere = async () => {
     forgetPasskeyHint();
     clearDevice();
     clearGuestSession();
-    // And a sign-up that was under way, with the session it made for itself.
-    await endSignUp();
     // Nor what the host of client plugins kept on this device: its rows
     // are filed under the account's name (host/storage-keys.ts).
     await clearHostState();
@@ -1828,26 +1705,6 @@ const start = async () => {
         }
     }
     const back = await returning;
-    // Back from the app's entering page with the request a sign-up was sent for: on to the provider.
-    if (await resumeSignupFirst()) return;
-    // A sign-up under way (signup.ts): back from the provider, choosing
-    // the username, back from the vault's page with the passkey that was
-    // made for it, or come back to after the page was left. It has a
-    // session of its own, and there is none of a passkey's.
-    if (loadSignUp()) {
-        // (`beside`: begun from the chooser by someone signed in, for a further account through
-        // the provider. The session that is here is then no sign that the sign-up was left.)
-        const beside = window.sessionStorage.getItem(SIGNUP_BESIDE_KEY) === "1";
-        if ((!session || beside) && (query.get("signup") === "1" || !step)) {
-            await runSignupStep(signupEnv(), back?.resume.kind === "signup" ? back : undefined);
-            return;
-        }
-        // Someone signed in here since, or came for something else.
-        window.sessionStorage.removeItem(SIGNUP_BESIDE_KEY);
-        if (session) await endSignUp();
-    } else {
-        window.sessionStorage.removeItem(SIGNUP_BESIDE_KEY);
-    }
     if (back?.resume.kind === "signup") {
         // The sign-up it was for is gone (its session ran out).
         back.unlocked?.wipe();
@@ -2052,15 +1909,6 @@ const start = async () => {
     const said = window.sessionStorage.getItem(SAY_ONCE_KEY);
     window.sessionStorage.removeItem(SAY_ONCE_KEY);
     if (said) setNotice(said.slice(0, 600));
-    // An account a sign-up made without getting to its end: its passkey
-    // signs in to it, with nothing typed again.
-    const logInAs = window.sessionStorage.getItem(LOG_IN_KEY);
-    window.sessionStorage.removeItem(LOG_IN_KEY);
-    if (logInAs && ANY_NAME_RULE.test(logInAs)) {
-        $<HTMLInputElement>("start-name").value = logInAs;
-        if (!said) void signIn();
-        return;
-    }
     if (said) return;
     if (networkChanged) {
         setNotice(

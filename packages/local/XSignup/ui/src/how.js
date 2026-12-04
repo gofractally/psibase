@@ -34,7 +34,7 @@ const start = async () => {
     const providerError = query.get("provider_error");
     if (providerError) {
         history.replaceState(null, "", `/?${new URLSearchParams({ app, path })}`);
-        notice(providerError === "cancelled" ? "The sign-in was cancelled." : providerError === "has-account" ? "That sign-in has an account already. Log in with its username instead." : "That sign-in took too long. Try again.");
+        notice(providerError === "cancelled" ? "The sign-in was cancelled." : providerError === "has-account" ? "That sign-in has an account already. Log in with its username. If its passkey is gone, enter the username and choose \"Recover it\"." : "That sign-in took too long. Try again.");
     }
     let status;
     try {

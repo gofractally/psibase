@@ -147,7 +147,6 @@ const start = async () => {
                 path,
                 ticket,
                 tell: `${location.origin}/finalise`,
-                say: `Your account ${name} is being created on ${rootName}. This takes a few seconds.`,
                 return: back,
             })}`,
         );

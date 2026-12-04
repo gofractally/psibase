@@ -15,7 +15,7 @@
 //        keys for that app's pages are made ready in this same visit
 //        (`grantForNew`).
 //   ?do=signup&account=<name>&app=<app>&path=<page in the app>&ticket=<ticket>
-//             &tell=<the sign-up service's finalise address>[&say=<a line>]
+//             &tell=<the sign-up service's finalise address>
 //             &return=<the sign-up service's page, or the sign-in page>[&enter=<request>]
 //        A sign-up finished HERE (gofractally/psibase#2390): the node's
 //        sign-up service sends the visitor with its ticket and the name
@@ -61,7 +61,7 @@ import { decodeRequest, sealFor } from "../enter/transport";
 import { forgetAccountKey, keepsAccountKey } from "../keystore";
 import { peekOtk, put, putFor, putOwnLogin, takeFor } from "../transit";
 import { sealedGrantFor } from "../enter/make-grant";
-import { LOGIN_SECONDS, type FinaliseCode, finalise, finaliseAddress, isTicket, sanitiseSaid, signedLogin } from "./signup";
+import { LOGIN_SECONDS, type FinaliseCode, finalise, finaliseAddress, isTicket, signedLogin } from "./signup";
 import { carried } from "./held";
 import { activeKeyOf, holdAndDescribe, keepActiveKey, openVaultWith, publicKeys } from "./ops";
 import {
@@ -454,7 +454,6 @@ const signUp = async () => {
     if (!ACCOUNT_NAME.test(app) || app === "vault" || app === "supervisor" || !isTicket(ticket) || !tell || !path.startsWith("/") || path.startsWith("//"))
         return screen("Nothing to do here", "This page is reached from signing up.");
     const tellHost = new URL(tell).hostname;
-    const said = sanitiseSaid(query.get("say"));
     const appEntry = (arrived: boolean) =>
         `${location.protocol}//${app}.${rootHost()}/common/enter?${new URLSearchParams({ path, ...(arrived ? { arrived: "1" } : {}) })}`;
     $("who").textContent = `For ${account} on ${rootName}`;
@@ -521,7 +520,8 @@ const signUp = async () => {
 
     // The finalise address is told the public keys, and the page waits.
     const ask = async (body: object) => {
-        waiting(account, tellHost, said);
+        // (What the service says comes with its answer, line by line; nothing of it is taken from the address.)
+        waiting(account, tellHost, "");
         return finalise(tell, body, account, (status) => {
             $("said").textContent = status;
             $("said-box").hidden = false;

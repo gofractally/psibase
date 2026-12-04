@@ -114,18 +114,19 @@ const OUTSIDE = process.env.OUTSIDE_PAGE ?? "http://127.0.0.1:9911/";
 // SIGNING UP ENDS AT THE VAULT (#2390): from an app's entering page the sign-up service gives a ticket, the vault's own
 // page (K) makes the passkey and the keys, tells the service's finalise address the public keys and waits for the
 // account, and sends the visitor to the app's entering page (E), where the vault's frame and the supervisor's frame
-// collect what the vault's page left. No page of the supervisor is visited after the name: E S P S K E A.
+// collect what the vault's page left. The provider and the name are the sign-up service's own pages (H: the ways it
+// offers; N: the name), on its own host; the sign-in page only sends the visitor there: E S H P N K E A.
 const FLOWS = [
     // ---- a visitor the browser does not know
-    { id: "a1-signup", start: "a", state: 1, choice: "sign up through the provider", end: "the wallet, as the new account", max: 7, why: "E S P S K E A (the development provider has no page: 6)", passkey: 1, presses: 3, asked: 0 },
-    { id: "a1-signup-at-vault", start: "a", state: 1, choice: "sign up through the provider; what the vault's page and the entering page show on the way", end: "the wallet, as the new account", max: 7, why: "E S P S K E A (the development provider has no page: 6)", passkey: 1, presses: 3, asked: 0 },
-    { id: "f1-signup-deep", start: "f", state: 1, choice: "sign up through the provider", end: "the page that was asked for, as the new account", max: 7, why: "E S P S K E A; the path rides with the round", passkey: 1, presses: 3, asked: 0 },
-    { id: "a1-name-taken", start: "a", state: 1, choice: "sign up; the first name typed is taken", end: "the wallet, as the second name", max: 9, why: "as a1-signup: a taken name is said on the name's own screen", passkey: 1, presses: 3, asked: 0 },
-    { id: "a1-passkey-cancelled", start: "a", state: 1, choice: "sign up; the passkey prompt is cancelled once, then made", end: "the username screen again, and then the wallet", max: 11, why: "as a1-signup, and K S once more for the prompt that was cancelled", passkey: 2, presses: 4, asked: 0 },
-    { id: "a1-provider-has-account", start: "a", state: 1, choice: "the provider identity already has an account", end: "the first screen, which says so; nobody is signed in", max: 5, why: "E S P S, and S again: the sign-up's page gives way to the first screen", passkey: 0, presses: 2, asked: 0 },
-    { id: "a1-not-now", start: "a", state: 1, choice: "through the provider, then \"Not now\" at the username", end: "the public home page; nobody is signed in", max: 3, why: "P S, and the home page", passkey: 0, presses: 3, asked: 0 },
-    { id: "b1-signin-button", start: "b", state: 1, choice: "\"Sign in\", then sign up through the provider", end: "the home page, as the new account", max: 8, why: "S P S K S L R A: the home page asks the vault's frame for the request as its button is pressed", passkey: 1, presses: 3, asked: 0 },
-    { id: "c1-create-button", start: "c", state: 1, choice: "\"Create your account\", then sign up through the provider", end: "the home page, as the new account", max: 9, why: "the home page itself, then as b1-signin-button", passkey: 1, presses: 3, asked: 0 },
+    { id: "a1-signup", start: "a", state: 1, choice: "sign up through the provider", end: "the wallet, as the new account", max: 8, why: "E S H P N K E A (the development provider has no page: 7)", passkey: 1, presses: 4, asked: 0 },
+    { id: "a1-signup-at-vault", start: "a", state: 1, choice: "sign up through the provider; what the vault's page and the entering page show on the way", end: "the wallet, as the new account", max: 8, why: "as a1-signup", passkey: 1, presses: 4, asked: 0 },
+    { id: "f1-signup-deep", start: "f", state: 1, choice: "sign up through the provider", end: "the page that was asked for, as the new account", max: 8, why: "E S H P N K E A; the path rides with the round", passkey: 1, presses: 4, asked: 0 },
+    { id: "a1-name-taken", start: "a", state: 1, choice: "sign up; the first name typed is taken", end: "the wallet, as the second name", max: 9, why: "as a1-signup: a taken name is said on the name's own screen", passkey: 1, presses: 4, asked: 0 },
+    { id: "a1-passkey-cancelled", start: "a", state: 1, choice: "sign up; the passkey prompt is cancelled once, then made", end: "the username screen again, and then the wallet", max: 11, why: "as a1-signup, and K N once more for the prompt that was cancelled", passkey: 2, presses: 5, asked: 0 },
+    { id: "a1-provider-has-account", start: "a", state: 1, choice: "the provider identity already has an account", end: "the sign-up service's first page, which says so; nobody is signed in", max: 5, why: "E S H P, and H again: the sign-up service's first page says so", passkey: 0, presses: 3, asked: 0 },
+    { id: "a1-not-now", start: "a", state: 1, choice: "through the provider, then \"Not now\" at the username", end: "the sign-in page's first screen, on the way back into the wallet; nobody is signed in", max: 6, why: "H P N, and the wallet again, which asks who the visitor is: E S", passkey: 0, presses: 4, asked: 0 },
+    { id: "b1-signin-button", start: "b", state: 1, choice: "\"Sign in\", then sign up through the provider", end: "the home page, as the new account", max: 8, why: "S H P N K E A: the home page asks the vault's frame for the request as its button is pressed", passkey: 1, presses: 4, asked: 0 },
+    { id: "c1-create-button", start: "c", state: 1, choice: "\"Create your account\", then sign up through the provider", end: "the home page, as the new account", max: 9, why: "the home page itself, then as b1-signin-button", passkey: 1, presses: 4, asked: 0 },
     // ---- signed in on this browser
     { id: "a4-open", start: "a", state: 4, choice: "none", end: "the wallet", max: 1, why: "A", passkey: 0, presses: 0, asked: 0 },
     { id: "b4-open", start: "b", state: 4, choice: "none", end: "the home page, as the account", max: 1, why: "A", passkey: 0, presses: 0, asked: 0 },
@@ -136,7 +137,7 @@ const FLOWS = [
     // ---- from the app's menu
     { id: "d4-chooser-back", start: "d", state: 4, choice: "none: the browser's Back from the accounts", end: "the wallet, as before", max: 2, why: "S, and the wallet again", passkey: 0, presses: 0, asked: 0 },
     { id: "d4-continue-same", start: "d", state: 4, choice: "\"Continue as\" the account the app already has", end: "the wallet, as the same account", max: 4, why: ["S L R A", "S L R A: the wallet's page asks the vault's frame for the request as the menu's item is pressed (common-lib `account`), so the round does not go by the entering page for it; the wallet's pages hold the account's keys, so the vault's page is not visited"], passkey: 0, presses: 1, asked: 0 },
-    { id: "d4-new-provider", start: "d", state: 4, choice: "\"New account: Continue with <provider>\"", end: "the wallet, as the new account", max: 8, why: ["S P S K S L R A", "S P S K S L R A: the request came with the visitor from the wallet's page"], passkey: 1, presses: 3, asked: 0 },
+    { id: "d4-new-provider", start: "d", state: 4, choice: "\"New account: Continue with <provider>\"", end: "the wallet, as the new account", max: 8, why: ["S H P N K E A", "S H P N K E A: the request came with the visitor from the wallet's page"], passkey: 1, presses: 4, asked: 0 },
     { id: "d4-switch-listed", start: "d", state: 4, choice: "another account, from the menu's own list; the switching page opens in a window of its own and asks, the visitor ticks \"Don't ask again\" and presses \"Switch to\"", end: "the wallet's page, never loaded again, as that account; a transfer sent then is that account's", max: 0, window: 1, why: "no load of the wallet: the switching page is in a window of its own (was W A, and W L R A as Safari), and tells the frames under the wallet's page itself", passkey: 0, presses: 1, asked: 0 },
     { id: "d4-switch-fast", start: "d", state: 4, choice: "the other account from the menu's list, with \"Don't ask again\" set for the wallet", end: "the wallet's page, never loaded again, as that account, with no question: the window says \"Switching to ...\" and closes", max: 0, window: 1, why: "as d4-switch-listed, and the window goes on by itself", passkey: 0, presses: 0, asked: 0 },
     { id: "d4-switch-blocked", start: "d", state: 4, choice: "the same, in a browser that gives the wallet's page no window (`window.open` answers nothing)", end: "the wallet, as that account, by the switching page in the tab itself", max: [2, 4], window: 0, why: ["W A", "W L R A: the entering page hands the statement to the vault's frame"], passkey: 0, presses: 0, asked: 0 },
@@ -209,11 +210,11 @@ const label = (address) => {
     if (!u.host.endsWith(`.${root}`)) return `provider${u.pathname}`;
     return u.host.split(".")[0] + u.pathname;
 };
-/** A round's own pages: the sign-in page, the vault's, an app's entering page. */
+/** A round's own pages: the sign-in page, the sign-up service's, the vault's, an app's entering page. */
 const ofTheRound = (address) => {
     if (address === "about:blank") return false;
     const u = new URL(address);
-    return u.host === `supervisor.${root}` || u.host === `vault.${root}` || (u.host.endsWith(`.${root}`) && u.pathname.startsWith("/common/enter"));
+    return u.host === `supervisor.${root}` || u.host === `vault.${root}` || u.host === `x-signup.${root}` || (u.host.endsWith(`.${root}`) && u.pathname.startsWith("/common/enter"));
 };
 
 /** A visitor, with every top-level load noted and the vault's question answered as a person would. */
@@ -442,6 +443,12 @@ const where = async (p) => {
         }
         return { ...at, kind: "working", says: "the sign-in page, showing nothing to choose" };
     }
+    if (u.host === `x-signup.${root}`) {
+        // The sign-up service's own pages: the ways it offers, and the name.
+        const notice = await p.page.locator("#notice").innerText().catch(() => "");
+        if (u.pathname === "/name") return { ...at, kind: "signup-name", says: "the sign-up service's page: a name is asked for", notice };
+        return { ...at, kind: "signup-how", says: "the sign-up service's first page", notice };
+    }
     if (u.host === `vault.${root}`) {
         const title = (await p.page.locator("#title").innerText().catch(() => "")).trim();
         return { ...at, kind: /^Let .*\?$/.test(title) ? "question" : "vault", says: `the vault's page: "${title}"` };
@@ -498,9 +505,27 @@ const newName = (prefix) => `${prefix}${rand()}1`;
 const throughProvider = async (p, name, host) => {
     p.handle = name;
     p.accounts.push(name);
-    const did = await carryOn({ ...p, handle: name }, name, { host: `${host}.${root}` });
+    const as = { ...p, handle: name };
+    const did = await carryOn(as, name, { host: `${host}.${root}` });
+    // (What the sign-up service's pages showed on the way: signin-lib.mjs.)
+    p.how = as.how;
+    p.nameForm = as.nameForm;
     p.presses += did.length;
     await arrived(p, host);
+};
+/** "Create an account" was pressed: the sign-up service's first page, its provider as `handle`, and what comes of that (its name page, unless `to` says another). */
+const HOW = "#providers button >> nth=0";
+const NAME_FORM = "#form:not([hidden])";
+const byProviderAs = async (p, handle, to = `${NAME_FORM} #name`) => {
+    await p.page.waitForSelector(HOW, { timeout: T });
+    await press(p, HOW);
+    // (A provider with a page of its own asks who; the development one answers at once.)
+    await Promise.race([p.page.waitForSelector("#login", { timeout: T }), p.page.waitForSelector(to, { timeout: T })]).catch(() => undefined);
+    if (await visible(p, "#login")) {
+        await p.page.fill("#login", handle);
+        await press(p, "#approve");
+    }
+    await p.page.waitForSelector(to, { timeout: T });
 };
 const signUpAtWallet = async (p, name, path = "/") => {
     await p.page.goto(`${WALLET}${path}`);
@@ -991,7 +1016,13 @@ await flow("a1-signup-at-vault", async (r) => {
     expect(r, first.title === `Creating ${p.name}`, `the vault's page waited under "${first.title}"`);
     expect(r, first.by === `x-signup.${root.replace(/:\d+$/, "")} says:`, `what the sign-up service says is marked "${first.by}"`);
     expect(r, waits.every((w) => w.saidMarkup === 0), "what the sign-up service says was put on the vault's page as markup");
-    expect(r, !!said[0]?.includes(p.name) && said.every((l) => l.length <= 120), `the line given with the request is shown as ${JSON.stringify(said)}`);
+    // (What it says comes with its answer to the vault's own request, and nothing of it from an address.)
+    expect(r, said.some((l) => l.length > 0) && said.every((l) => l.length <= 120), `what the sign-up service said while the vault waited: ${JSON.stringify(said)}`);
+    // The sign-up service's own pages: the ways it offers, then the name, proposed from the provider's handle.
+    expect(r, (p.how?.ways.length ?? 0) > 0 && /show that you are a person/.test(p.how?.said ?? ""), `the sign-up service's first page showed ${JSON.stringify(p.how)}`);
+    expect(r, /^You're verified as /.test(p.nameForm?.said ?? "") && p.nameForm?.button === `Create ${p.name}`, `its name page showed ${JSON.stringify(p.nameForm)}`);
+    const at = (path) => pages.findIndex((u) => u.host.startsWith("x-signup.") && u.pathname === path);
+    expect(r, at("/") >= 0 && at("/name") > at("/"), `the sign-up did not go by the sign-up service's two pages: ${r.route}`);
     expect(r, first.own === 3 && first.keys && first.backup, `the vault's own words while it waits: ${JSON.stringify(first)}`);
     // The app's entering page said what it was doing while the two frames collected.
     expect(r, lines("ENTERING_STATUS").some((l) => l.startsWith("Finishing sign-in")), `the entering page showed ${JSON.stringify(lines("ENTERING_STATUS"))}`);
@@ -2078,16 +2109,15 @@ await flow("a1-name-taken", async (r) => {
             await p.page.goto(`${WALLET}/`);
             await welcome(p.page);
             await press(p, PROVIDER);
-            await p.page.waitForSelector("#login", { timeout: T });
-            await p.page.fill("#login", p.name);
-            await press(p, "#approve");
-            await p.page.waitForSelector("#acct-name-form:not([hidden]) #acct-name", { timeout: T });
-            await p.page.fill("#acct-name", taken);
-            await p.page.waitForFunction(() => /taken|use|reserved|characters/i.test(document.getElementById("acct-name-hint")?.textContent ?? "") && document.getElementById("acct-create")?.disabled, null, { timeout: T });
-            r.midway = `"${taken}": ${(await p.page.locator("#acct-name-hint").innerText()).trim()}`;
-            await p.page.fill("#acct-name", p.name);
-            await p.page.waitForSelector("#acct-create:not([disabled])", { timeout: T });
-            await press(p, "#acct-create");
+            await byProviderAs(p, p.name);
+            // The name is the sign-up service's own page's to ask, and it says a taken one there.
+            await p.page.fill("#name", taken);
+            await p.page.waitForFunction(() => /taken|use|reserved|characters/i.test(document.getElementById("hint")?.textContent ?? "") && document.getElementById("create")?.disabled, null, { timeout: T });
+            r.midway = `"${taken}": ${(await p.page.locator("#hint").innerText()).trim()}`;
+            expect(r, (await where(p)).kind === "signup-name", `a taken name is said on ${(await where(p)).says}`);
+            await p.page.fill("#name", p.name);
+            await p.page.waitForSelector("#create:not([disabled])", { timeout: T });
+            await press(p, "#create");
             p.accounts.push(p.name);
             await arrived(p, wallet);
         },
@@ -2135,20 +2165,19 @@ await flow("a1-passkey-cancelled", async (r) => {
             await p.page.goto(`${WALLET}/`);
             await welcome(p.page);
             await press(p, PROVIDER);
-            await p.page.waitForSelector("#login", { timeout: T });
-            await p.page.fill("#login", p.name);
-            await press(p, "#approve");
-            await p.page.waitForSelector("#acct-name-form:not([hidden]) #acct-create:not([disabled])", { timeout: T });
+            await byProviderAs(p, p.name, `${NAME_FORM} #create:not([disabled])`);
             p.cancel = 1;
-            await press(p, "#acct-create");
-            // Somewhere sensible: the username's screen again, with the name still there.
+            await press(p, "#create");
+            // Somewhere sensible: the sign-up service's name page again, under the same ticket, with the name still there and nothing said against it.
             await p.page.waitForURL((u) => u.host === `vault.${root}`, { timeout: T });
-            await p.page.waitForSelector("#acct-name-form:not([hidden]) #acct-create:not([disabled])", { timeout: 60000 });
+            await p.page.waitForURL((u) => u.host === `x-signup.${root}` && u.pathname === "/name", { timeout: 60000 });
+            await p.page.waitForSelector(`${NAME_FORM} #create:not([disabled])`, { timeout: T });
             const at = await where(p);
-            expect(r, at.kind === "name", `after the prompt was closed the tab rests on ${at.says}`);
-            expect(r, (await p.page.inputValue("#acct-name")) === p.name, `after the prompt was closed the name field holds "${await p.page.inputValue("#acct-name")}"`);
+            expect(r, at.kind === "signup-name" && !at.notice, `after the prompt was closed the tab rests on ${at.says}, which says "${at.notice}"`);
+            expect(r, (await p.page.inputValue("#name")) === p.name, `after the prompt was closed the name field holds "${await p.page.inputValue("#name")}"`);
+            expect(r, !/su_error|cancelled/.test(p.page.url()), `after the prompt was closed the address is ${p.page.url()}`);
             r.midway = at.says;
-            await press(p, "#acct-create");
+            await press(p, "#create");
             p.accounts.push(p.name);
             await arrived(p, wallet);
         },
@@ -2168,13 +2197,12 @@ await flow("a1-provider-has-account", async (r) => {
             await p.page.goto(`${WALLET}/`);
             await welcome(p.page);
             await press(p, PROVIDER);
-            await p.page.waitForSelector("#login", { timeout: T });
-            await p.page.fill("#login", owner.name);
-            await press(p, "#approve");
+            // The provider sends the visitor back to the sign-up service, whose first page says so; no name is asked for.
+            await byProviderAs(p, owner.name, "#notice:not([hidden])");
             await p.page.waitForFunction(() => /has an account already/.test(document.getElementById("notice")?.textContent ?? ""), null, { timeout: 60000 });
         },
-        end: { signIn: "first-screen", host: wallet, says: /has an account already\. Log in with its username/ },
-        back: { allow: ["first-screen"] },
+        end: { signIn: "signup-how", host: wallet, says: /has an account already\. Log in with its username/ },
+        back: { allow: ["first-screen", "signup-how"] },
     });
 });
 
@@ -2187,16 +2215,15 @@ await flow("a1-not-now", async (r) => {
     await measure(r, p, {
         act: async () => {
             await press(p, PROVIDER);
-            await p.page.waitForSelector("#login", { timeout: T });
-            await p.page.fill("#login", handle);
-            await press(p, "#approve");
-            await p.page.waitForSelector("#acct-name-form:not([hidden]) #acct-name", { timeout: T });
-            await press(p, '#acct-below button:has-text("Not now")');
-            await p.page.waitForSelector("#landing a[data-sign-in]", { state: "visible", timeout: T });
+            await byProviderAs(p, handle);
+            // "Not now" on the name page: back to the app the visitor came for, with no account. The wallet asks who
+            // they are, so that is its way in again: the sign-in page's first screen.
+            await press(p, "#leave");
+            await showsKind(p, "first-screen");
             await settle(p, 3000);
         },
-        end: { host: home, public: true },
-        back: { allow: ["first-screen"] },
+        end: { signIn: "first-screen", host: wallet },
+        back: { allow: ["first-screen", "signup-how", "signup-name"] },
     });
     // And the wallet, opened after that, starts from the first screen: the sign-up was given up.
     await p.page.goto(`${WALLET}/`);

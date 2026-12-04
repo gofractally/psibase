@@ -397,6 +397,14 @@ namespace SystemService
       // not answered in 3 s is not going to, and the visitor signs in
       // without a request.
       const a = await ask({ type: "enter/begin" }, 3000);
+      // `signup=1`: the sign-in page sent the visitor round by here so that
+      // the vault's frame leaves its one-time key for this app before an
+      // account is made (gofractally/psibase#2390); on to the node's
+      // sign-up service, which is told the app and the path and no more.
+      if (new URLSearchParams(location.search).get("signup") === "1") {
+        location.replace(scheme + "x-signup." + d.root + "/?" + new URLSearchParams({ app: d.app, path: d.path }));
+        return;
+      }
       leave(a.type === "enter/begun" ? a.request : undefined, false);
       return;
     }

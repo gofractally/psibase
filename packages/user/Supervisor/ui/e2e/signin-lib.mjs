@@ -232,6 +232,21 @@ export const carryOn = async (p, name, { password, host = `${app}.${root}` } = {
                 p.nameForm.button = (await page.locator("#acct-create").innerText()).trim();
                 await page.click("#acct-create");
             });
+        } else if (new URL(page.url()).host.startsWith("x-signup.") && (await visible(page, "#providers button"))) {
+            // The sign-up service's own first page: the ways it offers (gofractally/psibase#2390).
+            await once("how", async () => {
+                p.how = { said: (await page.locator("#lede").innerText()).trim(), ways: await page.locator("#providers button").allInnerTexts() };
+                await page.click("#providers button >> nth=0");
+            });
+        } else if (new URL(page.url()).host.startsWith("x-signup.") && (await visible(page, "#form:not([hidden]) #create"))) {
+            // Its second: the username, proposed from the provider's handle, and the button that goes to the vault for the passkey.
+            await once("name", async () => {
+                p.nameForm = { proposed: await page.inputValue("#name"), said: (await page.locator("#lede").innerText()).trim() };
+                if (p.nameForm.proposed !== name) await page.fill("#name", name);
+                await page.waitForSelector("#create:not([disabled])", { timeout: T });
+                p.nameForm.button = (await page.locator("#create").innerText()).trim();
+                await page.click("#create");
+            });
         } else if (await visible(page, "#login")) {
             await once("provider-page", async () => {
                 await page.fill("#login", p.handle ?? name);
@@ -251,13 +266,19 @@ export const signUp = async (p, name, options) => {
 /** From the first screen through the provider to the screen that asks for the username. */
 export const toNameScreen = async (p, handle) => {
     await p.page.click(PROVIDER);
+    // The sign-up service's own pages (gofractally/psibase#2390): the ways it offers, its provider, then the name.
+    await p.page.waitForSelector(HOW, { timeout: T });
+    await p.page.click(HOW);
     await p.page.waitForSelector("#login", { timeout: T });
     await p.page.fill("#login", handle);
     await p.page.click("#approve");
-    await p.page.waitForSelector("#acct-name-form:not([hidden]) #acct-name", { timeout: T });
+    await p.page.waitForSelector(`${NAME_FORM} #name`, { timeout: T });
 };
-export const nameHint = async (page) => ((await page.locator("#acct-name-hint").innerText().catch(() => "")) ?? "").trim();
-export const acctNotice = async (page) => ((await page.locator("#acct-notice").innerText().catch(() => "")) ?? "").trim();
+/** The sign-up service's first page: its first way. And its name page's form. */
+export const HOW = "#providers button >> nth=0";
+export const NAME_FORM = "#form:not([hidden])";
+export const nameHint = async (page) => ((await page.locator("#hint").innerText().catch(() => "")) ?? "").trim();
+export const acctNotice = async (page) => ((await page.locator("#notice").innerText().catch(() => "")) ?? "").trim();
 /** What a sign-up keeps for itself while it has no passkey (signup.ts): for this tab, on the supervisor's origin. */
 export const signUpKept = (p) => p.page.evaluate(() => sessionStorage.getItem("psibase.sign-up.v1"));
 export const signOutEverywhere = async (p) => {
