@@ -118,6 +118,16 @@ target_link_directories(ServiceOpenTests PRIVATE ${ICU_LIBRARY_DIR})
 target_link_libraries(ServiceOpenTests psibase Catch2::Catch2WithMain Threads::Threads)
 add_test(NAME ServiceOpenTests COMMAND ServiceOpenTests)
 set_tests_properties(ServiceOpenTests PROPERTIES TIMEOUT 120 PROCESSORS 2)
+# The same code with a function called between an open's look at the code
+# epoch and its reads, which the node's build does not have: ServiceCode.cpp
+# is compiled into the test with the hook, and the library's copy of it is
+# then not linked.
+add_executable(ServiceCodeHookTests ServiceCodeHookTests.cpp ../src/ServiceCode.cpp)
+target_compile_definitions(ServiceCodeHookTests PRIVATE PSIBASE_SERVICE_CODE_TEST_HOOK)
+target_link_directories(ServiceCodeHookTests PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(ServiceCodeHookTests psibase Catch2::Catch2WithMain Threads::Threads)
+add_test(NAME ServiceCodeHookTests COMMAND ServiceCodeHookTests)
+set_tests_properties(ServiceCodeHookTests PROPERTIES TIMEOUT 60)
 
 # Service debugging (psinode --debug-services) is the default engine's to
 # provide, and that engine is wasmtime. The test links the debugger interface

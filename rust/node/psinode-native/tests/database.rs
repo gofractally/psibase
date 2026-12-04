@@ -1032,6 +1032,28 @@ fn a_code_epoch_ends_with_every_write_of_the_code_tables_that_can_be_seen() {
         };
         assert!(is_new(&mut seen, epoch_of(&a)));
         assert_eq!(epoch_of(&b), e1);
+        // The tree of native replaced by another state's ends it; that of
+        // another database does not
+        {
+            let db = Database::new(shared.clone(), r2.clone());
+            let session = db.start_write(writer.clone()).unwrap();
+            db.defer_fold(DbId::WriteOnly).unwrap();
+            db.adopt_root(DbId::WriteOnly, &a).unwrap();
+            assert_eq!(db.code_epoch(chain), e1);
+            assert_eq!(epoch_of(&session.write_revision(&block_id(40, 0)).unwrap()), e1);
+        }
+        {
+            let db = Database::new(shared.clone(), r2.clone());
+            let session = db.start_write(writer.clone()).unwrap();
+            db.defer_fold(chain).unwrap();
+            assert_eq!(db.code_epoch(chain), e1);
+            db.adopt_root(chain, &a).unwrap();
+            assert_eq!(db.code_epoch(chain), 0);
+            assert_eq!(value_at(&db, chain, CODE), b"fork");
+            assert!(is_new(&mut seen, epoch_of(&db.get_modified_revision().unwrap())));
+            let made = session.write_revision(&block_id(41, 0)).unwrap();
+            assert!(is_new(&mut seen, epoch_of(&made)));
+        }
         // A revision read from the store has an epoch of its own each time
         shared.set_head(&writer, b.clone()).unwrap();
         for _ in 0..2 {

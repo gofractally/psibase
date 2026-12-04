@@ -20,7 +20,12 @@
 
 mod common;
 use common::Scratch;
-use psibase::{AccountNumber, Action, CodeByHashRow, CodeRow, DbId, SignedTransaction};
+use psibase::{
+    AccountNumber, Action, BlockHeader, BlockHeaderAuthAccount, BlockHeaderCode,
+    BlockHeaderWasmConfig, CodeByHashRow, CodeRow, Consensus, DbId, SignedTransaction, StatusRow,
+    WasmConfigRow,
+};
+use psinode_native::fork_db::BlockAuthState;
 use psinode_native::block_context::BlockContext;
 use psinode_native::db::{ConstRevisionPtr, Database, SharedDatabase, WriterPtr};
 use psinode_native::db_mode::DbMode;
@@ -617,4 +622,237 @@ fn each_block_and_each_fork_opens_the_code_of_its_own_state() {
         assert_eq!(at_fork, "empty");
         assert_eq!(call(&block, tx, node.a), "empty");
     }
+}
+
+/// What is remembered of an open is bounded (`execution_context.rs`); when
+/// the bound is reached everything is forgotten and read again.
+#[test]
+fn more_services_than_are_remembered_are_opened_as_rightly_as_the_first() {
+    let node = Node::new("open-many");
+    let (counter, empty) = (&node.counter[..], &node.empty[..]);
+    const COUNT: u64 = 4096 + 300;
+    let name = |i: u64| AccountNumber::new(0x4000_0000_0000_0000 + i);
+    // On the chain the odd ones have the empty code; every seventh has a
+    // node-local row with the other code, every eleventh a node-local row
+    // without code (which is no node-local service).
+    let r1 = node.block(&node.shared.get_head(), 1, |block| {
+        let db = &block.db;
+        store(db, NATIVE, counter);
+        store(db, NATIVE, empty);
+        for i in 0..COUNT {
+            point(db, NATIVE, name(i), Some(if i % 2 == 1 { empty } else { counter }), 0);
+        }
+    });
+    let block = node.on(&r1);
+    let db = &block.db;
+    node.local(db, || {
+        store(db, LOCAL, counter);
+        store(db, LOCAL, empty);
+        for i in 0..COUNT {
+            if i % 7 == 0 {
+                point(db, LOCAL, name(i), Some(if i % 2 == 1 { counter } else { empty }), 0);
+            } else if i % 11 == 0 {
+                point(db, LOCAL, name(i), None, 0);
+            }
+        }
+    });
+    let expected = |i: u64, local: bool| {
+        let mut is_empty = i % 2 == 1;
+        if local && i % 7 == 0 {
+            is_empty = !is_empty;
+        }
+        if is_empty { "empty" } else { "counter:8" }
+    };
+    let wrong = |mode: DbMode, local: bool| {
+        (0..COUNT)
+            .filter(|i| call(&block, mode, name(*i)) != expected(*i, local))
+            .count()
+    };
+    // Twice through all of them where node-local services run (the second
+    // time most were forgotten in between), once where they do not.
+    assert_eq!(wrong(DbMode::callback(), true), 0);
+    assert_eq!(wrong(DbMode::rpc(), true), 0);
+    assert_eq!(wrong(DbMode::speculative(), false), 0);
+    // What was opened first, last and around the bound, again
+    for i in [0, 1, 7, 11, 4095, 4096, 4097, COUNT - 1] {
+        assert_eq!(call(&block, DbMode::callback(), name(i)), expected(i, true));
+        assert_eq!(call(&block, DbMode::transaction(), name(i)), expected(i, false));
+    }
+    // And a change is seen as before
+    node.local(db, || {
+        unpoint(db, LOCAL, name(0));
+        point(db, LOCAL, name(1), Some(counter), 0);
+        point(db, LOCAL, name(COUNT - 1), None, 0);
+    });
+    assert_eq!(call(&block, DbMode::callback(), name(0)), "counter:8");
+    assert_eq!(call(&block, DbMode::callback(), name(1)), "counter:8");
+    assert_eq!(
+        call(&block, DbMode::callback(), name(COUNT - 1)),
+        expected(COUNT - 1, false)
+    );
+    assert_eq!(call(&block, DbMode::callback(), name(14)), expected(14, true));
+    point(db, NATIVE, name(4096), Some(empty), 0);
+    assert_eq!(call(&block, DbMode::callback(), name(4096)), "empty");
+    assert_eq!(call(&block, DbMode::transaction(), name(4096)), "empty");
+    assert_eq!(call(&block, DbMode::transaction(), name(4094)), "counter:8");
+}
+
+#[test]
+fn one_thread_that_goes_from_one_state_to_another_and_back_opens_each_states_code() {
+    let node = Node::new("open-alternate");
+    let (counter, empty) = (&node.counter[..], &node.empty[..]);
+    let verify = CodeRow::IS_VERIFY;
+    let old = node.block(&node.shared.get_head(), 1, |block| {
+        let db = &block.db;
+        store(db, NATIVE, counter);
+        store(db, NATIVE, empty);
+        point(db, NATIVE, node.a, Some(counter), verify);
+        point(db, NATIVE, node.b, Some(counter), verify);
+    });
+    let head = node.block(&old, 2, |block| {
+        point(&block.db, NATIVE, node.a, Some(empty), verify);
+    });
+    for _ in 0..3 {
+        assert_eq!(node.query(&old, node.a), "counter:8");
+        assert_eq!(node.query(&head, node.a), "empty");
+        assert_eq!(node.query(&old, node.a), "counter:8");
+        // In contexts that write, too
+        {
+            let block = node.on(&old);
+            assert_eq!(call(&block, DbMode::transaction(), node.a), "counter:8");
+            assert_eq!(call(&block, DbMode::callback(), node.b), "counter:8");
+        }
+        {
+            let block = node.on(&head);
+            assert_eq!(call(&block, DbMode::transaction(), node.a), "empty");
+            assert_eq!(call(&block, DbMode::callback(), node.b), "counter:8");
+        }
+    }
+}
+
+#[test]
+fn two_databases_on_one_thread_keep_their_node_local_code_apart() {
+    let node = Node::new("open-two-databases");
+    let (counter, empty) = (&node.counter[..], &node.empty[..]);
+    let r1 = node.block(&node.shared.get_head(), 1, |block| {
+        let db = &block.db;
+        store(db, NATIVE, counter);
+        point(db, NATIVE, node.a, Some(counter), 0);
+    });
+    node.shared.set_head(&node.writer, r1).unwrap();
+    // A copy of the database: the same chain state, node-local databases
+    // that are published separately from here on.
+    let copy = node.shared.clone_database();
+    let system = Rc::new(SystemContext::new(
+        copy.clone(),
+        WasmCache::new(16, None).unwrap(),
+    ));
+    let writer = copy.create_writer();
+    let one = node.head_block();
+    let two = BlockContext::new(&system, copy.get_head(), writer, true).unwrap();
+    let both = |first: &str, second: &str| {
+        for _ in 0..2 {
+            assert_eq!(call(&one, DbMode::callback(), node.a), first);
+            assert_eq!(call(&two, DbMode::callback(), node.a), second);
+            assert_eq!(call(&one, DbMode::rpc(), node.a), first);
+            assert_eq!(call(&two, DbMode::rpc(), node.a), second);
+        }
+    };
+    both("counter:8", "counter:8");
+    node.local(&one.db, || {
+        store(&one.db, LOCAL, empty);
+        point(&one.db, LOCAL, node.a, Some(empty), 0);
+    });
+    both("empty", "counter:8");
+    node.local(&two.db, || {
+        store(&two.db, LOCAL, empty);
+        point(&two.db, LOCAL, node.a, Some(empty), 0);
+    });
+    both("empty", "empty");
+    node.local(&one.db, || unpoint(&one.db, LOCAL, node.a));
+    both("counter:8", "empty");
+    node.local(&two.db, || point(&two.db, LOCAL, node.a, None, 0));
+    both("counter:8", "counter:8");
+}
+
+/// Signatures are verified on states that hold only the auth services: the
+/// tree kept in `prevAuthServices`, handed out as a revision, and the states
+/// a `BlockAuthState` makes (`fork_db.rs`). Their code may differ from the
+/// head's.
+#[test]
+fn the_auth_services_states_open_their_own_code_not_the_heads() {
+    let node = Node::new("open-auth");
+    let (counter, empty) = (&node.counter[..], &node.empty[..]);
+    // The limits the auth services run under are part of the consensus too
+    let limits = WasmConfigRow::default();
+    let wasm_config = BlockHeaderWasmConfig {
+        numExecutionMemories: limits.numExecutionMemories,
+        vmOptions: limits.vmOptions.clone(),
+    };
+    let service = |code: &[u8]| BlockHeaderAuthAccount {
+        codeNum: node.a,
+        codeHash: psibase::sha256(code),
+        vmType: 0,
+        vmVersion: 0,
+    };
+    // The head runs the counter for `a`; the consensus names the empty code
+    // as the auth service `a`.
+    let r1 = node.block(&node.shared.get_head(), 1, |block| {
+        let db = &block.db;
+        store(db, NATIVE, counter);
+        store(db, NATIVE, empty);
+        point(db, NATIVE, node.a, Some(counter), CodeRow::IS_VERIFY);
+        let mut status = StatusRow {
+            chainId: [0; 32],
+            current: Default::default(),
+            head: None,
+            consensus: Default::default(),
+        };
+        status.consensus.current.services = vec![service(empty)];
+        status.consensus.current.wasmConfig = wasm_config.clone();
+        db.kv_put(StatusRow::DB, &status.key(), &status).unwrap();
+    });
+    let first = {
+        let db = Database::new(node.shared.clone(), r1.clone());
+        let _session = db.start_read().unwrap();
+        Rc::new(BlockAuthState::read(&node.system, &node.writer, &db).unwrap())
+    };
+    // A header that changes the auth service to the counter, with its code
+    let header = BlockHeader {
+        newConsensus: Some(Consensus {
+            services: vec![service(counter)],
+            wasmConfig: wasm_config.clone(),
+            ..Default::default()
+        }),
+        authCode: Some(vec![BlockHeaderCode {
+            vmType: 0,
+            vmVersion: 0,
+            code: counter.to_vec(),
+        }]),
+        ..Default::default()
+    };
+    let second = BlockAuthState::next(&node.system, &node.writer, &first, &header).unwrap();
+    assert!(!Rc::ptr_eq(&first, &second));
+    // A block that keeps the first state's tree as prevAuthServices
+    let r2 = node.block(&r1, 2, |block| {
+        block.db.set_prev_auth_services(Some(&first.revision)).unwrap();
+    });
+    let kept = {
+        let db = Database::new(node.shared.clone(), r2.clone());
+        let _session = db.start_read().unwrap();
+        db.get_prev_auth_services().unwrap().unwrap()
+    };
+    for _ in 0..3 {
+        assert_eq!(node.query(&r1, node.a), "counter:8");
+        assert_eq!(node.query(&first.revision, node.a), "empty");
+        assert_eq!(node.query(&r2, node.a), "counter:8");
+        assert_eq!(node.query(&kept, node.a), "empty");
+        assert_eq!(node.query(&second.revision, node.a), "counter:8");
+        assert_eq!(node.query(&first.revision, node.a), "empty");
+    }
+    // A service that is no auth service is not there
+    assert_eq!(
+        node.query(&first.revision, node.b),
+        "error: unknown service account: vm-b"
+    );
 }

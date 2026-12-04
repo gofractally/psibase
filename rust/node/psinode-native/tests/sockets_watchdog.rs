@@ -641,3 +641,81 @@ fn reserved_numbers_and_shutdown() {
     // A new process starts with an empty socket table.
     assert!(Sockets::new(node.system.shared_database.clone()).is_err());
 }
+
+/// A section whose socket changes cannot be applied publishes nothing and is
+/// run again (`commit_subjective_sockets` returns `false`). What it
+/// publishes then has a new code epoch (gofractally/psibase#2402,
+/// `Database::code_epoch`). The C++ twin is "a section that is refused and
+/// run again publishes a new code epoch" in `PsitriDatabaseTests.cpp`.
+#[test]
+fn a_section_that_is_refused_and_run_again_publishes_a_new_code_epoch() {
+    use psinode_native::db::Database;
+    use psinode_native::socket::SocketAutoCloseSet;
+    let node = Node::new("code-epoch-refused");
+    let shared = node.system.shared_database.clone();
+    const CODE: &[u8] = &[0, 2, b'a'];
+    let local = DbId::NativeSubjective;
+    let closing = SocketAutoCloseSet::new();
+    let db = Database::new(shared.clone(), shared.empty_revision());
+    let _session = db.start_write(node.writer.clone()).unwrap();
+    // What somebody else sees meanwhile
+    let other = Database::new(shared.clone(), shared.empty_revision());
+    let _read = other.start_read().unwrap();
+    let value = |db: &Database| db.kv_get_raw(local, CODE).unwrap();
+    let e1 = db.code_epoch(local);
+    assert_ne!(e1, 0);
+
+    let add = || {
+        let socket = Recorder::new();
+        let dyn_socket: Rc<dyn Socket> = socket.clone();
+        node.sockets.add(&node.writer, &dyn_socket, None, None).unwrap();
+        (socket, dyn_socket)
+    };
+    let flag = socket_flags::NOTIFY_CLOSE;
+    let (socket, dyn_socket) = add();
+    db.checkout_subjective().unwrap();
+    assert_eq!(
+        db.socket_set_flags(socket.base().id.get(), flag, flag, &node.sockets, &closing),
+        0
+    );
+    db.kv_put_raw(local, CODE, b"v1").unwrap();
+    // The socket goes away before the section ends
+    node.sockets.async_close(&dyn_socket);
+    assert_eq!(db.commit_subjective_sockets(&node.sockets, &closing).ok(), Some(false));
+    // Nothing was published, and the section is on what is published again
+    assert_eq!(other.code_epoch(local), e1);
+    assert_eq!(value(&other), None);
+    assert_eq!(value(&db), None);
+    // It wrote the tables once: it has no epoch until it ends
+    assert_eq!(db.code_epoch(local), 0);
+    db.kv_put_raw(local, CODE, b"v2").unwrap();
+    assert_eq!(db.code_epoch(local), 0);
+    assert_eq!(db.commit_subjective_sockets(&node.sockets, &closing).ok(), Some(true));
+    let e2 = db.code_epoch(local);
+    assert_ne!(e2, 0);
+    assert_ne!(e2, e1);
+    assert_eq!(other.code_epoch(local), e2);
+    assert_eq!(value(&other), Some(b"v2".to_vec()));
+
+    // Refused, and run again without a write of the tables: what the first
+    // run wrote is not published, but the section did write them, so the
+    // epoch is new all the same (it is never kept where it might be wrong).
+    let (second, dyn_second) = add();
+    db.checkout_subjective().unwrap();
+    assert_eq!(
+        db.socket_set_flags(second.base().id.get(), flag, flag, &node.sockets, &closing),
+        0
+    );
+    db.kv_put_raw(local, CODE, b"v3").unwrap();
+    node.sockets.async_close(&dyn_second);
+    assert_eq!(db.commit_subjective_sockets(&node.sockets, &closing).ok(), Some(false));
+    db.kv_put_raw(DbId::Subjective, CODE, b"x").unwrap();
+    assert_eq!(db.commit_subjective_sockets(&node.sockets, &closing).ok(), Some(true));
+    assert_eq!(value(&other), Some(b"v2".to_vec()));
+    assert_ne!(db.code_epoch(local), e2);
+    assert_ne!(db.code_epoch(local), 0);
+    drop(_read);
+    drop(_session);
+    node.sockets.remove_socket(&node.writer, &*socket).unwrap();
+    node.sockets.remove_socket(&node.writer, &*second).unwrap();
+}

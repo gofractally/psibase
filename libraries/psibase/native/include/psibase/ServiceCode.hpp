@@ -70,6 +70,14 @@ namespace psibase
    /// metered or billed, so no objective value changes; what a read also
    /// was is one more point at which a run whose time is up stops, and a
    /// remembered open has two or three fewer of those.
+   ///
+   /// Locks: an open that finds what it remembered takes none (the epoch
+   /// of `native` is a field of the revision, that of `nativeSubjective`
+   /// one atomic load). An open that reads takes what its reads took
+   /// before: the mutex of the published node-local roots once for each
+   /// read of `nativeSubjective` made outside a section.
+   ///
+   /// The whole argument rests on `Database::codeEpoch` (db.hpp).
    std::pair<CodeRow, DbId> openServiceCode(Database&     database,
                                             AccountNumber service,
                                             bool          subjective);

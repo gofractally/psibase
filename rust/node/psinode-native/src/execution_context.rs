@@ -66,39 +66,83 @@ thread_local! {
     static REMEMBERED: RefCell<Remembered> = RefCell::default();
 }
 
-fn find<V: Clone>(
-    epoch: u64,
-    held: u64,
-    map: &HashMap<AccountNumber, V>,
-    service: AccountNumber,
-) -> Option<V> {
-    if epoch == 0 || epoch != held {
+/// Which of the two memories of [`Remembered`] a call is about.
+trait Memory<V> {
+    fn of(remembered: &mut Remembered) -> (&mut u64, &mut HashMap<AccountNumber, V>);
+}
+struct Chain;
+struct Local;
+impl Memory<CodeRow> for Chain {
+    fn of(r: &mut Remembered) -> (&mut u64, &mut HashMap<AccountNumber, CodeRow>) {
+        (&mut r.chain_epoch, &mut r.chain)
+    }
+}
+impl Memory<Option<CodeRow>> for Local {
+    fn of(r: &mut Remembered) -> (&mut u64, &mut HashMap<AccountNumber, Option<CodeRow>>) {
+        (&mut r.local_epoch, &mut r.local)
+    }
+}
+
+// `find` and `keep` borrow the thread's memory for their own length and for
+// nothing else: no read of the database is made while it is borrowed, so
+// whatever a read comes to call, it cannot find the memory in use.
+
+fn find<M: Memory<V>, V: Clone>(epoch: u64, service: AccountNumber) -> Option<V> {
+    if epoch == 0 {
         return None;
     }
-    map.get(&service).cloned()
+    REMEMBERED.with(|remembered| {
+        let mut remembered = remembered.borrow_mut();
+        let (held, map) = M::of(&mut remembered);
+        if epoch != *held {
+            return None;
+        }
+        map.get(&service).cloned()
+    })
 }
 
 /// `epoch` is what the database read at before the rows were read. It is
 /// kept only if the database still reads at that epoch: then no write of
 /// the code tables came between the reads.
-fn keep<V>(
+fn keep<M: Memory<V>, V>(
     database: &Database,
     db: DbId,
     epoch: u64,
-    held: &mut u64,
-    map: &mut HashMap<AccountNumber, V>,
     service: AccountNumber,
     value: V,
 ) {
     if epoch == 0 || database.code_epoch(db) != epoch {
         return;
     }
-    if *held != epoch || map.len() >= MAX_REMEMBERED {
-        map.clear();
-        *held = epoch;
-    }
-    map.insert(service, value);
+    REMEMBERED.with(|remembered| {
+        let mut remembered = remembered.borrow_mut();
+        let (held, map) = M::of(&mut remembered);
+        if *held != epoch || map.len() >= MAX_REMEMBERED {
+            map.clear();
+            *held = epoch;
+        }
+        map.insert(service, value);
+    })
 }
+
+#[cfg(test)]
+thread_local! {
+    /// Tests only: called after the epoch was read and before the rows are,
+    /// with the database about to be read, so that a test can make a write
+    /// of the code tables fall between the two.
+    static BETWEEN_EPOCH_AND_ROWS: RefCell<Option<Box<dyn Fn(DbId)>>> = const { RefCell::new(None) };
+}
+#[cfg(test)]
+fn between_epoch_and_rows(db: DbId) {
+    BETWEEN_EPOCH_AND_ROWS.with(|hook| {
+        if let Some(hook) = &*hook.borrow() {
+            hook(db)
+        }
+    })
+}
+#[cfg(not(test))]
+#[inline(always)]
+fn between_epoch_and_rows(_: DbId) {}
 
 fn has_record(database: &Database, db: DbId, code: &CodeRow) -> Result<bool> {
     let key = nt::code_by_hash_key(&code.codeHash, code.vmType, code.vmVersion);
@@ -169,75 +213,72 @@ fn has_record(database: &Database, db: DbId, code: &CodeRow) -> Result<bool> {
 /// no objective value changes; what a read also was is one more point at
 /// which a run whose time is up stops, and a remembered open has two or
 /// three fewer of those.
+///
+/// Locks: none. The epoch of `native` is a field of the revision; that of
+/// `nativeSubjective` is in this thread's copy of the published value,
+/// which is looked at with one load of a line nobody writes between
+/// publications (`published.rs`). The thread's memory is borrowed by `find`
+/// and `keep` only, never across a read.
+///
+/// The whole argument rests on [`Database::code_epoch`] (`db.rs`).
 fn open_service_code(
     database: &Database,
     service: AccountNumber,
     subjective: bool,
 ) -> Result<(CodeRow, DbId)> {
-    REMEMBERED.with(|remembered| {
-        let mine = &mut *remembered.borrow_mut();
-        if subjective {
-            // Check subjective first, then objective
-            let epoch = database.code_epoch(DbId::NativeSubjective);
-            match find(epoch, mine.local_epoch, &mine.local, service) {
-                Some(Some(known)) => return Ok((known, DbId::NativeSubjective)),
-                Some(None) => {}
-                None => {
-                    let ca = database
-                        .kv_get::<CodeRow, _>(DbId::NativeSubjective, &nt::code_key(service))?;
-                    let mut local = None;
-                    if let Some(mut ca) = ca {
-                        if ca.codeHash != [0u8; 32] {
-                            ca.flags &= CodeRow::LOCAL_SERVICE_FLAGS;
-                            ca.flags |= IS_LOCAL;
-                            check(
-                                has_record(database, DbId::NativeSubjective, &ca)?,
-                                "service code record is missing",
-                            )?;
-                            local = Some(ca);
-                        }
+    if subjective {
+        // Check subjective first, then objective
+        let epoch = database.code_epoch(DbId::NativeSubjective);
+        match find::<Local, _>(epoch, service) {
+            Some(Some(known)) => return Ok((known, DbId::NativeSubjective)),
+            Some(None) => {}
+            None => {
+                between_epoch_and_rows(DbId::NativeSubjective);
+                let ca = database
+                    .kv_get::<CodeRow, _>(DbId::NativeSubjective, &nt::code_key(service))?;
+                let mut local = None;
+                if let Some(mut ca) = ca {
+                    if ca.codeHash != [0u8; 32] {
+                        ca.flags &= CodeRow::LOCAL_SERVICE_FLAGS;
+                        ca.flags |= IS_LOCAL;
+                        check(
+                            has_record(database, DbId::NativeSubjective, &ca)?,
+                            "service code record is missing",
+                        )?;
+                        local = Some(ca);
                     }
-                    keep(
-                        database,
-                        DbId::NativeSubjective,
-                        epoch,
-                        &mut mine.local_epoch,
-                        &mut mine.local,
-                        service,
-                        local.clone(),
-                    );
-                    if let Some(ca) = local {
-                        return Ok((ca, DbId::NativeSubjective));
-                    }
+                }
+                keep::<Local, _>(
+                    database,
+                    DbId::NativeSubjective,
+                    epoch,
+                    service,
+                    local.clone(),
+                );
+                if let Some(ca) = local {
+                    return Ok((ca, DbId::NativeSubjective));
                 }
             }
         }
-        // Use objective service
-        let epoch = database.code_epoch(DbId::Native);
-        if let Some(known) = find(epoch, mine.chain_epoch, &mine.chain, service) {
-            return Ok((known, DbId::Native));
-        }
-        let ca = database.kv_get::<CodeRow, _>(DbId::Native, &nt::code_key(service))?;
-        let Some(mut ca) = ca else {
-            return Err(Error::msg(format!("unknown service account: {service}")));
-        };
-        check(ca.codeHash != [0u8; 32], "service account has no code")?;
-        ca.flags &= CodeRow::CHAIN_SERVICE_FLAGS;
-        check(
-            has_record(database, DbId::Native, &ca)?,
-            "service code record is missing",
-        )?;
-        keep(
-            database,
-            DbId::Native,
-            epoch,
-            &mut mine.chain_epoch,
-            &mut mine.chain,
-            service,
-            ca.clone(),
-        );
-        Ok((ca, DbId::Native))
-    })
+    }
+    // Use objective service
+    let epoch = database.code_epoch(DbId::Native);
+    if let Some(known) = find::<Chain, _>(epoch, service) {
+        return Ok((known, DbId::Native));
+    }
+    between_epoch_and_rows(DbId::Native);
+    let ca = database.kv_get::<CodeRow, _>(DbId::Native, &nt::code_key(service))?;
+    let Some(mut ca) = ca else {
+        return Err(Error::msg(format!("unknown service account: {service}")));
+    };
+    check(ca.codeHash != [0u8; 32], "service account has no code")?;
+    ca.flags &= CodeRow::CHAIN_SERVICE_FLAGS;
+    check(
+        has_record(database, DbId::Native, &ca)?,
+        "service code record is missing",
+    )?;
+    keep::<Chain, _>(database, DbId::Native, epoch, service, ca.clone());
+    Ok((ca, DbId::Native))
 }
 
 impl ExecutionContext {
@@ -500,5 +541,177 @@ impl ExecutionContext {
         name: &str,
     ) -> (ActionContext, Result<()>) {
         self.run(tc, ac, EntryPoint::Called, Some(name))
+    }
+}
+
+/// A write of the code tables that falls between an open's look at the code
+/// epoch and its reads: what the open then read must not be remembered
+/// under the epoch it looked at. (`BETWEEN_EPOCH_AND_ROWS` is how the write
+/// is put there; it exists in this test build only.) The C++ twin is
+/// `ServiceCodeHookTests.cpp`.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{ConstRevisionPtr, SharedDatabase};
+    use psinode_storage::{DatabaseConfig, OpenMode};
+
+    struct Scratch(std::path::PathBuf);
+    impl Scratch {
+        fn new(name: &str) -> Scratch {
+            let path = std::env::temp_dir().join(format!(
+                "psinode-native-unit-{}-{name}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Scratch(path)
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    fn open(scratch: &Scratch) -> SharedDatabase {
+        SharedDatabase::open(
+            &scratch.0.join("node"),
+            &DatabaseConfig::with_sizes(1 << 27),
+            OpenMode::CreateNew,
+        )
+        .unwrap()
+    }
+    fn account() -> AccountNumber {
+        "vm-a".parse().unwrap()
+    }
+    /// Two code rows that can be told apart, and their records (the open
+    /// only asks whether a record exists)
+    fn put(db: &Database, place: DbId, which: u8) {
+        let mut row = CodeRow {
+            codeNum: account(),
+            flags: 0,
+            codeHash: [0; 32],
+            vmType: 0,
+            vmVersion: 0,
+        };
+        row.codeHash[0] = which;
+        db.kv_put(place, &row.key(), &row).unwrap();
+        let record = CodeByHashRow {
+            codeHash: row.codeHash,
+            vmType: 0,
+            vmVersion: 0,
+            code: Vec::new(),
+        };
+        db.kv_put(place, &record.key(), &record).unwrap();
+    }
+    fn opened(db: &Database, subjective: bool) -> u8 {
+        open_service_code(db, account(), subjective).unwrap().0.codeHash[0]
+    }
+    fn with_hook<R>(hook: impl Fn(DbId) + 'static, f: impl FnOnce() -> R) -> R {
+        BETWEEN_EPOCH_AND_ROWS.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
+        let result = f();
+        BETWEEN_EPOCH_AND_ROWS.with(|h| *h.borrow_mut() = None);
+        result
+    }
+
+    #[test]
+    fn a_publication_between_the_look_at_the_epoch_and_the_reads_leaves_nothing_remembered() {
+        let scratch = Scratch::new("hook-local");
+        let shared = open(&scratch);
+        let writer = shared.create_writer();
+        let local = DbId::NativeSubjective;
+        let db = Rc::new(Database::new(shared.clone(), shared.empty_revision()));
+        let _session = db.start_write(writer.clone()).unwrap();
+        let publish = {
+            let db = db.clone();
+            move |which: u8| {
+                db.checkout_subjective().unwrap();
+                put(&db, DbId::NativeSubjective, which);
+                assert!(db.commit_subjective().unwrap());
+            }
+        };
+        publish(1);
+        // A context that holds what is published now: a section of a
+        // database that cannot publish (no write session, so no lock) is a
+        // snapshot.
+        let held = Database::new(shared.clone(), shared.empty_revision());
+        let _read = held.start_read().unwrap();
+        held.checkout_subjective().unwrap();
+        let before = held.code_epoch(local);
+        assert_ne!(before, 0);
+        assert_eq!(db.code_epoch(local), before);
+
+        let calls = Rc::new(Cell::new(0));
+        let result = with_hook(
+            {
+                let (calls, publish) = (calls.clone(), publish.clone());
+                move |which| {
+                    if which == DbId::NativeSubjective {
+                        calls.set(calls.get() + 1);
+                        if calls.get() == 1 {
+                            publish(2);
+                        }
+                    }
+                }
+            },
+            // The open looked at the epoch of row 1 and read row 2
+            || opened(&db, true),
+        );
+        assert_eq!(result, 2);
+        assert_eq!(calls.get(), 1);
+        assert_ne!(db.code_epoch(local), before);
+        // The snapshot reads at the epoch the open looked at, and its row
+        // is 1. Had the open remembered what it read under that epoch, this
+        // would be 2.
+        assert_eq!(held.code_epoch(local), before);
+        assert_eq!(opened(&held, true), 1);
+        assert_eq!(opened(&db, true), 2);
+        assert_eq!(opened(&held, true), 1);
+        held.abort_subjective().unwrap();
+        assert_eq!(opened(&held, true), 2);
+    }
+
+    #[test]
+    fn a_write_of_the_chains_code_between_the_look_at_the_epoch_and_the_reads_leaves_nothing_remembered(
+    ) {
+        let scratch = Scratch::new("hook-chain");
+        let shared = open(&scratch);
+        let writer = shared.create_writer();
+        let chain = DbId::Native;
+        let base: ConstRevisionPtr = {
+            let db = Database::new(shared.clone(), shared.empty_revision());
+            let session = db.start_write(writer.clone()).unwrap();
+            put(&db, chain, 1);
+            session.write_revision(&[0; 32]).unwrap()
+        };
+        let db = Rc::new(Database::new(shared.clone(), base.clone()));
+        let _session = db.start_write(writer.clone()).unwrap();
+        let before = db.code_epoch(chain);
+        assert_ne!(before, 0);
+        let calls = Rc::new(Cell::new(0));
+        let result = with_hook(
+            {
+                let (calls, db) = (calls.clone(), db.clone());
+                move |which| {
+                    if which == DbId::Native {
+                        calls.set(calls.get() + 1);
+                        if calls.get() == 1 {
+                            put(&db, DbId::Native, 2);
+                        }
+                    }
+                }
+            },
+            || opened(&db, false),
+        );
+        assert_eq!(result, 2);
+        assert_eq!(calls.get(), 1);
+        assert_eq!(db.code_epoch(chain), 0);
+        // Another context on the same state reads at the epoch the open
+        // looked at, and its row is 1.
+        let other = Database::new(shared.clone(), base.clone());
+        let _read = other.start_read().unwrap();
+        assert_eq!(other.code_epoch(chain), before);
+        assert_eq!(opened(&other, false), 1);
+        assert_eq!(opened(&db, false), 2);
+        assert_eq!(opened(&other, true), 1);
     }
 }

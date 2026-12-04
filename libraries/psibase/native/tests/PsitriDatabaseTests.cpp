@@ -1883,6 +1883,27 @@ TEST_CASE("a code epoch ends with every write of the code tables that can be see
       }
       CHECK(isNew(epochOf(a)));
       CHECK(epochOf(b) == e1);
+      // The tree of native replaced by another state's ends it; that of
+      // another database does not
+      {
+         Database db(shared, r2);
+         auto     session = db.startWrite(writer);
+         db.deferFold(DbId::writeOnly);
+         db.adoptRoot(DbId::writeOnly, a);
+         CHECK(db.codeEpoch(chain) == e1);
+         CHECK(epochOf(session.writeRevision(blockId(40))) == e1);
+      }
+      {
+         Database db(shared, r2);
+         auto     session = db.startWrite(writer);
+         db.deferFold(chain);
+         CHECK(db.codeEpoch(chain) == e1);
+         db.adoptRoot(chain, a);
+         CHECK(db.codeEpoch(chain) == 0);
+         CHECK(value(db, chain, code) == "fork");
+         CHECK(isNew(epochOf(db.getModifiedRevision())));
+         CHECK(isNew(epochOf(session.writeRevision(blockId(41)))));
+      }
       // A revision read from the store has an epoch of its own each time
       shared.setHead(*writer, b);
       auto loaded = shared.getRevision(*writer, blockId(30, 2));
@@ -2018,4 +2039,65 @@ TEST_CASE("a code epoch ends with every write of the code tables that can be see
       auto     s4 = fourth.startRead();
       CHECK(isNew(fourth.codeEpoch(local)));
    }
+}
+
+// A section whose socket changes cannot be applied publishes nothing and is
+// run again (Database::commitSubjective returns false).
+TEST_CASE("a section that is refused and run again publishes a new code epoch",
+          "[storage][psitri][epoch]")
+{
+   SharedDatabase shared(directory("code-epoch-refused"), config,
+                         psibase::storage::open_mode::create_new);
+   auto           writer  = shared.createWriter();
+   auto           sockets = std::make_shared<Sockets>(shared);
+   auto           socket  = std::make_shared<TestSocket>();
+   sockets->add(*writer, socket);
+   SocketAutoCloseSet closing;
+   const std::string  code{'\0', '\2', 'a'};
+   const auto         local = DbId::nativeSubjective;
+   Database           db(shared, shared.emptyRevision());
+   auto               session = db.startWrite(writer);
+   // What somebody else sees meanwhile
+   Database other(shared, shared.emptyRevision());
+   auto     read = other.startRead();
+   const auto e1 = db.codeEpoch(local);
+   REQUIRE(e1 != 0);
+
+   db.checkoutSubjective();
+   const auto flag = static_cast<std::uint32_t>(SocketFlags::notifyClose);
+   REQUIRE(db.socketSetFlags(socket->id, flag, flag, *sockets, closing) == 0);
+   put(db, local, "v1", code);
+   // The socket goes away before the section ends
+   sockets->asyncClose(*socket);
+   REQUIRE_FALSE(db.commitSubjective(*sockets, closing));
+   // Nothing was published, and the section is on what is published again
+   CHECK(other.codeEpoch(local) == e1);
+   CHECK(value(other, local, code) == "<missing>");
+   CHECK(value(db, local, code) == "<missing>");
+   // It wrote the tables once: it has no epoch until it ends
+   CHECK(db.codeEpoch(local) == 0);
+   put(db, local, "v2", code);
+   CHECK(db.codeEpoch(local) == 0);
+   REQUIRE(db.commitSubjective(*sockets, closing));
+   const auto e2 = db.codeEpoch(local);
+   CHECK(e2 != 0);
+   CHECK(e2 != e1);
+   CHECK(other.codeEpoch(local) == e2);
+   CHECK(value(other, local, code) == "v2");
+
+   // Refused, and run again without a write of the tables: what the first
+   // run wrote is not published, but the section did write them, so the
+   // epoch is new all the same (it is never kept where it might be wrong).
+   auto second = std::make_shared<TestSocket>();
+   sockets->add(*writer, second);
+   db.checkoutSubjective();
+   REQUIRE(db.socketSetFlags(second->id, flag, flag, *sockets, closing) == 0);
+   put(db, local, "v3", code);
+   sockets->asyncClose(*second);
+   REQUIRE_FALSE(db.commitSubjective(*sockets, closing));
+   put(db, DbId::subjective, "x", code);
+   REQUIRE(db.commitSubjective(*sockets, closing));
+   CHECK(value(other, local, code) == "v2");
+   CHECK(db.codeEpoch(local) != e2);
+   CHECK(db.codeEpoch(local) != 0);
 }

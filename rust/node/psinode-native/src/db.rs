@@ -184,6 +184,29 @@ fn fail<T>(message: &str) -> Result<T> {
 ///
 /// The counter is touched when an epoch is taken (opening the store, a
 /// block or a publication that sets code), never to read one.
+///
+/// What the argument rests on, and what a change here must keep:
+///
+/// - a [`Revision`] is immutable once it is shared ([`ConstRevisionPtr`]),
+///   and so are the trees its roots name: an edit makes new roots;
+/// - a `Revision` with trees can only be made in this file (its fields are
+///   private; outside it there is only `Revision::default()`, which is
+///   empty and has epoch 0). The places are `clone_revision`, `unshared`,
+///   `load_revision`, `empty_revision` and `get_prev_auth_services`; the
+///   last two leave the epoch 0, `load_revision` takes a new one,
+///   `unshared` copies it with the same trees, and `clone_revision` copies
+///   it and is followed, in `write_revision` and `modified_revision`, by
+///   `state_code_epoch`, which keeps it only for a session that wrote no
+///   key of the two tables;
+/// - a chain database changes only through `kv_put_raw` and
+///   `kv_remove_raw`, the roll back of a nested session, and `adopt_root`;
+///   the published node-local roots only through `kv_write_subjective` and
+///   `publish_subjective`, which publish the roots and their epoch as one
+///   value ([`PublishedSubjective`]): a reader has the epoch of the roots
+///   it has.
+///
+/// Whoever adds another way to make a `Revision` or to change one of these
+/// databases has to give it an epoch by the same rule.
 static LAST_CODE_EPOCH: AtomicU64 = AtomicU64::new(0);
 fn new_code_epoch() -> u64 {
     LAST_CODE_EPOCH.fetch_add(1, Ordering::Relaxed) + 1
@@ -2275,6 +2298,11 @@ impl Database {
     /// two tables; inside a section it is that of what the section started
     /// on until the section writes such a key, then 0, and 0 in a section
     /// on empty databases.
+    ///
+    /// The rule depends on two things that a change must keep: a revision
+    /// is immutable once it is shared, and a `Revision` with trees can be
+    /// made only in this file, where every place that makes one gives it
+    /// its epoch (the list is at `new_code_epoch`).
     pub fn code_epoch(&self, db: DbId) -> u64 {
         self.imp.borrow().code_epoch(db)
     }

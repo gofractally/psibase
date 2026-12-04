@@ -5,11 +5,16 @@
 #include <psio/key.hpp>
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <unordered_map>
 
 namespace psibase
 {
+#ifdef PSIBASE_SERVICE_CODE_TEST_HOOK
+   thread_local std::function<void(DbId)> serviceCodeTestHook;
+#endif
+
    namespace
    {
       // What this thread found when it opened services, for one epoch of
@@ -62,6 +67,20 @@ namespace psibase
          map.insert_or_assign(service.value, std::forward<Value>(value));
       }
 
+      // Tests only (a build of this file with the macro, which the node's
+      // is not): called after the epoch was read and before the rows are,
+      // with the database about to be read, so that a test can make a
+      // write of the code tables fall between the two.
+#ifdef PSIBASE_SERVICE_CODE_TEST_HOOK
+      void betweenEpochAndRows(DbId db)
+      {
+         if (serviceCodeTestHook)
+            serviceCodeTestHook(db);
+      }
+#else
+      void betweenEpochAndRows(DbId) {}
+#endif
+
       bool hasRecord(Database& database, DbId db, const CodeRow& code)
       {
          return database.kvContains(
@@ -86,6 +105,7 @@ namespace psibase
          }
          else
          {
+            betweenEpochAndRows(DbId::nativeSubjective);
             auto ca = database.kvGet<CodeRow>(DbId::nativeSubjective, codeKey(service));
             if (ca.has_value() && ca->codeHash != Checksum256{})
             {
@@ -105,6 +125,7 @@ namespace psibase
       const auto epoch = database.codeEpoch(DbId::native);
       if (auto* known = find(epoch, mine.chainEpoch, mine.chain, service))
          return {*known, DbId::native};
+      betweenEpochAndRows(DbId::native);
       auto ca = database.kvGet<CodeRow>(DbId::native, codeKey(service));
       check(ca.has_value(), "unknown service account: " + service.str());
       check(ca->codeHash != Checksum256{}, "service account has no code");

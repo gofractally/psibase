@@ -69,6 +69,25 @@ namespace psibase
       //
       // The counter is touched when an epoch is taken (opening the store,
       // a block or a publication that sets code), never to read one.
+      //
+      // What the argument rests on, and what a change here must keep:
+      //
+      // - a Revision is immutable once it is shared (ConstRevisionPtr), and
+      //   so are the trees its roots name: an edit makes new roots;
+      // - a Revision can only be made in this file (the type is not
+      //   defined anywhere else). The places are clone(), loadRevision(),
+      //   emptyRevision() and getPrevAuthServices(); the last two leave the
+      //   epoch 0, loadRevision takes a new one, and clone() copies it and
+      //   is followed, in writeRevision() and modifiedRevision(), by
+      //   stateCodeEpoch(), which keeps it only for a session that wrote no
+      //   key of the two tables;
+      // - a chain database changes only through DatabaseImpl::put and
+      //   erase, the roll back of a nested session, and adoptRoot; the
+      //   published node-local roots only through setSubjective and
+      //   publishSubjective.
+      //
+      // Whoever adds another way to make a Revision or to change one of
+      // these databases has to give it an epoch by the same rule.
       std::atomic<std::uint64_t> lastCodeEpoch{0};
       std::uint64_t              newCodeEpoch()
       {
@@ -210,14 +229,45 @@ namespace psibase
          std::lock_guard l{subjectiveSnapshotMutex};
          subjective = std::move(next);
          if (codeChanged)
-            subjectiveCodeEpoch = newCodeEpoch();
+            subjectiveCodeEpoch.store(newCodeEpoch());
       }
       IndependentRevision subjective;
       // The epoch of the code tables of the published `nativeSubjective`
-      // (see newCodeEpoch). Read and replaced with `subjective`, under
-      // subjectiveSnapshotMutex: whoever takes the roots and the epoch
-      // together has the epoch of those roots.
-      std::uint64_t subjectiveCodeEpoch = newCodeEpoch();
+      // (see newCodeEpoch).
+      //
+      // It is replaced only inside the critical section of
+      // subjectiveSnapshotMutex that replaces `subjective`, and only by a
+      // publication that wrote a key of the code tables; whoever takes the
+      // roots and the epoch together, under the mutex, has the epoch of
+      // those roots (getSubjective, for a section).
+      //
+      // It is read without the mutex (getSubjectiveCodeEpoch), with one
+      // atomic load, by every open of a service outside a section. Why
+      // that is right: take the store of the new epoch as the instant at
+      // which a publication that sets code happens. The roots are read
+      // under the mutex, so no reader sees the new roots before the
+      // critical section that holds the store has ended, nor the old ones
+      // after it; and a load before the store gives the old epoch, a load
+      // after it the new one.
+      // - An open that finds what it remembered (ServiceCode.cpp) reads
+      //   nothing but the epoch: its answer is the content of the tables
+      //   at the instant of its load, which is the published content then
+      //   or, if the load fell inside a publisher's critical section
+      //   before the store, the content just before that publication
+      //   happened. Either is what a read at some instant of the open
+      //   would have found.
+      // - An open that reads the rows loads the epoch before the reads
+      //   and again after them and remembers only if the two agree. If
+      //   they agree no store came between the loads; a publication whose
+      //   store came before the first load had its roots in place before
+      //   any read made after that load could take the mutex (the read
+      //   waits for the critical section), and one whose store came after
+      //   the second load had not released the mutex at any read between
+      //   the loads. So every row read between the loads was of the
+      //   tables of that one epoch.
+      // The store is a write to a shared atomic made when node-local code
+      // is set, not on any path that runs per request.
+      std::atomic<std::uint64_t> subjectiveCodeEpoch{newCodeEpoch()};
 
       static constexpr auto numPersistentDatabases =
           static_cast<std::uint32_t>(DbId::endPersistent) -
@@ -287,11 +337,8 @@ namespace psibase
          std::lock_guard l{subjectiveSnapshotMutex};
          return subjective[independentIndex(db)];
       }
-      std::uint64_t getSubjectiveCodeEpoch()
-      {
-         std::lock_guard l{subjectiveSnapshotMutex};
-         return subjectiveCodeEpoch;
-      }
+      // No lock: see subjectiveCodeEpoch.
+      std::uint64_t getSubjectiveCodeEpoch() const { return subjectiveCodeEpoch.load(); }
 
       auto getHead()
       {
@@ -553,7 +600,7 @@ namespace psibase
    {
       std::lock_guard l{impl->subjectiveSnapshotMutex};
       if (codeEpoch)
-         *codeEpoch = impl->subjectiveCodeEpoch;
+         *codeEpoch = impl->subjectiveCodeEpoch.load();
       return impl->subjective;
    }
 
@@ -602,7 +649,7 @@ namespace psibase
       {
          impl->subjective = std::move(updated);
          if (codeChanged)
-            impl->subjectiveCodeEpoch = newCodeEpoch();
+            impl->subjectiveCodeEpoch.store(newCodeEpoch());
       }
       else
          impl->setSubjective(std::move(updated), codeChanged);

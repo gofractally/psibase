@@ -358,6 +358,14 @@ namespace psibase
       /// a key of the two tables; inside a section it is that of what the
       /// section started on until the section writes such a key, then 0,
       /// and 0 in a section on empty databases.
+      ///
+      /// The rule depends on two things that a change must keep: a
+      /// revision is immutable once it is shared, and a `Revision` can be
+      /// made only in usePsitri.cpp, where every place that makes one
+      /// gives it its epoch (the list is there, at newCodeEpoch).
+      ///
+      /// Reading it takes no lock: the epoch of `native` is a field of the
+      /// revision, that of `nativeSubjective` one atomic load.
       std::uint64_t codeEpoch(DbId db);
    };  // Database
 }  // namespace psibase
