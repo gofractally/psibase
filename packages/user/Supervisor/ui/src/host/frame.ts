@@ -83,7 +83,8 @@ export type Legacy = {
     /** Resolves when applied, with the block the transaction is in (0: the node did not say) and the block the session then reads from. */
     submit(origin: string, user: string, transaction: HostTransaction): Promise<{ block: number; floor: number }>;
     /** Takes up, for `origin`'s app, a sign-in that this frame's own storage does not record yet (see `seeded`). Optional. */
-    seed?(origin: string): Promise<void>;
+    /** `again`: although it was taken up for this origin before (the app has just been entered as another account: `reread`). */
+    seed?(origin: string, again?: boolean): Promise<void>;
     /**
      * Where this frame's storage is kept apart from the sign-in pages'
      * (Safari): what the vault's frame beside it answers to `ks/held` for
@@ -506,5 +507,32 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         }
     });
 
-    return { handle: (event: MessageEvent) => void (isClientPluginRequest(event.data) && handle(event)) };
+    /**
+     * THE APP HAS JUST BEEN ENTERED AS ANOTHER ACCOUNT, says the
+     * supervisor's switching page from a window of its own
+     * (../entered-message.ts). Nothing of that is believed: each page of
+     * `app` that this frame serves has its session READ again, as on a
+     * `storage` event, and follows what is read. Where this frame is kept
+     * apart from the sign-in pages (Safari) no such event ever comes, and
+     * what is read is first taken up again from the vault's frame beside
+     * this one (`legacy.seed`, again). Resolves when every such page has
+     * followed; false: this frame serves no page of the app.
+     */
+    const reread = async (app: string): Promise<boolean> => {
+        const mine = [...pages.values()].filter((page) => page.channel.app === app);
+        for (const origin of new Set(mine.map((page) => page.origin))) {
+            const again = (legacy.seed?.(origin, true) ?? Promise.resolve()).catch(() => undefined);
+            seeds.set(origin, again);
+            await again;
+        }
+        await Promise.all(mine.map((page) => (page.changing = page.changing.then(() => changed(page)).catch(() => undefined))));
+        return mine.length > 0;
+    };
+
+    return {
+        handle: (event: MessageEvent) => void (isClientPluginRequest(event.data) && handle(event)),
+        reread,
+        /** The apps of the pages this frame serves. */
+        serves: () => [...new Set([...pages.values()].map((page) => page.channel.app))],
+    };
 };

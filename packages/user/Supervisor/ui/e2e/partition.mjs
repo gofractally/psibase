@@ -1100,4 +1100,178 @@ await step(c, `A PAGE'S OWN SCRIPT CANNOT SWITCH (gofractally/psibase#2390): the
     return `(a) ${refused.status} "${refused.text}"; (b) asked to switch ${asked.now} to ${asked.to}, and stayed`;
 });
 
+// THE SWITCHING PAGE IN A WINDOW OF ITS OWN (gofractally/psibase#2390): it tells the supervisor's
+// frame under the app's page, directly, that the app was entered as another account, with the
+// statement for the vault's frame there. That is the one message such a frame takes from a
+// window that is not its page (Supervisor ui/src/entered-message.ts).
+const OUTSIDE = process.env.OUTSIDE_PAGE ?? "http://127.0.0.1:9911/";
+/** Whether the vault's frames under the wallet's pages have a request pending (one that a statement handed over would use up). */
+const pendingUnder = async (p, origin) => partitionOf(await vaultKeeps(p), origin).some((r) => r.id === "enter-key");
+/** Has the vault's frame under `page` make a request, as the account library does for a round (so that one is pending there). */
+const makePending = (page) =>
+    page.evaluate(
+        (vault) =>
+            new Promise((resolve) => {
+                const frame = document.createElement("iframe");
+                frame.hidden = true;
+                const heard = (event) => {
+                    if (event.origin !== vault || event.source !== frame.contentWindow || event.data?.id !== "pending") return;
+                    removeEventListener("message", heard);
+                    frame.remove();
+                    resolve(event.data.type);
+                };
+                addEventListener("message", heard);
+                frame.addEventListener("load", () => frame.contentWindow.postMessage({ v: 1, id: "pending", type: "enter/begin" }, vault), { once: true });
+                frame.src = `${vault}/enter.html`;
+                document.body.append(frame);
+                setTimeout(() => resolve("no answer"), 10000);
+            }),
+        VAULT,
+    );
+await step(c, `THE SWITCHING PAGE'S MESSAGE TO THE SUPERVISOR'S FRAME: the wallet is ${C2}'s and its pages hold ${C1}'s keys too. (a) The message, with something put as a statement, posted to the frames under the wallet's page by the wallet's own page, by a window of another site that the wallet's page opened, and by a page of the supervisor's that is not the switching page: none is taken (the vault's frame is handed nothing: its pending request stands), and nothing is switched. (b) The visitor switches to ${C1} from the wallet's menu: the switching page asks in a window of its own, and the wallet's page, never loaded again, becomes ${C1}'s: session, page and the keys placed last. (c) The statement of that switch handed over again, and one altered, by a switching page's window: the vault's frame believes neither, and the wallet stays ${C1}'s`, async (page) => {
+    await page.goto(`${WALLET}/`);
+    await arrived(page, wallet);
+    check((await sessionSub(c, wallet)) === C2, `to begin with, the wallet's session is ${await sessionSub(c, wallet)}`);
+    await pageNames(c, C2, "to begin with");
+    // The statements the vault's frame in a switching page hands that page (never an app's page) are noted, for (c).
+    await c.context.addInitScript(() => {
+        if (window.top !== window || location.pathname !== "/switch.html" || !location.hostname.startsWith("supervisor.")) return;
+        window.addEventListener("message", (event) => {
+            const statement = event.data?.type === "vault-reply" ? event.data.value?.statement : undefined;
+            if (typeof statement === "string") console.log(`STATEMENT_MADE ${statement}`);
+        });
+    });
+    // A request is pending under the wallet's pages: a statement that reached the vault's frame there would use it up.
+    const begun = await makePending(page);
+    check(begun === "enter/begun" && (await pendingUnder(c, WALLET)), `to begin with, no request is pending under the wallet's pages (the vault's frame said ${begun})`);
+    const forged = { type: "psibase/entered", v: 1, id: "forged", app: wallet, statement: "s1.AAAA" };
+    const unmoved = async (who) => {
+        await page.waitForTimeout(1500);
+        check(await pendingUnder(c, WALLET), `(a) ${who}: the supervisor's frame took the message and handed its statement to the vault's frame (the pending request is used up)`);
+        check((await placedLast(c, WALLET)) === C2 && (await sessionSub(c, wallet)) === C2, `(a) ${who}: the wallet is now ${await sessionSub(c, wallet)}'s, and placed last is ${await placedLast(c, WALLET)}`);
+    };
+    // (a) 1. The wallet's own page, to every frame under it, to whatever origin is there.
+    const frames = await page.evaluate((message) => {
+        for (let i = 0; i < window.frames.length; ++i) window.frames[i].postMessage(message, "*");
+        return window.frames.length;
+    }, forged);
+    check(frames >= 1, "(a) the wallet's page has no frame to post to");
+    await unmoved("posted by the wallet's own page");
+    // (a) 2. A window of another site, opened by the wallet's page, to the frames under the page that opened it.
+    const opening = c.context.waitForEvent("page", { timeout: T });
+    await page.evaluate((to) => void window.open(to), OUTSIDE);
+    const outside = await opening;
+    await outside.waitForLoadState("domcontentloaded").catch(() => undefined);
+    const reached = await outside.evaluate((message) => {
+        for (let i = 0; i < window.opener.frames.length; ++i) window.opener.frames[i].postMessage(message, "*");
+        return window.opener.frames.length;
+    }, forged);
+    check(reached >= 1, "(a) the other site's window reached no frame under the wallet's page");
+    await unmoved(`posted by a window of another site (${new URL(outside.url()).origin})`);
+    await outside.close();
+    await page.bringToFront();
+    // (a) 3. A page of the supervisor's own origin that is not the switching page, opened by the wallet's page, to the supervisor's frames there.
+    const opening2 = c.context.waitForEvent("page", { timeout: T });
+    await page.evaluate((to) => void window.open(to), `${SIGN_IN}?step=manage&app=${wallet}&path=/`);
+    const manage = await opening2;
+    await manage.waitForLoadState("domcontentloaded");
+    const own = await manage.evaluate((message) => {
+        let n = 0;
+        for (let i = 0; i < window.opener.frames.length; ++i) {
+            try {
+                if (window.opener.frames[i].location.origin !== location.origin) continue;
+            } catch {
+                continue;
+            }
+            window.opener.frames[i].postMessage(message, location.origin);
+            ++n;
+        }
+        return n;
+    }, forged);
+    check(own >= 1, "(a) the supervisor's own page found no frame of the supervisor's under the wallet's page");
+    await unmoved("posted by a page of the supervisor's that is not the switching page");
+    await manage.close();
+    await page.bringToFront();
+
+    // (b) The real thing, from the wallet's menu.
+    c.log.length = 0;
+    const mark = await page.evaluate(() => (window.__stayed = `${Math.random()}`));
+    const opening3 = c.context.waitForEvent("page", { timeout: T });
+    await page.click('[aria-label="Account menu"]', { timeout: T });
+    await page.locator('[role="menuitem"]:has-text("Switch account")').first().click({ timeout: T });
+    await page.locator(`[data-testid="switch-account"] [role="menuitem"]:has-text("${C1}")`).first().click({ timeout: T });
+    const asking = await opening3;
+    const made = [];
+    asking.on("console", (m) => m.text().startsWith("STATEMENT_MADE ") && made.push(m.text().slice(15)));
+    await asking.waitForSelector("#view-ask:not([hidden])", { timeout: T });
+    check(new URL(asking.url()).pathname === "/switch.html" && !new URL(asking.url()).searchParams.has("enter"), `(b) the window is at ${asking.url()}`);
+    check((await sessionSub(c, wallet)) === C2, `(b) while the window asks, the wallet's session is ${await sessionSub(c, wallet)}`);
+    await asking.waitForSelector("#ask-switch:not([disabled])", { timeout: 5000 });
+    await asking.click("#ask-switch");
+    const until = Date.now() + 60000;
+    while (!asking.isClosed() && Date.now() < until) await page.waitForTimeout(100);
+    check(asking.isClosed(), "(b) the window did not close");
+    const shown = await pageNames(c, C1, "(b) after the switch");
+    check((await page.evaluate(() => window.__stayed)) === mark, "(b) the wallet's page was loaded again");
+    check((await sessionSub(c, wallet)) === C1, `(b) the wallet's session is ${await sessionSub(c, wallet)}`);
+    check((await placedLast(c, WALLET)) === C1, `(b) placed last under the wallet's pages is ${await placedLast(c, WALLET)}`);
+    check(made.length === 1 && made[0].startsWith("s1."), `(b) the vault's frame in the switching page made ${made.length} statement(s)`);
+    check(statementsSeen(c).length === 0 && !c.visited.some((u) => u.includes("s1.")), "(b) a statement passed through an address");
+    void shown;
+
+    // (c) A switching page's window, opened by the wallet's page (which answers its hello), hands the
+    // frames what the test gives it: the statement of (b) once more, and the same with a byte changed.
+    const handOver = async (statement) => {
+        // A request is pending: what is handed over is checked against it, and uses it up.
+        const again = await makePending(page);
+        check(again === "enter/begun" && (await pendingUnder(c, WALLET)), `(c) no request is pending under the wallet's pages (the vault's frame said ${again})`);
+        const opening4 = c.context.waitForEvent("page", { timeout: T });
+        await page.evaluate(
+            ({ address, n }) => {
+                const opened = window.open(`${address}&n=${n}&popup=1`, "_blank", "popup,width=480,height=640");
+                window.addEventListener("message", (event) => {
+                    if (event.source === opened && event.data?.type === "psibase/switch-hello") opened.postMessage({ type: "psibase/switch-opener", v: 1, n, request: null }, event.origin);
+                });
+            },
+            { address: `${S}://supervisor.${root}/switch.html?${new URLSearchParams({ app: wallet, account: C2, path: "/" })}`, n: `${rand()}${rand()}` },
+        );
+        const sender = await opening4;
+        await sender.waitForSelector("#view-ask:not([hidden])", { timeout: T });
+        const answers = await sender.evaluate(
+            ({ statement, app }) =>
+                new Promise((resolve) => {
+                    const heard = [];
+                    window.addEventListener("message", (event) => {
+                        if (event.data?.type === "psibase/entered-done") heard.push({ believed: event.data.believed, followed: event.data.followed });
+                    });
+                    let n = 0;
+                    for (let i = 0; i < window.opener.frames.length; ++i) {
+                        try {
+                            if (window.opener.frames[i].location.origin !== location.origin) continue;
+                        } catch {
+                            continue;
+                        }
+                        window.opener.frames[i].postMessage({ type: "psibase/entered", v: 1, id: `again-${i}`, app, statement }, location.origin);
+                        ++n;
+                    }
+                    setTimeout(() => resolve({ posted: n, heard }), 6000);
+                }),
+            { statement, app: wallet },
+        );
+        await sender.close();
+        await page.bringToFront();
+        return answers;
+    };
+    const replayed = await handOver(made[0] ?? "s1.AAAA");
+    check(replayed.heard.length >= 1, `(c) no supervisor frame under the wallet's page answered the switching page's window (${JSON.stringify(replayed)})`);
+    check(replayed.heard.every((h) => h.believed === false), `(c) the statement of the switch before, handed over again, was believed: ${JSON.stringify(replayed.heard)}`);
+    check(!(await pendingUnder(c, WALLET)), "(c) the request a statement was checked against still stands: it is good once, believed or not");
+    const changed = (made[0] ?? "s1.AAAAAAAA").replace(/.$/, (last) => (last === "A" ? "B" : "A"));
+    const altered = await handOver(changed);
+    check(altered.heard.length >= 1 && altered.heard.every((h) => h.believed === false), `(c) an altered statement was believed: ${JSON.stringify(altered.heard)}`);
+    check((await placedLast(c, WALLET)) === C1 && (await sessionSub(c, wallet)) === C1, `(c) the wallet is now ${await sessionSub(c, wallet)}'s, and placed last is ${await placedLast(c, WALLET)}`);
+    await stillAs(c, C1, C2, "after the statements handed over again");
+    return `(a) three senders, none taken; (b) switched to ${C1} in a window, the page never loaded again; (c) handed over again: ${JSON.stringify(replayed.heard)}, altered: ${JSON.stringify(altered.heard)}`;
+});
+
 await done(`accounts: ${A}, ${B}, ${C1}, ${C2}`);

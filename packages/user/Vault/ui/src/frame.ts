@@ -66,6 +66,21 @@ window.addEventListener("message", (event: MessageEvent) => {
         );
         return;
     }
+    // A statement of who an app is entered as (keystore.ts `ks/entered`) is
+    // for the app whose page is at the top, and the browser says which that
+    // is where it lists this frame's ancestors: Supervisor's word for the
+    // app is then not needed, and one that differs is refused. (Where the
+    // browser gives no such list, it is Supervisor's word, as for every
+    // other request here.)
+    if (message.request?.op === "ks/entered") {
+        const above = location.ancestorOrigins;
+        const top = above && above.length ? above[above.length - 1] : undefined;
+        const root = location.host.slice(location.host.indexOf(".") + 1);
+        if (top !== undefined && top !== `${location.protocol}//${String(message.request.app)}.${root}`) {
+            window.parent.postMessage({ type: "vault-reply", id: message.id, ok: false, code: "invalid-input", message: "not the app this frame is under" }, supervisor);
+            return;
+        }
+    }
     core.postMessage({
         id: message.id,
         service: message.service,

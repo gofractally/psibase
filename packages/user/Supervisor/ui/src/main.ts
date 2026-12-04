@@ -21,7 +21,8 @@ import { createDeviceStorage } from "./device-storage";
 import { registerLiveApps } from "./live/feed";
 import { MainPage } from "./main-page";
 import { registerOwnEvents } from "./own-events";
-import { ofThisNetwork } from "./host/origin";
+import { ENTERED, answerEntered, enteredMessage, handToVault } from "./entered-message";
+import { ofThisNetwork, serviceFromOrigin } from "./host/origin";
 import { chainMoved } from "./plugin/plugin-host";
 import { signedButApart } from "./signed-mark";
 import { Supervisor } from "./supervisor";
@@ -44,6 +45,8 @@ const shouldHandleMessage = (message: MessageEvent) => {
     // The vault's frame answers this window too (vault-client.ts hears
     // those); they are not calls, and nothing is wrong with them.
     if (message.origin === siblingUrl(null, "vault", null)) return false;
+    // The switching page's one message is heard by its own listener, below.
+    if (message.data?.type === ENTERED) return false;
     const fromTop = message.source == window.top;
     const fromParent = message.source == window.parent;
 
@@ -107,7 +110,8 @@ registerLiveApps(callHandlers, (origin, app, run) =>
 // `supervisor.wasm`, for the pages that ask for it. It is fetched when the
 // first page asks, and it loads no legacy plugin to answer a page. Its
 // messages do not wait in the queue of the calls above.
-let clientPluginHost: Promise<{ handle(event: MessageEvent): void }> | undefined;
+let clientPluginHost: Promise<{ handle(event: MessageEvent): void; reread(app: string): Promise<boolean>; serves(): string[] }> | undefined;
+let clientPluginApps: () => string[] = () => [];
 callHandlers.push({
     checkType: isClientPluginRequest,
     dispatch: (msg) =>
@@ -125,7 +129,35 @@ callHandlers.push({
                 },
                 chainIdPromise,
             ),
-        )).then((host) => host.handle(msg)),
+        )).then((host) => {
+            clientPluginApps = host.serves;
+            host.handle(msg);
+        }),
+});
+// THE ONE MESSAGE TAKEN FROM ANOTHER WINDOW THAN THIS FRAME'S PAGE, as in
+// the host-only frame (host-entry.ts): the supervisor's switching page says
+// the app was just entered as another account (entered-message.ts). The
+// statement, if one comes, goes to the vault's frame; the sign-in it holds
+// is taken up again for the app's pages; a host of client plugins here has
+// its pages' sessions read again. (It never passes `shouldHandleMessage`,
+// which is for the page that embeds this frame, and is none of its types.)
+/** The apps whose pages have called this frame: for a browser that does not list a frame's ancestors. */
+const served = new Set<string>();
+window.addEventListener("message", (event) => {
+    if (event.source === window.parent) {
+        const app = serviceFromOrigin(event.origin);
+        if (app) served.add(app);
+        return;
+    }
+    const told = enteredMessage(event, () => [...served, ...clientPluginApps()]);
+    if (!told) return;
+    void (async () => {
+        const believed = told.statement ? await handToVault(told.app, told.statement).catch(() => false) : false;
+        await (supervisor as Supervisor).seedAgain(told.app).catch(() => undefined);
+        const host = await clientPluginHost?.catch(() => undefined);
+        const followed = (await host?.reread(told.app).catch(() => false)) ?? false;
+        answerEntered(event, told.id, { believed, followed: followed || served.has(told.app) });
+    })();
 });
 // How startup went, for a page that asks afterwards (SUPERVISOR_PING): a
 // page may start this frame from its HTML, before the shared library is

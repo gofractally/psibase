@@ -1,4 +1,8 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+    type QueryClient,
+    useQuery,
+    useQueryClient,
+} from "@tanstack/react-query";
 import { useEffect } from "react";
 
 import { account, clientPlugin } from "@psibase/common-lib";
@@ -15,6 +19,36 @@ import { fetchCurrentUser, useCurrentUser } from "./use-current-user";
 // tab says who it is showing in this app's own storage, and a tab that
 // sees another tab say somebody else loads again.
 const SHOWN_KEY = "psibase.account-shown.v1";
+
+// A SWITCH THIS PAGE'S OWN MENU MADE, in the supervisor's window beside it
+// (`account.switchTo(name)`, gofractally/psibase#2390): the page stays, so
+// it is not loaded again to follow. What it holds of the account that was
+// left is dropped (every query is reset and asked again, as whoever the
+// app is entered as now), and it draws itself as the new account. Only for
+// the account the visitor just pressed for in this tab: a change that came
+// from anywhere else (another tab, a session that ended) loads the page
+// again, as before.
+let pressedFor: string | undefined;
+
+/** The menu's switch to one of the app's accounts. */
+export const switchHere = (name: string): Promise<void> => {
+    pressedFor = name;
+    return account.switchTo(name).finally(() => {
+        // The window was closed, or the visitor stayed: nothing is to
+        // be followed.
+        if (pressedFor === name && account.current !== name)
+            pressedFor = undefined;
+    });
+};
+
+/**
+ * Follows a change of account: in place if it is the one this tab's
+ * visitor just pressed for, by loading again otherwise.
+ */
+const follow = (now: string | null, client: QueryClient) => {
+    if (now === null || now !== pressedFor) return window.location.reload();
+    void client.resetQueries();
+};
 
 /**
  * Keeps this tab the same account as every other tab of the app. Mount it
@@ -43,8 +77,28 @@ export const useOneAccountInEveryTab = () => {
         window.addEventListener("storage", changed);
         return () => window.removeEventListener("storage", changed);
     }, [user, isSuccess]);
-    useHostAgrees(isSuccess ? (user ?? null) : undefined);
+    useHostAgrees(isSuccess ? (user ?? null) : undefined, useQueryClient());
     useHostSessionFollowed(isSuccess ? (user ?? null) : undefined);
+    useOwnSwitchFollowed(isSuccess ? (user ?? null) : undefined);
+};
+
+/**
+ * The switch this tab's visitor pressed for has been made (the library
+ * says so when the supervisor's window has ended and the node names the
+ * new account): the page follows now, in place. Without this a page on
+ * the legacy supervisor, which the host tells nothing, would follow only
+ * when it next looked (`useHostAgrees`), half a minute later.
+ */
+const useOwnSwitchFollowed = (shown: string | null | undefined) => {
+    const client = useQueryClient();
+    useEffect(() => {
+        if (!shown) return;
+        const heard = (now: string | null) => {
+            if (now && now !== shown && now === pressedFor) follow(now, client);
+        };
+        account.on("change", heard);
+        return () => account.off("change", heard);
+    }, [shown, client]);
 };
 
 const CONNECTED_ACCOUNTS = ["connectedAccounts"] as const;
@@ -79,18 +133,18 @@ const useHostSessionFollowed = (shown: string | null | undefined) => {
         let stopped = false;
         const again = () =>
             void client.invalidateQueries({ queryKey: CONNECTED_ACCOUNTS });
-        const follow = async () => {
+        const followHost = async () => {
             const now = await currentUserNow();
             if (stopped || now === undefined) return;
-            if (now !== shown) window.location.reload();
+            if (now !== shown) follow(now, client);
         };
         const plugin = clientPlugin();
         const stops = [
             plugin.onState((state) => {
-                if ((state.user || null) !== shown) void follow();
+                if ((state.user || null) !== shown) void followHost();
             }),
             plugin.onSession(() => {
-                void follow();
+                void followHost();
                 again();
             }),
             plugin.onSessionChanged(again),
@@ -172,11 +226,15 @@ const currentUserNow = async (): Promise<string | null | undefined> => {
  * `shown` is the account on the page, `null` for nobody (nothing to
  * check), `undefined` while that is not known yet.
  */
-const useHostAgrees = (shown: string | null | undefined) => {
+const useHostAgrees = (
+    shown: string | null | undefined,
+    client: QueryClient,
+) => {
     useEffect(() => {
         if (!shown) return;
         let stopped = false;
         let asked = 0;
+        let nowIs: string | null = null;
         const disagrees = async (): Promise<"behind" | "apart" | undefined> => {
             // The account the node takes this app's host for
             // (gofractally/psibase#2328), asked now: the one its session
@@ -186,6 +244,7 @@ const useHostAgrees = (shown: string | null | undefined) => {
             if (host === undefined || host === shown) return undefined;
             const now = await currentUserNow();
             if (now === undefined) return undefined;
+            nowIs = now;
             return now !== shown ? "behind" : "apart";
         };
         const check = async () => {
@@ -197,7 +256,7 @@ const useHostAgrees = (shown: string | null | undefined) => {
                 found = await disagrees();
             }
             if (stopped || !found) return;
-            if (found === "behind") return window.location.reload();
+            if (found === "behind") return follow(nowIs, client);
             // (Nobody pressed for this, and it is no switch: the address
             // of the round, gone to as it is.)
             if (mayReenter(shown))
@@ -212,7 +271,7 @@ const useHostAgrees = (shown: string | null | undefined) => {
             stopped = true;
             document.removeEventListener("visibilitychange", seen);
         };
-    }, [shown]);
+    }, [shown, client]);
 };
 
 /**

@@ -963,11 +963,25 @@ export class Supervisor implements AppInterface {
     }
 
     /** `seedFromVault` in its turn: for the host-only frame, before it reads the session itself. */
-    seedFor(callerOrigin: string): Promise<void> {
-        const run = () => this.seedFromVault(callerOrigin).catch((e) => console.debug(`Supervisor: ${(e as Error)?.message ?? e}`));
+    seedFor(callerOrigin: string, again = false): Promise<void> {
+        const run = () => {
+            // `again`: the app has just been entered as another account, in a window of the
+            // supervisor's own (entered-message.ts): the vault's frame is asked once more.
+            if (again) this.seedTried.delete(callerOrigin);
+            return this.seedFromVault(callerOrigin).catch((e) => console.debug(`Supervisor: ${(e as Error)?.message ?? e}`));
+        };
         const next = this.entryQueue.then(run, run);
         this.entryQueue = next.catch(() => undefined);
         return next;
+    }
+
+    /**
+     * For the legacy frame (main.ts), told by the supervisor's switching page that `app` has just
+     * been entered as another account (entered-message.ts): the sign-in the vault's frame holds
+     * for the app's pages is taken up again, now, for each such page this frame has answered.
+     */
+    async seedAgain(app: string): Promise<void> {
+        for (const origin of [...this.seedTried]) if (serviceFromOrigin(origin) === app) await this.seedFor(origin, true);
     }
 
     // For host/frame.ts only (the host of client plugins): who the calling

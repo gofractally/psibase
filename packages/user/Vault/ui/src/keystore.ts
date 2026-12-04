@@ -29,7 +29,9 @@ import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
 import { VaultError } from "./core";
 import { serviceSecret, settingsKey } from "./derive";
 import { type Epochs, grantOf, grantSigning, heldFor } from "./enter/kept";
-import { requestForNoKey } from "./enter/request";
+import { believed } from "./enter/believed";
+import { dropPending, pendingRequest, requestForNoKey } from "./enter/request";
+import { isStatement } from "./enter/statement";
 import { type PrivateKey, idOfPrivate, idOfPublic, parsePkcs8, pemBody, signDigest } from "./keystore-codec";
 import { chainId } from "./session";
 import * as store from "./store";
@@ -300,6 +302,23 @@ export type KeyStoreOp =
      */
     | { op: "ks/held"; app: string }
     /**
+     * `app`, whose pages this frame is under, is entered as an account NOW,
+     * on the word of a STATEMENT signed with that account's own key (enter/
+     * statement.ts), handed over by Supervisor's frame beside this one. It
+     * is the statement an entering page hands the vault's frame there
+     * (enter/frame.ts `enter/finish`), come another way: Supervisor's
+     * switching page, in a window of its own, posts it to Supervisor's frame
+     * under the app's page (gofractally/psibase#2390), so that the app's
+     * page does not load again. Nothing of who brought it is believed. It is
+     * checked exactly as there (enter/believed.ts: this partition's pending
+     * request, the app, the time, the node's one-use word that it is the
+     * last answer made, the grant's own signing key), and the pending
+     * request is used up whatever comes of it. `believed: true`: the grant
+     * of the account it names is now the one placed last (`ks/held`). Where
+     * this is the vault's own storage there is nothing to tell.
+     */
+    | { op: "ks/entered"; app: string; statement: string }
+    /**
      * The settings key of `account` in `app` (derive.ts `settingsKey`), hex:
      * for Supervisor's own code, to encrypt that app's settings and records
      * before the node stores them. Never for a plugin (answer.ts lets only
@@ -325,6 +344,16 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
             const held = await heldFor(String(request.app), epochs);
             // `accounts`: the one whose keys were placed last is first; `at`: when that was.
             return { partition: true, accounts: held.map((h) => h.account), at: held[0]?.at ?? 0 };
+        }
+        case "ks/entered": {
+            if (direct) return { believed: false, partition: false };
+            const value = typeof request.statement === "string" ? request.statement : "";
+            const pending = await pendingRequest();
+            if (!pending || !isStatement(value)) return { believed: false, partition: true };
+            const ok = await believed(String(request.app), pending, value, epochs).catch(() => false);
+            // One use, believed or not: the next round makes a request of its own.
+            await dropPending();
+            return { believed: ok, partition: true };
         }
         case "ks/settings-key": {
             const chain = await chainId();

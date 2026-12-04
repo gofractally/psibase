@@ -25,11 +25,15 @@
 //   - it calls this app's client plugin, by the library's one path for it
 //     (`account.call`), AS THE ACCOUNT IT REPORTED: see below;
 //   - it navigates. Signing in, switching, connecting and signing out are
-//     VISITS to the supervisor's sign-in page (or, for a switch among the
-//     accounts this app has been entered as, its switching page), not
-//     calls from this page: the device's records, the user's token and
-//     the app's session cookie are written there. That page brings the
-//     visitor back.
+//     VISITS to the supervisor's sign-in page, not calls from this page:
+//     the device's records, the user's token and the app's session cookie
+//     are written there. That page brings the visitor back;
+//   - for a switch among the accounts this app has been entered as, it
+//     OPENS THE SUPERVISOR'S SWITCHING PAGE IN A WINDOW OF ITS OWN, on the
+//     visitor's press, and this page stays as it is: that window asks the
+//     visitor, makes the switch and says how it ended (a word and a name).
+//     Where the browser opens no window, the same page is visited in this
+//     one, as before.
 //
 // The app in every address is ALWAYS this page's own, read from this page's
 // host: nothing here takes an app's name, so a page cannot build a round
@@ -149,9 +153,14 @@ export interface Account {
     /**
      * Switches this app to `name`, one of the accounts it has been entered
      * as before. While the app is entered as an account and `name` is
-     * another of `accounts`, by the supervisor's switching page, which
-     * says what is happening, asks unless the visitor told it not to for
-     * this app, and brings the visitor back: two page loads. Otherwise by
+     * another (one of `accounts`, where the page has read them), by the
+     * supervisor's switching page, which
+     * says what is happening and asks unless the visitor told it not to
+     * for this app: in a window of its own, opened by the press, while
+     * this page stays as it is (`change` listeners are told, nothing loads
+     * again, and the promise resolves when that window has ended); or,
+     * where the browser opens no window, by a visit that brings the
+     * visitor back, in two page loads. Otherwise by
      * the sign-in page, which does it without asking again and shows its
      * accounts for any other name. Without a name: the accounts, to choose
      * one or make one (also where a visitor of an app signs in). To a
@@ -232,13 +241,16 @@ const signInPage = (params: Record<string, string>, path = here()) =>
  * the switch itself; this page is handed nothing back. `n` makes each
  * address good once: shown again (a reload, Back), that page asks.
  */
-const switchPage = (name: string, path = here()) =>
+const switchPage = (name: string, path = here(), n = oneUse(), popup = false) =>
     `${originOf("supervisor")}/switch.html?${new URLSearchParams({
         app: thisApp(),
         account: name,
         path,
-        n: Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join(""),
+        n,
+        // Opened in a window of its own: that page then asks this one who it is (`byWindow`).
+        ...(popup ? { popup: "1" } : {}),
     })}`;
+const oneUse = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("");
 
 const links: Account["links"] = {
     // `/sign-in.html?app=<this app>&path=<path>`
@@ -440,6 +452,9 @@ const enterRequest = (): Promise<string | undefined> =>
             clearTimeout(timer);
             window.removeEventListener("message", heard);
             document.removeEventListener("securitypolicyviolation", refused);
+            // (What the frame made is kept in the vault's storage, not in the frame: a page that
+            // stays, and asks again later, does not gather frames.)
+            frame.remove();
             resolve(request);
         };
         const heard = (event: MessageEvent) => {
@@ -506,6 +521,118 @@ const leave = (address: string, how: { request: boolean; quiet?: boolean }): Pro
         else window.location.assign(to);
     };
     return how.quiet ? go() : (pressed ??= go());
+};
+
+// ---------------------------------------------------------------------
+// A SWITCH IN A WINDOW OF ITS OWN (gofractally/psibase#2390): this page
+// does not unload.
+//
+// A browser opens a window for a page only while the visitor's press is
+// being handled, so `window.open` is called in the press itself, with
+// nothing waited for before it. What the press needs to know is therefore
+// what the page KNOWS ALREADY: that the app is entered as an account (the
+// node's answer, which any page that shows who is signed in has), and, if
+// the page has read `accounts`, that the name is one of them. A page that
+// lists the app's accounts from somewhere else (the shared menu of a page
+// on the legacy supervisor does, and is not given a second frame for it)
+// has not read them here: the window is opened for the name it gives, and
+// the switching page, which trusts no list of a page's anyway, checks it
+// against the supervisor's own record and hands the switch back if the
+// app was never entered as that account. A page that does not know yet
+// who is signed in goes by a visit, as before.
+//
+// THE VAULT'S REQUEST IS NOT MADE BEFORE THE PRESS, though it could be,
+// and was at first. The vault's frames keep ONE pending request for an
+// app's pages, and a newer one takes its place: another tab of the app
+// makes one, and so does the vault's signing frame whenever it has to
+// answer "no key". A request made when the page loaded was, often enough,
+// no longer the pending one when the visitor pressed, and the statement
+// that answered it was then (rightly) not believed. So it is made when the
+// window, loaded, says hello: a moment before it is used. The window does
+// not wait on it to show its question or to say what it is doing, so
+// nothing is seen of the time it takes.
+//
+// The window's address carries names and a one-use value. When the
+// switching page says hello, this page answers at once, and only the very
+// window it opened, only when the message's origin is the supervisor's,
+// and to the supervisor's origin only: that answer is how the switching
+// page learns, from the browser, which page opened it. The request follows
+// in a message of its own when the vault's frame has made it. The outcome
+// comes back the same way (`switched`, `stayed`, or `fallback`: the
+// switching page could not vouch for the switch from a window, and the
+// round is made in this one), and the node is asked who is signed in
+// either way: a window the visitor closed changed nothing, and the answer
+// says so.
+//
+// NO WINDOW (the browser blocked it, or has none to give: an embedded
+// browser): `window.open` answers nothing or throws, at once, and the
+// switch goes by a visit in this window, as before.
+
+/** Whether this page knows enough, now, to switch to `name` in a window of its own. */
+const couldSwitch = (name: string) => known && !!current && name !== current && (!listed || accounts.includes(name)) && window.top === window;
+
+/** How often a window that was opened is looked at, to see that the visitor closed it. */
+const CLOSED_MS = 300;
+
+/**
+ * Opens the switching page for `name` in a window of its own, NOW (called
+ * in the visitor's press, before anything is waited for). Nothing if the
+ * browser gave no window: the caller then goes by a visit. Otherwise the
+ * round, which ends when the window says how it ended or is closed.
+ */
+const byWindow = (name: string, path?: string): Promise<void> | undefined => {
+    const supervisor = originOf("supervisor");
+    const n = oneUse();
+    let opened: Window | null = null;
+    try {
+        opened = window.open(switchPage(name, path, n, true), "_blank", "popup,width=480,height=640");
+    } catch {
+        opened = null;
+    }
+    if (!opened) return undefined;
+    const popup = opened;
+    return new Promise<void>((resolve) => {
+        let greeted = false;
+        let over = false;
+        const end = (outcome: string) => {
+            if (over) return;
+            over = true;
+            clearInterval(watch);
+            window.removeEventListener("message", heard);
+            pressed = undefined;
+            // To the round in this window, from the start, with a request of its own.
+            if (outcome === "fallback") return resolve(leave(links.switchTo(name, path), { request: true }));
+            // Switched, stayed or closed: the node says who is signed in (asked afresh, not an answer that was already on its way).
+            void (asking ?? Promise.resolve()).then(() => ask()).then(() => resolve());
+        };
+        const heard = (event: MessageEvent) => {
+            if (event.origin !== supervisor || event.source !== popup) return;
+            const said = event.data as { type?: unknown; v?: unknown; n?: unknown; outcome?: unknown } | null;
+            if (!said || said.v !== 1 || said.n !== n) return;
+            if (said.type === "psibase/switch-hello") {
+                // Once: who this page is, at once; then the vault's request, made now.
+                if (greeted) return;
+                greeted = true;
+                const post = (message: object) => {
+                    try {
+                        popup.postMessage({ v: 1, n, ...message }, supervisor);
+                    } catch {
+                        // The window is gone.
+                    }
+                };
+                post({ type: "psibase/switch-opener" });
+                void requestInTurn().then((made) => post({ type: "psibase/switch-request", request: made ?? null }));
+            } else if (said.type === "psibase/switch-outcome" && typeof said.outcome === "string") end(said.outcome);
+        };
+        window.addEventListener("message", heard);
+        // Closed: by the visitor, or by itself a moment before its last word arrives here, which is waited for once more.
+        let closed = false;
+        const watch = setInterval(() => {
+            if (!popup.closed) return;
+            if (closed) end("closed");
+            closed = true;
+        }, CLOSED_MS);
+    });
 };
 
 // ---------------------------------------------------------------------
@@ -647,7 +774,17 @@ export const account: Account = {
         if (name && activation && !activation.isActive)
             return Promise.reject(new Error("An account is switched by its user, with a click."));
         if (!name) return leave(links.switchTo(undefined, round?.path), { request: true });
-        // IN TWO LOADS, where nothing has to be fetched: this app is
+        // IN A WINDOW OF ITS OWN, and this page stays: when it is known as
+        // the visitor presses that this app is entered as another account
+        // (and, where the accounts have been read, that `name` is one of
+        // them), the supervisor's switching page is opened now, in this
+        // press (`byWindow`). No window, or that not known yet: as follows.
+        if (pressed) return pressed;
+        if (couldSwitch(name)) {
+            const inWindow = byWindow(name, round?.path);
+            if (inWindow) return (pressed = inWindow);
+        }
+        // BY A VISIT, IN TWO LOADS, where nothing has to be fetched: this app is
         // entered as an account now, and `name` is another of the accounts
         // it has been entered as (`accounts`: the supervisor's frame is
         // asked now if no page has read the list yet). The supervisor's

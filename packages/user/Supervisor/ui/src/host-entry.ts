@@ -33,6 +33,7 @@
 // is read from the origin of the window that posted, never from a message).
 import { CLIENT_HOST_ANSWERS, CLIENT_HOST_PROTOCOL, CLIENT_HOST_READY, isClientPluginRequest } from "@psibase/common-lib/messaging";
 
+import { answerEntered, enteredMessage, handToVault } from "./entered-message";
 import { createClientPluginHost } from "./host/frame";
 import { ofThisNetwork, serviceFromOrigin } from "./host/origin";
 import { browserEnv, readIdentity } from "./host/token-reader";
@@ -89,8 +90,8 @@ const host = createClientPluginHost(
         submit: async (origin, user, transaction) => (await legacySupervisor()).hostSubmit(origin, user, transaction),
         // Only where this frame is kept apart from the sign-in pages while the browser is signed in
         // (signed-mark.ts): elsewhere the legacy path is not loaded for it.
-        seed: async (origin) => {
-            if (signedButApart()) await (await legacySupervisor()).seedFor(origin);
+        seed: async (origin, again) => {
+            if (signedButApart()) await (await legacySupervisor()).seedFor(origin, again);
         },
         held,
     },
@@ -121,6 +122,23 @@ window.addEventListener("message", (event) => {
         return;
     }
     host.handle(event);
+});
+
+// THE ONE MESSAGE TAKEN FROM ANOTHER WINDOW THAN THIS FRAME'S PAGE: the
+// supervisor's switching page, open in a window of its own, says the app
+// was just entered as another account (entered-message.ts, which says why
+// that source may be taken and that it is this one type only). A statement
+// that comes with it goes to the vault's frame beside this one, which
+// alone decides whether to believe it; then this frame's pages have their
+// session read again.
+window.addEventListener("message", (event) => {
+    const told = enteredMessage(event, host.serves);
+    if (!told) return;
+    void (async () => {
+        const believed = told.statement ? await handToVault(told.app, told.statement).catch(() => false) : false;
+        const followed = await host.reread(told.app).catch(() => false);
+        answerEntered(event, told.id, { believed, followed });
+    })();
 });
 
 // The page waits for this before it opens its channel. It says nothing but

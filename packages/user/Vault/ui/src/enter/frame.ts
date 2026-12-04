@@ -32,8 +32,9 @@ import * as store from "../store";
 import { take } from "../transit";
 import { decodeGrant } from "./grant";
 import { epochs } from "./epoch";
-import { type Pending, dropPending, newRequest, pendingRequest } from "./request";
-import { AHEAD_S, GOOD_FOR_S, decodeStatement, digestOf, isStatement, transitOf } from "./statement";
+import { dropPending, newRequest, pendingRequest } from "./request";
+import { believed } from "./believed";
+import { isStatement } from "./statement";
 import { openWith } from "./transport";
 
 const root = location.host.slice(location.host.indexOf(".") + 1);
@@ -84,37 +85,6 @@ const begin = async (app: string): Promise<object> => {
     }
 };
 
-/**
- * A STATEMENT, in place of a sealed grant: the app is entered as an account
- * whose grant is here (statement.ts). Believed only if every one of these
- * holds, and then that grant is noted as the one placed last:
- * - it answers THIS frame's pending request (its nonce), which the caller
- *   drops whatever comes of this: one use;
- * - it is for the app whose page holds this frame, on this network, and was
- *   signed within the last few minutes;
- * - it is the LAST answer that was made for this browser: its hash is what
- *   the node gives up for the vault's host, once (a statement from an
- *   earlier round with the same request, held back by the page, is not);
- * - a grant for the account it names is kept here for this app and still
- *   stands, and the signature is by that grant's own signing key (kept.ts).
- * The page that hands it over is not believed in anything: it cannot make
- * one (it has no key), change one (the account is inside what is signed),
- * or use one twice.
- */
-const believed = async (app: string, pending: Pending, value: string): Promise<boolean> => {
-    const statement = decodeStatement(value);
-    if (!statement) return false;
-    const { stated, signed, signature } = statement;
-    if (stated.nonce.length !== pending.nonce.length || !stated.nonce.every((b, i) => b === pending.nonce[i])) return false;
-    if (stated.app !== app) return false;
-    const now = Math.floor(Date.now() / 1000);
-    if (stated.time > now + AHEAD_S || stated.time < now - GOOD_FOR_S) return false;
-    if ((await take("key")) !== (await transitOf(value))) return false;
-    const chain = await chainHex();
-    if (!chain || chain !== hex(stated.chainId)) return false;
-    return (await import("./kept")).enteredAs(chain, stated.account, app, epochs(), await digestOf(signed), signature);
-};
-
 const finish = async (app: string, sealed: unknown): Promise<object> => {
     try {
         // Looked at again, now: if the vault's own storage is seen here,
@@ -132,7 +102,7 @@ const finish = async (app: string, sealed: unknown): Promise<object> => {
         if (isStatement(sealed)) {
             // Believed or not, the request it answers is used up: `again`
             // puts a new one in its place.
-            if (!(await believed(app, pending, sealed).catch(() => false))) return again();
+            if (!(await believed(app, pending, sealed, epochs()).catch(() => false))) return again();
             await dropPending();
             return { type: "enter/kept" };
         }

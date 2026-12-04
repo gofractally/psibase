@@ -55,11 +55,53 @@
 // was never entered as, a name that only redirects, no request where one
 // is needed, a login that fails.
 //
+// IN A WINDOW OF ITS OWN (`popup=1`, and a page that opened this window and
+// answers for it). The app's page opens this page in a new window on the
+// visitor's press and stays as it is: it does not unload, and is told the
+// outcome. Then:
+//   - WHO OPENED IT is established by the browser, not by the address: this
+//     page posts a hello to `window.opener` (to any origin: it carries the
+//     address's one-use value and nothing else), and the opener's origin is
+//     the `origin` of the answer whose `source` is that very window. The
+//     app is the app of THAT origin; the address's `app` must be it, and
+//     its host must be the one that serves the app, or this page refuses
+//     and does nothing. So a page can open this window only for its own
+//     app. The vault's request follows from the same window, in a message
+//     of its own, when the opener's page has had the vault's frame there
+//     make it (it is made now, not before the press: common-lib account.ts
+//     says why), so that nothing but names is in this window's address.
+//   - the question is as ever. With the box set for the app it goes on by
+//     itself WITHOUT the visitor's mark on the navigation: the mark is what
+//     tells a press from a script in a navigation any page can make for any
+//     app, and here neither is in doubt in that way. A browser opens a
+//     window for a page only on the visitor's own action in that page, and
+//     this window acts for the app of the page that opened it and no
+//     other, which is the app the visitor set the box for. (The mark rule
+//     stays for a visit in the same window.)
+//   - the switch is made here as in the same window (`loginFor`, the
+//     node's `mode=switch`), and then THE FRAMES UNDER THE OPENER'S PAGE
+//     are told, directly: this page posts to each frame of the opener's
+//     that is the supervisor's own (target origin: this origin, so no other
+//     frame can receive it), the one message such a frame takes from a
+//     window that is not its page (../entered-message.ts). Where a framed
+//     origin's storage is kept apart (Safari) it carries the statement the
+//     vault's frame here signed for the opener's request, which the vault's
+//     frame there checks as it checks one from an entering page. The app's
+//     page never holds the statement, and cannot withhold it.
+//   - the opener is told the outcome (a word and the account's name, to
+//     its own origin), and the window closes. A visitor who closes it
+//     first changed nothing.
+// Whatever this page cannot vouch for in a window of its own is handed
+// back: the opener is told `fallback`, and its library makes the round in
+// the same window, from the start.
+//
 // NOT IN A FRAME. A frame cannot tell that it is not covered, and a press
 // here changes who an app acts as: the page does nothing when it is framed
 // (and its content policy refuses to be).
+import { ENTERED, ENTERED_DONE } from "../entered-message";
 import { leaveBy, submitting } from "./last-step";
 import { loadGuestSession, rootHost } from "../guest-session";
+import { serviceFromOrigin } from "../host/origin";
 import { ACCOUNT_NAME, readDestination, resolveAppOrigin } from "./destination";
 import { accountFor, connectedAccounts, heldAccounts, loginFor, rememberChoice, tokenFor } from "./device";
 import { isFast, setFast } from "./fast-switch";
@@ -84,6 +126,9 @@ const show = (view: "ask" | "working") => {
  * The request the app's page fetched is carried on as it came.
  */
 const toSignIn = (): Promise<never> => {
+    // In a window of its own nothing is carried on here: the page that
+    // opened it makes the round in its own window.
+    if (by) return finish("fallback");
     const enter = query.get("enter");
     const to = new URLSearchParams({
         step: "account",
@@ -93,6 +138,159 @@ const toSignIn = (): Promise<never> => {
     });
     window.location.replace(`/sign-in.html?${to}`);
     return new Promise<never>(() => undefined);
+};
+
+// ------------------------------------------------- a window of its own
+
+/** The page that opened this window and answered for it: its window, its origin as the browser gave it, and the vault's request it is having made (nothing: none came). */
+interface Opener {
+    window: Window;
+    origin: string;
+    request: Promise<string | undefined>;
+}
+let by: Opener | undefined;
+
+/** How long the opener may take to say who it is. */
+const OPENER_MS = 3000;
+/** And to send the request: it asks the vault's frame under its page for one (common-lib account.ts waits 2.5 s for that). */
+const REQUEST_MS = 6000;
+
+/**
+ * Who opened this window. Asked of the opener itself: the hello goes to
+ * whatever page is there, and says nothing but the address's one-use
+ * value; the answer is taken only from that window, and its origin is the
+ * one the browser put on the message. Nothing when there is no opener, the
+ * address does not ask for it, or no answer comes: the page then is as in
+ * the same window.
+ */
+const openedBy = (): Promise<Opener | undefined> =>
+    new Promise((resolve) => {
+        const from = window.opener as Window | null;
+        if (query.get("popup") !== "1" || !from || from === window) return resolve(undefined);
+        /** The opener's origin, once it has said who it is: what follows is taken from that origin only. */
+        let found: string | undefined;
+        let gotRequest: (request?: string) => void = () => undefined;
+        const request = new Promise<string | undefined>((got) => (gotRequest = got));
+        const done = (opener?: Opener) => {
+            window.clearTimeout(timer);
+            if (!opener) window.removeEventListener("message", heard);
+            resolve(opener);
+        };
+        const heard = (event: MessageEvent) => {
+            if (event.source !== from) return;
+            const said = event.data as { type?: unknown; v?: unknown; n?: unknown; request?: unknown } | null;
+            if (!said || said.v !== 1 || said.n !== once) return;
+            if (said.type === "psibase/switch-opener" && found === undefined) {
+                found = event.origin;
+                window.setTimeout(() => gotRequest(), REQUEST_MS);
+                return done({ window: from, origin: event.origin, request });
+            }
+            if (said.type === "psibase/switch-request" && found !== undefined && event.origin === found) {
+                window.removeEventListener("message", heard);
+                gotRequest(typeof said.request === "string" && /^[A-Za-z0-9._~-]{1,512}$/.test(said.request) ? said.request : undefined);
+            }
+        };
+        const timer = window.setTimeout(() => done(), OPENER_MS);
+        window.addEventListener("message", heard);
+        try {
+            from.postMessage({ type: "psibase/switch-hello", v: 1, n: once }, "*");
+        } catch {
+            done();
+        }
+    });
+
+/** Says something in place of the question, with nothing to press. */
+const say = (title: string, detail = "") => {
+    document.title = title;
+    $("working-title").textContent = title;
+    $("working-detail").textContent = detail;
+    const spinner = document.querySelector<HTMLElement>("#view-working .si-spinner");
+    if (spinner) spinner.hidden = true;
+    show("working");
+};
+
+/**
+ * The end, in a window of its own: the opener is told (a word and the
+ * account's name, to its own origin and no other), and the window closes.
+ * If the page that opened it is gone, or the browser does not close the
+ * window, the visitor is told they may.
+ */
+const finish = (outcome: "switched" | "stayed" | "fallback"): Promise<never> => {
+    const opener = by!;
+    let told = false;
+    try {
+        if (!opener.window.closed) {
+            opener.window.postMessage({ type: "psibase/switch-outcome", v: 1, n: once, outcome, account: wanted }, opener.origin);
+            told = true;
+        }
+    } catch {
+        // The window is gone.
+    }
+    if (outcome === "switched") say(`${appName} is now signed in as ${wanted}`, "You can close this window.");
+    else if (!told) say("Nothing was changed", "You can close this window.");
+    window.close();
+    return new Promise<never>(() => undefined);
+};
+
+/** How long a supervisor frame under the opener's page may take to follow (it may sign the account in to the app there). */
+const FRAME_MS = 20_000;
+
+/**
+ * Tells the supervisor's frames under the opener's page that the app was
+ * entered as another account (../entered-message.ts). The frames are
+ * those of the opener's that are documents of THIS origin (only such a
+ * frame's address can be read from here; reading any other throws), and
+ * each is posted to with this origin as the target, so that nothing else
+ * can receive it. One after another: the statement goes to the first, and
+ * is good once. `believed`: the vault's frame there believed the
+ * statement; `frames`: how many answered.
+ */
+const tellFrames = async (opener: Window, app: string, statement?: string): Promise<{ frames: number; believed: boolean }> => {
+    const mine: Window[] = [];
+    try {
+        for (let i = 0; i < opener.frames.length; ++i) {
+            const frame = opener.frames[i];
+            try {
+                if (frame.location.origin === window.location.origin && ["/host.html", "/", "/index.html"].includes(frame.location.pathname)) mine.push(frame);
+            } catch {
+                // Another origin's frame.
+            }
+        }
+    } catch {
+        // The opener is gone.
+    }
+    let frames = 0;
+    let believed = false;
+    let left = statement;
+    for (const frame of mine) {
+        const id = window.crypto.randomUUID();
+        const answer = await new Promise<{ believed?: unknown } | undefined>((resolve) => {
+            const done = (said?: { believed?: unknown }) => {
+                window.clearTimeout(timer);
+                window.removeEventListener("message", heard);
+                resolve(said);
+            };
+            const heard = (event: MessageEvent) => {
+                if (event.origin !== window.location.origin || event.source !== frame) return;
+                if (event.data?.type === ENTERED_DONE && event.data.v === 1 && event.data.id === id) done(event.data);
+            };
+            const timer = window.setTimeout(() => done(), FRAME_MS);
+            window.addEventListener("message", heard);
+            try {
+                frame.postMessage({ type: ENTERED, v: 1, id, app, ...(left ? { statement: left } : {}) }, window.location.origin);
+            } catch {
+                done();
+            }
+        });
+        if (!answer) continue;
+        ++frames;
+        if (left) {
+            // Handed over: believed or not, it is used up.
+            believed = answer.believed === true;
+            left = undefined;
+        }
+    }
+    return { frames, believed };
 };
 
 // ---------------------------------------------------------------- one use
@@ -175,6 +373,7 @@ const proceed = async (appOrigin: string, said: Promise<unknown>): Promise<void>
         // has not chosen for it (as the sign-in page's `switch` checks).
         if (!(await connectedAccounts(app)).includes(wanted)) return await toSignIn();
         const shared = await vaultSharesStorage();
+        if (by) return await proceedHere(by, appOrigin, shared, said);
         const request = query.get("enter");
         const guest = loadGuestSession();
         // Kept apart: the statement answers the request, and the entering
@@ -233,6 +432,43 @@ const proceed = async (appOrigin: string, said: Promise<unknown>): Promise<void>
     }
 };
 
+/**
+ * The same, IN A WINDOW OF ITS OWN: the app's page stays where it is, the
+ * frames under it are told, and this window closes. Anything that cannot
+ * be done from here is handed back to the opener's page (`toSignIn`).
+ */
+const proceedHere = async (opener: Opener, appOrigin: string, shared: boolean, said: Promise<unknown>): Promise<void> => {
+    const { app } = destination;
+    // Kept apart: the frames under the app's page follow only a statement
+    // that answers the request the app's page had the vault's frame make.
+    const request = shared ? undefined : await opener.request;
+    if (!shared && !request) return await toSignIn();
+    await loginFor(app, wanted);
+    rememberChoice(app, wanted);
+    const statement = request ? await vaultEnterAs(app, wanted, request) : undefined;
+    if (!shared && !statement) return await toSignIn();
+    const token = await tokenFor(app, wanted);
+    const life = token ? lifeOf(token) : undefined;
+    if (!token || life === undefined) return await toSignIn();
+    // The node's switch, as in the same window (`proceed`): from this origin, to the app named, which is the opener's.
+    await fetch(`${appOrigin}/common/enter`, {
+        method: "POST",
+        mode: "no-cors",
+        credentials: "include",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ token, path: "/common/rootdomain", maxAge: String(life), mode: "switch" }).toString(),
+    }).catch((e) => console.warn("The app's host was not told of the switch by its entering route:", e));
+    const told = await tellFrames(opener.window, app, statement);
+    // Kept apart and the statement was not believed (the request was
+    // replaced in the moment since it was made, or the keys under the
+    // app's pages no longer stand): the frames there
+    // still act as the account that was left. The round in the opener's
+    // own window puts that right, by the app's entering page.
+    if (!shared && !told.believed) return await toSignIn();
+    await said;
+    await finish("switched");
+};
+
 const going = (appOrigin: string, shownFor: number) => {
     noteUsed();
     document.title = `Switching to ${wanted}`;
@@ -282,6 +518,7 @@ const ask = (now: string, appOrigin: string) => {
         // Nothing is changed, the box included: back to the page the visitor was on, in place of this one.
         over();
         noteUsed();
+        if (by) return void finish("stayed");
         window.location.replace(`${appOrigin}${destination.path}`);
     };
     act.onclick = () => {
@@ -304,6 +541,18 @@ const start = async () => {
     $("network").textContent = rootName;
     $<HTMLAnchorElement>("network").href = `${window.location.protocol}//${rootHost()}/`;
     const { app } = destination;
+    const opener = await openedBy();
+    if (opener) {
+        // WHICH APP MAY BE SWITCHED FROM THIS WINDOW: the app of the page
+        // that opened it, by the origin the browser gave for that page,
+        // and it must be the host that serves the app the address names
+        // (scheme, host and port, exactly). Anything else is refused: no
+        // question, no switch, and nothing said to the page that opened it.
+        const refuse = () => say("This window cannot switch accounts", "It was not opened by the app it names. You can close it.");
+        if (!destination.explicit || !ACCOUNT_NAME.test(wanted) || serviceFromOrigin(opener.origin) !== app) return refuse();
+        if ((await resolveAppOrigin(app)) !== opener.origin) return refuse();
+        by = opener;
+    }
     if (!destination.explicit || !ACCOUNT_NAME.test(wanted)) return toSignIn();
     // Who the app is entered as now, by the supervisor's own record. Nobody
     // (never entered, logged out of, or an account this browser no longer
@@ -319,10 +568,12 @@ const start = async () => {
     // Already that account: there is nothing to switch.
     if (now === wanted) {
         noteUsed();
+        if (by) return void finish("switched");
         window.location.replace(`${appOrigin}${destination.path}`);
         return;
     }
-    if (isFast(app) && !usedBefore() && visitorStarted()) going(appOrigin, SHOWN_MS);
+    // (In a window of its own the visitor's mark is not asked for: see the top of this file.)
+    if (isFast(app) && !usedBefore() && (by || visitorStarted())) going(appOrigin, SHOWN_MS);
     else ask(now, appOrigin);
 };
 

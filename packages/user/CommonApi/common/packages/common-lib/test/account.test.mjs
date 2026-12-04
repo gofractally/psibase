@@ -735,12 +735,172 @@ const leaving = async (p, call) => {
     return new URL(p.went.at(-1)[1]);
 };
 
-test("a switch to another of the app's accounts goes to the supervisor's switching page, with names only and a value of one use", async () => {
+/** A page entered as alice that lists bob, in a browser that gives windows. */
+const listing = async (whoami) => {
+    const p = await page({ whoami, path: "/issuer?a=1#top" });
+    frame([["alice", "bob"]]);
+    await p.account.ready;
+    void p.account.accounts;
+    await rest();
+    /** The browser's windows: what was opened, and the window given for it. */
+    p.opened = [];
+    p.win.open = (address, target, features) => {
+        const popup = { closed: false, posted: [], postMessage: (data, to) => popup.posted.push([data, to]) };
+        p.opened.push({ address: new URL(address), target, features, popup });
+        return popup;
+    };
+    /** The switching page, in the window that was opened, says something. */
+    p.says = (popup, data, origin = SUPERVISOR) => p.win.fire("message", { origin, source: popup, data });
+    /** The vault's frame the page made last answers its question. */
+    p.vaultAnswers = (answer) => {
+        p.frames.at(-1).fire("load");
+        p.answer(p.frames.at(-1), VAULT, { v: 1, id: p.frames.at(-1).posted[0][0].id, ...answer });
+    };
+    return p;
+};
+
+test("a switch to another of the app's accounts opens the switching page in a window of its own, in the press, and the page stays", async () => {
+    const p = await listing([{ account: "alice" }, { account: "bob" }]);
+    const told = [];
+    p.account.on("change", (who) => told.push(who));
+    await rest();
+    // Nothing is asked of the vault's frame before the press.
+    assert.equal(p.frames.length, 0);
+    const round = p.account.switchTo("bob");
+    // Opened before anything was waited for: in the press itself.
+    assert.equal(p.opened.length, 1);
+    const { address, popup, features } = p.opened[0];
+    assert.equal(`${address.origin}${address.pathname}`, SWITCH);
+    // Names and a value of one use; the request is not in the address.
+    assert.deepEqual([...address.searchParams.keys()], ["app", "account", "path", "n", "popup"]);
+    assert.equal(address.searchParams.get("app"), "tokens2");
+    assert.equal(address.searchParams.get("account"), "bob");
+    assert.equal(address.searchParams.get("path"), "/issuer?a=1#top");
+    assert.match(address.searchParams.get("n"), /^[0-9a-f]{24}$/);
+    assert.doesNotMatch(String(features), /noopener/);
+    const n = address.searchParams.get("n");
+    // A hello from anything but that window at the supervisor's origin, or with another value, is not answered.
+    p.says({ postMessage: () => assert.fail("another window was answered") }, { type: "psibase/switch-hello", v: 1, n });
+    p.says(popup, { type: "psibase/switch-hello", v: 1, n }, ORIGIN);
+    p.says(popup, { type: "psibase/switch-hello", v: 1, n: "other" });
+    await rest();
+    assert.equal(popup.posted.length, 0);
+    assert.equal(p.frames.length, 0);
+    // The window's hello: who this page is, at once, to the supervisor's origin only; and the vault's frame is asked now.
+    p.says(popup, { type: "psibase/switch-hello", v: 1, n });
+    assert.deepEqual(popup.posted, [[{ v: 1, n, type: "psibase/switch-opener" }, SUPERVISOR]]);
+    await rest();
+    assert.equal(p.frames.length, 1);
+    p.vaultAnswers({ type: "enter/begun", request: "r" });
+    await rest();
+    assert.deepEqual(popup.posted[1], [{ v: 1, n, type: "psibase/switch-request", request: "r" }, SUPERVISOR]);
+    // A second hello is not answered again.
+    p.says(popup, { type: "psibase/switch-hello", v: 1, n });
+    await rest();
+    assert.equal(popup.posted.length, 2);
+    assert.deepEqual(told, ["alice"]);
+    // An outcome from elsewhere changes nothing.
+    p.says(popup, { type: "psibase/switch-outcome", v: 1, n, outcome: "switched" }, ORIGIN);
+    await rest();
+    assert.deepEqual(told, ["alice"]);
+    // The window's own word: the node is asked, and the listeners are told; the page went nowhere.
+    p.says(popup, { type: "psibase/switch-outcome", v: 1, n, outcome: "switched", account: "bob" });
+    await round;
+    assert.deepEqual(told, ["alice", "bob"]);
+    assert.equal(p.account.current, "bob");
+    assert.deepEqual(p.went, []);
+});
+
+test("a page that has not read the accounts here opens the window for the name it gives, once it knows who is signed in", async () => {
+    // (The shared menu of a page on the legacy supervisor lists the accounts from there; the switching page checks the name.)
+    const p = await page({ whoami: [{ account: "alice" }] });
+    const f = frame([["alice", "bob"]]);
+    const opened = [];
+    p.win.open = (address) => {
+        const popup = { closed: false, postMessage: () => undefined };
+        opened.push({ address: new URL(address), popup });
+        return popup;
+    };
+    await p.account.ready;
+    const round = p.account.switchTo("bob");
+    assert.equal(opened.length, 1);
+    assert.equal(opened[0].address.searchParams.get("account"), "bob");
+    // The supervisor's frame was not asked for the list on the way.
+    assert.equal(f.asked.length, 0);
+    opened[0].popup.closed = true;
+    await round;
+    // To the account it is entered as already: nothing to open.
+    void p.account.switchTo("alice");
+    assert.equal(opened.length, 1);
+});
+
+test("the node's word decides, not the window's: a window that says it switched when the node names the same account changes nothing", async () => {
+    const p = await listing([{ account: "alice" }]);
+    const told = [];
+    p.account.on("change", (who) => told.push(who));
+    await rest();
+    const round = p.account.switchTo("bob");
+    const n = p.opened[0].address.searchParams.get("n");
+    p.says(p.opened[0].popup, { type: "psibase/switch-outcome", v: 1, n, outcome: "switched", account: "bob" });
+    await round;
+    assert.equal(p.account.current, "alice");
+    assert.deepEqual(told, ["alice"]);
+});
+
+test("a window the visitor closes changes nothing, and a later switch opens another", async () => {
+    const p = await listing([{ account: "alice" }]);
+    const round = p.account.switchTo("bob");
+    // A second press while the window is open is the same round.
+    assert.equal(p.account.switchTo("bob"), round);
+    assert.equal(p.opened.length, 1);
+    p.opened[0].popup.closed = true;
+    await round;
+    assert.equal(p.account.current, "alice");
+    assert.deepEqual(p.went, []);
+    const next = p.account.switchTo("bob");
+    assert.equal(p.opened.length, 2);
+    assert.notEqual(p.opened[1].address.searchParams.get("n"), p.opened[0].address.searchParams.get("n"));
+    p.opened[1].popup.closed = true;
+    await next;
+});
+
+test("a window that hands the switch back: the round is made in this page's own window, by the sign-in page, with a request of its own", async () => {
+    const p = await listing([{ account: "alice" }]);
+    const round = p.account.switchTo("bob");
+    const n = p.opened[0].address.searchParams.get("n");
+    p.says(p.opened[0].popup, { type: "psibase/switch-outcome", v: 1, n, outcome: "fallback" });
+    await rest();
+    p.vaultAnswers({ type: "enter/begun", request: "again" });
+    await round;
+    const to = new URL(p.went.at(-1)[1]);
+    assert.equal(`${to.origin}${to.pathname}`, SIGN_IN);
+    assert.equal(to.searchParams.get("switch"), "bob");
+    assert.equal(to.searchParams.get("enter"), "again");
+});
+
+test("a vault's frame that makes no request: the window is told there is none", async () => {
+    const p = await listing([{ account: "alice" }]);
+    const round = p.account.switchTo("bob");
+    const { popup, address } = p.opened[0];
+    const n = address.searchParams.get("n");
+    p.says(popup, { type: "psibase/switch-hello", v: 1, n });
+    await rest();
+    p.vaultAnswers({ type: "enter/failed", reason: "storage" });
+    await rest();
+    assert.deepEqual(popup.posted[1], [{ v: 1, n, type: "psibase/switch-request", request: null }, SUPERVISOR]);
+    popup.closed = true;
+    await round;
+});
+
+test("no window (the browser gave none, or opening throws): the switching page is visited in this window, with names only and a value of one use", async () => {
     const p = await page({ whoami: [{ account: "alice" }], path: "/issuer?a=1#top" });
     frame([["alice", "bob"]]);
     await p.account.ready;
     void p.account.accounts;
     await rest();
+    p.win.open = () => {
+        throw new Error("no windows here");
+    };
     const to = await leaving(p, () => p.account.switchTo("bob"));
     assert.equal(p.went.at(-1)[0], "assign");
     assert.equal(`${to.origin}${to.pathname}`, SWITCH);
@@ -758,8 +918,11 @@ test("a switch to another of the app's accounts goes to the supervisor's switchi
     await q.account.ready;
     void q.account.accounts;
     await rest();
+    q.win.open = () => null;
     const again = await leaving(q, () => q.account.switchTo("bob"));
     assert.notEqual(again.searchParams.get("n"), to.searchParams.get("n"));
+    assert.equal(`${again.origin}${again.pathname}`, SWITCH);
+    assert.ok(!again.searchParams.has("popup"));
 });
 
 test("a page that never read the accounts: the frame is asked as the visitor presses, and nothing is concluded before", async () => {

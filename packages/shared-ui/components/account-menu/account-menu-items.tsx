@@ -19,7 +19,10 @@ import { useConnectAccount } from "@shared/hooks/use-connect-account";
 import { useCurrentUser } from "@shared/hooks/use-current-user";
 import { useLogout } from "@shared/hooks/use-logout";
 import { useProfile } from "@shared/hooks/use-profile";
-import { useConnectedAccounts } from "@shared/hooks/use-switch-account";
+import {
+    switchHere,
+    useConnectedAccounts,
+} from "@shared/hooks/use-switch-account";
 import {
     DropdownMenuGroup,
     DropdownMenuItem,
@@ -160,9 +163,7 @@ export const AccountMenuItems = ({ onProfile, children }: Props) => {
                                 {others.map((other) => (
                                     <DropdownMenuItem
                                         key={other}
-                                        onClick={() =>
-                                            void account.switchTo(other)
-                                        }
+                                        onClick={() => void switchHere(other)}
                                     >
                                         <Avatar
                                             account={other}
