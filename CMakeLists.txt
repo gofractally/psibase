@@ -1639,7 +1639,7 @@ psibase_package(
         WASM ${CMAKE_CURRENT_BINARY_DIR}/XSignup.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/XSignup-schema.json
         SERVER x-signup
-    PACKAGE_DEPENDS XHttp XAdmin XKeys
+    PACKAGE_DEPENDS XHttp XAdmin XKeys XTimer
     DEPENDS wasm
 )
 

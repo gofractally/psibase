@@ -244,6 +244,97 @@ namespace LocalService
        psibase::Table<SignupPendingRequest, &SignupPendingRequest::socket>;
    PSIO_REFLECT_TYPENAME(SignupPendingRequestTable)
 
+   /// One sign-up in progress, named by its ticket: 32 random bytes as
+   /// base64url without padding (43 characters). Whoever holds the ticket is
+   /// that sign-up; the browser carries nothing else.
+   ///
+   /// A ticket belongs to a provider identity (a SignupLink, by `provider`
+   /// and `subject`) once the provider step is complete. Until then both
+   /// are empty, and `guest`, if set, is the guest session that started
+   /// the sign-up: the ticket takes that guest's link as soon as it has
+   /// one.
+   ///
+   /// `expires` is 60 minutes after the last step; each step moves it.
+   struct SignupTicket
+   {
+      /// The provider step is not complete
+      static constexpr std::uint8_t started = 0;
+      /// The provider step is complete; no account has been asked for, or
+      /// the last attempt was given up
+      static constexpr std::uint8_t verified = 1;
+      /// A creation transaction for `name` was handed to the node and is
+      /// awaited until `deadline`
+      static constexpr std::uint8_t submitted = 2;
+      /// The account `name` exists with the owner key it was asked for with
+      static constexpr std::uint8_t created = 3;
+      /// The last attempt ended with `error` and `code`
+      static constexpr std::uint8_t failed = 4;
+
+      std::string                           ticket;
+      std::string                           provider;
+      std::string                           subject;
+      std::string                           guest;
+      std::uint8_t                          state = started;
+      /// The name chosen at the first finalise
+      std::optional<psibase::AccountNumber> name;
+      /// The owner key the account was asked for with. The account is this
+      /// ticket's once it exists with that owner key.
+      std::vector<unsigned char>            owner_key;
+      /// Until when a submitted creation is awaited (the wall clock)
+      psibase::TimePointUSec                deadline;
+      /// For `failed`: the text for a person, and the code
+      std::string                           error;
+      std::string                           code;
+      psibase::TimePointUSec                expires;
+      using ByExpires = psibase::CompositeKey<&SignupTicket::expires, &SignupTicket::ticket>;
+      /// The tickets of one guest session, to bound how many it keeps
+      using ByGuest = psibase::CompositeKey<&SignupTicket::guest, &SignupTicket::ticket>;
+      PSIO_REFLECT(SignupTicket,
+                   attr(ticket, utf8),
+                   attr(provider, utf8),
+                   attr(subject, utf8),
+                   attr(guest, utf8),
+                   state,
+                   name,
+                   owner_key,
+                   deadline,
+                   attr(error, utf8),
+                   attr(code, utf8),
+                   expires)
+   };
+   using SignupTicketTable = psibase::Table<SignupTicket,
+                                            &SignupTicket::ticket,
+                                            SignupTicket::ByExpires{},
+                                            SignupTicket::ByGuest{}>;
+   PSIO_REFLECT_TYPENAME(SignupTicketTable)
+
+   /// A finalise request that is held until its ticket's account exists or
+   /// its time is up. `client` is the socket of the waiting request.
+   struct SignupFinaliseWait
+   {
+      std::int32_t                    client;
+      std::string                     ticket;
+      /// The origin the answer names (the vault's)
+      std::string                     origin;
+      /// When the request is answered whatever has happened
+      psibase::MonotonicTimePointUSec deadline;
+      PSIO_REFLECT(SignupFinaliseWait, client, attr(ticket, utf8), attr(origin, utf8), deadline)
+   };
+   using SignupFinaliseWaitTable =
+       psibase::Table<SignupFinaliseWait, &SignupFinaliseWait::client>;
+   PSIO_REFLECT_TYPENAME(SignupFinaliseWaitTable)
+
+   /// Whether a timer is set that looks at the held finalise requests, and
+   /// when it is due.
+   struct SignupFinalisePoll
+   {
+      bool                            scheduled = false;
+      psibase::MonotonicTimePointUSec due;
+      PSIO_REFLECT(SignupFinalisePoll, scheduled, due)
+   };
+   using SignupFinalisePollTable = psibase::Table<SignupFinalisePoll, psibase::SingletonKey{}>;
+   PSIO_REFLECT_TYPENAME(SignupFinalisePollTable)
+
    /// Turns a guest into a named account, keeps the encrypted account lists
    /// of passkey holders, and lets the node's sponsor act as the recovery
    /// partner of the accounts it created.
@@ -295,6 +386,26 @@ namespace LocalService
    ///   valid_seconds}`: a transaction signed by the sponsor that calls
    ///   auth-sig's confirm, reject, endPause or unfreezeWith. The grant is
    ///   used up.
+   /// - `POST /ticket` (a guest session, as `/create`): `{ticket}`, a new
+   ///   ticket for the calling guest's sign-up (SignupTicket). It is
+   ///   verified at once if the guest has a provider link, and otherwise
+   ///   when it gets one.
+   /// - `POST /finalise {ticket, name, owner: {key, seq}, active: {key,
+   ///   seq}}`: creates the ticket's account. Readable by the vault's pages
+   ///   only: the Origin must be `vault.<root>` on the port of the request,
+   ///   and anything else is 403. No cookie is read; the ticket is the
+   ///   credential. This service has the sponsor sign the creation
+   ///   transaction and hands it to the node itself (RTransact::submit).
+   ///   The answer is 200 `application/x-ndjson`, one JSON object to a
+   ///   line, sent when the account exists or after 30 seconds. The last
+   ///   line is `{"created":true,"account":name}` or `{"error":text,
+   ///   "code":code}` with a code of: `name-taken`, `name-invalid`,
+   ///   `ticket-unknown`, `ticket-expired`, `not-verified`, `closed`,
+   ///   `no-funds`, `not-confirmed`. A line `{"status":"submitted"}` comes
+   ///   first when a transaction was handed in. 400 is for a body that is
+   ///   not the JSON above. Asking again with the same ticket, with or
+   ///   without `name`, `owner` and `active`, is answered with where that
+   ///   sign-up stands; a ticket creates one account at most.
    /// - `GET|PUT /config`, `GET /sponsor`: node administrators only.
    struct XSignup : psibase::Service
    {
@@ -305,19 +416,31 @@ namespace LocalService
                                                                 SignupLinkTable,
                                                                 SignupAccountListTable,
                                                                 SignupRecoveryGrantTable,
-                                                                SignupListWritesTable>;
-      using Session                 = psibase::SessionTables<SignupPendingRequestTable>;
+                                                                SignupListWritesTable,
+                                                                // New tables go last: a
+                                                                // table's place in this
+                                                                // list is its number in a
+                                                                // node's database.
+                                                                SignupTicketTable>;
+      using Session                 = psibase::SessionTables<SignupPendingRequestTable,
+                                                             SignupFinaliseWaitTable,
+                                                             SignupFinalisePollTable>;
 
       auto serveSys(psibase::HttpRequest        request,
                     std::optional<std::int32_t> socket) -> std::optional<psibase::HttpReply>;
       void onToken(std::int32_t socket, psibase::HttpReply reply);
       void onUser(std::int32_t socket, psibase::HttpReply reply);
       void onError(std::int32_t socket, std::optional<psibase::HttpReply> reply);
+      /// Run by x-timer while finalise requests are held: answers the ones
+      /// whose account exists, whose creation was given up, or whose time
+      /// is up.
+      void onPoll(std::uint64_t timer);
    };
    PSIO_REFLECT(XSignup,
                 method(serveSys, request, socket),
                 method(onToken, socket, reply),
                 method(onUser, socket, reply),
-                method(onError, socket, reply, maxDynamicData(0xffffffff)))
+                method(onError, socket, reply, maxDynamicData(0xffffffff)),
+                method(onPoll, timer))
    PSIBASE_REFLECT_TABLES(XSignup, XSignup::Subjective, XSignup::Session)
 }  // namespace LocalService

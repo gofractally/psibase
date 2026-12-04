@@ -6,7 +6,9 @@
 #include <catch2/catch_test_macros.hpp>
 #include <psibase/DefaultTestChain.hpp>
 #include <psibase/nativeTables.hpp>
+#include <psibase/testerApi.hpp>
 #include <services/local/XAdmin.hpp>
+#include <services/local/XTimer.hpp>
 #include <services/system/Accounts.hpp>
 #include <services/system/AuthSig.hpp>
 #include <services/system/GuestAccount.hpp>
@@ -134,6 +136,31 @@ namespace
       std::string error;
       PSIO_REFLECT(ErrorBody, error)
    };
+   struct TicketReply
+   {
+      std::string ticket;
+      PSIO_REFLECT(TicketReply, ticket)
+   };
+   struct NameReply
+   {
+      bool        ok;
+      std::string problem;
+      bool        taken;
+      PSIO_REFLECT(NameReply, ok, problem, taken)
+   };
+   // One line of a finalise answer, whichever kind it is
+   struct FinaliseLine
+   {
+      std::optional<std::string> status;
+      std::optional<bool>        created;
+      std::optional<std::string> account;
+      std::optional<std::string> error;
+      std::optional<std::string> code;
+      PSIO_REFLECT(FinaliseLine, status, created, account, error, code)
+   };
+   // The only origin finalise answers: the tester's hosts are under psibase.io
+   const std::string vaultOrigin = "https://vault.psibase.io";
+
    // A body that is already JSON text
    struct RawJson
    {
@@ -151,6 +178,40 @@ namespace
          result += "0123456789abcdef"[b & 15];
       }
       return result;
+   }
+
+   std::string headerOf(const HttpReply& reply, std::string_view name)
+   {
+      for (auto& h : reply.headers)
+         if (h.matches(name))
+            return h.value;
+      return {};
+   }
+
+   // The lines of a finalise answer. Each ends in a newline.
+   std::vector<FinaliseLine> linesOf(const HttpReply& reply)
+   {
+      std::vector<FinaliseLine> result;
+      std::string               text(reply.body.begin(), reply.body.end());
+      UNSCOPED_INFO(text);
+      REQUIRE(reply.status == HttpStatus::ok);
+      REQUIRE(reply.contentType == "application/x-ndjson");
+      REQUIRE(!text.empty());
+      REQUIRE(text.back() == '\n');
+      std::size_t start = 0;
+      while (start < text.size())
+      {
+         auto end = text.find('\n', start);
+         result.push_back(psio::from_ijson<FinaliseLine>(text.substr(start, end - start)));
+         start = end + 1;
+      }
+      return result;
+   }
+
+   // The code of the error a finalise answer ends with, or nothing
+   std::string codeOf(const HttpReply& reply)
+   {
+      return linesOf(reply).back().code.value_or("");
    }
 
    std::string errorOf(const HttpReply& reply)
@@ -279,6 +340,67 @@ namespace
                                         {key.pair()});
          INFO(trace.error.value_or(""));
          REQUIRE(!trace.error);
+      }
+
+      // A ticket for the guest's sign-up
+      std::string ticket(const Guest& guest)
+      {
+         return as(guest).post<TicketReply>("/ticket", RawJson{"{}"}).ticket;
+      }
+
+      // A finalise request as the vault's page sends it, or with another
+      // Origin, or (empty) with none
+      HttpRequest finaliseRequest(const std::string& json, const std::string& origin = vaultOrigin)
+      {
+         HttpRequestBuilder builder{XSignup::service};
+         if (!origin.empty())
+            builder.header("Origin", origin);
+         return builder.post("/finalise", RawJson{json});
+      }
+
+      std::string finaliseBody(const std::string& ticket)
+      {
+         return std::format(R"({{"ticket":"{}"}})", ticket);
+      }
+      std::string finaliseBody(const std::string& ticket,
+                               const std::string& name,
+                               const Key&         owner,
+                               const Key&         active)
+      {
+         return std::format(
+             R"({{"ticket":"{}","name":"{}","owner":{{"key":"{}","seq":11}},"active":{{"key":"{}","seq":12}}}})",
+             ticket, name, hex(owner.bytes()), hex(active.bytes()));
+      }
+
+      // What x-timer does on a node every half second while finalise
+      // requests wait. The tester has no timers.
+      void poll()
+      {
+         // A request ends the block in production: the run below reads the head.
+         (void)t.http(XSignup::service).get<HttpReply>("/check_name?name=nobody");
+         Action act{.sender  = XTimer::service,
+                    .service = XSignup::service,
+                    .method  = MethodNumber{"onPoll"},
+                    .rawData = psio::to_pssz(std::tuple(std::uint64_t{0}))};
+         auto   trace = tester::runAction(t.nativeHandle(), RunMode::rpc, true, act);
+         INFO(trace.error.value_or(""));
+         REQUIRE(!trace.error);
+      }
+
+      // A finalise request and its answer. One that waits for its account
+      // is answered when the service next looks.
+      HttpReply finalise(const std::string& json)
+      {
+         auto pending = t.asyncHttp(finaliseRequest(json));
+         if (auto reply = pending.poll())
+            return *reply;
+         poll();
+         return pending.get();
+      }
+
+      bool taken(const std::string& name)
+      {
+         return t.http(XSignup::service).get<NameReply>("/check_name?name=" + name).taken;
       }
 
       // A recovery grant for `guest` on `account`, through the development provider
@@ -740,4 +862,282 @@ TEST_CASE("x-signup: the sponsor acts as recovery partner for a user who signs i
       CHECK(errorOf(reply).find("not that account's recovery partner") != std::string::npos);
    }
    CHECK(f.record(name).state == AccountState::paused);
+}
+
+TEST_CASE("x-signup: the node creates the account of a ticket")
+{
+   Fixture f;
+   auto    guest = TestGuest::login(f.t);
+   Key     owner, active;
+   auto    name = AccountNumber{"finalise1"};
+
+   // A ticket takes a guest session, as /create does.
+   CHECK(f.t.http(XSignup::service).post<HttpReply>("/ticket", RawJson{"{}"}).status ==
+         HttpStatus::unauthorized);
+
+   f.link(guest);
+   auto ticket = f.ticket(guest);
+   CHECK(ticket.size() == 43);
+   CHECK(f.ticket(guest) != ticket);
+
+   // Asked before anything was: there is nothing to report.
+   CHECK(codeOf(f.finalise(f.finaliseBody(ticket))) == "not-confirmed");
+
+   auto body  = f.finaliseBody(ticket, "finalise1", owner, active);
+   auto reply = f.finalise(body);
+   auto lines = linesOf(reply);
+   REQUIRE(lines.size() == 2);
+   CHECK(lines[0].status == "submitted");
+   CHECK(lines[1].created == true);
+   CHECK(lines[1].account == "finalise1");
+   CHECK(headerOf(reply, "access-control-allow-origin") == vaultOrigin);
+   CHECK(headerOf(reply, "cache-control") == "no-store");
+   CHECK(headerOf(reply, "access-control-allow-credentials").empty());
+
+   // The account exists, with the keys that were given. Nobody pushed
+   // anything: the node took the transaction from the service.
+   auto record = f.record(name);
+   CHECK(record.owner.key == owner.pub);
+   CHECK(record.owner.seq == 11);
+   CHECK(record.active.key == active.pub);
+   CHECK(record.active.seq == 12);
+   CHECK(record.partner == sponsor);
+   auto status = f.status(guest);
+   CHECK(status.accounts == std::vector{name});
+   REQUIRE(status.link);
+   CHECK(status.link->account == name);
+   CHECK(!status.link->pending);
+
+   // Asking again, with the same body or with the ticket alone, is
+   // answered at once with the same result.
+   for (const auto& again : {body, f.finaliseBody(ticket)})
+   {
+      auto pending = f.t.asyncHttp(f.finaliseRequest(again));
+      auto answer  = pending.poll();
+      REQUIRE(answer.has_value());
+      auto told = linesOf(*answer);
+      REQUIRE(told.size() == 1);
+      CHECK(told[0].created == true);
+      CHECK(told[0].account == "finalise1");
+   }
+
+   // Another name and other keys with the same ticket: the first one's
+   // result, and no second account.
+   {
+      Key  o, a;
+      auto told = linesOf(f.finalise(f.finaliseBody(ticket, "finalise2", o, a)));
+      CHECK(told.back().created == true);
+      CHECK(told.back().account == "finalise1");
+      CHECK(!f.taken("finalise2"));
+      CHECK(f.record(name).owner.key == owner.pub);
+   }
+
+   // Another ticket of the same sign-in does not make a second account either.
+   {
+      Key  o, a;
+      auto other = f.ticket(guest);
+      auto told  = f.finalise(f.finaliseBody(other, "finalise3", o, a));
+      CHECK(codeOf(told) == "not-verified");
+      CHECK(!f.taken("finalise3"));
+   }
+   // Nor does /create, which sees the account the ticket made.
+   {
+      Key  o, a;
+      auto told = f.as(guest).post<HttpReply>(
+          "/create", CreateRequest{"finalise4", {o.bytes(), 1}, {a.bytes(), 2}});
+      CHECK(told.status == HttpStatus::conflict);
+   }
+}
+
+TEST_CASE("x-signup: finalise answers the vault's pages only")
+{
+   Fixture f;
+   auto    guest = TestGuest::login(f.t);
+   Key     owner, active;
+   f.link(guest);
+   auto ticket = f.ticket(guest);
+   auto body   = f.finaliseBody(ticket, "vaultonly1", owner, active);
+
+   // Any other origin, or none: refused, with nothing a browser would let
+   // a page read.
+   for (const std::string origin :
+        {"", "https://supervisor.psibase.io", "https://psibase.io", "https://evil.psibase.io",
+         "http://vault.psibase.io", "https://vault.psibase.io:8080",
+         "https://vault.psibase.io.evil.example", "https://x-signup.psibase.io", "null"})
+   {
+      INFO(origin);
+      auto reply = f.t.http(f.finaliseRequest(body, origin));
+      CHECK(reply.status == HttpStatus::forbidden);
+      CHECK(headerOf(reply, "access-control-allow-origin").empty());
+
+      HttpRequestBuilder builder{XSignup::service};
+      if (!origin.empty())
+         builder.header("Origin", origin);
+      auto preflight = f.t.http(builder.header("Access-Control-Request-Method", "POST")
+                                    .header("Access-Control-Request-Headers", "content-type")
+                                    .request("OPTIONS", "/finalise"));
+      CHECK(preflight.status == HttpStatus::forbidden);
+      CHECK(headerOf(preflight, "access-control-allow-origin").empty());
+   }
+   CHECK(!f.taken("vaultonly1"));
+   CHECK(!f.status(guest).link->pending);
+
+   // The preflight of the vault's page
+   {
+      HttpRequestBuilder builder{XSignup::service};
+      auto               preflight =
+          f.t.http(builder.header("Origin", vaultOrigin)
+                       .header("Access-Control-Request-Method", "POST")
+                       .header("Access-Control-Request-Headers", "content-type")
+                       .request("OPTIONS", "/finalise"));
+      CHECK(preflight.status == HttpStatus::ok);
+      CHECK(headerOf(preflight, "access-control-allow-origin") == vaultOrigin);
+      CHECK(headerOf(preflight, "access-control-allow-methods") == "POST");
+      CHECK(headerOf(preflight, "access-control-allow-headers") == "content-type");
+      CHECK(headerOf(preflight, "access-control-allow-credentials").empty());
+   }
+
+   // A body that is not a finalise request is the one thing answered 400.
+   for (const std::string bad :
+        {std::string{"nonsense"}, std::string{"{}"},
+         std::format(R"({{"ticket":"{}","name":"vaultonly1"}})", ticket),
+         std::format(R"({{"ticket":"{}","name":"vaultonly1","owner":{{"key":"00","seq":1}},"active":{{"key":"00","seq":1}}}})",
+                     ticket)})
+   {
+      INFO(bad);
+      auto reply = f.t.http(f.finaliseRequest(bad));
+      CHECK(reply.status == HttpStatus::badRequest);
+      CHECK(headerOf(reply, "access-control-allow-origin") == vaultOrigin);
+   }
+   CHECK(!f.taken("vaultonly1"));
+
+   // The old routes still answer the supervisor's pages, and not the vault's.
+   auto old = f.t.http(XSignup::service).header("Origin", vaultOrigin).get<HttpReply>("/status");
+   CHECK(headerOf(old, "access-control-allow-origin").empty());
+   old = f.t.http(XSignup::service)
+             .header("Origin", "https://supervisor.psibase.io")
+             .get<HttpReply>("/status");
+   CHECK(headerOf(old, "access-control-allow-origin") == "https://supervisor.psibase.io");
+}
+
+TEST_CASE("x-signup: what finalise refuses, and that the ticket lives on")
+{
+   Fixture f;
+   Key     owner, active;
+
+   // No such ticket
+   CHECK(codeOf(f.finalise(f.finaliseBody(std::string(43, 'A'), "refused01", owner, active))) ==
+         "ticket-unknown");
+   CHECK(codeOf(f.finalise(f.finaliseBody("abc", "refused01", owner, active))) ==
+         "ticket-unknown");
+   CHECK(codeOf(f.finalise(f.finaliseBody(std::string(43, 'A')))) == "ticket-unknown");
+
+   // A ticket made before the provider step is complete
+   auto early  = TestGuest::login(f.t);
+   auto ticket = f.ticket(early);
+   CHECK(codeOf(f.finalise(f.finaliseBody(ticket, "refused01", owner, active))) == "not-verified");
+   CHECK(codeOf(f.finalise(f.finaliseBody(ticket))) == "not-verified");
+   CHECK(!f.taken("refused01"));
+   // ... is good once it is.
+   f.link(early);
+
+   // A name that is taken, and names that cannot be accounts
+   {
+      auto reply = f.finalise(f.finaliseBody(ticket, sponsor.str(), owner, active));
+      auto lines = linesOf(reply);
+      REQUIRE(lines.size() == 1);
+      CHECK(lines[0].code == "name-taken");
+      CHECK(lines[0].error.value_or("").find("taken") != std::string::npos);
+      CHECK(headerOf(reply, "access-control-allow-origin") == vaultOrigin);
+      // Asked where the sign-up stands: that error.
+      CHECK(codeOf(f.finalise(f.finaliseBody(ticket))) == "name-taken");
+   }
+   for (const std::string bad : {"short", "x-refused1", "refused01-", "Refused01"})
+   {
+      INFO(bad);
+      CHECK(codeOf(f.finalise(f.finaliseBody(ticket, bad, owner, active))) == "name-invalid");
+   }
+   CHECK(!f.status(early).link->pending);
+
+   // A node that has stopped creating accounts
+   auto config = [&](bool open)
+   {
+      REQUIRE(f.t.http(XSignup::service)
+                  .put<HttpReply>("/config",
+                                  RawJson{std::format(R"({{"open":{},"sponsor":"sponsor1",)"
+                                                      R"("dev_provider":true,"providers":[]}})",
+                                                      open ? "true" : "false")})
+                  .status == HttpStatus::ok);
+   };
+   config(false);
+   CHECK(codeOf(f.finalise(f.finaliseBody(ticket, "refused01", owner, active))) == "closed");
+   CHECK(!f.taken("refused01"));
+   config(true);
+
+   // After all of that the ticket still makes its account.
+   auto lines = linesOf(f.finalise(f.finaliseBody(ticket, "refused01", owner, active)));
+   CHECK(lines.back().created == true);
+   CHECK(lines.back().account == "refused01");
+   CHECK(f.record(AccountNumber{"refused01"}).owner.key == owner.pub);
+   CHECK(f.status(early).accounts == std::vector{AccountNumber{"refused01"}});
+}
+
+TEST_CASE("x-signup: finalise requests for one ticket wait together, up to a bound")
+{
+   Fixture f;
+   auto    guest = TestGuest::login(f.t);
+   Key     owner, active, owner2, active2;
+   f.link(guest);
+   auto ticket = f.ticket(guest);
+
+   // Nothing the service hands to the node is run until the test says so.
+   f.t.setAutoRun(false);
+   std::vector<AsyncHttpReply> waiting;
+   // The first request signs and hands in a transaction, and waits.
+   waiting.push_back(
+       f.t.asyncHttp(f.finaliseRequest(f.finaliseBody(ticket, "together1", owner, active))));
+   // A second, for another name with other keys, waits for the first one's.
+   waiting.push_back(
+       f.t.asyncHttp(f.finaliseRequest(f.finaliseBody(ticket, "together2", owner2, active2))));
+   // As many wait as may: 64.
+   while (waiting.size() < 64)
+      waiting.push_back(f.t.asyncHttp(f.finaliseRequest(f.finaliseBody(ticket))));
+   // One more is told at once to ask again.
+   {
+      auto over   = f.t.asyncHttp(f.finaliseRequest(f.finaliseBody(ticket)));
+      auto answer = over.poll();
+      REQUIRE(answer.has_value());
+      CHECK(codeOf(*answer) == "not-confirmed");
+   }
+   // The account does not exist yet: a look answers nobody.
+   f.poll();
+   CHECK(!waiting.front().poll().has_value());
+   CHECK(!waiting.back().poll().has_value());
+   CHECK(f.status(guest).link->pending == AccountNumber{"together1"});
+
+   // The node runs what it was handed.
+   f.t.runAll();
+   f.t.setAutoRun(true);
+   f.poll();
+   for (std::size_t i = 0; i < waiting.size(); ++i)
+   {
+      INFO(i);
+      auto answer = waiting[i].poll();
+      REQUIRE(answer.has_value());
+      auto lines = linesOf(*answer);
+      REQUIRE(lines.size() == 2);
+      CHECK(lines[0].status == "submitted");
+      CHECK(lines[1].created == true);
+      CHECK(lines[1].account == "together1");
+   }
+   // One account, with the first request's keys.
+   CHECK(f.record(AccountNumber{"together1"}).owner.key == owner.pub);
+   CHECK(!f.taken("together2"));
+   CHECK(f.status(guest).accounts == std::vector{AccountNumber{"together1"}});
+
+   // Nothing waits any more: a new request is answered at once.
+   auto after  = f.t.asyncHttp(f.finaliseRequest(f.finaliseBody(ticket)));
+   auto answer = after.poll();
+   REQUIRE(answer.has_value());
+   CHECK(linesOf(*answer).back().created == true);
 }
