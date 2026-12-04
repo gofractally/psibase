@@ -206,6 +206,17 @@ impl Http {
                 .into_bytes()
             })
         }));
+        // The health recorder (gofractally/psibase#2396): `health.ring` in
+        // the node's directory, and the sampler thread. A node whose ring
+        // cannot be opened runs without it (the targets are not found).
+        http.health = match psinode_http::health::Health::start(&settings.database, &system.shared_database) {
+            Ok(health) => Some(health),
+            Err(e) => {
+                log::warn!(target: "psinode", "health: no recorder: {} in {}: {e}",
+                    psinode_native::health::ring::FILE_NAME, settings.database.display());
+                None
+            }
+        };
         let t = &settings.threads;
         let threads = psinode_http::threads::ThreadsConfig {
             service_threads: settings.service_threads,

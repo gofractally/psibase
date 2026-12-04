@@ -148,6 +148,10 @@ pub struct HttpConfig {
     /// `socket_p2p`, it is the node's part of the database callbacks, which
     /// [`crate::node::Node::new`] installs, all of them, once.
     pub next_transaction: Option<Box<dyn Fn()>>,
+    /// The health recorder and its stream (`/native/admin/health/`,
+    /// gofractally/psibase#2396). `None`: the node has none, and the
+    /// targets are not found.
+    pub health: Option<crate::health::Health>,
     /// A service changed the host configuration.
     pub on_host_config: Option<OnHostConfig>,
     /// A service asked the node to stop.
@@ -182,6 +186,7 @@ impl HttpConfig {
             extra_get: Vec::new(),
             socket_p2p: None,
             next_transaction: None,
+            health: None,
             on_host_config: None,
             on_shutdown: None,
         }
@@ -836,6 +841,91 @@ impl HttpSocket {
         Ok(())
     }
 
+    /// `GET /native/admin/health/stream`: the connection becomes a
+    /// WebSocket of the node's own (no service holds it, and it is not in
+    /// the socket set). The sampler thread sends it the backfill and what
+    /// follows; nothing of the stream runs on this thread after this.
+    fn accept_health_stream(&self, node: &Rc<Node>, health: &crate::health::Health) {
+        let (sink, link) = crate::websocket::health_link(
+            node,
+            crate::websocket::MAX_HEALTH_PENDING_BYTES,
+            health.stream_idle_ms(),
+        );
+        // What Beast's accept writes (as `accept_web_socket`).
+        let mut response = Response::new(101, self.req.version);
+        response.headers.set("Upgrade", "websocket");
+        response.headers.set("Connection", "upgrade");
+        let key = self.req.headers.get("sec-websocket-key").unwrap_or(&[]);
+        response.headers.set(
+            "Sec-WebSocket-Accept",
+            tokio_tungstenite::tungstenite::handshake::derive_accept_key(key.trim_ascii()),
+        );
+        response.headers.set("Server", SERVER);
+        // Frames wait in the connection's queue until it has written the
+        // handshake reply.
+        health.service.subscribe(sink);
+        self.send_outcome(Outcome::Upgrade { response, link });
+    }
+
+    /// `GET /native/admin/health/range?from=&to=&points=`. The request is
+    /// checked here; the ring is read and reduced on the sampler thread
+    /// (a week of records is 232 MB to read), and the answer comes back to
+    /// this thread as a job.
+    fn answer_health_range(&self, node: &Rc<Node>, health: &crate::health::Health, query: &[u8]) {
+        let builder = &self.builder;
+        let send = |res: Response| self.send_outcome(Outcome::Response(res));
+        let mut values: [Option<u64>; 3] = [None; 3];
+        for pair in query.split(|b| *b == b'&').filter(|pair| !pair.is_empty()) {
+            let (name, value) = match pair.iter().position(|b| *b == b'=') {
+                Some(at) => (&pair[..at], &pair[at + 1..]),
+                None => (pair, &pair[pair.len()..]),
+            };
+            let Some(which) = [b"from".as_slice(), b"to", b"points"].iter().position(|n| *n == name) else {
+                return send(builder.error(400, &format!("Unknown parameter {}", lossy(name))));
+            };
+            // Decimal digits only.
+            let number = std::str::from_utf8(value)
+                .ok()
+                .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|v| v.parse::<u64>().ok());
+            let Some(number) = number else {
+                return send(builder.error(400, &format!("{} must be a whole number", lossy(name))));
+            };
+            if values[which].replace(number).is_some() {
+                return send(builder.error(400, &format!("{} is given twice", lossy(name))));
+            }
+        }
+        let [Some(from), Some(to), Some(points)] = values else {
+            return send(builder.error(400, "from, to and points are required"));
+        };
+        let plan = match psinode_native::health::reduce::plan(from, to, points, health.capacity()) {
+            Ok(plan) => plan,
+            Err(why) => return send(builder.error(400, why)),
+        };
+        let Some(executor) = health.executor().cloned() else {
+            return send(builder.error(503, "The node is starting"));
+        };
+        let Some(reply) = self.reply.borrow_mut().take() else {
+            return;
+        };
+        let builder = self.builder.clone();
+        let usage = self.base.usage();
+        let id = node.defer(Box::new(move |answer| {
+            let mut response = match answer {
+                Ok(body) => builder.ok(body, "application/octet-stream"),
+                Err(why) => builder.error(500, &why),
+            };
+            response.usage = Charged(usage);
+            reply(Outcome::Response(response));
+        }));
+        health.service.range(
+            plan,
+            Box::new(move |answer| {
+                executor.post(Box::new(move |node| node.finish_deferred(id, answer)));
+            }),
+        );
+    }
+
     /// The native endpoints (`handle_request.cpp:716-870`).
     fn handle_native_request(&self, node: &Rc<Node>) -> Result<()> {
         let req = &self.req;
@@ -859,6 +949,60 @@ impl HttpSocket {
         let json_content_type = req.headers.text("content-type") == "application/json";
         let unsupported_json =
             || builder.error(415, "Content-Type must be application/json\n");
+
+        if let (Some(health), Some(rest)) =
+            (&config.health, req_target.strip_prefix(b"/native/admin/health/".as_slice()))
+        {
+            let (name, query) = match rest.iter().position(|b| *b == b'?') {
+                Some(at) => (&rest[..at], &rest[at + 1..]),
+                None => (rest, &rest[rest.len()..]),
+            };
+            match name {
+                b"stream" => {
+                    if req.method != "GET" {
+                        send(method_not_allowed("GET"));
+                    } else if !req.is_upgrade() {
+                        send(builder.error(400, "The health stream is a WebSocket: an upgrade is required"));
+                    } else if !forbid_cross_origin() {
+                        self.accept_health_stream(node, health);
+                    }
+                }
+                b"range" => {
+                    if req.method != "GET" {
+                        send(method_not_allowed("GET"));
+                    } else {
+                        self.answer_health_range(node, health, query);
+                    }
+                }
+                b"recorder" => {
+                    let body = |enabled: bool| format!("{{\"enabled\":{enabled}}}").into_bytes();
+                    if req.method == "GET" {
+                        send(builder.ok(body(health.service.enabled()), "application/json"));
+                    } else if req.method == "PUT" {
+                        if !json_content_type {
+                            send(unsupported_json());
+                            return Ok(());
+                        }
+                        let wanted = serde_json::from_slice::<serde_json::Value>(&req.body)
+                            .ok()
+                            .and_then(|v| v.as_object().filter(|o| o.len() == 1)?.get("enabled")?.as_bool());
+                        match wanted {
+                            Some(enabled) => {
+                                // The sampler thread writes the byte of the
+                                // file's header and starts or stops.
+                                health.service.set_enabled(enabled);
+                                send(builder.ok(body(enabled), "application/json"));
+                            }
+                            None => send(builder.error(400, "The body must be {\"enabled\":true} or {\"enabled\":false}")),
+                        }
+                    } else {
+                        send(method_not_allowed("GET, PUT"));
+                    }
+                }
+                _ => send(builder.not_found(&req.target)),
+            }
+            return Ok(());
+        }
 
         match req_target.as_slice() {
             b"/native/admin/push_boot" if config.push_boot.is_some() => {

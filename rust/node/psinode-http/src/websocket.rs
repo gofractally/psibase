@@ -348,6 +348,110 @@ impl psinode_native::ui_events::UiEventSink for WsSink {
     }
 }
 
+/// The most bytes of health frames a subscriber of the health stream may
+/// have been given and not written yet (the backfill is 115 kB; the
+/// segments of a store of a terabyte, 262 kB).
+pub const MAX_HEALTH_PENDING_BYTES: usize = 4 * 1024 * 1024;
+/// How long a subscriber of the health stream may go without anything
+/// being written to it while frames wait: a few seconds of frames.
+pub const MAX_HEALTH_PENDING_MS: u64 = 5000;
+
+/// A subscriber of the health stream (`/native/admin/health/stream`,
+/// gofractally/psibase#2396) as the sampler thread sees it. The rule of the
+/// event stream's sink: nobody waits for the client. A frame is put in the
+/// connection's queue at once, or refused because the client is too far
+/// behind: frames already wait and either they and this one are more than
+/// `max_bytes`, or nothing has been written for `max_ms`. The sampler then
+/// closes the socket (`1008 "too slow"`).
+pub struct HealthSink {
+    /// The sender's end of the connection's queue: when the sampler
+    /// forgets the subscriber the connection is told that its socket is
+    /// gone, writes what waits and closes.
+    sender: CommandSender,
+    closed: std::sync::atomic::AtomicBool,
+    max_bytes: usize,
+    max_ms: u64,
+}
+
+impl HealthSink {
+    fn frame_at(&self, data: Vec<u8>, now: u64) -> bool {
+        if self.closed.load(Ordering::Relaxed) {
+            return false;
+        }
+        let bytes = data.len();
+        let waiting = self.sender.0.ui_bytes.load(Ordering::SeqCst);
+        if waiting != 0 {
+            if waiting + bytes > self.max_bytes
+                || now.saturating_sub(self.sender.0.ui_since.load(Ordering::Relaxed)) >= self.max_ms
+            {
+                return false;
+            }
+        } else {
+            self.sender.0.ui_since.store(now, Ordering::Relaxed);
+        }
+        self.sender.0.ui_bytes.fetch_add(bytes, Ordering::SeqCst);
+        let mut state = self.sender.0.state();
+        if state.abandoned {
+            drop(state);
+            self.sender.0.ui_bytes.fetch_sub(bytes, Ordering::SeqCst);
+            return false;
+        }
+        state.queue.push_back(WsCommand::Event { data });
+        drop(state);
+        self.sender.0.waker.wake();
+        true
+    }
+}
+
+impl psinode_native::health::Sink for HealthSink {
+    fn frame(&self, data: Vec<u8>) -> bool {
+        self.frame_at(data, clock_ms())
+    }
+
+    fn close(&self, reason: &'static str) {
+        if self.closed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let mut state = self.sender.0.state();
+        if state.abandoned {
+            return;
+        }
+        // What the connection has not taken yet goes at once.
+        state.queue.retain(|command| !matches!(command, WsCommand::Event { .. }));
+        state.queue.push_back(WsCommand::CloseWith {
+            code: 1008,
+            reason,
+            drop_pending: true,
+        });
+        drop(state);
+        self.sender.0.waker.wake();
+    }
+
+    fn alive(&self) -> bool {
+        !self.closed.load(Ordering::Relaxed) && !self.sender.0.state().abandoned
+    }
+}
+
+/// The two ends of a health stream's connection: the sampler's sink and
+/// the connection's link. The link's key names no socket of the node's
+/// socket set (the stream is the node's own, not a service's): what the
+/// connection reports to the node thread under it is ignored, and a
+/// message the client sends is read and dropped.
+pub(crate) fn health_link(node: &Node, max_bytes: usize, max_ms: u64) -> (Arc<HealthSink>, WsLink) {
+    let key = node.next_websocket.get();
+    node.next_websocket.set(key + 1);
+    let (tx, rx) = commands();
+    (
+        Arc::new(HealthSink {
+            sender: tx,
+            closed: std::sync::atomic::AtomicBool::new(false),
+            max_bytes,
+            max_ms,
+        }),
+        WsLink { key, commands: rx },
+    )
+}
+
 impl Drop for CommandReceiver {
     fn drop(&mut self) {
         let left = {

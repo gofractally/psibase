@@ -101,6 +101,9 @@ pub enum Level {
 
 pub type Logger = Box<dyn Fn(Level, &str)>;
 
+/// What finishes a request whose answer was made on another thread.
+pub(crate) type Deferred = Box<dyn FnOnce(std::result::Result<Vec<u8>, String>)>;
+
 /// `ShutdownArgs` of `PendingShutdownRow::args` (JSON).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ShutdownArgs {
@@ -158,6 +161,10 @@ pub struct Node {
     /// back through, one per service thread; this thread is their one
     /// producer.
     reply_ports: RefCell<Option<Rc<Vec<crate::server::NodePort>>>>,
+    /// Requests whose answer another thread is making (a range of the
+    /// health ring): what to do with the answer when it is posted back.
+    deferred: RefCell<HashMap<u64, Deferred>>,
+    next_deferred: Cell<u64>,
     logger: Logger,
     /// Plan T32: this is the view of a thread that is not the node thread
     /// (a service thread or a query worker): its system context is attached
@@ -261,6 +268,8 @@ impl Node {
             client: RefCell::new(None),
             pending_clients: RefCell::new(Vec::new()),
             reply_ports: RefCell::new(None),
+            deferred: RefCell::new(HashMap::new()),
+            next_deferred: Cell::new(0),
             logger,
             thread: false,
             this: this.clone(),
@@ -352,6 +361,8 @@ impl Node {
             client: RefCell::new(None),
             pending_clients: RefCell::new(Vec::new()),
             reply_ports: RefCell::new(None),
+            deferred: RefCell::new(HashMap::new()),
+            next_deferred: Cell::new(0),
             logger,
             thread: true,
             this: this.clone(),
@@ -489,6 +500,24 @@ impl Node {
             token,
         };
         Box::new(move |outcome| guard.send(Some(outcome)))
+    }
+
+    /// Keeps `finish` until [`Node::finish_deferred`] is called with the
+    /// number returned. Dropped unanswered when the node ends: the
+    /// request's connection is closed.
+    pub(crate) fn defer(&self, finish: Deferred) -> u64 {
+        let id = self.next_deferred.get();
+        self.next_deferred.set(id + 1);
+        self.deferred.borrow_mut().insert(id, finish);
+        id
+    }
+    /// The answer of deferred request `id` (posted to this thread by the
+    /// thread that made it).
+    pub fn finish_deferred(&self, id: u64, answer: std::result::Result<Vec<u8>, String>) {
+        let finish = self.deferred.borrow_mut().remove(&id);
+        if let Some(finish) = finish {
+            finish(answer);
+        }
     }
 
     pub(crate) fn spawn_client(&self, start: ClientStart) {

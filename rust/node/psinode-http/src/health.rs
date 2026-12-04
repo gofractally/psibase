@@ -135,6 +135,10 @@ pub struct Health {
     pub service: Service,
     threads: ThreadsCell,
     executor: OnceLock<Arc<dyn Executor>>,
+    capacity: u32,
+    /// How long a subscriber of the stream may go without a write while
+    /// frames wait, milliseconds.
+    stream_idle_ms: std::sync::atomic::AtomicU64,
 }
 
 impl Health {
@@ -170,7 +174,22 @@ impl Health {
             service,
             threads,
             executor: OnceLock::new(),
+            capacity,
+            stream_idle_ms: std::sync::atomic::AtomicU64::new(crate::websocket::MAX_HEALTH_PENDING_MS),
         })
+    }
+
+    /// Records the ring holds.
+    pub fn capacity(&self) -> u32 {
+        self.capacity
+    }
+    pub fn stream_idle_ms(&self) -> u64 {
+        self.stream_idle_ms.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    /// For tests: another limit than [`crate::websocket::MAX_HEALTH_PENDING_MS`]
+    /// for the streams accepted from now on.
+    pub fn set_stream_idle_ms(&self, ms: u64) {
+        self.stream_idle_ms.store(ms, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// The server has started: its threads' counters, and the way back

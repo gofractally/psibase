@@ -695,6 +695,8 @@ impl Sampler {
             }
         }
         if ok {
+            // (connections that ended while nothing was being sent)
+            self.subscribers.retain(|s| s.alive());
             self.subscribers.push(sink);
             self.shared.subscribers.store(self.subscribers.len() as u32, Ordering::Relaxed);
         } else {

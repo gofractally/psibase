@@ -189,6 +189,9 @@ pub fn start(
     )?;
     node.set_reply_ports(server.take_node_ports());
     node.set_client(server.client());
+    if let Some(health) = &node.config.health {
+        health.attach(server.status.clone(), Arc::new(executor.clone()));
+    }
     node.config.status.borrow_mut().startup = false;
     Ok(Serving {
         node,
@@ -217,10 +220,13 @@ pub fn start_on(
             tls,
             threads,
         },
-        executor,
+        executor.clone(),
     )?;
     node.set_reply_ports(server.take_node_ports());
     node.set_client(server.client());
+    if let Some(health) = &node.config.health {
+        health.attach(server.status.clone(), executor);
+    }
     node.config.status.borrow_mut().startup = false;
     Ok(server)
 }

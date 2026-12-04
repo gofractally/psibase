@@ -79,7 +79,12 @@ pub struct Setup {
     pub args: &'static [&'static str],
     /// `service-threads`; `None`: PSINODE_HTTP_TEST_THREADS, or 2.
     pub service_threads: Option<usize>,
+    /// The node's health recorder, made on the node thread from the
+    /// node's database; `None`: the node has none.
+    pub health: Option<HealthMaker>,
 }
+
+pub type HealthMaker = Box<dyn FnOnce(&SharedDatabase) -> psinode_http::health::Health + Send>;
 
 thread_local! {
     /// The peer connections handed to this thread's node, in order.
@@ -140,6 +145,7 @@ impl Default for Setup {
             p2p: false,
             args: &[],
             service_threads: None,
+            health: None,
         }
     }
 }
@@ -163,6 +169,8 @@ impl TestNode {
         let (ready_tx, ready_rx) = mpsc::channel();
         let p2p = P2P::default();
         let p2p_log = p2p.clone();
+        let mut setup = setup;
+        let health = setup.health.take();
         let thread = {
             let (sock, database) = (sock.clone(), database.clone());
             std::thread::Builder::new()
@@ -251,6 +259,9 @@ impl TestNode {
                     let mut http = HttpConfig::new(options.http_timeout.0, None).with_native_defaults();
                     if setup.p2p {
                         http.socket_p2p = Some(peer_manager(p2p_log));
+                    }
+                    if let Some(make) = health {
+                        http.health = Some(make(&system.shared_database));
                     }
                     let node = psinode_http::prepare(
                         system,

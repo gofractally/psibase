@@ -473,3 +473,37 @@ fn an_inline_query_allocates_a_bounded_number_of_times_and_nothing_accumulates()
 /// Allocations per inline request above which the test fails: the count
 /// measured when this was written, and a tenth more.
 const CEILING: f64 = 500.0;
+
+/// gofractally/psibase#2396: what the health record's counters cost where
+/// they are written.
+///
+/// * The node thread's (a block applied, the head, the peers, the
+///   WebSockets): 100,000 rounds of every call allocate nothing. They take
+///   no lock either: `counters.rs` is loads and stores of atomics in the
+///   thread's own block, which this test cannot count but a reader can see.
+/// * The service threads' (a request answered and its time, in
+///   `server.rs`): they are in the path the test above counts, which
+///   measures 452.00 allocations per request with them, the number
+///   recorded in `NOTES.md` before they existed; and its meter check finds
+///   no lookup under the meter's mutex.
+#[test]
+fn the_health_counters_allocate_nothing() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let counters = psinode_native::health::counters::NodeCounters::new();
+    let mine = slot();
+    let before = COUNTS[mine].allocations.load(Ordering::Relaxed);
+    for n in 0..100_000u32 {
+        counters.block_applied(n, n as u64 % 977, 4096, 3);
+        counters.set_head(true, n, 1_800_000_000 + n, n.saturating_sub(2));
+        counters.set_peers(n as usize % 5);
+        counters.set_websockets(n as usize % 7);
+        if n % 1000 == 0 {
+            // (the sampler's read, here on the same thread)
+            std::hint::black_box(counters.sample());
+        }
+    }
+    let after = COUNTS[mine].allocations.load(Ordering::Relaxed);
+    assert_eq!(after - before, 0, "allocations in 100,000 rounds of the node thread's counters");
+    let totals = counters.sample();
+    assert_eq!((totals.blocks_applied, totals.transactions_applied), (100_000, 300_000));
+}
