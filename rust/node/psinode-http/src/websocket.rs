@@ -769,3 +769,140 @@ pub fn on_closed(node: &Rc<Node>, key: u64) {
     }
     node.drain_local();
 }
+
+#[cfg(test)]
+mod ui_sink_tests {
+    //! The sink of a WebSocket: what it takes, and when it says it is too
+    //! far behind (the owner's rule: a subscriber is closed the moment it
+    //! would need more than a fixed share of memory; nobody waits for it).
+    use super::*;
+    use psinode_native::ui_events::UiEventSink;
+
+    fn pair() -> (WsSink, CommandSender, CommandReceiver) {
+        let (tx, rx) = commands();
+        let sink = WsSink {
+            key: 7,
+            commands: tx.0.clone(),
+            closed: std::sync::atomic::AtomicBool::new(false),
+        };
+        (sink, tx, rx)
+    }
+
+    fn next(rx: &mut CommandReceiver) -> Option<WsCommand> {
+        let waker = futures_util::task::noop_waker();
+        let mut cx = std::task::Context::from_waker(&waker);
+        match rx.poll_recv(&mut cx) {
+            std::task::Poll::Ready(command) => command,
+            std::task::Poll::Pending => None,
+        }
+    }
+
+    #[test]
+    fn a_socket_that_keeps_up_takes_anything_and_one_that_is_behind_has_a_fixed_share() {
+        let (sink, _tx, mut rx) = pair();
+        assert!(sink.ui_alive());
+        assert_eq!(sink.ui_backlog(), 0);
+        // With nothing waiting, a message of any size is taken: one
+        // block's events alone never end a socket
+        assert!(sink.ui_message(vec![0; 2 * MAX_UI_PENDING_BYTES]));
+        assert_eq!(sink.ui_backlog(), 2 * MAX_UI_PENDING_BYTES);
+        // With that waiting, nothing more is: it has more than its share
+        assert!(!sink.ui_message(vec![0; 1]));
+        assert_eq!(sink.ui_backlog(), 2 * MAX_UI_PENDING_BYTES);
+        // The connection writes it: there is room again
+        assert!(matches!(next(&mut rx), Some(WsCommand::Event { data }) if data.len() == 2 * MAX_UI_PENDING_BYTES));
+        rx.ui_written(2 * MAX_UI_PENDING_BYTES);
+        assert_eq!(sink.ui_backlog(), 0);
+        // Up to its share while something waits, and not a byte more
+        assert!(sink.ui_message(vec![0; 1000]));
+        assert!(sink.ui_message(vec![0; MAX_UI_PENDING_BYTES - 1000]));
+        assert!(!sink.ui_message(vec![0; 1]));
+        assert_eq!(sink.ui_backlog(), MAX_UI_PENDING_BYTES);
+        // What it was not given is not in its queue
+        assert!(matches!(next(&mut rx), Some(WsCommand::Event { data }) if data.len() == 1000));
+        assert!(matches!(next(&mut rx), Some(WsCommand::Event { .. })));
+        assert!(next(&mut rx).is_none());
+    }
+
+    #[test]
+    fn nothing_written_for_the_lifetime_is_too_slow() {
+        let lifetime = psinode_native::ui_events::LIFETIME.as_millis() as u64;
+        let (sink, _tx, rx) = pair();
+        // Given at 1,000 and at 3,000; nothing is written
+        assert!(sink.message_at(vec![0; 10], 1000));
+        assert!(sink.message_at(vec![0; 10], 3000));
+        // Just before the first has waited for as long as an event may:
+        // still taken. At that moment: refused, and nothing is queued
+        assert!(sink.message_at(vec![0; 10], 1000 + lifetime - 1));
+        assert!(!sink.message_at(vec![0; 10], 1000 + lifetime));
+        assert_eq!(sink.ui_backlog(), 30);
+        // A socket that made progress is measured from then
+        rx.ui_written_at(10, 1000 + lifetime);
+        assert!(sink.message_at(vec![0; 10], 1000 + lifetime + 1));
+        assert!(sink.message_at(vec![0; 10], 1000 + 2 * lifetime - 1));
+        assert!(!sink.message_at(vec![0; 10], 1000 + 2 * lifetime));
+        // One that wrote everything starts again with the next message,
+        // however long it was idle
+        rx.ui_written_at(40, 1000 + 2 * lifetime);
+        assert_eq!(sink.ui_backlog(), 0);
+        assert!(sink.message_at(vec![0; 10], 100 * lifetime));
+        assert!(sink.message_at(vec![0; 10], 101 * lifetime - 1));
+        assert!(!sink.message_at(vec![0; 10], 101 * lifetime));
+    }
+
+    #[test]
+    fn closing_drops_what_waits_or_writes_it_first() {
+        // Too slow: the events that wait go, the service's messages stay,
+        // and the close says why
+        let (sink, tx, mut rx) = pair();
+        assert!(tx.send(WsCommand::Message {
+            data: b"answer".to_vec(),
+            binary: true,
+            written: None
+        }));
+        assert!(sink.ui_message(vec![1; 10]));
+        assert!(sink.ui_message(vec![2; 10]));
+        sink.ui_close(1008, "too slow", true);
+        // Nothing more is taken, and it is not an error to offer it
+        assert!(sink.ui_message(vec![3; 10]));
+        assert!(matches!(next(&mut rx), Some(WsCommand::Message { .. })));
+        assert!(matches!(
+            next(&mut rx),
+            Some(WsCommand::CloseWith {
+                code: 1008,
+                reason: "too slow",
+                drop_pending: true
+            })
+        ));
+        assert!(next(&mut rx).is_none());
+        // Closed twice is closed once
+        sink.ui_close(1008, "too slow", true);
+        assert!(next(&mut rx).is_none());
+
+        // One too many: what waits is written first
+        let (sink, _tx, mut rx) = pair();
+        assert!(sink.ui_message(vec![1; 10]));
+        sink.ui_close(1013, "too many subscribers", false);
+        assert!(matches!(next(&mut rx), Some(WsCommand::Event { .. })));
+        assert!(matches!(
+            next(&mut rx),
+            Some(WsCommand::CloseWith {
+                code: 1013,
+                reason: "too many subscribers",
+                drop_pending: false
+            })
+        ));
+
+        // The connection is gone: the sink is not alive, takes nothing
+        // and holds nothing
+        let (sink, _tx, rx) = pair();
+        drop(rx);
+        assert!(!sink.ui_alive());
+        assert!(sink.ui_message(vec![0; 10]));
+        assert_eq!(sink.ui_backlog(), 0);
+        // The socket is gone
+        let (sink, tx, _rx) = pair();
+        drop(tx);
+        assert!(!sink.ui_alive());
+    }
+}
