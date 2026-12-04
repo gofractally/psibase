@@ -10,6 +10,8 @@
 #include <psibase/verifier.hpp>
 #include <psio/json.hpp>
 #include <services/local/XAdmin.hpp>
+#include <services/local/XDb.hpp>
+#include <services/system/RTransact.hpp>
 
 #include <algorithm>
 #include <array>
@@ -28,9 +30,11 @@
 // admin host only. A saved passkey is displaced only by starting the node
 // with --admin-reset-passkey.
 //
-// Nothing here calls another service: the admin page is what boots a chain,
-// so this has to work when there is none. The P-256 check is the code of
-// verify-r1 (packages/system/VerifyR1/src/VerifyR1.cpp), linked in.
+// Nothing in enrolment or sign-in calls another service: the admin page is
+// what boots a chain, so this has to work when there is none. The P-256
+// check is the code of verify-r1 (packages/system/VerifyR1/src/VerifyR1.cpp),
+// linked in. The one call out is to r-transact, to retire the chain tokens
+// a session was given, and it is made only when there are such tokens.
 //
 // The admin page also uses the node's other local services, on their own
 // hosts, where the cookie does not go. For them it asks for a short-lived
@@ -455,9 +459,34 @@ namespace LocalService::AdminLogin
          return hexOf(hashOf(cookie));
       }
 
+      using ChainTokens = std::vector<AdminChainTokenRow>;
+
+      bool chainExists()
+      {
+         auto mode   = KvMode::read;
+         auto prefix = std::span<const char>();
+         auto native = Native::Tables{to<XDb>().open(DbId::native, prefix, mode), mode};
+         auto row    = native.open<StatusTable>().get({});
+         return row && row->head;
+      }
+
+      // Has r-transact retire chain tokens that are still good. Not in a
+      // subjective transaction.
+      void retire(const ChainTokens& tokens)
+      {
+         auto now = nowUs() / second;
+         bool any = std::ranges::any_of(tokens, [&](const auto& t) { return t.exp >= now; });
+         if (!any || !chainExists())
+            return;
+         for (const auto& token : tokens)
+            if (token.exp >= now)
+               to<SystemService::RTransact>().retireLogin(token.id, token.exp);
+      }
+
       // Call in a subjective transaction. Removes what a session was
-      // given: its tokens for the other local services.
-      void forgetTokens(const std::string& session)
+      // given: its tokens for the other local services, and the record of
+      // its chain tokens, which are added to `retired` for `retire`.
+      void forgetTokens(const std::string& session, ChainTokens& retired)
       {
          auto                       service = XAdmin{};
          auto                       tokens  = service.open<AdminTokenTable>();
@@ -467,12 +496,25 @@ namespace LocalService::AdminLogin
                mine.push_back(std::move(row));
          for (const auto& row : mine)
             tokens.remove(row);
+         auto        chain = service.open<AdminChainTokenTable>();
+         ChainTokens given;
+         for (auto row : chain.getIndex<0>())
+            if (row.session == session)
+               given.push_back(std::move(row));
+         for (auto& row : given)
+         {
+            chain.remove(row);
+            retired.push_back(std::move(row));
+         }
       }
 
       // Call in a subjective transaction. Expired sessions go; if as many
       // as may exist remain, the oldest go too, and what they were given
       // with them.
-      void putSession(AdminSessionTable& table, const AdminSessionRow& row, std::int64_t now)
+      void putSession(AdminSessionTable&     table,
+                      const AdminSessionRow& row,
+                      std::int64_t           now,
+                      ChainTokens&           retired)
       {
          std::vector<AdminSessionRow> rows;
          for (auto existing : table.getIndex<0>())
@@ -487,12 +529,12 @@ namespace LocalService::AdminLogin
             if (existing.expires <= now)
             {
                table.remove(existing);
-               forgetTokens(existing.id);
+               forgetTokens(existing.id, retired);
             }
             else if (live >= maxSessions)
             {
                table.remove(existing);
-               forgetTokens(existing.id);
+               forgetTokens(existing.id, retired);
                --live;
             }
          }
@@ -818,6 +860,7 @@ namespace LocalService::AdminLogin
              .publicKey    = std::vector<char>(publicKey->begin(), publicKey->end()),
              .created      = now};
          bool            stored   = false;
+         ChainTokens     retired;
          auto            service  = XAdmin{};
          auto            passkeys = service.open<AdminPasskeyTable>();
          auto            spent    = service.open<AdminEnrollSpentTable>();
@@ -825,14 +868,16 @@ namespace LocalService::AdminLogin
          PSIBASE_SUBJECTIVE_TX
          {
             // Two enrolments at once: the first one stands
+            retired.clear();
             stored = !passkeys.get({}).has_value();
             if (stored)
             {
                passkeys.put(passkey);
                spent.put(AdminEnrollSpentRow{hexOf(enrol.passwordHash)});
-               putSession(sessions, newSession(cookie, now), now);
+               putSession(sessions, newSession(cookie, now), now, retired);
             }
          }
+         retire(retired);
          if (!stored)
             return bad("A passkey is already enrolled");
          return json(HttpStatus::ok, SignedInReply{}, {sessionCookie(cookie, sessionSeconds)});
@@ -890,13 +935,16 @@ namespace LocalService::AdminLogin
          if (!verify(*point, Bytes{digest.data(), digest.size()}, rs))
             return refuse("The signature does not verify");
 
-         auto now      = nowUs();
-         auto cookie   = randomBase64Url();
-         auto sessions = service.open<AdminSessionTable>();
+         auto        now      = nowUs();
+         auto        cookie   = randomBase64Url();
+         auto        sessions = service.open<AdminSessionTable>();
+         ChainTokens retired;
          PSIBASE_SUBJECTIVE_TX
          {
-            putSession(sessions, newSession(cookie, now), now);
+            retired.clear();
+            putSession(sessions, newSession(cookie, now), now, retired);
          }
+         retire(retired);
          return json(HttpStatus::ok, SignedInReply{}, {sessionCookie(cookie, sessionSeconds)});
       }
 
@@ -960,14 +1008,17 @@ namespace LocalService::AdminLogin
       {
          if (auto cookie = cookieValue(req, cookieName); cookie && cookie->size() == 43)
          {
-            auto sessions = XAdmin{}.open<AdminSessionTable>();
-            auto id       = sessionId(*cookie);
+            auto        sessions = XAdmin{}.open<AdminSessionTable>();
+            auto        id       = sessionId(*cookie);
+            ChainTokens retired;
             PSIBASE_SUBJECTIVE_TX
             {
+               retired.clear();
                if (auto row = sessions.get(id))
                   sessions.remove(*row);
-               forgetTokens(id);
+               forgetTokens(id, retired);
             }
+            retire(retired);
          }
          return HttpReply{.status  = HttpStatus::noContent,
                           .headers = {sessionCookie("", 0), {"Cache-Control", "no-store"}}};
@@ -976,9 +1027,11 @@ namespace LocalService::AdminLogin
 
    std::optional<std::pair<LogMessage::Severity, std::string>> onStart(bool reset)
    {
-      auto service = XAdmin{};
+      auto        service = XAdmin{};
+      ChainTokens retired;
       PSIBASE_SUBJECTIVE_TX
       {
+         retired.clear();
          // A start is a start: the tries are counted and the challenges
          // are good within one run of the node.
          auto tries = service.open<AdminEnrollTriesTable>();
@@ -1011,8 +1064,14 @@ namespace LocalService::AdminLogin
                issuedTokens.push_back(std::move(row));
             for (const auto& row : issuedTokens)
                tokens.remove(row);
+            auto chain = service.open<AdminChainTokenTable>();
+            for (auto row : chain.getIndex<0>())
+               retired.push_back(std::move(row));
+            for (const auto& row : retired)
+               chain.remove(row);
          }
       }
+      retire(retired);
 
       using Severity = LogMessage::Severity;
       std::string message;
@@ -1083,6 +1142,51 @@ namespace LocalService::AdminLogin
          return false;
       auto token = presentedToken(req);
       return token && tokenIsLive(*token);
+   }
+
+   std::optional<Session> sessionOf(const HttpRequest& req)
+   {
+      auto session = liveSession(req);
+      if (!session)
+         return {};
+      auto left = (session->expires - nowUs()) / second;
+      return Session{session->id,
+                     static_cast<std::uint32_t>(
+                         std::clamp<std::int64_t>(left, 1, tokenSeconds))};
+   }
+
+   void rememberChainToken(const std::string& session, const std::string& id, std::int64_t exp)
+   {
+      AdminChainTokenRow row{.id = id, .session = session, .exp = exp};
+      auto               chain = XAdmin{}.open<AdminChainTokenTable>();
+      auto               now   = nowUs() / second;
+      ChainTokens        retired;
+      PSIBASE_SUBJECTIVE_TX
+      {
+         retired.clear();
+         ChainTokens rows;
+         for (auto existing : chain.getIndex<0>())
+            rows.push_back(std::move(existing));
+         // The oldest first: all last as long, but for a session's end
+         std::ranges::sort(rows, {}, &AdminChainTokenRow::exp);
+         std::size_t mine = 0;
+         for (const auto& existing : rows)
+            if (existing.exp >= now && existing.session == session)
+               ++mine;
+         for (const auto& existing : rows)
+         {
+            if (existing.exp < now)
+               chain.remove(existing);
+            else if (existing.session == session && mine >= maxTokens)
+            {
+               chain.remove(existing);
+               retired.push_back(existing);
+               --mine;
+            }
+         }
+         chain.put(row);
+      }
+      retire(retired);
    }
 
    std::optional<HttpReply> serve(const HttpRequest& req, const std::function<bool()>& authorized)

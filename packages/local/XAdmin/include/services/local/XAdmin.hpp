@@ -105,6 +105,20 @@ namespace LocalService
    using AdminTokenTable = psibase::Table<AdminTokenRow, &AdminTokenRow::id>;
    PSIO_REFLECT_TYPENAME(AdminTokenTable)
 
+   /// A chain login token for the account x-admin that an admin session
+   /// was given (GET /admin_login), so that it can be retired with the
+   /// session. `id` is the token's own id and `exp` its expiry in seconds
+   /// since 1970, as r-transact gave them.
+   struct AdminChainTokenRow
+   {
+      std::string  id;
+      std::string  session;
+      std::int64_t exp = 0;
+      PSIO_REFLECT(AdminChainTokenRow, id, session, exp)
+   };
+   using AdminChainTokenTable = psibase::Table<AdminChainTokenRow, &AdminChainTokenRow::id>;
+   PSIO_REFLECT_TYPENAME(AdminChainTokenTable)
+
    namespace Auth
    {
       struct Account
@@ -142,7 +156,8 @@ namespace LocalService
                                                    AdminPasskeyTable,
                                                    AdminSessionTable,
                                                    AdminEnrollSpentTable,
-                                                   AdminTokenTable>;
+                                                   AdminTokenTable,
+                                                   AdminChainTokenTable>;
       using Session    = psibase::SessionTables<AdminOptionsTable,
                                                 AdminEnrollTriesTable,
                                                 AdminChallengeTable>;

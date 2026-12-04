@@ -12,6 +12,7 @@
 import base64
 import hashlib
 import json
+import time
 import unittest
 
 import testutil
@@ -249,8 +250,9 @@ class TestAdminLogin(unittest.TestCase):
 
     @testutil.psinode_test
     def test_tokens_on_a_chain(self, cluster):
-        # The admin page's token for the node's other local services
-        # (padm). It ends with the session.
+        # The admin page's tokens: one for the node's other local services
+        # (padm), one of the chain's for the account x-admin. Both end with
+        # the session.
         (a,) = cluster.complete('a', env={VARIABLE: PASSWORD})
         a.boot(packages=['Minimal', 'Explorer'])
         admin = Admin(a)
@@ -266,26 +268,41 @@ class TestAdminLogin(unittest.TestCase):
             return local_service('x-peers', '/peers', token, origin)
         def packages(token, origin=admin.origin):
             return local_service('x-packages', '/nothing', token, origin)
+        def stats(chain_token):
+            headers = dict(REMOTE)
+            if chain_token is not None:
+                headers['Authorization'] = 'Bearer ' + chain_token
+            return a.get('/stats', service='transact', headers=headers).status_code
         def tokens(session):
             remote = dict(REMOTE, **session)
             reply = admin.post('/admin-login/token', None, remote)
             self.assertEqual(reply.status_code, 200, reply.text)
             self.assertEqual(reply.headers['Cache-Control'], 'no-store')
             self.assertNotIn('Access-Control-Allow-Origin', reply.headers)
-            return reply.json()['token']
+            login = admin.get('/admin_login', remote)
+            self.assertEqual(login.status_code, 200, login.text)
+            self.assertLessEqual(login.json()['expires'], time.time() + 601)
+            return (reply.json()['token'], login.json()['access_token'])
 
         self.assertEqual(peers(None), 401)
         self.assertEqual(packages(None), 401)
+        self.assertEqual(stats(None), 401)
         self.assertEqual(admin.post('/admin-login/token', None, REMOTE).status_code, 401)
+
+        # A caller with no admin session gets the chain token it always got
+        standing = admin.get('/admin_login').json()
+        self.assertNotIn('expires', standing)
+        self.assertEqual(stats(standing['access_token']), 200)
 
         passkey = Passkey()
         reply = admin.enroll(passkey)
         self.assertEqual(reply.status_code, 200, reply.text)
         session = session_of(reply)
-        token = tokens(session)
+        (token, chain_token) = tokens(session)
 
         self.assertEqual(peers(token), 200)
         self.assertEqual(packages(token), 404)
+        self.assertEqual(stats(chain_token), 200)
         for origin in [None, 'https://evil.a', 'https://x-peers.a', 'http://x-admin.a']:
             self.assertEqual(peers(token, origin), 401, origin)
             self.assertEqual(packages(token, origin), 401, origin)
@@ -301,14 +318,19 @@ class TestAdminLogin(unittest.TestCase):
         self.assertEqual(admin.post('/admin-login/out', None, session).status_code, 204)
         self.assertEqual(peers(token), 401)
         self.assertEqual(packages(token), 401)
+        self.assertEqual(stats(chain_token), 401)
+        self.assertEqual(stats(standing['access_token']), 200)
 
-        # Nor does a reset
+        # Nor does a reset: the node retires the chain tokens as it starts
         reply = admin.sign_in(passkey)
         self.assertEqual(reply.status_code, 200, reply.text)
-        token = tokens(session_of(reply))
+        (token, chain_token) = tokens(session_of(reply))
         self.assertEqual(peers(token), 200)
+        self.assertEqual(stats(chain_token), 200)
         restart(a, PASSWORD, ['--admin-reset-passkey'])
         self.assertEqual(peers(token), 401)
+        self.assertEqual(stats(chain_token), 401)
+        self.assertEqual(stats(standing['access_token']), 200)
         self.assertFalse(admin.state()['enrolled'])
 
 if __name__ == '__main__':

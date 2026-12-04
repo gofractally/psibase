@@ -195,6 +195,14 @@ namespace
       std::uint32_t expires;
       PSIO_REFLECT(IssuedToken, token, expires)
    };
+   struct ChainLogin
+   {
+      std::string                  access_token;
+      std::string                  token_type;
+      std::optional<std::uint32_t> expires;
+      PSIO_REFLECT(ChainLogin, access_token, token_type, expires)
+   };
+
    std::uint32_t nowSeconds()
    {
       return static_cast<std::uint32_t>(std::chrono::duration_cast<std::chrono::seconds>(
@@ -1143,7 +1151,7 @@ TEST_CASE("x-admin login: a token for the node's other local services")
    CHECK(left == 0);
 }
 
-TEST_CASE("x-admin login: tokens on a node with a chain")
+TEST_CASE("x-admin login: tokens and the chain's own tokens on a node with a chain")
 {
    DefaultTestChain chain;
    Fixture          f(chain);
@@ -1162,6 +1170,24 @@ TEST_CASE("x-admin login: tokens on a node with a chain")
       return status == HttpStatus::ok;
    };
    CHECK(!stats(""));
+
+   // As before for a caller without an admin session: a token of 30 days
+   auto standing = as<ChainLogin>(f.send("GET", "/admin_login"));
+   CHECK(standing.token_type == "bearer");
+   CHECK(!standing.expires.has_value());
+   CHECK(stats(standing.access_token));
+   CHECK(f.send("GET", "/admin_login", "", {remote}).status == HttpStatus::unauthorized);
+
+   // For an admin session: ten minutes at most
+   auto now   = nowSeconds();
+   auto first = as<ChainLogin>(f.send("GET", "/admin_login", "", {remote, cookie(session)}));
+   REQUIRE(first.expires.has_value());
+   CHECK(*first.expires > now + 590);
+   CHECK(*first.expires <= now + 601);
+   CHECK(stats(first.access_token));
+   auto second = as<ChainLogin>(f.send("GET", "/admin_login", "", {remote, cookie(session)}));
+   CHECK(second.access_token != first.access_token);
+   CHECK(stats(second.access_token));
 
    // A padm token does its work here too, and is nobody to the chain
    auto tok = f.token({remote, cookie(session)});
@@ -1191,6 +1217,12 @@ TEST_CASE("x-admin login: tokens on a node with a chain")
 
    // Signing out leaves nothing of the session usable
    CHECK(f.post("/admin-login/out", "", {cookie(session)}).status == HttpStatus::noContent);
+   CHECK(!stats(first.access_token));
+   CHECK(!stats(second.access_token));
    CHECK(!f.peers(tok));
+   CHECK(f.send("GET", "/admin_login", "", {remote, cookie(session)}).status ==
+         HttpStatus::unauthorized);
+   // ... and what was not the session's is as it was
+   CHECK(stats(standing.access_token));
    CHECK(f.send("GET", "/config", "", {remote, asAlice}).status == HttpStatus::ok);
 }

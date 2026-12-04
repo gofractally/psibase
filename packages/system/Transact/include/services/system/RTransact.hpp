@@ -260,6 +260,17 @@ namespace SystemService
    using RetiredTokenTable = psibase::Table<RetiredTokenRow, &RetiredTokenRow::id>;
    PSIO_REFLECT_TYPENAME(RetiredTokenTable)
 
+   /// A login token from `loginFor`, with what is needed to retire it
+   struct IssuedLogin
+   {
+      std::string token;
+      /// The token's own id
+      std::string id;
+      /// When it expires, in seconds since 1970
+      std::int64_t exp = 0;
+   };
+   PSIO_REFLECT(IssuedLogin, attr(token, utf8), attr(id, utf8), exp)
+
    struct LoginReply
    {
       std::string access_token;
@@ -428,6 +439,15 @@ namespace SystemService
       // Returns a login token for the sender. A service can use
       // this to allow a custom authentication scheme.
       std::string login(std::string rootHost);
+      /// Like login, for a token that lasts `seconds` (at most the 30 days
+      /// of login), and returns its id with it so that the sender can
+      /// have it retired (gofractally/psibase#2395).
+      IssuedLogin loginFor(std::string rootHost, std::uint32_t seconds);
+      /// Retires a token that loginFor gave the sender: from now on it
+      /// names nobody. `exp` is the token's expiry, until when the
+      /// retirement is kept. Only x-admin may call this: it is what ends
+      /// the chain token of an admin session that was signed out.
+      void retireLogin(std::string id, std::int64_t exp);
 
       std::optional<psibase::AccountNumber> getUser(psibase::HttpRequest request);
       /// Like getUser, but also reports guest sessions. Apps are never told
@@ -458,6 +478,8 @@ namespace SystemService
                 method(onRequeue, id, trace),
                 method(serveSys, request, socket, user),
                 method(login, rootHost),
+                method(loginFor, rootHost, seconds),
+                method(retireLogin, id, exp),
                 method(getUser, request),
                 method(getSession, request),
                 method(retireToken, request),
