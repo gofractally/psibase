@@ -5,4 +5,6 @@ plugin_error! {
     Unauthorized(msg: &'a str) => "Unauthorized access: {msg}",
     NotConnected(user: String) => "User {user} is not connected to this app",
     AccountNotFound(account: String) => "Account not found: {account}",
+    BadResponse(msg: String) => "Bad response: {msg}",
+    InvalidAccountName(account: &'a str) => "Invalid account name: {account}",
 }
