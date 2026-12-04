@@ -506,7 +506,32 @@ TEST_CASE("Producers: finality keys and the aggregated proof")
    REQUIRE(reg(dana, 3).succeeded());
    CHECK(producersOf(statusOf(t).consensus.current)[0].finality == keys[0].claim);
    CHECK(producers.to<Producers>().setProducers(withKeys).failed("is not the one it registered"));
+   // The key she left is still hers in the consensus: nobody else takes it
+   // (gary has a proof of his own for it), until the producers are set
+   // again without it.
+   REQUIRE(gary.to<Producers>().regCandidate(std::string{"https://gary"}, Claim{}).succeeded());
+   CHECK(reg(gary, 0).failed("Finality key is still the key of producer dana"));
+   REQUIRE(producers.to<Producers>()
+               .setProducers(std::vector<Producer>{prod(dana.id, keys[3].claim),
+                                                   prod(elena.id, noKey)})
+               .succeeded());
+   // (pending: the current consensus still names it)
+   CHECK(reg(gary, 0).failed("Finality key is still the key of producer dana"));
+   t.startBlock();
+   t.startBlock();
+   t.startBlock();
+   REQUIRE(reg(gary, 0).succeeded());
+   // and back, for what follows
+   REQUIRE(unreg(gary).succeeded());
+   REQUIRE(gary.to<Producers>().unregCand().succeeded());
    REQUIRE(reg(dana, 0).succeeded());
+   REQUIRE(producers.to<Producers>()
+               .setProducers(std::vector<Producer>{prod(dana.id, keys[0].claim),
+                                                   prod(elena.id, noKey)})
+               .succeeded());
+   t.startBlock();
+   t.startBlock();
+   t.startBlock();
 
    // BFT, with a key for every producer
    REQUIRE(producers.to<Producers>().setConsensus(ConsensusData{BftConsensus{withKeys}}).succeeded());

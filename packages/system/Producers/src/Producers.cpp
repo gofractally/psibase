@@ -310,6 +310,13 @@ namespace SystemService
          auto id = finalityKeyId(*finality);
          if (auto holder = keys.get(id))
             abortMessage("Finality key already registered by " + holder->account.str());
+         // Nor a key that the consensus still names for another account: a
+         // producer that registered another key freed this one here, and
+         // signs with it until the producers are set again.
+         for (const auto& set : {::getProducers(), ::getNextProducers()})
+            for (const auto& prod : set)
+               if (prod.name != sender && prod.finality == finality)
+                  abortMessage("Finality key is still the key of producer " + prod.name.str());
          // The proof of possession, made for this account. The service
          // aborts if it is not one.
          Actor<VerifyBls>{getReceiver(), finality->service}.verifyPop(sender, finality->rawData,

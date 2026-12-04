@@ -105,7 +105,9 @@ namespace SystemService
       ///
       /// A key has one holder: a key that another account has registered is
       /// refused, whatever the proof (a proof is public once used, and can
-      /// be copied). Replacing or removing a key frees the old one.
+      /// be copied). Replacing or removing a key frees the old one, once
+      /// the consensus no longer names it: a key that the current or the
+      /// pending consensus still has for a producer is that producer's.
       ///
       /// A producer may register, replace or remove its key at any time:
       /// the consensus keeps the key it was set with until the producers
