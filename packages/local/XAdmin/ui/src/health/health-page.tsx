@@ -28,13 +28,11 @@ import {
     LARGEST_BLOCK,
     MEMORY,
     type Metric,
-    NEVER_PERFORMED,
     OPERATIONS,
-    OPERATION_LABELS,
     PAGE_FAULTS,
     READER_LAG,
     RECLAIMABLE,
-    SEGMENT_COUNTS,
+    SEGMENT_LINES,
     STORE_SIZE,
     TRANSACTIONS,
     WORST_BLOCK,
@@ -43,10 +41,11 @@ import {
     formatSeconds,
     lineOf,
     memoryTotal,
-    operationRates,
+    operationKinds,
     pointsOfBuckets,
     pointsOfRecords,
 } from "./series";
+import { STORE_RULES, reclaimOf } from "./store-rules";
 import { RECORDER_OFF } from "./stream";
 import { useHealthRange, useHealthStream, useRecorder, useSetRecorder } from "./use-health";
 
@@ -102,7 +101,7 @@ export const HealthPage = () => {
     }, [span, stream.records, latest, range.data]);
 
     const times = useMemo(() => view.points.map((p) => p.time), [view.points]);
-    const chart = (testId: string, title: string, metrics: Metric[], note?: string, colors?: number[]) => (
+    const chart = (testId: string, title: string, metrics: Metric[], note?: string, colors?: (number | string)[]) => (
         <TimeChart
             testId={testId}
             title={title}
@@ -117,8 +116,8 @@ export const HealthPage = () => {
             stale={span !== undefined && range.isFetching}
         />
     );
-    const kinds = useMemo(() => operationRates(view.points), [view.points]);
-    const never = NEVER_PERFORMED.filter((kind) => !kinds.some((k) => k.kind === kind)).map((kind) => OPERATION_LABELS[kind].toLowerCase());
+    const kinds = useMemo(() => operationKinds(view.points), [view.points]);
+    const reclaim = useMemo(() => (stream.segments ? reclaimOf(stream.segments.segments) : undefined), [stream.segments]);
 
     if (recorder.isLoading) return null;
     if (recorder.isError)
@@ -146,6 +145,15 @@ export const HealthPage = () => {
 
     return (
         <div className="health-viz space-y-6" data-testid="health-page">
+            {recorder.data?.absent === false && recorder.data.sample ? (
+                <p
+                    className="bg-foreground text-background rounded-md px-3 py-1.5 text-sm font-semibold"
+                    role="status"
+                    data-testid="health-sample"
+                >
+                    Sample data. These figures are made up by a stand-in for a node; they are not a node's.
+                </p>
+            ) : null}
             <PageHeading
                 title="Database health"
                 description="What the node's store, its process and its machine are doing, sampled once a second."
@@ -197,7 +205,7 @@ export const HealthPage = () => {
                     <Tile
                         testId="tile-head"
                         label="Head block"
-                        value={latest ? (latest.flags & FLAG.noChain ? "no chain" : latest.head_block.toLocaleString("en-US")) : undefined}
+                        value={latest ? (latest.flags & FLAG.noChain ? "no chain yet" : latest.head_block.toLocaleString("en-US")) : undefined}
                         detail={latest && !(latest.flags & FLAG.noChain) ? `irreversible ${latest.irreversible_block.toLocaleString("en-US")}` : undefined}
                     />
                     <Tile
@@ -208,7 +216,7 @@ export const HealthPage = () => {
                         detail={
                             store
                                 ? store.store_limit > 0
-                                    ? `of ${formatBytes(store.store_limit)}, ${LIMIT_KIND[store.limit_kind] ?? "its limit"}${store.cannot_grow ? "; it could not grow" : ""}`
+                                    ? `of ${formatBytes(store.store_limit)}, ${LIMIT_KIND[store.limit_kind] ?? "its limit"}; the bar is the part used${store.cannot_grow ? "; it could not grow" : ""}`
                                     : "no limit known"
                                 : undefined
                         }
@@ -217,7 +225,15 @@ export const HealthPage = () => {
                         testId="tile-reclaimable"
                         label="Reclaimable"
                         value={store ? formatBytes(store.reclaimable) : undefined}
-                        detail={store ? `${store.segments_compactable} of ${store.segments} segments compactable` : undefined}
+                        detail={
+                            store
+                                ? reclaim
+                                    ? reclaim.compactable
+                                        ? `${formatBytes(reclaim.compactableBytes)} of it in ${reclaim.compactable.toLocaleString("en-US")} compactable ${reclaim.compactable === 1 ? "segment" : "segments"}; the rest is in segments the compactor will not take yet`
+                                        : "none of it in a compactable segment: all of it is in segments the compactor will not take yet"
+                                    : `${store.segments_compactable.toLocaleString("en-US")} compactable ${store.segments_compactable === 1 ? "segment" : "segments"}; the rest is in segments the compactor will not take yet`
+                                : undefined
+                        }
                     />
                     <Tile
                         testId="tile-memory"
@@ -269,8 +285,19 @@ export const HealthPage = () => {
             <Section title="Store">
                 <div className="grid gap-3 lg:grid-cols-2">
                     {chart("chart-store-size", "Store size", [STORE_SIZE], "The segment file as mapped.")}
-                    {chart("chart-reclaimable", "Reclaimable", [RECLAIMABLE], "Bytes freed in segments that are not free: what compaction would give back.")}
-                    {chart("chart-segments", "Segments", SEGMENT_COUNTS, "Compactable segments are read-only ones with enough freed to be worth compacting.")}
+                    {chart(
+                        "chart-reclaimable",
+                        "Reclaimable",
+                        [RECLAIMABLE],
+                        `Bytes freed in segments that are not free. It includes freed space in segments the compactor will not take yet: it takes a read-only segment only once ${formatBytes(STORE_RULES.compactAtFreed)} of it are freed.`,
+                    )}
+                    {chart(
+                        "chart-segments",
+                        "Segments by state",
+                        SEGMENT_LINES.map((line) => line.metric),
+                        "Prepared segments are empty ones the store keeps ready for its writers. Compactable ones are read-only segments freed down to the compactor's line.",
+                        SEGMENT_LINES.map((line) => line.color),
+                    )}
                     {chart("chart-reader-lag", "Oldest reader lag", [READER_LAG], "How far the oldest reader is behind the end of the recycle queue; 0: none is behind.")}
                 </div>
                 {stream.segments ? (
@@ -279,7 +306,7 @@ export const HealthPage = () => {
             </Section>
 
             <Section title="Activity">
-                <div className="grid gap-3 lg:grid-cols-2">
+                <div className="grid items-start gap-3 lg:grid-cols-2">
                     {chart("chart-operations", "Store operations", [OPERATIONS], "All kinds, by all sessions.")}
                     <Card className="gap-2 py-4" data-testid="activity-kinds">
                         <CardHeader className="px-4">
@@ -287,10 +314,19 @@ export const HealthPage = () => {
                             <p className="text-muted-foreground mt-0.5 text-xs">A second, over the time shown; and the most in one {view.seconds > 1 ? "interval" : "second"}.</p>
                         </CardHeader>
                         <CardContent className="px-4">
-                            <KindBars testId="kind-bars" kinds={kinds} />
-                            {never.length ? (
-                                <p className="text-muted-foreground mt-2 text-xs" data-testid="kinds-never">
-                                    Not shown, because this node's engine never performs them: {never.join(", ")}.
+                            {kinds.shown.length ? (
+                                <KindBars testId="kind-bars" kinds={kinds.shown} />
+                            ) : (
+                                <p className="text-muted-foreground text-xs">No operations in this time.</p>
+                            )}
+                            {kinds.quiet.length ? (
+                                <p className="text-muted-foreground mt-2 text-xs" data-testid="kinds-quiet">
+                                    None in this time: {kinds.quiet.map((k) => k.label.toLowerCase()).join(", ")}.
+                                </p>
+                            ) : null}
+                            {kinds.never.length ? (
+                                <p className="text-muted-foreground mt-1 text-xs" data-testid="kinds-never">
+                                    Never performed by this node's engine: {kinds.never.map((k) => k.label.toLowerCase()).join(", ")}.
                                 </p>
                             ) : null}
                         </CardContent>

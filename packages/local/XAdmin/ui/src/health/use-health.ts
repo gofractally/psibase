@@ -13,14 +13,21 @@ import { type SocketLike, type StreamState, healthStream } from "./stream";
 const RECORDER = "/native/admin/health/recorder";
 
 /** The recorder's setting; `absent`: the node has no such route, it does not record health. */
-export type Recorder = { absent: true } | { absent: false; enabled: boolean };
+export type Recorder = { absent: true } | { absent: false; enabled: boolean; sample: boolean };
+
+/**
+ * A stand-in for a node (e2e/health-standin.mjs) says that it is one with
+ * this header on its answers. No node sends it. The page then says "Sample
+ * data", so that made-up figures are never taken for a node's.
+ */
+const STAND_IN = "X-Psibase-Stand-In";
 
 const said = async (reply: Response): Promise<Recorder> => {
     if (reply.status === 404) return { absent: true };
     if (!reply.ok) throw new Error((await reply.text()) || `The node answered ${reply.status}.`);
     const body = (await reply.json()) as { enabled?: unknown };
     if (typeof body.enabled !== "boolean") throw new Error("The node's answer is not the recorder's setting.");
-    return { absent: false, enabled: body.enabled };
+    return { absent: false, enabled: body.enabled, sample: reply.headers.get(STAND_IN) === "1" };
 };
 
 export const useRecorder = () =>

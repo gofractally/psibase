@@ -7,9 +7,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 
-import { HOLD, NEVER, checkOf, frame, healthStandIn, layout, range, refusal, ring } from "../e2e/health-standin.mjs";
-import { decodeFrame, decodeRecord } from "../src/health/record.ts";
+import { NEVER, SCENARIOS, encode, frame, healthStandIn, layout, range, refusal, ring } from "../e2e/health-standin.mjs";
+import { FLAG, decodeFrame, decodeRecord } from "../src/health/record.ts";
 import { NEVER_PERFORMED } from "../src/health/series.ts";
+import { isCompactable } from "../src/health/store-rules.ts";
 
 const at = (name) => new URL(`./fixtures/health/${name}`, import.meta.url);
 const json = (name) => JSON.parse(fs.readFileSync(at(name), "utf8"));
@@ -44,33 +45,106 @@ test("the frames, byte for byte", () => {
     assert.equal(frame.notice(frames[5].text).toString("hex"), frames[5].hex);
 });
 
-test("its own records are the example's with the time, the number and the head block moved on, the kinds never performed at 0, and a right check", () => {
-    let now = 1900000000;
-    const node = healthStandIn({ now: () => now, history: 1000 });
-    const templates = node.templates();
-    assert.equal(templates.length, 7);
-    const started = now - 1000;
-    for (const t of [started, started + 1, started + 299, now]) {
-        const bytes = node.recordOf(t);
-        assert.equal(checkOf(bytes), decodeRecord(bytes).check);
-        const record = decodeRecord(bytes);
-        const n = t - started;
-        const from = templates[Math.floor(n / HOLD) % templates.length];
-        assert.deepEqual(
-            { ...record, check: 0 },
-            { ...from, ...Object.fromEntries(NEVER.map((kind) => [kind, 0])), time: t, seq: n, head_block: 4000 + n, head_block_time: t - 1, worst_block_number: 4000 + n, irreversible_block: 3998 + n, flags: n === 0 ? 1 : 0, check: 0 },
-        );
+test("its encoder writes the example records from their fields, byte for byte", () => {
+    for (const slot of json("records.json").slots) {
+        if (slot.checkStored !== slot.checkComputed) continue;
+        assert.equal(Buffer.from(encode(fields, slot.fields)).toString("hex"), slot.hex, `slot ${slot.slot}`);
     }
-    // The kinds it leaves at 0 are the ones the page says are never performed.
-    assert.deepEqual([...NEVER].sort(), [...NEVER_PERFORMED].sort());
-    // Before it started, after now, and in the hole of every ten minutes: no record.
-    assert.equal(node.recordOf(started - 1), undefined);
-    assert.equal(node.recordOf(now + 1), undefined);
-    assert.equal(node.recordOf(started + 300), undefined);
-    assert.equal(node.recordOf(started + 319), undefined);
-    assert.notEqual(node.recordOf(started + 320), undefined);
-    // Its segments are a frame the page reads.
-    const read = decodeFrame(frame.segments(now, node.segments(now)));
-    assert.equal(read.segments.length, 40);
-    assert.equal(read.segments.filter((x) => x.flags & 16).length, 6);
+});
+
+const MIB = 1048576;
+/** What a record should say of these segments, worked out here from the frame the page is sent. */
+const told = (segments) => {
+    const state = (x) => (x.flags & 16 ? "free" : x.flags & 8 ? "pending" : x.flags & 32 ? "prepared" : x.flags & 4 ? "active" : "read-only");
+    const count = (name) => segments.filter((x) => state(x) === name).length;
+    return {
+        segments: segments.length,
+        segments_free: count("free"),
+        segments_active: count("active"),
+        segments_read_only: count("read-only"),
+        segments_pending: count("pending"),
+        segments_queued: count("prepared"),
+        segments_compactable: segments.filter((x) => isCompactable(x)).length,
+        reclaimable: segments.filter((x) => state(x) !== "free").reduce((sum, x) => sum + x.freed, 0),
+        store_size: segments.length * 32 * MIB,
+    };
+};
+
+test("in every scenario a record agrees with the segments sent beside it, and has a right check", () => {
+    let now = 1900000000;
+    for (const scenario of SCENARIOS) {
+        const node = healthStandIn({ now: () => now, history: 1000, scenario });
+        for (const t of [now - 999, now - 650, now - 1, now]) {
+            const bytes = node.recordOf(t);
+            const record = decodeRecord(bytes);
+            assert.ok(record, `${scenario}: a record with a right check`);
+            assert.equal(record.time, t);
+            assert.equal(record.seq, t - (now - 1000));
+            const sent = decodeFrame(frame.segments(t, node.segments(t)));
+            const expected = told(sent.segments);
+            assert.deepEqual(Object.fromEntries(Object.keys(expected).map((k) => [k, record[k]])), expected, `${scenario} at ${t}`);
+            // The kinds a node's engine never performs are 0, and they are the ones the page says are never performed.
+            for (const kind of NEVER) assert.equal(record[kind], 0, `${scenario}: ${kind}`);
+            assert.ok(record.op_cursor_lower_bound > record.op_cursor_value && record.op_cursor_value > record.op_txn_upsert && record.op_txn_upsert > record.op_txn_remove, `${scenario}: the order of the busiest kinds`);
+            assert.equal(record.blocks_applied, 1);
+        }
+        assert.deepEqual([...NEVER].sort(), [...NEVER_PERFORMED].sort());
+        // Before it started, after now, and in the hole of every ten minutes: no record.
+        const started = now - 1000;
+        assert.equal(node.recordOf(started - 1), undefined);
+        assert.equal(node.recordOf(now + 1), undefined);
+        assert.equal(node.recordOf(started + 300), undefined);
+        assert.notEqual(node.recordOf(started + 320), undefined);
+        // The first record after a start has the flag and no differences.
+        const first = decodeRecord(node.recordOf(started));
+        assert.deepEqual([first.flags, first.blocks_applied, first.op_cursor_lower_bound, first.cpu_user_us], [FLAG.first, 0, 0, 0]);
+    }
+});
+
+test("a C++ node's figures: 704 MiB in 22 segments, nothing compactable but for a second in every four minutes", () => {
+    let now = 1900000000;
+    const node = healthStandIn({ now: () => now, history: 1000, scenario: "cpp" });
+    const started = now - 1000;
+    const at = (n) => decodeRecord(node.recordOf(started + n));
+    const quiet = at(100);
+    assert.deepEqual(
+        [quiet.store_size / MIB, quiet.segments, quiet.segments_read_only, quiet.segments_active, quiet.segments_queued, quiet.segments_free, quiet.segments_compactable],
+        [704, 22, 9, 4, 8, 1, 0],
+    );
+    assert.ok(quiet.reclaimable > 140 * MIB && quiet.reclaimable < 180 * MIB, `reclaimable ${quiet.reclaimable / MIB} MiB`);
+    // Every read-only segment is under the line: 11 to 16 MiB freed.
+    for (const x of node.segments(started + 100).filter((x) => x.flags === 1)) assert.ok(x.freed >= 11 * MIB && x.freed < 16 * MIB);
+    assert.deepEqual([quiet.memory_wasm_memory, quiet.memory_wasm_code], [0, 0]);
+    // One crosses the line, is compactable for a second, and is then free.
+    assert.deepEqual([at(199).segments_compactable, at(200).segments_compactable, at(201).segments_compactable], [0, 1, 0]);
+    assert.deepEqual([at(201).segments_read_only, at(201).segments_free, at(240).segments_read_only, at(240).segments_free], [8, 2, 9, 1]);
+    // A slowest block of about 2 ms, with one of about 12 ms now and then.
+    const worst = Array.from({ length: 280 }, (_, n) => at(n + 1)?.worst_block_us).filter((v) => v);
+    assert.ok(worst.filter((v) => v > 10000).length >= 1 && worst.filter((v) => v > 10000).length <= 20, "spikes");
+    assert.ok(worst.filter((v) => v <= 2600).length > 240, "the usual");
+});
+
+test("a Rust node's: 256 MiB in 8 segments, none prepared, wasm code and a little wasm memory", () => {
+    const node = healthStandIn({ now: () => 1900000000, history: 1000, scenario: "rust" });
+    const r = decodeRecord(node.recordOf(1900000000 - 150));
+    assert.deepEqual([r.store_size / MIB, r.segments, r.segments_queued, r.memory_wasm_code / MIB], [256, 8, 0, 50]);
+    assert.ok(r.memory_wasm_memory > MIB && r.memory_wasm_memory < 3 * MIB);
+    assert.ok(Math.abs(r.memory_database / MIB - 388) < 1 && Math.abs(r.memory_unclassified / MIB - 400) < 3);
+    assert.ok(r.op_cursor_seek > 0);
+});
+
+test("the large stores: 3,200 and 200,000 segments, each a frame the page reads", () => {
+    for (const [scenario, n] of [["large", 3200], ["huge", 200000]]) {
+        const node = healthStandIn({ now: () => 1900000000, history: 10, scenario });
+        const read = decodeFrame(frame.segments(1900000000, node.segments(1900000000)));
+        assert.equal(read.segments.length, n);
+        assert.equal(decodeRecord(node.recordOf(1900000000)).segments, n);
+    }
+});
+
+test("a node with no chain: head 1, irreversible 1, no head time, and the flag", () => {
+    const node = healthStandIn({ now: () => 1900000000, history: 10 });
+    node.setNoChain(true);
+    const r = decodeRecord(node.recordOf(1900000000));
+    assert.deepEqual([r.flags & FLAG.noChain, r.head_block, r.irreversible_block, r.head_block_time, r.blocks_applied], [FLAG.noChain, 1, 1, 0, 0]);
 });

@@ -21,6 +21,7 @@ import {
     formatValue,
     lineOf,
     memoryTotal,
+    operationKinds,
     operationRates,
     operationsTotal,
     pointsOfBuckets,
@@ -58,21 +59,31 @@ test("a figure that was not measured is absent, not 0", () => {
     assert.notEqual(memoryTotal(slots[1].fields), undefined);
 });
 
-test("eleven kinds are never performed by the node's engine; the other fourteen are shown", () => {
+test("operations by kind: shown where there were any, named where there were none, and apart where the engine never performs them", () => {
     assert.equal(NEVER_PERFORMED.length, 11);
     assert.equal(PERFORMED.length, 14);
-    const points = pointsOfRecords([slots[2].fields, slots[3].fields]);
-    const rates = operationRates(points);
-    // The example records count every kind, so the page shows every kind: the note that some never are would be wrong.
-    assert.equal(rates.length, 25);
-    const quiet = pointsOfRecords([Object.fromEntries(Object.entries(record).map(([k, v]) => [k, NEVER_PERFORMED.includes(k) ? 0 : v]))]);
-    const shown = operationRates(quiet);
-    assert.equal(shown.length, 14);
-    assert.ok(shown.every((r, i) => i === 0 || shown[i - 1].rate >= r.rate), "the busiest first");
-    assert.equal(shown[0].kind, "op_txn_remove_range_counted");
-    assert.equal(shown[0].rate, 126);
+    // The example records count every kind, so the page shows every kind: what the node counted is what is shown.
+    const every = operationKinds(pointsOfRecords([slots[2].fields, slots[3].fields]));
+    assert.deepEqual([every.shown.length, every.quiet.length, every.never.length], [25, 0, 0]);
+    // As a node: seven kinds counted, the rest 0.
+    const live = { op_cursor_lower_bound: 160, op_cursor_upper_bound: 21, op_cursor_next: 58, op_cursor_prev: 9, op_cursor_value: 100, op_txn_upsert: 37, op_txn_remove: 3 };
+    const asNode = { ...Object.fromEntries(Object.entries(record).map(([k, v]) => [k, k.startsWith("op_") ? 0 : v])), ...live };
+    const kinds = operationKinds(pointsOfRecords([asNode, asNode]));
+    assert.deepEqual(kinds.shown.map((k) => [k.kind, k.rate, k.peak]), [
+        ["op_cursor_lower_bound", 160, 160],
+        ["op_cursor_value", 100, 100],
+        ["op_cursor_next", 58, 58],
+        ["op_txn_upsert", 37, 37],
+        ["op_cursor_upper_bound", 21, 21],
+        ["op_cursor_prev", 9, 9],
+        ["op_txn_remove", 3, 3],
+    ]);
+    assert.deepEqual(kinds.quiet.map((k) => k.kind), ["op_cursor_get", "op_cursor_find", "op_cursor_seek", "op_cursor_value_size", "op_cursor_count_keys", "op_txn_get", "op_txn_remove_range_counted"]);
+    assert.deepEqual(kinds.never.map((k) => k.kind).sort(), [...NEVER_PERFORMED].sort());
+    // No tree kind and no "remove range" is ever among the shown ones of a node.
+    assert.ok(kinds.shown.every((k) => !k.kind.startsWith("op_tree_")));
     // Records without the store's figures do not count as seconds of no operations.
-    assert.equal(operationRates(pointsOfRecords([record, { ...record, flags: FLAG.noStore }]))[0].rate, 150);
+    assert.equal(operationRates(pointsOfRecords([asNode, { ...asNode, flags: FLAG.noStore }]))[0].rate, 160);
 });
 
 test("a range's buckets are points with a least and a greatest; an empty bucket is no point", () => {

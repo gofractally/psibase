@@ -17,6 +17,7 @@
     --viz-axis: #c2c2c2;
     --viz-neutral: #c2c2c2;
     --viz-track: #cce3fd;
+    --viz-free: #8e8e8e;
     --series-1: #257de0;
     --series-2: #f47230;
     --series-3: #00b894;
@@ -32,6 +33,7 @@
     --viz-axis: #474747;
     --viz-neutral: #474747;
     --viz-track: #0e3d7e;
+    --viz-free: #7a7a7a;
     --series-1: #338ced;
     --series-2: #e76624;
     --series-3: #00a888;
@@ -79,15 +81,18 @@
     border-radius: 2px;
     vertical-align: middle;
 }
-.health-viz .viz-cell {
+.health-viz .viz-block {
     position: relative;
-    width: 14px;
-    height: 14px;
+    width: 18px;
+    height: 18px;
     border-radius: 2px;
-    overflow: hidden;
 }
-.health-viz .viz-cell:focus-visible,
-.health-viz .viz-cell:hover {
+/* Holds a segment that is over the compactor's line: outlined in the colour of "compactable". */
+.health-viz .viz-over {
+    box-shadow: 0 0 0 2px var(--viz-surface), 0 0 0 4px var(--series-5);
+}
+.health-viz .viz-block:focus-visible,
+.health-viz .viz-block:hover {
     outline: 2px solid var(--viz-ink);
     outline-offset: 1px;
 }

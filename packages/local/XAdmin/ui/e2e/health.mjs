@@ -8,7 +8,11 @@
 // it was sent, what it says when the recorder is off, when the stream is
 // lost, when the node is too new to have the routes or has no record yet,
 // that it opens the stream again, what it asks for an hour and for seven
-// days, and that all of it holds in the light and the dark theme.
+// days, that the segment map tells freed space that is being left alone from
+// freed space the compactor will take, that a state has one colour in the
+// chart and in the map, and that all of it holds in the light and the dark
+// theme. Once, in the light theme: stores of 3,200 and of 200,000 segments
+// (the map draws groups), a Rust node's figures, and a node with no chain.
 //
 //   PLAYWRIGHT_CORE=<…/playwright-core/index.mjs> node health.mjs [<directory for screenshots>]
 //
@@ -67,6 +71,25 @@ const until = async (what, check, ms = T) => {
     }
 };
 
+const MIB = 1048576;
+/** A segment's state, and whether the compactor takes it: by rules written here, not taken from the page. */
+const stateOf = (x) => (x.flags & 16 ? "free" : x.flags & 8 ? "emptied" : x.flags & 32 ? "prepared" : x.flags & 4 ? "being written" : "read-only");
+const over = (x) => stateOf(x) === "read-only" && Math.floor(x.freed / 64) * 64 >= 16 * MIB;
+/** The words of the block that stands for `size` segments from `first` (more than one). */
+const groupWords = (all, first, size) => {
+    const group = all.slice(first, first + size);
+    const states = ["read-only", "being written", "emptied", "prepared", "free"].map((name) => [name, group.filter((x) => stateOf(x) === name).length]).filter(([, n]) => n);
+    const inUse = group.filter((x) => stateOf(x) !== "free");
+    const freed = inUse.reduce((sum, x) => sum + Math.floor(x.freed / 64) * 64, 0);
+    const readOnly = group.filter((x) => stateOf(x) === "read-only").length;
+    const n = group.filter(over).length;
+    return [
+        `Segments ${first.toLocaleString("en-US")} to ${(first + group.length - 1).toLocaleString("en-US")} (${bytes(group.length * 32 * MIB)}): ${states.map(([name, count]) => `${count.toLocaleString("en-US")} ${name}`).join(", ")}`,
+        ...(inUse.length ? [`${bytes(freed)} freed`] : []),
+        ...(readOnly ? [`${n.toLocaleString("en-US")} ${n === 1 ? "segment" : "segments"} over the compactor's line`] : []),
+    ].join("; ");
+};
+
 const node = healthStandIn();
 const served = await node.listen(0, path.join(HERE, "../dist"));
 const ORIGIN = `http://x-admin.psibase.localhost:${served.port}`;
@@ -92,6 +115,9 @@ for (const theme of ["light", "dark"]) {
 
     await step(`${theme}: the page is in the sidebar and opens the stream, once`, async () => {
         node.setRoutes(true);
+        node.setScenario("cpp");
+        node.setCross(false);
+        node.setNoChain(false);
         node.setEmpty(false);
         node.setRecorder(true);
         node.pause(false);
@@ -103,6 +129,8 @@ for (const theme of ["light", "dark"]) {
         same(asked.filter((a) => a.path.endsWith("/recorder")).map((a) => a.method), ["GET"], "requests for the setting");
         same(await count('[data-testid="health-recorder-off"], [data-testid="health-stream-lost"], [data-testid="health-notice"], [data-testid="health-empty"]'), 0, "notices on a healthy stream");
         same(await page.evaluate(() => document.documentElement.classList.contains("dark")), theme === "dark", "the theme");
+        // Made-up figures say that they are.
+        same(await text("health-sample"), "Sample data. These figures are made up by a stand-in for a node; they are not a node's.", "the badge over a stand-in's figures");
     });
 
     await step(`${theme}: the tiles show the figures of the last record sent`, async () => {
@@ -114,10 +142,14 @@ for (const theme of ["light", "dark"]) {
         same(await text("tile-head-value"), r.head_block.toLocaleString("en-US"), "head block");
         expect((await text("tile-head")).includes(`irreversible ${r.irreversible_block.toLocaleString("en-US")}`), "irreversible block");
         same(await text("tile-store-value"), bytes(r.store_size), "store size");
-        // From the example file: a limit of 64 GiB, of the kind "configured size".
-        expect((await text("tile-store")).includes("of 64 GiB, the size it is configured for"), `the store's limit: ${await text("tile-store")}`);
+        same(await text("tile-store-value"), "704 MiB", "a C++ node's store");
+        expect((await text("tile-store")).includes("of 64 GiB, the size it is configured for; the bar is the part used"), `the store's limit: ${await text("tile-store")}`);
         same(await text("tile-reclaimable-value"), bytes(r.reclaimable), "reclaimable");
-        expect((await text("tile-reclaimable")).includes(`${r.segments_compactable} of ${r.segments} segments compactable`), "compactable segments");
+        // About 160 MiB are freed and the compactor will take none of it: said, not left to be guessed.
+        expect(r.reclaimable > 140 * MIB && r.segments_compactable === 0, "the stand-in's C++ figures");
+        expect((await text("tile-reclaimable")).includes("none of it in a compactable segment: all of it is in segments the compactor will not take yet"), `reclaimable: ${await text("tile-reclaimable")}`);
+        // The tile and the map are of the same store.
+        expect((await text("segment-map-caption")).startsWith(`${r.segments} in the file`), `the map's count against the record's ${r.segments}: ${await text("segment-map-caption")}`);
         const memory = r.memory_database + r.memory_code + r.memory_data + r.memory_wasm_memory + r.memory_wasm_code + r.memory_unclassified;
         same(await text("tile-memory-value"), bytes(memory), "process memory");
         expect((await text("tile-memory")).includes(`${r.threads} threads`), "threads");
@@ -157,31 +189,112 @@ for (const theme of ["light", "dark"]) {
         await chart.locator('button:has-text("Chart")').click();
         // Six kinds of memory, each named in the legend.
         same(await page.locator('[data-testid="chart-memory"] ul li').allInnerTexts(), ["Database", "Code", "Data", "Wasm code", "Wasm memory", "Heap and system"], "the memory chart's legend");
+        expect((await text("chart-reclaimable")).includes("It includes freed space in segments the compactor will not take yet: it takes a read-only segment only once 16 MiB of it are freed."), "the reclaimable chart's note");
         // Nothing is judged: no status colour is on the page.
         same(await count('[data-testid="health-page"] [class*="text-destructive"], [data-testid="health-page"] [class*="bg-destructive"]'), 0, "judgements on the page");
     });
 
-    await step(`${theme}: operations by kind: the fourteen the engine performs, the busiest first; the eleven it never does are named, not drawn`, async () => {
-        same(await count('[data-testid="kind-bars"] tbody tr'), 14, "kinds shown");
+    await step(`${theme}: operations by kind: the kinds with any, the busiest first; those with none and those the engine never performs are named apart`, async () => {
+        const rows = await page.locator('[data-testid="kind-bars"] tbody tr td:first-child').allInnerTexts();
+        same(rows.slice(0, 2), ["Cursor lower bound", "Cursor value"], "the two busiest kinds");
+        same([...rows].sort(), ["Cursor lower bound", "Cursor next", "Cursor previous", "Cursor upper bound", "Cursor value", "Transaction remove", "Transaction upsert"], "the kinds shown");
         const rates = (await page.locator('[data-testid="kind-bars"] tbody tr td:nth-child(3)').allInnerTexts()).map(Number);
         expect(rates.every((rate, i) => i === 0 || rates[i - 1] >= rate), `not ranked: ${rates}`);
-        expect(rates[0] > 0, "the busiest kind is at 0");
+        expect(rates[0] > 100 && rates[0] < 220, `cursor lower bound a second: ${rates[0]}`);
+        const quiet = await text("kinds-quiet");
+        same(quiet.split(":")[1].split(",").length, 7, "kinds named as having none in this time");
         const never = await text("kinds-never");
+        expect(never.startsWith("Never performed by this node's engine:"), never);
         same(never.split(":")[1].split(",").length, 11, "kinds named as never performed");
-        expect(never.includes("cursor key info") && never.includes("tree remove range (counted)"), never);
+        // What is listed and what is said never to happen do not contradict each other.
+        const named = [quiet, never].flatMap((line) => line.split(":")[1].replace(/\.$/, "").split(",").map((name) => name.trim()));
+        same(named.length + rows.length, 25, "every kind is in one of the three places");
+        for (const row of rows) expect(!named.includes(row.toLowerCase()), `"${row}" is shown and also named as having none`);
+        expect(never.includes("tree upsert") && never.includes("tree remove range (counted)") && !rows.some((r) => r.startsWith("Tree")), "the tree kinds");
     });
 
-    await step(`${theme}: the segment map: one cell a segment, free ones empty and grey whatever the store still says of them`, async () => {
-        same(await count('[data-testid="segment-map"] .viz-cell'), 40, "cells");
-        same(await count('[data-testid="segment-map"] .viz-cell[data-state="free"]'), 6, "free cells");
-        same(await text("segment-map-legend-free"), "Free (6)", "the legend's free");
-        same(await text("segment-map-legend-read-only"), "Read-only (30)", "the legend's read-only");
-        // The stand-in's segment 36 is free with 32 MiB "freed" and an age of 54 s: neither is shown.
-        same(await page.locator('[data-testid="segment-map"] .viz-cell').nth(36).getAttribute("title"), "Segment 36: free", "a free segment's words");
-        same(await page.locator('[data-testid="segment-map"] .viz-cell[data-state="free"] div').count(), 0, "fill in free cells");
-        const words = await page.locator('[data-testid="segment-map"] .viz-cell').nth(30).getAttribute("title");
-        same(words, "Segment 30: emptied, waiting for readers; 32 MiB freed; 12 s old", "a pending segment's words");
-        expect((await page.locator('[data-testid="segment-map"]').innerText()).includes("a segment is 32 MiB"), "the segment's size");
+    await step(`${theme}: the segment map: freed space drawn one way, and the compactor's line on every read-only segment`, async () => {
+        const map = page.locator('[data-testid="segment-map"]');
+        expect((await text("segment-map-caption")).endsWith("each block is one segment (32 MiB)."), await text("segment-map-caption"));
+        same(await map.locator(".viz-block").count(), 22, "blocks");
+        same(
+            await map.locator("ul li").allInnerTexts(),
+            [
+                "Read-only (9)",
+                "Being written (4)",
+                "Prepared (empty, ready for writers) (8)",
+                "Free (1)",
+                "Lighter, from the top: the part that is freed",
+                "Outlined: freed down to the compactor's line (0 segments)",
+                "Tick: the compactor's line",
+            ],
+            "the legend: every colour and mark on the map",
+        );
+        expect(!(await page.locator('[data-testid="health-page"]').innerText()).toLowerCase().includes("queued"), "\"queued\" is on the page");
+        // Nine read-only segments, each with the line marked and none over it: left alone, and said to be.
+        same(await map.locator('.viz-block[data-over="false"]').count(), 9, "read-only blocks under the line");
+        same(await map.locator('.viz-block[data-over="true"], .viz-block.viz-over').count(), 0, "blocks over the line");
+        same(await map.locator('.viz-block [data-part="line"]').count(), 9, "ticks");
+        const words = await map.locator(".viz-block").first().getAttribute("title");
+        expect(/^Segment 0: read-only; 1[1-5](\.\d+)? MiB freed; under the compactor's line: left alone; .+ old$/.test(words), `a read-only segment's words: ${words}`);
+        // The tick is at half the block's height: 16 MiB of 32.
+        const tick = await map.locator('.viz-block [data-part="line"]').first().evaluate((e) => {
+            const line = e.getBoundingClientRect();
+            const block = e.parentElement.getBoundingClientRect();
+            return (line.top + line.height / 2 - block.top) / block.height;
+        });
+        expect(Math.abs(tick - 0.5) < 0.03, `the tick is at ${tick} of the block's height`);
+        same(await map.locator(".viz-block").nth(21).getAttribute("title"), "Segment 21: free", "a free segment's words (the stand-in's still says 32 MiB freed, 54 s old)");
+        expect(/^Segment 13: prepared; 0 B freed$/.test(await map.locator(".viz-block").nth(13).getAttribute("title")), `a prepared segment's words: ${await map.locator(".viz-block").nth(13).getAttribute("title")}`);
+        same(
+            await text("segment-map-rule"),
+            "The compactor takes a read-only segment only once at least 16 MiB of its 32 MiB are freed; below that line it leaves the segment alone on purpose. 0 of the 9 read-only segments are over it.",
+            "the rule, in a sentence",
+        );
+    });
+
+    await step(`${theme}: a state has one colour: read-only blue and being written orange, in the chart and in the map`, async () => {
+        same(await page.locator('[data-testid="chart-segments"] ul li').allInnerTexts(), ["All", "Read-only", "Being written", "Emptied", "Prepared", "Free", "Compactable"], "the chart's lines");
+        const colors = await page.evaluate(() => {
+            const rgb = (e, what) => getComputedStyle(e)[what];
+            const chart = [...document.querySelectorAll('[data-testid="chart-segments"] ul li')].map((li) => [li.innerText.trim(), rgb(li.querySelector(".viz-key"), "backgroundColor")]);
+            const map = [...document.querySelectorAll('[data-testid="segment-map"] ul li')].slice(0, 4).map((li) => [li.innerText.trim().replace(/ \(.*$/, ""), rgb(li.querySelector(".viz-swatch"), "backgroundColor")]);
+            const lines = [...document.querySelectorAll('[data-testid="chart-segments"] svg path[stroke]')].map((p) => rgb(p, "stroke"));
+            const block = (n) => rgb(document.querySelectorAll('[data-testid="segment-map"] .viz-block')[n], "backgroundImage");
+            return { chart: Object.fromEntries(chart), map: Object.fromEntries(map), lines, readOnlyBlock: block(0), activeBlock: block(9) };
+        });
+        const expected = theme === "light" ? { blue: "rgb(37, 125, 224)", orange: "rgb(244, 114, 48)" } : { blue: "rgb(51, 140, 237)", orange: "rgb(231, 102, 36)" };
+        same([colors.chart["Read-only"], colors.map["Read-only"]], [expected.blue, expected.blue], "read-only, in the chart and in the map");
+        same([colors.chart["Being written"], colors.map["Being written"]], [expected.orange, expected.orange], "being written, in the chart and in the map");
+        same(colors.chart["Prepared"], colors.map["Prepared"], "prepared");
+        same(colors.chart["Free"], colors.map["Free"], "free");
+        expect(colors.readOnlyBlock.includes(expected.blue) && colors.activeBlock.includes(expected.orange), `the blocks' own colours: ${colors.readOnlyBlock} / ${colors.activeBlock}`);
+        // The lines are drawn in the legend's colours, and "All" in one that is no state's.
+        expect(colors.lines.includes(expected.blue) && colors.lines.includes(expected.orange), "the lines' colours");
+        expect(!Object.entries(colors.chart).some(([name, color]) => name !== "All" && color === colors.chart.All), "\"All\" shares a state's colour");
+    });
+
+    await step(`${theme}: a segment freed down to the line: outlined, counted as the record counts it, and its bytes named on the tile`, async () => {
+        node.pause(false);
+        node.setCross(true);
+        await open();
+        const map = page.locator('[data-testid="segment-map"]');
+        await map.locator(".viz-block.viz-over").waitFor({ timeout: T });
+        same(await map.locator('.viz-block[data-over="true"]').count(), 1, "blocks over the line");
+        same(await map.locator(".viz-block").nth(5).getAttribute("title"), "Segment 5: read-only; 17 MiB freed; over the compactor's line; " + (await map.locator(".viz-block").nth(5).getAttribute("title")).split("; ").pop(), "its words");
+        expect((await map.locator("ul").innerText()).includes("Outlined: freed down to the compactor's line (1 segment)"), "the legend's count");
+        expect((await text("segment-map-rule")).endsWith("1 of the 9 read-only segments is over it."), await text("segment-map-rule"));
+        await until("the tile", async () => (await text("tile-reclaimable")).includes("17 MiB of it in 1 compactable segment; the rest is in segments the compactor will not take yet"));
+        // The outline is the colour of the chart's "Compactable" line.
+        const colors = await page.evaluate(() => [
+            getComputedStyle(document.querySelector('[data-testid="segment-map"] .viz-block.viz-over')).boxShadow,
+            getComputedStyle([...document.querySelectorAll('[data-testid="chart-segments"] ul li')].find((li) => li.innerText.trim() === "Compactable").querySelector(".viz-key")).backgroundColor,
+        ]);
+        expect(colors[0].includes(colors[1]), `the outline ${colors[0]} against the line ${colors[1]}`);
+        node.setCross(false);
+        await open();
+        await until("the map without it", async () => (await map.locator(".viz-block.viz-over").count()) === 0 && (await map.locator(".viz-block").count()) === 22);
+        await until("records", async () => (await text("health-footer")).startsWith("Latest record"));
     });
 
     if (shots) {
@@ -286,6 +399,82 @@ for (const theme of ["light", "dark"]) {
         same(await count('[data-testid="health-page"]'), 0, "the charts");
         node.setRoutes(true);
     });
+
+    if (theme === "light") {
+        for (const [scenario, segments, caption, blocks, size] of [
+            ["large", 3200, "each block is 512 MiB (16 segments).", 200, 16],
+            ["huge", 200000, "each block is 32 GiB (1,024 segments).", 196, 1024],
+        ]) {
+            await step(`a store of ${segments.toLocaleString("en-US")} segments: the map draws ${blocks} blocks, says what a block stands for, and a block gives its numbers`, async () => {
+                node.setScenario(scenario);
+                const began = Date.now();
+                await open();
+                const map = page.locator('[data-testid="segment-map"]');
+                await map.waitFor({ timeout: T });
+                const took = Date.now() - began;
+                expect(took < 5000, `the map took ${took} ms`);
+                const said = await text("segment-map-caption");
+                expect(said.startsWith(`${segments.toLocaleString("en-US")} in the file`) && said.endsWith(caption), said);
+                same(await map.locator(".viz-block").count(), blocks, "blocks");
+                expect((await map.locator("*").count()) < 600, "the map's elements");
+                same(await map.locator('.viz-block [data-part="line"]').count(), 0, "ticks on blocks of several segments");
+                const all = node.segments(0);
+                // A block in the middle, one that holds a segment over the line, and the last (free ones).
+                const firstOver = Math.floor(all.findIndex(over) / size);
+                for (const n of [Math.floor(blocks / 2), firstOver, blocks - 1]) {
+                    const block = map.locator(".viz-block").nth(n);
+                    await block.hover();
+                    same(await block.getAttribute("title"), groupWords(all, n * size, size), `block ${n}`);
+                    same(await block.getAttribute("aria-label"), groupWords(all, n * size, size), `block ${n}, for a screen reader`);
+                }
+                same(await map.locator(".viz-block").nth(firstOver).evaluate((e) => e.classList.contains("viz-over")), true, "a block that holds a segment over the line is outlined");
+                const compactable = all.filter(over);
+                expect((await map.locator("ul").innerText()).includes(`Outlined: holds a segment freed down to the compactor's line (${compactable.length.toLocaleString("en-US")} segments)`), await map.locator("ul").innerText());
+                expect((await text("segment-map-rule")).includes(`${compactable.length.toLocaleString("en-US")} of the ${all.filter((x) => stateOf(x) === "read-only").length.toLocaleString("en-US")} read-only segments are over it.`), await text("segment-map-rule"));
+                const freed = compactable.reduce((sum, x) => sum + Math.floor(x.freed / 64) * 64, 0);
+                expect((await text("tile-reclaimable")).includes(`${bytes(freed)} of it in ${compactable.length.toLocaleString("en-US")} compactable segments`), await text("tile-reclaimable"));
+                // The page still answers at once: a chart's table opens, and records keep coming.
+                const clicked = Date.now();
+                await page.locator('[data-testid="chart-store-size"] button:has-text("Table")').click();
+                await page.locator('[data-testid="chart-store-size"] tbody tr').first().waitFor({ timeout: T });
+                expect(Date.now() - clicked < 1500, `a click took ${Date.now() - clicked} ms`);
+                const stopped = await text("health-footer");
+                await until("records going on", async () => (await text("health-footer")) !== stopped);
+            });
+        }
+
+        await step("a Rust node's figures, asked for by the address: wasm memory and code, and no prepared segments", async () => {
+            await page.goto(`${ORIGIN}/?scenario=rust#/health`);
+            await page.locator('[data-testid="segment-map"]').waitFor({ timeout: T });
+            same(node.scenario(), "rust", "the stand-in's scenario");
+            same(await text("tile-store-value"), "256 MiB", "the store");
+            same(await text("memory-split-memory-wasm-code"), "Wasm code\n50 MiB", "wasm code");
+            expect(/^Wasm memory\n[12]\.\d\d MiB$/.test(await text("memory-split-memory-wasm-memory")), `wasm memory: ${await text("memory-split-memory-wasm-memory")}`);
+            same(await page.locator('[data-testid="segment-map"] ul li').allInnerTexts().then((all) => all.slice(0, 3)), ["Read-only (5)", "Being written (2)", "Free (1)"], "the states present");
+            expect((await page.locator('[data-testid="kind-bars"] tbody tr td:first-child').allInnerTexts()).includes("Cursor seek"), "cursor seek, which the Rust engine performs");
+        });
+
+        await step("a node with no chain: \"no chain yet\", not block 1", async () => {
+            node.setScenario("cpp");
+            node.setNoChain(true);
+            await open();
+            await until("a record", async () => (await text("health-footer")).startsWith("Latest record"));
+            same(await text("tile-head-value"), "no chain yet", "the head block's tile");
+            expect(!(await text("tile-head")).includes("irreversible"), `the tile: ${await text("tile-head")}`);
+            node.setNoChain(false);
+        });
+
+        await step("the routes' other answers: 405 for another method on a range, 404 for another name, and the stand-in's mark on each", async () => {
+            const got = await page.evaluate(async () => {
+                const ask = async (path, method) => {
+                    const r = await fetch(path, { method });
+                    return [r.status, r.headers.get("X-Psibase-Stand-In")];
+                };
+                return [await ask("/native/admin/health/range?from=1&to=2&points=1", "POST"), await ask("/native/admin/health/other", "GET"), await ask("/native/admin/health/recorder", "DELETE"), await ask("/native/admin/health/range?from=2&to=1&points=1", "GET")];
+            });
+            same(got, [[405, "1"], [404, "1"], [405, "1"], [400, "1"]], "status and mark");
+        });
+    }
 
     await context.close();
 }
