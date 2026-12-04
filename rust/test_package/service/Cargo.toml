@@ -24,6 +24,8 @@ psio.workspace = true
 psibase_service.workspace = true
 psibase-rust-workspace-hack.workspace = true
 serde.workspace = true
+async-graphql.workspace = true
 
 [dev-dependencies]
 test_package = { path = "..", version = "0.29.0" }
+serde_json.workspace = true
