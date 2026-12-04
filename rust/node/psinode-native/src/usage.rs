@@ -187,10 +187,9 @@ impl IpPrefix {
         }
     }
 
-    /// C++ `IPAddressPrefix::contains`, as it is: the partial byte of the
-    /// address is masked and compared with the prefix's byte as written, so
-    /// a prefix written with bits set beyond its length in that byte
-    /// (`10.1.2.3/12`) contains nothing.
+    /// C++ `IPAddressPrefix::contains`. In the partial byte both the
+    /// address and the prefix are masked: a prefix may be written with any
+    /// address inside it (`10.1.2.3/12` is `10.0.0.0/12`).
     pub fn contains(&self, address: &IPAddress) -> bool {
         let (prefix, addr): (&[u8], &[u8]) = match (&self.address, address) {
             (IPAddress::IPV4Address(p), IPAddress::IPV4Address(a)) => (&p.bytes, &a.bytes),
@@ -209,7 +208,7 @@ impl IpPrefix {
         }
         if bits != 0 {
             let mask = (0xff00u32 >> bits) as u8;
-            if addr[bytes] & mask != prefix[bytes] {
+            if addr[bytes] & mask != prefix[bytes] & mask {
                 return false;
             }
         }

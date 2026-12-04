@@ -98,6 +98,25 @@ TEST_CASE("usage identity: addresses")
    CHECK(UsageIdentity::address(zoned) == UsageIdentity::address(ip("fe80::2")));
 }
 
+TEST_CASE("an address prefix may be written with any address inside it")
+{
+   auto contains = [](std::string_view prefix, std::string_view address)
+   { return parseIPAddressPrefix(prefix).value().contains(ip(address)); };
+   CHECK(contains("10.0.0.0/8", "10.200.1.1"));
+   CHECK(!contains("10.0.0.0/8", "11.0.0.1"));
+   CHECK(contains("10.0.0.0/12", "10.15.255.255"));
+   CHECK(!contains("10.0.0.0/12", "10.16.0.1"));
+   // Bits beyond the length do not matter: 10.1.2.3/12 is 10.0.0.0/12
+   CHECK(contains("10.1.2.3/12", "10.1.2.3"));
+   CHECK(contains("10.1.2.3/12", "10.0.0.1"));
+   CHECK(contains("10.1.2.3/12", "10.15.255.255"));
+   CHECK(!contains("10.1.2.3/12", "10.16.0.1"));
+   CHECK(contains("fd12:3456::1/10", "fd00::1"));
+   CHECK(!contains("fd12:3456::1/10", "fe00::1"));
+   // An address of the other family is in no prefix
+   CHECK(!contains("10.0.0.0/8", "fd00::1"));
+}
+
 TEST_CASE("usage identity: text form is validated")
 {
    for (std::string_view good :

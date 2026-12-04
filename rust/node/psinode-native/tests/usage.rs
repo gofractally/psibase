@@ -237,10 +237,13 @@ fn forwarding_headers_and_prefixes_are_read_as_the_cpp_reads_them() {
     assert!(contains("fd00::/8", "fd12::1"));
     assert!(!contains("fd00::/8", "fe80::1"));
     assert!(!contains("fd00::/8", "10.0.0.1"));
-    // As in the C++: a prefix written with bits beyond its length in the
-    // partial byte contains nothing, not even its own address.
-    assert!(!contains("10.1.2.3/12", "10.1.2.3"));
-    assert!(!contains("10.1.2.3/12", "10.0.0.1"));
+    // A prefix may be written with any address inside it.
+    assert!(contains("10.1.2.3/12", "10.1.2.3"));
+    assert!(contains("10.1.2.3/12", "10.0.0.1"));
+    assert!(contains("10.1.2.3/12", "10.15.255.255"));
+    assert!(!contains("10.1.2.3/12", "10.16.0.1"));
+    assert!(contains("fd12:3456::1/10", "fd00::1"));
+    assert!(!contains("fd12:3456::1/10", "fe00::1"));
     assert_eq!(IpPrefix::parse("10.0.0.0/8").unwrap().text(), "10.0.0.0/8");
     assert_eq!(IpPrefix::parse("::1").unwrap().text(), "::1/128");
     for bad in ["10.0.0.0/33", "10.0.0.0/", "10.0.0.0/+8", "localhost", "::1/129"] {
