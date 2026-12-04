@@ -208,9 +208,10 @@ fn a_variant_is_an_object_of_one_member() {
         producers: vec![Producer {
             name: account("prod"),
             auth: psibase::Claim { service: account("verify-k1"), rawData: vec![0x30] },
+            finality: None,
         }],
     });
-    let text = r#"{"CftConsensus":{"producers":[{"name":"prod","auth":{"service":"verify-k1","rawData":"30"}}]}}"#;
+    let text = r#"{"CftConsensus":{"producers":[{"name":"prod","auth":{"service":"verify-k1","rawData":"30"},"finality":null}]}}"#;
     pinned(&consensus, text);
     for wrong in [
         r#"{"cftConsensus":{"producers":[]}}"#,

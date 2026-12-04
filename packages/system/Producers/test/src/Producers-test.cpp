@@ -3,8 +3,12 @@
 #include <services/system/Accounts.hpp>
 #include <services/system/AuthAny.hpp>
 #include <services/system/AuthDelegate.hpp>
+#include <psio/json_value.hpp>
 #include <services/system/Producers.hpp>
+#include <services/system/SetCode.hpp>
 #include <services/system/StagedTx.hpp>
+#include <services/system/VerifyBls.hpp>
+#include <services/system/VerifyK1.hpp>
 #include <services/user/Nft.hpp>
 
 using namespace SystemService;
@@ -316,4 +320,210 @@ SCENARIO("Producers")
          }
       }
    }
+}
+
+// Finality keys and the proof by one aggregated signature
+// (gofractally/psibase#2399). The keys and their proofs of possession are
+// those of the shared vectors, doc/consensus/vectors/bls.json.
+namespace
+{
+   std::vector<char> fromHex(std::string_view hex)
+   {
+      auto digit = [](char c) { return c <= '9' ? c - '0' : c - 'a' + 10; };
+      std::vector<char> result;
+      for (std::size_t i = 0; i + 1 < hex.size(); i += 2)
+         result.push_back(static_cast<char>(digit(hex[i]) * 16 + digit(hex[i + 1])));
+      return result;
+   }
+
+   struct BlsKey
+   {
+      Claim             claim;
+      std::vector<char> possession;
+   };
+
+   // The keys "a", "b", ... of the vectors
+   std::vector<BlsKey> blsKeys()
+   {
+      auto contents = readWholeFile("bls.json");
+      auto document =
+          psio::from_ijson<psio::json_value>(std::string{contents.data(), contents.size()});
+      std::vector<BlsKey> result;
+      for (const auto& key : *document.find("keys")->as_array())
+         result.push_back({Claim{VerifyBls::service, fromHex(*key.find("public")->as_string())},
+                           fromHex(*key.find("possession")->as_string())});
+      return result;
+   }
+
+   StatusRow statusOf(TestChain& t)
+   {
+      return t.kvGet<StatusRow>(StatusRow::db, statusKey()).value();
+   }
+
+   const std::vector<Producer>& producersOf(const Consensus& c)
+   {
+      return std::visit([](const auto& c) -> const std::vector<Producer>& { return c.producers; },
+                        c.data);
+   }
+}  // namespace
+
+TEST_CASE("Producers: finality keys and the aggregated proof")
+{
+   DefaultTestChain t;
+   auto             keys = blsKeys();
+   REQUIRE(keys.size() >= 4);
+
+   t.addService(VerifyBls::service, "VerifyBls.wasm");
+   REQUIRE(t.from(SetCode::service)
+               .to<SetCode>()
+               .setFlags(VerifyBls::service, VerifyBls::serviceFlags)
+               .succeeded());
+
+   auto dana      = t.from(t.addAccount("dana"_a));
+   auto elena     = t.from(t.addAccount("elena"_a));
+   auto frank     = t.from(t.addAccount("frank"_a));
+   auto producers = t.from(Producers::service);
+   auto none      = std::vector<char>{};
+   auto bls       = std::optional{VerifyBls::service};
+
+   auto prod = [&](AccountNumber name, std::optional<Claim> finality)
+   { return Producer{.name = name, .auth = Claim{}, .finality = std::move(finality)}; };
+   auto noKey = std::optional<Claim>{};
+
+   // ---- Registering
+   CHECK(dana.to<Producers>()
+             .regFinality(std::optional{keys[0].claim}, keys[0].possession)
+             .failed("Not a registered candidate"));
+   REQUIRE(dana.to<Producers>().regCandidate(std::string{"https://dana"}, Claim{}).succeeded());
+   REQUIRE(elena.to<Producers>().regCandidate(std::string{"https://elena"}, Claim{}).succeeded());
+   REQUIRE(frank.to<Producers>().regCandidate(std::string{"https://frank"}, Claim{}).succeeded());
+
+   // Another key's proof, no proof, a signature that is not a proof
+   CHECK(dana.to<Producers>()
+             .regFinality(std::optional{keys[0].claim}, keys[1].possession)
+             .failed("signature invalid"));
+   CHECK(dana.to<Producers>().regFinality(std::optional{keys[0].claim}, none).failed("signature invalid"));
+   // A service that verifies nothing
+   CHECK(dana.to<Producers>()
+             .regFinality(std::optional{Claim{"nop"_a, keys[0].claim.rawData}}, keys[0].possession)
+             .failed("cannot be used for block production"));
+   CHECK(!dana.to<Producers>().getCandidate(dana.id).returnVal()->finality);
+
+   REQUIRE(dana.to<Producers>().regFinality(std::optional{keys[0].claim}, keys[0].possession).succeeded());
+   REQUIRE(elena.to<Producers>().regFinality(std::optional{keys[1].claim}, keys[1].possession).succeeded());
+   CHECK(dana.to<Producers>().getCandidate(dana.id).returnVal()->finality == keys[0].claim);
+   // Registering as a candidate again keeps it
+   REQUIRE(dana.to<Producers>().regCandidate(std::string{"https://dana.example"}, Claim{}).succeeded());
+   CHECK(dana.to<Producers>().getCandidate(dana.id).returnVal()->finality == keys[0].claim);
+
+   t.startBlock();
+
+   // ---- Producers with finality keys
+   // A key that was not registered, and one registered by another account
+   CHECK(producers.to<Producers>()
+             .setProducers(std::vector<Producer>{prod(dana.id, keys[0].claim), prod(frank.id, keys[2].claim)})
+             .failed("is not the one it registered"));
+   CHECK(producers.to<Producers>()
+             .setProducers(std::vector<Producer>{prod(dana.id, keys[1].claim), prod(elena.id, keys[1].claim)})
+             .failed("is not the one it registered"));
+   // A proof can be copied: frank registers dana's key. Both cannot produce.
+   REQUIRE(frank.to<Producers>().regFinality(std::optional{keys[0].claim}, keys[0].possession).succeeded());
+   CHECK(producers.to<Producers>()
+             .setProducers(std::vector<Producer>{prod(dana.id, keys[0].claim), prod(frank.id, keys[0].claim)})
+             .failed("same finality key"));
+   REQUIRE(frank.to<Producers>().regFinality(std::optional{keys[2].claim}, keys[2].possession).succeeded());
+
+   // The aggregated proof needs a key of every producer
+   CHECK(producers.to<Producers>().setFinality(bls).failed("has no finality key"));
+   CHECK(producers.to<Producers>().setFinality(std::optional{"nop"_a}).failed(
+       "cannot be used for block production"));
+
+   auto withKeys = std::vector<Producer>{prod(dana.id, keys[0].claim), prod(elena.id, keys[1].claim),
+                                         prod(frank.id, keys[2].claim)};
+   // Without the aggregated proof a producer may have a key or not
+   REQUIRE(producers.to<Producers>()
+               .setProducers(std::vector<Producer>{prod(dana.id, keys[0].claim), prod(elena.id, noKey)})
+               .succeeded());
+   t.startBlock();
+   t.startBlock();
+   t.startBlock();
+   CHECK(!statusOf(t).consensus.next);
+   CHECK(!statusOf(t).consensus.current.aggregateFinality);
+   CHECK(producersOf(statusOf(t).consensus.current)[0].finality == keys[0].claim);
+   CHECK(!producersOf(statusOf(t).consensus.current)[1].finality);
+   CHECK(producers.to<Producers>().setFinality(bls).failed("has no finality key"));
+
+   // The producers and the form of the proof, changed in one block: the
+   // second change starts from the first.
+   {
+      auto setProducers = transactor<Producers>{Producers::service, Producers::service}.setProducers(
+          withKeys);
+      auto setFinality =
+          transactor<Producers>{Producers::service, Producers::service}.setFinality(bls);
+      REQUIRE(!t.pushTransaction(t.makeTransaction({setProducers, setFinality})).error);
+   }
+   {
+      auto next = statusOf(t).consensus.next;
+      REQUIRE(!!next);
+      CHECK(next->consensus.aggregateFinality == bls);
+      CHECK(producersOf(next->consensus) == withKeys);
+   }
+   t.startBlock();
+   t.startBlock();
+   t.startBlock();
+   CHECK(!statusOf(t).consensus.next);
+   CHECK(statusOf(t).consensus.current.aggregateFinality == bls);
+   CHECK(producersOf(statusOf(t).consensus.current) == withKeys);
+
+   // ---- With the aggregated proof in force
+   // A producer's key changes with the producers, not under them
+   CHECK(dana.to<Producers>()
+             .regFinality(std::optional{keys[3].claim}, keys[3].possession)
+             .failed("active or scheduled producer"));
+   CHECK(dana.to<Producers>().regFinality(std::optional<Claim>{}, none).failed("active or scheduled producer"));
+   // Every producer of a new set has a key
+   CHECK(producers.to<Producers>()
+             .setProducers(std::vector<Producer>{prod(dana.id, keys[0].claim), prod(elena.id, noKey)})
+             .failed("has no finality key"));
+   // A new set keeps the form of the proof
+   auto two = std::vector<Producer>{prod(dana.id, keys[0].claim), prod(elena.id, keys[1].claim)};
+   REQUIRE(producers.to<Producers>().setProducers(two).succeeded());
+   CHECK(statusOf(t).consensus.next->consensus.aggregateFinality == bls);
+   t.startBlock();
+   t.startBlock();
+   t.startBlock();
+   CHECK(statusOf(t).consensus.current.aggregateFinality == bls);
+   CHECK(producersOf(statusOf(t).consensus.current) == two);
+   // So does a change of the algorithm
+   REQUIRE(producers.to<Producers>().setConsensus(ConsensusData{BftConsensus{two}}).succeeded());
+   CHECK(statusOf(t).consensus.next->consensus.aggregateFinality == bls);
+   t.startBlock();
+   t.startBlock();
+   t.startBlock();
+   CHECK(statusOf(t).consensus.current.aggregateFinality == bls);
+
+   // And so does the node, when it is the node that changes the consensus:
+   // a verify service is installed, which is part of it.
+   t.addService("verify2"_a, "VerifyK1.wasm");
+   REQUIRE(t.from(SetCode::service)
+               .to<SetCode>()
+               .setFlags("verify2"_a, VerifyK1::serviceFlags)
+               .succeeded());
+   t.startBlock();
+   t.startBlock();
+   t.startBlock();
+   CHECK(statusOf(t).consensus.current.services.size() >= 2);
+   CHECK(statusOf(t).consensus.current.aggregateFinality == bls);
+   CHECK(producersOf(statusOf(t).consensus.current) == two);
+
+   // Frank, no longer a producer, may change his key; and back to one
+   // signature of each producer.
+   CHECK(frank.to<Producers>().regFinality(std::optional<Claim>{}, none).succeeded());
+   CHECK(!frank.to<Producers>().getCandidate(frank.id).returnVal()->finality);
+   REQUIRE(producers.to<Producers>().setFinality(std::optional<AccountNumber>{}).succeeded());
+   t.startBlock();
+   t.startBlock();
+   t.startBlock();
+   CHECK(!statusOf(t).consensus.current.aggregateFinality);
+   CHECK(producersOf(statusOf(t).consensus.current) == two);
 }

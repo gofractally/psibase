@@ -41,7 +41,11 @@ namespace psibase
       /// (BearSSL. "verify-bear1" would be two characters longer than an
       /// account name can be.)
       inline constexpr AccountNumber br1{"verify-br1"};
-      static_assert(k1.value != 0 && r1.value != 0 && br1.value != 0,
+      /// Verifies BLS signatures on BLS12-381, of one key or of several
+      /// keys' sum. Its keys are not SubjectPublicKeyInfo and are not account
+      /// keys: the functions below, which go by a key's type, do not name it.
+      inline constexpr AccountNumber bls{"verify-bls"};
+      static_assert(k1.value != 0 && r1.value != 0 && br1.value != 0 && bls.value != 0,
                     "a verifier's name is not a valid account name");
 
       // The verifiers allowed for each key type, the default first.

@@ -117,6 +117,7 @@ fn producers(names: &[&str]) -> Vec<Producer> {
         .map(|name| Producer {
             name: account(name),
             auth: Claim::default(),
+            finality: None,
         })
         .collect()
 }
@@ -130,6 +131,7 @@ fn genesis(data: ConsensusData) -> SignedBlock {
         data,
         services: Vec::new(),
         wasmConfig: Default::default(),
+        aggregateFinality: None,
     });
     genesis
 }
@@ -1418,6 +1420,7 @@ fn producer_set(names: &[&str], key_of_b: Claim) -> std::rc::Rc<psinode_native::
         .map(|name| Producer {
             name: account(name),
             auth: if *name == "b" { key_of_b.clone() } else { Claim::default() },
+            finality: None,
         })
         .collect();
     std::rc::Rc::new(psinode_native::fork_db::ProducerSet::new(&ConsensusData::BftConsensus(BftConsensus { producers })))
@@ -2210,6 +2213,8 @@ fn bft_a_commit_beside_a_prepared_block_that_the_node_does_not_have_is_a_consens
             })
             .collect(),
         nextCommits: None,
+        aggregate: None,
+        nextAggregate: None,
     }));
     let result = lost.script.node().recv(
         PEER,
@@ -2618,6 +2623,7 @@ fn bft_an_own_view_change_for_a_block_of_joint_consensus_needs_both_quorums() {
         }),
         services: Vec::new(),
         wasmConfig: Default::default(),
+        aggregateFinality: None,
     });
     script.enter_view(2);
     let id = script.block(&joint);

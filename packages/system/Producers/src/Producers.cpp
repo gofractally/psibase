@@ -4,6 +4,7 @@
 #include <services/system/Accounts.hpp>
 #include <services/system/AuthDelegate.hpp>
 #include <services/system/Producers.hpp>
+#include <services/system/VerifyBls.hpp>
 #include "services/system/Transact.hpp"
 
 using namespace psibase;
@@ -101,16 +102,23 @@ namespace SystemService
    }
 
    // Verifies that all the auth services have the correct flags set
-   static void checkVerifyServices(const std::vector<psibase::Producer>& producers)
+   static void checkVerifyServices(const std::vector<psibase::Producer>& producers,
+                                   std::optional<AccountNumber>          aggregateFinality = {})
    {
       std::vector<AccountNumber> accounts;
-      for (const auto& [name, auth] : producers)
+      for (const auto& prod : producers)
       {
-         if (auth != Claim{})
+         if (prod.auth != Claim{})
          {
-            accounts.push_back(auth.service);
+            accounts.push_back(prod.auth.service);
+         }
+         if (prod.finality)
+         {
+            accounts.push_back(prod.finality->service);
          }
       }
+      if (aggregateFinality)
+         accounts.push_back(*aggregateFinality);
       std::sort(accounts.begin(), accounts.end());
       accounts.erase(std::unique(accounts.begin(), accounts.end()), accounts.end());
       auto codeTable = Native::tables(KvMode::read).open<CodeTable>();
@@ -121,6 +129,51 @@ namespace SystemService
          check(code->flags & CodeRow::isVerify,
                "Service account " + account.str() + " cannot be used for block production");
       }
+   }
+
+   // The finality keys of a set of producers (gofractally/psibase#2399):
+   // - a producer's finality key is the one it registered, whose proof of
+   //   possession was checked then (regFinality);
+   // - no two producers have the same one: the holder of a key would
+   //   otherwise sign for both;
+   // - where finality is proved by one aggregated signature, every producer
+   //   has one, of the service that checks the proof.
+   static void checkFinality(const std::vector<psibase::Producer>& producers,
+                             const std::optional<AccountNumber>&   aggregateFinality)
+   {
+      auto candidates =
+          Producers::Tables{Producers::service, KvMode::read}.open<CandidateInfoTable>();
+      std::vector<Claim> keys;
+      for (const auto& prod : producers)
+      {
+         if (prod.finality)
+         {
+            auto candidate = candidates.get(prod.name);
+            check(candidate && candidate->finality == prod.finality,
+                  "The finality key of " + prod.name.str() + " is not the one it registered");
+            keys.push_back(*prod.finality);
+         }
+         if (aggregateFinality)
+         {
+            check(prod.finality && prod.finality->service == *aggregateFinality,
+                  "Producer " + prod.name.str() + " has no finality key of " +
+                      aggregateFinality->str());
+         }
+      }
+      std::ranges::sort(keys, compare_claim);
+      check(std::ranges::adjacent_find(keys) == keys.end(),
+            "Two producers have the same finality key");
+   }
+
+   // What a change of consensus made in this block starts from: the change
+   // already made in this block, if there is one, or else the current
+   // consensus. (setConsensus and setProducers replace `data`; they keep
+   // the form of the finality proof, as setFinality keeps the producers.)
+   static const Consensus& pendingOrCurrent(const StatusRow& status)
+   {
+      if (status.consensus.next && status.consensus.next->blockNum == status.current.blockNum)
+         return status.consensus.next->consensus;
+      return status.consensus.current;
    }
 
    void Producers::setConsensus(psibase::ConsensusData consensus)
@@ -142,8 +195,10 @@ namespace SystemService
       check(!!status, "Missing status row");
       check(!status->consensus.next || status->consensus.next->blockNum == status->current.blockNum,
             "Consensus update pending");
+      auto aggregateFinality = pendingOrCurrent(*status).aggregateFinality;
+      std::visit([&](const auto& c) { checkFinality(c.producers, aggregateFinality); }, consensus);
       status->consensus.next = {{std::move(consensus), status->consensus.current.services,
-                                 status->consensus.current.wasmConfig},
+                                 status->consensus.current.wasmConfig, aggregateFinality},
                                 status->current.blockNum};
       skipBilling();
       table.put(*status);
@@ -164,6 +219,8 @@ namespace SystemService
       check(!!status, "Missing status row");
       check(!status->consensus.next || status->consensus.next->blockNum == status->current.blockNum,
             "Consensus update pending");
+      auto aggregateFinality = pendingOrCurrent(*status).aggregateFinality;
+      checkFinality(prods, aggregateFinality);
       status->consensus.next = {
           {std::visit(
                [&](auto old)
@@ -172,8 +229,34 @@ namespace SystemService
                   return ConsensusData{std::move(old)};
                },
                status->consensus.current.data),
-           status->consensus.current.services, status->consensus.current.wasmConfig},
+           status->consensus.current.services, status->consensus.current.wasmConfig,
+           aggregateFinality},
           status->current.blockNum};
+      skipBilling();
+      table.put(*status);
+      endSkipBilling();
+   }
+
+   void Producers::setFinality(std::optional<AccountNumber> service)
+   {
+      check(getSender() == getReceiver(), "sender must match service account");
+      auto table  = Native::tables().open<StatusRow>();
+      auto status = table.get({});
+      check(!!status, "Missing status row");
+      check(!status->consensus.next || status->consensus.next->blockNum == status->current.blockNum,
+            "Consensus update pending");
+      Consensus next = pendingOrCurrent(*status);
+      std::visit(
+          [&](const auto& c)
+          {
+             checkVerifyServices(c.producers, service);
+             checkFinality(c.producers, service);
+          },
+          next.data);
+      next.services          = status->consensus.current.services;
+      next.wasmConfig        = status->consensus.current.wasmConfig;
+      next.aggregateFinality = service;
+      status->consensus.next = {std::move(next), status->current.blockNum};
       skipBilling();
       table.put(*status);
       endSkipBilling();
@@ -181,7 +264,38 @@ namespace SystemService
 
    void Producers::regCandidate(const std::string& endpoint, psibase::Claim claim)
    {
-      Tables().open<CandidateInfoTable>().put(CandidateInfo{getSender(), endpoint, claim});
+      auto table = Tables().open<CandidateInfoTable>();
+      // The finality key is registered apart (regFinality) and stays.
+      auto finality = table.get(getSender()).and_then([](auto&& row) { return row.finality; });
+      table.put(CandidateInfo{getSender(), endpoint, claim, finality});
+   }
+
+   void Producers::regFinality(std::optional<psibase::Claim> finality, std::vector<char> proof)
+   {
+      auto sender    = getSender();
+      auto table     = Tables().open<CandidateInfoTable>();
+      auto candidate = table.get(sender);
+      check(!!candidate, "Not a registered candidate");
+      if (candidate->finality == finality)
+         return;
+
+      // A producer's key is part of the consensus: it changes there.
+      check(!std::ranges::contains(::getProducers(), sender, &Producer::name) &&
+                !std::ranges::contains(::getNextProducers(), sender, &Producer::name),
+            "Cannot change the finality key of an active or scheduled producer");
+
+      if (finality)
+      {
+         auto code = Native::tables(KvMode::read).open<CodeTable>().get(finality->service);
+         check(code && (code->flags & CodeRow::isVerify),
+               "Service account " + finality->service.str() +
+                   " cannot be used for block production");
+         // The proof of possession. The service aborts if it is not one.
+         Actor<VerifyBls>{getReceiver(), finality->service}.verifyPop(finality->rawData,
+                                                                      std::move(proof));
+      }
+      candidate->finality = std::move(finality);
+      table.put(*candidate);
    }
 
    void Producers::unregCand()

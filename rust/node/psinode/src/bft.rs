@@ -1308,6 +1308,8 @@ impl Node {
             blockNum: state.block_num(),
             commits: Vec::new(),
             nextCommits: state.next_producers.as_ref().map(|_| Vec::new()),
+            aggregate: None,
+            nextAggregate: None,
         };
         for msg in &info.commits {
             let Ok(data) = msg.unpack() else {
@@ -2122,6 +2124,7 @@ mod tests {
             .map(|name| Producer {
                 name: name.parse().unwrap(),
                 auth: Claim::default(),
+                finality: None,
             })
             .collect()
     }

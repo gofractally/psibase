@@ -419,6 +419,7 @@ type Shown {
 type Producer {
   name: AccountNumber!
   auth: Claim!
+  finality: Claim
 }
 
 scalar SocketEndpoint

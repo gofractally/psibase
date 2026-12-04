@@ -632,5 +632,97 @@
       }
     ],
     "nextCommits": null
+  },
+  {
+    "name": "bft-proof-aggregate",
+    "kind": "bft-proof-aggregate",
+    "source": "constructed: the block of bft-proof, proved by one signature of a, c and d out of a, b, c, d",
+    "auxConsensusData": "1000000015000000100000001000000011000000000800000008000000090000000da6dee8f5bd40de9c8f89d9e8e1a217fb1e686286ec64302bb652782adde732c65f4255ce329eadabb39390c723c8edfe0f143b77ea41a95ee632a37227e089adb11dc9fdff6c7ecaff0ef88622450c75c775210d6e3e1d0e56223ecfdc05bfd9",
+    "header": "9c000000000000149d1ce8feec3e536288cb5a7e94322668725ec6f61404afa7b4235ead15000000c0905306a261060000e44b4a93bb0d050100000012000000faf580952bc281d5375ed9cdbcb200bc48ab5e208c6e078f6d110a12dc0c1785c1ac2d3d99c65484ade5e982c507411fbdc1ca232eb7ed77ddc73390e13a78150000000000000000000000000000000000000000000000000000000000000000",
+    "blockNum": 21,
+    "blockId": "00000015cade28c21d22348bf089cb300cf8aeaefb76cf587e9c0d7a614e7590",
+    "preimage": "00cea84600000015cade28c21d22348bf089cb300cf8aeaefb76cf587e9c0d7a614e7590",
+    "sha256": "99d45f18fac56291ae74b246be841f3b603cc56cef5923e8033a6a0bb8d3eaf6",
+    "commits": 0,
+    "aggregate": {
+      "producers": [
+        {
+          "producer": "a",
+          "finality": {
+            "service": "verify-bls",
+            "rawData": "82c693fe3f94b1a8ba93409cf02a3ab122e523586d7fa204ef0dc503bf858d9006dee848d4091f1ea43d634d1e8cbb07"
+          },
+          "signed": true,
+          "signature": "a5214a66fb286e61deae679b155d37a96c1051cc76546956715aaa3bd97aff8e5f0a9a48efd6867524f4ba4af1ee688212c499568ba992ee4f4b76a4a23fd106cc8b83c18068390fbfc9e1b67faf2a5cf03fb1683a8e207d76002bb1f50f0db0"
+        },
+        {
+          "producer": "b",
+          "finality": {
+            "service": "verify-bls",
+            "rawData": "a91cea41a1ddb6b0b710271a7ce3c5f2f2bb99f1780e474cb1f14528c76b7f0700272d51d70a90519b4e5d9f09342c8e"
+          },
+          "signed": false,
+          "signature": "b380ae4ac47542cea970ea25a139ff30691964880e1924189aa74de0f55aacd95f3f400b326b7bdc55fca720c286428201c3d1abcc4b1cda90c755f2f5c786360f5a053caa54aeca6796a8eabcc8cde2002942397d1649c88f19383216f00016"
+        },
+        {
+          "producer": "c",
+          "finality": {
+            "service": "verify-bls",
+            "rawData": "8c08af63d2340b94b7109c46085c9456b349934907874f68d090626ec9f809504351ba282e01e6b946211025ad508d46"
+          },
+          "signed": true,
+          "signature": "ac49e2da539cbf4c19e5d09a1e853981d32b8cf39cc9f7bed36bd8d42762038e38f0a72051959caadd1359d846ec2f0f0353220370d3c54cf8ddc68204d7bc2789cae0b5764d5e8289ab1ae6856a99f29d43c0808a0fb82e6611156fb4743011"
+        },
+        {
+          "producer": "d",
+          "finality": {
+            "service": "verify-bls",
+            "rawData": "b0676959128fc4235c2933d43f4c92d2edddd4e4d6b41be2bd7ee3911d130243e5da01ef6547f9b07c45a156403846fd"
+          },
+          "signed": true,
+          "signature": "a7fb4f91d255ab0d87b906fda0cb2674413f6f10ccebcdf49a013c227bd334a9321edcbb7332341dd96bf03acd0a20ba08d2e97d57acfd5f633057c1dce32dbe28e216d7509fc7da52bb54f5da6f983eb121d8bf2fafa859dc09e050cd4ed332"
+        }
+      ],
+      "signers": "0d",
+      "signature": "a6dee8f5bd40de9c8f89d9e8e1a217fb1e686286ec64302bb652782adde732c65f4255ce329eadabb39390c723c8edfe0f143b77ea41a95ee632a37227e089adb11dc9fdff6c7ecaff0ef88622450c75c775210d6e3e1d0e56223ecfdc05bfd9"
+    },
+    "nextAggregate": null
+  },
+  {
+    "name": "bft-proof-aggregate-next",
+    "kind": "bft-proof-aggregate",
+    "source": "constructed: the commits of bft-proof, with one signature of the next producers b and e",
+    "auxConsensusData": "1400000015000000140000001001000011010000110100000c0000005c000000ac0000000c000000005bb9fde21e98040c000000c92167f6d214994b490796f4a995421f2004d69e79567a5a14e83f11752dd2071ed708c681ee72a62063e70f00d3397f4565f1d4c6c3ac686d53f6cacb2544950c00000000e44b4a93bb0d050c000000b2233fb7d55c4f42ad88eaf8e8a74fe7211c9f7224689acac19d33efe8cb7a0553ba862497ae83c79ced79b5a128abaefb4a3718ceb5e76c1e8b7af940c9a1ae0c000000006dde96435883050c0000006a7f0285f8da88c916c03781d6c51ace80768e3ca5d0651360338a083da377a547bad181912b44e8e70e27f96295032533a763b329e059723ddfc1c951511b590008000000080000000900000003961585f33389e7fce16ecd47cde1bda29340e302839d9db8b97ee0cce2c16a5509abddac09fef412481e5cd8527c5d9d142e1c8499bf4244e280119e6977c51fad48989a5dcf2354840becd5a3582e981d9ed77f1087df22c304142ae50fca27",
+    "header": "9c000000000000149d1ce8feec3e536288cb5a7e94322668725ec6f61404afa7b4235ead15000000c0905306a261060000e44b4a93bb0d050100000012000000faf580952bc281d5375ed9cdbcb200bc48ab5e208c6e078f6d110a12dc0c1785c1ac2d3d99c65484ade5e982c507411fbdc1ca232eb7ed77ddc73390e13a78150000000000000000000000000000000000000000000000000000000000000000",
+    "blockNum": 21,
+    "blockId": "00000015cade28c21d22348bf089cb300cf8aeaefb76cf587e9c0d7a614e7590",
+    "preimage": "00cea84600000015cade28c21d22348bf089cb300cf8aeaefb76cf587e9c0d7a614e7590",
+    "sha256": "99d45f18fac56291ae74b246be841f3b603cc56cef5923e8033a6a0bb8d3eaf6",
+    "commits": 3,
+    "aggregate": null,
+    "nextAggregate": {
+      "producers": [
+        {
+          "producer": "b",
+          "finality": {
+            "service": "verify-bls",
+            "rawData": "a91cea41a1ddb6b0b710271a7ce3c5f2f2bb99f1780e474cb1f14528c76b7f0700272d51d70a90519b4e5d9f09342c8e"
+          },
+          "signed": true,
+          "signature": "b380ae4ac47542cea970ea25a139ff30691964880e1924189aa74de0f55aacd95f3f400b326b7bdc55fca720c286428201c3d1abcc4b1cda90c755f2f5c786360f5a053caa54aeca6796a8eabcc8cde2002942397d1649c88f19383216f00016"
+        },
+        {
+          "producer": "e",
+          "finality": {
+            "service": "verify-bls",
+            "rawData": "8c0f3b7d0d106f3cceea65d4f3c8f13ad7b1b694c184103b00f73c312a5544611611644ef85a47b1971e14beb04fc9b5"
+          },
+          "signed": true,
+          "signature": "92ad0b4bbdd0c3564244bfb8b1cad66dccaef15766ca934de3a2e8224b209dd70a7692e72e052c129612eb697b3701de11dd5925bef440e506e045da042a5a9bbfec8da426f8f3d7c6b65ade6d8f84c5ba6689b2ae18a1192a7c9171a85eee8b"
+        }
+      ],
+      "signers": "03",
+      "signature": "961585f33389e7fce16ecd47cde1bda29340e302839d9db8b97ee0cce2c16a5509abddac09fef412481e5cd8527c5d9d142e1c8499bf4244e280119e6977c51fad48989a5dcf2354840becd5a3582e981d9ed77f1087df22c304142ae50fca27"
+    }
   }
 ]

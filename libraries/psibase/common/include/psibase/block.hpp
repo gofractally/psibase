@@ -291,10 +291,23 @@ namespace psibase
    struct Producer
    {
       AccountNumber name;
-      Claim         auth;
+      // The key the producer signs blocks with (and, unless `finality` is
+      // set, everything else it signs as a producer).
+      Claim auth;
+      // The key the producer signs for a block's finality with, where that
+      // is another key than `auth`: its commit, when the consensus proves
+      // finality by one aggregated signature (Consensus::aggregateFinality,
+      // gofractally/psibase#2399). Absent: `auth`.
+      //
+      // A trailing optional: a producer without it has the bytes, and so
+      // the consensus the hash, that it had before the member existed.
+      std::optional<Claim> finality;
+
+      // The claim that signs for finality
+      const Claim& finalityClaim() const { return finality ? *finality : auth; }
 
       friend bool operator==(const Producer&, const Producer&) = default;
-      PSIO_REFLECT(Producer, name, auth);
+      PSIO_REFLECT(Producer, name, auth, finality);
    };
 
    struct CftConsensus
@@ -318,8 +331,27 @@ namespace psibase
       ConsensusData                       data;
       std::vector<BlockHeaderAuthAccount> services;
       BlockHeaderWasmConfig               wasmConfig;
-      friend bool                         operator==(const Consensus&, const Consensus&) = default;
-      PSIO_REFLECT(Consensus, data, services, wasmConfig)
+      // How a block's finality is proved (gofractally/psibase#2399).
+      //
+      // Absent: by one signature of each producer that committed
+      // (BlockConfirm::commits), each over its own CommitMessage.
+      //
+      // Set: by one signature, the sum of the signatures that the producers
+      // named by a bitmap each made of the same bytes
+      // (AggregateCommitInfo), checked by this verify service with one call
+      // (`verifyAgg`: one signature against several keys). Every producer's
+      // finalityClaim() then names this service.
+      //
+      // It belongs to the consensus, with the producers and the algorithm:
+      // a change of it is a change of consensus like any other, through
+      // BlockHeader::newConsensus. Whatever makes a Consensus from another
+      // one carries it over.
+      //
+      // A trailing optional: a consensus without it has the bytes and the
+      // hash that it had before the member existed.
+      std::optional<AccountNumber> aggregateFinality;
+      friend bool                  operator==(const Consensus&, const Consensus&) = default;
+      PSIO_REFLECT(Consensus, data, services, wasmConfig, aggregateFinality)
    };
 
    struct BlockHeaderCode
@@ -450,6 +482,28 @@ namespace psibase
       BlockInfo(const Block& b) : BlockInfo{b.header} {}
       static Checksum256 makeBlockId(BlockHeader header);
       PSIO_REFLECT(BlockInfo, header, blockId)
+   };
+
+   // What every producer signs for a block's finality when the consensus
+   // proves it by one aggregated signature (Consensus::aggregateFinality):
+   // 36 bytes, `00 ce a8 'F'` and the block's id. The same bytes for every
+   // producer, which is what lets their signatures be added up; a
+   // CommitMessage, which names its signer, is different for each.
+   //
+   // What is handed to the verify service is the SHA-256 of these bytes, as
+   // for every other signature of a producer.
+   struct AggregateCommitInfo
+   {
+      explicit AggregateCommitInfo(const Checksum256& blockId)
+      {
+         data[0] = 0x00;
+         data[1] = 0xce;
+         data[2] = 0xa8;
+         data[3] = 'F';
+         std::memcpy(data + 4, blockId.data(), blockId.size());
+      }
+      operator std::span<const char>() const { return data; }
+      char data[4 + decltype(BlockInfo::blockId){}.size()];
    };
 
    struct BlockSignatureInfo
