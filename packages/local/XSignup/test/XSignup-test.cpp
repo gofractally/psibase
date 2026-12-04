@@ -158,6 +158,33 @@ namespace
       std::optional<std::string> code;
       PSIO_REFLECT(FinaliseLine, status, created, account, error, code)
    };
+   struct BeginRequest
+   {
+      std::string provider;
+      std::string app;
+      std::string path;
+      PSIO_REFLECT(BeginRequest, provider, app, path)
+   };
+   struct BeginReply
+   {
+      std::string                ticket;
+      std::optional<std::string> url;
+      PSIO_REFLECT(BeginReply, ticket, url)
+   };
+   struct TicketInfo
+   {
+      std::string                  state;
+      std::string                  handle;
+      std::string                  provider;
+      std::string                  app;
+      std::string                  path;
+      std::optional<AccountNumber> account;
+      PSIO_REFLECT(TicketInfo, state, handle, provider, app, path, account)
+   };
+   // What finalise says while a request waits
+   const std::string waitingText = "Waiting for the network to confirm";
+   // The service's own pages
+   const std::string ownOrigin = "https://x-signup.psibase.io";
    // The only origin finalise answers: the tester's hosts are under psibase.io
    const std::string vaultOrigin = "https://vault.psibase.io";
 
@@ -401,6 +428,49 @@ namespace
       bool taken(const std::string& name)
       {
          return t.http(XSignup::service).get<NameReply>("/check_name?name=" + name).taken;
+      }
+
+      // A request of the service's own pages, or one with another Origin,
+      // or (empty) with none
+      HttpReply own(const std::string& path,
+                    const std::string& json,
+                    const std::string& origin = ownOrigin)
+      {
+         HttpRequestBuilder builder{XSignup::service};
+         if (!origin.empty())
+            builder.header("Origin", origin);
+         return t.http(builder.post(path, RawJson{json}));
+      }
+      HttpReply begin(const std::string& provider, const std::string& app, const std::string& path)
+      {
+         return own("/begin", psio::to_ijson(BeginRequest{provider, app, path}));
+      }
+      BeginReply begun(const std::string& provider, const std::string& app, const std::string& path)
+      {
+         auto reply = begin(provider, app, path);
+         INFO(std::string(reply.body.begin(), reply.body.end()));
+         REQUIRE(reply.status == HttpStatus::ok);
+         return psio::from_ijson<BeginReply>(std::string(reply.body.begin(), reply.body.end()));
+      }
+      HttpReply info(const std::string& ticket) { return own("/ticket/info", finaliseBody(ticket)); }
+      TicketInfo infoOf(const std::string& ticket)
+      {
+         auto reply = info(ticket);
+         INFO(std::string(reply.body.begin(), reply.body.end()));
+         REQUIRE(reply.status == HttpStatus::ok);
+         return psio::from_ijson<TicketInfo>(std::string(reply.body.begin(), reply.body.end()));
+      }
+      // The node's configuration, with a provider that has pages of its own
+      void configure(bool open)
+      {
+         REQUIRE(t.http(XSignup::service)
+                     .put<HttpReply>(
+                         "/config",
+                         RawJson{std::format(
+                             R"({{"open":{},"sponsor":"sponsor1","dev_provider":true,)"
+                             R"("providers":[{{"name":"x","client_id":"cid","client_secret":"sec"}}]}})",
+                             open ? "true" : "false")})
+                     .status == HttpStatus::ok);
       }
 
       // A recovery grant for `guest` on `account`, through the development provider
@@ -887,7 +957,7 @@ TEST_CASE("x-signup: the node creates the account of a ticket")
    auto reply = f.finalise(body);
    auto lines = linesOf(reply);
    REQUIRE(lines.size() == 2);
-   CHECK(lines[0].status == "submitted");
+   CHECK(lines[0].status == waitingText);
    CHECK(lines[1].created == true);
    CHECK(lines[1].account == "finalise1");
    CHECK(headerOf(reply, "access-control-allow-origin") == vaultOrigin);
@@ -1126,7 +1196,7 @@ TEST_CASE("x-signup: finalise requests for one ticket wait together, up to a bou
       REQUIRE(answer.has_value());
       auto lines = linesOf(*answer);
       REQUIRE(lines.size() == 2);
-      CHECK(lines[0].status == "submitted");
+      CHECK(lines[0].status == waitingText);
       CHECK(lines[1].created == true);
       CHECK(lines[1].account == "together1");
    }
@@ -1140,4 +1210,243 @@ TEST_CASE("x-signup: finalise requests for one ticket wait together, up to a bou
    auto answer = after.poll();
    REQUIRE(answer.has_value());
    CHECK(linesOf(*answer).back().created == true);
+}
+
+TEST_CASE("x-signup: the service's own pages")
+{
+   Fixture f;
+   auto    get = [&](const std::string& path)
+   { return f.t.http(XSignup::service).get<HttpReply>(path); };
+   const std::string policy =
+       "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+       "form-action 'none'; frame-ancestors 'none'; base-uri 'none'";
+
+   using Pairs = std::vector<std::pair<std::string, std::string>>;
+   for (const auto& [path, script] : Pairs{{"/", "/how.js"},
+                                           {"/name", "/name.js"},
+                                           {"/?app=homepage&path=%2F", "/how.js"},
+                                           {"/name?ticket=abc", "/name.js"}})
+   {
+      INFO(path);
+      auto reply = get(path);
+      CHECK(reply.status == HttpStatus::ok);
+      CHECK(reply.contentType == "text/html");
+      CHECK(headerOf(reply, "content-security-policy") == policy);
+      CHECK(headerOf(reply, "referrer-policy") == "no-referrer");
+      CHECK(headerOf(reply, "cache-control") == "no-cache");
+      std::string text(reply.body.begin(), reply.body.end());
+      CHECK(text.starts_with("<!doctype html>"));
+      CHECK(text.find("src=\"" + script + "\"") != std::string::npos);
+      CHECK(text.find("href=\"/signup.css\"") != std::string::npos);
+   }
+   for (const auto& [path, type] : Pairs{{"/how.js", "text/javascript"},
+                                         {"/name.js", "text/javascript"},
+                                         {"/common.js", "text/javascript"},
+                                         {"/signup.css", "text/css"}})
+   {
+      INFO(path);
+      auto reply = get(path);
+      CHECK(reply.status == HttpStatus::ok);
+      CHECK(reply.contentType == type);
+      CHECK(headerOf(reply, "referrer-policy") == "no-referrer");
+      CHECK(headerOf(reply, "cache-control") == "no-cache");
+      CHECK(reply.body.size() > 100);
+   }
+   // The scripts ask what the service answers.
+   {
+      auto        reply = get("/how.js");
+      std::string text(reply.body.begin(), reply.body.end());
+      CHECK(text.find("\"/begin\"") != std::string::npos);
+      reply = get("/name.js");
+      text.assign(reply.body.begin(), reply.body.end());
+      CHECK(text.find("\"/ticket/info\"") != std::string::npos);
+   }
+   CHECK(get("/other.js").status == HttpStatus::notFound);
+   CHECK(get("/name.html").status == HttpStatus::notFound);
+}
+
+TEST_CASE("x-signup: a sign-up begun on the service's own page")
+{
+   Fixture f;
+   Key     owner, active;
+
+   // The first request: no session, no cookie; the development provider
+   // has no page and answers at once.
+   auto reply = f.begin("dev", "homepage", "/welcome?from=menu");
+   REQUIRE(reply.status == HttpStatus::ok);
+   CHECK(headerOf(reply, "set-cookie").empty());
+   CHECK(headerOf(reply, "cache-control") == "no-store");
+   CHECK(headerOf(reply, "access-control-allow-origin").empty());
+   auto begun = psio::from_ijson<BeginReply>(std::string(reply.body.begin(), reply.body.end()));
+   CHECK(begun.ticket.size() == 43);
+   CHECK(!begun.url);
+
+   auto info = f.infoOf(begun.ticket);
+   CHECK(info.state == "verified");
+   CHECK(info.handle == "developer");
+   CHECK(info.provider == "Development sign-in (no identity check)");
+   CHECK(info.app == "homepage");
+   CHECK(info.path == "/welcome?from=menu");
+   CHECK(!info.account);
+
+   // The vault's page finalises it.
+   auto lines =
+       linesOf(f.finalise(f.finaliseBody(begun.ticket, "begun0001", owner, active)));
+   CHECK(lines.front().status == waitingText);
+   CHECK(lines.back().created == true);
+   CHECK(lines.back().account == "begun0001");
+   CHECK(f.record(AccountNumber{"begun0001"}).owner.key == owner.pub);
+   info = f.infoOf(begun.ticket);
+   CHECK(info.state == "created");
+   CHECK(info.account == AccountNumber{"begun0001"});
+   CHECK(info.app == "homepage");
+
+   // Each sign-up through the development provider is an identity of its
+   // own: another makes another account.
+   {
+      Key  o, a;
+      auto next = f.begun("dev", "homepage", "/");
+      CHECK(next.ticket != begun.ticket);
+      CHECK(linesOf(f.finalise(f.finaliseBody(next.ticket, "begun0002", o, a))).back().created ==
+            true);
+   }
+
+   // Only the service's own pages ask.
+   for (const std::string origin :
+        {"", "https://vault.psibase.io", "https://supervisor.psibase.io", "https://psibase.io",
+         "http://x-signup.psibase.io", "https://x-signup.psibase.io:8080",
+         "https://x-signup.psibase.io.evil.example"})
+   {
+      INFO(origin);
+      CHECK(f.own("/begin", R"({"provider":"dev","app":"homepage","path":"/"})", origin).status ==
+            HttpStatus::forbidden);
+      CHECK(f.own("/ticket/info", f.finaliseBody(begun.ticket), origin).status ==
+            HttpStatus::forbidden);
+   }
+
+   // What is not an app, a page of one, or a way this node offers
+   for (const std::string app : {"", "Homepage", "home_page", "9lives", "home.page",
+                                 "abcdefghijklmnopqrs", "home page"})
+   {
+      INFO(app);
+      CHECK(f.begin("dev", app, "/").status == HttpStatus::badRequest);
+   }
+   for (const std::string path :
+        {std::string{}, std::string{"welcome"}, std::string{"//evil.example/"},
+         std::string{"/a\\b"}, std::string{"/a\nb"}, std::string{"https://evil.example/"},
+         "/" + std::string(2048, 'a')})
+   {
+      INFO(path);
+      CHECK(f.begin("dev", "homepage", path).status == HttpStatus::badRequest);
+   }
+   CHECK(f.begin("nobody", "homepage", "/").status == HttpStatus::notFound);
+   CHECK(f.own("/begin", "nonsense").status == HttpStatus::badRequest);
+   CHECK(f.own("/begin", R"({"provider":"dev"})").status == HttpStatus::badRequest);
+
+   // A ticket that is not known
+   CHECK(f.info(std::string(43, 'A')).status == HttpStatus::notFound);
+   CHECK(f.info("abc").status == HttpStatus::notFound);
+   CHECK(f.own("/ticket/info", "{}").status == HttpStatus::badRequest);
+
+   // A ticket of the sign-in page's flow names no app.
+   {
+      auto guest = TestGuest::login(f.t);
+      auto told  = f.infoOf(f.ticket(guest));
+      CHECK(told.state == "started");
+      CHECK(told.app.empty());
+      CHECK(told.handle.empty());
+      CHECK(told.provider.empty());
+   }
+
+   // A node that has stopped creating accounts begins none.
+   f.configure(false);
+   reply = f.begin("dev", "homepage", "/");
+   CHECK(reply.status == HttpStatus::forbidden);
+   CHECK(errorOf(reply).find("not creating accounts") != std::string::npos);
+   // What was begun can still be asked about.
+   CHECK(f.infoOf(begun.ticket).state == "created");
+}
+
+TEST_CASE("x-signup: the ticket rides the provider's round trip")
+{
+   Fixture f;
+   f.configure(true);
+   auto stateOf = [](const std::string& url)
+   {
+      auto pos = url.find("&state=");
+      REQUIRE(pos != std::string::npos);
+      return url.substr(pos + 7, url.find('&', pos + 7) - pos - 7);
+   };
+   auto callback = [&](const std::string& query)
+   { return f.t.http(XSignup::service).get<HttpReply>("/oauth/callback?" + query); };
+
+   auto begun = f.begun("x", "homepage", "/welcome?from=menu");
+   REQUIRE(begun.url);
+   CHECK(begun.url->starts_with("https://x.com/i/oauth2/authorize?"));
+   CHECK(begun.url->find("%2F%2Fx-signup.psibase.io%2Foauth%2Fcallback&") != std::string::npos);
+   // The ticket is not in what the provider is sent.
+   CHECK(begun.url->find(begun.ticket) == std::string::npos);
+   auto info = f.infoOf(begun.ticket);
+   CHECK(info.state == "started");
+   CHECK(info.handle.empty());
+   CHECK(info.provider.empty());
+   CHECK(info.app == "homepage");
+
+   // A ticket whose provider step is not complete makes no account.
+   {
+      Key o, a;
+      CHECK(codeOf(f.finalise(f.finaliseBody(begun.ticket, "ridden001", o, a))) == "not-verified");
+   }
+
+   // The visitor said no at the provider: back to the first page, which
+   // is given the app and the page again.
+   auto state = stateOf(*begun.url);
+   auto reply = callback("error=access_denied&state=" + state);
+   CHECK(reply.status == HttpStatus::seeOther);
+   CHECK(headerOf(reply, "location") ==
+         "/?app=homepage&path=%2Fwelcome%3Ffrom%3Dmenu&provider_error=cancelled");
+   CHECK(headerOf(reply, "referrer-policy") == "no-referrer");
+   // The round trip is over: its state is good once.
+   reply = callback("code=abc&state=" + state);
+   CHECK(reply.status == HttpStatus::found);
+   CHECK(headerOf(reply, "location").find("supervisor.psibase.io/sign-in.html") !=
+         std::string::npos);
+   CHECK(f.infoOf(begun.ticket).state == "started");
+
+   // A state nobody was given goes where it went before.
+   reply = callback("code=abc&state=" + std::string(64, 'a'));
+   CHECK(reply.status == HttpStatus::found);
+   CHECK(headerOf(reply, "location").find("provider_error=expired") != std::string::npos);
+
+   // The sign-in page's own round trip is as it was: its state comes back
+   // to the sign-in page.
+   {
+      auto guest = TestGuest::login(f.t);
+      auto start = f.as(guest).post<StartReply>(
+          "/oauth/start", StartRequest{.provider = "x", .browser = std::string(64, 'b')});
+      reply = callback("code=abc&state=" + stateOf(start.url));
+      CHECK(reply.status == HttpStatus::found);
+      CHECK(headerOf(reply, "location").find("sign-in.html?step=account&state=") !=
+            std::string::npos);
+   }
+}
+
+TEST_CASE("x-signup: tickets whose provider step is not complete are bounded")
+{
+   Fixture f;
+   f.configure(true);
+   // As many as may be kept, and one more.
+   auto first  = f.begun("x", "homepage", "/").ticket;
+   auto second = f.begun("x", "homepage", "/").ticket;
+   for (int i = 2; i < 4096; ++i)
+      REQUIRE(f.begin("x", "homepage", "/").status == HttpStatus::ok);
+   auto last = f.begun("x", "homepage", "/").ticket;
+   // The one that would have expired first made room.
+   CHECK(f.info(first).status == HttpStatus::notFound);
+   CHECK(f.infoOf(second).state == "started");
+   CHECK(f.infoOf(last).state == "started");
+   // A ticket that is verified does not count: the development provider's
+   // are, and the unverified ones stay.
+   CHECK(f.infoOf(f.begun("dev", "homepage", "/").ticket).state == "verified");
+   CHECK(f.infoOf(second).state == "started");
 }

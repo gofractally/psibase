@@ -94,6 +94,11 @@ namespace LocalService
       /// whose owner wants this node's sponsor to act as its recovery
       /// partner.
       std::optional<psibase::AccountNumber> recover;
+      /// The ticket of the sign-up this round trip is for, when it was
+      /// started by `/begin`: then there is no guest and no browser secret,
+      /// and the provider's answer is taken when the browser comes back
+      /// (`/oauth/callback`), for that ticket.
+      std::optional<std::string> ticket;
       using ByExpires = psibase::CompositeKey<&SignupAuthRequest::expires,
                                               &SignupAuthRequest::state>;
       PSIO_REFLECT(SignupAuthRequest,
@@ -106,7 +111,8 @@ namespace LocalService
                    attr(resume, utf8),
                    attr(code, utf8),
                    expires,
-                   recover)
+                   recover,
+                   attr(ticket, utf8))
    };
    using SignupAuthRequestTable = psibase::Table<SignupAuthRequest,
                                                  &SignupAuthRequest::state,
@@ -232,13 +238,22 @@ namespace LocalService
       std::string  origin;
       /// See SignupAuthRequest::recover
       std::optional<psibase::AccountNumber> recover;
+      /// See SignupAuthRequest::ticket. The waiting request is then the
+      /// browser's navigation back from the provider, and is answered with
+      /// a redirect.
+      std::optional<std::string> ticket;
+      /// For a ticket's round trip: when the provider is no longer waited
+      /// for, and the browser is sent back with `timeout`.
+      psibase::MonotonicTimePointUSec deadline;
       PSIO_REFLECT(SignupPendingRequest,
                    socket,
                    client,
                    attr(guest, utf8),
                    attr(provider, utf8),
                    attr(origin, utf8),
-                   recover)
+                   recover,
+                   attr(ticket, utf8),
+                   deadline)
    };
    using SignupPendingRequestTable =
        psibase::Table<SignupPendingRequest, &SignupPendingRequest::socket>;
@@ -250,9 +265,11 @@ namespace LocalService
    ///
    /// A ticket belongs to a provider identity (a SignupLink, by `provider`
    /// and `subject`) once the provider step is complete. Until then both
-   /// are empty, and `guest`, if set, is the guest session that started
-   /// the sign-up: the ticket takes that guest's link as soon as it has
-   /// one.
+   /// are empty. A ticket made by `/begin` has no guest: it rides the
+   /// provider round trip (SignupAuthRequest::ticket) and is given its
+   /// identity when the browser comes back. A ticket made by `/ticket` has
+   /// the guest session that asked for it, and takes that guest's link as
+   /// soon as it has one.
    ///
    /// `expires` is 60 minutes after the last step; each step moves it.
    struct SignupTicket
@@ -286,9 +303,18 @@ namespace LocalService
       std::string                           error;
       std::string                           code;
       psibase::TimePointUSec                expires;
+      /// The app the visitor came from and the page in it to go back to, as
+      /// `/begin` was given them. Empty for a ticket made by `/ticket`.
+      std::string app;
+      std::string path;
       using ByExpires = psibase::CompositeKey<&SignupTicket::expires, &SignupTicket::ticket>;
       /// The tickets of one guest session, to bound how many it keeps
       using ByGuest = psibase::CompositeKey<&SignupTicket::guest, &SignupTicket::ticket>;
+      /// The tickets in one state, the one that expires first at the front:
+      /// to bound how many unverified tickets are kept in all
+      using ByState = psibase::CompositeKey<&SignupTicket::state,
+                                            &SignupTicket::expires,
+                                            &SignupTicket::ticket>;
       PSIO_REFLECT(SignupTicket,
                    attr(ticket, utf8),
                    attr(provider, utf8),
@@ -300,13 +326,26 @@ namespace LocalService
                    deadline,
                    attr(error, utf8),
                    attr(code, utf8),
-                   expires)
+                   expires,
+                   attr(app, utf8),
+                   attr(path, utf8))
    };
    using SignupTicketTable = psibase::Table<SignupTicket,
                                             &SignupTicket::ticket,
                                             SignupTicket::ByExpires{},
-                                            SignupTicket::ByGuest{}>;
+                                            SignupTicket::ByGuest{},
+                                            SignupTicket::ByState{}>;
    PSIO_REFLECT_TYPENAME(SignupTicketTable)
+
+   /// How many tickets are `started`: kept beside them so that bounding
+   /// them does not take counting them.
+   struct SignupTicketCount
+   {
+      std::uint32_t started = 0;
+      PSIO_REFLECT(SignupTicketCount, started)
+   };
+   using SignupTicketCountTable = psibase::Table<SignupTicketCount, psibase::SingletonKey{}>;
+   PSIO_REFLECT_TYPENAME(SignupTicketCountTable)
 
    /// A finalise request that is held until its ticket's account exists or
    /// its time is up. `client` is the socket of the waiting request.
@@ -385,6 +424,25 @@ namespace LocalService
    ///   valid_seconds}`: a transaction signed by the sponsor that calls
    ///   auth-sig's confirm, reject, endPause or unfreezeWith. The grant is
    ///   used up.
+   /// - `GET /`, `/name`, `/how.js`, `/name.js`, `/common.js`,
+   ///   `/signup.css`: the service's own pages (`ui/src`), which are part
+   ///   of its code. They ask only this host. The pages come with
+   ///   `Referrer-Policy: no-referrer` and a content policy that allows
+   ///   nothing but this host's own scripts, styles and requests.
+   /// - `POST /begin {provider, app, path}`, from this host's own pages
+   ///   only (Origin), with no session: the first request of a sign-up.
+   ///   `{ticket, url}`: a new ticket that keeps `app` and `path`, and the
+   ///   provider's page to send the browser to, or null for a provider
+   ///   that has none (the development provider: the ticket is verified
+   ///   already). The provider sends the browser back to
+   ///   `/oauth/callback`, which takes the provider's answer for the
+   ///   ticket and redirects (303) to `/name?ticket=<ticket>`, or on
+   ///   failure to `/?app=<app>&path=<path>&provider_error=cancelled|
+   ///   timeout|has-account`.
+   /// - `POST /ticket/info {ticket}`, from this host's own pages only:
+   ///   `{state: "started"|"verified"|"created", handle, provider (its
+   ///   label), app, path, account (when created)}`; 404 for a ticket
+   ///   that is not known, 410 for one that has expired.
    /// - `POST /ticket` (a guest session, as `/create`): `{ticket}`, a new
    ///   ticket for the calling guest's sign-up (SignupTicket). It is
    ///   verified at once if the guest has a provider link, and otherwise
@@ -400,8 +458,9 @@ namespace LocalService
    ///   line is `{"created":true,"account":name}` or `{"error":text,
    ///   "code":code}` with a code of: `name-taken`, `name-invalid`,
    ///   `ticket-unknown`, `ticket-expired`, `not-verified`, `closed`,
-   ///   `no-funds`, `not-confirmed`. A line `{"status":"submitted"}` comes
-   ///   first when a transaction was handed in. 400 is for a body that is
+   ///   `no-funds`, `not-confirmed`. A line `{"status":text}` comes first
+   ///   when a transaction was handed in: words for the visitor to read
+   ///   while waiting. 400 is for a body that is
    ///   not the JSON above. Asking again with the same ticket, with or
    ///   without `name`, `owner` and `active`, is answered with where that
    ///   sign-up stands; a ticket creates one account at most.
@@ -420,7 +479,8 @@ namespace LocalService
                                                                 // table's place in this
                                                                 // list is its number in a
                                                                 // node's database.
-                                                                SignupTicketTable>;
+                                                                SignupTicketTable,
+                                                                SignupTicketCountTable>;
       using Session                 = psibase::SessionTables<SignupPendingRequestTable,
                                                              SignupFinaliseWaitTable,
                                                              SignupFinalisePollTable>;
@@ -434,12 +494,17 @@ namespace LocalService
       /// whose account exists, whose creation was given up, or whose time
       /// is up.
       void onPoll(std::uint64_t timer);
+      /// Run by x-timer when a provider has been waited for long enough
+      /// on a ticket's round trip: the request to it is closed, which
+      /// sends the waiting browser back to the first page.
+      void onLate(std::uint64_t timer);
    };
    PSIO_REFLECT(XSignup,
                 method(serveSys, request, socket),
                 method(onToken, socket, reply),
                 method(onUser, socket, reply),
                 method(onError, socket, reply, maxDynamicData(0xffffffff)),
-                method(onPoll, timer))
+                method(onPoll, timer),
+                method(onLate, timer))
    PSIBASE_REFLECT_TABLES(XSignup, XSignup::Subjective, XSignup::Session)
 }  // namespace LocalService
