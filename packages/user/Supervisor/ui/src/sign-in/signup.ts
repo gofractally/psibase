@@ -151,6 +151,8 @@ export interface SignupEnv {
     working: (title: string, detail?: string) => void;
     /** The app the visitor is on their way to, as the plugins know it, and the page in it. */
     app: () => string;
+    /** The first label of the app's host (what the app is to everything but the plugins). */
+    appHost: () => string;
     path: string;
     rootName: string;
     siblingOrigin: (service: string) => string;
@@ -387,6 +389,34 @@ export const runSignupStep = async (env: SignupEnv, back?: Returned) => {
             // the app's pages their keys in that same visit. Not where this
             // page is in a frame: the last step is another one there.)
             const entering = window.top === window ? newAccountParams(params, env.app()) : {};
+            // FINISHED AT THE VAULT (gofractally/psibase#2390): on the way into
+            // an app from its entering page, the sign-up service gives a
+            // ticket for this sign-up, and the vault's own page does the
+            // rest: it makes the passkey and the keys, tells the service's
+            // finalise address the public keys, waits for the account, and
+            // sends the visitor to the app, signed in. This page is not come
+            // back to unless the account was not made (`su_error`). A node
+            // that gives no ticket: as before, below.
+            if (entering.enter) {
+                const ticket = await api<{ ticket?: string }>("/ticket", {}).catch(() => undefined);
+                if (ticket?.ticket) {
+                    const back = new URL(signupUrl(env), window.location.href);
+                    window.location.replace(
+                        `${env.siblingOrigin("vault")}/passkey.html?${new URLSearchParams({
+                            do: "signup",
+                            account: name,
+                            app: env.appHost(),
+                            path: env.path,
+                            ticket: ticket.ticket,
+                            tell: `${signup}/finalise`,
+                            say: `Your account ${name} is being created on ${env.rootName}. This takes a few seconds.`,
+                            enter: entering.enter,
+                            return: back.href,
+                        })}`,
+                    );
+                    return await new Promise<never>(() => undefined);
+                }
+            }
             await makePasskey(name, { isNew: true, fresh: false, entering }, resume);
         } catch (e) {
             showName(e instanceof Cancelled ? undefined : e instanceof Error ? e.message : "Something went wrong. Try again.");
@@ -559,6 +589,27 @@ export const runSignupStep = async (env: SignupEnv, back?: Returned) => {
                 await endSignUp();
                 return env.logIn(signUp.name);
             }
+        }
+        // Back from the vault's page, where the account was not made (above).
+        const notMade = params.get("su_error") ?? params.get("pk_error");
+        if (notMade && !back) {
+            window.history.replaceState(null, "", signupUrl(env));
+            const why: Record<string, string> = {
+                "name-taken": `${signUp.name ?? "That name"} was taken a moment ago. Choose another name.`,
+                "name-invalid": "That is not a name an account can have. Choose another name.",
+                "not-confirmed": "The network did not confirm the account in time. Try again, or choose another name.",
+                unreachable: "The network could not be reached. Try again.",
+                closed: "This network isn't creating new accounts right now.",
+                "no-funds": "The network cannot pay for new accounts right now. Try again later.",
+            };
+            if (notMade === "ticket-unknown" || notMade === "ticket-expired" || notMade === "not-verified" || notMade === "refused")
+                return await leave("That sign-up ran out of time. Start again.");
+            if (notMade === "name-taken" || notMade === "name-invalid") {
+                signUp.name = undefined;
+                saveSignUp(signUp);
+                $<HTMLInputElement>("acct-name").value = "";
+            }
+            return showName(notMade === "cancelled" ? undefined : (why[notMade] ?? "The account was not created. Try again."));
         }
         if (back?.resume.kind === "signup") {
             if (back.unlocked) return await create(back.resume.name, back.unlocked, back.grant);

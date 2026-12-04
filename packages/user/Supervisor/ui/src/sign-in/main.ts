@@ -327,6 +327,7 @@ const signupEnv = (): SignupEnv => ({
     show,
     working,
     app: () => destination.app,
+    appHost: () => servedAt,
     path: destination.path,
     rootName,
     siblingOrigin,
