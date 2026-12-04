@@ -8,9 +8,11 @@ import { siblingUrl } from "@psibase/common-lib";
 import { FormScreen } from "@/components/screen";
 import { TokenIcon } from "@/components/token-icon";
 
+import { useCommand } from "@/hooks/use-command";
 import { useCustody } from "@/hooks/use-custody";
 import { useFoundToken, useToken } from "@/hooks/use-tokens";
 import { useWallet } from "@/hooks/use-wallet";
+import { commands } from "@/lib/commands";
 import {
     formatAmount,
     isZero,
@@ -28,7 +30,6 @@ import { balanceOf, tokenName, tokenOf } from "@/lib/wallet";
 
 import { Avatar } from "@shared/components/avatar";
 import { useProfile } from "@shared/hooks/use-profile";
-import { tokens2, usePluginFunctionMutation } from "@shared/lib/plugins";
 import { Button } from "@shared/shadcn/ui/button";
 import { Input } from "@shared/shadcn/ui/input";
 import { Label } from "@shared/shadcn/ui/label";
@@ -137,14 +138,14 @@ const Holding = ({ way, request }: { way: Way; request: CustodyRequest }) => {
     };
     // After either, what is held is read again: the page then says what
     // the chain says, not what it expected.
-    const deposit = usePluginFunctionMutation(tokens2.transfer.deposit, {
+    const deposit = useCommand(commands.deposit, {
         toast,
         onSuccess: (_, [, , , sent]) => {
             setMoved(sent);
             void custody.refetch();
         },
     });
-    const withdraw = usePluginFunctionMutation(tokens2.transfer.withdraw, {
+    const withdraw = useCommand(commands.withdraw, {
         toast,
         onSuccess: (_, [, , , , taken]) => {
             setMoved(taken);

@@ -7,8 +7,10 @@ import { TokenFacts } from "@/components/token-facts";
 import { TokenIcon } from "@/components/token-icon";
 import { TokenSymbol } from "@/components/token-symbol";
 
+import { useCommand } from "@/hooks/use-command";
 import { useOwnedTokens } from "@/hooks/use-tokens";
 import { useWallet } from "@/hooks/use-wallet";
+import { commands } from "@/lib/commands";
 import {
     MAX_ICON_BYTES,
     MAX_PRECISION,
@@ -75,7 +77,7 @@ const CreateToken = ({ user }: { user: string }) => {
     const [precisionText, setPrecisionText] = useState("4");
     const [maxIssued, setMaxIssued] = useState("");
 
-    const create = usePluginFunctionMutation(tokens2.issuer.create, {
+    const create = useCommand(commands.create, {
         toast: {
             loading: "Creating your token",
             success: "Token created",
@@ -279,7 +281,7 @@ const IconUpload = ({
             onDone();
         },
     });
-    const removeIcon = usePluginFunctionMutation(tokens2.issuer.removeIcon, {
+    const removeIcon = useCommand(commands.removeIcon, {
         toast: {
             loading: "Removing the icon",
             success: "Icon removed",
@@ -355,7 +357,7 @@ const OwnedToken = ({ token, user }: { token: TokenInfo; user: string }) => {
     const [dialog, setDialog] = useState<"mint" | "recall" | null>(null);
     const [confirming, setConfirming] = useState<Permanent | null>(null);
 
-    const mint = usePluginFunctionMutation(tokens2.issuer.mint, {
+    const mint = useCommand(commands.mint, {
         toast: {
             loading: "Minting",
             success: "Minted into your balance",
@@ -366,7 +368,7 @@ const OwnedToken = ({ token, user }: { token: TokenInfo; user: string }) => {
             refresh();
         },
     });
-    const recall = usePluginFunctionMutation(tokens2.issuer.recall, {
+    const recall = useCommand(commands.recall, {
         toast: {
             loading: "Recalling",
             success: "Recalled and destroyed",
@@ -377,7 +379,7 @@ const OwnedToken = ({ token, user }: { token: TokenInfo; user: string }) => {
             refresh();
         },
     });
-    const setFlag = usePluginFunctionMutation(tokens2.issuer.setFlag, {
+    const setFlag = useCommand(commands.setFlag, {
         toast: {
             loading: "Saving",
             success: "Saved",

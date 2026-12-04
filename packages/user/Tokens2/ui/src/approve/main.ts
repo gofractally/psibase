@@ -96,6 +96,8 @@ const id = requestId(window.location.search);
 // The account the asking app ran as: a hint for the switch, nothing more.
 const hinted = requestUser(window.location.search);
 const host = window.location.host;
+/** This page's app, as its host names it: the wallet. */
+const service = window.location.hostname.split(".")[0];
 
 const $ = <T extends HTMLElement>(name: string) =>
     document.getElementById(name) as T;
@@ -132,6 +134,11 @@ const show = (name: string, words?: Words) => {
 
 let state: ClientPluginState = plugin.state();
 let asked: Asking | null = null;
+// The account the wallet was open as when `asked` was read: whose request
+// the page shows. A decision is given as that account and no other
+// (gofractally/psibase#2390): the wallet may have been entered as another
+// since, in another tab, and this page not told yet.
+let askedAs = "";
 let have: { balance?: string; precision?: number } = {};
 let pressing = false;
 const now = () => Date.now() / 1000;
@@ -404,8 +411,11 @@ const read = async () => {
         }
     }
     let record: Asking;
+    const reader = state.user;
     try {
-        record = await labelled(await plugin.call("request", { id }));
+        record = await labelled(
+            await plugin.callAs(reader || null, "request", { id }),
+        );
     } catch (e) {
         if (mine !== reading) return;
         if (isNoRequest(why(e))) {
@@ -426,6 +436,7 @@ const read = async () => {
     }
     if (mine !== reading) return;
     asked = record;
+    askedAs = reader;
     const screen = screenOf(asked);
     if (screen.kind === "decide") await readBalance(screen.ask);
     if (mine !== reading) return;
@@ -439,6 +450,7 @@ const decide = (allow: boolean, standing = false) => {
     // The rule itself, whatever the button looked like when it was pressed.
     if (allow && !approvable()) return;
     const deciding = asked;
+    const shownTo = askedAs || null;
     // The limits given are those the record proposes: read from it at the press.
     const limits =
         standing && STANDING_FROM_THIS_PAGE ? deciding?.standing : undefined;
@@ -448,9 +460,19 @@ const decide = (allow: boolean, standing = false) => {
     status.className = "";
     status.textContent = allow ? "Approving" : "Declining";
     if (asked) drawDecide(asked);
-    (limits
-        ? plugin.call("decide_standing", { id, ...limits })
-        : plugin.call("decide", { id, allow })
+    // As the account whose request this page shows, or not at all: the
+    // library's bound call, which says so in words when the wallet is
+    // somebody else's by now.
+    (
+        (limits
+            ? account.callAs(shownTo, service, "decide_standing", {
+                  id,
+                  ...limits,
+              })
+            : account.callAs(shownTo, service, "decide", {
+                  id,
+                  allow,
+              })) as Promise<{ back: string }>
     )
         .then(({ back }) => {
             // The plugin recorded the decision and says where the asking
@@ -465,6 +487,11 @@ const decide = (allow: boolean, standing = false) => {
             if (isNoRequest(why(e))) return read();
             status.className = "bad";
             status.textContent = `Not ${allow ? "approved" : "declined"}: ${why(e)}`;
+            // The wallet is another account's by now: nothing was decided,
+            // and the page reads again as whoever it is open as (the host
+            // tells it of the other account by itself; this is for a page
+            // that was told before the press and had not drawn it yet).
+            if ((e as Error)?.name === "AccountChangedError") quietly();
         })
         .finally(() => {
             pressing = false;

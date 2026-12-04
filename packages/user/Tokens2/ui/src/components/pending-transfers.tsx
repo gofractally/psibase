@@ -3,10 +3,11 @@ import type { PendingTransfer, Wallet } from "@/lib/schemas";
 import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
+import { useCommand } from "@/hooks/use-command";
+import { commands } from "@/lib/commands";
 import { formatAmount, isZero } from "@/lib/decimal";
 import { balanceOf, stateOf, tokenName } from "@/lib/wallet";
 
-import { tokens2, usePluginFunctionMutation } from "@shared/lib/plugins";
 import { Button } from "@shared/shadcn/ui/button";
 
 /** One transfer that waits, with what can be done about it. */
@@ -74,7 +75,7 @@ const AlwaysAcceptOffer = ({
     onDone: () => void;
 }) => {
     const name = tokenName(tokenId);
-    const always = usePluginFunctionMutation(tokens2.settings.setTokenState, {
+    const always = useCommand(commands.setTokenState, {
         toast: {
             loading: "Saving",
             success: `${name} is accepted automatically from now on`,
@@ -148,7 +149,7 @@ export const WaitingForYou = ({
         );
     };
     // The wallet is not refetched after these: the events update it.
-    const accept = usePluginFunctionMutation(tokens2.transfer.accept, {
+    const accept = useCommand(commands.accept, {
         toast: {
             loading: "Accepting",
             success: "Accepted",
@@ -160,7 +161,7 @@ export const WaitingForYou = ({
             }
         },
     });
-    const decline = usePluginFunctionMutation(tokens2.transfer.decline, {
+    const decline = useCommand(commands.decline, {
         toast: {
             loading: "Declining",
             success: "Declined; it was sent back",
@@ -265,7 +266,7 @@ export const AwaitingAcceptance = ({
     user: string;
     tokenId?: number;
 }) => {
-    const cancel = usePluginFunctionMutation(tokens2.transfer.cancel, {
+    const cancel = useCommand(commands.cancel, {
         toast: {
             loading: "Cancelling",
             success: "Cancelled; it is back in your balance",

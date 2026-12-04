@@ -1,0 +1,197 @@
+// THE WALLET'S COMMANDS: everything a page of the wallet does that ends in
+// a transaction, given AS THE ACCOUNT THE PAGE WAS DRAWN FOR
+// (gofractally/psibase#2390).
+//
+// A page of the wallet shows one account. The wallet may meanwhile have
+// been entered as another (a switch in another tab), and a form filled in
+// under the first name would be sent by the second. So a command is given
+// to the wallet's client plugin through the library's bound call
+// (`account.callAs`), with the name the page that gives it was drawn for:
+// the supervisor makes it as that account or not at all, and the page gets
+// an `AccountChangedError` whose words it shows ("You are now signed in as
+// bob. Nothing was done.").
+//
+// Each command here is one method of the client plugin
+// (Tokens2/client-plugin/src/plugin.rs), with the values a page hands it in
+// the order the pages always have and the names the plugin takes them by.
+// What the wallet READS is not here: it is drawn from the legacy plugin
+// and the live wallet as before, and is refused by itself when it is
+// another account's (hooks/use-live-wallet.ts).
+//
+// NOT HERE YET, and still given through the legacy plugins, which name no
+// account (they act as whoever the wallet is entered as when they run):
+//   - accepting a token's ownership, setting a token's icon, putting a
+//     symbol on a token and taking it off, buying a symbol: their
+//     transactions are filled by another service's plugin (nft, sites,
+//     symbol), and the host of client plugins does not load those for the
+//     wallet yet ("no client plugin nft");
+//   - standing permissions (allowing one, taking one back): they are kept
+//     by the legacy plugin on this device and make no transaction.
+import { account } from "@psibase/common-lib";
+
+export type Command<P extends unknown[]> = {
+    /** The client plugin's method. */
+    readonly method: string;
+    /** Its arguments by name, from what a page hands in. */
+    readonly args: (params: P) => object;
+};
+
+const command = <P extends unknown[]>(
+    method: string,
+    args: (...params: P) => object,
+): Command<P> => ({ method, args: (params) => args(...params) });
+
+type TID = number;
+type Decimal = string;
+
+export const commands = {
+    send: command(
+        "send",
+        (
+            token: TID,
+            to: string,
+            amount: Decimal,
+            memo: string,
+            requireAck: boolean,
+        ) => ({ token, to, amount, memo, require_ack: requireAck }),
+    ),
+    // A waiting transfer is settled whole: the amount a page shows with it
+    // is not the plugin's to be told.
+    accept: command(
+        "accept",
+        (token: TID, creditor: string, tag: string, _amount: Decimal) => ({
+            token,
+            creditor,
+            tag,
+        }),
+    ),
+    decline: command(
+        "decline",
+        (token: TID, creditor: string, tag: string, _amount: Decimal) => ({
+            token,
+            creditor,
+            tag,
+        }),
+    ),
+    cancel: command(
+        "cancel",
+        (token: TID, debitor: string, tag: string, _amount: Decimal) => ({
+            token,
+            debitor,
+            tag,
+        }),
+    ),
+    deposit: command(
+        "deposit",
+        (
+            token: TID,
+            custodian: string,
+            kind: number,
+            amount: Decimal,
+            memo: string,
+        ) => ({ token, custodian, kind, amount, memo }),
+    ),
+    withdraw: command(
+        "withdraw",
+        (
+            token: TID,
+            custodian: string,
+            kind: number,
+            tag: string,
+            amount: Decimal,
+        ) => ({ token, custodian, kind, tag, amount }),
+    ),
+    burn: command("burn", (token: TID, amount: Decimal, memo: string) => ({
+        token,
+        amount,
+        memo,
+    })),
+    setTokenState: command(
+        "set_token_state",
+        (token: TID, state: "ask" | "accept" | "reject") => ({ token, state }),
+    ),
+    create: command("create", (precision: number, maxIssued: Decimal) => ({
+        precision,
+        max_issued: maxIssued,
+    })),
+    mint: command("mint", (token: TID, amount: Decimal, memo: string) => ({
+        token,
+        amount,
+        memo,
+    })),
+    recall: command(
+        "recall",
+        (token: TID, from: string, amount: Decimal, memo: string) => ({
+            token,
+            from,
+            amount,
+            memo,
+        }),
+    ),
+    setFlag: command(
+        "set_flag",
+        (token: TID, flag: "unrecallable", enabled: boolean) => ({
+            token,
+            flag,
+            enabled,
+        }),
+    ),
+    removeIcon: command("remove_icon", (token: TID) => ({ token })),
+};
+
+/** This page's app, as its host names it: the wallet, whatever it is installed as. */
+const thisApp = () => window.location.hostname.split(".")[0];
+
+// A command answers when its transaction was APPLIED, and names the block
+// it is in. What the pages read (the legacy plugin's queries) is the chain
+// as of the last block that is done, which is one behind at that moment: a
+// page that reads again because its command was answered would be shown
+// what it saw before. So the answer is held until the node says it reads
+// from that block: every answer of the node is stamped with the block it
+// was read at (`Psibase-Block`, gofractally/psibase#2357), and a small
+// one of this host is asked for. A block is a second; if the
+// node does not say within a few, the answer is given as it is (the
+// command WAS applied: this wait is only for what is drawn after it).
+const HEAD_WAITS_MS = [150, 250, 400, 600, 800, 1000, 1500, 2000];
+
+const readsFrom = async (): Promise<number> => {
+    try {
+        const reply = await fetch("/common/chainid", { cache: "no-store" });
+        const stamp = Number(reply.headers.get("Psibase-Block"));
+        return Number.isInteger(stamp) ? stamp : 0;
+    } catch {
+        return 0;
+    }
+};
+
+const untilRead = async (block: unknown) => {
+    if (typeof block !== "number" || block <= 0) return;
+    for (const wait of HEAD_WAITS_MS) {
+        if ((await readsFrom()) >= block) return;
+        await new Promise((done) => setTimeout(done, wait));
+    }
+};
+
+/**
+ * Gives one command as `shown`, the account the page that gives it was
+ * drawn for, and as nobody else. Its answer comes when what the pages read
+ * shows what it did.
+ */
+export const give = async <P extends unknown[]>(
+    shown: string,
+    cmd: Command<P>,
+    params: P,
+): Promise<unknown> => {
+    const receipt = await account.callAs(
+        shown,
+        thisApp(),
+        cmd.method,
+        cmd.args(params),
+    );
+    await untilRead((receipt as { block?: unknown } | null)?.block);
+    return receipt;
+};
+
+/** Whether a command was refused because the wallet is not that account's (any more). */
+export const isAccountChanged = (error: unknown): error is Error =>
+    (error as Error | null)?.name === "AccountChangedError";

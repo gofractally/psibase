@@ -15,14 +15,15 @@ import { TokenFacts } from "@/components/token-facts";
 import { TokenFigures } from "@/components/token-figures";
 import { TokenIcon } from "@/components/token-icon";
 
+import { useCommand } from "@/hooks/use-command";
 import { useIsDesktop } from "@/hooks/use-is-desktop";
 import { useFoundToken, useToken } from "@/hooks/use-tokens";
 import { useWallet } from "@/hooks/use-wallet";
+import { commands } from "@/lib/commands";
 import { formatAmount, isZero } from "@/lib/decimal";
 import { type TokenInfo } from "@/lib/schemas";
 import { balanceOf, stateOf, tokenName, tokenOf, zeroOf } from "@/lib/wallet";
 
-import { tokens2, usePluginFunctionMutation } from "@shared/lib/plugins";
 import { Button } from "@shared/shadcn/ui/button";
 import { Label } from "@shared/shadcn/ui/label";
 import { Skeleton } from "@shared/shadcn/ui/skeleton";
@@ -99,17 +100,14 @@ const Details = ({
         (b) => b.tokenId === tokenId,
     )?.heldForOthers;
 
-    const setTokenState = usePluginFunctionMutation(
-        tokens2.settings.setTokenState,
-        {
-            toast: {
-                loading: "Saving",
-                success: "Saved",
-                error: "Could not save",
-            },
+    const setTokenState = useCommand(commands.setTokenState, {
+        toast: {
+            loading: "Saving",
+            success: "Saved",
+            error: "Could not save",
         },
-    );
-    const burn = usePluginFunctionMutation(tokens2.transfer.burn, {
+    });
+    const burn = useCommand(commands.burn, {
         toast: {
             loading: "Burning",
             success: "Burned",

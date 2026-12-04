@@ -4,13 +4,14 @@ import { Link, useSearchParams } from "react-router-dom";
 import { FormScreen } from "@/components/screen";
 import { TokenIcon } from "@/components/token-icon";
 
+import { useCommand } from "@/hooks/use-command";
 import { useFoundToken, useToken } from "@/hooks/use-tokens";
 import { useWallet } from "@/hooks/use-wallet";
+import { commands } from "@/lib/commands";
 import { formatAmount, normalizeAmount, toUnits } from "@/lib/decimal";
 import { invoiceReturn, parseInvoice } from "@/lib/request-link";
 import { balanceOf, tokenName, tokenOf } from "@/lib/wallet";
 
-import { tokens2, usePluginFunctionMutation } from "@shared/lib/plugins";
 import { Button } from "@shared/shadcn/ui/button";
 
 /** The network's host, which this app's host is a subdomain of. */
@@ -45,7 +46,7 @@ export const InvoicePage = () => {
     const looked = useToken(tokenId, tokenId !== undefined && !mentioned);
     const token = mentioned ?? looked.data ?? undefined;
 
-    const pay = usePluginFunctionMutation(tokens2.transfer.send, {
+    const pay = useCommand(commands.send, {
         toast: { loading: "Paying", success: "Paid", error: "Could not pay" },
         onSuccess: () => {
             setDone("paid");

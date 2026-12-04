@@ -37,7 +37,10 @@
 // call is made, and the supervisor's frame makes the call only as that
 // account: otherwise nothing is done, the call rejects with an
 // `AccountChangedError` (the page can say "You are now signed in as ..."),
-// and listeners are told of the change.
+// and listeners are told of the change. A view that keeps the account it
+// was drawn for names that one itself (`account.callAs`): a form opened as
+// one account is then never sent as another, whatever this module has
+// learnt since.
 //
 // Nothing happens when this is imported. The node is asked at the first use
 // of `current`, `ready` or `on`.
@@ -140,6 +143,15 @@ export interface Account {
      * app; a page calls no other.
      */
     call(service: string, method: string, args?: object): Promise<unknown>;
+    /**
+     * The same, AS `shown`: the account the view that makes the call was
+     * drawn for (null: nobody). For a view that keeps what it was drawn
+     * for by itself: `call` names `current` as it is at the call, which a
+     * view that was drawn earlier and is behind does not show. The page
+     * hands in the name its form or its screen was made with, and the call
+     * is made as that account or not at all.
+     */
+    callAs(shown: string | null, service: string, method: string, args?: object): Promise<unknown>;
     /**
      * The addresses the rounds go to, for a link that must be a link (one
      * the visitor may open in another tab). A press goes by the calls
@@ -454,6 +466,36 @@ const enterIfSignedIn = () => {
     document.body.append(frame);
 };
 
+/**
+ * One request of this app's client plugin, made as `expected` and as nobody
+ * else (`account.call`, `account.callAs`).
+ */
+const callAs = async (expected: string | null, service: string, method: string, args?: object): Promise<unknown> => {
+    if (service !== thisApp())
+        throw new Error(`A page calls its own app's client plugin (${thisApp()}), not ${service}'s.`);
+    // The one path the library has for it; asked for only now, so that
+    // a page that never calls loads none of it.
+    const { clientPlugin } = await import("./client-plugin");
+    try {
+        return await clientPlugin().callAs(expected, method, args ?? {});
+    } catch (e) {
+        // Refused for the account's sake: by the supervisor's frame
+        // (the host the page is attached to runs as somebody else), by
+        // the session ending under the call, or by the supervisor when
+        // the transaction was to be signed (the app is no longer
+        // entered as its user). The node is asked who it is now, which
+        // tells the listeners, and the page is given an error it can
+        // show. Anything else is the call's own failure, as it came.
+        const failure = e as { code?: unknown; message?: unknown } | null;
+        const refused = failure?.code === "another-account";
+        const maybe = failure?.code === "session-ended" || /\bnot-signed-in\b/.test(String(failure?.message ?? ""));
+        if (!refused && !maybe) throw e;
+        const now = await ask();
+        if (refused || (now !== undefined && now !== expected)) throw new AccountChangedError(expected, now, e);
+        throw e;
+    }
+};
+
 // ---------------------------------------------------------------------
 
 export const account: Account = {
@@ -513,8 +555,6 @@ export const account: Account = {
             if (answer === null) enterIfSignedIn();
         }),
     call: async (service, method, args) => {
-        if (service !== thisApp())
-            throw new Error(`A page calls its own app's client plugin (${thisApp()}), not ${service}'s.`);
         // WHOM THE PAGE WAS SHOWN, fixed now, before anything is waited
         // for: what this module last reported. (Nothing reported yet: the
         // first answer, which is what the page is about to be shown.)
@@ -525,27 +565,8 @@ export const account: Account = {
             if (answer === undefined) throw new Error("The node did not say who is signed in. Nothing was done.");
             expected = answer;
         }
-        // The one path the library has for it; asked for only now, so that
-        // a page that never calls loads none of it.
-        const { clientPlugin } = await import("./client-plugin");
-        try {
-            return await clientPlugin().callAs(expected, method, args ?? {});
-        } catch (e) {
-            // Refused for the account's sake: by the supervisor's frame
-            // (the host the page is attached to runs as somebody else), by
-            // the session ending under the call, or by the supervisor when
-            // the transaction was to be signed (the app is no longer
-            // entered as its user). The node is asked who it is now, which
-            // tells the listeners, and the page is given an error it can
-            // show. Anything else is the call's own failure, as it came.
-            const failure = e as { code?: unknown; message?: unknown } | null;
-            const refused = failure?.code === "another-account";
-            const maybe = failure?.code === "session-ended" || /\bnot-signed-in\b/.test(String(failure?.message ?? ""));
-            if (!refused && !maybe) throw e;
-            const now = await ask();
-            if (refused || (now !== undefined && now !== expected)) throw new AccountChangedError(expected, now, e);
-            throw e;
-        }
+        return callAs(expected, service, method, args);
     },
+    callAs: (shown, service, method, args) => callAs(shown, service, method, args),
     links,
 };

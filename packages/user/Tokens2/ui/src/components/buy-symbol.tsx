@@ -4,13 +4,15 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { z } from "zod";
 
+import { useAccountChanged } from "@/hooks/use-command";
 import { useToken } from "@/hooks/use-tokens";
 import { useWallet } from "@/hooks/use-wallet";
+import { commands, give } from "@/lib/commands";
 import { formatAmount, fromUnits, toUnits } from "@/lib/decimal";
 import QueryKey from "@/lib/query-keys";
 import { balanceOf, tokenName, tokenOf } from "@/lib/wallet";
 
-import { callPluginFunction, symbol, tokens2 } from "@shared/lib/plugins";
+import { callPluginFunction, symbol } from "@shared/lib/plugins";
 import { SYMBOL_PAYMENT } from "@shared/lib/plugins/symbol";
 import { Button } from "@shared/shadcn/ui/button";
 import { Input } from "@shared/shadcn/ui/input";
@@ -46,7 +48,8 @@ export const BuySymbol = ({
     token: TokenInfo;
     onDone: () => void;
 }) => {
-    const { wallet } = useWallet();
+    const { user, wallet } = useWallet();
+    const accountChanged = useAccountChanged();
     const queryClient = useQueryClient();
     const [text, setText] = useState("");
     const name = text.trim().toLowerCase();
@@ -105,7 +108,9 @@ export const BuySymbol = ({
             let paid = false;
             const run = async () => {
                 if (need > 0n) {
-                    await callPluginFunction(tokens2.transfer.deposit, [
+                    // The payment is the wallet's own command, made as
+                    // the account this page shows or not at all.
+                    await give(user, commands.deposit, [
                         netId,
                         SELLER,
                         SYMBOL_PAYMENT,
@@ -140,7 +145,8 @@ export const BuySymbol = ({
             });
             onDone();
         },
-        onError: () => {
+        onError: (error) => {
+            if (accountChanged(error)) return;
             void queryClient.invalidateQueries({
                 queryKey: QueryKey.symbolQuote(name),
             });

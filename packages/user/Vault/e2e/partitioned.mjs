@@ -94,7 +94,15 @@ const storagePerTopLevelPage = () => {
     const L = window.LockManager?.prototype;
     if (L) {
         const { request } = L;
-        L.request = function (name, ...rest) { return request.call(this, mark + name, ...rest); };
+        // Not the lock a supervisor frame holds for its host of client plugins to see that the frame
+        // lives (Supervisor host/frame.ts `shared`): the host is a shared worker, which this script
+        // does not reach, and it asks for that lock by the name the frame told it. Kept apart here
+        // and not there, the host is granted it at once, takes the frame for gone, and signs nothing
+        // for its pages ("the page that asked for this is gone"). The name is a random one of the
+        // frame's own, so nothing is shared by leaving it as it is; in Safari the worker and the
+        // lock are in the same partition.
+        const whole = (name) => typeof name === "string" && name.startsWith("psibase-client-host-frame:");
+        L.request = function (name, ...rest) { return request.call(this, whole(name) ? name : mark + name, ...rest); };
     }
 };
 

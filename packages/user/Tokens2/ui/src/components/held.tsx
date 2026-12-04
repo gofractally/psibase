@@ -2,11 +2,12 @@ import type { Held, Wallet } from "@/lib/schemas";
 
 import { Link } from "react-router-dom";
 
+import { useCommand } from "@/hooks/use-command";
+import { commands } from "@/lib/commands";
 import { formatAmount, isZero } from "@/lib/decimal";
 import { FIRST_CUSTODIAN_KIND, custodyLink } from "@/lib/request-link";
 import { tokenName } from "@/lib/wallet";
 
-import { tokens2, usePluginFunctionMutation } from "@shared/lib/plugins";
 import { Button } from "@shared/shadcn/ui/button";
 
 // What somebody else holds for the user: a deposit at an exchange, fuel
@@ -36,7 +37,7 @@ export const HeldForYou = ({
     wallet: Wallet;
     tokenId?: number;
 }) => {
-    const withdraw = usePluginFunctionMutation(tokens2.transfer.withdraw, {
+    const withdraw = useCommand(commands.withdraw, {
         toast: {
             loading: "Withdrawing",
             success: "It is in your balance",

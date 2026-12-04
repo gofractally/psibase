@@ -5,8 +5,10 @@ import { MemoField, memoTooLong } from "@/components/memo-field";
 import { FormScreen } from "@/components/screen";
 import { TokenSelect } from "@/components/token-select";
 
+import { useCommand } from "@/hooks/use-command";
 import { useFoundToken } from "@/hooks/use-tokens";
 import { useWallet } from "@/hooks/use-wallet";
+import { commands } from "@/lib/commands";
 import {
     formatAmount,
     isZero,
@@ -17,7 +19,6 @@ import {
 import { parseRequest } from "@/lib/request-link";
 import { ACCOUNT_PATTERN, spendable, tokenName, tokenOf } from "@/lib/wallet";
 
-import { tokens2, usePluginFunctionMutation } from "@shared/lib/plugins";
 import { Alert, AlertDescription, AlertTitle } from "@shared/shadcn/ui/alert";
 import { Button } from "@shared/shadcn/ui/button";
 import { Input } from "@shared/shadcn/ui/input";
@@ -62,7 +63,7 @@ export const Send = () => {
     const [memo, setMemo] = useState(request.memo ?? "");
     const [requireAck, setRequireAck] = useState(false);
 
-    const send = usePluginFunctionMutation(tokens2.transfer.send, {
+    const send = useCommand(commands.send, {
         toast: {
             loading: "Sending",
             success: "Sent",

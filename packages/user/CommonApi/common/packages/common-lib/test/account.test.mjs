@@ -599,3 +599,29 @@ test("a call refused for the account's sake is an error the page can show; any o
     assert.equal(await p.account.call("tokens2", "credit", {}).catch((e) => e), no);
     assert.equal(p.fetched.length, 1);
 });
+
+test("a view that names the account it was drawn for is called as that one, whatever the module has learnt since", async () => {
+    // The form was opened as alice. The module has since been told bob (the
+    // page asked the node again): `call` would go out as bob, the account
+    // the form does not show; `callAs` goes out as alice, and is refused.
+    const p = await page({ whoami: [{ account: "alice" }, { account: "bob" }] });
+    await p.account.ready;
+    await p.account.refresh();
+    assert.equal(p.account.current, "bob");
+    const calls = plugin(async (as) => {
+        if (as !== "bob") throw hostError("another-account", `this app is entered as bob, not as ${as}: nothing was done`);
+        return "done";
+    });
+    const error = await p.account.callAs("alice", "tokens2", "send", { to: "carol", amount: "1" }).catch((e) => e);
+    assert.deepEqual(calls, [["alice", "send", { to: "carol", amount: "1" }]]);
+    assert.equal(error.name, "AccountChangedError");
+    assert.equal(error.expected, "alice");
+    assert.equal(error.message, "You are now signed in as bob. Nothing was done.");
+
+    // As the account the app is entered as, it is made; and as nobody for a view drawn for nobody.
+    assert.equal(await p.account.callAs("bob", "tokens2", "send", {}), "done");
+    plugin((as) => as);
+    assert.equal(await p.account.callAs(null, "tokens2", "summary"), null);
+    // Its own app's plugin only, as `call`.
+    await assert.rejects(p.account.callAs("bob", "tokens", "credit", {}), /its own app's client plugin \(tokens2\)/);
+});

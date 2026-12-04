@@ -120,6 +120,7 @@ const FLOWS = [
     { id: "d4-switch-listed", start: "d", state: 4, choice: "another account, from the menu's own list", end: "the wallet, as that account", max: 4, why: ["S L R A", "S L R A: the request came with the visitor from the wallet's page, and the wallet's pages hold that account's keys from when it was entered before (they stay when another account is entered), so nothing is fetched and nothing asked"], passkey: 0, presses: 0, asked: 0 },
     { id: "d4-switch-back", start: "d", state: 4, choice: "back again: \"Continue as\" the other account on the sign-in page", end: "the wallet, as the other account", max: 4, why: ["S L R A", "S L R A: as d4-switch-listed"], passkey: 0, presses: 1, asked: 0 },
     { id: "x4-stale-tab-call", start: "x", state: 4, choice: "the tab left open calls the app's plugin as the account it was shown (`account.call`)", end: "refused, and nothing done: the tab is told who is signed in now", max: 0, why: "no load: the call is refused where it is made, by the supervisor's frame", passkey: 0, presses: 0, asked: 0 },
+    { id: "x4-stale-tab-send", start: "x", state: 4, choice: "the tab left open, showing the first account and a transfer filled in, presses Send", end: "nothing is sent by either account; the tab says who is signed in now and shows the wallet as that account", max: 0, why: "no load: the wallet's page is refused the transfer and draws itself again as the account it is now", passkey: 0, presses: 0, asked: 0 },
     { id: "d4-create-another", start: "d", state: 4, choice: "\"Create another account from one of yours\"", end: "the wallet, as the further account", max: [8, 9], why: ["S S K S S L R A (the name; its passkey; which account creates it)", "S S K S S G S R A: the request came with the visitor from the wallet's page, so only the vault's page is left before R A"], passkey: 1, presses: 3, asked: 0 },
     { id: "m4-accounts-and-keys", start: "m", state: 4, choice: "\"Return to\" the app", end: "the wallet, as before", max: 2, why: "S A", passkey: 0, presses: 1, asked: 0 },
     { id: "f3-open-deep", start: "f", state: 3, choice: "none", end: "the page that was asked for, as the account", max: 5, why: "E S L R A (as Safari too: the wallet's pages hold the account's keys, and the vault's page is not visited)", passkey: 0, presses: 0, asked: 0 },
@@ -943,7 +944,10 @@ await flow("x4-stale-tab-call", async (r) => {
         const got = await stale.evaluate(async () => {
             const before = window.lib.account.current;
             try {
-                const value = await window.lib.account.call("tokens2", "session_info", {});
+                // A command, which ends in a transaction: where the tab's frame has not heard of the
+                // switch (as Safari) it is the signing that refuses it. (What it asks for is what a
+                // new account has already: the network's token, accepted. Nothing would change.)
+                const value = await window.lib.account.call("tokens2", "set_token_state", { token: 1, state: "accept" });
                 return { before, made: true, value: JSON.stringify(value).slice(0, 80) };
             } catch (e) {
                 return { before, name: e.name, code: e.code ?? e.cause?.code, why: e.cause?.message, expected: e.expected, current: e.current, message: e.message, now: window.lib.account.current, told: window.told };
@@ -964,6 +968,92 @@ await flow("x4-stale-tab-call", async (r) => {
         r.end = r.fails.length ? "FAIL" : "ok";
     } finally {
         await stale.close().catch(() => undefined);
+    }
+});
+
+// THE SAME, AS A PERSON MEETS IT (gofractally/psibase#2390): the wallet's own Send page is open in
+// a second tab as one account, with a transfer filled in; the first tab switches the wallet to the
+// other account; Send is then pressed in the second tab. Nothing may be sent, by either account,
+// and the tab has to say who is signed in now. The wallet's pages load again by themselves when
+// another tab says it shows another account (shared-ui `useOneAccountInEveryTab`); that word is
+// kept from the second tab here, because the case is the tab that is BEHIND: one the word has not
+// reached yet, or never does.
+await flow("x4-stale-tab-send", async (r) => {
+    const p = await pairMember("two");
+    r.p = p;
+    const stale = await p.context.newPage();
+    const reader = await p.context.newPage();
+    /** The wallet's balances of whoever it is entered as now, read by a view of its client plugin in a tab of its own. */
+    const balances = async () => {
+        await reader.goto(`${WALLET}/approve.html`);
+        return reader.evaluate(async () => {
+            const lib = await import("/common/common-lib.js");
+            const page = await lib.clientPlugin().call("balances", { page: { first: 50, after: null, last: null, before: null } });
+            // (Whose they are is the plugin's own word, from the same start of it.)
+            return JSON.stringify({ user: (await lib.clientPlugin().call("summary")).user, lines: page.edges.map((e) => [e.node.token.id, e.node.amount]).sort() });
+        });
+    };
+    const switchTo = async (to) => {
+        await p.page.goto(await reader.evaluate(async (name) => (await import("/common/common-lib.js")).account.links.switchTo(name, "/"), to));
+        await arrived(p, wallet);
+        const at = await showsAccount(p, to);
+        if (at.who !== to) throw new Error(`the first tab did not switch to ${to}: it shows ${at.says}`);
+    };
+    try {
+        await stale.addInitScript(() => {
+            if (window.top !== window) return;
+            window.addEventListener("storage", (event) => event.key === "psibase.account-shown.v1" && event.stopImmediatePropagation(), true);
+        });
+        const shown = await sessionAt(p, wallet);
+        if (shown !== p.name && shown !== p.second) throw new Error(`the wallet is ${shown}'s, which is neither of its two accounts`);
+        const other = shown === p.name ? p.second : p.name;
+        const s = { ...p, page: stale };
+        await stale.goto(`${WALLET}/send`);
+        await stale.waitForSelector("#send-to", { timeout: T });
+        const first = await showsAccount(s, shown);
+        if (first.who !== shown) throw new Error(`the second tab shows ${first.says}, not ${shown}`);
+        // To an account that is neither of the two: a transfer to oneself would be refused for that alone.
+        await stale.fill("#send-to", "prod");
+        await stale.fill("#send-amount", "1");
+        await stale.waitForSelector('form button[type="submit"]:not([disabled])', { timeout: T });
+        const mineBefore = await balances();
+        await switchTo(other);
+        const theirsBefore = await balances();
+        const still = { to: await stale.inputValue("#send-to").catch(() => undefined), who: (await where(s)).who };
+        if (still.to !== "prod" || still.who !== shown) throw new Error(`the second tab did not stay behind: it shows ${still.who || "nobody"}, and its form holds "${still.to ?? "nothing"}"`);
+        await stale.click('form button[type="submit"]');
+        // What the page says of it: where a transfer's result shows (the notice), or the token's own screen if it was sent.
+        const said = await stale
+            .waitForFunction(
+                () => {
+                    if (location.pathname.startsWith("/token/")) return "SENT: the page went on to the token's screen";
+                    const notice = [...document.querySelectorAll("[data-sonner-toast]")].map((t) => t.innerText.replace(/\s+/g, " ").trim()).find((t) => /Could not send|Sent|Nothing was done/.test(t));
+                    return notice || false;
+                },
+                null,
+                { timeout: 60000 },
+            )
+            .then((h) => h.jsonValue(), () => "nothing in a minute");
+        await stale.waitForTimeout(3000);
+        const theirsAfter = await balances();
+        const after = await showsAccount(s, other, 15000);
+        await switchTo(shown);
+        const mineAfter = await balances();
+        r.loads = 0;
+        r.passkey = 0;
+        r.presses = 0;
+        r.route = `second tab shown ${shown === p.name ? "the first account" : "the second"}, Send pressed after the switch; it says: "${said}"; it then shows ${after.says}`;
+        expect(r, JSON.parse(mineBefore).user === shown && JSON.parse(mineAfter).user === shown && JSON.parse(theirsBefore).user === other && JSON.parse(theirsAfter).user === other, `the balances were not read as the accounts meant: ${mineBefore} ${theirsBefore} ${theirsAfter} ${mineAfter}`);
+        expect(r, theirsAfter === theirsBefore, `${other} (signed in now) sent something: its balances went from ${theirsBefore} to ${theirsAfter}`);
+        expect(r, mineAfter === mineBefore, `${shown} (shown on the tab) sent something: its balances went from ${mineBefore} to ${mineAfter}`);
+        expect(r, said.includes(`You are now signed in as ${other}. Nothing was done.`), `the tab says "${said}", not that it is now signed in as ${other}`);
+        expect(r, after.kind === "app" && after.who === other, `after the refusal the tab shows ${after.says}, not the wallet as ${other}`);
+        r.end = r.fails.length ? "FAIL" : "ok";
+    } finally {
+        await stale.close().catch(() => undefined);
+        await reader.close().catch(() => undefined);
+        // The visitor's own tab is the one in front again (a passkey is only made in a tab that is).
+        await p.page.bringToFront().catch(() => undefined);
     }
 });
 
