@@ -263,3 +263,104 @@ fn with_local_services_the_http_options_are_acted_on() {
         }
     );
 }
+
+/// What an embedding program may ask of the node (`run::Embedding`: no
+/// verification of the proofs in received blocks, transactions handed to
+/// the program) is out of `psinode`'s reach and is refused to a node that
+/// may sign.
+#[test]
+fn psinode_cannot_be_made_to_skip_proofs_or_hand_its_transactions_away() {
+    use psinode::run::{Embedding, Forwarder};
+    // What `run` (the entry of `psinode`'s main) runs with.
+    let default = Embedding::default();
+    assert!(default.is_default());
+    assert!(!default.trust_producers_for_transaction_proofs);
+    assert!(default.forward_to_producers.is_none());
+
+    // `psinode`'s main calls `run` and names neither `run_embedded` nor
+    // `Embedding`; and neither is in `Settings`, which is all that options,
+    // the config file and the admin routes reach.
+    let main = include_str!("../src/main.rs");
+    assert!(main.contains("psinode::run::run("), "psinode's main calls run");
+    assert!(!main.contains("run_embedded") && !main.contains("Embedding"));
+    let settings_source = include_str!("../src/settings.rs");
+    for word in ["verify_transaction_proofs", "trust_producers", "forward_to_producers", "Forwarder", "Embedding"] {
+        assert!(!settings_source.contains(word), "{word} is not a setting");
+    }
+    // No option of the node has a name for either.
+    let help = format!("{}{}", options::help_text(), options::rust_only_help()).to_lowercase();
+    for word in ["proof-verif", "skip-proof", "trust-producer", "light", "forward-to"] {
+        assert!(!help.contains(word), "an option named like {word}");
+    }
+
+    // In the whole node workspace, one place gives the verification up
+    // (`SystemContext::trust_producers_for_transaction_proofs`), and that
+    // is `run_embedded`; the field itself is not public.
+    fn sources(dir: &std::path::Path, found: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            if path.is_dir() {
+                if name != "target" && name != "tests" {
+                    sources(&path, found);
+                }
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                found.push(path);
+            }
+        }
+    }
+    let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
+    let mut files = Vec::new();
+    sources(&workspace, &mut files);
+    assert!(files.len() > 50, "the node workspace's sources were read ({})", files.len());
+    let call = [".trust_producers_for_transaction_proofs", "()"].concat();
+    let field = [".verify_transaction_proofs", ".set("].concat();
+    let mut callers = Vec::new();
+    for file in &files {
+        let text = std::fs::read_to_string(file).unwrap();
+        // The setter is the one place the field is written.
+        let writes = text.matches(&field).count();
+        let allowed = usize::from(file.ends_with("psinode-native/src/system_context.rs"));
+        assert_eq!(writes, allowed, "{} writes the field", file.display());
+        if text.contains(&call) {
+            callers.push(file.strip_prefix(&workspace).unwrap().to_path_buf());
+        }
+    }
+    assert_eq!(callers, [PathBuf::from("psinode/src/run.rs")]);
+    let run_source = include_str!("../src/run.rs");
+    assert_eq!(run_source.matches(&call).count(), 1, "once, in run_embedded");
+    let embedded = &run_source[run_source.find("pub fn run_embedded(").unwrap()..];
+    assert!(embedded.contains(&call));
+    let system_context = std::fs::read_to_string(workspace.join("psinode-native/src/system_context.rs")).unwrap();
+    assert!(system_context.contains("\n    verify_transaction_proofs: Cell<bool>,"), "the field is private");
+
+    let light = Embedding { trust_producers_for_transaction_proofs: true, forward_to_producers: None };
+    let forwarding = Embedding {
+        trust_producers_for_transaction_proofs: false,
+        forward_to_producers: Some(Forwarder(std::sync::Arc::new(|_| {}))),
+    };
+    // A node that follows: both may be asked for.
+    let scratch = Scratch::new("embedding");
+    let (options, startup) = read(&scratch, &["db"]);
+    let settings = Settings::new(&options, &startup, None).unwrap();
+    assert!(light.check(&options, &settings).is_ok());
+    assert!(forwarding.check(&options, &settings).is_ok());
+    // A node with a producer's name: neither, and `run_embedded` says so
+    // before it opens anything.
+    let (options, startup) = read(&scratch, &["db", "--producer", "prod"]);
+    let settings = Settings::new(&options, &startup, None).unwrap();
+    assert!(default.check(&options, &settings).is_ok());
+    for embedding in [&light, &forwarding] {
+        assert!(embedding.check(&options, &settings).is_err());
+        let refused = psinode::run::run_embedded(
+            &options,
+            &startup,
+            &settings,
+            &scratch.0.join("no-template"),
+            Vec::new(),
+            embedding.clone(),
+        );
+        assert!(refused.is_err_and(|e| e.contains("cannot be run as an embedded follower")));
+        assert!(!scratch.0.join("db").join("state").exists(), "nothing was opened");
+    }
+}

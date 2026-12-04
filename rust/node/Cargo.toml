@@ -22,6 +22,7 @@ members = [
     "psinode-prover",
     "psinode-replay",
     "psinode-storage",
+    "psibrowser",
     "psitest",
     "psizam",
 ]
