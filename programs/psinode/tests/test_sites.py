@@ -3,6 +3,7 @@
 from predicates import *
 from test_psibase import TestPackage, make_package_repository
 import testutil
+from services import Transact
 import json
 import tempfile
 import unittest
