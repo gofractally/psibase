@@ -3,7 +3,7 @@
 // for the app and account it names, for a short while.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { noteSent, takeSent } from "./switch-sent";
+import { noteSent, noteTakeover, takeSent, takeTakeover } from "./switch-sent";
 
 describe("a visit the switching page sent on to the sign-in page", () => {
     beforeEach(() => window.sessionStorage.clear());
@@ -55,5 +55,42 @@ describe("the note that this page sends itself to log an account in again", () =
         noteRelogin("tokens", "alice-name");
         expect(takeRelogin("exchange", "alice-name")).toBe(false);
         expect(takeRelogin("tokens", "alice-name")).toBe(false);
+    });
+});
+
+describe("the sign-in page sending itself to get a named account back", () => {
+    beforeEach(() => window.sessionStorage.clear());
+
+    it("is nothing where the page left nothing: an address alone names nobody", () => {
+        expect(takeTakeover("tokens2", "recover", "bob")).toBe(false);
+    });
+
+    it("stands once, for the app, the intent and the account it names", () => {
+        noteTakeover("tokens2", "recover", "bob");
+        expect(takeTakeover("tokens2", "recover", "bob")).toBe(true);
+        expect(takeTakeover("tokens2", "recover", "bob")).toBe(false);
+        for (const [app, intent, account] of [["btcwallet", "recover", "bob"], ["tokens2", "import", "bob"], ["tokens2", "recover", "carol"]]) {
+            noteTakeover("tokens2", "recover", "bob");
+            expect(takeTakeover(app, intent, account)).toBe(false);
+            // (Gone once looked at, whatever it was looked at for.)
+            expect(takeTakeover("tokens2", "recover", "bob")).toBe(false);
+        }
+    });
+
+    it("lasts half a minute, or half an hour where the provider's page comes between", () => {
+        vi.useFakeTimers();
+        try {
+            noteTakeover("tokens2", "recover", "bob");
+            vi.advanceTimersByTime(31_000);
+            expect(takeTakeover("tokens2", "recover", "bob")).toBe(false);
+            noteTakeover("tokens2", "recover", "bob", true);
+            vi.advanceTimersByTime(29 * 60 * 1000);
+            expect(takeTakeover("tokens2", "recover", "bob")).toBe(true);
+            noteTakeover("tokens2", "recover", "bob", true);
+            vi.advanceTimersByTime(31 * 60 * 1000);
+            expect(takeTakeover("tokens2", "recover", "bob")).toBe(false);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });

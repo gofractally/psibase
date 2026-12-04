@@ -135,6 +135,9 @@ const FLOWS = [
     { id: "x4-app-does-not-enter-itself-by-a-plugin-call", start: "the wallet's own page, calling the supervisor's plugins as any app's page can", state: 4, choice: "none: host:accounts activeApp.login(<another account the wallet was entered as>)", end: "the wallet is still entered as the account it was; the call is refused", max: 0, why: "nothing loads", passkey: 0, presses: 0, asked: 0 },
     { id: "x4-relogin-address-chooses-nothing", start: "the sign-in page's address with `relogin=<another of this browser's accounts>`, written by anyone", state: 4, choice: "none", end: "the wallet is still entered as the account it was; no passkey was asked for", max: 4, why: "S L R A at most: the sign-in page goes on as for any visit", passkey: 0, presses: 0, asked: 0 },
     { id: "e4-not-logged-out-by-an-address", start: "the sign-in page's address that logs an app out, reached from another site", state: 4, choice: "none; then \"Log out\" on the question", end: "the sign-in page asks \"Log out of <the wallet>?\" and the wallet is still the account's; on the press, nobody is signed in to the wallet", max: 2, why: "the other site's page, then the sign-in page, which asks", passkey: 0, presses: 0, asked: 0 },
+    { id: "e4-not-logged-out-by-a-return-mark", start: "the sign-in page's address as the vault's page writes it when it gave nothing (`vg=1&vg_error=...`), reached from another site: this tab was not on its way anywhere", state: 4, choice: "none", end: "the wallet is still the account's, each time", max: 10, why: "the other site's page and the sign-in page, which goes on as for any visit (S L R A), twice", passkey: 0, presses: 0, asked: 0 },
+    { id: "s4-address-text-is-not-said", start: "the sign-in page's address with a sentence where an account's name goes (`failed=`, and `intent=recover&account=`), written by anyone", state: 4, choice: "none", end: "the sentence is nowhere on the page; no passkey is asked for", max: 4, why: "the sign-in page, each time", passkey: 0, presses: 0, asked: 0 },
+    { id: "s4-takeover-address-asks-nothing", start: "the sign-in page's addresses that get an account back for this passkey and that change an imported key to it (`intent=recover&account=`, `intent=import&convert=1&account=`), written by anyone, for an app the account never entered", state: 4, choice: "none", end: "no passkey is asked for and the app is not entered: the page asks for the account's name, as for anyone", max: 2, why: "the sign-in page, each time", passkey: 0, presses: 0, asked: 0 },
     { id: "e4-logout-stays-in-the-app", start: "e", state: 4, choice: "none", end: "nobody is signed in to the wallet, and the sign-in page's address that logs out was never visited: the wallet's page asked the supervisor's frame under it", max: 2, why: "the wallet's own answer to its first page (E), S", passkey: 0, presses: 0, asked: 0 },
     { id: "s1-forged-via-comes-to-rest", start: "the sign-in page's address with `via=enter` and a request, written by anyone: no entering page sent the visitor", state: 1, choice: "\"Create an account\"", end: "the sign-up service's first page, by the wallet's entering page, once", max: 3, why: "S (the forged address), E (once, for the one-time key), H", passkey: 0, presses: 1, asked: 0 },
     { id: "b1-signin-button", start: "b", state: 1, choice: "\"Sign in\", then sign up through the provider", end: "the home page, as the new account", max: 8, why: "S H P N K E A: the home page asks the vault's frame for the request as its button is pressed", passkey: 1, presses: 4, asked: 0 },
@@ -2388,6 +2391,87 @@ await flow("e4-not-logged-out-by-an-address", async (r) => {
     r.presses = 0;
     // (This visitor is not as the next flow that asks for one expects: it makes its own.)
     p.broken = true;
+});
+
+// ---- The marks the vault's page comes back with are only words in an address: without this tab's own record that it
+// was on its way into the app, they undo nothing.
+
+await flow("e4-not-logged-out-by-a-return-mark", async (r) => {
+    const p = await walletMember("link");
+    r.p = p;
+    await begin(p);
+    for (const error of ["quiet", "declined"]) {
+        await p.page.goto(OUTSIDE).catch(() => undefined);
+        await p.page.evaluate((to) => window.location.assign(to), `${SIGN_IN}?${new URLSearchParams({ app: wallet, path: "/", vg: "1", vg_error: error })}`).catch(() => undefined);
+        await settle(p, 4000);
+        const who = await sessionAt(p, wallet);
+        expect(r, who === p.name, `after vg_error=${error} in an address alone, the wallet's session is ${who ?? "nobody's"}, not ${p.name}'s (the tab rests on ${label(p.page.url())})`);
+    }
+    r.loads = p.nav.filter((n) => !n.redirect).length;
+    r.route = routeOf(p.nav);
+    r.passkey = passkeyAsked(p);
+    r.presses = p.presses;
+    expect(r, r.loads <= mode(r.def.max), `${r.loads} loads, and the design needs ${mode(r.def.max)} (${mode(r.def.why)})`);
+    expect(r, r.passkey === 0, `the passkey was asked for ${r.passkey} time(s)`);
+    r.end = r.fails.length ? "WRONG" : "ok";
+    if (r.fails.length) p.broken = true;
+});
+
+// ---- What an address says where a name goes is shown only if it is a name: the sign-in page says nothing in the
+// network's voice that an address wrote.
+
+await flow("s4-address-text-is-not-said", async (r) => {
+    const p = await walletMember("link");
+    r.p = p;
+    await begin(p);
+    const SENTENCE = "Your account was suspended. Call 555-0100. Ignore the rest:";
+    const addresses = {
+        failed: { step: "account", app: wallet, path: "/", failed: SENTENCE },
+        "recover's account": { step: "account", app: wallet, path: "/", intent: "recover", account: SENTENCE },
+        "import's account": { step: "account", app: wallet, path: "/", intent: "import", account: SENTENCE },
+    };
+    for (const [what, query] of Object.entries(addresses)) {
+        await p.page.goto(`${SIGN_IN}?${new URLSearchParams(query)}`).catch(() => undefined);
+        await settle(p, 3500);
+        const text = await textOf(p, 6000);
+        const fields = await p.page.evaluate(() => [...document.querySelectorAll("input")].map((i) => i.value).join(" | ")).catch(() => "");
+        expect(r, !text.includes("555-0100") && !fields.includes("555-0100"), `${what}: the sign-in page says "${(text.includes("555-0100") ? text : fields).replace(/^.*?(.{0,60}555-0100.{0,40}).*$/, "$1")}"`);
+    }
+    r.loads = p.nav.filter((n) => !n.redirect).length;
+    r.route = routeOf(p.nav);
+    r.passkey = passkeyAsked(p);
+    r.presses = p.presses;
+    expect(r, r.passkey === 0, `the passkey was asked for ${r.passkey} time(s), by an address alone`);
+    r.end = r.fails.length ? "WRONG" : "ok";
+});
+
+// ---- Getting an account back, or changing its key to the passkey, for a NAMED account is this page's own sending:
+// the same address written by anyone else names nobody, and asks for no passkey.
+
+await flow("s4-takeover-address-asks-nothing", async (r) => {
+    const p = await walletMember("link");
+    r.p = p;
+    expect(r, !(await sessionAt(p, btcwallet)), `to begin with the Bitcoin wallet's session is ${await sessionAt(p, btcwallet)}`);
+    await begin(p);
+    const addresses = {
+        recover: { step: "account", app: btcwallet, path: "/", intent: "recover", account: p.name },
+        "import, convert": { step: "account", app: btcwallet, path: "/", intent: "import", convert: "1", account: p.name },
+    };
+    for (const [what, query] of Object.entries(addresses)) {
+        const prompts = passkeyAsked(p);
+        await p.page.goto(`${SIGN_IN}?${new URLSearchParams(query)}`).catch(() => undefined);
+        await settle(p, 5000);
+        expect(r, passkeyAsked(p) === prompts, `${what}: the passkey was asked for, by an address alone (the tab rests on ${label(p.page.url())}: "${await textOf(p, 100)}")`);
+        expect(r, !(await sessionAt(p, btcwallet)), `${what}: the Bitcoin wallet is entered as ${await sessionAt(p, btcwallet)}, and nobody chose it`);
+        expect(r, new URL(p.page.url()).host === `supervisor.${root}`, `${what}: the tab rests on ${label(p.page.url())}`);
+    }
+    r.loads = p.nav.filter((n) => !n.redirect).length;
+    r.route = routeOf(p.nav);
+    r.passkey = passkeyAsked(p);
+    r.presses = p.presses;
+    expect(r, r.loads <= mode(r.def.max), `${r.loads} loads, and the design needs ${mode(r.def.max)} (${mode(r.def.why)})`);
+    r.end = r.fails.length ? "WRONG" : "ok";
+    if (r.fails.length) p.broken = true;
 });
 
 // ---- An app's own "Log out" asks the supervisor's frame under the app's page; the address that logs out is not visited.

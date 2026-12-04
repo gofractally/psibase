@@ -12,7 +12,7 @@
 //     in with its key file.
 //
 // A new account's active key then goes into the supervisor's key store.
-import { noteRelogin } from "./switch-sent";
+import { noteRelogin, noteTakeover } from "./switch-sent";
 import { enterParams } from "./enter";
 import { takeSent } from "./switch-sent";
 import { tellVaultChosen } from "./passkey";
@@ -80,7 +80,9 @@ export const runAccountStep = async (ctx: PageContext) => {
     const transact = net.siblingOrigin("transact");
     const params = new URLSearchParams(window.location.search);
     const intent = (params.get("intent") ?? "") as Intent;
-    const subject = params.get("account") ?? "";
+    // (Only a name: what an address says here is shown on the page and put in its form, in the network's voice.)
+    const named = params.get("account") ?? "";
+    const subject = ANY_NAME_RULE.test(named) ? named : "";
     const api = async <T>(path: string, body?: unknown): Promise<T> => {
         const res = await fetch(signup + path, {
             method: body === undefined ? "GET" : "POST",
@@ -413,6 +415,8 @@ export const runAccountStep = async (ctx: PageContext) => {
             ).join("");
             window.sessionStorage.setItem(SECRET_KEY, secret);
             const recovering = purpose.account !== undefined;
+            // (This page's word that the address it comes back to names the account itself: switch-sent.ts.)
+            if (recovering) noteTakeover(ctx.app, "recover", purpose.account!, true);
             const reply = await api<{
                 url: string;
                 recovery?: { account: string } | null;
@@ -931,13 +935,17 @@ export const runAccountStep = async (ctx: PageContext) => {
         } else {
             await refresh();
         }
-        const failed = params.get("failed");
-        if (failed) {
+        const failedAs = params.get("failed");
+        // (Only a name, and one this browser lists: the page says of it, in the network's voice, what became of it.)
+        const failed = failedAs && ANY_NAME_RULE.test(failedAs) && loadDevice().accounts.some((a) => a.name === failedAs) ? failedAs : null;
+        if (failedAs) {
             // Said once: a reload or a later sign-in on this address must
             // not repeat it.
             const kept = new URLSearchParams(window.location.search);
             kept.delete("failed");
             window.history.replaceState(null, "", `${window.location.pathname}?${kept}`);
+        }
+        if (failed) {
             // Say what is actually wrong: the account may not exist here at
             // all (the network was started afresh), which is not the same as
             // paused or frozen.

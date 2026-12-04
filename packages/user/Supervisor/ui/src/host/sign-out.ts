@@ -79,6 +79,11 @@ export const browserDoors = (logout: (origin: string) => Promise<void>, note: (a
  */
 export const endSession = async (origin: string, supervisor: { hostSignOut(origin: string): Promise<void> }): Promise<void> => {
     await supervisor.hostSignOut(origin);
+    await dropHostSession(origin);
+};
+
+/** The app host at `origin` is told to drop its session cookie. Rejects if it kept it. */
+export const dropHostSession = async (origin: string): Promise<void> => {
     const cleared = await fetch(`${origin}/common/set-host-cookie`, {
         method: "POST",
         credentials: "include",
