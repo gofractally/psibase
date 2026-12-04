@@ -908,8 +908,15 @@ impl Chain {
         user: AccountNumber,
         service: AccountNumber,
     ) -> Result<String, anyhow::Error> {
-        let expiration =
-            TimePointSec::from_chrono_floor(Utc::now()).unwrap() + Seconds::from_ticks(10);
+        // A signed login counts once (transact's /login refuses one it has
+        // seen: "Login already used"), and two made for the same account
+        // and service in the same second would be the same bytes. Each
+        // gets its own expiration, within the ten minutes a login may
+        // lie ahead.
+        static LOGINS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = LOGINS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 500;
+        let expiration = TimePointSec::from_chrono_floor(Utc::now()).unwrap()
+            + Seconds::from_ticks(10 + n as i64);
 
         let tapos = Tapos {
             expiration,
