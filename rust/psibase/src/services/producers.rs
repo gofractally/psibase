@@ -26,6 +26,11 @@ mod service {
         pub account: AccountNumber,
         pub endpoint: String,
         pub claim: Claim,
+        /// The key the account signs for a block's finality with, where
+        /// the consensus proves finality by one aggregated signature
+        /// (`regFinality`). Its proof of possession was checked when it
+        /// was registered.
+        pub finality: Option<Claim>,
     }
 
     #[action]
@@ -50,6 +55,27 @@ mod service {
 
     #[action]
     fn unregCand() {
+        unimplemented!();
+    }
+
+    /// Registers the key the sender signs for a block's finality with
+    /// (gofractally/psibase#2399), or, with no key, removes it. The sender
+    /// is a registered candidate; `proof` is the key's proof of possession,
+    /// checked here by the verify service the claim names.
+    /// A key has one holder: a key another account has registered is
+    /// refused. Replacing or removing a key frees the old one.
+    #[action]
+    fn regFinality(finality: Option<Claim>, proof: Vec<u8>) {
+        unimplemented!();
+    }
+
+    /// Chooses how a block's finality is proved: with `service`, by one
+    /// signature that is the sum of the producers'; with none, by one
+    /// signature of each producer. A change of consensus.
+    /// A service is refused for now: no node proves or checks finality in
+    /// that form yet.
+    #[action]
+    fn setFinality(service: Option<AccountNumber>) {
         unimplemented!();
     }
 

@@ -507,12 +507,48 @@ impl ViewChangeMessage {
 pub struct RequestViewMessage {}
 net_message!(RequestViewMessage, 41, |self| "request view".to_string());
 
-/// The content of `SignedBlock::auxConsensusData` under BFT.
+/// One signature for the commits of several producers (C++
+/// `AggregateConfirm`, gofractally/psibase#2399).
+///
+/// `signers` is a bitmap over the producers in ascending order of their
+/// account numbers (the value of the `AccountNumber`, not the text of the
+/// name; they differ for sub-accounts: prod+9 is before prod+10): producer i signed if bit (i % 8) of byte (i / 8) is set, the least
+/// significant bit first. Exactly ceil(n / 8) bytes for n producers, the
+/// bits past the last producer zero.
+///
+/// `signature` is the sum of the signatures the producers named each made,
+/// with their finality keys, of the SHA-256 of
+/// [`aggregate_commit_preimage`]: the same bytes for all of them.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct AggregateConfirm {
+    pub signers: Vec<u8>,
+    pub signature: Vec<u8>,
+}
+
+/// The content of `SignedBlock::auxConsensusData` under BFT: the proof that
+/// a block is irreversible, in one of two forms (C++ `BlockConfirm`). One
+/// signature of each producer that committed: `commits` and `nextCommits`,
+/// the two last members absent (and the bytes those the record had before
+/// they existed). Or one signature in all: `aggregate` and `nextAggregate`,
+/// `commits` empty.
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
 pub struct BlockConfirm {
     pub blockNum: BlockNum,
     pub commits: Vec<ProducerConfirm>,
     pub nextCommits: Option<Vec<ProducerConfirm>>,
+    pub aggregate: Option<AggregateConfirm>,
+    pub nextAggregate: Option<AggregateConfirm>,
+}
+
+/// What every producer signs for a block's finality when the consensus
+/// proves it by one aggregated signature (C++ `AggregateCommitInfo`): 36
+/// bytes, `00 ce a8 'F'` and the block's id. The verify service is handed
+/// the SHA-256 of these bytes.
+pub fn aggregate_commit_preimage(block_id: &Checksum256) -> [u8; 36] {
+    let mut data = [0u8; 36];
+    data[..4].copy_from_slice(&[0x00, 0xce, 0xa8, b'F']);
+    data[4..].copy_from_slice(&block_id[..]);
+    data
 }
 
 // ---------------------------------------------------------------------------

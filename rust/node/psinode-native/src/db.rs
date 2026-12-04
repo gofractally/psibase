@@ -1006,6 +1006,11 @@ impl SharedDatabase {
     pub fn health_reader(&self) -> Option<storage::HealthReader> {
         self.imp.trie.health_reader()
     }
+    /// The store's segment size and compactor thresholds
+    /// (gofractally/psibase#2396, `GET /native/admin/health/info`).
+    pub fn store_sizes(&self) -> Option<storage::StoreSizes> {
+        self.imp.trie.store_sizes()
+    }
     /// The sync level the store was opened with (`database-sync`).
     pub fn sync(&self) -> storage::Durability {
         self.imp.trie.sync()

@@ -8,6 +8,8 @@ suites read, so neither implementation can change a format alone.
 |---|---|---|
 | `peer-messages.json` | `libraries/net/test/test_vectors.cpp` (target `test_vectors`) | `rust/node/psinode-net/tests/golden.rs` |
 | `consensus-record.bin`, `consensus-record.json` | the same file, test case `consensus record: the file the Rust node wrote` | `rust/node/psinode/tests/consensus_record_vector.rs` |
+| `consensus-finality.json` | the same file, test case `consensus vectors: the members that say how finality is proved` | `rust/node/psinode-difftest/tests/consensus_vectors.rs` |
+| `bls.json`, `bls-published.json` | `packages/system/VerifyBls/test/VerifyBls-test.cpp` (the service's wasm, under psitest; `Producers-test.cpp` takes its keys from it) | `rust/node/psinode-difftest/tests/bls_vectors.rs` |
 
 ## The rule
 
@@ -98,6 +100,128 @@ An irreversibility proof: the `BlockConfirm` a later block carries in
 | `commits` | for each entry of the proof, in its order (ascending producer): `producer`, `signature`, the producer's claim as `signer`, and `preimage` and `sha256` of the `CommitMessage{blockId, producer, signer}` rebuilt for it (type byte 39, then its PSSZ) |
 | `nextCommits` | the same for the proof's `nextCommits`, or `null` |
 
+### `bft-proof-aggregate`
+
+An irreversibility proof in its other form (gofractally/psibase#2399): one
+signature, the sum of the producers', and a bitmap of who signed. No node has
+sent one, so the two vectors are `constructed`: for the block of `bft-proof`,
+with the fixed test keys of `rust/node/psinode-net/tests/vectors/bls.rs` (a
+producer's test key is the IETF KeyGen of
+`"psibase finality test key: "` and its name padded with spaces to 32
+characters).
+
+| Member | |
+|---|---|
+| `auxConsensusData` | the PSSZ of the `BlockConfirm` |
+| `header`, `blockNum`, `blockId` | as in `bft-proof` |
+| `preimage` | what every producer signs: `00 ce a8 'F'`, then the id (36 bytes; C++ `AggregateCommitInfo`, Rust `aggregate_commit_preimage`) |
+| `sha256` | of `preimage`: the 32 bytes handed to the verify service as the message |
+| `commits` | the number of entries of the proof's `commits` (the form of one signature each; 0 where the producers prove by one signature) |
+| `aggregate` | `null`, or the proof's `aggregate`: `producers`, `signers`, `signature` |
+| `nextAggregate` | the same for the proof's `nextAggregate` |
+
+`producers` lists the producers the bitmap is over, in ascending order of
+their account numbers. That is the order of the 64-bit VALUE of an
+`AccountNumber` (how `ProducerSet` orders producers, and the order a leader
+is chosen by), not the order of the names as text. For plain names the two orders are the
+same; they differ for sub-accounts (`prod+9` is before `prod+10`), and
+`bft-proof-aggregate-ten` has ten producers with two such (and so two bytes of
+bitmap). For each: `producer`, its finality claim `finality` (`service`
+`verify-bls`, `rawData` the 48-byte key), `signed`, and `signature`, its own
+signature of `sha256` (96 bytes; present whether or not it is in the sum).
+`signers` is the bitmap: producer i is bit (i mod 8) of byte (i div 8), the
+least significant bit first; exactly ceil(n / 8) bytes, the bits past the last
+producer zero. `signature` is the sum of the signatures of the producers
+named.
+
+A reader decodes `auxConsensusData` and encodes it back to the same bytes,
+rebuilds `preimage` and `sha256` from the header, finds the bitmap to be the
+one encoding of the `signed` members, and (the Rust reader, which has the
+curve) verifies every producer's signature and the sum against the keys of
+the producers named. The C++ node's check of the signatures is the
+`verify-bls` service's test, on `bls.json`.
+
+## `consensus-finality.json`
+
+What `Producer::finality` and `Consensus::aggregateFinality` do to the bytes
+and the hashes of a consensus (gofractally/psibase#2399). One array of cases;
+each lists the members of a consensus and pins what they give:
+
+| Member | |
+|---|---|
+| `algorithm` | `bft` or `cft` |
+| `producers` | `name`, `auth` and `finality` (a claim, or `null`) |
+| `services` | `codeNum`, `codeHash`, `vmType`, `vmVersion` |
+| `aggregateFinality` | an account, or `null` |
+| `pending` | `null`, or the block number of a pending change to the same consensus |
+| `hasMembers` | whether any producer has `finality` or the consensus has `aggregateFinality` |
+| `consensus` | the PSSZ of the `Consensus` (the `wasmConfig` is the default one) |
+| `jointConsensus` | the PSSZ of `JointConsensus{current, next}` |
+| `consensusState` | its SHA-256: what a header's `consensusState` holds |
+| `header` | a header that starts the consensus: its `previous`, `blockNum`, `producer`, `term`, `commitNum` (every other member default, `consensusState` as above, `newConsensus` the consensus), `packed` its PSSZ, and `blockId` |
+
+A reader builds each consensus from the members, and finds the bytes, the
+state and the id. For a case without the two members it also builds the same
+consensus with the declarations as they were before the members existed
+(each test keeps a copy) and finds the same bytes and the same state: a chain
+that does not use them has the hashes it had.
+
+```sh
+cd rust/node
+PSIBASE_WRITE_CONSENSUS_VECTORS=1 cargo test --offline --locked --release -p psinode-difftest --test consensus_vectors
+cargo test --offline --locked --release -p psinode-difftest --test consensus_vectors
+```
+
+## `bls.json`
+
+The `verify-bls` service (BLS signatures on BLS12-381, public keys in G1;
+`packages/system/VerifyBls`): keys, messages, signatures, and what the service
+must answer. Everything is made from fixed values by the Rust test, with the
+Rust interface of blst (the library the service links, at the same version).
+
+| Member | |
+|---|---|
+| `scheme`, `signatureTag`, `possessionTag` | the IETF ciphersuite and its two domain separation tags |
+| `keys` | the test keys `a` to `e`: `secret` (32 bytes, big-endian), `public` (48 bytes), and `possessions`: for each of the accounts the tests register keys under, `account` and `proof` (the key's proof of possession for that account, 96 bytes) |
+| `commit` | what producers sign for a block's finality, from `blockId` through `preimage` and `sha256` to each producer's `signature` (`producers`: `producer`, `key`, `signed`, `signature`), the bitmap `signers` and the sum `signature` |
+| `cases` | `name`, `method` (`verifySys`, `verifyAgg` or `verifyPop`), `hash` (the 32-byte message; `null` for `verifyPop`), `account` (the account a proof of possession is presented for; `null` otherwise), `keys` (one key, or the keys of `verifyAgg`), `proof`, `valid`, and `why` |
+
+A proof of possession is made for one account: it is the key's signature,
+under `possessionTag`, of 56 bytes, the account's number (8 bytes, least
+significant first) and then the 48 bytes of the key. It is not the scheme's
+own `PopProve`, which signs the key alone and so could be presented by
+anybody once it has been used.
+
+A reader puts every case to its verifier and requires `valid`. The C++ test
+calls the service's wasm, as a chain does; the Rust test calls blst. The case
+`several: a key made from another's` is valid on purpose: it is what a proof
+of possession exists to keep out of a set of keys, and the `producers` service
+checks that proof before a key can be a producer's.
+
+```sh
+cd rust/node
+PSIBASE_WRITE_BLS_VECTORS=1 cargo test --offline --locked --release -p psinode-difftest --test bls_vectors
+cargo test --offline --locked --release -p psinode-difftest --test bls_vectors
+```
+
+## `bls-published.json`
+
+Answers this project did not compute: the published BLS test vectors of the
+Ethereum consensus specifications (github.com/ethereum/bls12-381-tests,
+release v0.1.2, `bls_tests_json.tar.gz`, CC0-1.0), which are for the same
+ciphersuite with 32-byte messages. Every case of its `verify` (29) and
+`fast_aggregate_verify` (12) directories, with the `0x` prefixes removed and
+nothing else changed; the file's `source` member has the archive's SHA-256.
+`bls.json` is blst checked against blst; these are another implementer's
+keys, signatures and answers.
+
+| Member | |
+|---|---|
+| `verify` | `name`, `pubkey`, `message`, `signature`, `output`: put to `verifySys` |
+| `fast_aggregate_verify` | `name`, `pubkeys`, `message`, `signature`, `output`: put to `verifyAgg` |
+
+Both readers of `bls.json` read it and require `output` of every case.
+
 ## `consensus-record.bin`
 
 A consensus record file (`ConsensusRecord.hpp`,
@@ -132,8 +256,9 @@ cargo test --offline --locked --release -p psinode --test consensus_record_vecto
 The `frame` vectors are captures: their `message`, `enveloped`, `frame` and
 `log` members are the input and are edited by hand (a new frame is added as
 an object with `name`, `kind`, `source` and those four). Everything else is
-derived by the Rust codec, from those frames and from the stored capture
-`rust/node/psinode-difftest/fixtures/cluster`:
+derived by the Rust codec, from those frames, from the stored capture
+`rust/node/psinode-difftest/fixtures/cluster` and, for `bft-proof-aggregate`,
+from fixed test keys:
 
 ```sh
 cd rust/node

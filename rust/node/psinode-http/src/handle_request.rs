@@ -999,6 +999,18 @@ impl HttpSocket {
                         send(method_not_allowed("GET, PUT"));
                     }
                 }
+                // The constants of the format and the store's sizes
+                // (`psinode_native::health::info`).
+                b"info" => {
+                    if req.method != "GET" {
+                        send(method_not_allowed("GET"));
+                    } else {
+                        match health.info() {
+                            Some(body) => send(builder.ok(body.into_bytes(), "application/json")),
+                            None => send(builder.error(503, "The store's sizes are not known")),
+                        }
+                    }
+                }
                 _ => send(builder.not_found(&req.target)),
             }
             return Ok(());

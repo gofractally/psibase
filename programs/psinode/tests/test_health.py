@@ -110,6 +110,16 @@ class TestHealth(unittest.TestCase):
         self.assertEqual(struct.unpack_from('<HHIII', header, 8), (1, RECORD, 4096, 604800, 1000))
         self.assertEqual(header[32], 1)
 
+        # The constants of the format and the store's sizes, as the store
+        # holds them (psitri at 207d27eb: 32 MiB segments, 16 and 4 MiB
+        # thresholds). The body's bytes are the format's.
+        with a.get(health_path('info'), service='x-admin') as reply:
+            reply.raise_for_status()
+            self.assertEqual(reply.headers['Content-Type'], 'application/json')
+            self.assertEqual(reply.text,
+                             '{"version":1,"recordSize":384,"capacity":604800,"segmentSize":33554432,'
+                             '"compactThreshold":16777216,"compactThresholdPinned":4194304,"enabled":true}')
+
         started = int(time.time())
         a.boot(packages=['Minimal', 'Explorer'])
 
@@ -204,6 +214,8 @@ class TestHealth(unittest.TestCase):
                      '{"enabled":false,"x":1}', '{"enabled":false} x', '[false]']:
             refused('recorder', 400, 'The body must be {"enabled":true} or {"enabled":false}',
                     method='PUT', data=body, headers={'Content-Type': 'application/json'})
+        refused('info', 405, method='POST')
+        refused('info', 405, method='PUT', data='{}', headers={'Content-Type': 'application/json'})
         refused('other', 404)
         with a.get(health_path('recorder'), service='x-admin') as reply:
             self.assertEqual(reply.text, '{"enabled":true}')

@@ -402,6 +402,35 @@ sampled or written, subscribers get the notice, ranges and backfills still
 answer from what the ring holds. Turning it on resumes at the next whole
 second.
 
+## The constants and the store's sizes
+
+`GET /native/admin/health/info` answers (`application/json`) one object,
+these members in this order with no spaces, every number a JSON number:
+
+```
+{"version":1,"recordSize":384,"capacity":604800,"segmentSize":33554432,"compactThreshold":16777216,"compactThresholdPinned":4194304,"enabled":true}
+```
+
+| member | meaning |
+|---|---|
+| `version`, `recordSize`, `capacity` | the ring's: format version, bytes of a record, records the ring holds |
+| `segmentSize` | bytes of one segment of the store |
+| `compactThreshold` | freed bytes from which a read-only segment that is not pinned is one the compactor would take (what "segments compactable" counts) |
+| `compactThresholdPinned` | the same for a pinned segment |
+| `enabled` | the recorder's setting, as `/native/admin/health/recorder` gives it |
+
+The three sizes are the store's own, read from it when the node starts:
+the segment size is psitri's constant (`sal::segment_size`, 32 MiB), and
+the thresholds are the two of the open store's runtime configuration
+(`compact_unpinned_unused_threshold_mb`, 16, and
+`compact_pinned_unused_threshold_mb`, 4, as bytes). A reader of the
+records and of the segments frame takes them from here and assumes none.
+(Neither node pins segments, so every segment is judged by
+`compactThreshold`; the Rust store applies that one threshold to all.)
+
+`GET` only (405 for another method). 503 with the text `The store's sizes
+are not known` if the node had no open store to ask when it started.
+
 ## Example files
 
 `doc/node-files/vectors/health/`:
@@ -423,3 +452,5 @@ second.
   seconds), and the requests that are refused with their reasons.
 * `frames.json`: a frame of each type in hex with its meaning; for the
   segments frame the inputs (flags, freed bytes, age stamp, the clock).
+* `info.json`: answers of `/native/admin/health/info` for given sizes,
+  capacity and setting, each with its whole body.

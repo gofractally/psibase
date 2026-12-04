@@ -117,14 +117,54 @@ namespace psibase::net
    };
    PSIO_REFLECT(RequestViewMessage);
 
-   // TODO: consider using a multiparty signature scheme to save space
+   // One signature for the commits of several producers
+   // (gofractally/psibase#2399): the proof of a block's finality when the
+   // consensus says so (Consensus::aggregateFinality).
+   //
+   // `signers` is a bitmap over the producers in ascending order of their
+   // account numbers: the value of the AccountNumber, not the text of the
+   // name (they differ for sub-accounts: prod+9 is before prod+10). It is the order of ProducerSet, which is
+   // also the order a leader is chosen by. Producer i signed if bit (i % 8) of byte (i / 8) is set,
+   // the least significant bit of a byte first. It has exactly
+   // ceil(n / 8) bytes for n producers, and the bits past the last
+   // producer are zero, so a set of signers has one encoding.
+   //
+   // `signature` is the sum of the signatures that the producers named
+   // each made, with their finality keys (Producer::finalityClaim), of the
+   // SHA-256 of AggregateCommitInfo{blockId}: the same bytes for all of
+   // them. It is checked with one call of the verify service the consensus
+   // names: `verifyAgg(hash, keys of the signers in that order, signature)`.
+   struct AggregateConfirm
+   {
+      std::vector<std::uint8_t> signers;
+      std::vector<char>         signature;
+      friend bool operator==(const AggregateConfirm&, const AggregateConfirm&) = default;
+   };
+   PSIO_REFLECT(AggregateConfirm, signers, signature)
+
+   // The proof that a block is irreversible, in one of two forms, by the
+   // consensus of the block it is for:
+   //
+   // - one signature of each producer that committed: `commits`, and
+   //   `nextCommits` during a change of producers; `aggregate` and
+   //   `nextAggregate` are absent. A record of this form has the bytes it
+   //   had before the two members existed.
+   // - one signature in all (Consensus::aggregateFinality): `aggregate`,
+   //   and `nextAggregate` where the next producers prove in that form too;
+   //   `commits` is then empty.
+   //
+   // During a change between the two forms, the producers of each
+   // consensus prove in the form of their own: `commits` with
+   // `nextAggregate`, or `aggregate` with `nextCommits`.
    struct BlockConfirm
    {
       BlockNum                                    blockNum;
       std::vector<ProducerConfirm>                commits;
       std::optional<std::vector<ProducerConfirm>> nextCommits;
+      std::optional<AggregateConfirm>             aggregate;
+      std::optional<AggregateConfirm>             nextAggregate;
    };
-   PSIO_REFLECT(BlockConfirm, blockNum, commits, nextCommits)
+   PSIO_REFLECT(BlockConfirm, blockNum, commits, nextCommits, aggregate, nextAggregate)
 
    template <typename Base, typename Timer>
    struct basic_bft_consensus : Base

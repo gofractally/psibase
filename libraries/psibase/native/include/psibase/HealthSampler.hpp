@@ -146,6 +146,17 @@ namespace psibase::health
       std::uint64_t worstNs = 0;
    };
 
+   // The answer of `GET /native/admin/health/info`: the constants of the
+   // format and the store's sizes that a reader of the records needs (the
+   // admin page's health view draws segments against them). These members
+   // in this order, no spaces, every number a JSON number (all are far
+   // below 2^53); the Rust node writes the same bytes
+   // (psinode_native::health::info::body). The example is
+   // doc/node-files/vectors/health/info.json.
+   std::vector<char> infoBody(std::uint32_t              capacity,
+                              const storage::store_sizes& sizes,
+                              bool                        enabled);
+
    // The running health service: the sampler thread and the way to it.
    class Service
    {
@@ -179,6 +190,15 @@ namespace psibase::health
       std::vector<char> range(const RangePlan& plan) const;
       // Records the ring holds
       std::uint32_t capacity() const { return shared_->ring.capacity(); }
+      // The store's segment size and compactor thresholds, for
+      // /native/admin/health/info. Set once by the node, before anything
+      // asks (before the HTTP server starts); empty where there is no
+      // store to ask.
+      void setStoreSizes(const storage::store_sizes& sizes) { storeSizes_ = sizes; }
+      const std::optional<storage::store_sizes>& storeSizes() const { return storeSizes_; }
+      // The body of /native/admin/health/info, or nothing when the store's
+      // sizes are not known
+      std::optional<std::vector<char>> info() const;
       const Ring&   ring() const { return shared_->ring; }
       ServiceStats  stats() const;
       // Stops the sampler thread and waits for it (it finishes the turn it
@@ -213,8 +233,9 @@ namespace psibase::health
          std::atomic<std::uint64_t> worstNs{0};
       };
       struct Sampler;
-      std::shared_ptr<Shared> shared_;
-      std::thread             thread_;
+      std::shared_ptr<Shared>             shared_;
+      std::thread                         thread_;
+      std::optional<storage::store_sizes> storeSizes_;
    };
 
    // The store's own sample as the record wants it

@@ -39,6 +39,7 @@ pub mod token_types;
 pub mod tokens;
 pub mod tokens2;
 pub mod transact;
+pub mod verify_bls;
 pub mod verify_br1;
 pub mod verify_k1;
 pub mod verify_r1;

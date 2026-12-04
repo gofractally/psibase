@@ -524,6 +524,27 @@ namespace psibase::health
       return psibase::health::range(shared_->ring, plan);
    }
 
+   std::vector<char> infoBody(std::uint32_t              capacity,
+                              const storage::store_sizes& sizes,
+                              bool                        enabled)
+   {
+      auto text = "{\"version\":" + std::to_string(Ring::version) +
+                  ",\"recordSize\":" + std::to_string(recordSize) +
+                  ",\"capacity\":" + std::to_string(capacity) +
+                  ",\"segmentSize\":" + std::to_string(sizes.segment_size) +
+                  ",\"compactThreshold\":" + std::to_string(sizes.compact_threshold) +
+                  ",\"compactThresholdPinned\":" + std::to_string(sizes.compact_threshold_pinned) +
+                  ",\"enabled\":" + (enabled ? "true" : "false") + "}";
+      return {text.begin(), text.end()};
+   }
+
+   std::optional<std::vector<char>> Service::info() const
+   {
+      if (!storeSizes_)
+         return std::nullopt;
+      return infoBody(capacity(), *storeSizes_, enabled());
+   }
+
    ServiceStats Service::stats() const
    {
       auto relax = std::memory_order_relaxed;

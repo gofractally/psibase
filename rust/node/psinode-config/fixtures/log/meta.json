@@ -1,7 +1,7 @@
 {
  "psinode_version": "psinode 0.29.0",
- "build": "/Users/dlarimer/psibase-tokens2-build",
- "captured_at": "2026-12-02T10:19:02Z",
+ "build": "/Users/dlarimer/psibase-bls-build/cmake",
+ "captured_at": "2026-12-04T11:59:41Z",
  "tz": "America/Denver",
  "attributes": [
   "Message",
@@ -74,164 +74,164 @@
   "rare_shapes": 10,
   "files": {
    "flt-all.log": {
-    "records": 1168,
-    "kept": 257,
-    "bytes": 49245
+    "records": 1156,
+    "kept": 286,
+    "bytes": 62589
    },
    "flt-block.log": {
-    "records": 89,
-    "kept": 19,
-    "bytes": 3334
+    "records": 79,
+    "kept": 21,
+    "bytes": 3336
    },
    "flt-compound.log": {
     "records": 217,
-    "kept": 52,
-    "bytes": 12413
+    "kept": 53,
+    "bytes": 12476
    },
    "flt-console.log": {
-    "records": 567,
-    "kept": 98,
-    "bytes": 36603
+    "records": 571,
+    "kept": 119,
+    "bytes": 46778
    },
    "flt-endpoint.log": {
-    "records": 84,
-    "kept": 32,
-    "bytes": 3588
+    "records": 76,
+    "kept": 24,
+    "bytes": 3185
    },
    "flt-httperr.log": {
     "records": 4,
-    "kept": 2,
-    "bytes": 1675
+    "kept": 0,
+    "bytes": 36
    },
    "flt-net.log": {
-    "records": 126,
-    "kept": 44,
-    "bytes": 3146
+    "records": 120,
+    "kept": 33,
+    "bytes": 2729
    },
    "flt-nochannel.log": {
-    "records": 95,
-    "kept": 25,
-    "bytes": 1867
+    "records": 93,
+    "kept": 31,
+    "bytes": 2156
    },
    "flt-nomessage.log": {
-    "records": 1167,
-    "kept": 257,
-    "bytes": 49253
+    "records": 1156,
+    "kept": 286,
+    "bytes": 62572
    },
    "flt-notinfo.log": {
-    "records": 749,
-    "kept": 174,
-    "bytes": 24371
+    "records": 738,
+    "kept": 196,
+    "bytes": 32981
    },
    "flt-peer.log": {
-    "records": 82,
-    "kept": 31,
-    "bytes": 2855
+    "records": 74,
+    "kept": 23,
+    "bytes": 2468
    },
    "flt-peer1.log": {
-    "records": 82,
-    "kept": 31,
-    "bytes": 2856
+    "records": 74,
+    "kept": 23,
+    "bytes": 2469
    },
    "flt-post.log": {
-    "records": 83,
-    "kept": 17,
-    "bytes": 4156
+    "records": 80,
+    "kept": 25,
+    "bytes": 3347
    },
    "flt-service.log": {
     "records": 1,
     "kept": 1,
-    "bytes": 248
+    "bytes": 243
    },
    "flt-slow.log": {
-    "records": 195,
-    "kept": 33,
-    "bytes": 9204
+    "records": 128,
+    "kept": 30,
+    "bytes": 6157
    },
    "flt-time.log": {
-    "records": 1167,
-    "kept": 257,
-    "bytes": 49248
+    "records": 1156,
+    "kept": 286,
+    "bytes": 62576
    },
    "flt-warning.log": {
     "records": 7,
     "kept": 7,
-    "bytes": 1291
+    "bytes": 1278
    },
    "flt-xadmin.log": {
     "records": 1,
     "kept": 1,
-    "bytes": 247
+    "bytes": 242
    },
    "fmt-alert.log": {
-    "records": 1167,
-    "kept": 257,
-    "bytes": 51317
+    "records": 1156,
+    "kept": 286,
+    "bytes": 64820
    },
    "fmt-bsd.log": {
-    "records": 1167,
-    "kept": 257,
-    "bytes": 51150
+    "records": 1156,
+    "kept": 286,
+    "bytes": 64732
    },
    "fmt-conditions.log": {
-    "records": 1167,
-    "kept": 257,
-    "bytes": 50248
+    "records": 1156,
+    "kept": 286,
+    "bytes": 63637
    },
    "fmt-default.log": {
-    "records": 1167,
-    "kept": 257,
-    "bytes": 53156
+    "records": 1156,
+    "kept": 286,
+    "bytes": 66935
    },
    "fmt-documented.log": {
-    "records": 1167,
-    "kept": 257,
-    "bytes": 51854
+    "records": 1156,
+    "kept": 286,
+    "bytes": 65554
    },
    "fmt-documented2.log": {
-    "records": 1167,
-    "kept": 257,
-    "bytes": 52054
+    "records": 1156,
+    "kept": 286,
+    "bytes": 65775
    },
    "fmt-glibc.log": {
-    "records": 1168,
-    "kept": 257,
-    "bytes": 51162
+    "records": 1156,
+    "kept": 286,
+    "bytes": 64768
    },
    "fmt-http.log": {
-    "records": 1168,
-    "kept": 257,
-    "bytes": 50741
+    "records": 1156,
+    "kept": 286,
+    "bytes": 64451
    },
    "fmt-indent.log": {
-    "records": 1168,
-    "kept": 257,
-    "bytes": 50910
+    "records": 1156,
+    "kept": 286,
+    "bytes": 64596
    },
    "fmt-json.log": {
-    "records": 1168,
-    "kept": 257,
-    "bytes": 51732
+    "records": 1156,
+    "kept": 286,
+    "bytes": 65856
    },
    "fmt-message.log": {
-    "records": 1168,
-    "kept": 257,
-    "bytes": 50708
+    "records": 1156,
+    "kept": 286,
+    "bytes": 64403
    },
    "fmt-rfc5424.log": {
-    "records": 1168,
-    "kept": 257,
-    "bytes": 52522
+    "records": 1156,
+    "kept": 286,
+    "bytes": 66419
    },
    "fmt-rfc5424local1.log": {
-    "records": 1168,
-    "kept": 257,
-    "bytes": 52527
+    "records": 1156,
+    "kept": 286,
+    "bytes": 66448
    },
    "fmt-structures.log": {
-    "records": 1168,
-    "kept": 257,
-    "bytes": 63067
+    "records": 1156,
+    "kept": 286,
+    "bytes": 81895
    }
   }
  }

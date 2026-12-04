@@ -230,7 +230,21 @@ pub type TermNum = u32;
 #[graphql(input_name = "ProducerInput")]
 pub struct Producer {
     pub name: AccountNumber,
+    /// The key the producer signs blocks with (and, unless `finality` is
+    /// set, everything else it signs as a producer).
     pub auth: Claim,
+    /// The key the producer signs for a block's finality with, where that
+    /// is another key than `auth` (C++ `Producer::finality`,
+    /// gofractally/psibase#2399). Absent: `auth`. A trailing optional: a
+    /// producer without it has the bytes it had before the member existed.
+    pub finality: Option<Claim>,
+}
+
+impl Producer {
+    /// The claim that signs for finality (C++ `Producer::finalityClaim`)
+    pub fn finality_claim(&self) -> &Claim {
+        self.finality.as_ref().unwrap_or(&self.auth)
+    }
 }
 
 #[derive(
@@ -376,6 +390,14 @@ pub struct Consensus {
     pub data: ConsensusData,
     pub services: Vec<BlockHeaderAuthAccount>,
     pub wasmConfig: BlockHeaderWasmConfig,
+    /// How a block's finality is proved (C++ `Consensus::aggregateFinality`,
+    /// gofractally/psibase#2399). Absent: one signature of each producer
+    /// that committed. Set: one signature, the sum of the signatures of the
+    /// producers a bitmap names, checked by this verify service. Whatever
+    /// makes a `Consensus` from another one carries it over. A trailing
+    /// optional: a consensus without it has the bytes and the hash it had
+    /// before the member existed.
+    pub aggregateFinality: Option<AccountNumber>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]

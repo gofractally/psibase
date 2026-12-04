@@ -35,3 +35,8 @@ tempfile = "3.10"
 # workspace lock file at these versions (psibase uses them).
 serde_json.workspace = true
 secp256k1 = { version = "0.27", features = ["global-context"] }
+# The vectors of the aggregated finality proof and of verify-bls
+# (doc/consensus/vectors/bls.json) are made and checked with blst, the
+# library the service is built on, at the version the service links
+# (WASM_BLST_VERSION in the root CMakeLists.txt).
+blst = { version = "=0.3.17", default-features = false }

@@ -38,6 +38,10 @@ struct CandidateLookupClaim {
 struct CandidateLookupCandidateInfo {
     account: String,
     claim: CandidateLookupClaim,
+    /// The candidate's finality key, if it registered one
+    /// (gofractally/psibase#2399)
+    #[serde(default)]
+    finality: Option<CandidateLookupClaim>,
 }
 
 #[derive(Deserialize)]
@@ -53,12 +57,18 @@ struct CandidateLookupData {
 }
 
 impl ProducersPlugin {
-    fn candidates_claims(accounts: &Vec<String>) -> Result<Vec<(String, psibase::Claim)>, Error> {
+    fn candidates_claims(
+        accounts: &Vec<String>,
+    ) -> Result<Vec<(String, psibase::Claim, Option<psibase::Claim>)>, Error> {
         let query = format!(
             r#"query {{
             candidatesInfo(names: [{names}]) {{
                 account
                 claim {{
+                    service
+                    rawData
+                }}
+                finality {{
                     service
                     rawData
                 }}
@@ -80,7 +90,7 @@ impl ProducersPlugin {
             return Err(InvalidResponse(format!("Some candidate(s) not found")).into());
         }
 
-        let mut result: Vec<(String, psibase::Claim)> = vec![];
+        let mut result: Vec<(String, psibase::Claim, Option<psibase::Claim>)> = vec![];
         for candidate_info in claims {
             let der_bytes = hex::decode(&candidate_info.claim.raw_data)
                 .map_err(|e| InvalidResponse(format!("Invalid hex in candidate data: {}", e)))?;
@@ -91,7 +101,21 @@ impl ProducersPlugin {
                 rawData: spki.0.into(),
             };
 
-            result.push((candidate_info.account, claim));
+            // A producer's finality key is the one the candidate registered:
+            // the service takes no other.
+            let finality = match candidate_info.finality {
+                None => None,
+                Some(finality) => Some(psibase::Claim {
+                    service: finality.service.parse().unwrap(),
+                    rawData: hex::decode(&finality.raw_data)
+                        .map_err(|e| {
+                            InvalidResponse(format!("Invalid hex in candidate data: {}", e))
+                        })?
+                        .into(),
+                }),
+            };
+
+            result.push((candidate_info.account, claim, finality));
         }
 
         Ok(result)
@@ -102,9 +126,10 @@ impl ProducersPlugin {
 
         Ok(account_claims
             .into_iter()
-            .map(|(account, auth)| Producer {
+            .map(|(account, auth, finality)| Producer {
                 name: account.parse().unwrap(),
                 auth,
+                finality,
             })
             .collect())
     }

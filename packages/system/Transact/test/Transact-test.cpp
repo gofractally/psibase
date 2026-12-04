@@ -203,6 +203,30 @@ TEST_CASE("Test login")
    }
 }
 
+// The deepest path through this service that a node takes: a transaction
+// that arrives over HTTP is first run through execTrx, an action, behind the
+// dispatcher (a block applies it through the processTransaction export,
+// which is shallower), and the sender here is `root`, whose authority is
+// delegated: to the producers, whose service is asked.
+//
+// The service's stack is first in its memory, so running out of it is a trap
+// ("out of bounds memory access"). With the default 8 KiB of a service it
+// ran out exactly here on a node once Producer and Consensus had each
+// gained a member (gofractally/psibase#2399); see CMakeLists.txt of this
+// service for its stack.
+TEST_CASE("push_transaction: a sender whose authority is delegated to the producers")
+{
+   DefaultTestChain t;
+   auto             accounts = transactor<Accounts>{"root"_a, Accounts::service};
+   auto             trx =
+       t.signTransaction(t.makeTransaction({accounts.setAuthServ(AuthAny::service)}));
+   auto trace = t.post<TransactionTrace>(Transact::service, "/push_transaction?wait_for=applied",
+                                         PsszBody{std::move(trx)});
+   INFO(trace.error.value_or(""));
+   CHECK(!trace.error);
+   CHECK(t.from("root"_a).to<Accounts>().getAuthOf("root"_a).returnVal() == AuthAny::service);
+}
+
 TEST_CASE("Test push_transaction")
 {
    DefaultTestChain t;

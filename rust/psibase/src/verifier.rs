@@ -28,6 +28,10 @@ pub const VERIFY_R1: AccountNumber = AccountNumber::new(account_raw!("verify-r1"
 /// Verifies secp256r1 (P-256) signatures with a second, independent
 /// implementation. An account may choose it in place of the default.
 pub const VERIFY_BR1: AccountNumber = AccountNumber::new(account_raw!("verify-br1"));
+/// Verifies BLS signatures on BLS12-381, of one key or of several keys'
+/// sum. Its keys are not SubjectPublicKeyInfo and are not account keys: the
+/// functions below, which go by a key's type, do not name it.
+pub const VERIFY_BLS: AccountNumber = AccountNumber::new(account_raw!("verify-bls"));
 
 // The verifiers allowed for each key type, the default first.
 const K1_VERIFIERS: [AccountNumber; 1] = [VERIFY_K1];
@@ -152,6 +156,7 @@ mod tests {
         assert_eq!("verify-k1".parse::<AccountNumber>().unwrap(), VERIFY_K1);
         assert_eq!("verify-r1".parse::<AccountNumber>().unwrap(), VERIFY_R1);
         assert_eq!(VERIFY_BR1.to_string(), "verify-br1");
+        assert_eq!(VERIFY_BLS.to_string(), "verify-bls");
         assert_eq!("verify-br1".parse::<AccountNumber>().unwrap(), VERIFY_BR1);
         assert_ne!(VERIFY_K1, VERIFY_R1);
         assert_ne!(VERIFY_R1, VERIFY_BR1);
