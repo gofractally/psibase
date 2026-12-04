@@ -188,6 +188,21 @@ namespace LocalService
          return std::move(*info.endpoint);
       }
 
+      // Whether a connection from this endpoint may be an admin's by where
+      // it comes from. On a node administered by passkey
+      // (AdminLogin::inUse) that is the node's UNIX socket alone: loopback
+      // TCP and the addresses of PSIBASE_ADMIN_IP would each be a way
+      // round the passkey (behind a reverse proxy on the same machine
+      // every outside request arrives over loopback).
+      bool isAdminEndpoint(const SocketEndpoint&     endpoint,
+                           const IPAddressPrefixSet& prefixes,
+                           bool                      passkeyAdmin)
+      {
+         if (passkeyAdmin)
+            return std::holds_alternative<LocalEndpoint>(endpoint);
+         return isLoopback(endpoint) || prefixes.contains(endpoint);
+      }
+
       bool isAdminSocket(std::optional<std::int32_t>                  socket,
                          const std::vector<std::optional<IPAddress>>& forwarded)
       {
@@ -197,7 +212,7 @@ namespace LocalService
             IPAddressPrefixSet prefixes;
             prefixes.addEnv("PSIBASE_ADMIN_IP");
 
-            if (!isLoopback(endpoint) && !prefixes.contains(endpoint))
+            if (!isAdminEndpoint(endpoint, prefixes, AdminLogin::inUse()))
                return false;
             for (const auto& addr : forwarded)
             {
@@ -216,14 +231,20 @@ namespace LocalService
             auto               endpoint = getEndpoint(*socket);
             IPAddressPrefixSet prefixes;
             prefixes.addEnv("PSIBASE_ADMIN_IP");
+            bool passkeyAdmin = AdminLogin::inUse();
 
-            if (!isLoopback(endpoint) && !prefixes.contains(endpoint))
+            if (!isAdminEndpoint(endpoint, prefixes, passkeyAdmin))
                return false;
 
-            if (auto env = getEnv("PSIBASE_USERNAME_FIELD"))
+            // A header a proxy sets to name the user. Not on a node
+            // administered by passkey, where it would be another way in.
+            if (!passkeyAdmin)
             {
-               if (req.getHeader(*env))
-                  return true;
+               if (auto env = getEnv("PSIBASE_USERNAME_FIELD"))
+               {
+                  if (req.getHeader(*env))
+                     return true;
+               }
             }
 
             for (const auto& addr : forwardedFor(req))
@@ -437,6 +458,55 @@ namespace LocalService
             return {};
          else
             return proto + "://" + std::move(host) + ':' + std::to_string(port);
+      }
+
+      // What the admin login needs to know of the node's listeners
+      struct Listeners
+      {
+         // An http or https listener, on any address
+         bool tcp = false;
+         // The port of the first https listener
+         std::optional<std::uint32_t> httpsPort;
+      };
+
+      Listeners listeners(const psio::json_value& listen)
+      {
+         Listeners result;
+         if (auto* l = listen.as_array())
+         {
+            for (const auto& item : *l)
+            {
+               auto* protocol = item.find("protocol");
+               if (!protocol)
+                  continue;
+               auto name = parseOption(*protocol, std::string());
+               if (name != "http" && name != "https")
+                  continue;
+               result.tcp = true;
+               if (name == "https" && !result.httpsPort)
+               {
+                  std::uint32_t port = 443;
+                  if (auto* p = item.find("port"))
+                     port = parseOption(*p, port);
+                  result.httpsPort = port ? port : 443;
+               }
+            }
+         }
+         return result;
+      }
+
+      // Where the admin page is, for a message to the operator
+      std::string adminUrl(const Listeners& listen, const std::vector<std::string>& hosts)
+      {
+         std::string url = "https://" + XAdmin::service.str() + ".";
+         url += hosts.empty() ? std::string("<the node's host name>") : hosts.front();
+         if (listen.httpsPort && *listen.httpsPort != 443)
+            url += ":" + std::to_string(*listen.httpsPort);
+         url += "/";
+         if (!listen.httpsPort)
+            url += " (this node has no https listener of its own: through whatever serves "
+                   "TLS for it)";
+         return url;
       }
 
       // The configuration document in HostConfigRow::config. psinode
@@ -653,7 +723,9 @@ namespace LocalService
       std::optional<std::string> setupMessage;
       // Forget the direct admin's passkey: only ever from the command line,
       // so that it shows in how the node was started.
-      bool resetPasskey = false;
+      bool        resetPasskey = false;
+      Listeners   listen;
+      std::string adminPage;
       PSIBASE_SUBJECTIVE_TX
       {
          resetPasskey = false;
@@ -732,9 +804,22 @@ namespace LocalService
          {
             setupMessage.reset();
          }
+         listen = Listeners{};
+         if (auto* option = json.hostOption("listen"))
+            listen = listeners(*option);
+         adminPage = adminUrl(listen, adminOpts.hosts);
          open<AdminOptionsTable>().put(adminOpts);
       }
       auto loginMessage = AdminLogin::onStart(resetPasskey);
+      // A node that can be reached over TCP has a passkey or the means to
+      // enrol one, or it does not start. The reset comes first: with no
+      // password it ends here. (On a UNIX socket alone there is no admin
+      // page that anyone can reach, and the socket is the administrator.)
+      if (listen.tcp)
+      {
+         if (auto help = AdminLogin::startRefusal(resetPasskey, adminPage))
+            abortMessage(*help);
+      }
       to<XBasic>().startSession();
       recurse().to<XPeers>().onConfig();
       if (loginMessage)

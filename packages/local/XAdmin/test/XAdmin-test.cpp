@@ -222,7 +222,11 @@ namespace
       // The environment alone, as it would have been when the node started
       void setPassword(const std::string& enrollPassword)
       {
-         EnvRow env{"PSIBASE_ADMIN_ENROLL_PASSWORD", enrollPassword};
+         setEnv("PSIBASE_ADMIN_ENROLL_PASSWORD", enrollPassword);
+      }
+      void setEnv(const std::string& name, const std::string& value)
+      {
+         EnvRow env{name, value};
          tester::raw::checkoutSubjective(t.nativeHandle());
          t.kvPut(env.db, env.key(), env);
          check(tester::raw::commitSubjective(t.nativeHandle()), "Failed to commit changes");
@@ -266,6 +270,24 @@ namespace
          auto status = use("x-packages", "/nothing", tok, origin);
          CHECK((status == HttpStatus::notFound || status == HttpStatus::unauthorized));
          return status == HttpStatus::notFound;
+      }
+
+      // A start of a node with these listeners (the JSON of the host
+      // option `listen`): what stops it, if anything does
+      std::optional<std::string> startListening(const std::string& enrollPassword,
+                                                const std::string& listen,
+                                                bool               reset = false)
+      {
+         HostConfigRow config{
+             "psitest", std::format(R"({{"host":{{"hosts":["psibase.io"],"listen":{}}}{}}})", listen,
+                                    reset ? R"(,"service":{"argv":["--admin-reset-passkey"]})" : "")};
+         EnvRow env{"PSIBASE_ADMIN_ENROLL_PASSWORD", enrollPassword};
+         tester::raw::checkoutSubjective(t.nativeHandle());
+         t.kvPut(config.db, config.key(), config);
+         t.kvPut(env.db, env.key(), env);
+         check(tester::raw::commitSubjective(t.nativeHandle()), "Failed to commit changes");
+         transactor<XHttp> xhttp{AccountNumber{}, XHttp::service};
+         return tester::runAction(t.nativeHandle(), RunMode::rpc, true, xhttp.startSession()).error;
       }
 
       // What a start of the node does, with this environment and command line
@@ -1230,4 +1252,124 @@ TEST_CASE("x-admin login: tokens and the chain's own tokens on a node with a cha
    // ... and what was not the session's is as it was
    CHECK(stats(standing.access_token));
    CHECK(f.send("GET", "/config", "", {remote, asAlice}).status == HttpStatus::ok);
+}
+
+TEST_CASE("x-admin login: on a node administered by passkey only the socket is an admin by itself")
+{
+   // The tester's connection is the node's UNIX socket. What a TCP
+   // connection gets is tested against a real node (test_admin_login.py);
+   // here: the socket stays an admin, and the header by which a proxy
+   // names a user stops making one.
+   Fixture f;
+   f.setEnv("PSIBASE_USERNAME_FIELD", "X-Remote-User");
+   const HttpHeader named{"X-Remote-User", "somebody"};
+
+   // No passkey and no password variable: as it always was
+   CHECK(f.send("GET", "/config").status == HttpStatus::ok);
+   CHECK(f.send("GET", "/config", "", {remote}).status == HttpStatus::unauthorized);
+   CHECK(f.send("GET", "/config", "", {remote, named}).status == HttpStatus::ok);
+   CHECK(f.state({remote, named}).authorized);
+
+   // The variable is there, armed or not
+   for (std::string value : {password, std::string("short"), std::string()})
+   {
+      INFO(value);
+      f.start(value);
+      CHECK(f.send("GET", "/config").status == HttpStatus::ok);
+      CHECK(f.state().authorized);
+      CHECK(f.send("GET", "/peers", "", {}, "x-peers.psibase.io").status == HttpStatus::ok);
+      CHECK(f.send("GET", "/config", "", {remote}).status == HttpStatus::unauthorized);
+      CHECK(f.send("GET", "/config", "", {remote, named}).status == HttpStatus::unauthorized);
+      CHECK(!f.state({remote, named}).authorized);
+      CHECK(f.send("GET", "/peers", "", {remote, named}, "x-peers.psibase.io").status ==
+            HttpStatus::unauthorized);
+   }
+
+   // Locked out by wrong tries: no more open than before
+   f.start(password);
+   for (int i = 0; i < 5; ++i)
+      CHECK(f.enrollBegin("correct horse batterx").status == HttpStatus::forbidden);
+   CHECK(!f.state().armed);
+   CHECK(f.send("GET", "/config", "", {remote, named}).status == HttpStatus::unauthorized);
+   CHECK(f.send("GET", "/config").status == HttpStatus::ok);
+}
+
+TEST_CASE("x-admin login: a node that listens on TCP starts only with a passkey or the means to enrol one")
+{
+   Fixture           f;
+   const std::string http  = R"([{"protocol":"local","path":"/tmp/socket"},{"protocol":"http","address":"127.0.0.1","port":8080}])";
+   const std::string https = R"([{"protocol":"http","address":"0.0.0.0","port":8080},{"protocol":"https","address":"0.0.0.0","port":8443}])";
+   const std::string local = R"([{"protocol":"local","path":"/tmp/socket"}])";
+
+   auto refused = [&](const std::optional<std::string>& error, std::string_view why)
+   {
+      REQUIRE(error.has_value());
+      INFO(*error);
+      CHECK(error->find(why) != std::string::npos);
+      CHECK(error->find("no admin passkey") != std::string::npos);
+      CHECK(error->find("at least 16 characters") != std::string::npos);
+      CHECK(error->find("--admin-reset-passkey") != std::string::npos);
+      CHECK(error->find(password) == std::string::npos);
+   };
+
+   // Neither a passkey nor a password
+   refused(f.startListening("", http), "PSIBASE_ADMIN_ENROLL_PASSWORD is not set");
+   refused(f.startListening("fifteen chars..", http), "is too short");
+   refused(f.startListening(std::string(257, 'x'), http), "is too long");
+   // Where the admin page is: the https listener's port, if there is one
+   {
+      auto error = f.startListening("", https);
+      REQUIRE(error.has_value());
+      CHECK(error->find("https://x-admin.psibase.io:8443/ ") != std::string::npos);
+      error = f.startListening("", http);
+      REQUIRE(error.has_value());
+      CHECK(error->find("https://x-admin.psibase.io/ (this node has no https listener") !=
+            std::string::npos);
+      error = f.startListening("", R"([{"protocol":"https","address":"::","port":443}])");
+      REQUIRE(error.has_value());
+      CHECK(error->find("https://x-admin.psibase.io/ ") != std::string::npos);
+   }
+   // On a UNIX socket alone, or with no listener: it starts with nothing
+   CHECK(!f.startListening("", local).has_value());
+   CHECK(!f.startListening("", "[]").has_value());
+   CHECK(!f.startListening("fifteen chars..", local).has_value());
+
+   // A password that can enrol
+   CHECK(!f.startListening(password, http).has_value());
+   CHECK(f.state().armed);
+   REQUIRE(f.enroll().status == HttpStatus::ok);
+
+   // A passkey: with no password, with the spent one, with a bad one
+   CHECK(!f.startListening("", http).has_value());
+   CHECK(!f.startListening(password, https).has_value());
+   CHECK(!f.startListening("short", http).has_value());
+   CHECK(f.state().enrolled);
+
+   // The password was used and the passkey is gone (which no route does;
+   // the row is taken out here): the same password does not arm again
+   {
+      auto table = XAdmin{}.open<AdminPasskeyTable>();
+      auto row   = table.get({});
+      REQUIRE(row.has_value());
+      table.remove(*row);
+      CHECK(!f.state().enrolled);
+      CHECK(!f.state().armed);
+      refused(f.startListening(password, http), "was already used");
+      CHECK(!f.startListening(password, local).has_value());
+      CHECK(!f.startListening("another password, long enough", http).has_value());
+      CHECK(f.state().armed);
+      table.put(*row);
+   }
+
+   // The reset comes first: without a password the node then stops
+   CHECK(f.state().enrolled);
+   {
+      auto error = f.startListening("", http, true);
+      refused(error, "is not set");
+      CHECK(error->find("forgot the passkey") != std::string::npos);
+   }
+   // With one, it starts and enrolment is open: the reset forgot the spent password too
+   CHECK(!f.startListening(password, http, true).has_value());
+   CHECK(!f.state().enrolled);
+   CHECK(f.state().armed);
 }

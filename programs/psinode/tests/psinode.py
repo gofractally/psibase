@@ -668,6 +668,19 @@ def _has_skip_record_wait(executable):
         _SKIP_RECORD_WAIT[executable] = found
     return _SKIP_RECORD_WAIT[executable]
 
+# A node that listens on a TCP address does not start without an admin
+# passkey or a one-time password to enrol one (x-admin; gofractally/psibase#2395).
+# A node of a test that is given a TCP listener gets this password, unless
+# the test sets the variable itself (None: the node is started without it).
+# On such a node only the UNIX socket is an admin by itself, which is what
+# every call of the harness goes over.
+ADMIN_ENROLL_VARIABLE = 'PSIBASE_ADMIN_ENROLL_PASSWORD'
+ADMIN_ENROLL_PASSWORD = 'psinode-tests-one-time-password'
+
+def _is_tcp_listener(spec):
+    spec = str(spec)
+    return spec.startswith('http://') or spec.startswith('https://') or '/' not in spec
+
 class Node(API):
     def __init__(self, executable='psinode', dir=None, hostname=None, producer=None, p2p=True, listen=[], log_filter=None, log_format=None, database_cache_policy=None, start=True, softhsm=None, trustfile=None, env={}, extra_args=[], new_producer=True, started_producers=None):
         '''
@@ -784,6 +797,8 @@ class Node(API):
         # compiled once, not once per node per test.
         cache_home = env.get('XDG_CACHE_HOME') or os.path.join(os.path.expanduser('~'), '.cache')
         env.setdefault('PSIBASE_NATIVE_AOT_CACHE', os.path.join(cache_home, 'psibase', 'native-aot'))
+        if any(_is_tcp_listener(interface) for interface in self.listen):
+            env[ADMIN_ENROLL_VARIABLE] = ADMIN_ENROLL_PASSWORD
         for (k, v) in self.env.items():
             if v is None:
                 env.pop(k, None)
