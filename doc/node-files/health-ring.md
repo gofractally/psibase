@@ -289,9 +289,10 @@ left some, and cache difficulty is the value the store's header was made
 with (the Rust store promotes nothing, so it does not change). Wasm memory
 and wasm code are what the engine wrapper reports. The store-operation
 counts are the 25 kinds of the store's per-session counters
-(`session_ops.bin`), in its order; on the Rust node at psitri 207d27eb the
-kinds its engine uses are counted (a live node shows cursor lower bound,
-upper bound, seek, next, prev, value, and transaction upsert and remove).
+(`session_ops.bin`), in its order; on the Rust node at psitri 90c2badf the
+kinds its engine uses are counted (a live node shows cursor get, lower
+bound, upper bound, seek, next, prev, value, and transaction upsert and
+remove; an exact read is a cursor get, gofractally/psibase#2402).
 
 On the C++ node, with no flag: wasm memory and wasm code are 0 with the
 wasmtime engine, which reports no spans to the node (that memory is in
@@ -299,8 +300,9 @@ unclassified); segments pinned and mlock failures are 0 (the node opens
 the store with no pinned cache); segments queued is what the store keeps
 prepared for its sessions (8 on a live node). The store-operation counts
 are counted by the C++ engine's sessions too (a live node shows cursor
-lower bound, upper bound, next, prev, value, and transaction upsert and
-remove). On macOS `written` stays 0 as `read` does while the store writes
+get, lower bound, upper bound, next, prev, value, and transaction upsert
+and remove; an exact read is a cursor get, gofractally/psibase#2402). On
+macOS `written` stays 0 as `read` does while the store writes
 through its mapping.
 
 Segment ages (the stream's type 3) are measured on the store's clock,

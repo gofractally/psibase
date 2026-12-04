@@ -540,6 +540,37 @@ namespace psibase::storage
                      [&](Engine::read_session& session)
                      {
                         auto c = session.borrow_cursor(source->tree);
+                        // A caller with a buffer for the bytes, which is nearly
+                        // every read: the store's point read, which keeps no
+                        // cursor position, copied once into the buffer
+                        // (gofractally/psibase#2402). What the caller is given
+                        // is what readValue gives.
+                        if (value)
+                        {
+                           try
+                           {
+                              switch (c.get_point(bytes(key), [&](std::string_view v)
+                                                  { value->assign(v.begin(), v.end()); }))
+                              {
+                                 case adb::point_result::not_found:
+                                    return false;
+                                 case adb::point_result::found:
+                                    if (roots)
+                                       roots->clear();
+                                    return true;
+                                 case adb::point_result::subtree:
+                                    break;
+                              }
+                           }
+                           catch (const sal_art_ref::invalid_type&)
+                           {
+                              // Not bytes and not a tree (nothing the node
+                              // writes): answered below, as it always was.
+                           }
+                        }
+                        // A root list, and a caller that asks only whether the
+                        // key is there (or only for roots): the cursor, which
+                        // does not read the value. The point read would. Unchanged.
                         if (!c.lower_bound(bytes(key)) || c.key() != bytes(key))
                            return false;
                         readValue(source, c, value, roots);
