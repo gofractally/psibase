@@ -267,6 +267,32 @@ def conformance_cases(conf, privileged):
     return cases
 
 
+# A node that listens on a TCP address does not start without an admin
+# passkey or a one-time password to enrol one (x-admin,
+# gofractally/psibase#2395; an x-admin older than the rule ignores the
+# variable). The scripts give this password to every node they start with a
+# TCP listener, C++ or Rust. On such a node only the UNIX socket is an
+# administrator by itself: everything the scripts do as an administrator
+# goes over the node's socket.
+ADMIN_ENROLL_VARIABLE = 'PSIBASE_ADMIN_ENROLL_PASSWORD'
+ADMIN_ENROLL_PASSWORD = 'rust-node-scripts-one-time-password'
+
+
+def is_tcp_listener(spec):
+    """A `listen` value that is not a UNIX socket's path."""
+    spec = str(spec)
+    return spec.startswith('http://') or spec.startswith('https://') or '/' not in spec
+
+
+def admin_env(listen, env=None):
+    """`env` (variables for a node) with the one-time password when one of
+    the node's listeners is TCP and the caller set none."""
+    env = dict(env or {})
+    if any(is_tcp_listener(spec) for spec in listen or ()):
+        env.setdefault(ADMIN_ENROLL_VARIABLE, ADMIN_ENROLL_PASSWORD)
+    return env
+
+
 class Capture:
     def __init__(self, args):
         self.args = args
@@ -332,6 +358,7 @@ class Capture:
         return cluster
 
     def node(self, cluster, name=None, **kw):
+        kw['env'] = admin_env(kw.get('listen'), kw.get('env'))
         node = cluster.make_node(name, **kw)
         node.psibase = self.psibase
         self.record_pushes(node)

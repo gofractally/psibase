@@ -192,6 +192,15 @@ fn defaults_and_empty_values_are_not_named() {
     // What x-admin does not know stops the node
     let (options, startup) = read(&scratch, &["db", "--stat", "1"]);
     assert_eq!(Settings::new(&options, &startup, None).err().unwrap(), "Unknown option: --stat");
+    // (with services, in the words of the C++ node's log when x-admin aborts)
+    assert_eq!(
+        Settings::new(&options, &startup, Some(scratch.0.join("packages"))).err().unwrap(),
+        "service 'x-admin' aborted with message: Unknown option: --stat"
+    );
+    // --admin-reset-passkey is x-admin's own: it passes
+    let (options, startup) = read(&scratch, &["db", "--admin-reset-passkey"]);
+    assert!(Settings::new(&options, &startup, None).is_ok());
+    assert_eq!(options.service.argv.as_deref().unwrap(), ["--admin-reset-passkey"]);
 }
 
 /// With the node-local services of an installation the node serves HTTP:

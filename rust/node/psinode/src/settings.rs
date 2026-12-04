@@ -131,7 +131,12 @@ impl Settings {
         let mut http_listen = Vec::new();
         // x-admin reads these when the C++ node starts and stops the node on
         // one it does not know; so does this.
-        let admin = AdminOptions::of(&options.service)?;
+        // With services the words are the ones the C++ node logs when
+        // x-admin's `startSession` aborts.
+        let admin = AdminOptions::of(&options.service).map_err(|e| match http {
+            true => format!("service 'x-admin' aborted with message: {e}"),
+            false => e,
+        })?;
 
         // C++ `DbConfig`: the sizing hints "do not reserve RAM or configure
         // independent psitri storage tiers".

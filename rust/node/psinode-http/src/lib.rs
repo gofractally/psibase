@@ -256,5 +256,10 @@ pub fn start_session(node: &Rc<Node>) -> Result<(), String> {
     };
     let (_, result) = exec_async_action(&bc, action);
     node.drain_local();
-    result.map_err(|e| format!("x-http::startSession: {e}"))
+    // The error as it is, with no prefix: the C++ node logs `e.what()`. When
+    // a service refuses the start (x-admin on a node that listens on TCP
+    // with no passkey and no way to enrol one, gofractally/psibase#2395)
+    // this is "service 'x-admin' aborted with message: ..." and the node
+    // ends with status 1 before any listener is opened.
+    result.map_err(|e| e.to_string())
 }

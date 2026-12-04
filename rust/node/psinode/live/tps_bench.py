@@ -49,7 +49,7 @@ import statistics
 import subprocess
 import sys
 import time
-import urllib.request
+import http.client
 
 LOG_FORMAT = '[{TimeStamp}] [{Severity}]{?: [{Channel}]}: {Message}{?: {TransactionId}}{?: {BlockId}}'
 CONFIG = '''# psinode config
@@ -61,6 +61,16 @@ type   = console
 filter = Severity >= info
 format = %s
 '''
+
+# A node that listens on a TCP address does not start without an admin
+# passkey or a one-time password to enrol one (x-admin,
+# gofractally/psibase#2395; an x-admin older than the rule ignores the
+# variable). The bench's nodes listen on a loopback port for the load, so
+# each gets this password. On such a node only the UNIX socket is an
+# administrator by itself: the bench's own requests and the `psibase`
+# command go over the node's socket, the load over the port.
+ADMIN_ENROLL_VARIABLE = 'PSIBASE_ADMIN_ENROLL_PASSWORD'
+ADMIN_ENROLL_PASSWORD = 'rust-node-scripts-one-time-password'
 
 PRODUCED = re.compile(r'^\[(\S+?)Z?\] \[info\][^\n]*?: Produced block[^0-9A-F\n]*([0-9A-F]{64})\s*$', re.M)
 CHILD_LIMIT = 1500
@@ -121,6 +131,7 @@ class Node:
         for peer in peers:
             argv += ['--peer', peer]
         env = dict(os.environ)
+        env.setdefault(ADMIN_ENROLL_VARIABLE, ADMIN_ENROLL_PASSWORD)
         if kind == 'rust':
             argv += ['--artifacts', os.path.join(bench.cache, 'rs-artifacts')]
             # More options of psinode-rs (the thread options of plan T32)
@@ -150,13 +161,24 @@ class Node:
 
     def request(self, method, path, service=None, body=None, content_type=None, timeout=10):
         host = ('%s.' % service if service else '') + 'psibase.localhost'
-        request = urllib.request.Request('http://127.0.0.1:%d%s' % (self.port, path), data=body, method=method)
-        # urllib would send the address as the host
-        request.add_header('Host', host)
-        if content_type:
-            request.add_header('Content-Type', content_type)
-        with urllib.request.urlopen(request, timeout=timeout) as reply:
-            return reply.read()
+        # Over the node's UNIX socket: the administrator on a node with an
+        # admin passkey rule, where a loopback address is not.
+        connection = http.client.HTTPConnection('localhost', timeout=timeout)
+        connection.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        connection.sock.settimeout(timeout)
+        try:
+            connection.sock.connect(self.socketpath)
+            headers = {'Host': host, 'Connection': 'close'}
+            if content_type:
+                headers['Content-Type'] = content_type
+            connection.request(method, path, body=body, headers=headers)
+            reply = connection.getresponse()
+            data = reply.read()
+        finally:
+            connection.close()
+        if reply.status >= 400:
+            raise Exception('%s %s%s: %d %s' % (method, host, path, reply.status, data[:200]))
+        return data
 
     def graphql(self, service, query, timeout=10):
         result = json.loads(self.request('POST', '/graphql', service=service, body=query.encode(),
@@ -174,6 +196,10 @@ class Node:
             return None
 
     def psibase(self, args, timeout=300, check=True):
+        if '-a' in args:
+            # To the node's socket, whatever the URL (booting is the
+            # administrator's)
+            args = args + ['--proxy', 'unix:' + self.socketpath]
         r = subprocess.run(limited([self.bench.psibase] + args, timeout), capture_output=True, text=True)
         if check and r.returncode != 0:
             raise Exception('psibase %s: exit %d: %s' % (' '.join(args[:3]), r.returncode, (r.stdout + r.stderr)[-800:]))

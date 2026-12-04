@@ -859,6 +859,19 @@ impl Default for RustOnly {
     }
 }
 
+/// The command-line flags of x-admin that mean nothing to the node itself.
+/// The node only has to let them through to the service (they reach it in
+/// `service.argv` of the host configuration document, like every argument
+/// the node does not know); x-admin acts on them in `startSession`. This is
+/// the one place that names them: `AdminOptions::of` refuses an argument
+/// that is neither here nor one of `--host` / `-o`, `--peer`, `--p2p`, as
+/// x-admin does, so that a node without services stops on it too. A package
+/// whose x-admin is older than a flag still stops the node on it itself.
+///
+/// `--admin-reset-passkey`: forget the admin passkey at start
+/// (`AdminLogin::resetOption`, gofractally/psibase#2395).
+pub const XADMIN_OWN_FLAGS: &[&str] = &["--admin-reset-passkey"];
+
 /// What x-admin makes of the options the node does not know (C++
 /// `XAdmin::startSession`, `packages/local/XAdmin/src/XAdmin.cpp:636-700`):
 /// `--host` / `-o`, `--peer` and `--p2p` of the command line, `host`,
@@ -960,11 +973,16 @@ impl AdminOptions {
             if take_list(&["-o", "--host"], argv, &mut i, &mut hosts) || take_list(&["--peer"], argv, &mut i, &mut peers) {
                 continue;
             }
-            // parseOption(name, arg, bool&)
-            match argv[i].strip_prefix("--p2p") {
-                Some("") => result.p2p = true,
-                Some(rest) if rest.starts_with('=') => result.p2p = truth(&rest[1..], false),
-                _ => return Err(format!("Unknown option: {}", argv[i])),
+            // parseOption(name, arg, bool&): "--name" or "--name=value"
+            let flag = |name: &str| match argv[i].strip_prefix(name) {
+                Some("") => Some(true),
+                Some(rest) if rest.starts_with('=') => Some(truth(&rest[1..], false)),
+                _ => None,
+            };
+            if let Some(value) = flag("--p2p") {
+                result.p2p = value;
+            } else if !XADMIN_OWN_FLAGS.iter().any(|name| flag(name).is_some()) {
+                return Err(format!("Unknown option: {}", argv[i]));
             }
             i += 1;
         }
@@ -1617,6 +1635,11 @@ mod tests {
             AdminOptions::of(&service(&["--peer", "p2", "--p2p=no"], file)).unwrap(),
             AdminOptions { p2p: false, hosts: vec!["h1".into(), "h2".into()], peers: vec!["p2".into()] }
         );
+        // x-admin's own flags pass, and are nothing to the node
+        for argv in [&["--admin-reset-passkey"][..], &["--admin-reset-passkey=no", "--p2p"][..]] {
+            let got = AdminOptions::of(&service(argv, &[])).unwrap();
+            assert_eq!(got, AdminOptions { p2p: argv.len() == 2, ..AdminOptions::default() });
+        }
         // What it does not know stops the node
         for (argv, text) in [
             (&["--pear", "x"][..], "Unknown option: --pear"),
@@ -1624,6 +1647,7 @@ mod tests {
             (&["--peer"][..], "Unknown option: --peer"),
             (&["--p2px"][..], "Unknown option: --p2px"),
             (&["--hostname=x"][..], "Unknown option: --hostname=x"),
+            (&["--admin-reset-passkeys"][..], "Unknown option: --admin-reset-passkeys"),
         ] {
             assert_eq!(AdminOptions::of(&service(argv, &[])).unwrap_err(), text);
         }

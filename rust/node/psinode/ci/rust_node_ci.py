@@ -52,8 +52,13 @@ psinode-net/tests/live.rs against a C++ node it boots; its report is
 itself. A directory it does not know is left, and reported.
 
 Every capture runs under its own time limit and under a second one here.
-Nodes listen on unix sockets only; the capture scripts kill their children
-by PID and fail if one is left.
+Nodes listen on unix sockets; the live phases add a loopback port to some
+(peers over TCP). Such a node starts only with an admin passkey or a
+one-time password to enrol one (x-admin, gofractally/psibase#2395): the
+scripts give it PSIBASE_ADMIN_ENROLL_PASSWORD themselves
+(`capture_chain.admin_env`) and do everything an administrator does over
+the node's socket, so nothing is set here. The capture scripts kill their
+children by PID and fail if one is left.
 """
 import argparse
 import os

@@ -19,6 +19,9 @@ use std::time::{Duration, Instant};
 
 const LOGGER: &str = "[logger.stderr]\ntype   = console\nfilter = Severity >= info\nformat = [{Severity}]: {Message}\n";
 
+/// A one-time password for the test nodes (16 characters or more).
+const ENROL_PASSWORD: &str = "rust-node-test-enrol-password";
+
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../psinode-http/tests/data/tls").join(name)
 }
@@ -56,6 +59,10 @@ fn node(dir: &Path, binary: &Path, args: &[&str]) -> Child {
         .args(["--host", "psibase.localhost"])
         .args(args)
         .env_remove("PSINODE_RS_PRINT_CONFIG")
+        // These nodes listen on TCP: an x-admin with the admin passkey
+        // rules starts them only with a passkey or a one-time password to
+        // enrol one (gofractally/psibase#2395; tests/admin_start.rs).
+        .env("PSIBASE_ADMIN_ENROLL_PASSWORD", ENROL_PASSWORD)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -201,7 +208,14 @@ fn a_node_serves_over_tls() {
     let code = stop(&mut child);
     let log = reader.join().unwrap();
     let answer = answer.unwrap_or_else(|e| panic!("{e}\n{log}"));
-    assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}\n{log}");
+    // The status is the administrator's. With the password set, an x-admin
+    // that has the passkey rules does not take a loopback address for one
+    // (401, its answer); an older one does (200). Either was served by the
+    // node's services over TLS.
+    assert!(
+        answer.starts_with("HTTP/1.1 200 OK\r\n") || answer.starts_with("HTTP/1.1 401 Unauthorized\r\n"),
+        "{answer}\n{log}"
+    );
     assert_eq!(code, Some(0), "{log}");
     assert!(!log.contains("not implemented in psinode-rs yet: tls"), "{log}");
     assert!(!log.contains("not implemented in psinode-rs yet: listen"), "{log}");

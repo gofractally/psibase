@@ -60,6 +60,9 @@ REPO = os.path.abspath(os.path.join(HERE, '..', '..', '..', '..'))
 DEFAULT_FORMAT = ('[{TimeStamp}] [{Severity}]{?: [{Service}]}{?: [{RemoteEndpoint}]}: {Message}{?: {TransactionId}}'
                   '{?: {BlockId}}{?RequestMethod:: {RequestMethod} {RequestHost}{RequestTarget}{?: {ResponseStatus}'
                   '{?: {ResponseBytes}}}}{?: {ResponseTime} µs}{Indent:4:{TraceConsole}}')
+ADMIN_ENROLL_VARIABLE = 'PSIBASE_ADMIN_ENROLL_PASSWORD'
+ADMIN_ENROLL_PASSWORD = 'rust-node-scripts-one-time-password'
+
 LOGGER = '[logger.stderr]\ntype   = console\nfilter = Severity >= info\nformat = ' + DEFAULT_FORMAT + '\n'
 # What the Python test harness gives its nodes (programs/psinode/tests/psinode.py, _default_config)
 HARNESS = ('# psinode config\nmount  = $PSIBASE_DATADIR/packages\n\nhttp-timeout = 4\nusage-flush-interval = 1\n%s\n'
@@ -259,6 +262,12 @@ class Check:
     def env(self, extra):
         env = dict(os.environ)
         env['PSIBASE_NATIVE_AOT_CACHE'] = self.args.aot_cache
+        # Entries of the corpus listen on TCP (on the command line or in a
+        # config file): a C++ node whose x-admin has the admin passkey rule
+        # starts those only with a one-time password to enrol a passkey
+        # (gofractally/psibase#2395). Every node of the capture gets it; the
+        # capture asks its nodes over their UNIX sockets only.
+        env[ADMIN_ENROLL_VARIABLE] = ADMIN_ENROLL_PASSWORD
         for name in ('PSIBASE_VM_ENGINE', 'PSIBASE_DEBUG_SERVICES', 'PSIBASE_PASSPHRASE'):
             env.pop(name, None)
         env.update(extra or {})

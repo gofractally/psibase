@@ -318,5 +318,5 @@ fn a_node_started_on_the_stock_config() {
     let child = start(&["--no-such-option"]);
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(1));
-    assert!(log().lines().any(|l| l.ends_with("[error]: Unknown option: --no-such-option")), "{}", log());
+    assert!(log().lines().any(|l| l.ends_with(": Unknown option: --no-such-option")), "{}", log());
 }

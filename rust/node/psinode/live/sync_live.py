@@ -409,6 +409,10 @@ class RustNode:
         # status targets below are answered by that server, through x-http
         # and x-admin, like the C++ node's /native/admin/status).
         env['PSINODE_RS_PREFIX'] = self.live.build
+        # A TCP listener (`-l` in `extra`): the one-time password, without
+        # which x-admin does not let the node start (capture_chain.py)
+        listen = [argv[i + 1] for i in range(len(argv) - 1) if argv[i] in ('-l', '--listen')]
+        env.update(cc.admin_env([spec for spec in listen if spec != self.socketpath]))
         env.update(self.env)
         with open(self.logpath, 'a') as log, open(self.outpath, 'a') as out:
             log.write('==== start %d\n' % self.starts)
@@ -1015,7 +1019,7 @@ class Live(cc.Capture):
         node = psinode.Node(executable=self.psinode_rs, dir=os.path.join(cluster.dir, name), hostname=name,
                             producer=name if producer else None, listen=list(listen),
                             log_filter=cc.LOG_FILTER, log_format=LOG_FORMAT,
-                            env={'PSINODE_RS_PREFIX': self.build}, extra_args=argv, start=start,
+                            env=cc.admin_env(listen, {'PSINODE_RS_PREFIX': self.build}), extra_args=argv, start=start,
                             started_producers=cluster.started_producers)
         cluster.nodes[name] = node
         node.psibase = self.psibase
