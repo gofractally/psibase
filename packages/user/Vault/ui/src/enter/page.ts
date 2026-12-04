@@ -48,6 +48,7 @@ import { bytesToHex } from "@noble/hashes/utils";
 import { keyId, readRecord, sameKey } from "../cli-login/chain-record";
 import { accountKeyEpoch, accountKeyPublicId, forgetAccountKey, keepsAccountKey } from "../keystore";
 import { take as takeHeld } from "../passkey/held";
+import { noteIntent } from "../passkey/intent";
 import { accountOfUserId, toB64Url } from "../passkey/labels";
 import { adopt } from "../passkey/ops";
 import { chainId, idOf, rootHost } from "../session";
@@ -148,6 +149,9 @@ const toPasskey = async () => {
     // replaced since: it was recovered with a new one), any passkey of
     // this site is offered the next time.
     if (known && query.get("tried") !== "1") to.set("credential", toB64Url(known));
+    // (This page's word that it is sending the visitor, for this very address: the passkey page uses a passkey on
+    // no address alone. passkey/intent.ts.)
+    await noteIntent(Object.fromEntries(to)).catch((e) => console.warn("The passkey page was not told what is asked:", e));
     location.replace(`/passkey.html?${to}`);
     await new Promise(() => undefined);
 };

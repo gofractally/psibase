@@ -3,14 +3,15 @@
 // requests to the admin host itself, so the session's cookie is their
 // authority and nothing is added to them (src/lib/admin-requests.ts).
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 
 import { adminFetch, adminWebSocket } from "../lib/admin-fetch";
 import { type HealthRecord, decodeRange, rangePath } from "./record";
 import { type HealthInfo, INFO_ROUTE, assumedInfo, infoOf } from "./info";
+import { RECORDER_ROUTE, type Setting, settingOf } from "./recorder";
 import { type SocketLike, type StreamState, healthStream } from "./stream";
 
-const RECORDER = "/native/admin/health/recorder";
+const RECORDER = RECORDER_ROUTE;
 /**
  * What the node says of its record and its store (src/health/info.ts), asked
  * each time the page opens and never kept from one opening to the next.
@@ -34,7 +35,7 @@ export const useHealthInfo = (on: boolean) =>
     });
 
 /** The recorder's setting; `absent`: the node has no such route, it does not record health. */
-export type Recorder = { absent: true } | { absent: false; enabled: boolean; sample: boolean };
+export type Recorder = { absent: true } | ({ absent: false; sample: boolean } & Setting);
 
 /**
  * A stand-in for a node (e2e/health-standin.mjs) says that it is one with
@@ -46,9 +47,7 @@ const STAND_IN = "X-Psibase-Stand-In";
 const said = async (reply: Response): Promise<Recorder> => {
     if (reply.status === 404) return { absent: true };
     if (!reply.ok) throw new Error((await reply.text()) || `The node answered ${reply.status}.`);
-    const body = (await reply.json()) as { enabled?: unknown };
-    if (typeof body.enabled !== "boolean") throw new Error("The node's answer is not the recorder's setting.");
-    return { absent: false, enabled: body.enabled, sample: reply.headers.get(STAND_IN) === "1" };
+    return { absent: false, ...settingOf(await reply.json()), sample: reply.headers.get(STAND_IN) === "1" };
 };
 
 export const useRecorder = () =>
@@ -70,8 +69,25 @@ export const useSetRecorder = () => {
                     body: JSON.stringify({ enabled }),
                 }),
             ),
-        onSuccess: (now) => client.setQueryData(["health", "recorder"], now),
+        // Off removed the ring and on made a new one: what the node says of its record is read again.
+        onSuccess: (now) => {
+            client.setQueryData(["health", "recorder"], now);
+            return client.invalidateQueries({ queryKey: ["health", "info"] });
+        },
     });
+};
+
+/**
+ * Reads the node's word on its record and the setting again. For a change
+ * the page did not make: the node says `recorder off` on the stream, and the
+ * first record after any change has the flag of an interruption.
+ */
+export const useReread = () => {
+    const client = useQueryClient();
+    return useCallback(() => {
+        void client.invalidateQueries({ queryKey: ["health", "info"] });
+        void client.invalidateQueries({ queryKey: ["health", "recorder"] });
+    }, [client]);
 };
 
 /** The live stream, open while `on`. */

@@ -22,7 +22,7 @@ import {
 } from "./device";
 import { clearFast, fastApps, setFast } from "./fast-switch";
 import { pushAsOwner } from "./owner-tx";
-import { type AccountKeys, type Unlocked, accountKeys, exportKeyPage, terminalNote } from "./passkey";
+import { type AccountKeys, type Unlocked, accountKeys, terminalNote, toExportKeyPage } from "./passkey";
 
 // What x-usage reports for the caller (packages/local/XUsage). The node
 // measures by connection identity: the account a login token names,
@@ -186,7 +186,7 @@ export const runManageStep = async (ctx: PageContext) => {
         try {
             const record = await fetchRecord(authOrigin, name, net.token);
             if (!record) throw new Error(`${name} could not be read.`);
-            window.location.assign(exportKeyPage(name, record.owner.seq, record.active.seq, window.location.href));
+            await toExportKeyPage(name, record.owner.seq, record.active.seq, window.location.href);
         } catch (e) {
             notice(e instanceof Error ? e.message : "Something went wrong.");
         }

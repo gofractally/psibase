@@ -287,6 +287,14 @@ export interface ClientPlugin<
      * where the frame cannot say. Never rejects. See WHO IS SIGNED IN.
      */
     accounts(): Promise<string[]>;
+    /**
+     * This app's account leaves this app, done by the supervisor's frame
+     * itself for the app of this page's origin: true once it is done.
+     * False where the frame does not answer it or could not: the page then
+     * visits the sign-in page, which asks the visitor. It never rejects.
+     * The page's module for it is `account.signOut()`.
+     */
+    signOut(): Promise<boolean>;
 }
 
 export type ClientPluginSession =
@@ -432,7 +440,8 @@ const connect = (): ClientPlugin => {
         } else if (
             payload.kind === "session" ||
             payload.kind === "network-name" ||
-            payload.kind === "accounts"
+            payload.kind === "accounts" ||
+            payload.kind === "sign-out"
         ) {
             const a = asked.get(payload.id);
             if (a?.of !== payload.kind) return;
@@ -465,7 +474,7 @@ const connect = (): ClientPlugin => {
                 return {
                     frame,
                     origin: new URL(element.src).origin,
-                    answers: ["accounts"],
+                    answers: ["accounts", "sign-out"],
                 };
             });
 
@@ -555,7 +564,8 @@ const connect = (): ClientPlugin => {
             | { action: "call"; id: number; method: string; args: string; as?: string }
             | { action: "session"; id: number }
             | { action: "network-name"; id: number }
-            | { action: "accounts"; id: number },
+            | { action: "accounts"; id: number }
+            | { action: "sign-out"; id: number },
     ) =>
         target!.frame.postMessage(
             { type: CLIENT_PLUGIN_REQUEST, channel, ...request },
@@ -648,6 +658,10 @@ const connect = (): ClientPlugin => {
             const answer = await ask<{ accounts: unknown }>("accounts");
             const names = Array.isArray(answer?.accounts) ? answer.accounts : [];
             return names.filter((name): name is string => typeof name === "string");
+        },
+        signOut: async () => {
+            const answer = await ask<{ done: unknown }>("sign-out");
+            return answer?.done === true;
         },
         networkName: async () => {
             const answer = await ask<

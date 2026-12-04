@@ -21,10 +21,16 @@ export interface Point {
     mean: HealthRecord;
     min: HealthRecord;
     max: HealthRecord;
+    /**
+     * The record was interrupted before this point, or within it (the
+     * recorder was turned off or on, or the sampler rested): no line is
+     * drawn to it from the point before.
+     */
+    interrupted?: boolean;
 }
 
 export const pointsOfRecords = (records: HealthRecord[]): Point[] =>
-    records.map((record) => ({ time: record.time, seconds: 1, count: 1, mean: record, min: record, max: record }));
+    records.map((record) => ({ time: record.time, seconds: 1, count: 1, mean: record, min: record, max: record, interrupted: (record.flags & FLAG.recorderWasOff) !== 0 }));
 
 export const pointsOfBuckets = (buckets: Bucket[], bucketSeconds: number): Point[] =>
     buckets.flatMap((bucket) =>
@@ -37,6 +43,8 @@ export const pointsOfBuckets = (buckets: Bucket[], bucketSeconds: number): Point
                       mean: bucket.mean,
                       min: bucket.min,
                       max: bucket.max,
+                      // (An interval's greatest has the flags of all its records.)
+                      interrupted: (bucket.max.flags & FLAG.recorderWasOff) !== 0,
                   },
               ]
             : [],
@@ -245,6 +253,42 @@ export const lineOf = (metric: Metric, points: Point[]): Line => {
             : {}),
     };
 };
+
+/**
+ * The stretches a line is drawn in, as indexes of its points. A new one
+ * starts after a value that is missing, after seconds without a record, and
+ * at a point the record was interrupted before: what lies between was not
+ * recorded, and a line across it would say that it was.
+ */
+export const runsOf = (values: (number | undefined)[], points: { time: number; interrupted?: boolean }[], seconds: number): number[][] => {
+    const runs: number[][] = [];
+    let run: number[] = [];
+    for (let i = 0; i < points.length; ++i) {
+        const gap = i > 0 && (points[i].time - points[i - 1].time > seconds * 1.5 || points[i].interrupted === true);
+        if (values[i] === undefined || gap) {
+            if (run.length) runs.push(run);
+            run = [];
+        }
+        if (values[i] !== undefined) run.push(i);
+    }
+    if (run.length) runs.push(run);
+    return runs;
+};
+
+/**
+ * A figure whose trouble is its peak (the oldest reader's lag: a reader
+ * that is stuck for a few seconds is lost in an interval's mean). Over a
+ * range: each interval's greatest first, as the main line, and the mean
+ * second. Live, a point is one record: the one line, the value of each
+ * second. The lines carry no least-to-greatest of their own; they are it.
+ */
+export const peakLinesOf = (metric: Metric, points: Point[]): Line[] =>
+    points.some((p) => p.count > 1)
+        ? [
+              { key: `${metric.key}-max`, label: "Greatest", values: points.map((p) => metric.of(p.max)) },
+              { key: `${metric.key}-mean`, label: "Mean", values: points.map((p) => metric.of(p.mean)) },
+          ]
+        : [{ key: metric.key, label: metric.label, values: points.map((p) => metric.of(p.mean)) }];
 
 /** Round steps for an axis from 0 up to at least `most`: the step, and the top. */
 export const axisSteps = (most: number, unit: Unit, wanted = 4): { step: number; top: number } => {

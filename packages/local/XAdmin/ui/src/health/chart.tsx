@@ -3,7 +3,8 @@
 // One axis, from 0. A line per series, 2px, in the series' own colour
 // wherever it appears; a single series has a light wash under it, and where
 // the points are intervals of a range, the wash is the interval's least to
-// greatest. A gap in the records is a gap in the line. The pointer (or the
+// greatest. A gap in the records is a gap in the line, and so is a record
+// that says the record was interrupted before it. The pointer (or the
 // arrow keys, with the plot in focus) picks a moment, and one readout gives
 // every series there. "Table" shows the same numbers as a table.
 import { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -11,7 +12,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@shared/shadcn/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@shared/shadcn/ui/card";
 
-import { type Line, type Unit, axisSteps, formatSeconds, formatValue } from "./series";
+import { type Line, type Unit, axisSteps, formatSeconds, formatValue, runsOf } from "./series";
 
 const HEIGHT = 168;
 const TOP = 8;
@@ -69,9 +70,13 @@ export interface TimeChartProps {
     testId: string;
     /** A reload is under way: the last drawing stays, dimmed. */
     stale?: boolean;
+    /** Per point: the record was interrupted before it, and no line is drawn to it. */
+    breaks?: boolean[];
+    /** The lines are not all an interval's mean (one is its greatest): the readout names the interval and leaves the kind to each line's name. */
+    mixed?: boolean;
 }
 
-export const TimeChart = ({ title, note, unit, lines, times, seconds, from, to, colors, testId, stale }: TimeChartProps) => {
+export const TimeChart = ({ title, note, unit, lines, times, seconds, from, to, colors, testId, stale, breaks, mixed }: TimeChartProps) => {
     const [ref, width] = useWidth();
     const [picked, setPicked] = useState<number>();
     const [table, setTable] = useState(false);
@@ -112,24 +117,10 @@ export const TimeChart = ({ title, note, unit, lines, times, seconds, from, to, 
     const plotW = Math.max(0, width - LEFT - right);
     const x = (time: number) => LEFT + ((time - from) / span) * plotW;
 
-    const paths = useMemo(
-        () =>
-            lines.map((line) => {
-                const runs: number[][] = [];
-                let run: number[] = [];
-                for (let i = 0; i < times.length; ++i) {
-                    const gap = i > 0 && times[i] - times[i - 1] > seconds * 1.5;
-                    if (line.values[i] === undefined || gap) {
-                        if (run.length) runs.push(run);
-                        run = [];
-                    }
-                    if (line.values[i] !== undefined) run.push(i);
-                }
-                if (run.length) runs.push(run);
-                return runs;
-            }),
-        [lines, times, seconds],
-    );
+    const paths = useMemo(() => {
+        const points = times.map((time, i) => ({ time, interrupted: breaks?.[i] }));
+        return lines.map((line) => runsOf(line.values, points, seconds));
+    }, [lines, times, seconds, breaks]);
 
     const timeStep = TIME_STEPS.find((s) => span / s <= Math.max(2, Math.floor(plotW / 90))) ?? 172800;
     const ticks: number[] = [];
@@ -151,7 +142,7 @@ export const TimeChart = ({ title, note, unit, lines, times, seconds, from, to, 
     const pointX = (i: number) => x(times[i] + (seconds > 1 ? seconds / 2 : 0));
     const moment = (i: number) =>
         seconds > 1
-            ? `${timeLabel(times[i], span, seconds)} to ${timeLabel(times[i] + seconds, span, seconds)}, mean of ${formatSeconds(seconds)}`
+            ? `${timeLabel(times[i], span, seconds)} to ${timeLabel(times[i] + seconds, span, seconds)}, ${mixed ? "" : "mean of "}${formatSeconds(seconds)}`
             : clock(times[i], true);
     const has = times.length > 0 && lines.some((l) => l.values.some((v) => v !== undefined));
 

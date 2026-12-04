@@ -1244,6 +1244,8 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
             await step("STANDING: with the WALLET logged out in this browser (one app's log-out; the shop stays entered) the payment is refused: a kept grant needs its app's session", async () => {
                 await page.bringToFront();
                 await page.goto(`${SIGN_IN_PAGE}?step=account&intent=guest&app=tokens2&path=${encodeURIComponent("/")}`);
+                // (The address only asks: the press logs out. sign-in/main.ts `intent=guest`.)
+                await page.click("#leave-go", { timeout: 30000 });
                 walletLoggedOut = true;
                 await loggedOutSettled();
                 await walletTab.waitForFunction(() => window.plugin.state().user === "" && window.plugin.state().session !== 0, null, { timeout: 30000 });
@@ -1322,6 +1324,8 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 // holds (the one a frame stated; it has one for all its user's apps) is retired for certain.
                 await page.bringToFront();
                 await page.goto(`${SIGN_IN_PAGE}?step=account&intent=guest&app=${SHOP}&path=${encodeURIComponent("/")}`);
+                // (The address only asks: the press logs out. sign-in/main.ts `intent=guest`.)
+                await page.click("#leave-go", { timeout: 30000 });
                 await loggedOutSettled();
                 await shopTab.waitForFunction(() => window.plugin.state().user === "" && window.plugin.state().session !== 0, null, { timeout: 30000 });
                 await enter(SHOP, HARNESS_PATH);
@@ -1916,6 +1920,8 @@ await step(`${B} is disconnected from the app in the other tab (the user stays $
 
 await step("logged out of the app in the other tab, by account.links.signOut: the page is nobody's, session() says nobody and keeps the connected account", async () => {
     await page.goto(await other.evaluate(() => window.lib.account.links.signOut()));
+    // (The address only asks: the press logs out. sign-in/main.ts `intent=guest`.)
+    await page.click("#leave-go", { timeout: 30000 });
     await loggedOutSettled();
     await other.waitForFunction(() => window.plugin.state().user === "" && window.plugin.state().session !== 0, null, { timeout: 30000 });
     const session = await sessionOf(other);

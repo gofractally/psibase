@@ -1,10 +1,11 @@
-import { ExternalLink, LogOut, Terminal } from "lucide-react";
+import { ExternalLink, LogOut, Server, Terminal } from "lucide-react";
 import * as React from "react";
 import { Link, NavLink } from "react-router-dom";
 
 import { siblingUrl } from "@psibase/common-lib";
 
 import { NetworkLogo } from "@shared/components/network-logo";
+import { hostHeading, isNodeOwnHost } from "@shared/lib/no-chain-account";
 import {
     Sidebar,
     SidebarContent,
@@ -60,17 +61,39 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
                                 window.top!.location.href = siblingUrl();
                             }}
                         >
-                            <NetworkLogo
-                                producerName={config?.producer}
-                                enableBranding={isBooted}
-                                // The node's admin need not have a chain
-                                // account, and the network's name is the
-                                // chain's to give: without one, the host.
-                                fallbackName={
-                                    adminLogin.state?.rootHost ||
-                                    siblingUrl().replace(/^https?:\/\//, "")
-                                }
-                            />
+                            {isNodeOwnHost(window.location.hostname) ? (
+                                // On the node's own host no chain account is
+                                // entered, so the network's name and logo
+                                // are never asked for (the chain gives them
+                                // to an account). The heading is the node's
+                                // host, with a mark that is the node's and
+                                // not a logo's empty place.
+                                <div role="button" data-testid="node-heading">
+                                    <div className="bg-sidebar-primary text-sidebar-primary-foreground flex aspect-square size-8 items-center justify-center rounded-lg">
+                                        <Server aria-hidden className="size-4" />
+                                    </div>
+                                    <div className="grid flex-1 select-none text-left text-sm leading-tight">
+                                        <span className="truncate font-semibold">
+                                            {hostHeading(
+                                                window.location.hostname,
+                                                adminLogin.state?.rootHost,
+                                                config?.producer,
+                                            )}
+                                        </span>
+                                    </div>
+                                </div>
+                            ) : (
+                                // (In development the page is not on a host
+                                // of the node's, and asks as an app's does.)
+                                <NetworkLogo
+                                    producerName={config?.producer}
+                                    enableBranding={isBooted}
+                                    fallbackName={
+                                        adminLogin.state?.rootHost ||
+                                        siblingUrl().replace(/^https?:\/\//, "")
+                                    }
+                                />
+                            )}
                         </SidebarMenuButton>
                     </SidebarMenuItem>
                 </SidebarMenu>

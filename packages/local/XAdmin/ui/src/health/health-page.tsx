@@ -3,16 +3,29 @@
 // second (doc/node-files/health-ring.md).
 //
 // The last five minutes are live, over the node's stream; an hour, a day or
-// seven days are asked of the node, which reduces them to intervals. The
+// seven days are asked of the node, which reduces them to intervals (the
+// times offered are the ones the node's record holds; a node that keeps no
+// record has the live view alone, filled while the page is open; turning
+// the record off deletes it, so the switch asks first). The
 // time chosen in the one row above scopes every chart below it. The tiles and
 // the segment map are always the latest the stream gave.
 //
 // THE PAGE JUDGES NOTHING YET. It shows values; which of them are healthy
 // has not been decided (src/health/thresholds.ts is where that will go).
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { PageHeading } from "@/components/page-heading";
 
+import {
+    AlertDialog,
+    AlertDialogAction,
+    AlertDialogCancel,
+    AlertDialogContent,
+    AlertDialogDescription,
+    AlertDialogFooter,
+    AlertDialogHeader,
+    AlertDialogTitle,
+} from "@shared/shadcn/ui/alert-dialog";
 import { Card, CardContent, CardHeader, CardTitle } from "@shared/shadcn/ui/card";
 import { Label } from "@shared/shadcn/ui/label";
 import { Switch } from "@shared/shadcn/ui/switch";
@@ -27,6 +40,7 @@ import {
     DISK,
     LARGEST_BLOCK,
     MEMORY,
+    type Line,
     type Metric,
     OPERATIONS,
     PAGE_FAULTS,
@@ -42,16 +56,17 @@ import {
     lineOf,
     memoryTotal,
     operationKinds,
+    peakLinesOf,
     pointsOfBuckets,
     pointsOfRecords,
 } from "./series";
-import { ASSUMED_CAPACITY, VERSION, reach, timeChoices } from "./info";
+import { ASSUMED_CAPACITY, VERSION, liveSeconds, reach, recordState, timeChoices } from "./info";
+import { NOT_PERSISTED, NO_SPAN, turnOffQuestion } from "./recorder";
 import { RECORD_SIZE } from "./record";
 import { ASSUMED, reclaimOf } from "./store-rules";
 import { RECORDER_OFF } from "./stream";
-import { useHealthInfo, useHealthRange, useHealthStream, useRecorder, useSetRecorder } from "./use-health";
+import { useHealthInfo, useHealthRange, useHealthStream, useRecorder, useReread, useSetRecorder } from "./use-health";
 
-const LIVE = 300;
 const LIMIT_KIND = ["", "the size it is configured for", "the disk's space"];
 
 const Notice = ({ testId, children }: { testId: string; children: React.ReactNode }) => (
@@ -77,8 +92,15 @@ export const HealthPage = () => {
     const stream = useHealthStream(present && info.data !== undefined && readable);
     const rules = info.data?.known ? info.data.rules : ASSUMED;
     const capacity = info.data?.known ? info.data.capacity : ASSUMED_CAPACITY;
-    // The times offered are the ones the ring holds whole.
-    const TIMES = useMemo(() => timeChoices(capacity), [capacity]);
+    // The record is off (the recorder was turned off, or the node's span is 0): there is no file, and only the
+    // stream has anything, while the page is open.
+    const state = info.data?.known ? recordState(info.data) : "on";
+    const recordOff = state !== "on";
+    // Turning the record off deletes it: asked first.
+    const [asking, setAsking] = useState(false);
+    // The times offered are the ones the ring holds whole; the live view is five minutes, or the ring's reach where that is less.
+    const TIMES = useMemo(() => timeChoices(capacity, !recordOff), [capacity, recordOff]);
+    const live = liveSeconds(capacity, !recordOff);
     const [chosen, setTime] = useState("5m");
     const time = TIMES.some((t) => t.key === chosen) ? chosen : "5m";
     const span = TIMES.find((t) => t.key === time)!.span;
@@ -88,11 +110,20 @@ export const HealthPage = () => {
     const nodeNow = () => (latest ? latest.time + 1 : Math.floor(Date.now() / 1000));
     const range = useHealthRange(present ? span : undefined, nodeNow);
 
+    // A change the page did not make: the node says `recorder off` on the stream when the record is turned off, and
+    // the first record after it is turned on or off says that the record was interrupted. Its word is read again.
+    const reread = useReread();
+    const saidOff = stream.notice === RECORDER_OFF;
+    const interruptedAt = latest && latest.flags & FLAG.recorderWasOff ? latest.time : undefined;
+    useEffect(() => {
+        if (saidOff || interruptedAt !== undefined) reread();
+    }, [saidOff, interruptedAt, reread]);
+
     const view = useMemo(() => {
         if (span === undefined) {
             const to = latest ? latest.time + 1 : Math.floor(Date.now() / 1000);
-            const points = pointsOfRecords(stream.records.filter((r) => r.time >= to - LIVE));
-            return { points, seconds: 1, from: to - LIVE, to };
+            const points = pointsOfRecords(stream.records.filter((r) => r.time >= to - live));
+            return { points, seconds: 1, from: to - live, to };
         }
         if (!range.data) return { points: [], seconds: 1, from: 0, to: 1 };
         return {
@@ -101,24 +132,29 @@ export const HealthPage = () => {
             from: range.data.start,
             to: range.data.start + range.data.buckets.length * range.data.bucketSeconds,
         };
-    }, [span, stream.records, latest, range.data]);
+    }, [span, live, stream.records, latest, range.data]);
 
     const times = useMemo(() => view.points.map((p) => p.time), [view.points]);
-    const chart = (testId: string, title: string, metrics: Metric[], note?: string, colors?: (number | string)[]) => (
+    const breaks = useMemo(() => view.points.map((p) => p.interrupted === true), [view.points]);
+    const drawn = (testId: string, title: string, unit: Metric["unit"], lines: Line[], note?: string, colors?: (number | string)[], mixed?: boolean) => (
         <TimeChart
             testId={testId}
             title={title}
             note={note}
-            unit={metrics[0].unit}
-            lines={metrics.map((m) => lineOf(m, view.points))}
+            unit={unit}
+            lines={lines}
             times={times}
             seconds={view.seconds}
             from={view.from}
             to={view.to}
             colors={colors}
             stale={span !== undefined && range.isFetching}
+            breaks={breaks}
+            mixed={mixed}
         />
     );
+    const chart = (testId: string, title: string, metrics: Metric[], note?: string, colors?: (number | string)[]) =>
+        drawn(testId, title, metrics[0].unit, metrics.map((m) => lineOf(m, view.points)), note, colors);
     const kinds = useMemo(() => operationKinds(view.points), [view.points]);
     const reclaim = useMemo(() => (stream.segments ? reclaimOf(stream.segments.segments, rules) : undefined), [stream.segments, rules]);
 
@@ -157,9 +193,9 @@ export const HealthPage = () => {
         );
 
     const enabled = recorder.data?.absent === false && recorder.data.enabled;
-    const off = stream.notice === RECORDER_OFF || !enabled;
     const memory = latest ? memoryTotal(latest) : undefined;
     const store = latest && !(latest.flags & FLAG.noStore) ? latest : undefined;
+    const lag = store ? store.oldest_reader_lag : undefined;
     const machine = latest && !(latest.flags & FLAG.noMachine) ? latest : undefined;
     const parts: Part[] = latest ? MEMORY.map((m, i) => ({ key: m.key, label: m.label, value: m.of(latest) ?? 0, color: i + 1 })) : [];
     // A segment's size: the node's word; where it does not say, the store's size over its segments.
@@ -186,8 +222,9 @@ export const HealthPage = () => {
                             id="health-recorder"
                             data-testid="health-recorder"
                             checked={enabled}
-                            disabled={setRecorder.isPending}
-                            onCheckedChange={(now) => setRecorder.mutate(now)}
+                            // (A node whose span is 0 keeps no record whatever this is set to: it answers 409.)
+                            disabled={setRecorder.isPending || state === "none"}
+                            onCheckedChange={(now) => (now ? setRecorder.mutate(true) : setAsking(true))}
                         />
                         <Label htmlFor="health-recorder" className="text-sm">
                             Recorder
@@ -210,18 +247,33 @@ export const HealthPage = () => {
                         The live stream is lost. It is being opened again; the figures below are the last received.
                     </Notice>
                 ) : null}
-                {off ? (
-                    <Notice testId="health-recorder-off">
-                        The recorder is off: the node is not sampling. What it recorded before can still be read.
-                    </Notice>
-                ) : null}
+                {setRecorder.data?.absent === false && !setRecorder.data.persisted ? <Notice testId="health-not-persisted">{NOT_PERSISTED}</Notice> : null}
+                {state === "off" ? <Notice testId="health-record-off">The record is off: only what arrives while this page is open is shown</Notice> : null}
+                {state === "none" ? <Notice testId="health-record-none">{NO_SPAN}</Notice> : null}
                 {stream.notice && stream.notice !== RECORDER_OFF ? (
                     <Notice testId="health-notice">The node says: {stream.notice}</Notice>
                 ) : null}
-                {!off && stream.status === "live" && stream.records.length === 0 ? (
+                {stream.status === "live" && stream.records.length === 0 ? (
                     <Notice testId="health-empty">No records yet. The first arrives within a second.</Notice>
                 ) : null}
             </div>
+
+            <AlertDialog open={asking} onOpenChange={setAsking}>
+                <AlertDialogContent>
+                    <AlertDialogHeader>
+                        <AlertDialogTitle data-testid="health-turn-off-question">{turnOffQuestion(capacity)}</AlertDialogTitle>
+                        <AlertDialogDescription>
+                            The node removes the record's file. Turning the record on again starts a new and empty one.
+                        </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                        <AlertDialogCancel data-testid="health-turn-off-cancel">Keep the record</AlertDialogCancel>
+                        <AlertDialogAction variant="destructive" data-testid="health-turn-off-confirm" onClick={() => setRecorder.mutate(false)}>
+                            Turn off and delete
+                        </AlertDialogAction>
+                    </AlertDialogFooter>
+                </AlertDialogContent>
+            </AlertDialog>
 
             <Section title="Now">
                 <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
@@ -259,6 +311,12 @@ export const HealthPage = () => {
                         }
                     />
                     <Tile
+                        testId="tile-reader-lag"
+                        label="Oldest reader lag"
+                        value={lag !== undefined ? formatCount(lag) : undefined}
+                        detail={lag === 0 ? "no reader is behind" : "positions of the recycle queue a reader holds back"}
+                    />
+                    <Tile
                         testId="tile-memory"
                         label="Process memory"
                         value={memory !== undefined ? formatBytes(memory) : undefined}
@@ -294,10 +352,12 @@ export const HealthPage = () => {
                         {t.label}
                     </button>
                 ))}
-                <span className="text-muted-foreground text-xs" data-testid="health-reach">
-                    The record goes back {reach(capacity)}
-                    {info.data?.known && info.data.assumed ? " (assumed)" : ""}.
-                </span>
+                {recordOff ? null : (
+                    <span className="text-muted-foreground text-xs" data-testid="health-reach">
+                        The record goes back {reach(capacity)}
+                        {info.data?.known && info.data.assumed ? " (assumed)" : ""}.
+                    </span>
+                )}
                 <span className="text-muted-foreground text-xs" data-testid="health-time-note">
                     {span === undefined
                         ? "live, one record a second"
@@ -325,7 +385,16 @@ export const HealthPage = () => {
                         "Prepared segments are empty ones the store keeps ready for its writers. Compactable ones are read-only segments freed down to the compactor's line.",
                         SEGMENT_LINES.map((line) => line.color),
                     )}
-                    {chart("chart-reader-lag", "Oldest reader lag", [READER_LAG], "How far the oldest reader is behind the end of the recycle queue; 0: none is behind.")}
+                    {/* A long pause, or a query that holds memory back, is a peak: over a range the main line is each interval's greatest, the mean beside it. */}
+                    {drawn(
+                        "chart-reader-lag",
+                        "Oldest reader lag",
+                        READER_LAG.unit,
+                        peakLinesOf(READER_LAG, view.points),
+                        "Space the store cannot reuse because a reader is still looking at it; 0 means no reader is behind.",
+                        [1, "var(--viz-ink-2)"],
+                        true,
+                    )}
                 </div>
                 {stream.segments ? (
                     <SegmentMap testId="segment-map" segments={stream.segments.segments} segmentSize={segmentSize} rules={rules} why={why} time={stream.segments.time} />

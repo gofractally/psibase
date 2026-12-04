@@ -613,7 +613,7 @@ await step(a, `a second tab of a page that uses only the host follows on the hos
 
 // ========================================================== logging out
 
-await step(a, "Log out, with the legacy supervisor held back, is the visit to the sign-in page alone: the wallet's session ends and the visitor is asked which account to use", async (page) => {
+await step(a, "Log out, with the legacy supervisor held back, is done by the supervisor's frame under the page, with no visit to the address that logs out: the wallet's session ends and the visitor is asked which account to use", async (page) => {
     await toWallet(page);
     await menuNames(page, B);
     await openMenu(page);
@@ -622,7 +622,7 @@ await step(a, "Log out, with the legacy supervisor held back, is the visit to th
     await page.waitForSelector("#signin", { timeout: T });
     const at = new URL(page.url());
     check(at.host === supervisorHost, "the visitor is at " + at.href);
-    check(a.visited.some((u) => u.startsWith(SIGN_IN) && u.includes("intent=guest")), "the sign-in page was not visited to log out: " + a.visited.join(" "));
+    check(!a.visited.some((u) => u.startsWith(SIGN_IN) && u.includes("intent=guest")), "the sign-in page's log-out address was visited: " + a.visited.join(" "));
     return `at ${at.pathname}${at.search.slice(0, 50)}`;
 });
 

@@ -1,47 +1,87 @@
-// THE SIGN-IN PAGE'S WORD THAT IT IS SENDING THE VISITOR to the vault's
-// passkey page to have a passkey MADE (gofractally/psibase#2390).
+// THE WORD THAT THE VISITOR IS BEING SENT to the vault's passkey page, and
+// for exactly what (gofractally/psibase#2390).
 //
 // An address is anybody's to write: a page of any site can send a visitor
-// to `passkey.html?do=create&account=<name>`, and the browser's own dialog
-// on this trusted host would be the only question between them and a new
-// passkey for that name. So the page makes none on an address alone. The
-// vault's frame inside Supervisor's sign-in page, which answers Supervisor's
-// origin and nobody else, leaves a note of what is about to be asked
-// (`pk/hop-begin` with `intent`); the vault's own page takes it, once, and
-// makes a passkey only for the very thing it names, within two minutes. It
-// crosses through the node (transit.ts, slot `intent`); it is not secret.
+// to `passkey.html?do=create&account=<name>`, to `?do=get` or to
+// `?do=export&account=<name>`, and the browser's own passkey dialog on this
+// trusted host would be the only question between them and a new passkey
+// for that name, a handle of what their passkey unlocks on its way to
+// another page, or their signing key on the screen. So the page does none
+// of these on an address alone. Whoever sends the visitor leaves a note
+// first: the vault's frame inside Supervisor's sign-in page, which answers
+// Supervisor's origin and nobody else (`pk/hop-begin`, `pk/intend`), or the
+// vault's own page (enter/page.ts). The passkey page takes the note, once,
+// and goes on only if it was made OF THE VERY ADDRESS IT WAS OPENED WITH,
+// within two minutes.
+//
+// THE WHOLE ADDRESS IS BOUND, not a list of the parameters thought of: the
+// note carries a hash of every name and value of the query. An address
+// swapped in for the rightful one while its note waits (the same account,
+// but `fresh=1` dropped so that the passkey made REPLACES the account's own
+// in the password manager; or the same request with a way back that names
+// another app) is another address, and the note does not stand for it. A
+// parameter added to the page later is bound from the day it is added.
+//
+// It crosses through the node (transit.ts, slot `intent`); it is not secret.
+import { sha256 } from "@noble/hashes/sha256";
+import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils";
+
 import { fromB64Url, toB64Url } from "../enter/transport";
 import { put, take } from "../transit";
 
 const GOOD_FOR_MS = 120_000;
-const NAME = /^[a-z][a-z0-9-]{0,17}$/;
+
+/** What the passkey page does only on a note: making a passkey, using one for another page, showing the signing key. */
+export const NOTED: ReadonlySet<string> = new Set(["create", "get", "export"]);
 
 export interface Intent {
     do: string;
-    account: string;
+    /** sha256 (hex) of the address's parameters: `binding`. */
+    bind: string;
     at: number;
 }
 
-export const noteIntent = async (what: unknown, account: unknown): Promise<void> => {
-    if (what !== "create" || typeof account !== "string" || !NAME.test(account)) return;
-    await put("intent", toB64Url(new TextEncoder().encode(JSON.stringify({ v: 1, do: what, account, at: Date.now() }))));
+/** Every name and value of an address's query, whatever order it lists them in; a name given twice is two entries. */
+export const binding = (query: URLSearchParams): string => {
+    const entries = [...query.entries()].sort(([a, x], [b, y]) => (a < b ? -1 : a > b ? 1 : x < y ? -1 : x > y ? 1 : 0));
+    return bytesToHex(sha256(utf8ToBytes(JSON.stringify(entries))));
+};
+
+/** The note for an address with these parameters; nothing if they are not ones a note is made for. */
+export const noteOf = (params: Record<string, string>, at = Date.now()): string | undefined => {
+    if (typeof params !== "object" || params === null || Array.isArray(params)) return undefined;
+    const entries = Object.entries(params);
+    if (entries.length > 32 || entries.some(([, value]) => typeof value !== "string")) return undefined;
+    if (typeof params.do !== "string" || !NOTED.has(params.do)) return undefined;
+    return toB64Url(new TextEncoder().encode(JSON.stringify({ v: 2, do: params.do, bind: binding(new URLSearchParams(params)), at })));
+};
+
+/** Leaves the note for the address these parameters make. Throws if the node did not keep it. */
+export const noteIntent = async (params: unknown): Promise<void> => {
+    const note = noteOf(params as Record<string, string>);
+    if (note) await put("intent", note);
 };
 
 /** What a note says: nothing if it is not one. */
 export const readIntent = (value: string | undefined): Intent | undefined => {
     if (!value) return undefined;
     try {
-        const note = JSON.parse(new TextDecoder().decode(fromB64Url(value))) as { v?: unknown; do?: unknown; account?: unknown; at?: unknown };
-        if (note.v !== 1 || typeof note.do !== "string" || typeof note.account !== "string" || typeof note.at !== "number") return undefined;
-        return { do: note.do, account: note.account, at: note.at };
+        const note = JSON.parse(new TextDecoder().decode(fromB64Url(value))) as { v?: unknown; do?: unknown; bind?: unknown; at?: unknown };
+        if (note.v !== 2 || typeof note.do !== "string" || typeof note.bind !== "string" || typeof note.at !== "number") return undefined;
+        return { do: note.do, bind: note.bind, at: note.at };
     } catch {
         return undefined;
     }
 };
 
-/** Whether `note` stands for making a passkey for `account` now. */
-export const intended = (note: Intent | undefined, what: string, account: string, now = Date.now()): boolean =>
-    note !== undefined && note.do === what && note.account === account && now - note.at >= 0 && now - note.at <= GOOD_FOR_MS;
+/** Whether `note` stands for the address whose query is `query`, now. */
+export const intended = (note: Intent | undefined, query: URLSearchParams, now = Date.now()): boolean =>
+    note !== undefined &&
+    NOTED.has(note.do) &&
+    note.do === query.get("do") &&
+    note.bind === binding(query) &&
+    now - note.at >= 0 &&
+    now - note.at <= GOOD_FOR_MS;
 
-/** Takes the note (it is gone from then on, whatever it said) and says whether it stands. */
-export const takeIntent = async (what: string, account: string): Promise<boolean> => intended(readIntent(await take("intent")), what, account);
+/** Takes the note (it is gone from then on, whatever it said) and says whether it stands for this address. */
+export const takeIntent = async (query: URLSearchParams): Promise<boolean> => intended(readIntent(await take("intent")), query);

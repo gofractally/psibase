@@ -16,6 +16,17 @@ import { decodeRequest, encodeRequest, newRequestKey, openWith as openWith_, say
 import { type TerminalRecord, deleteRecord, getRecord, putRecord, seesOwnPage, terminalNoteId } from "../store";
 import { peekOtk, put as put_, take as take_ } from "../transit";
 import { noteIntent } from "./intent";
+
+/** An address's parameters as a request names them: names to texts, and nothing else (`to` is this frame's own to add). */
+const paramsOf = (given: unknown): Record<string, string> => {
+    if (typeof given !== "object" || given === null || Array.isArray(given)) throw new PasskeyError("invalid-input", "not an address's parameters");
+    const params: Record<string, string> = {};
+    for (const [name, value] of Object.entries(given)) {
+        if (typeof value !== "string") throw new PasskeyError("invalid-input", "not an address's parameters");
+        if (name !== "to") params[name] = value;
+    }
+    return params;
+};
 import {
     accountNumber,
     activeSecret,
@@ -314,13 +325,23 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             return { statement };
         }
         case "pk/hop-begin": {
-            // (Said before the visitor is sent: the vault's own page makes a passkey for nothing else. intent.ts.)
-            if (request.intent) await noteIntent(request.intent.do, request.intent.account).catch((e) => console.warn("The vault's page was not told what is asked:", e));
-            if (await seesOwnPage()) return {};
-            const made = await newRequestKey();
-            await putRecord({ id: "pk-key", ...made, at: Date.now() });
-            return { request: encodeRequest({ ...made, shared: false }) };
+            let answer: { request?: string } = {};
+            if (!(await seesOwnPage())) {
+                const made = await newRequestKey();
+                await putRecord({ id: "pk-key", ...made, at: Date.now() });
+                answer = { request: encodeRequest({ ...made, shared: false }) };
+            }
+            // (Said before the visitor is sent: the vault's own page does what it is asked for that very address and
+            // for nothing else. intent.ts. With `to` as this frame adds it: the address the page will be opened with.)
+            if (request.intent)
+                await noteIntent({ ...paramsOf(request.intent.params), ...(answer.request ? { to: answer.request } : {}) }).catch((e) =>
+                    console.warn("The vault's page was not told what is asked:", e),
+                );
+            return answer;
         }
+        case "pk/intend":
+            await noteIntent(paramsOf(request.params));
+            return {};
         case "pk/hop-finish": {
             const pending = await getRecord<{ id: string; privateKey: CryptoKey; publicHalf: Uint8Array; nonce: Uint8Array }>("pk-key");
             const key = await take_("pk");

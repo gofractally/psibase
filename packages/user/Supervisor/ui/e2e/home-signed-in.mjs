@@ -310,6 +310,8 @@ await step("the front page stays public for a signed-in browser that cannot be e
     // Signed out of www (its Log out), so entering it again takes a new
     // login, which takes a signature nothing here can give.
     await page.goto(`${SIGN_IN}?intent=guest&app=www&path=/`);
+    // (The address only asks: the press logs out. sign-in/main.ts `intent=guest`.)
+    await page.click("#leave-go", { timeout: T });
     await page.waitForFunction((h) => location.host === h, `www.${root}`, { timeout: T });
     await page.waitForTimeout(5000);
     check(new URL(page.url()).host === `www.${root}`, `after signing out of www the tab rests at ${page.url()}`);

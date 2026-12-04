@@ -96,6 +96,12 @@ export type Legacy = {
      * the vault's frame did not answer (./accounts-of.ts). Optional.
      */
     held?(app: string): Promise<unknown>;
+    /**
+     * The app of `origin` is logged out, here and now, on its own page's
+     * asking (./sign-out.ts): true once done. Optional: where there is
+     * none the page is told it was not done, and visits the sign-in page.
+     */
+    signOut?(origin: string): Promise<boolean>;
 };
 
 type Page = {
@@ -437,6 +443,15 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             });
             if (page.closed) return;
             return post({ kind: "accounts", id: request.id, accounts });
+        }
+        if (request.action === "sign-out") {
+            // THE APP'S OWN "LOG OUT", for the app of the origin that posted (nothing in the message names one) and
+            // for no other: done by this frame (./sign-out.ts), with no visit anywhere. The page is told whether
+            // it was done, and goes to its app's first page itself. (This frame's pages are not read again here: the
+            // other documents of this origin hear of the change by the store's event, as of any other.)
+            const done = legacy.signOut ? await legacy.signOut(event.origin).catch(() => false) : false;
+            if (page.closed) return;
+            return post({ kind: "sign-out", id: request.id, done });
         }
         await entering.get(key);
         if (request.action === "network-name") {

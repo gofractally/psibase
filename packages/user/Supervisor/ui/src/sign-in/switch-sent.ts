@@ -55,3 +55,33 @@ export const takeRelogin = (app: string, account: string): boolean => {
         return false;
     }
 };
+
+// THE SIGN-IN PAGE SENDING ITSELF TO GET A NAMED ACCOUNT BACK, or to change a named account's imported key to the
+// passkey (`intent=recover|import` with `account=<name>` in its own address): noted the same way, by the page that
+// sends. The address with a name in it has the passkey asked for at once and, for an account this passkey holds,
+// enters the address's app as it; written by anybody else it would do that for an app the visitor never chose. It
+// is honoured only with this note. Without it the name is dropped, and the page asks for one as it does of anyone.
+// Good once, for the app, the intent and the account it names: for half a minute where the page goes straight
+// there, for half an hour where it goes by the provider's page first (`byProvider`).
+const TAKEOVER_KEY = "psibase.sign-in.takeover.v1";
+const BY_PROVIDER_MS = 30 * 60 * 1000;
+
+export const noteTakeover = (app: string, intent: string, account: string, byProvider = false): void => {
+    try {
+        window.sessionStorage.setItem(TAKEOVER_KEY, JSON.stringify({ app, intent, account, at: Date.now(), ms: byProvider ? BY_PROVIDER_MS : GOOD_MS }));
+    } catch {
+        // Not noted: the visit asks for the account's name.
+    }
+};
+
+/** Whether this page left the note for this app, intent and account; it is taken out either way. */
+export const takeTakeover = (app: string, intent: string, account: string): boolean => {
+    try {
+        const kept = JSON.parse(window.sessionStorage.getItem(TAKEOVER_KEY) ?? "null") as { app?: unknown; intent?: unknown; account?: unknown; at?: unknown; ms?: unknown } | null;
+        window.sessionStorage.removeItem(TAKEOVER_KEY);
+        const ms = kept?.ms === BY_PROVIDER_MS ? BY_PROVIDER_MS : GOOD_MS;
+        return !!kept && kept.app === app && kept.intent === intent && kept.account === account && typeof kept.at === "number" && Date.now() - kept.at >= 0 && Date.now() - kept.at <= ms;
+    } catch {
+        return false;
+    }
+};

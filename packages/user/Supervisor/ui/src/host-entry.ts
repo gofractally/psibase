@@ -35,6 +35,8 @@ import { CLIENT_HOST_ANSWERS, CLIENT_HOST_PROTOCOL, CLIENT_HOST_READY, isClientP
 
 import { answerEntered, enteredMessage, handToVault } from "./entered-message";
 import { createClientPluginHost } from "./host/frame";
+import { browserDoors, endSession, signOutOf } from "./host/sign-out";
+import { noteLeft } from "./left-list";
 import { ofThisNetwork, serviceFromOrigin } from "./host/origin";
 import { browserEnv, readIdentity } from "./host/token-reader";
 import { signedButApart } from "./signed-mark";
@@ -94,6 +96,8 @@ const host = createClientPluginHost(
             if (signedButApart()) await (await legacySupervisor()).seedFor(origin, again);
         },
         held,
+        // The app's own "Log out" (host/sign-out.ts): the key store's part by the legacy path, loaded for it.
+        signOut: (origin) => signOutOf(origin, browserDoors(async (of) => endSession(of, await legacySupervisor()), noteLeft)),
     },
     chainId,
 );

@@ -11,8 +11,10 @@
 // handle for what a passkey unlocked and asks the vault for public keys
 // and signatures (passkey.ts), and is handed one private key, the
 // account's active key, for the supervisor's key store.
-import { noteRelogin, takeRelogin } from "./switch-sent";
+import { noteRelogin, noteTakeover, takeRelogin, takeTakeover } from "./switch-sent";
 import { settleArrivals } from "../arrived-list";
+import { dropHostSession } from "../host/sign-out";
+import { takeLeft } from "../left-list";
 import { type HandOver, keepForVaultReturn, leaveBy, submitting } from "./last-step";
 import {
     type GuestSession,
@@ -115,6 +117,10 @@ const go: PageContext["go"] = (next, extra = {}) => {
         ...(destination.explicit ? { app: destination.app, path: destination.path, ...enterParams() } : {}),
         ...extra,
     });
+    // (This page's word that it names the account itself: switch-sent.ts `noteTakeover`.)
+    const intent = params.get("intent");
+    const named = params.get("account");
+    if (next === "account" && (intent === "recover" || intent === "import") && named) noteTakeover(params.get("app") ?? "", intent, named);
     // In place of this page: the sign-in page's steps are one entry in the tab's history, which
     // the app takes the place of at the end. A step that added an entry stayed behind the app,
     // and Back from the app landed on it, in the middle of a round that was over.
@@ -131,6 +137,7 @@ const views: View[] = [
     "done",
     "refused",
     "unsupported",
+    "leave",
 ];
 
 const show = (view: View) => {
@@ -700,6 +707,10 @@ const resumeHandOver = async (): Promise<boolean> => {
         kept = undefined;
     }
     window.sessionStorage.removeItem(HAND_OVER_KEY);
+    // ONLY WHERE THIS TAB WAS ON ITS WAY INTO THIS APP A MOMENT AGO, by its own record of it: `vg` and `vg_error` are
+    // words in an address, which any page of any site can write, and what follows them takes the app's sign-in
+    // back. Without the record the marks are out of the address and the visit goes on as any other.
+    if (!kept || kept.app !== destination.app || kept.path !== destination.path || !(Date.now() - kept.at < 10 * 60 * 1000)) return false;
     if (error === "quiet") {
         // The app sent the visitor here by itself and the vault's page would have had to ask:
         // nothing was asked or given, and the visitor goes back to the page they opened.
@@ -718,7 +729,6 @@ const resumeHandOver = async (): Promise<boolean> => {
         go("account");
         return true;
     }
-    if (!kept || kept.app !== destination.app || kept.path !== destination.path || !(Date.now() - kept.at < 10 * 60 * 1000)) return false;
     await postSession({ token: kept.token, exp: kept.exp }, kept.visitorOnly, sealed ?? undefined);
     return true;
 };
@@ -1535,6 +1545,12 @@ const start = async () => {
     if (window.top === window) await settleArrivals(`${siblingOrigin("transact")}/guest-login`);
     // This load is the round's last step and has already left for the app (last-step.ts).
     if (submitting) return;
+    // Apps the visitor logged out of on the app's own page, where the supervisor's frame there could not write this
+    // page's records (a browser that keeps a framed origin's storage apart: left-list.ts): taken up before anything
+    // is decided for an app, so that none of them is entered again by itself.
+    // (The key store's part of each follows below, once the plugins can be called: `leftElsewhere`.)
+    const leftElsewhere = window.top === window ? takeLeft() : [];
+    for (const app of leftElsewhere) rememberChoice(app, undefined);
     // (Noted now: the round may leave this page before anything asks. See `isQuiet`.)
     isQuiet();
     $("network").textContent = rootName;
@@ -1697,6 +1713,8 @@ const start = async () => {
 
     let session = loadGuestSession();
     if (session) await nameForPlugins(session);
+    // (Apps that were logged out of on their own pages, where this page's key store did not hear of it: left-list.ts.)
+    if (session) for (const app of leftElsewhere) await logoutFor(app).catch((e) => console.warn(e));
     // A session with no account behind it is a sign-up in progress, or it
     // is left over: a sign-up that was abandoned, a passkey that turned out
     // not to be the account's, an earlier version of this page. Only the
@@ -1717,6 +1735,18 @@ const start = async () => {
         }
     }
     const back = await returning;
+    // AN ACCOUNT NAMED IN THE ADDRESS FOR GETTING IT BACK, OR FOR CHANGING ITS KEY TO THE PASSKEY (`intent=recover|
+    // import&account=<name>`), only on this page's own word (switch-sent.ts `noteTakeover`), or where this tab is
+    // back from the vault's page with what it asked for there. Written by anyone else the name is dropped, with
+    // `convert`: the step asks for a name as it does of anyone, and no passkey is asked for on an address.
+    {
+        const intent = query.get("intent");
+        const named = query.get("account");
+        if (step === "account" && (intent === "recover" || intent === "import") && named !== null && !(takeTakeover(query.get("app") ?? "", intent, named) || !!back)) {
+            for (const name of ["account", "convert"]) query.delete(name);
+            window.history.replaceState(window.history.state, "", `${window.location.pathname}?${query}`);
+        }
+    }
     if (back?.resume.kind === "signup") {
         // The sign-up it was for is gone (its session ran out).
         back.unlocked?.wipe();
@@ -1779,15 +1809,33 @@ const start = async () => {
     // signed in (the network's front page) shows them its own page; any
     // other has the node send them here again, where they are asked which
     // account to use, as on a first visit.
-    // NOT YET GUARDED (e4-not-logged-out-by-an-address is not walked for it): any page can send a visitor to this
-    // address and log them out of the app unasked. Telling the app's own navigation by where it came from was
-    // tried (`sentByApp`, enter.ts) and broke every app's own "Log out": the apps' pages send no referrer. It needs
-    // the node's mark on the navigation, as the switching page has, or a question.
+    // ASKED, NEVER DONE ON THE ADDRESS ALONE (e4-not-logged-out-by-an-address): any page of any site can send a
+    // visitor to this address, and what it names is theirs to write. An app's own "Log out" does not come this way:
+    // its page asks the supervisor's frame under it, which knows which app's page asks (host/sign-out.ts; common-lib
+    // `account.signOut()`). What arrives here is a link, a page that frame could not serve, or somebody else's
+    // doing: the visitor is asked, and only their press on this page logs the app out. Telling the app's own
+    // navigation by where it came from was tried (`sentByApp`, enter.ts) and broke every app's "Log out": the apps'
+    // pages send no referrer.
     if (query.get("intent") === "guest") {
-        working("Signing out", `of ${servedAt}.${rootName}`);
-        await logoutFor(destination.app).catch((e) => console.warn(e));
-        rememberChoice(destination.app, undefined);
-        window.location.replace(`${await resolveAppOrigin(destination.app)}${destination.path}`);
+        const appOrigin = await resolveAppOrigin(destination.app);
+        const who = accountFor(destination.app);
+        $("leave-title").textContent = `Log out of ${servedAt}.${rootName}?`;
+        $("leave-detail").textContent = who
+            ? `${servedAt}.${rootName} is open as ${who} in this browser. Logging out ends that; your account stays on this browser, and other apps are not affected.`
+            : `Logging out ends what ${servedAt}.${rootName} holds of your account in this browser. Other apps are not affected.`;
+        const go = $<HTMLButtonElement>("leave-go");
+        go.onclick = async () => {
+            go.disabled = true;
+            working("Signing out", `of ${servedAt}.${rootName}`);
+            await logoutFor(destination.app).catch((e) => console.warn(e));
+            // (And the host's session whatever this page's key store knew of it: an app that was entered without
+            // this page hearing of it, by a sign-up that arrived at the app, has a session all the same.)
+            await dropHostSession(appOrigin).catch((e) => console.warn(e));
+            rememberChoice(destination.app, undefined);
+            window.location.replace(`${appOrigin}${destination.path}`);
+        };
+        $("leave-stay").onclick = () => window.location.replace(`${appOrigin}${destination.path}`);
+        show("leave");
         return;
     }
 

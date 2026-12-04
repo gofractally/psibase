@@ -149,9 +149,10 @@ export const healthStream = ({
                     status: "live",
                     everLive: true,
                     records: trimmed(withRecord(state.records, frame.record)),
-                    // Records resume without a notice when the recorder is
-                    // turned on again. (A write error is not ended by a
-                    // record: the node sends the record all the same.)
+                    // "recorder off" is said once, when the record is turned
+                    // off or to one who connects while it is; the records go
+                    // on all the same, and it is not held past the next one.
+                    // (A write error is not ended by a record either way.)
                     notice: state.notice === RECORDER_OFF ? undefined : state.notice,
                 });
             }

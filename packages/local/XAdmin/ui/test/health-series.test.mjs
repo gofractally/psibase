@@ -12,6 +12,7 @@ import {
     MEMORY,
     NEVER_PERFORMED,
     PERFORMED,
+    READER_LAG,
     STORE_SIZE,
     WORST_BLOCK,
     axisSteps,
@@ -24,8 +25,10 @@ import {
     operationKinds,
     operationRates,
     operationsTotal,
+    peakLinesOf,
     pointsOfBuckets,
     pointsOfRecords,
+    runsOf,
 } from "../src/health/series.ts";
 import { THRESHOLDS, judge } from "../src/health/thresholds.ts";
 
@@ -100,6 +103,44 @@ test("a range's buckets are points with a least and a greatest; an empty bucket 
     const none = json("range.json").cases[2];
     const empty = decodeRange(Uint8Array.from(Buffer.from(none.answerHex, "hex")));
     assert.deepEqual(pointsOfBuckets(empty.buckets, empty.bucketSeconds), []);
+});
+
+test("oldest reader lag: a range draws each interval's greatest first, with the mean second; live, the value of each second", () => {
+    // A reader stuck for a few seconds of an interval: the mean hides it, the greatest does not.
+    const lag = (n) => ({ ...record, flags: 0, oldest_reader_lag: n });
+    const interval = (time, least, greatest, mean) => ({ time, seconds: 288, count: 288, min: lag(least), max: lag(greatest), mean: lag(mean) });
+    const range = [interval(1800000000, 0, 2, 0), interval(1800000288, 0, 45, 3), interval(1800000576, 0, 1, 0)];
+    const lines = peakLinesOf(READER_LAG, range);
+    assert.deepEqual(lines.map((l) => [l.key, l.label, l.values]), [
+        ["reader-lag-max", "Greatest", [2, 45, 1]],
+        ["reader-lag-mean", "Mean", [0, 3, 0]],
+    ]);
+    // The readout's "least to greatest" is not said twice: the two lines are the figures.
+    assert.ok(lines.every((l) => l.low === undefined && l.high === undefined));
+    // Live: one line, the value of each second.
+    const live = peakLinesOf(READER_LAG, pointsOfRecords([lag(0), lag(7), lag(8)]));
+    assert.deepEqual(live.map((l) => [l.key, l.label, l.values]), [["reader-lag", "Oldest reader lag", [0, 7, 8]]]);
+    // An interval without the store's figures has no lag, not a lag of 0.
+    const without = { ...interval(1800000864, 0, 0, 0), max: { ...lag(0), flags: FLAG.noStore }, mean: { ...lag(0), flags: FLAG.noStore } };
+    assert.deepEqual(peakLinesOf(READER_LAG, [...range, without]).map((l) => l.values[3]), [undefined, undefined]);
+    // No point at all: the one line, empty.
+    assert.deepEqual(peakLinesOf(READER_LAG, []).map((l) => l.values), [[]]);
+});
+
+test("a line is broken where records are missing, and at a record that says the record was interrupted, live and over a range", () => {
+    const at = (time, flags = 0) => ({ ...record, time, flags });
+    // Live: three seconds in a row, the second of them the first after the recorder was turned on or off.
+    const live = pointsOfRecords([at(100), at(101, FLAG.recorderWasOff), at(102), at(105), at(106)]);
+    assert.deepEqual(live.map((p) => p.interrupted), [false, true, false, false, false]);
+    const values = live.map(() => 1);
+    assert.deepEqual(runsOf(values, live, 1), [[0], [1, 2], [3, 4]]);
+    // A value that was not measured is a gap too, as before.
+    assert.deepEqual(runsOf([1, undefined, 1, 1, 1], pointsOfRecords([at(100), at(101), at(102), at(103), at(104)]), 1), [[0], [2, 3, 4]]);
+    // A range: the flags of an interval's records are in its greatest and its mean; an interval that holds an interruption starts a new line.
+    const bucket = (start, flags) => ({ start, count: 4, min: at(start), max: at(start, flags), mean: at(start, flags) });
+    const range = pointsOfBuckets([bucket(1000, 0), bucket(1004, 0), bucket(1008, FLAG.recorderWasOff), bucket(1012, 0)], 4);
+    assert.deepEqual(range.map((p) => p.interrupted), [false, false, true, false]);
+    assert.deepEqual(runsOf(range.map(() => 1), range, 4), [[0, 1], [2, 3]]);
 });
 
 test("an axis has round steps: whole binary units for bytes, 1-2-5 for the rest", () => {

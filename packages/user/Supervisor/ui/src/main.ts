@@ -126,6 +126,11 @@ callHandlers.push({
                         const answer = await vaultRequest("host", "host", { op: "ks/held", app });
                         return answer.ok ? answer.value : undefined;
                     },
+                    // The app's own "Log out" (host/sign-out.ts), as the host-only frame does it.
+                    signOut: async (origin) => {
+                        const [{ browserDoors, endSession, signOutOf }, { noteLeft }] = await Promise.all([import("./host/sign-out"), import("./left-list")]);
+                        return signOutOf(origin, browserDoors((of) => endSession(of, supervisor as Supervisor), noteLeft));
+                    },
                 },
                 chainIdPromise,
             ),
