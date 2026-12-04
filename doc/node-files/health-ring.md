@@ -1,4 +1,4 @@
-# Health record, ring file and stream (gofractally/psibase#2396)
+# Health record, ring file and stream (gofractally/psibase#2396, #2400)
 
 Format version 1. Both nodes (C++ and Rust) write the same bytes and serve
 the same routes. The Rust node is the reference: this document says what
@@ -12,10 +12,29 @@ segment's data, and nothing takes a lock a writer takes.
 ## The ring file
 
 `<node directory>/health.ring`, where the node directory is the one given on
-the command line (the one that holds `config`). Size 4096 + 604800 * 384 =
-232,247,296 bytes. A new file is made with that length and only its header
-written: the file is sparse, and a record's block exists once the record
-is written (a node that has run for a minute uses about 48 KiB).
+the command line (the one that holds `config`). Size 4096 + capacity * 384
+bytes. A new file is made with that length and only its header written: the
+file is sparse, and a record's block exists once the record is written (a
+node that has run for a minute uses about 48 KiB).
+
+The capacity is the node's **span**, the option `health-span` (command
+line and config file): the number of seconds of records the node keeps.
+
+| `health-span` | file | |
+|---|---|---|
+| 604800 | 232,247,296 bytes (221.5 MiB) | a week: the default and the most |
+| 86400 | 33,181,696 bytes (31.6 MiB) | a day |
+| 120 | 50,176 bytes | |
+| 60 | 27,136 bytes | the least |
+| 0 | no file | the node keeps no record (see "The setting") |
+
+The value is a whole number of seconds, digits only (no unit). Anything
+else, and a number that is not 0 and not 60 to 604800, ends the start with
+`health-span is <value>: it is a number of seconds, 60 to 604800 (a week),
+or 0 for no health record. The node does not start`. The option is read
+when the node starts; it is not part of the host configuration
+(`/native/admin/config`), and a line `health-span = ...` in the config
+file stays when the node rewrites the file.
 
 Header, 4096 bytes:
 
@@ -25,18 +44,40 @@ Header, 4096 bytes:
 | 8 | 2 | version = 1 |
 | 10 | 2 | record size = 384 |
 | 12 | 4 | header size = 4096 |
-| 16 | 4 | capacity = 604800 records |
+| 16 | 4 | capacity, records: the span of the node that made the file; not 0 |
 | 20 | 4 | interval = 1000 ms |
 | 24 | 8 | created, unix seconds (when the file was made) |
-| 32 | 1 | recorder: 0 off, anything else on; written as 1; a new file has 1 |
+| 32 | 1 | written as 1, not read (in the first form of the format it was the recorder's setting, which is now the node's configuration: a node whose record is off has no file) |
 | 33 | 4063 | zero |
 
 Opening. A file is this format's if the magic, the version, the record
-size, the header size, the capacity and the interval are the values above
-and the file's length is header size + capacity * record size. `created`
-and the recorder byte are not judged. Any other file is renamed to
-`health.ring.bad-<unix seconds now>` in the same directory and a new file
-is made; the node logs both names and the reason.
+size, the header size and the interval are the values above, the capacity
+is not 0 and the file's length is header size + capacity * record size.
+`created` and the byte at offset 32 are not judged. Any other file is
+renamed to `health.ring.bad-<unix seconds now>` in the same directory and a
+new file is made; the node logs both names and the reason.
+
+Another span. A ring whose capacity is not the node's span is made anew
+when the node opens it (at its start), longer or shorter:
+
+* A **record** of the old ring is what lies in a slot with a right check, a
+  time that is not 0, and time mod old capacity = that slot. Everything
+  else is skipped.
+* `n` is the greatest time of a record in the old ring. The records with
+  time > `n` - new capacity are kept (the new span counted back from the
+  newest record, whenever that was); the others are dropped. A ring made
+  longer keeps every record unless one is older than the new span. No two
+  kept records have the same slot.
+* Each kept record is written, unchanged, to slot time mod new capacity.
+  The new header is the old one with the new capacity: `created` stays.
+* The new ring is written whole to `health.ring.resize` in the same
+  directory (sparse, without fsync) and then renamed to `health.ring`. A
+  node that stops in between leaves the old ring or the new one, never a
+  mix; a `health.ring.resize` that is found at a start is what such a stop
+  left, and is removed before anything is opened.
+
+The node logs the old and the new capacity and how many records were
+kept. A ring without a record gives an empty ring of the new capacity.
 
 Slots. The record of unix second `t` lies at byte 4096 + (t mod capacity) *
 384. **A slot holds the record of second `t` only if the record in it has
@@ -50,8 +91,8 @@ be lost. Readers use positioned reads on the same file and take no lock; a
 reader that meets a record half written sees a wrong check.
 
 The example file has capacity 16 (`ring-small.bin`): the same header with
-16 at offset 16, and length 4096 + 16 * 384. A node never uses another
-capacity than 604800.
+16 at offset 16, and length 4096 + 16 * 384. A node's capacity is never
+under 60.
 
 ## The record, 384 bytes
 
@@ -175,7 +216,7 @@ bytes can reach 97,410, so the modulo matters: 382 bytes of 255 give
 | 4 | the process's read and written bytes are not available: both are 0 |
 | 5 | a machine figure could not be read; the ones that could not (volume size and free; machine memory and free; load) are 0 |
 | 6 | the store's figures are not available: offsets 168 to 355 are 0 |
-| 7 | the recorder was off before this record |
+| 7 | the record was interrupted before this record: the recorder was turned off or on, or the sampler rested (see "The setting") |
 | 8 to 15 | zero |
 
 ### Time, and "in this second"
@@ -194,8 +235,9 @@ of the new time, has flag bit 1, and overwrites whatever its slot held.
 
 Every "in this second" figure is the difference of a total between two
 samples. The first record after a start (bit 0) and the first after the
-recorder was turned on again (bit 7) have no previous sample: all their
-"in this second" figures are 0 (the worst and the largest block too). The
+recorder was turned on or off or the sampler rested (bit 7) have no
+previous sample: all their "in this second" figures are 0 (the worst and
+the largest block too). The
 same holds for one group alone when it had no figures at the previous
 sample (the store's totals when the store's figures were not available,
 the read and written bytes when they were not).
@@ -283,8 +325,8 @@ Binary messages only, one frame each, the first byte the type:
 
 | type | body |
 |---|---|
-| 1 record | 384 bytes: the record just written. One a second |
-| 2 backfill | u32 count, then count records, oldest first: every record the ring holds of the 300 seconds up to and including the current one (empty slots and wrong checks skipped). Sent once, first |
+| 1 record | 384 bytes: the record just written, or, on a node whose record is off, the record just made (it is written nowhere). One a second |
+| 2 backfill | u32 count, then count records, oldest first: every record the ring holds of the 300 seconds (or of its capacity, if that is less) up to and including the current one (empty slots and wrong checks skipped); count 0 when the node holds no ring. Sent once, first |
 | 3 segments | u32 unix seconds, u32 count, then count entries of 8 bytes, in the order of the segments in the file. Entry: u32 = (flags & 63) \| (freed bytes / 64, rounded down) << 6, flags being 1 read-only, 2 pinned, 4 active, 8 pending, 16 free, 32 queued; u32 = age in whole seconds |
 | 4 notice | UTF-8 text |
 
@@ -292,9 +334,9 @@ The age of a segment is (store clock now, ms - the segment's age stamp, ms)
 / 1000 rounded down, at most 4294967295; it is 0 when the stamp is 0 or is
 ahead of the clock.
 
-Order after a connect: the backfill; then, if the recorder is on and the
-store's figures are available, the segments; then the notice if there is
-one to give; then a type 1 each second.
+Order after a connect: the backfill; then, if the store's figures are
+available, the segments; then the notice if there is one to give; then a
+type 1 each second, whether the record is on or off.
 
 Segments are sent again to every subscriber at a sample when at least 10
 seconds have passed since they were last sent to every subscriber and they
@@ -305,9 +347,10 @@ sample that has a subscriber after the node started sends them once more.
 Notices:
 
 * `recorder off`, exactly: sent to every subscriber when the recorder is
-  turned off, and after the backfill to one who connects while it is off.
-  Records resume without a notice when it is turned on (the first has flag
-  bit 7).
+  turned off, and after the backfill and the segments to one who connects
+  while the record is off (turned off, or a span of 0). The records go on
+  all the same; they are not kept. There is no notice when it is turned on
+  (the first record then has flag bit 7).
 * `write error: ` followed by the system's words for the failure, in the
   form `<the error's text> (os error <its number>)`, for example
   `write error: No space left on device (os error 28)`: the record could
@@ -349,8 +392,10 @@ request that is refused gets 400 and one of these texts as the body:
 The stream and a range are `GET` only (405 for another method), and
 another name under `/native/admin/health/` gets 404.
 
-A range wider than the ring is clipped to its last `capacity` seconds:
-from = to - capacity. Then:
+A range wider than the node's span is clipped to its last span of seconds:
+from = to - span (the span is the ring's capacity whenever the node holds
+a ring; on a node whose span is 0 a range is clipped to 604800 seconds).
+Then:
 
 * bucket length = max(1, ceil((to - from) / points));
 * number of buckets = ceil((to - from) / bucket length), which is at most
@@ -383,24 +428,72 @@ is 0 or 1 in most seconds is often 0: multiply by the count for a total
 only if the remainder does not matter.
 
 A bucket with no records has count 0 and three records of 384 zero bytes
-(time 0, check 0).
+(time 0, check 0). That is the answer for seconds the ring no longer or
+never held (older than the span, before a resize dropped them, before the
+recorder was turned on), and for every bucket on a node that holds no
+ring.
 
 ## The setting
 
+Whether the node keeps the record is two things:
+
+* the span, `health-span`: 0 is "no record", for as long as the node runs;
+* the recorder, `health-recorder` (command line and config file, `on` or
+  `off`, on by default): the setting the route below changes while the
+  node runs.
+
+**The record is on when the span is not 0 and the recorder is on.
+Otherwise it is off, and off means no file**: the node removes
+`health.ring` (and a `health.ring.resize`, if one was left), by those two
+names, and holds no ring. Files put aside as `health.ring.bad-...` are not
+touched.
+
 `GET /native/admin/health/recorder` answers `{"enabled":true}` or
-`{"enabled":false}` (`application/json`).
+`{"enabled":false}` (`application/json`): whether the record is on. It is
+`false` on a node whose span is 0.
 
 `PUT` with `Content-Type: application/json` and a body that is a JSON
-object with the one member `enabled`, a boolean, changes it and answers
-with that setting in the form above; 415 without the content type, 400 for
-any other body, 405 for another method.
+object with the one member `enabled`, a boolean, changes the recorder; 415
+without the content type, 400 for any other body, 405 for another method.
+The answer (200, `application/json`, no spaces, members in this order):
 
-The setting is the byte at offset 32 of the ring file's header, so it
-needs nothing of the config file and holds across restarts. On by default.
-Turning it off stops the sampling at once (no restart): nothing is
-sampled or written, subscribers get the notice, ranges and backfills still
-answer from what the ring holds. Turning it on resumes at the next whole
-second.
+| request | state before | answer | what happens |
+|---|---|---|---|
+| `{"enabled":false}` | on | `{"enabled":false,"removed":true}` | the ring file is removed: the records it held are gone |
+| `{"enabled":false}` | off | `{"enabled":false}` | nothing |
+| `{"enabled":true}` | off, span not 0 | `{"enabled":true}` | a new, empty ring of the span is made |
+| `{"enabled":true}` | on | `{"enabled":true}` | nothing |
+| `{"enabled":true}` | span 0 | 409, the text `health-span is 0: this node keeps no health record` | nothing |
+
+Turning the recorder off is destructive and is not asked twice: a week of
+records is removed with the file. The file is removed, or made, by the
+sampler thread a moment after the answer (the answer does not wait for
+it). Off and on again in quick succession is still a ring removed and a
+new one made.
+
+Where the setting is kept. Every `PUT` that is answered with 200 writes
+`health-recorder = on` or `health-recorder = off` to the node's config
+file (`<node directory>/config`), leaving every other line as it is, the
+way the node's keys are written there; a node reads it at its start like
+any other option, so the setting holds across restarts. (An option given
+on the command line takes precedence over the file's, as for every
+option.) The line is not part of the host configuration
+(`/native/admin/config`) and stays when the node rewrites the file. If the
+config file cannot be written the setting is applied all the same and
+holds until the node stops; the answer then ends with one more member,
+`"persisted":false` (`{"enabled":false,"removed":true,"persisted":false}`),
+and the node logs a warning.
+
+At a start with the record off the node removes a `health.ring` it finds.
+With the record on it opens the ring as "The ring file" says.
+
+Off, the stream still works, from memory: while the stream has a
+subscriber the sampler takes its sample each second and sends the record
+(type 1), which is written nowhere; backfills are empty and ranges answer
+with buckets without records. With the record off and no subscriber the
+sampler rests: nothing is sampled. The first record after the recorder was
+turned on or off, and the first after a rest, has flag bit 7 and no
+differences.
 
 ## The constants and the store's sizes
 
@@ -411,13 +504,22 @@ these members in this order with no spaces, every number a JSON number:
 {"version":1,"recordSize":384,"capacity":604800,"segmentSize":33554432,"compactThreshold":16777216,"compactThresholdPinned":4194304,"enabled":true}
 ```
 
+and, only on a node whose recorder was turned off while its span is not 0,
+an eighth member, `span`:
+
+```
+{"version":1,"recordSize":384,"capacity":0,"segmentSize":33554432,"compactThreshold":16777216,"compactThresholdPinned":4194304,"enabled":false,"span":86400}
+```
+
 | member | meaning |
 |---|---|
-| `version`, `recordSize`, `capacity` | the ring's: format version, bytes of a record, records the ring holds |
+| `version`, `recordSize` | the format's: its version, bytes of a record |
+| `capacity` | records the node's ring holds: the node's span, or 0 when the record is off and the node holds no ring |
 | `segmentSize` | bytes of one segment of the store |
 | `compactThreshold` | freed bytes from which a read-only segment that is not pinned is one the compactor would take (what "segments compactable" counts) |
 | `compactThresholdPinned` | the same for a pinned segment |
-| `enabled` | the recorder's setting, as `/native/admin/health/recorder` gives it |
+| `enabled` | whether the record is on, as `/native/admin/health/recorder` gives it |
+| `span` | the node's `health-span`, given only when it is not `capacity`: the ring that turning the recorder on would make. (When the record is on the span is the capacity; when the span is 0 both are 0.) |
 
 The three sizes are the store's own, read from it when the node starts:
 the segment size is psitri's constant (`sal::segment_size`, 32 MiB), and
@@ -453,4 +555,10 @@ are not known` if the node had no open store to ask when it started.
 * `frames.json`: a frame of each type in hex with its meaning; for the
   segments frame the inputs (flags, freed bytes, age stamp, the clock).
 * `info.json`: answers of `/native/admin/health/info` for given sizes,
-  capacity and setting, each with its whole body.
+  capacity, setting and span, each with its whole body.
+* `resize.json`, `ring-resized-8.bin`, `ring-resized-40.bin`: what a node
+  whose span is 8 or 40 makes of `ring-small.bin` (the whole new file), the
+  number of records kept, and their slots and times. With 8 the six
+  records of seconds 1800000006 to 1800000013 are kept (the newest is of
+  1800000013); with 40 all eleven, the one of the lap before too; the
+  wrong check is in neither.

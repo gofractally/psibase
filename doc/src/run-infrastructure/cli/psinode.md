@@ -91,6 +91,16 @@ psinode - The psibase blockchain server
 
   tells psinode how long to wait before closing an idle connection. The value is in seconds unless it has an explicit unit symbol. A value of `inf` means that connections will never time out.
 
+### Health Record
+
+- `--health-span` *seconds*
+
+  tells psinode how many seconds of health records to keep in the file `health.ring` in the database directory (one record of 384 bytes a second, shown by the admin page's database health view). The default, and the most, is `604800` (a week, 222 MiB); a test network that is started and thrown away can use `86400` (a day, 32 MiB) or as little as `60`. `0` keeps no record: there is no file. The value is a whole number of seconds; any other value, or one out of range, is an error and the node does not start. If the file has another length than the option says, it is made anew when the node starts, with the records of the new span up to the newest one.
+
+- `--health-recorder` *on|off*
+
+  tells psinode whether to keep the health record. The default is `on`. With `off` the file `health.ring` is removed and the node keeps none; the live view of the admin page still works. The node writes this option to its config file itself when the recorder is turned off or on from the admin page (`PUT /native/admin/health/recorder`).
+
 ### TLS Options
 
 - `--tls-cert` *file*

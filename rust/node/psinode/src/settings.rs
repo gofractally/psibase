@@ -158,6 +158,9 @@ impl Settings {
                 // and its limits. Sockets subscribe through the HTTP
                 // server.
                 "ui-events" | "max-websockets" | "socket-lag-budget" if http => {}
+                // The health record (`http.rs`, `psinode_http::health`):
+                // its length and whether it is kept.
+                "health-span" | "health-recorder" if http => {}
                 // The HTTP server's TLS context (`tls` below).
                 "tls-cert" | "tls-key" if http => {}
                 _ if http && psinode_options::options::THREAD_OPTIONS.contains(&name) => {}

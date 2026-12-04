@@ -1450,7 +1450,8 @@ struct PsinodeConfig
           "tls-cert", "tls-trustfile",         "http-timeout", "service-threads",
           "key",      "database-cache-policy", "mount",        "passphrase-file",
           "database-sync", "database-max-size",  "database-min-free-space",
-          "consensus-record-wait-min", "consensus-record-wait-max"};
+          "consensus-record-wait-min", "consensus-record-wait-max",
+          "health-span", "health-recorder"};
       return std::ranges::find(opts, name) != std::end(opts) || name.starts_with("logger.") ||
              name.starts_with("service.");
    }
@@ -1573,6 +1574,10 @@ void to_config(const PsinodeConfig& config, ConfigFile& file)
    // x-admin shows and edits: a line in the file stays as it is)
    file.keep("", "consensus-record-wait-min");
    file.keep("", "consensus-record-wait-max");
+   // (the same; `health-recorder` is also the node's to write, when the
+   // recorder is turned on or off through its route)
+   file.keep("", "health-span");
+   file.keep("", "health-recorder");
    //
    to_config(config.loggers, file);
 }
@@ -1699,6 +1704,8 @@ void run(const std::string&              db_path,
          bool                            skip_consensus_record_wait,
          std::chrono::seconds            consensus_record_wait_min,
          std::chrono::seconds            consensus_record_wait_max,
+         std::uint32_t                   health_span,
+         bool&                           health_recorder,
          RestartInfo&                    runResult)
 {
    ExecutionContext::registerHostFunctions();
@@ -2200,7 +2207,9 @@ void run(const std::string&              db_path,
    // Database health (gofractally/psibase#2396): a record of the node's
    // figures once a second in <node directory>/health.ring, from a thread
    // of its own. Node-local; the routes are under /native/admin/health/.
-   // Without the file the node runs as before and the routes are not there.
+   // If the file cannot be opened the node runs as before and the routes
+   // are not there. Its length is `health-span`; with a span of 0 or
+   // `health-recorder = off` there is no file (gofractally/psibase#2400).
    try
    {
       namespace health = psibase::health;
@@ -2220,11 +2229,43 @@ void run(const std::string&              db_path,
           });
       health::Ring::OpenResult opened;
       http_config->health = std::make_shared<health::Service>(
-          ringPath, health::Ring::fullCapacity, std::move(sources),
+          ringPath, health_span, health_recorder, std::move(sources),
           std::make_shared<health::SystemClock>(), &opened);
       // For /native/admin/health/info: the store's own sizes
       http_config->health->setStoreSizes(system->sharedDatabase.storageSizes());
-      if (opened.what == health::Ring::Opened::created)
+      // The recorder turned on or off through its route: `health-recorder`
+      // of the config file, everything else of the file as it was, and
+      // what a restart in this process starts with.
+      http_config->health->setPersist(
+          [&db_path, &health_recorder](bool enabled)
+          {
+             health_recorder = enabled;
+             auto       path = std::filesystem::path(db_path) / "config";
+             ConfigFile file{config_options};
+             {
+                std::ifstream in(path);
+                file.parse(in);
+             }
+             file.set("", "health-recorder", enabled ? "on" : "off",
+                      "Whether the node keeps the health record (health.ring). Off: the file is "
+                      "removed");
+             std::ofstream out(path);
+             file.write(out, true);
+             out.flush();
+             if (!out)
+                throw std::runtime_error(path.string() + " could not be written");
+          });
+      if (!http_config->health->enabled())
+         PSIBASE_LOG(psibase::loggers::generic::get(), info)
+             << "health: the record is off ("
+             << (health_span == 0 ? "health-span = 0" : "health-recorder = off") << "): no "
+             << health::Ring::fileName;
+      else if (opened.what == health::Ring::Opened::resized)
+         PSIBASE_LOG(psibase::loggers::generic::get(), info)
+             << "health: " << ringPath.string() << " held " << opened.from
+             << " seconds and now holds " << health_span << " (health-span); " << opened.kept
+             << " records were kept";
+      else if (opened.what == health::Ring::Opened::created)
          PSIBASE_LOG(psibase::loggers::generic::get(), info)
              << "health: made " << ringPath.string();
       else if (opened.what == health::Ring::Opened::replaced)
@@ -2748,6 +2789,24 @@ int main(int argc, char* argv[])
        "The longest wait of a producer without a consensus record; not below "
        "consensus-record-wait-min. A maximum below the default minimum (0: no wait) lets a "
        "producer that lost its record sign before what it signed earlier is decided");
+   // The health record (gofractally/psibase#2400;
+   // doc/node-files/health-ring.md): its length, and whether the node
+   // keeps it. Read when the node starts, like the two above; the node
+   // writes `health-recorder` to the config file itself when the recorder
+   // is turned on or off through PUT /native/admin/health/recorder.
+   // (Text: the span is digits only, and what is refused is said in the
+   // node's own words, the same as the Rust node's.)
+   std::string health_span_text = std::to_string(psibase::health::Ring::fullCapacity);
+   bool        health_recorder  = true;
+   opt("health-span",
+       po::value(&health_span_text)
+           ->default_value(health_span_text, health_span_text)
+           ->value_name("seconds"),
+       "How many seconds of health records the node keeps in health.ring (384 bytes a second): "
+       "60 to 604800 (a week), or 0 to keep none and have no file. A file of another length is "
+       "made anew with the records that fit");
+   opt("health-recorder", po::value(&health_recorder)->default_value(true, "on"),
+       "Whether the node keeps the health record (health.ring). Off: the file is removed");
    // UI events (gofractally/psibase#2311). Read when the node starts.
    opt("max-websockets",
        po::value<std::uint32_t>()->default_value(4096)->value_name("num")->notifier(
@@ -3008,6 +3067,9 @@ int main(int argc, char* argv[])
                 << psibase::net::default_missing_record_wait_max.count()
                 << " s) is there to prevent that";
          }
+         // The length of the health record: out of range, the node does
+         // not start
+         auto health_span = psibase::health::parseSpan(health_span_text);
          DbConfig dbConfig{db_cache_policy, db_sync};
          dbConfig.max_bytes      = db_max_size.value;
          dbConfig.min_free_bytes = db_min_free.value;
@@ -3016,7 +3078,8 @@ int main(int argc, char* argv[])
              proof_timeout_ms, root_ca, tls_cert, tls_key, extra_options, usage_settings,
              ui_events, transaction_traces, skip_consensus_record_wait,
              std::chrono::seconds{consensus_record_wait_min},
-             std::chrono::seconds{consensus_record_wait_max}, restart);
+             std::chrono::seconds{consensus_record_wait_max}, health_span, health_recorder,
+             restart);
          // (a soft restart, which runs this again in the same process, is
          // another start too)
          skip_consensus_record_wait = false;

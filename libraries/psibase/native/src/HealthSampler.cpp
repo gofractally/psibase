@@ -239,13 +239,20 @@ namespace psibase::health
    struct Service::Sampler
    {
       std::shared_ptr<Shared>            shared;
-      Ring&                              ring;
+      // Null: the record is off. (shared->ring, which this thread alone
+      // changes.)
+      std::shared_ptr<Ring>              ring;
       std::unique_ptr<Sources>           sources;
       std::shared_ptr<Clock>             clock;
       Recorder                           recorder;
       std::vector<std::shared_ptr<Sink>> subscribers;
-      // The recorder setting as this thread last applied it
+      // The recorder setting as this thread last applied it, and the
+      // number of changes it had seen then
       bool                        enabled;
+      std::uint32_t               changes = 0;
+      // The record is off and the stream has no subscriber: nothing is
+      // sampled until one comes or the recorder is turned on
+      bool                        resting = false;
       std::vector<frame::Segment> segments;
       // The first word of each entry of the segments frame last sent
       std::vector<std::uint32_t> segmentWords;
@@ -272,9 +279,10 @@ namespace psibase::health
                {
                   if (shared->stop || shared->poke)
                      break;
-                  if (!enabled)
+                  if (resting)
                   {
-                     // Off: nothing is due until someone asks
+                     // Off and nobody listens: nothing is due until
+                     // someone asks
                      shared->wake.wait(l);
                      continue;
                   }
@@ -298,14 +306,24 @@ namespace psibase::health
                shared->joining.clear();
             }
             auto started = std::chrono::steady_clock::now();
+            // The clock at the start of the turn: what is turned on or
+            // woken in this turn is due at the second after it
+            auto turnSecondMs = (clock->unixMs() / 1000 + 1) * 1000;
             // The setting, if it was changed
-            auto wanted = shared->enabled.load(std::memory_order_relaxed);
-            if (wanted != enabled)
+            if (auto seen = shared->changes.load(std::memory_order_relaxed); seen != changes)
             {
-               // (the next whole second from now, fixed before the change
-               // can be seen in the file)
-               targetMs = (clock->unixMs() / 1000 + 1) * 1000;
-               applyEnabled(wanted);
+               changes     = seen;
+               auto wanted = shared->enabled.load(std::memory_order_relaxed);
+               if (wanted != enabled)
+                  applyEnabled(wanted);
+               else if (wanted)
+               {
+                  // Turned off and on again since this thread looked: the
+                  // record that was promised gone is gone
+                  applyEnabled(false);
+                  applyEnabled(true);
+               }
+               targetMs = turnSecondMs;
             }
             if (stop)
             {
@@ -317,7 +335,14 @@ namespace psibase::health
             }
             for (auto& sink : joining)
                join(std::move(sink));
-            if (enabled)
+            // With the record off the sampler works only for the stream
+            bool rest = !ring && subscribers.empty();
+            if (rest && !resting)
+               recorder.turnedOff();
+            else if (!rest && resting)
+               targetMs = turnSecondMs;
+            resting = rest;
+            if (!resting)
             {
                auto now = clock->unixMs();
                if (now >= targetMs)
@@ -341,23 +366,51 @@ namespace psibase::health
          }
       }
 
+      void setRing(std::shared_ptr<Ring> made)
+      {
+         ring = made;
+         std::lock_guard l{shared->ringMutex};
+         shared->ring = std::move(made);
+      }
+
+      // The recorder was turned off: the ring goes, file and all. Turned
+      // on: a new ring of the configured span.
       void applyEnabled(bool wanted)
       {
          enabled = wanted;
-         try
+         writeError.reset();
+         // The next record says that the record was interrupted
+         recorder.turnedOff();
+         if (wanted)
          {
-            ring.setEnabled(wanted);
+            try
+            {
+               setRing(std::make_shared<Ring>(shared->path, shared->span, clock->unixMs() / 1000));
+               PSIBASE_LOG(logger(), info)
+                   << "health: recorder turned on: made " << shared->path.string();
+            }
+            catch (std::exception& e)
+            {
+               PSIBASE_LOG(logger(), warning)
+                   << "health: recorder turned on, but " << shared->path.string()
+                   << " could not be made: " << e.what();
+            }
          }
-         catch (std::exception& e)
+         else
          {
-            PSIBASE_LOG(logger(), warning)
-                << "health: the recorder setting was not written to " << ring.path().string()
-                << ": " << e.what();
-         }
-         PSIBASE_LOG(logger(), info) << "health: recorder turned " << (wanted ? "on" : "off");
-         if (!wanted)
-         {
-            recorder.turnedOff();
+            setRing(nullptr);
+            try
+            {
+               Ring::remove(shared->path);
+               PSIBASE_LOG(logger(), info)
+                   << "health: recorder turned off: " << shared->path.string() << " was removed";
+            }
+            catch (std::exception& e)
+            {
+               PSIBASE_LOG(logger(), warning)
+                   << "health: recorder turned off, but " << shared->path.string()
+                   << " could not be removed: " << e.what();
+            }
             sendAll(std::make_shared<const std::vector<char>>(frame::makeNotice(frame::noticeOff)));
          }
       }
@@ -391,20 +444,25 @@ namespace psibase::health
       {
          auto                      now = clock->unixMs() / 1000;
          std::vector<std::uint8_t> records;
-         auto span = std::min<std::uint64_t>(frame::backfillSeconds, ring.capacity());
-         // The last 300 seconds, the current one included
-         auto first = now + 1 > span ? now + 1 - span : 0;
-         try
+         // (no ring: an empty backfill)
+         if (ring)
          {
-            ring.forEach(first, now + 1, [&](std::span<const std::uint8_t, recordSize> r)
-                         { records.insert(records.end(), r.begin(), r.end()); });
-         }
-         catch (std::exception& e)
-         {
-            PSIBASE_LOG(logger(), warning) << "health: the ring could not be read: " << e.what();
+            auto span = std::min<std::uint64_t>(frame::backfillSeconds, ring->capacity());
+            // The last 300 seconds, the current one included
+            auto first = now + 1 > span ? now + 1 - span : 0;
+            try
+            {
+               ring->forEach(first, now + 1, [&](std::span<const std::uint8_t, recordSize> r)
+                             { records.insert(records.end(), r.begin(), r.end()); });
+            }
+            catch (std::exception& e)
+            {
+               PSIBASE_LOG(logger(), warning)
+                   << "health: the ring could not be read: " << e.what();
+            }
          }
          bool ok = sink->frame(make(frame::makeBackfill(records)));
-         if (ok && enabled)
+         if (ok)
          {
             if (auto nowMs = sources->segments(segments))
                ok = sink->frame(make(frame::makeSegments(now, *nowMs, segments)));
@@ -426,8 +484,8 @@ namespace psibase::health
             sink->close("too slow");
       }
 
-      // One sample: the record into the ring and to the subscribers; the
-      // segments if they are due and have changed
+      // One sample: the record into the ring (if the node keeps one) and
+      // to the subscribers; the segments if they are due and have changed
       void sample(std::uint64_t time)
       {
          auto s = sources->sample();
@@ -438,7 +496,8 @@ namespace psibase::health
          auto record = recorder.record(time, s, std::exchange(clockBack, false)).encode();
          try
          {
-            ring.write(record);
+            if (ring)
+               ring->write(record);
             writeError.reset();
          }
          catch (std::system_error& e)
@@ -447,7 +506,7 @@ namespace psibase::health
             // Said once per failure, not once a second
             if (writeError != error)
             {
-               PSIBASE_LOG(logger(), warning) << "health: " << ring.path().string()
+               PSIBASE_LOG(logger(), warning) << "health: " << shared->path.string()
                                               << " could not be written: " << error;
                sendAll(make(frame::makeNotice(std::string(frame::noticeWriteError) + error)));
                writeError = error;
@@ -482,14 +541,22 @@ namespace psibase::health
    };
 
    Service::Service(const std::filesystem::path& path,
-                    std::uint32_t                capacity,
+                    std::uint32_t                span,
+                    bool                         enabled,
                     std::unique_ptr<Sources>     sources,
                     std::shared_ptr<Clock>       clock,
                     Ring::OpenResult*            opened)
    {
       auto startedMs = clock->unixMs();
-      shared_        = std::make_shared<Shared>(path, capacity, startedMs / 1000, opened);
-      auto enabled   = shared_->ring.enabled();
+      enabled        = enabled && span != 0;
+      shared_        = std::make_shared<Shared>();
+      shared_->path  = path;
+      shared_->span  = span;
+      if (enabled)
+         shared_->ring = std::make_shared<Ring>(path, span, startedMs / 1000, opened);
+      else if (Ring::remove(path))
+         PSIBASE_LOG(logger(), info)
+             << "health: the record is off: " << path.string() << " was removed";
       shared_->enabled.store(enabled);
       thread_ = std::thread(
           [shared = shared_, sources = std::move(sources), clock = std::move(clock), enabled,
@@ -505,6 +572,7 @@ namespace psibase::health
                              .sources = std::move(sources),
                              .clock   = std::move(clock),
                              .enabled = enabled,
+                             .resting = !enabled,
                              .seenMs  = startedMs};
              if (!enabled)
                 sampler.recorder.turnedOff();
@@ -528,14 +596,51 @@ namespace psibase::health
          thread_.join();
    }
 
-   void Service::setEnabled(bool enabled)
+   std::optional<bool> Service::setEnabled(bool enabled)
    {
-      shared_->enabled.store(enabled, std::memory_order_relaxed);
+      if (enabled && shared_->span == 0)
+         return std::nullopt;
+      bool before = shared_->enabled.exchange(enabled, std::memory_order_relaxed);
+      if (before != enabled)
       {
-         std::lock_guard l{shared_->mutex};
-         shared_->poke = true;
+         shared_->changes.fetch_add(1, std::memory_order_relaxed);
+         {
+            std::lock_guard l{shared_->mutex};
+            shared_->poke = true;
+         }
+         shared_->wake.notify_one();
       }
-      shared_->wake.notify_one();
+      return before;
+   }
+
+   std::optional<RecorderChange> Service::setRecorder(bool enabled)
+   {
+      auto before = setEnabled(enabled);
+      if (!before)
+         return std::nullopt;
+      RecorderChange change{.removed = *before && !enabled};
+      if (persist_)
+      {
+         try
+         {
+            persist_(enabled);
+         }
+         catch (std::exception& e)
+         {
+            change.persisted = false;
+            PSIBASE_LOG(logger(), warning)
+                << "health: the recorder is " << (enabled ? "on" : "off")
+                << " until the node stops: the setting could not be written to the config file: "
+                << e.what();
+         }
+      }
+      return change;
+   }
+
+   std::shared_ptr<Ring> Service::ring() const
+   {
+      std::lock_guard l{shared_->ringMutex};
+      return shared_->ring;
    }
 
    void Service::subscribe(std::shared_ptr<Sink> sink)
@@ -554,12 +659,16 @@ namespace psibase::health
 
    std::vector<char> Service::range(const RangePlan& plan) const
    {
-      return psibase::health::range(shared_->ring, plan);
+      if (auto held = ring())
+         return psibase::health::range(*held, plan);
+      // No ring: no records, every bucket is empty
+      return reduce(plan, [](std::uint64_t, std::uint64_t, const EachRecord&) {});
    }
 
    std::vector<char> infoBody(std::uint32_t              capacity,
                               const storage::store_sizes& sizes,
-                              bool                        enabled)
+                              bool                        enabled,
+                              std::uint32_t               span)
    {
       auto text = "{\"version\":" + std::to_string(Ring::version) +
                   ",\"recordSize\":" + std::to_string(recordSize) +
@@ -567,7 +676,8 @@ namespace psibase::health
                   ",\"segmentSize\":" + std::to_string(sizes.segment_size) +
                   ",\"compactThreshold\":" + std::to_string(sizes.compact_threshold) +
                   ",\"compactThresholdPinned\":" + std::to_string(sizes.compact_threshold_pinned) +
-                  ",\"enabled\":" + (enabled ? "true" : "false") + "}";
+                  ",\"enabled\":" + (enabled ? "true" : "false") +
+                  (span == capacity ? std::string{} : ",\"span\":" + std::to_string(span)) + "}";
       return {text.begin(), text.end()};
    }
 
@@ -575,7 +685,7 @@ namespace psibase::health
    {
       if (!storeSizes_)
          return std::nullopt;
-      return infoBody(capacity(), *storeSizes_, enabled());
+      return infoBody(capacity(), *storeSizes_, enabled(), span());
    }
 
    ServiceStats Service::stats() const

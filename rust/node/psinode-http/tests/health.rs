@@ -56,8 +56,23 @@ fn start_with(
     service_threads: usize,
     args: &'static [&'static str],
 ) -> Option<HealthNode> {
+    start_span(name, ring_dir, service_threads, args, CAPACITY)
+}
+
+/// The same with the span given (`health-span`). The recorder's setting is
+/// kept as a node keeps it: in `ring_dir/config` (`health-recorder`), read
+/// here and written by the route.
+fn start_span(
+    name: &str,
+    ring_dir: &Path,
+    service_threads: usize,
+    args: &'static [&'static str],
+    span: u32,
+) -> Option<HealthNode> {
     let clock = Arc::new(TestClock(AtomicU64::new(T0 * 1000)));
     let ring_path = ring_dir.join(ring::FILE_NAME);
+    let config_path = ring_dir.join("config");
+    let enabled = !std::fs::read_to_string(&config_path).is_ok_and(|text| text.contains("health-recorder = off\n"));
     let node = TestNode::start(
         name,
         Setup {
@@ -69,8 +84,22 @@ fn start_with(
                     let threads: ThreadsCell = Arc::new(OnceLock::new());
                     let sources =
                         SystemSources::new(database.health_reader(), &database.directory(), threads.clone());
-                    Health::start_with(&ring_path, CAPACITY, Box::new(sources), clock, threads, database.store_sizes())
-                        .unwrap()
+                    let mut health = Health::start_with(
+                        &ring_path,
+                        span,
+                        enabled,
+                        Box::new(sources),
+                        clock,
+                        threads,
+                        database.store_sizes(),
+                    )
+                    .unwrap();
+                    health.set_persist(Box::new(move |enabled| {
+                        let existing = std::fs::read(&config_path).unwrap_or_default();
+                        let text = psinode_options::config::rewrite_health_recorder(&existing, enabled)?;
+                        std::fs::write(&config_path, text).map_err(|e| e.to_string())
+                    }));
+                    health
                 })
             }),
             ..Setup::default()
@@ -99,8 +128,25 @@ impl HealthNode {
         self.node.eventually("a record", || self.records() > before);
         self.record(self.second).expect("the record of the second")
     }
+    /// Moves the clock to the next second and waits for its sample, which
+    /// is written nowhere when the record is off.
+    fn tick_unwritten(&mut self) {
+        let before = self.records();
+        self.second += 1;
+        self.clock.0.store(self.second * 1000, Ordering::SeqCst);
+        self.node.eventually("a sample", || self.records() > before);
+    }
+    /// The file as a reader opens it (which would make it: only when it
+    /// is there).
     fn ring(&self) -> Ring {
+        assert!(self.ring_path.exists(), "no ring file");
         Ring::open(&self.ring_path, CAPACITY, 0).unwrap().0
+    }
+    fn ring_length(&self) -> Option<u64> {
+        std::fs::metadata(&self.ring_path).ok().map(|m| m.len())
+    }
+    fn config(&self) -> String {
+        std::fs::read_to_string(self.ring_path.with_file_name("config")).unwrap_or_default()
     }
     fn record(&self, second: u64) -> Option<Record> {
         self.ring().read(second).unwrap().map(|b| Record::decode(&b))
@@ -238,28 +284,39 @@ fn the_stream_sends_the_backfill_the_segments_and_then_each_seconds_record() {
         assert!(record.http_connections >= 1);
     }
 
-    // the recorder is turned off: a notice, and no more records
+    // the recorder is turned off: a notice, the file goes, and the stream goes on from memory
     let reply = h.admin("PUT", "/native/admin/health/recorder", Some(r#"{"enabled":false}"#));
-    assert_eq!((reply.status, reply.text().as_str()), (200, r#"{"enabled":false}"#));
+    assert_eq!((reply.status, reply.text().as_str()), (200, r#"{"enabled":false,"removed":true}"#));
     let mut notice = ws.frame();
     if notice[0] == frame::SEGMENTS {
         notice = ws.frame();
     }
     assert_eq!(notice, b"\x04recorder off");
-    let before = h.records();
-    h.second += 5;
-    h.clock.0.store(h.second * 1000, Ordering::SeqCst);
-    std::thread::sleep(Duration::from_millis(50));
-    assert_eq!(h.records(), before);
-    // one who connects now gets the history and the notice
+    h.node.eventually("the file to go", || !h.ring_path.exists());
+    for i in 0..3 {
+        h.tick_unwritten();
+        let mut live = ws.frame();
+        if live[0] == frame::SEGMENTS {
+            live = ws.frame();
+        }
+        assert_eq!((live[0], live.len()), (frame::RECORD, 1 + RECORD_SIZE));
+        let bytes: &[u8; RECORD_SIZE] = live[1..].try_into().unwrap();
+        assert!(is_valid(bytes));
+        let record = Record::decode(bytes);
+        assert_eq!(record.time, h.second);
+        assert_eq!(record.flags & flags::WAS_OFF, if i == 0 { flags::WAS_OFF } else { 0 });
+        assert!(record.store_size > 0 && record.websockets >= 1, "a whole record, as when it is written");
+    }
+    assert!(!h.ring_path.exists(), "off means no file");
+    // one who connects now gets no history, the segments and the notice
     let mut late = Ws::connect(&h.node, "").unwrap_or_else(|reply| panic!("no upgrade: {reply:?}"));
-    let backfill = late.frame();
-    assert_eq!((backfill[0], backfill[1..5].to_vec()), (frame::BACKFILL, 8u32.to_le_bytes().to_vec()));
+    assert_eq!(late.frame(), [frame::BACKFILL, 0, 0, 0, 0]);
+    assert_eq!(late.frame()[0], frame::SEGMENTS);
     assert_eq!(late.frame(), b"\x04recorder off");
-    // on again: records, to both
+    // on again: a new ring, and records, to both
     let reply = h.admin("PUT", "/native/admin/health/recorder", Some(r#"{"enabled":true}"#));
-    assert_eq!(reply.status, 200);
-    h.node.eventually("the setting", || h.ring().enabled().unwrap());
+    assert_eq!((reply.status, reply.text().as_str()), (200, r#"{"enabled":true}"#));
+    h.node.eventually("the new ring", || h.ring_length() == Some(4096 + CAPACITY as u64 * 384));
     let record = h.tick();
     assert_eq!(record.flags & flags::WAS_OFF, flags::WAS_OFF);
     for ws in [&mut ws, &mut late] {
@@ -422,28 +479,33 @@ fn info_gives_the_constants_the_stores_sizes_and_the_setting() {
         (sizes.segment_size, sizes.compact_threshold, sizes.compact_threshold_pinned),
         (32 << 20, 16 << 20, 4 << 20)
     );
-    let body = |enabled: bool| {
+    let body = |capacity: u32, enabled: bool, span: &str| {
         format!(
-            "{{\"version\":1,\"recordSize\":384,\"capacity\":{CAPACITY},\"segmentSize\":33554432,\
-             \"compactThreshold\":16777216,\"compactThresholdPinned\":4194304,\"enabled\":{enabled}}}"
+            "{{\"version\":1,\"recordSize\":384,\"capacity\":{capacity},\"segmentSize\":33554432,\
+             \"compactThreshold\":16777216,\"compactThresholdPinned\":4194304,\"enabled\":{enabled}{span}}}"
         )
     };
     let get = h.admin("GET", "/native/admin/health/info", None);
-    assert_eq!((get.status, get.text()), (200, body(true)));
+    assert_eq!((get.status, get.text()), (200, body(CAPACITY, true, "")));
     assert_eq!(get.header("content-type"), Some("application/json"));
-    // `enabled` is the recorder's setting, as /health/recorder gives it
+    // `enabled` is the recorder's setting, as /health/recorder gives it;
+    // off, the node holds no ring, and `span` is what turning it on makes
     h.admin("PUT", "/native/admin/health/recorder", Some(r#"{"enabled":false}"#));
-    assert_eq!(h.admin("GET", "/native/admin/health/info", None).text(), body(false));
+    let off = body(0, false, ",\"span\":600");
+    assert_eq!(h.admin("GET", "/native/admin/health/info", None).text(), off);
     // (a query is not part of the name)
-    assert_eq!(h.admin("GET", "/native/admin/health/info?x=1", None).text(), body(false));
+    assert_eq!(h.admin("GET", "/native/admin/health/info?x=1", None).text(), off);
+    h.admin("PUT", "/native/admin/health/recorder", Some(r#"{"enabled":true}"#));
+    assert_eq!(h.admin("GET", "/native/admin/health/info", None).text(), body(CAPACITY, true, ""));
     for method in ["POST", "PUT", "DELETE"] {
         assert_eq!(h.admin(method, "/native/admin/health/info", Some("{}")).status, 405, "{method}");
     }
 }
 
 #[test]
-fn the_recorder_setting_is_kept_by_the_file_across_a_restart_of_the_node() {
+fn the_recorder_setting_is_kept_by_the_config_file_across_a_restart_and_off_is_no_file() {
     let dir = tempfile::tempdir().unwrap();
+    let length = Some(4096 + CAPACITY as u64 * 384);
     {
         let Some(mut h) = start("health-setting-1", dir.path(), 1) else {
             return;
@@ -461,30 +523,122 @@ fn the_recorder_setting_is_kept_by_the_file_across_a_restart_of_the_node() {
             assert_eq!(h.admin("PUT", "/native/admin/health/recorder", Some(body)).status, status, "{body}");
         }
         assert_eq!(h.admin("DELETE", "/native/admin/health/recorder", None).status, 405);
-        assert!(h.ring().enabled().unwrap(), "a refused request changes nothing");
+        assert_eq!(h.ring_length(), length, "a refused request changes nothing");
+        assert_eq!(h.config(), "");
+        // on when it is on: nothing happens, and the setting is written
+        let put = h.admin("PUT", "/native/admin/health/recorder", Some(r#"{"enabled":true}"#));
+        assert_eq!((put.status, put.text().as_str()), (200, r#"{"enabled":true}"#));
+        assert!(h.record(h.second).is_some());
+        // off: the reply says that the record was removed, and it is
+        let put = h.admin("PUT", "/native/admin/health/recorder", Some(r#"{"enabled":false}"#));
+        assert_eq!((put.status, put.text().as_str()), (200, r#"{"enabled":false,"removed":true}"#));
+        assert_eq!(h.admin("GET", "/native/admin/health/recorder", None).text(), r#"{"enabled":false}"#);
+        h.node.eventually("the file to go", || !h.ring_path.exists());
+        assert!(h.config().contains("health-recorder = off\n"), "{}", h.config());
+        // off when it is off: nothing was removed
         let put = h.admin("PUT", "/native/admin/health/recorder", Some(r#"{"enabled":false}"#));
         assert_eq!((put.status, put.text().as_str()), (200, r#"{"enabled":false}"#));
-        assert_eq!(h.admin("GET", "/native/admin/health/recorder", None).text(), r#"{"enabled":false}"#);
-        h.node.eventually("the byte of the header", || !h.ring().enabled().unwrap());
-        // byte 32 of the file, and nothing else of the header
-        let file = std::fs::read(&h.ring_path).unwrap();
-        assert_eq!(file[32], 0);
-        assert_eq!(&file[..8], b"psihlth1");
+        // a range has no records to give: every bucket is empty
+        let range = h.admin("GET", &format!("/native/admin/health/range?from={}&to={}&points=3", T0, T0 + 3), None);
+        assert_eq!((range.status, range.body.len()), (200, 16 + 3 * reduce::BUCKET_SIZE));
+        assert!(range.body[16..].iter().all(|b| *b == 0));
     }
-    // another node object on the same directory
-    let Some(mut h) = start("health-setting-2", dir.path(), 1) else {
+    // another node object on the same directory: off, as the config file says
+    {
+        let Some(mut h) = start("health-setting-2", dir.path(), 1) else {
+            return;
+        };
+        assert_eq!(h.admin("GET", "/native/admin/health/recorder", None).text(), r#"{"enabled":false}"#);
+        h.second += 3;
+        h.clock.0.store(h.second * 1000, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(h.records(), 0, "off and nobody listens: nothing is sampled after the restart either");
+        assert!(!h.ring_path.exists());
+        let put = h.admin("PUT", "/native/admin/health/recorder", Some(r#"{"enabled":true}"#));
+        assert_eq!((put.status, put.text().as_str()), (200, r#"{"enabled":true}"#));
+        h.node.eventually("the new ring", || h.ring_length() == length);
+        assert!(h.config().contains("health-recorder = on\n") && !h.config().contains("= off"), "{}", h.config());
+        let record = h.tick();
+        assert_eq!(record.flags & (flags::FIRST | flags::WAS_OFF), flags::FIRST | flags::WAS_OFF);
+        assert!(h.record(T0 + 1).is_none(), "the ring is new: what the first node recorded went with its file");
+    }
+    // a config file that cannot be written: the setting holds until the node stops, and the reply says so
+    let unwritable = tempfile::tempdir().unwrap();
+    std::fs::create_dir(unwritable.path().join("config")).unwrap();
+    let Some(h) = start("health-setting-3", unwritable.path(), 1) else {
         return;
     };
+    let put = h.admin("PUT", "/native/admin/health/recorder", Some(r#"{"enabled":false}"#));
+    assert_eq!((put.status, put.text().as_str()), (200, r#"{"enabled":false,"removed":true,"persisted":false}"#));
+    h.node.eventually("the file to go", || !h.ring_path.exists());
     assert_eq!(h.admin("GET", "/native/admin/health/recorder", None).text(), r#"{"enabled":false}"#);
-    h.second += 3;
-    h.clock.0.store(h.second * 1000, Ordering::SeqCst);
-    std::thread::sleep(Duration::from_millis(50));
-    assert_eq!(h.records(), 0, "off: nothing is written after the restart either");
-    h.admin("PUT", "/native/admin/health/recorder", Some(r#"{"enabled":true}"#));
-    h.node.eventually("the byte of the header", || h.ring().enabled().unwrap());
-    let record = h.tick();
-    assert_eq!(record.flags & (flags::FIRST | flags::WAS_OFF), flags::FIRST | flags::WAS_OFF);
-    assert_eq!(std::fs::read(&h.ring_path).unwrap()[32], 1);
+    let put = h.admin("PUT", "/native/admin/health/recorder", Some(r#"{"enabled":true}"#));
+    assert_eq!((put.status, put.text().as_str()), (200, r#"{"enabled":true,"persisted":false}"#));
+}
+
+#[test]
+fn a_node_with_another_span_makes_the_ring_anew_and_a_span_of_zero_keeps_none() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let Some(mut h) = start("health-span-1", dir.path(), 1) else {
+            return;
+        };
+        for _ in 0..200 {
+            h.tick();
+        }
+        assert_eq!(h.ring_length(), Some(4096 + 600 * 384));
+    }
+    // health-span = 120: the last 120 seconds of what there was
+    {
+        let Some(h) = start_span("health-span-2", dir.path(), 1, &[], 120) else {
+            return;
+        };
+        assert_eq!(h.ring_length(), Some(4096 + 120 * 384));
+        let info = h.admin("GET", "/native/admin/health/info", None).text();
+        assert!(info.contains("\"capacity\":120,") && info.ends_with("\"enabled\":true}"), "{info}");
+        // a range over all that was recorded: clipped to the span, and what is older has no record
+        let range = h.admin("GET", &format!("/native/admin/health/range?from={}&to={}&points=200", T0 + 1, T0 + 201), None);
+        assert_eq!(range.status, 200);
+        assert_eq!(range.body[0..8], (T0 + 81).to_le_bytes());
+        assert_eq!(range.body[8..16], [1, 0, 0, 0, 120, 0, 0, 0]);
+        let counts: Vec<u32> = (0..120)
+            .map(|i| u32::from_le_bytes(range.body[16 + i * reduce::BUCKET_SIZE..][..4].try_into().unwrap()))
+            .collect();
+        assert_eq!(counts, [1; 120], "seconds 81 to 200");
+        let old = h.admin("GET", &format!("/native/admin/health/range?from={}&to={}&points=4", T0 + 1, T0 + 81), None);
+        assert_eq!((old.status, old.body.len()), (200, 16 + 4 * reduce::BUCKET_SIZE));
+        assert_eq!(old.body[0..16], [(T0 + 1).to_le_bytes().as_slice(), &[20, 0, 0, 0, 4, 0, 0, 0]].concat());
+        assert!(old.body[16..].iter().all(|b| *b == 0), "older than the span: buckets without records");
+    }
+    // health-span = 0: no file, the recorder cannot be turned on, the stream works
+    let Some(mut h) = start_span("health-span-3", dir.path(), 1, &[], 0) else {
+        return;
+    };
+    assert!(!h.ring_path.exists(), "the file is removed");
+    assert_eq!(h.admin("GET", "/native/admin/health/recorder", None).text(), r#"{"enabled":false}"#);
+    let put = h.admin("PUT", "/native/admin/health/recorder", Some(r#"{"enabled":true}"#));
+    assert_eq!((put.status, put.text().as_str()), (409, "health-span is 0: this node keeps no health record"));
+    let put = h.admin("PUT", "/native/admin/health/recorder", Some(r#"{"enabled":false}"#));
+    assert_eq!((put.status, put.text().as_str()), (200, r#"{"enabled":false}"#));
+    let info = h.admin("GET", "/native/admin/health/info", None).text();
+    assert!(info.contains("\"capacity\":0,") && info.ends_with("\"enabled\":false}"), "{info}");
+    let range = h.admin("GET", &format!("/native/admin/health/range?from={}&to={}&points=2", T0, T0 + 1_000_000), None);
+    assert_eq!(range.status, 200);
+    assert_eq!(range.body[0..8], (T0 + 1_000_000 - 604_800).to_le_bytes(), "clipped to a week");
+    assert!(range.body[16..].iter().all(|b| *b == 0));
+    let mut ws = Ws::connect(&h.node, "").unwrap_or_else(|reply| panic!("no upgrade: {reply:?}"));
+    assert_eq!(ws.frame(), [frame::BACKFILL, 0, 0, 0, 0]);
+    assert_eq!(ws.frame()[0], frame::SEGMENTS);
+    assert_eq!(ws.frame(), b"\x04recorder off");
+    h.node.eventually("the subscriber", || h.subscribers() == 1);
+    h.tick_unwritten();
+    let mut live = ws.frame();
+    if live[0] == frame::SEGMENTS {
+        live = ws.frame();
+    }
+    assert_eq!((live[0], live.len()), (frame::RECORD, 1 + RECORD_SIZE));
+    assert_eq!(Record::decode(live[1..].try_into().unwrap()).time, h.second);
+    assert!(!h.ring_path.exists());
 }
 
 #[test]

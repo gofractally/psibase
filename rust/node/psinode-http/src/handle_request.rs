@@ -898,7 +898,7 @@ impl HttpSocket {
         let [Some(from), Some(to), Some(points)] = values else {
             return send(builder.error(400, "from, to and points are required"));
         };
-        let plan = match psinode_native::health::reduce::plan(from, to, points, health.capacity()) {
+        let plan = match psinode_native::health::reduce::plan(from, to, points, health.range_span()) {
             Ok(plan) => plan,
             Err(why) => return send(builder.error(400, why)),
         };
@@ -987,12 +987,22 @@ impl HttpSocket {
                             .ok()
                             .and_then(|v| v.as_object().filter(|o| o.len() == 1)?.get("enabled")?.as_bool());
                         match wanted {
-                            Some(enabled) => {
-                                // The sampler thread writes the byte of the
-                                // file's header and starts or stops.
-                                health.service.set_enabled(enabled);
-                                send(builder.ok(body(enabled), "application/json"));
-                            }
+                            // The sampler thread makes or removes the
+                            // ring; the setting goes to the config file.
+                            Some(enabled) => match health.set_recorder(enabled) {
+                                Ok(change) => {
+                                    let mut text = format!("{{\"enabled\":{enabled}");
+                                    if change.removed {
+                                        text.push_str(",\"removed\":true");
+                                    }
+                                    if !change.persisted {
+                                        text.push_str(",\"persisted\":false");
+                                    }
+                                    text.push('}');
+                                    send(builder.ok(text.into_bytes(), "application/json"));
+                                }
+                                Err(why) => send(builder.error(409, why)),
+                            },
                             None => send(builder.error(400, "The body must be {\"enabled\":true} or {\"enabled\":false}")),
                         }
                     } else {

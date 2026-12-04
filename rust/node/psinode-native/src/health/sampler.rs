@@ -5,8 +5,8 @@
 //! # What it may not do
 //!
 //! Nothing here runs on the node thread or on a request's thread but
-//! [`Service::subscribe`], [`Service::set_enabled`], [`Service::enabled`]
-//! and [`Service::range`], and each of those is a push onto a list under a
+//! [`Service::subscribe`], [`Service::set_enabled`], [`Service::enabled`],
+//! [`Service::capacity`] and [`Service::range`], and each of those is a push onto a list under a
 //! mutex that the sampler holds only to take the list (never while it
 //! gathers, writes or sends), or the load of an atomic. The sampler never
 //! waits for a subscriber: a frame is handed to the subscriber's sink, which
@@ -23,14 +23,24 @@
 //! differences cover the whole gap.
 //!
 //! The first record after a start, and the first after the recorder was
-//! turned on again, have nothing to take a difference from: their "in this
-//! second" figures are 0 (flag bit 0, bit 7).
+//! turned on or off or after the sampler rested, have nothing to take a
+//! difference from: their "in this second" figures are 0 (flag bit 0, bit
+//! 7).
+//!
+//! # Off
+//!
+//! The record is off when the node's span is 0 (`health-span`) or the
+//! recorder was turned off (gofractally/psibase#2400). Off means no file:
+//! the ring is removed and the sampler holds none. The stream still
+//! works: while it has a subscriber the sampler takes its sample each
+//! second and sends the record, which is written nowhere. With the record
+//! off and no subscriber the sampler rests: nothing is sampled.
 
 use super::counters::NodeTotals;
 use super::record::{flags, Record, OPERATIONS, RECORD_SIZE};
 use super::reduce::{self, frame, RangePlan};
 use super::ring::Ring;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -389,9 +399,15 @@ struct Control {
 struct Shared {
     control: Mutex<Control>,
     wake: Condvar,
-    /// The recorder setting as last asked for; the sampler writes it to the
-    /// file's header.
+    /// The recorder setting as last asked for; the sampler thread makes or
+    /// removes the ring.
     enabled: AtomicBool,
+    /// The configured span, seconds: the capacity of the ring when there
+    /// is one. 0: the node keeps no record.
+    span: u32,
+    /// How many times the setting was changed: off and on again before
+    /// the sampler looked is still a ring removed and a new one made.
+    changes: AtomicU32,
     subscribers: AtomicU32,
     records: AtomicU64,
     /// Nanoseconds the sampler spent working (not sleeping) in total, and
@@ -425,24 +441,44 @@ pub struct Service {
 /// What [`Service::start`] found when it opened the ring.
 pub use super::ring::Opened;
 
+/// Why the recorder cannot be turned on.
+pub const SPAN_IS_ZERO: &str = "health-span is 0: this node keeps no health record";
+
 impl Service {
-    /// Opens (or makes) the ring file `path` and starts the sampler thread
-    /// `health`. The recorder is on or off as the file's header says; when
-    /// it is off the thread samples nothing and only serves the stream's
-    /// subscribers (a backfill and the notice) and range requests.
+    /// Starts the sampler thread `health`.
+    ///
+    /// `span`: the record's length in seconds (`health-span`), which is
+    /// the ring's capacity; 0 is "no record". `enabled`: the recorder's
+    /// setting (`health-recorder`). With a span and the recorder on, the
+    /// ring file `path` is opened, made, or made anew with another
+    /// capacity ([`Ring::open`]), and what was found is returned. Otherwise
+    /// the file is removed if it is there (and what a resize left beside
+    /// it), the service holds no ring and `None` is returned: the thread
+    /// then samples only while the stream has a subscriber.
     pub fn start(
         path: &Path,
-        capacity: u32,
+        span: u32,
+        enabled: bool,
         sources: Box<dyn Sources>,
         clock: Arc<dyn Clock>,
-    ) -> std::io::Result<(Service, Opened)> {
+    ) -> std::io::Result<(Service, Option<Opened>)> {
         let started_ms = clock.unix_ms();
-        let (ring, opened) = Ring::open(path, capacity, started_ms / 1000)?;
-        let enabled = ring.enabled()?;
+        let enabled = enabled && span != 0;
+        let (ring, opened) = if enabled {
+            let (ring, opened) = Ring::open(path, span, started_ms / 1000)?;
+            (Some(ring), Some(opened))
+        } else {
+            if Ring::remove(path)? {
+                log::info!(target: "psinode", "health: the record is off: {} was removed", path.display());
+            }
+            (None, None)
+        };
         let shared = Arc::new(Shared {
             control: Mutex::new(Control::default()),
             wake: Condvar::new(),
             enabled: AtomicBool::new(enabled),
+            span,
+            changes: AtomicU32::new(0),
             subscribers: AtomicU32::new(0),
             records: AtomicU64::new(0),
             busy_ns: AtomicU64::new(0),
@@ -450,19 +486,23 @@ impl Service {
         });
         let thread = std::thread::Builder::new().name("health".to_string()).spawn({
             let shared = shared.clone();
+            let path = path.to_path_buf();
             move || {
                 let mut recorder = Recorder::new();
                 if !enabled {
                     recorder.turned_off();
                 }
                 Sampler {
+                    resting: ring.is_none(),
                     ring,
+                    path,
                     sources,
                     clock,
                     shared,
                     recorder,
                     subscribers: Vec::new(),
                     enabled,
+                    changes: 0,
                     segments: Vec::new(),
                     segment_words: Vec::new(),
                     segments_sent_at: 0,
@@ -482,16 +522,40 @@ impl Service {
         ))
     }
 
-    /// The recorder setting.
+    /// The recorder setting: whether the node keeps the record. Never
+    /// `true` with a span of 0.
     pub fn enabled(&self) -> bool {
         self.shared.enabled.load(Ordering::Relaxed)
     }
-    /// Turns the recorder on or off. The sampler thread writes the byte to
-    /// the file's header and starts or stops sampling; the caller does not
-    /// wait for it.
-    pub fn set_enabled(&self, enabled: bool) {
-        self.shared.enabled.store(enabled, Ordering::Relaxed);
-        self.poke();
+    /// The configured span, seconds.
+    pub fn span(&self) -> u32 {
+        self.shared.span
+    }
+    /// The capacity of the ring the node holds: the span, or 0 when the
+    /// record is off (as the setting says: the sampler thread makes or
+    /// removes the file a moment after the setting changes).
+    pub fn capacity(&self) -> u32 {
+        if self.enabled() {
+            self.shared.span
+        } else {
+            0
+        }
+    }
+    /// Turns the recorder on or off; `Ok` is what the setting was before.
+    /// Off: the sampler thread removes the ring file. On: it makes a new,
+    /// empty ring of the configured span. The caller does not wait for
+    /// either. `Err` ([`SPAN_IS_ZERO`]): on was asked for and the span is
+    /// 0; nothing changes.
+    pub fn set_enabled(&self, enabled: bool) -> Result<bool, &'static str> {
+        if enabled && self.shared.span == 0 {
+            return Err(SPAN_IS_ZERO);
+        }
+        let before = self.shared.enabled.swap(enabled, Ordering::Relaxed);
+        if before != enabled {
+            self.shared.changes.fetch_add(1, Ordering::Relaxed);
+            self.poke();
+        }
+        Ok(before)
     }
     /// Adds a subscriber of the stream. The sampler thread sends it the
     /// backfill and what follows.
@@ -515,6 +579,8 @@ impl Service {
         self.shared.control().poke = true;
         self.shared.wake.notify_one();
     }
+    /// `records`: samples made into records since the start, written to
+    /// the ring or (with the record off) only sent to the stream.
     pub fn stats(&self) -> ServiceStats {
         ServiceStats {
             enabled: self.enabled(),
@@ -543,14 +609,22 @@ impl Drop for Service {
 }
 
 struct Sampler {
-    ring: Ring,
+    /// `None`: the record is off.
+    ring: Option<Ring>,
+    /// Where the ring file is, or would be.
+    path: PathBuf,
+    /// The record is off and the stream has no subscriber: nothing is
+    /// sampled until one comes or the recorder is turned on.
+    resting: bool,
     sources: Box<dyn Sources>,
     clock: Arc<dyn Clock>,
     shared: Arc<Shared>,
     recorder: Recorder,
     subscribers: Vec<Arc<dyn Sink>>,
-    /// The recorder setting as this thread last applied it.
+    /// The recorder setting as this thread last applied it, and the
+    /// number of changes it had seen then.
     enabled: bool,
+    changes: u32,
     segments: Vec<frame::Segment>,
     /// The first word of each entry of the segments frame last sent.
     segment_words: Vec<u32>,
@@ -575,8 +649,9 @@ impl Sampler {
                     if control.stop || control.poke {
                         break;
                     }
-                    if !self.enabled {
-                        // Off: nothing is due until someone asks.
+                    if self.resting {
+                        // Off and nobody listens: nothing is due until
+                        // someone asks.
                         control = self.shared.wake.wait(control).unwrap_or_else(|e| e.into_inner());
                         continue;
                     }
@@ -607,11 +682,23 @@ impl Sampler {
                 )
             };
             let started = std::time::Instant::now();
+            // The clock at the start of the turn: what is turned on or
+            // woken in this turn is due at the second after it.
+            let turn_second_ms = (self.clock.unix_ms() / 1000 + 1) * 1000;
             // The setting, if it was changed.
-            let wanted = self.shared.enabled.load(Ordering::Relaxed);
-            if wanted != self.enabled {
-                self.apply_enabled(wanted);
-                target_ms = (self.clock.unix_ms() / 1000 + 1) * 1000;
+            let changes = self.shared.changes.load(Ordering::Relaxed);
+            if changes != self.changes {
+                self.changes = changes;
+                let wanted = self.shared.enabled.load(Ordering::Relaxed);
+                if wanted != self.enabled {
+                    self.apply_enabled(wanted);
+                } else if wanted {
+                    // Turned off and on again since this thread looked:
+                    // the record that was promised gone is gone.
+                    self.apply_enabled(false);
+                    self.apply_enabled(true);
+                }
+                target_ms = turn_second_ms;
             }
             if stop {
                 // What was asked for is answered before the thread ends.
@@ -624,9 +711,21 @@ impl Sampler {
                 self.join(sink);
             }
             for (plan, done) in ranges {
-                done(reduce::range(&self.ring, &plan).map_err(|e| e.to_string()));
+                done(match &self.ring {
+                    Some(ring) => reduce::range(ring, &plan).map_err(|e| e.to_string()),
+                    // No ring: no records, every bucket is empty.
+                    None => reduce::reduce(&plan, |_, _, _| Ok::<(), std::io::Error>(())).map_err(|e| e.to_string()),
+                });
             }
-            if self.enabled {
+            // With the record off the sampler works only for the stream.
+            let resting = self.ring.is_none() && self.subscribers.is_empty();
+            if resting && !self.resting {
+                self.recorder.turned_off();
+            } else if !resting && self.resting {
+                target_ms = turn_second_ms;
+            }
+            self.resting = resting;
+            if !resting {
                 let now = self.clock.unix_ms();
                 if now >= target_ms {
                     self.sample(now / 1000);
@@ -642,14 +741,29 @@ impl Sampler {
         }
     }
 
+    /// The recorder was turned off: the ring goes, file and all. Turned
+    /// on: a new ring of the configured span.
     fn apply_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
-        if let Err(e) = self.ring.set_enabled(enabled) {
-            log::warn!(target: "psinode", "health: the recorder setting was not written to {}: {e}", self.ring.path().display());
-        }
-        log::info!(target: "psinode", "health: recorder turned {}", if enabled { "on" } else { "off" });
-        if !enabled {
-            self.recorder.turned_off();
+        self.write_error = None;
+        // The next record says that the record was interrupted.
+        self.recorder.turned_off();
+        if enabled {
+            match Ring::open(&self.path, self.shared.span, self.clock.unix_ms() / 1000) {
+                Ok((ring, _)) => {
+                    self.ring = Some(ring);
+                    log::info!(target: "psinode", "health: recorder turned on: made {}", self.path.display());
+                }
+                Err(e) => {
+                    log::warn!(target: "psinode", "health: recorder turned on, but {} could not be made: {e}", self.path.display());
+                }
+            }
+        } else {
+            self.ring = None;
+            match Ring::remove(&self.path) {
+                Ok(_) => log::info!(target: "psinode", "health: recorder turned off: {} was removed", self.path.display()),
+                Err(e) => log::warn!(target: "psinode", "health: recorder turned off, but {} could not be removed: {e}", self.path.display()),
+            }
             self.send_all(|| frame::notice(frame::NOTICE_OFF));
         }
     }
@@ -675,14 +789,17 @@ impl Sampler {
     fn join(&mut self, sink: Arc<dyn Sink>) {
         let now = self.clock.unix_ms() / 1000;
         let mut records: Vec<[u8; RECORD_SIZE]> = Vec::new();
-        let span = frame::BACKFILL_SECONDS.min(self.ring.capacity() as u64);
-        // The last 300 seconds, the current one included.
-        let first = (now + 1).saturating_sub(span);
-        if let Err(e) = self.ring.for_each(first, now + 1, |r| records.push(*r)) {
-            log::warn!(target: "psinode", "health: the ring could not be read: {e}");
+        // (no ring: an empty backfill)
+        if let Some(ring) = &self.ring {
+            let span = frame::BACKFILL_SECONDS.min(ring.capacity() as u64);
+            // The last 300 seconds, the current one included.
+            let first = (now + 1).saturating_sub(span);
+            if let Err(e) = ring.for_each(first, now + 1, |r| records.push(*r)) {
+                log::warn!(target: "psinode", "health: the ring could not be read: {e}");
+            }
         }
         let mut ok = sink.frame(frame::backfill(&records));
-        if ok && self.enabled {
+        if ok {
             if let Some(now_ms) = self.sources.segments(&mut self.segments) {
                 ok = sink.frame(frame::segments(now, now_ms, &self.segments));
             }
@@ -705,21 +822,21 @@ impl Sampler {
         }
     }
 
-    /// One sample: the record into the ring and to the subscribers; the
-    /// segments if they are due and have changed.
+    /// One sample: the record into the ring (if the node keeps one) and to
+    /// the subscribers; the segments if they are due and have changed.
     fn sample(&mut self, time: u64) {
         let mut sample = self.sources.sample();
         // The stream's own subscribers are WebSockets too (they are not in
         // the node's socket set, which is where the node thread counts).
         sample.node.websockets = sample.node.websockets.saturating_add(self.subscribers.len() as u32);
         let record = self.recorder.record(time, &sample, std::mem::take(&mut self.clock_back)).encode();
-        match self.ring.write(&record) {
+        match self.ring.as_ref().map_or(Ok(()), |ring| ring.write(&record)) {
             Ok(()) => self.write_error = None,
             Err(e) => {
                 let error = e.to_string();
                 // Said once per failure, not once a second.
                 if self.write_error.as_ref() != Some(&error) {
-                    log::warn!(target: "psinode", "health: {} could not be written: {error}", self.ring.path().display());
+                    log::warn!(target: "psinode", "health: {} could not be written: {error}", self.path.display());
                     let text = format!("{}{error}", frame::NOTICE_WRITE_ERROR);
                     self.send_all(|| frame::notice(&text));
                     self.write_error = Some(error);

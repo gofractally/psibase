@@ -12,6 +12,10 @@
 // One writer (the sampler thread), any number of readers; all through
 // pread/pwrite on one descriptor, no lock, no fsync: the last second before a
 // power loss may be lost.
+//
+// The capacity is the node's `health-span` (gofractally/psibase#2400): a
+// ring of another capacity than the one asked for is made anew with the
+// records that fit (Ring::resized). A node whose record is off has no file.
 
 #include <psibase/HealthRecord.hpp>
 
@@ -19,10 +23,18 @@
 #include <cassert>
 #include <filesystem>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 namespace psibase::health
 {
+   // The text of the option `health-span` as a span: a whole number of
+   // seconds, digits only, 0 (no record) or Ring::minCapacity to
+   // Ring::maxCapacity. Throws std::runtime_error with what the node says
+   // before it does not start (the Rust node says the same:
+   // psinode_options::options::parse_health_span).
+   std::uint32_t parseSpan(std::string_view text);
+
    class Ring
    {
      public:
@@ -30,23 +42,53 @@ namespace psibase::health
       static constexpr char             magic[9]   = "psihlth1";
       static constexpr std::uint16_t    version    = 1;
       static constexpr std::size_t      headerSize = 4096;
-      // A week of seconds
+      // A week of seconds: the default span, and the longest
       static constexpr std::uint32_t fullCapacity = 604800;
+      // The longest and the shortest span a node may be configured with
+      // (`health-span`; 0 is "no record" and is not a capacity)
+      static constexpr std::uint32_t maxCapacity = fullCapacity;
+      static constexpr std::uint32_t minCapacity = 60;
+      // What is added to the ring's path for the file a resize writes
+      // before it takes the ring's name
+      static constexpr std::string_view resizeSuffix = ".resize";
       // The capacity of the example file ring-small.bin and of tests. A
       // node never uses it.
       static constexpr std::uint32_t testCapacity = 16;
       static constexpr std::uint32_t intervalMs   = 1000;
-      // Where the recorder's on/off byte lies in the header
-      static constexpr std::uint64_t enabledOffset = 32;
 
       using Header = std::array<std::uint8_t, headerSize>;
 
-      // The header of a new file
-      static Header header(std::uint32_t capacity, std::uint64_t created, bool enabled);
-      // Why a header is not this format's, or null if it is. The created
-      // time and the enabled byte are not judged (any non-zero byte is
-      // "enabled").
-      static const char* headerFault(std::span<const std::uint8_t> header, std::uint32_t capacity);
+      // The header of a new file. The byte at offset 32 was the recorder's
+      // setting in the first form of the format; it is written as 1 and
+      // not read (the setting is the node's configuration: a node whose
+      // record is off has no file).
+      static Header header(std::uint32_t capacity, std::uint64_t created);
+      // Why a header is not this format's, or null if it is; then
+      // `capacity` is the capacity it gives. The created time and the byte
+      // at offset 32 are not judged.
+      static const char* headerFault(std::span<const std::uint8_t> header, std::uint32_t& capacity);
+      // A ring of `capacity` records made from the whole bytes of another
+      // ring (`old`: a header and its capacity of records, as headerFault
+      // and the length say); `kept`: the number of records it took over.
+      // The constructor does the same from file to file.
+      //
+      // The records kept are those of the last `capacity` seconds up to
+      // the newest record the old ring holds: a record is one whose check
+      // is right, whose time is not 0 and which lies in the slot of its
+      // time; the newest is the one with the greatest time, n; those with
+      // time > n - capacity are kept, each in slot time mod capacity (no
+      // two of them share a slot). The header is the old one with the new
+      // capacity (`created` stays) and 1 at offset 32. Both nodes make the
+      // same bytes (doc/node-files/vectors/health/resize.json).
+      static std::vector<std::uint8_t> resized(std::span<const std::uint8_t> old,
+                                               std::uint32_t                 capacity,
+                                               std::uint32_t*                kept = nullptr);
+      // The path of the file a resize of the ring at `path` writes
+      static std::filesystem::path resizePath(const std::filesystem::path& path);
+      // Removes the ring file at `path` and what a resize may have left
+      // beside it, each by its own name. true: there was a ring file.
+      // Throws std::system_error.
+      static bool remove(const std::filesystem::path& path);
       static std::uint64_t fileSize(std::uint32_t capacity)
       {
          return headerSize + std::uint64_t{capacity} * recordSize;
@@ -62,20 +104,36 @@ namespace psibase::health
          // The file was not this format's (`why`): it was renamed to
          // `aside` and a new one made
          replaced,
+         // The file was a ring of another capacity (`from`): a ring of
+         // the capacity asked for took its place, with `kept` of its
+         // records
+         resized,
       };
       struct OpenResult
       {
          Opened                what = Opened::existing;
          const char*           why  = "";
          std::filesystem::path aside;
+         std::uint32_t         from = 0;
+         std::uint32_t         kept = 0;
       };
 
-      // Opens `path`, or makes it. A file that is not a ring of this
-      // version, record size, header size, capacity and interval, or whose
-      // length is not header + capacity records, is renamed to
-      // `<path>.bad-<now, unix seconds>` and a new file is made. A new file
-      // has the recorder enabled and is sparse: no record's block exists
-      // until the record is written. Throws std::system_error.
+      // Opens `path`, or makes it.
+      //
+      // * A file left by a resize that did not finish (`<path>.resize`) is
+      //   removed first.
+      // * A file that is not a ring of this version, record size, header
+      //   size and interval, or whose length is not header + its capacity
+      //   of records, is renamed to `<path>.bad-<now, unix seconds>` and a
+      //   new file is made.
+      // * A ring of another capacity than `capacity` is replaced by one of
+      //   `capacity` that holds its records of the last `capacity` seconds
+      //   up to its newest (see `resized`): written whole beside it as
+      //   `<path>.resize`, then renamed over it. A stop in between leaves
+      //   the old ring or the new one.
+      //
+      // A new file is sparse: no record's block exists until the record is
+      // written. Throws std::system_error.
       Ring(const std::filesystem::path& path,
            std::uint32_t                capacity,
            std::uint64_t                now,
@@ -94,10 +152,6 @@ namespace psibase::health
 
       // The header's `created`
       std::uint64_t created() const;
-      // The recorder byte of the header: any value but 0 is "on"
-      bool enabled() const;
-      // Writes the recorder byte (1 or 0)
-      void setEnabled(bool enabled);
 
       // Writes a record into the slot of its time. One pwrite, no fsync.
       // Throws std::system_error.

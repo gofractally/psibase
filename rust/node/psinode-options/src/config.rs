@@ -234,7 +234,7 @@ impl PsinodeConfig {
     /// service option with such a name is written in the `[service]`
     /// section.
     pub fn is_native(name: &str) -> bool {
-        const OPTS: [&str; 17] = [
+        const OPTS: [&str; 19] = [
             "producer",
             "pkcs11-modules",
             "listen",
@@ -252,6 +252,8 @@ impl PsinodeConfig {
             "database-min-free-space",
             "consensus-record-wait-min",
             "consensus-record-wait-max",
+            "health-span",
+            "health-recorder",
         ];
         OPTS.contains(&name)
             || crate::options::THREAD_OPTIONS.contains(&name)
@@ -328,6 +330,10 @@ impl PsinodeConfig {
             "passphrase-file",
             "consensus-record-wait-min",
             "consensus-record-wait-max",
+            // (`health-recorder` is the node's to write, when the recorder
+            // is turned on or off: `rewrite_health_recorder`)
+            "health-span",
+            "health-recorder",
         ] {
             file.keep("", key);
         }
@@ -475,6 +481,22 @@ pub fn rewrite_keys(existing: &[u8], keys: &dyn psinode_prover::Prover) -> Resul
     Ok(file.write(true))
 }
 
+/// The config file after the health recorder was turned on or off through
+/// `PUT /native/admin/health/recorder` (gofractally/psibase#2400):
+/// `health-recorder = on` or `off`, everything else as it was.
+pub fn rewrite_health_recorder(existing: &[u8], enabled: bool) -> Result<Vec<u8>, String> {
+    let mut file = ConfigFile::new(CONFIG_OPTIONS);
+    file.parse(existing);
+    file.set(
+        "",
+        "health-recorder",
+        if enabled { "on" } else { "off" },
+        crate::options::HEALTH_RECORDER_COMMENT,
+    )
+    .map_err(|e| e.0)?;
+    Ok(file.write(true))
+}
+
 /// Adds keys (values of `--key`) to the keys the node holds and returns the
 /// rewritten config file and the claims of the keys that were added: what
 /// the node does for `POST /native/admin/keys` with a software key
@@ -502,6 +524,37 @@ pub fn add_keys(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The recorder's setting is one line of the config file that the node
+    /// writes itself; the span is the operator's. Neither is part of the
+    /// host configuration: its rewrite leaves both.
+    #[test]
+    fn the_health_recorder_is_written_to_the_config_file_and_stays_there() {
+        let existing = b"producer = old\nhealth-span = 86400\nservice-threads = 1\n";
+        let off = String::from_utf8(rewrite_health_recorder(existing, false).unwrap()).unwrap();
+        assert!(off.contains("\nhealth-recorder = off\n"), "{off}");
+        assert!(off.contains("producer = old\nhealth-span = 86400\nservice-threads = 1\n"), "{off}");
+        let on = String::from_utf8(rewrite_health_recorder(off.as_bytes(), true).unwrap()).unwrap();
+        assert!(on.contains("\nhealth-recorder = on\n") && !on.contains("= off"), "{on}");
+        assert_eq!(on.matches("health-recorder").count(), 1, "{on}");
+        // a host configuration written by x-admin leaves both lines
+        let config = CombinedConfig {
+            host: PsinodeConfig {
+                producer: "prod".parse().unwrap(),
+                pkcs11_modules: Vec::new(),
+                listen: Vec::new(),
+                tls: TlsConfig::default(),
+                http_timeout: Timeout::NONE,
+                service_threads: 1,
+                loggers: Default::default(),
+            },
+            service: ServiceConfig::default(),
+        };
+        let written = String::from_utf8(config.rewrite_config_file(off.as_bytes()).unwrap()).unwrap();
+        assert!(written.contains("\nhealth-span = 86400\n"), "{written}");
+        assert!(written.contains("\nhealth-recorder = off\n"), "{written}");
+        assert!(PsinodeConfig::is_native("health-span") && PsinodeConfig::is_native("health-recorder"));
+    }
 
     /// The bounds of the wait of a producer without a consensus record are
     /// read when the node starts and are not part of the host

@@ -136,7 +136,10 @@ pub struct Health {
     pub service: Service,
     threads: ThreadsCell,
     executor: OnceLock<Arc<dyn Executor>>,
-    capacity: u32,
+    /// Writes the recorder's setting to the node's config file
+    /// (`health-recorder`), so that it holds across a restart. `None`: the
+    /// node has no config file to write (tests).
+    persist: Option<PersistRecorder>,
     /// The store's segment size and compactor thresholds, read from the
     /// store once at start (its configuration does not change while the
     /// node runs). `None`: there was no open store to ask.
@@ -146,63 +149,129 @@ pub struct Health {
     stream_idle_ms: std::sync::atomic::AtomicU64,
 }
 
+/// What writes the recorder's setting where the node reads it at its next
+/// start; `Err` is why it could not.
+pub type PersistRecorder = Box<dyn Fn(bool) -> Result<(), String> + Send + Sync>;
+
+/// What a change of the recorder's setting did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct RecorderChange {
+    /// The recorder was on and is off: the record (the ring file) is
+    /// removed.
+    pub removed: bool,
+    /// The setting is where the node reads it at its next start. `false`:
+    /// it could not be written and holds until the node stops.
+    pub persisted: bool,
+}
+
 impl Health {
-    /// Opens `<directory>/health.ring` (a file that is not a ring is put
-    /// aside and a new one made; both are logged) and starts the sampler
-    /// with the real sources. `store`: the node's database.
+    /// Starts the sampler with the real sources and, unless the record is
+    /// off, opens `<directory>/health.ring` (a file that is not a ring is
+    /// put aside and a new one made; a ring of another length is made anew
+    /// with the records that fit; all are logged). `span`, `enabled`: the
+    /// node's `health-span` and `health-recorder`. `database`: the node's.
     pub fn start(
         directory: &Path,
         database: &psinode_native::db::SharedDatabase,
+        span: u32,
+        enabled: bool,
+        persist: Option<PersistRecorder>,
     ) -> std::io::Result<Health> {
         let threads: ThreadsCell = Arc::new(OnceLock::new());
         let sources = SystemSources::new(database.health_reader(), &database.directory(), threads.clone());
-        Self::start_with(
+        let mut health = Self::start_with(
             &directory.join(ring::FILE_NAME),
-            ring::CAPACITY,
+            span,
+            enabled,
             Box::new(sources),
             Arc::new(SystemClock),
             threads,
             database.store_sizes(),
-        )
+        )?;
+        health.persist = persist;
+        Ok(health)
     }
 
-    /// The same with the sources, the clock, the capacity and the store's
-    /// sizes given (tests).
+    /// The same with the sources, the clock and the store's sizes given
+    /// (tests).
     pub fn start_with(
         path: &Path,
-        capacity: u32,
+        span: u32,
+        enabled: bool,
         sources: Box<dyn Sources>,
         clock: Arc<dyn psinode_native::health::Clock>,
         threads: ThreadsCell,
         store_sizes: Option<StoreSizes>,
     ) -> std::io::Result<Health> {
-        let (service, opened) = Service::start(path, capacity, sources, clock)?;
+        let (service, opened) = Service::start(path, span, enabled, sources, clock)?;
         match opened {
-            ring::Opened::Existing => {}
-            ring::Opened::Created => log::info!(target: "psinode", "health: made {}", path.display()),
-            ring::Opened::Replaced(why, aside) => log::warn!(target: "psinode",
+            None => log::info!(target: "psinode", "health: the record is off ({}): no {}",
+                if span == 0 { "health-span = 0" } else { "health-recorder = off" }, ring::FILE_NAME),
+            Some(ring::Opened::Existing) => {}
+            Some(ring::Opened::Created) => log::info!(target: "psinode", "health: made {}", path.display()),
+            Some(ring::Opened::Replaced(why, aside)) => log::warn!(target: "psinode",
                 "health: {} was not a health ring ({why}); it is now {} and a new file was made",
                 path.display(), aside.display()),
+            Some(ring::Opened::Resized { from, kept }) => log::info!(target: "psinode",
+                "health: {} held {from} seconds and now holds {span} (health-span); {kept} records were kept",
+                path.display()),
         }
         Ok(Health {
             service,
             threads,
             executor: OnceLock::new(),
-            capacity,
+            persist: None,
             store_sizes,
             stream_idle_ms: std::sync::atomic::AtomicU64::new(crate::websocket::MAX_HEALTH_PENDING_MS),
         })
     }
 
-    /// Records the ring holds.
-    pub fn capacity(&self) -> u32 {
-        self.capacity
+    /// What a range is clipped to, seconds: the configured span, which is
+    /// the capacity of the ring whenever the node holds one; a week when
+    /// the span is 0 (there is never a ring then, and every bucket is
+    /// empty).
+    pub fn range_span(&self) -> u32 {
+        match self.service.span() {
+            0 => ring::MAX_CAPACITY,
+            span => span,
+        }
+    }
+    /// For tests: what writes the recorder's setting.
+    pub fn set_persist(&mut self, persist: PersistRecorder) {
+        self.persist = Some(persist);
+    }
+    /// Turns the recorder on or off (`PUT /native/admin/health/recorder`)
+    /// and writes the setting to the node's config file. `Err`: on was
+    /// asked for and the span is 0; nothing changed.
+    pub fn set_recorder(&self, enabled: bool) -> Result<RecorderChange, &'static str> {
+        let before = self.service.set_enabled(enabled)?;
+        let persisted = match &self.persist {
+            None => true,
+            Some(persist) => match persist(enabled) {
+                Ok(()) => true,
+                Err(e) => {
+                    log::warn!(target: "psinode",
+                        "health: the recorder is {} until the node stops: the setting could not be written to the config file: {e}",
+                        if enabled { "on" } else { "off" });
+                    false
+                }
+            },
+        };
+        Ok(RecorderChange {
+            removed: before && !enabled,
+            persisted,
+        })
     }
     /// The body of `GET /native/admin/health/info`, or `None` when the
     /// store's sizes are not known.
     pub fn info(&self) -> Option<String> {
         let sizes = self.store_sizes.as_ref()?;
-        Some(psinode_native::health::info::body(self.capacity, sizes, self.service.enabled()))
+        Some(psinode_native::health::info::body(
+            self.service.capacity(),
+            sizes,
+            self.service.enabled(),
+            self.service.span(),
+        ))
     }
     pub fn stream_idle_ms(&self) -> u64 {
         self.stream_idle_ms.load(std::sync::atomic::Ordering::Relaxed)

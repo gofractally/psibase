@@ -984,7 +984,7 @@ namespace psibase::http
                if (req.method() != bhttp::verb::get)
                   return send(builder.methodNotAllowed(req.target(), req.method_string(), "GET"));
                psibase::health::RangePlan plan;
-               if (auto why = psibase::health::parseRangeQuery(query, health->capacity(), plan);
+               if (auto why = psibase::health::parseRangeQuery(query, health->rangeSpan(), plan);
                    !why.empty())
                   return send(builder.error(bhttp::status::bad_request, why));
                // Read from the ring with positioned reads on this thread:
@@ -1034,10 +1034,19 @@ namespace psibase::http
                      return send(builder.error(
                          bhttp::status::bad_request,
                          "The body must be {\"enabled\":true} or {\"enabled\":false}"));
-                  // The sampler thread writes the byte of the file's
-                  // header and starts or stops.
-                  health->setEnabled(*wanted);
-                  send(builder.ok(body(*wanted), "application/json"));
+                  // The sampler thread makes or removes the ring; the
+                  // setting goes to the config file.
+                  auto change = health->setRecorder(*wanted);
+                  if (!change)
+                     return send(builder.error(bhttp::status::conflict,
+                                               psibase::health::Service::spanIsZero));
+                  std::string text = *wanted ? "{\"enabled\":true" : "{\"enabled\":false";
+                  if (change->removed)
+                     text += ",\"removed\":true";
+                  if (!change->persisted)
+                     text += ",\"persisted\":false";
+                  text += "}";
+                  send(builder.ok(to_vector(std::string_view{text}), "application/json"));
                }
                else
                {
