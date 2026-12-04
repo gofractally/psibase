@@ -2,12 +2,14 @@
 // (gofractally/psibase#2396): a tile for one number, a bar for one whole
 // split into parts, a list of bars for ranked kinds, and the map of the
 // store's segments.
-import { useLayoutEffect, useRef, useState } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { Card, CardContent, CardHeader, CardTitle } from "@shared/shadcn/ui/card";
 
-import { SEGMENT, type Segment } from "./record";
+import type { Segment } from "./record";
+import { type Block, STATES, STATE_COLOR, groupSegments, groupSizeFor } from "./segment-states";
 import { type KindRate, formatBytes, formatCount, formatSeconds } from "./series";
+import { STORE_RULES } from "./store-rules";
 
 // ------------------------------------------------------------------- a tile
 
@@ -152,26 +154,67 @@ export const KindBars = ({ kinds, testId }: { kinds: KindRate[]; testId: string 
 
 // -------------------------------------------------------- the segment map
 
-/** A segment's state for the map: one of these, the first that its bits say. */
-export const SEGMENT_STATES = [
-    { key: "free", label: "Free", bit: SEGMENT.free, color: undefined },
-    { key: "pending", label: "Emptied, waiting for readers", bit: SEGMENT.pending, color: 3 },
-    { key: "queued", label: "Queued for a session", bit: SEGMENT.queued, color: 4 },
-    { key: "active", label: "Being written", bit: SEGMENT.active, color: 2 },
-    { key: "read-only", label: "Read-only", bit: SEGMENT.readOnly, color: 1 },
-] as const;
+/** What lightens the freed part of a block: the surface, most of the way. */
+const FREED = "color-mix(in oklab, var(--viz-surface) 70%, transparent)";
 
-export const stateOf = (segment: Segment) =>
-    SEGMENT_STATES.find((state) => segment.flags & state.bit) ?? { key: "other", label: "No state given", bit: 0, color: undefined };
+/** A block's background: its states side by side in their colours, and over them the freed share, lighter, from the top. */
+const paint = (block: Block, segmentSize: number | undefined): string => {
+    const stops: string[] = [];
+    let at = 0;
+    for (const state of STATES) {
+        const share = block.states[state.key] / block.count;
+        if (!share) continue;
+        stops.push(`${STATE_COLOR[state.key]} ${(at * 100).toFixed(2)}% ${((at + share) * 100).toFixed(2)}%`);
+        at += share;
+    }
+    if (at < 1) stops.push(`transparent ${(at * 100).toFixed(2)}% 100%`);
+    const states = `linear-gradient(to right, ${stops.join(", ")})`;
+    const freed = segmentSize && block.inUse ? Math.max(0, Math.min(1, block.freed / (block.count * segmentSize))) : 0;
+    return freed > 0 ? `linear-gradient(to bottom, ${FREED} ${(freed * 100).toFixed(2)}%, transparent ${(freed * 100).toFixed(2)}%), ${states}` : states;
+};
+
+const plural = (n: number, one: string, many: string) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
+
+/** A block in words: which segments, how many in each state, what is freed, how many are over the line. */
+export const blockWords = (block: Block, segmentSize: number | undefined): string => {
+    const which =
+        block.count === 1
+            ? `Segment ${block.first.toLocaleString("en-US")}`
+            : `Segments ${block.first.toLocaleString("en-US")} to ${(block.first + block.count - 1).toLocaleString("en-US")}${segmentSize ? ` (${formatBytes(block.count * segmentSize)})` : ""}`;
+    const states = STATES.filter((state) => block.states[state.key]).map((state) => (block.count === 1 ? state.short : `${block.states[state.key].toLocaleString("en-US")} ${state.short}`));
+    if (block.other) states.push(block.count === 1 ? "no state given" : `${block.other} with no state given`);
+    const parts = [`${which}: ${states.join(", ")}`];
+    if (block.pinned) parts.push(block.count === 1 ? "pinned in memory" : `${block.pinned} pinned in memory`);
+    if (block.inUse) parts.push(`${formatBytes(block.freed)} freed`);
+    if (block.readOnly)
+        parts.push(
+            block.count === 1
+                ? block.compactable
+                    ? "over the compactor's line"
+                    : "under the compactor's line: left alone"
+                : `${plural(block.compactable, "segment", "segments")} over the compactor's line`,
+        );
+    if (block.count === 1 && block.oldest) parts.push(`${formatSeconds(block.oldest)} old`);
+    return parts.join("; ");
+};
 
 /**
- * One cell per segment, in the file's order. The colour is the state; the
- * cell is filled up to the part of the segment that is NOT freed, so a
- * segment that compaction would mostly give back is mostly hollow. A free
- * segment is grey and empty whatever the store still says of it: its freed
- * bytes and its age are left over from before it was freed.
+ * The store's segments, in the file's order. A block is one segment, or a
+ * run of them where there are too many to draw each (src/health/segment-states.ts).
+ *
+ * The colours are the states', the same as in the chart of segments over
+ * time; a block of several segments shows its states side by side, each as
+ * wide as its share. In every block the freed part is drawn the same way:
+ * lighter, from the top, as much of the block's height as is freed of its
+ * bytes. A block that holds a segment freed down to the compactor's line
+ * (src/health/store-rules.ts) is outlined in the colour of "compactable";
+ * where a block is one read-only segment, a tick marks that line, so that
+ * freed space above the tick reads as what it is: left alone on purpose.
+ *
+ * A free segment counts as nothing freed whatever the store still says of
+ * it: its freed bytes and its age are left over from before it was freed.
  */
-export const SegmentMap = ({
+export const SegmentMap = memo(function SegmentMap({
     segments,
     segmentSize,
     time,
@@ -183,70 +226,93 @@ export const SegmentMap = ({
     /** When the node sent them (unix seconds). */
     time: number;
     testId: string;
-}) => {
-    const present = SEGMENT_STATES.filter((state) => segments.some((s) => stateOf(s).key === state.key));
+}) {
+    const size = groupSizeFor(segments.length);
+    const blocks = useMemo(() => groupSegments(segments, size), [segments, size]);
+    const total = useMemo(() => groupSegments(segments, Math.max(1, segments.length))[0], [segments]);
     const sent = new Date(time * 1000);
+    const pinned = (total?.pinned ?? 0) > 0;
+    const line = STORE_RULES.compactAtFreed;
     return (
         <Card data-testid={testId} className="gap-2 py-4">
             <CardHeader className="px-4">
                 <CardTitle className="text-sm font-medium">Segments</CardTitle>
-                <p className="text-muted-foreground mt-0.5 text-xs">
-                    {segments.length} in the file, in its order, as of {sent.toLocaleTimeString()}. A cell is filled up to the part of the
-                    segment that is not freed{segmentSize ? ` (a segment is ${formatBytes(segmentSize)})` : ""}.
+                <p className="text-muted-foreground mt-0.5 text-xs" data-testid={`${testId}-caption`}>
+                    {segments.length.toLocaleString("en-US")} in the file, in its order, as of {sent.toLocaleTimeString()};{" "}
+                    {size === 1
+                        ? `each block is one segment${segmentSize ? ` (${formatBytes(segmentSize)})` : ""}`
+                        : `each block is ${segmentSize ? `${formatBytes(size * segmentSize)} (${size.toLocaleString("en-US")} segments)` : `${size.toLocaleString("en-US")} segments`}`}
+                    .
                 </p>
             </CardHeader>
             <CardContent className="px-4">
-                <ul className="mb-2 flex flex-wrap gap-x-4 gap-y-1 text-xs" style={{ color: "var(--viz-ink-2)" }}>
-                    {present.map((state) => (
+                <ul className="mb-3 flex flex-wrap gap-x-4 gap-y-1 text-xs" style={{ color: "var(--viz-ink-2)" }}>
+                    {STATES.filter((state) => total?.states[state.key]).map((state) => (
                         <li key={state.key} data-testid={`${testId}-legend-${state.key}`}>
-                            <span
-                                className="viz-swatch mr-1.5"
-                                style={
-                                    state.color
-                                        ? { background: `var(--series-${state.color})` }
-                                        : { background: "transparent", boxShadow: "inset 0 0 0 1px var(--viz-neutral)" }
-                                }
-                            />
-                            {state.label} ({segments.filter((s) => stateOf(s).key === state.key).length})
+                            <span className="viz-swatch mr-1.5" style={{ background: STATE_COLOR[state.key] }} />
+                            {state.label} ({total.states[state.key].toLocaleString("en-US")})
                         </li>
                     ))}
+                    {segmentSize ? (
+                        <li data-testid={`${testId}-legend-freed`}>
+                            <span
+                                className="viz-swatch mr-1.5"
+                                style={{ background: `linear-gradient(to bottom, ${FREED} 50%, transparent 50%), ${STATE_COLOR["read-only"]}` }}
+                            />
+                            Lighter, from the top: the part that is freed
+                        </li>
+                    ) : null}
+                    {total?.readOnly ? (
+                        <li data-testid={`${testId}-legend-over`}>
+                            <span className="viz-swatch viz-over mx-1.5" style={{ background: STATE_COLOR["read-only"], width: 8, height: 8 }} />
+                            Outlined: {size === 1 ? "freed down to the compactor's line" : "holds a segment freed down to the compactor's line"} (
+                            {plural(total.compactable, "segment", "segments")})
+                        </li>
+                    ) : null}
+                    {size === 1 && segmentSize && total?.readOnly ? (
+                        <li data-testid={`${testId}-legend-line`}>
+                            <span
+                                className="viz-swatch mr-1.5"
+                                style={{ background: `linear-gradient(to bottom, transparent 40%, var(--viz-ink) 40%, var(--viz-ink) 60%, transparent 60%), ${STATE_COLOR["read-only"]}` }}
+                            />
+                            Tick: the compactor's line
+                        </li>
+                    ) : null}
                 </ul>
-                <div className="flex flex-wrap gap-0.5" role="list" aria-label="The store's segments">
-                    {segments.map((segment, i) => {
-                        const state = stateOf(segment);
-                        const free = state.key === "free";
-                        const kept = free || !segmentSize ? (free ? 0 : 1) : Math.max(0, Math.min(1, 1 - segment.freed / segmentSize));
-                        const words = free
-                            ? `Segment ${i}: free`
-                            : `Segment ${i}: ${state.label.toLowerCase()}${segment.flags & SEGMENT.pinned ? ", pinned in memory" : ""}; ${formatBytes(segment.freed)} freed${
-                                  segment.age ? `; ${formatSeconds(segment.age)} old` : ""
-                              }`;
+                <div className="flex flex-wrap gap-1.5 p-1" role="list" aria-label="The store's segments">
+                    {blocks.map((block) => {
+                        const words = blockWords(block, segmentSize);
+                        const tick = size === 1 && segmentSize && block.readOnly ? Math.min(1, (block.pinned ? STORE_RULES.compactAtFreedPinned : line) / segmentSize) : undefined;
                         return (
                             <div
-                                key={i}
+                                key={block.first}
                                 role="listitem"
                                 tabIndex={0}
                                 title={words}
                                 aria-label={words}
-                                className="viz-cell"
-                                data-state={state.key}
-                                style={
-                                    state.color
-                                        ? { background: `color-mix(in oklab, var(--series-${state.color}) 22%, var(--viz-surface))` }
-                                        : { boxShadow: "inset 0 0 0 1px var(--viz-neutral)" }
-                                }
+                                className={`viz-block${block.compactable ? " viz-over" : ""}`}
+                                data-over={block.readOnly ? String(block.compactable > 0) : undefined}
+                                data-state={size === 1 ? STATES.find((state) => block.states[state.key])?.key : undefined}
+                                style={{ background: paint(block, segmentSize) }}
                             >
-                                {state.color ? (
+                                {tick !== undefined ? (
                                     <div
-                                        className="absolute inset-x-0 bottom-0"
-                                        style={{ height: `${kept * 100}%`, background: `var(--series-${state.color})` }}
+                                        className="absolute inset-x-0"
+                                        data-part="line"
+                                        style={{ top: `calc(${tick * 100}% - 1px)`, height: 2, background: "var(--viz-ink)" }}
                                     />
                                 ) : null}
                             </div>
                         );
                     })}
                 </div>
+                <p className="text-muted-foreground mt-3 text-xs" data-testid={`${testId}-rule`}>
+                    The compactor takes a read-only segment only once at least {formatBytes(line)}
+                    {segmentSize ? ` of its ${formatBytes(segmentSize)}` : ""} are freed
+                    {pinned ? ` (${formatBytes(STORE_RULES.compactAtFreedPinned)} for one pinned in memory)` : ""}; below that line it leaves
+                    the segment alone on purpose. {total ? `${total.compactable.toLocaleString("en-US")} of the ${total.readOnly.toLocaleString("en-US")} read-only segments ${total.compactable === 1 ? "is" : "are"} over it.` : ""}
+                </p>
             </CardContent>
         </Card>
     );
-};
+});

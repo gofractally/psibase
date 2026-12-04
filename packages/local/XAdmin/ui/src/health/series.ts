@@ -9,6 +9,7 @@
 //
 // Nothing here draws or asks anything (test/health-series.test.mjs).
 import { type Bucket, FLAG, type FieldName, type HealthRecord, OPERATION_KINDS, type OperationKind } from "./record.ts";
+import { STATES, STATE_COLOR } from "./segment-states.ts";
 
 export interface Point {
     /** The first second the point covers (unix seconds). */
@@ -86,11 +87,18 @@ export const STORE_SIZE = plain("store-size", "Store size", "bytes", "store_size
 export const RECLAIMABLE = plain("reclaimable", "Reclaimable", "bytes", "reclaimable", FLAG.noStore);
 export const READER_LAG = plain("reader-lag", "Oldest reader lag", "positions", "oldest_reader_lag", FLAG.noStore);
 
-export const SEGMENT_COUNTS: Metric[] = [
-    plain("segments", "All", "count", "segments", FLAG.noStore),
-    plain("segments-read-only", "Read-only", "count", "segments_read_only", FLAG.noStore),
-    plain("segments-compactable", "Compactable", "count", "segments_compactable", FLAG.noStore),
-    plain("segments-free", "Free", "count", "segments_free", FLAG.noStore),
+/**
+ * Segments over time: all of them, each state (in the states' own order and
+ * colours, src/health/segment-states.ts), and the read-only ones that are
+ * over the compactor's line.
+ */
+export const SEGMENT_LINES: { metric: Metric; color: string }[] = [
+    { metric: plain("segments", "All", "count", "segments", FLAG.noStore), color: STATE_COLOR.all },
+    ...STATES.map((state) => ({
+        metric: plain(`segments-${state.key}`, state.key === "read-only" || state.key === "active" || state.key === "free" ? state.label : state.short[0].toUpperCase() + state.short.slice(1), "count", state.field, FLAG.noStore),
+        color: STATE_COLOR[state.key],
+    })),
+    { metric: plain("segments-compactable", "Compactable", "count", "segments_compactable", FLAG.noStore), color: STATE_COLOR.compactable },
 ];
 
 /** Processor time as a share of one processor: 100% is one processor busy for the whole second. */
@@ -182,22 +190,36 @@ export interface KindRate {
 }
 
 /**
- * Operations a second by kind over the points, the busiest first. A kind
- * that is never performed is listed only if it was counted all the same:
- * then the note that it never is would be wrong, and the page shows it.
+ * Operations a second by kind over the points, all 25 kinds, the busiest
+ * first. Records without the store's figures are not seconds of no
+ * operations: they are left out.
  */
 export const operationRates = (points: Point[]): KindRate[] => {
     const usable = points.filter((p) => !(p.mean.flags & FLAG.noStore));
     const seconds = usable.reduce((sum, p) => sum + p.count, 0);
-    const rates = OPERATION_KINDS.map((kind) => ({
+    return OPERATION_KINDS.map((kind) => ({
         kind,
         label: OPERATION_LABELS[kind],
         rate: seconds ? usable.reduce((sum, p) => sum + p.mean[kind] * p.count, 0) / seconds : 0,
         peak: usable.reduce((most, p) => Math.max(most, p.max[kind]), 0),
-    }));
-    return rates
-        .filter((r) => !NEVER_PERFORMED.includes(r.kind) || r.peak > 0)
-        .sort((a, b) => b.rate - a.rate || OPERATION_KINDS.indexOf(a.kind) - OPERATION_KINDS.indexOf(b.kind));
+    })).sort((a, b) => b.rate - a.rate || OPERATION_KINDS.indexOf(a.kind) - OPERATION_KINDS.indexOf(b.kind));
+};
+
+/**
+ * The kinds for the page: `shown`, the ones with any operation in the time;
+ * `quiet`, kinds the engine performs that had none; `never`, the ones it
+ * never performs. A kind that is "never performed" and was counted all the
+ * same is shown: the count is what the node said.
+ */
+export const operationKinds = (points: Point[]) => {
+    const rates = operationRates(points);
+    const shown = rates.filter((r) => r.peak > 0 || r.rate > 0);
+    const rest = rates.filter((r) => !shown.includes(r)).sort((a, b) => OPERATION_KINDS.indexOf(a.kind) - OPERATION_KINDS.indexOf(b.kind));
+    return {
+        shown,
+        quiet: rest.filter((r) => !NEVER_PERFORMED.includes(r.kind)),
+        never: rest.filter((r) => NEVER_PERFORMED.includes(r.kind)),
+    };
 };
 
 // ------------------------------------------------------------------ a chart

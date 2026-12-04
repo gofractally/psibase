@@ -16,18 +16,36 @@
 //   GET, PUT /native/admin/health/recorder    the setting
 //   GET  /native/admin/status, /keys, /keys/devices   []
 //
-// Its records are the example ring's (test/fixtures/health/ring-small.bin),
-// each played for 45 seconds and then the next, with the time, the sequence
-// number and the head block moved on, and with the eleven kinds of store
-// operation that a node's engine never performs set to 0 (the example file
-// counts all 25, to exercise every field). Every other figure on the page is
-// one the example file holds.
+// ITS FIGURES ARE MADE UP, and it says so: every answer of its health routes
+// carries the header `X-Psibase-Stand-In: 1`, which the page shows as a
+// "Sample data" badge (no node sends it). The figures are made to look like a
+// node's and to agree with each other (the segments of the map are the ones
+// the record counts; what the record calls reclaimable is the sum of what the
+// map's segments have freed), in one of two scenarios:
+//
+//   cpp    a C++ node on a developer's chain: a store of 704 MiB in 22
+//          segments (9 read-only, 4 being written, 8 prepared, 1 free), each
+//          read-only one with about 13 MiB freed, which is under the
+//          compactor's line of 16 MiB, so that nothing is compactable; every
+//          four minutes one crosses the line, is compactable for a second and
+//          is then free. No wasm memory or code (the engine reports none).
+//   rust   a Rust node: 256 MiB in 8 segments, none prepared; wasm code and
+//          a little wasm memory.
+//   large  a store of 100 GiB: 3,200 segments, which the map draws in groups.
+//   huge   200,000 segments (6.1 TiB). The segments of these two do not
+//          change, so they are sent once to each subscriber.
+//
+// One block a second, a slowest block of about 2 ms with one of 12 ms now and
+// then, and the operations a node's engine performs, led by cursor lower
+// bound. The scenario is `cpp` unless the page is asked for with
+// `?scenario=rust` (before the `#`), or a test sets it.
 // It has two hours of history when it starts and a hole of twenty seconds
 // in every ten minutes, so that a gap can be seen.
 //
 //   node health-standin.mjs <port> [<dist directory>]
 //
 // then open http://x-admin.psibase.localhost:<port>/#/health
+//      or http://x-admin.psibase.localhost:<port>/?scenario=rust#/health
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -178,7 +196,7 @@ export const frame = {
         out.writeUInt32LE(unixSeconds, 1);
         out.writeUInt32LE(segments.length, 5);
         segments.forEach((s, i) => {
-            out.writeUInt32LE(((s.flags & 63) | (Math.floor(s.freed / 64) << 6)) >>> 0, 9 + i * 8);
+            out.writeUInt32LE((s.flags & 63) + Math.floor(s.freed / 64) * 64, 9 + i * 8);
             out.writeUInt32LE(s.age, 13 + i * 8);
         });
         return out;
@@ -189,9 +207,12 @@ export const frame = {
 // ------------------------------------------------------------ the "node"
 
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".wasm": "application/wasm", ".json": "application/json" };
-const SEGMENT_BYTES = 33554432;
-/** Seconds one example record is played for before the next. */
-export const HOLD = 45;
+const MIB = 1048576;
+const SEGMENT_BYTES = 32 * MIB;
+/** The store's rule for compaction, as the page has it (src/health/store-rules.ts): freed bytes from which a read-only segment is taken. */
+const COMPACT_AT = 16 * MIB;
+/** The header by which the page knows its figures are made up. */
+export const MARKER = "X-Psibase-Stand-In";
 /** The kinds of store operation the engine a node uses never performs. */
 export const NEVER = [
     "op_cursor_key_info",
@@ -206,27 +227,49 @@ export const NEVER = [
     "op_tree_remove_range_any",
     "op_tree_remove_range_counted",
 ];
+const FLAGS = { readOnly: 1, pinned: 2, active: 4, pending: 8, free: 16, queued: 32 };
+/** Operations a second by kind, as a live node shows them; a kind not named is 0. */
+const OPERATIONS = {
+    cpp: { op_cursor_lower_bound: 160, op_cursor_upper_bound: 21, op_cursor_next: 58, op_cursor_prev: 9, op_cursor_value: 100, op_txn_upsert: 37, op_txn_remove: 3 },
+    rust: { op_cursor_lower_bound: 150, op_cursor_upper_bound: 18, op_cursor_seek: 12, op_cursor_next: 52, op_cursor_prev: 7, op_cursor_value: 95, op_txn_upsert: 34, op_txn_remove: 3 },
+};
+OPERATIONS.large = Object.fromEntries(Object.entries(OPERATIONS.cpp).map(([kind, rate]) => [kind, rate * 20]));
+OPERATIONS.huge = Object.fromEntries(Object.entries(OPERATIONS.cpp).map(([kind, rate]) => [kind, rate * 60]));
+export const SCENARIOS = Object.keys(OPERATIONS);
+/** Segments of the two large stores: 100 GiB, and 6.1 TiB. */
+const LARGE = { large: 3200, huge: 200000 };
+
+/** A number from 0 up to 1 that is the same for the same second and purpose. */
+const chance = (t, purpose) => {
+    const x = Math.sin(t * 12.9898 + purpose * 78.233) * 43758.5453;
+    return x - Math.floor(x);
+};
+/** `about`, a few percent more or less. */
+const near = (about, t, purpose, spread = 0.15) => Math.round(about * (1 - spread + 2 * spread * chance(t, purpose)));
+
+/** A record's 384 bytes from its fields by name; a field not given is 0. The check is written last. */
+export const encode = (fields, values) => {
+    const out = new Uint8Array(RECORD);
+    for (const f of fields) if (f.reduce !== "Check" && values[f.name]) put(out, f.offset, f.size, values[f.name]);
+    return sealed(out);
+};
 
 /**
  * `now`: the time in whole unix seconds (the test may give its own).
  * `history`: seconds of records it has when it starts.
  */
-export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), history = 7200 } = {}) => {
+export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), history = 7200, scenario = "cpp" } = {}) => {
     const fields = layout();
-    const by = Object.fromEntries(fields.map((f) => [f.name, f]));
-    const example = ring(new Uint8Array(fs.readFileSync(path.join(FIXTURES, "ring-small.bin"))));
-    // The example ring's ordinary records (no flags), in the order of their time.
-    const templates = [];
-    for (let t = 1800000000; t < 1800000016; ++t) {
-        const record = example.recordOf(t);
-        if (record && get(record, by.flags.offset, 2) === 0) templates.push(record);
-    }
     const started = now() - history;
     const s = {
+        scenario,
         routes: true,
         enabled: true,
         paused: false,
         empty: false,
+        noChain: false,
+        /** Nothing: a segment crosses the compactor's line every four minutes. `true`: one is over it now. `false`: none ever is. */
+        cross: undefined,
         /** The second the recorder was last turned on in, for the flag of the record after. */
         resumed: undefined,
         clients: new Set(),
@@ -236,34 +279,164 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
     };
 
     const hole = (t) => (t - started) % 600 >= 300 && (t - started) % 600 < 320;
-    /** The record of second `t`: an example record, with its time, its number and the head block moved on. */
-    const recordOf = (t) => {
-        if (s.empty || t < started || t > now() || hole(t)) return undefined;
-        const n = t - started;
-        const out = new Uint8Array(templates[Math.floor(n / HOLD) % templates.length]);
-        for (const kind of NEVER) put(out, by[kind].offset, 4, 0);
-        put(out, by.time.offset, 8, t);
-        put(out, by.seq.offset, 4, n);
-        put(out, by.head_block.offset, 4, 4000 + n);
-        put(out, by.head_block_time.offset, 4, t - 1);
-        put(out, by.worst_block_number.offset, 4, 4000 + n);
-        put(out, by.irreversible_block.offset, 4, 3998 + n);
-        if (n === 0) put(out, by.flags.offset, 2, 1);
-        if (s.resumed === t) put(out, by.flags.offset, 2, 128);
-        return sealed(out);
-    };
-    const fieldsOf = (record) => Object.fromEntries(fields.map((f) => [f.name, Number(get(record, f.offset, f.size))]));
 
-    /** Forty segments; one of them changes every ten seconds, so that they are sent again. */
-    const segments = (t) =>
-        Array.from({ length: 40 }, (_, i) => {
-            if (i >= 34) return { flags: 16, freed: i === 36 ? SEGMENT_BYTES : 0, age: i === 36 ? 54 : 0 };
-            if (i === 33) return { flags: 32, freed: 0, age: 0 };
-            if (i === 31 || i === 32) return { flags: 4, freed: (i - 30) * 1048576, age: 3 };
-            if (i === 30) return { flags: 9, freed: SEGMENT_BYTES, age: 12 };
-            const turn = i === 7 ? Math.floor(t / 10) % 8 : 0;
-            return { flags: i % 9 === 0 ? 3 : 1, freed: Math.floor((((i * 37) % 29) / 29) * SEGMENT_BYTES * 0.8) + turn * 1048576, age: 60 + i * 45 };
-        });
+    /**
+     * The store's segments at second `t`, in the file's order. In the C++
+     * scenario read-only segment 5 crosses the compactor's line at second 200
+     * of every 240, is compactable for that second, and is free for the 39
+     * after it; then it is a read-only segment again, as the others are.
+     */
+    const segments = (t) => {
+        const n = t - started;
+        // (A test holds the crossing off, or makes it happen now.)
+        const turn = s.cross === true ? 200 : s.cross === false ? 0 : ((n % 240) + 240) % 240;
+        const freed = (i) => Math.floor((11 + ((i * 7) % 5) + chance(Math.floor(t / 30), i)) * MIB);
+        const readOnly = (i) => ({ flags: FLAGS.readOnly, freed: freed(i), age: 90 + i * 140 + (n % 600) });
+        const active = (i) => ({ flags: FLAGS.active, freed: Math.floor((9 + (i % 3) + chance(Math.floor(t / 10), 40 + i)) * MIB), age: 2 + (i % 4) });
+        const prepared = { flags: FLAGS.queued, freed: 0, age: 0 };
+        // A free segment keeps what the store last said of it: neither is to be drawn.
+        const free = { flags: FLAGS.free, freed: SEGMENT_BYTES, age: 54 };
+        if (LARGE[s.scenario]) return large(s.scenario).segments;
+        if (s.scenario === "rust") return [readOnly(0), readOnly(1), readOnly(2), readOnly(3), readOnly(4), active(5), active(6), { ...free }];
+        const out = [];
+        for (let i = 0; i < 9; ++i) out.push(readOnly(i));
+        if (turn === 200) out[5] = { flags: FLAGS.readOnly, freed: 17 * MIB, age: out[5].age };
+        else if (turn > 200) out[5] = { ...free, age: turn - 200 };
+        for (let i = 9; i < 13; ++i) out.push(active(i));
+        for (let i = 13; i < 21; ++i) out.push({ ...prepared });
+        out.push({ ...free });
+        return out;
+    };
+
+    /**
+     * A large store's segments, made once: mostly read-only with 2 to 15 MiB
+     * freed; one in 160 over the compactor's line; near the end a run being
+     * written, a run prepared and the free ones; here and there a free or an
+     * emptied one.
+     */
+    const made = {};
+    const large = (name) => {
+        if (made[name]) return made[name];
+        const n = LARGE[name];
+        const list = new Array(n);
+        for (let i = 0; i < n; ++i) {
+            const r = chance(i, 50);
+            if (i >= n - Math.floor(n / 40)) list[i] = { flags: FLAGS.free, freed: SEGMENT_BYTES, age: 54 };
+            else if (i >= n - Math.floor(n / 40) - 64) list[i] = { flags: FLAGS.queued, freed: 0, age: 0 };
+            else if (i >= n - Math.floor(n / 40) - 72) list[i] = { flags: FLAGS.active, freed: Math.floor((6 + 6 * r) * MIB), age: 3 };
+            else if (i % 97 === 13) list[i] = { flags: FLAGS.free, freed: 0, age: 0 };
+            else if (i % 401 === 7) list[i] = { flags: FLAGS.readOnly | FLAGS.pending, freed: SEGMENT_BYTES, age: 12 };
+            else if (i % 160 === 5) list[i] = { flags: FLAGS.readOnly, freed: Math.floor((17 + 12 * r) * MIB), age: 4000 + (i % 977) };
+            else list[i] = { flags: FLAGS.readOnly, freed: Math.floor((2 + 13 * r) * MIB), age: 600 + (i % 5000) };
+        }
+        made[name] = { segments: list };
+        return made[name];
+    };
+    /** The counts and sums of `segments(t)` that a record carries; a large store's are worked out once. */
+    const tally = (t) => {
+        const fixed = LARGE[s.scenario] ? large(s.scenario) : undefined;
+        if (fixed?.tally) return fixed.tally;
+        const all = segments(t);
+        const count = (bit) => all.filter((x) => x.flags & bit).length;
+        const out = {
+            segments: all.length,
+            free: count(FLAGS.free),
+            active: count(FLAGS.active),
+            readOnly: all.filter((x) => x.flags & FLAGS.readOnly && !(x.flags & FLAGS.pending)).length,
+            pending: count(FLAGS.pending),
+            queued: count(FLAGS.queued),
+            compactable: all.filter((x) => x.flags === FLAGS.readOnly && x.freed >= COMPACT_AT).length,
+            // Freed bytes of every segment that is not free, to the 64 below as the map has them.
+            reclaimable: all.filter((x) => !(x.flags & FLAGS.free)).reduce((sum, x) => sum + Math.floor(x.freed / 64) * 64, 0),
+        };
+        if (fixed) fixed.tally = out;
+        return out;
+    };
+
+    /** The fields of the record of second `t`, made to agree with `segments(t)`. */
+    const valuesOf = (t) => {
+        const n = t - started;
+        const rust = s.scenario === "rust";
+        const store = tally(t);
+        const spike = chance(t, 1) > 0.975;
+        const transactions = chance(t, 2) > 0.6 ? near(3, t, 3, 0.6) : 0;
+        const values = {
+            time: t,
+            seq: n,
+            flags: n === 0 ? 1 : s.resumed === t ? 128 : 0,
+            head_block: 4000 + n,
+            blocks_applied: 1,
+            transactions_applied: transactions,
+            head_block_time: t - 1,
+            worst_block_us: spike ? near(12000, t, 4, 0.1) : near(2000, t, 4, 0.25),
+            worst_block_number: 4000 + n,
+            largest_block_bytes: 1400 + transactions * 520 + near(200, t, 5, 0.5),
+            irreversible_block: 3998 + n,
+            peers: 2,
+            http_connections: 12,
+            websockets: 3,
+            requests: near(40, t, 6, 0.4),
+            request_time_us: near(14000, t, 7, 0.4),
+            // Measured for every record on a small store; they move a little.
+            memory_database: (rust ? 388 : Math.min(520, store.segments * 24)) * MIB + near(64, Math.floor(t / 20), 8, 1) * 4096,
+            memory_code: (rust ? 10 : 12) * MIB,
+            memory_data: rust ? 524288 : 2 * MIB,
+            memory_wasm_memory: rust ? near(2 * MIB, t, 9, 0.25) : 0,
+            memory_wasm_code: rust ? 50 * MIB : 0,
+            memory_unclassified: (rust ? 400 : 685) * MIB + near(256, Math.floor(t / 15), 10, 1) * 4096,
+            cpu_user_us: spike ? near(310000, t, 11) : near(120000, t, 11),
+            cpu_system_us: near(20000, t, 12),
+            threads: rust ? 28 : 35,
+            major_page_faults: chance(t, 13) > 0.97 ? 1 : 0,
+            // A volume of 1 TiB, or of four times the store where that is more; 400 GiB of it are others'.
+            volume_size: Math.max(1024, store.segments / 8) * 1024 * MIB,
+            volume_free: Math.max(1024, store.segments / 8) * 1024 * MIB - 400 * 1024 * MIB - store.segments * SEGMENT_BYTES - n * 4096,
+            read_bytes: chance(t, 14) > 0.9 ? 16384 : 0,
+            written_bytes: near(600 * 1024, t, 15, 0.2),
+            machine_memory_mib: 131072,
+            machine_memory_free_mib: 61900 + near(100, Math.floor(t / 30), 16, 1),
+            load_x100: 290 + near(40, Math.floor(t / 20), 17, 1),
+            cpus: 18,
+            store_size: store.segments * SEGMENT_BYTES,
+            store_limit: Math.max(64 * 1024 * MIB, 2 * store.segments * SEGMENT_BYTES),
+            limit_kind: 1,
+            cannot_grow: 0,
+            compactor: 1,
+            prior_shutdown: 0,
+            sessions: 7,
+            recycled_queue: Math.min(1024, store.pending + (chance(t, 18) > 0.8 ? 1 : 0)),
+            segments: store.segments,
+            segments_free: store.free,
+            segments_active: store.active,
+            segments_read_only: store.readOnly,
+            segments_pending: store.pending,
+            segments_queued: store.queued,
+            segments_pinned: 0,
+            segments_compactable: store.compactable,
+            reclaimable: store.reclaimable,
+            oldest_reader_lag: chance(t, 19) > 0.85 ? 1 + Math.floor(chance(t, 20) * 2) : 0,
+            compactor_heartbeat_age_ms: near(40, t, 21, 0.9),
+            store_written: near(500 * 1024, t, 22, 0.2),
+            mlock_failures: 0,
+            control_block_zones: 1,
+            cache_difficulty: 4290772992,
+        };
+        for (const [kind, rate] of Object.entries(OPERATIONS[s.scenario])) values[kind] = near(rate, t, 30 + fields.findIndex((f) => f.name === kind));
+        if (values.flags & (1 | 128)) {
+            // The first record after a start, or after the recorder was off: nothing to take a difference from.
+            for (const f of fields) if (f.name.startsWith("op_")) values[f.name] = 0;
+            for (const name of ["blocks_applied", "transactions_applied", "worst_block_us", "worst_block_number", "largest_block_bytes", "requests", "request_time_us", "cpu_user_us", "cpu_system_us", "major_page_faults", "read_bytes", "written_bytes", "store_written"])
+                values[name] = 0;
+        }
+        if (s.noChain) {
+            // A node with no chain: both nodes number their empty head 1, hold 1 as irreversible, and have no head time.
+            Object.assign(values, { flags: values.flags | 4, head_block: 1, irreversible_block: 1, head_block_time: 0, blocks_applied: 0, transactions_applied: 0, worst_block_us: 0, worst_block_number: 0, largest_block_bytes: 0 });
+        }
+        return values;
+    };
+    /** The record of second `t`, or nothing: before it started, after now, and in the hole of every ten minutes. */
+    const recordOf = (t) => (s.empty || t < started || t > now() || hole(t) ? undefined : encode(fields, valuesOf(t)));
+    const fieldsOf = (record) => Object.fromEntries(fields.map((f) => [f.name, Number(get(record, f.offset, f.size))]));
 
     // --- the WebSocket, as much of it as a server that only writes needs
     const send = (socket, payload, opcode = 2) => {
@@ -312,7 +485,7 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
         send(socket, frame.backfill(records));
         // The newest of them may be newer than the last record sent live (the timer has not yet come to this second).
         const newest = records.length ? fieldsOf(records[records.length - 1]) : undefined;
-        if (newest && (!s.last || newest.time > s.last.time)) s.last = newest;
+        if (newest && (!s.last || newest.time >= s.last.time)) s.last = newest;
         if (s.enabled) send(socket, frame.segments(t, segments(t)));
         if (!s.enabled) send(socket, frame.notice("recorder off"));
         s.clients.add(socket);
@@ -328,16 +501,22 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
             s.last = fieldsOf(record);
             all(frame.record(Buffer.from(record)));
         }
-        if (t - s.segmentsSent >= 10) {
-            s.segmentsSent = t;
-            all(frame.segments(t, segments(t)));
+        // Again when at least 10 seconds have passed and they have changed (flags or freed; ages alone do not count).
+        if (t - s.segmentsSent >= 10 && s.clients.size) {
+            const mark = LARGE[s.scenario] ? s.scenario : segments(t).map((x) => `${x.flags}.${Math.floor(x.freed / 64)}`).join();
+            if (mark !== s.segmentsMark) {
+                s.segmentsSent = t;
+                s.segmentsMark = mark;
+                all(frame.segments(t, segments(t)));
+            }
         }
     };
 
     const answer = (request, response, dist) => {
         const url = new URL(request.url, "http://x");
         const reply = (status, body, type = "text/plain") => {
-            response.writeHead(status, { "Content-Type": type, "Cache-Control": "no-store" });
+            const health = url.pathname.startsWith("/native/admin/health/");
+            response.writeHead(status, { "Content-Type": type, "Cache-Control": "no-store", ...(health ? { [MARKER]: "1" } : {}) });
             response.end(body);
         };
         // One host: the admin's. (A node answers each of its services on a host of its own.)
@@ -349,6 +528,10 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
         if (["/native/admin/status", "/native/admin/keys", "/native/admin/keys/devices"].includes(url.pathname)) return reply(200, "[]", "application/json");
         if (url.pathname.startsWith("/native/admin/health/")) {
             if (!s.routes) return reply(404, "Not found");
+            // The stream and a range are GET only.
+            if (["/native/admin/health/range", "/native/admin/health/stream"].includes(url.pathname) && request.method !== "GET") return reply(405, "Method not allowed");
+            // The stream without the WebSocket upgrade.
+            if (url.pathname === "/native/admin/health/stream") return reply(400, "Bad request");
             if (url.pathname === "/native/admin/health/range") {
                 const why = refusal(url.search.slice(1));
                 if (why) return reply(400, why);
@@ -395,6 +578,8 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
         // The files of the admin UI, and nothing for a path it does not have: a
         // request of the pages that this stand-in does not answer is refused,
         // not answered with the page.
+        // The page asked for with a scenario: this stand-in plays it from now on.
+        if (url.pathname === "/" && SCENARIOS.includes(url.searchParams.get("scenario"))) api.setScenario(url.searchParams.get("scenario"));
         const name = url.pathname === "/" ? "index.html" : path.normalize(url.pathname).replace(/^([/\\]|\.\.[/\\])+/, "");
         const file = path.join(dist, name);
         if (!file.startsWith(dist) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return reply(404, "Not found");
@@ -405,7 +590,23 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
         recordOf,
         fieldsOf,
         segments,
-        templates: () => templates.map(fieldsOf),
+        valuesOf,
+        scenario: () => s.scenario,
+        /** `cpp` or `rust`: what its figures look like from now on (its history changes with it). */
+        setScenario: (name) => {
+            if (!SCENARIOS.includes(name)) throw new Error(`no scenario ${name}`);
+            s.scenario = name;
+            s.segmentsMark = undefined;
+            s.last = undefined;
+        },
+        /** The C++ scenario's crossing of the compactor's line: `true` now, `false` never, nothing as the clock has it. */
+        setCross: (cross) => {
+            s.cross = cross;
+        },
+        /** A node with no chain yet. */
+        setNoChain: (none) => {
+            s.noChain = none;
+        },
         /** The fields of the newest record sent on the stream, live or in a backfill. */
         last: () => s.last,
         clients: () => s.clients.size,
@@ -467,5 +668,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const dist = path.resolve(process.argv[3] ?? path.join(HERE, "../dist"));
     const served = await healthStandIn().listen(Number(port), dist);
     console.log(`A stand-in for a node's health routes, with the admin UI of ${dist}:`);
-    console.log(`  http://x-admin.psibase.localhost:${served.port}/#/health`);
+    console.log(`  http://x-admin.psibase.localhost:${served.port}/#/health                  a C++ node's figures`);
+    console.log(`  http://x-admin.psibase.localhost:${served.port}/?scenario=rust#/health    a Rust node's`);
+    console.log("The figures are made up; the page says \"Sample data\".");
 }

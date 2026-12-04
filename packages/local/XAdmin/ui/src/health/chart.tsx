@@ -64,8 +64,8 @@ export interface TimeChartProps {
     /** The moments the axis runs from and to (unix seconds). */
     from: number;
     to: number;
-    /** The colour of each line: 1 to 6, the same for the same thing wherever it is drawn. */
-    colors?: number[];
+    /** The colour of each line: 1 to 6, or a colour of the page's own; the same for the same thing wherever it is drawn. */
+    colors?: (number | string)[];
     testId: string;
     /** A reload is under way: the last drawing stays, dimmed. */
     stale?: boolean;
@@ -76,7 +76,10 @@ export const TimeChart = ({ title, note, unit, lines, times, seconds, from, to, 
     const [picked, setPicked] = useState<number>();
     const [table, setTable] = useState(false);
     const id = useId();
-    const colorOf = (i: number) => `var(--series-${colors?.[i] ?? i + 1})`;
+    const colorOf = (i: number) => {
+        const color = colors?.[i] ?? i + 1;
+        return typeof color === "number" ? `var(--series-${color})` : color;
+    };
 
     const most = useMemo(() => {
         let m = 0;
