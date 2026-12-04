@@ -300,11 +300,25 @@ Notices:
   (not every second) and to one who connects while the failure lasts. The
   record is still sent as type 1.
 
-A client that does not keep up is closed, not waited for: when frames
-already wait for a client and nothing has been written to it for 5
-seconds, or more than 4 MiB wait, the next frame is not queued, what waits
-is dropped and the connection is closed with code 1008 and the reason
-`too slow`. Messages a client sends are ignored.
+A client that does not keep up is closed, not waited for. The rule is
+about the node's own queue for the client: when frames already wait in it
+and nothing has been written to the connection for 5 seconds, or more than
+4 MiB wait in it, the next frame is not queued, what waits is dropped and
+the connection is closed with code 1008 and the reason `too slow`.
+
+Frames wait in the node only once the kernel takes no more for the
+connection, so how soon a client that has stopped reading is closed
+depends on the socket buffers: the node's send buffer
+(`connection-send-buffer`, 65536 by default, which Linux doubles) and, on
+TCP, the client's receive buffer, which a Linux client grows to megabytes.
+A backfill that does not fit closes such a client within seconds; at one
+record a second a client that stopped reading after its backfill can stay
+subscribed for a long time. Until then its frames are in the kernel's
+buffers, not in the node's memory, and the sampler never waits for it.
+There is no ping: a client that has gone away without closing is noticed
+by the failed write.
+
+Messages a client sends are ignored.
 
 ## A range
 

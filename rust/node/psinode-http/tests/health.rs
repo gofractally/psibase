@@ -46,11 +46,22 @@ struct HealthNode {
 /// A node whose ring is `ring_dir/health.ring` (the caller's directory, so
 /// that it outlives the node).
 fn start(name: &str, ring_dir: &Path, service_threads: usize) -> Option<HealthNode> {
+    start_with(name, ring_dir, service_threads, &[])
+}
+
+/// The same with more of the command line.
+fn start_with(
+    name: &str,
+    ring_dir: &Path,
+    service_threads: usize,
+    args: &'static [&'static str],
+) -> Option<HealthNode> {
     let clock = Arc::new(TestClock(AtomicU64::new(T0 * 1000)));
     let ring_path = ring_dir.join(ring::FILE_NAME);
     let node = TestNode::start(
         name,
         Setup {
+            args,
             service_threads: Some(service_threads),
             health: Some({
                 let (clock, ring_path) = (clock.clone(), ring_path.clone());
@@ -272,10 +283,18 @@ fn the_stream_sends_the_backfill_the_segments_and_then_each_seconds_record() {
     assert_eq!(plain.status, 400);
 }
 
+/// The node's send buffer for the test below, as small as a system takes
+/// (Linux doubles the number and has a floor of a few kB). The rule under
+/// test is about the node's own queue: frames wait there only once the
+/// kernel takes no more, and with the default buffer a Linux kernel takes
+/// the whole backfill of this test (as a 1 MiB buffer does on macOS: the
+/// client is then not behind as far as the node can tell).
+const SLOW_ARGS: &[&str] = &["--connection-send-buffer", "4096"];
+
 #[test]
 fn a_client_that_does_not_read_is_closed_and_the_sampler_does_not_wait() {
     let dir = tempfile::tempdir().unwrap();
-    let Some(mut h) = start("health-slow", dir.path(), 2) else {
+    let Some(mut h) = start_with("health-slow", dir.path(), 2, SLOW_ARGS) else {
         return;
     };
     // 300 seconds of history: a backfill of 115 kB, more than a socket's buffers hold
@@ -312,8 +331,12 @@ fn a_client_that_does_not_read_is_closed_and_the_sampler_does_not_wait() {
     while let Some(frame) = slow.recv() {
         frames.push(frame);
     }
-    assert!(!frames.is_empty() && frames.len() <= 2, "{} frames", frames.len());
-    assert_eq!((frames[0].0, frames[0].1[0]), (2, frame::BACKFILL));
+    // (If the backfill itself did not get through within that second,
+    // nothing whole arrives.)
+    assert!(frames.len() <= 2, "{} frames", frames.len());
+    if let Some(first) = frames.first() {
+        assert_eq!((first.0, first.1[0]), (2, frame::BACKFILL));
+    }
     if let Some((opcode, payload)) = frames.get(1) {
         assert_eq!(*opcode, 8, "a close frame, not a frame of the stream");
         assert_eq!(payload[..2], 1008u16.to_be_bytes());
