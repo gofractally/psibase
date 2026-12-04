@@ -84,6 +84,11 @@ pub struct Node {
 
     /// T23: the producer's state (producer.rs).
     pub production: crate::producer::ProductionState,
+    /// This node follows for a program that links it and asked for what
+    /// only such a program may (`run::Embedding`): it never takes a
+    /// producer's name, a key or a producer's state. Always false in
+    /// `psinode` (it is set under the feature `embedding` only).
+    pub(crate) embedded_follower: bool,
     /// T23: a consensus failure where no result reaches the loop.
     pub(crate) production_failure: bool,
 }
@@ -158,6 +163,7 @@ impl Node {
             stats: Stats::default(),
             snapshot: Default::default(),
             production: Default::default(),
+            embedded_follower: false,
             production_failure: false,
         }
     }

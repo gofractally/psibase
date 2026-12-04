@@ -13,6 +13,12 @@ license = "MIT"
 # needs the node's wasmtime, which rust/Cargo.lock cannot hold. See NOTES.md,
 # "Workspaces".
 
+[features]
+# What only a program that links the node may do (psinode: `run::Embedding`).
+# No crate of the node workspace turns it on: the psinode binary is built
+# without it, so the code behind it is not in a node.
+embedding = []
+
 [dependencies]
 psibase = { path = "../../psibase" }
 psio = { path = "../../../external/psio/rust/psio" }

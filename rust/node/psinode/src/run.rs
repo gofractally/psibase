@@ -530,6 +530,10 @@ async fn event_loop(
             Err(e) => Err(e),
         };
         drain_actions(node, &peers, &mut service_peers, &sent_tx);
+        if node.embedded_follower_became_producer() {
+            crate::logging::critical("psinode", crate::producer::EMBEDDED_FOLLOWER);
+            break Exit::ConsensusFailure;
+        }
         match step {
             Ok(Some(exit)) => break exit,
             Ok(None) => {}
@@ -639,6 +643,89 @@ fn usage_settings(options: &Options) -> Result<psinode_native::usage_meter::Usag
     })
 }
 
+/// See [`Embedding::forward_to_producers`].
+#[cfg(feature = "embedding")]
+#[derive(Clone)]
+pub struct Forwarder(pub std::sync::Arc<dyn Fn(Vec<u8>) + Send + Sync>);
+
+/// What a program that links the node as a library may ask of it and
+/// `psinode` cannot be asked for. All of it is compiled only with the
+/// feature `embedding`, which no crate of the node workspace enables: the
+/// `psinode` binary has no option, config line, admin route or code for
+/// either. A node run with one of them is an *embedded follower*: it is
+/// refused a producer's name and keys at the start
+/// ([`Embedding::check`]), gets no endpoint that adds a key or boots a
+/// chain, refuses a producer's name later, signs nothing, and is stopped
+/// if it is ever found in a producer's state.
+#[cfg(feature = "embedding")]
+#[derive(Clone, Default)]
+pub struct Embedding {
+    /// The node takes the producers' word for the proofs of the
+    /// transactions in the blocks it receives. It still requires the
+    /// producers' signatures on every block and still executes every
+    /// block. Its database is marked ([`UNVERIFIED_MARKER`]) and is not
+    /// opened by a node that may sign.
+    pub trust_producers_for_transaction_proofs: bool,
+    /// What the node does, while it is not a producer, with each message
+    /// its services send to the producers (the packed `Action` that
+    /// `x-http::sendProds` was given: `recv` with a transaction to
+    /// forward). `None`: dropped, as in the C++. Called on the node's
+    /// thread; it must not wait.
+    pub forward_to_producers: Option<Forwarder>,
+}
+
+#[cfg(feature = "embedding")]
+impl Embedding {
+    /// Whether this asks for anything `psinode` does not do.
+    pub fn is_default(&self) -> bool {
+        !self.trust_producers_for_transaction_proofs && self.forward_to_producers.is_none()
+    }
+
+    /// `Err` for a node that may sign blocks: what an [`Embedding`] can ask
+    /// for is not for it.
+    pub fn check(&self, options: &Options, settings: &Settings) -> Result<(), String> {
+        if self.is_default() {
+            return Ok(());
+        }
+        if may_sign(options, settings) {
+            return Err("a node that has a producer's name or a signing key verifies every proof and forwards as a producer does: it cannot be run as an embedded follower".to_string());
+        }
+        Ok(())
+    }
+}
+
+/// What [`run`] and [`run_embedded`] run with. Only the feature
+/// `embedding` can make one that is not the default.
+#[derive(Default)]
+struct Embedded {
+    follower: bool,
+    #[cfg(feature = "embedding")]
+    asked: Embedding,
+}
+
+/// The file in a database directory that says its chain was (at some time)
+/// followed without verifying the proofs of the transactions in its
+/// blocks. A node that may sign does not open such a database: what it
+/// would build on, nobody proof-checked.
+pub const UNVERIFIED_MARKER: &str = "TRANSACTION-PROOFS-NOT-VERIFIED";
+
+fn may_sign(options: &Options, settings: &Settings) -> bool {
+    settings.producer != psibase::AccountNumber::default() || !options.key_claims().is_empty()
+}
+
+/// `Err` if this node may sign and its database is marked
+/// ([`UNVERIFIED_MARKER`]).
+pub fn refuse_unverified_database(options: &Options, settings: &Settings) -> Result<(), String> {
+    let marker = settings.database.join(UNVERIFIED_MARKER);
+    if may_sign(options, settings) && marker.exists() {
+        return Err(format!(
+            "{} exists: this database followed its chain without verifying the proofs of the transactions in its blocks. A node with a producer's name or a signing key does not run on it; sync a database of its own",
+            marker.display()
+        ));
+    }
+    Ok(())
+}
+
 /// Runs the node until a signal. The process exit code: 0 after a signal,
 /// 1 after a consensus failure (as the C++).
 pub fn run(
@@ -648,6 +735,34 @@ pub fn run(
     config_template: &Path,
     subsystems: Vec<Box<dyn Subsystem>>,
 ) -> Result<i32, String> {
+    run_with(options, startup, settings, config_template, subsystems, Embedded::default())
+}
+
+/// [`run`] for a program that links the node, with what only such a
+/// program may ask for ([`Embedding`]).
+#[cfg(feature = "embedding")]
+pub fn run_embedded(
+    options: &Options,
+    startup: &psinode_options::startup::Startup,
+    settings: &Settings,
+    config_template: &Path,
+    subsystems: Vec<Box<dyn Subsystem>>,
+    embedding: Embedding,
+) -> Result<i32, String> {
+    embedding.check(options, settings)?;
+    let embedded = Embedded { follower: !embedding.is_default(), asked: embedding };
+    run_with(options, startup, settings, config_template, subsystems, embedded)
+}
+
+fn run_with(
+    options: &Options,
+    startup: &psinode_options::startup::Startup,
+    settings: &Settings,
+    config_template: &Path,
+    subsystems: Vec<Box<dyn Subsystem>>,
+    embedded: Embedded,
+) -> Result<i32, String> {
+    refuse_unverified_database(options, settings)?;
     for option in &settings.not_implemented {
         log::warn!(target: "psinode", "{NOT_IMPLEMENTED}: {option}");
     }
@@ -656,6 +771,16 @@ pub fn run(
         log::info!(target: "psinode", "Checked {keys} keys");
     }
     let (system_context, shared) = open_database(settings)?;
+    #[cfg(feature = "embedding")]
+    if embedded.asked.trust_producers_for_transaction_proofs {
+        // The mark first: a database that may hold a block whose proofs
+        // nobody here checked says so before the first such block.
+        let marker = settings.database.join(UNVERIFIED_MARKER);
+        std::fs::write(&marker, "This database followed its chain without verifying the proofs of the transactions in its blocks.\n")
+            .map_err(|e| format!("{}: {e}", marker.display()))?;
+        system_context.trust_producers_for_transaction_proofs();
+        log::warn!(target: "psinode", "Light mode: the proofs of the transactions in received blocks are not verified; the producers' signatures on the blocks are");
+    }
     create_config_file(&settings.database, config_template);
     // UI events (`ui-events`, on by default): the hub the fork database
     // hands each block's events to, and its dispatch thread. Off, the node
@@ -712,6 +837,7 @@ pub fn run(
         key_update: Rc::new(std::cell::Cell::new(false)),
         transactions_available: Rc::new(std::cell::Cell::new(false)),
         config_path: settings.database.join("config"),
+        follower_only: embedded.follower,
     };
     let http = match &settings.packages {
         Some(_) => Some(crate::http::Http::prepare(
@@ -751,6 +877,14 @@ pub fn run(
     )
     .map_err(|e| e.to_string())?;
     node.production.transactions_available = hooks.transactions_available.clone();
+    #[cfg(feature = "embedding")]
+    if embedded.follower {
+        node.follow_only();
+    }
+    #[cfg(feature = "embedding")]
+    {
+        node.production.forward_when_not_producing = embedded.asked.forward_to_producers.clone();
+    }
     node.production.key_update = hooks.key_update.clone();
     // The loop (and with it the node and every block's execution) runs on
     // this thread, inside `block_on`. Everything that is spawned (the
