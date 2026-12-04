@@ -102,22 +102,114 @@ fn summary(name: &str, chain: &Chain, report: &Report) {
     }
 }
 
-fn assert_equal(name: &str, chain: &Chain, report: &Report) {
+/// Why a state of the capture cannot be compared, proven from the capture's
+/// own `block-ids.txt` (every block id the C++ nodes logged, and which node
+/// logged it as what), or the reason the proof fails.
+///
+/// A state is compared at the block it is of, so that block must be among
+/// the replayed blocks, which come from the recordings of the links between
+/// nodes and from the snapshot's block log. A node that produced blocks
+/// while it had no live peer (a CFT leader goes on producing until its
+/// timeout after the last follower stopped) is dumped at a head that no
+/// link carried: timing of the capture, nothing of the replay. That is what
+/// is accepted here, and only when the logs say so: the head was logged by
+/// one node alone. A head that another node also logged went over a
+/// recorded link, so its absence from the replayed chain is a defect.
+fn not_comparable(dir: &Path, head: &psibase::Checksum256) -> Result<String, String> {
+    let id = psinode_replay::hex(head).to_uppercase();
+    let path = dir.join("block-ids.txt");
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("{}: {e}: nothing says where block {id} was seen", path.display()))?;
+    let Some(line) = text.lines().find(|line| line.split(' ').nth(1) == Some(id.as_str())) else {
+        return Err(format!("{} does not list block {id}", path.display()));
+    };
+    // "<number> <id> <node>:<what>,<node>:<what>": `what` has spaces.
+    let entries: Vec<&str> = line.splitn(3, ' ').nth(2).unwrap_or("").split(',').collect();
+    let mut nodes: Vec<&str> = entries
+        .iter()
+        .filter_map(|entry| entry.split(':').next())
+        .filter(|node| !node.is_empty())
+        .collect();
+    nodes.sort();
+    nodes.dedup();
+    match nodes.as_slice() {
+        [node] => Ok(format!(
+            "block {} ({id}) was logged by node {node} alone ({}): no recorded link carried it",
+            psibase::get_block_num(head),
+            entries.join(", ")
+        )),
+        _ => Err(format!(
+            "block {id} was logged by {} nodes ({}), so a recorded link carried it, and it is not among the replayed blocks",
+            nodes.len(),
+            entries.join(", ")
+        )),
+    }
+}
+
+fn assert_equal(name: &str, dir: &Path, chain: &Chain, report: &Report) {
     summary(name, chain, report);
     if let Some(divergence) = &report.divergence {
         panic!("{name}: FIRST DIFFERENCE: {divergence}");
     }
     assert_eq!(report.blocks_replayed as usize, chain.blocks.len());
     // Every checksum of a block of the chain was compared and was equal.
-    let on_chain = chain
+    let ids: std::collections::BTreeSet<_> = chain
         .blocks
         .values()
-        .filter(|b| chain.checksums.contains_key(&psibase::block_id(&b.block.header)))
-        .count();
+        .map(|b| psibase::block_id(&b.block.header))
+        .collect();
+    let on_chain = ids.iter().filter(|id| chain.checksums.contains_key(*id)).count();
     assert_eq!(report.checksums_equal as usize, on_chain);
     assert!(report.checksums_equal > 0);
-    assert_eq!(report.states_compared as usize, chain.expected.len());
+    // Every state at a block of the chain was compared. A state at any
+    // other block is reported, and passes only with the capture's proof
+    // that the block was never on a recorded link.
+    let (reachable, unreachable): (Vec<_>, Vec<_>) =
+        chain.expected.iter().partition(|e| ids.contains(&e.head));
+    assert_eq!(
+        report.states_compared as usize,
+        reachable.len(),
+        "{name}: a state at a block of the replayed chain was not compared"
+    );
+    for state in unreachable {
+        match not_comparable(dir, &state.head) {
+            Ok(why) => println!("  not comparable: {}: {why}", state.name),
+            Err(why) => panic!("{name}: state {} was not compared: {why}", state.name),
+        }
+    }
+    assert!(report.states_compared > 0);
     assert!(report.rows_compared > 0);
+}
+
+/// The proof of `not_comparable` on a block list like the capture's: a head
+/// one node logged alone is accepted, one that a second node logged, one
+/// the list does not have, and a capture without the list are not.
+#[test]
+fn a_state_off_the_chain_needs_the_captures_proof() {
+    let scratch = Scratch::new("block-ids");
+    std::fs::create_dir_all(&scratch.0).unwrap();
+    let id = |n: u8| {
+        let mut bytes = [n; 32];
+        bytes[..4].copy_from_slice(&u32::from(n).to_be_bytes());
+        psibase::Checksum256::from(bytes)
+    };
+    let line = |n: u8, who: &str| {
+        format!("{n} {} {who}\n", psinode_replay::hex(&id(n)).to_uppercase())
+    };
+    assert!(not_comparable(&scratch.0, &id(7)).unwrap_err().contains("block-ids.txt"));
+    std::fs::write(
+        scratch.0.join("block-ids.txt"),
+        format!(
+            "# block ids\n{}{}",
+            line(7, "a:New head block,a:Produced block"),
+            line(8, "a:Produced block,c:Accepted block,c:New head block")
+        ),
+    )
+    .unwrap();
+    let why = not_comparable(&scratch.0, &id(7)).unwrap();
+    assert!(why.contains("block 7 ") && why.contains("node a alone"), "{why}");
+    assert!(not_comparable(&scratch.0, &id(8)).unwrap_err().contains("2 nodes"));
+    assert!(not_comparable(&scratch.0, &id(9)).unwrap_err().contains("does not list"));
 }
 
 /// Acceptance 1: the `single` chain (boot, accounts, a signed transaction, a
@@ -130,7 +222,7 @@ fn single_chain() {
     let dir = corpus.join("single");
     let paths = files(&dir, &["a.snapshot", "tap-a.p2pcap", "a.statedump"]);
     let (chain, report) = run("single", &paths, Vec::new());
-    assert_equal("single", &chain, &report);
+    assert_equal("single", &dir, &chain, &report);
     assert!(report.proofs_verified > 0);
     assert!(report.block_signatures_verified > 0);
 }
@@ -156,7 +248,7 @@ fn cluster_chain() {
         ],
     );
     let (chain, report) = run("cluster", &paths, Vec::new());
-    assert_equal("cluster", &chain, &report);
+    assert_equal("cluster", &dir, &chain, &report);
     assert!(report.block_signatures_verified > 30);
 }
 
@@ -184,7 +276,7 @@ fn single_chain_with_traces() {
     );
     let recorded = traces::read_recorded(&dir.join("traces.jsonl")).unwrap();
     let (chain, report) = run("traces", &paths, recorded);
-    assert_equal("single with traces", &chain, &report);
+    assert_equal("single with traces", &dir, &chain, &report);
     let t = &report.trace_report;
     println!(
         "traces: {} recorded; applied {} of {} equal; failed {} of {} equal; refused {} of {} equal; {} action traces in full, {} run-mode calls by return value; {} not compared",

@@ -880,7 +880,12 @@ class Capture:
         # Snapshot transfer over p2p: a node loaded from a snapshot file has
         # no block log before the snapshot, so a new node that connects to it
         # is sent block headers, the state in parts, and the signatures.
+        # The node whose state is dumped stops first. Stopped second, it can
+        # be a leader with no follower left: it goes on producing until its
+        # timeout, and is dumped at a head that no relay carried, which the
+        # replay cannot reach.
         source = survivors[1]
+        front.shutdown()
         source.shutdown()
         snap = os.path.join(out, source.hostname + '.light.snapshot')
         self.step('create-snapshot %s (no block log)' % source.hostname,
