@@ -144,13 +144,13 @@ fn a_record_is_the_gauges_and_the_differences_of_the_totals() {
     c.process.io = Some((u64::MAX, u64::MAX));
     c.store.as_mut().unwrap().mlock_failures += 70_000;
     c.store.as_mut().unwrap().compactor_heartbeat_age_ms = 1 << 40;
-    c.store.as_mut().unwrap().cache_difficulty = (1 << 32) + 5;
+    c.store.as_mut().unwrap().cache_difficulty = (7 << 32) + 5;
     c.node.peers = 100_000;
     c.http.connections = 100_000;
     let third = recorder.record(1_800_000_102, &c, false);
     assert_eq!((third.blocks_applied, third.request_time_us), (u32::MAX, u32::MAX));
     assert_eq!((third.read_bytes, third.written_bytes, third.mlock_failures), (u32::MAX, u32::MAX, u16::MAX));
-    assert_eq!((third.compactor_heartbeat_age_ms, third.cache_difficulty), (u32::MAX, u32::MAX));
+    assert_eq!((third.compactor_heartbeat_age_ms, third.cache_difficulty), (u32::MAX, 7), "the high half of the 64 bits");
     assert_eq!((third.peers, third.http_connections), (u16::MAX, u16::MAX));
     assert_eq!(recorder.seq(), 3);
 }

@@ -337,7 +337,8 @@ impl Recorder {
                 r.oldest_reader_lag = s.oldest_reader_lag;
                 r.compactor_heartbeat_age_ms = sat32(s.compactor_heartbeat_age_ms);
                 r.control_block_zones = sat16(s.control_block_zones as u64);
-                r.cache_difficulty = sat32(s.cache_difficulty);
+                // The store's threshold is 64 bits wide: its high half.
+                r.cache_difficulty = (s.cache_difficulty >> 32) as u32;
                 // (a store that appeared since the previous sample has no
                 // totals to take a difference from)
                 if let Some(b) = before.store.as_ref() {

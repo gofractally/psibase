@@ -53,6 +53,9 @@ pub const SOCKETS_TARGET: &str = "/native/admin/rs/sockets";
 /// node-local databases. Two readings around a load give the numbers per
 /// request.
 pub const THREADS_TARGET: &str = "/native/admin/rs/threads";
+/// Rust only: the health sampler about itself (records, subscribers, the
+/// time its thread has worked).
+pub const HEALTH_TARGET: &str = "/native/admin/rs/health";
 
 struct LoopExecutor {
     jobs: mpsc::UnboundedSender<Job>,
@@ -182,6 +185,23 @@ impl Http {
             Box::new(move |node: &HttpNode| {
                 let (sockets, websockets, clients) = node.socket_counts();
                 format!("{{\"sockets\":{sockets},\"webSockets\":{websockets},\"clients\":{clients}}}").into_bytes()
+            })
+        }));
+        // The health sampler's own account of itself: records written,
+        // stream subscribers, and the time its thread has spent working.
+        http.extra_get.push((HEALTH_TARGET, {
+            Box::new(move |node: &HttpNode| {
+                match &node.config.health {
+                    Some(health) => {
+                        let s = health.service.stats();
+                        format!(
+                            "{{\"enabled\":{},\"subscribers\":{},\"records\":{},\"busyNs\":{},\"worstNs\":{}}}",
+                            s.enabled, s.subscribers, s.records, s.busy_ns, s.worst_ns
+                        )
+                    }
+                    None => "null".to_string(),
+                }
+                .into_bytes()
             })
         }));
         let thread_status: Rc<RefCell<Option<Arc<psinode_http::threads::ThreadsStatus>>>> =
