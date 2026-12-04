@@ -59,7 +59,8 @@ const C = process.argv[5] ?? `hc${rand()}1`;
 // The app whose page is made to use only the host: one that has a client
 // plugin and the shared account menu in its top bar. The wallet.
 const app = process.env.WALLET ?? "tokens2";
-const root = `psibase.localhost:${port}`;
+// The network's host name: each test network has its own (PSIBASE_HOST).
+const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;
 const SIGN_IN = `${S}://supervisor.${root}/sign-in.html`;
 const shots = process.env.SHOTS ?? "/tmp/host-only-menu-shots";
 fs.mkdirSync(shots, { recursive: true });
@@ -251,6 +252,16 @@ const carryOn = async (p, name, { password, host = `${app}.${root}`, creator } =
                 p.askForm = { name: await page.inputValue("#fb-name") };
                 await page.fill("#fb-input", password ?? p.password ?? "");
                 await page.click('#fb-form button[type="submit"]');
+            });
+        } else if (new URL(page.url()).host.startsWith("x-signup.") && (await visible(page, "#providers button"))) {
+            // The sign-up service's own first page: the ways it offers (gofractally/psibase#2390).
+            await once("how", () => page.click("#providers button >> nth=0"));
+        } else if (new URL(page.url()).host.startsWith("x-signup.") && (await visible(page, "#form:not([hidden]) #create"))) {
+            // Its second: the username, and the button that goes to the vault for the passkey.
+            await once("name", async () => {
+                if ((await page.inputValue("#name")) !== name) await page.fill("#name", name);
+                await page.waitForSelector("#create:not([disabled])", { timeout: 30000 });
+                await page.click("#create");
             });
         } else if (await visible(page, "#acct-providers button")) {
             await once("provider", () => page.click("#acct-providers button >> nth=0"));

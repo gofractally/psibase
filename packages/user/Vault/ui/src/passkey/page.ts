@@ -70,7 +70,9 @@ import {
     type PrfResult,
     Unsupported,
     type Unlocked,
+    canDiscardPasskey,
     createPasskey,
+    discardPasskey,
     fetchChainId,
     onPasskeyWithoutSecret,
     readPasskey,
@@ -457,6 +459,13 @@ const waiting = (name: string, host: string, said: string) => {
     $("wait").hidden = false;
 };
 
+/** Tells the password manager that a passkey made here opens nothing, where the browser has a way to. True if it was told. */
+const dropPasskey = async (credentialId: string): Promise<boolean> => {
+    if (!canDiscardPasskey()) return false;
+    await discardPasskey(credentialId);
+    return true;
+};
+
 const signUp = async () => {
     const app = query.get("app") ?? "";
     const path = query.get("path") ?? "/";
@@ -556,14 +565,17 @@ const signUp = async () => {
         }
         if (outcome.created) break;
         const code = outcome.code;
-        screen("The account was not created", WORDS[code](account));
         const again = code === "not-confirmed" || code === "unreachable";
         if (!again) {
-            // The passkey and the vault made for this name open nothing and never will.
+            // The passkey and the vault made for this name open nothing and never will: the password manager is
+            // told to drop the passkey where the browser can tell it, and the visitor is told to where it cannot.
             await forgetAccountKey(account).catch(() => undefined);
+            const removed = await dropPasskey(credentialId);
+            screen("The account was not created", `${WORDS[code](account)} ${removed ? `Your password manager was told to remove the passkey made for ${account}.` : `The passkey made for ${account} opens nothing; you can delete it from your password manager.`}`);
             await button(code === "name-taken" || code === "name-invalid" ? "Choose another name" : "Back");
             return backWith(code);
         }
+        screen("The account was not created", WORDS[code](account));
         // Once more with the same keys, or back to the name with the same ticket.
         const chosen = await new Promise<"again" | "back">((resolve) => {
             void button("Try again", () => resolve("back")).then(() => resolve("again"));
@@ -572,6 +584,7 @@ const signUp = async () => {
         $("cancel").textContent = "Cancel";
         if (chosen === "back") {
             await forgetAccountKey(account).catch(() => undefined);
+            await dropPasskey(credentialId);
             return backWith(code);
         }
         outcome = await ask({ ticket, name: account, owner: keys.owner, active: keys.active });

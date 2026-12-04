@@ -408,13 +408,16 @@ await step(`${A}: an account made in the browser with a passkey`, async () => {
     await page.goto(`https://tokens2.${root}/`);
     await page.waitForSelector("#view-welcome:not([hidden])", { timeout: 60000 });
     await page.click("#start-new:not([hidden]) #start-providers button >> nth=0");
+    // The sign-up service's own pages (gofractally/psibase#2390): the ways it offers, its provider, then the name.
+    await page.waitForSelector("#providers button", { timeout: 30000 });
+    await page.click("#providers button >> nth=0");
     await page.waitForSelector("#login", { timeout: 30000 });
     await page.fill("#login", A);
     await page.click("#approve");
-    await page.waitForSelector("#acct-name-form:not([hidden]) #acct-name", { timeout: 60000 });
-    if ((await page.inputValue("#acct-name")) !== A) await page.fill("#acct-name", A);
-    await page.waitForSelector("#acct-create:not([disabled])", { timeout: 30000 });
-    await page.click("#acct-create");
+    await page.waitForSelector("#form:not([hidden]) #name", { timeout: 60000 });
+    if ((await page.inputValue("#name")) !== A) await page.fill("#name", A);
+    await page.waitForSelector("#create:not([disabled])", { timeout: 30000 });
+    await page.click("#create");
     await page.waitForURL((u) => u.host === `tokens2.${root}` && u.pathname === "/", { timeout: 60000 });
     await page.waitForTimeout(1500);
 });

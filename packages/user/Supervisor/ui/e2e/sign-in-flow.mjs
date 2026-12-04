@@ -738,7 +738,8 @@ await step(g, `${G} is created on the chain but the vault's page is closed befor
     // The sign-up service creates the account, and its answer never reaches the vault's page.
     const finalise = `${S}://x-signup.${root}/finalise`;
     await page.route(finalise, async (route) => {
-        if (route.request().method() !== "POST") return route.continue();
+        // (Only the request that gives the keys: before any passkey the vault's page asks where the sign-up stands, and that is let through.)
+        if (route.request().method() !== "POST" || !(route.request().postData() ?? "").includes('"owner"')) return route.continue();
         await route.fetch().catch(() => undefined);
         // (Never answered: the page is closed while it waits.)
     });
@@ -799,13 +800,14 @@ await step(h, `a passkey made for ${H}, which went to somebody else: a browser t
     await toNameScreen(h, h.handle);
     await page.fill("#name", H);
     await page.waitForSelector("#create:not([disabled])", { timeout: T });
-    // The passkey is made for a name that is free. Somebody else takes the
-    // name in the instant between that and the account being created: here,
-    // while the request that creates it is held.
-    const creation = `${S}://x-signup.${root}/create`;
+    // The passkey is made for a name that is free, on the vault's own page. Somebody else takes the name in the
+    // instant between that and the account being created: here, while the vault's request to the sign-up service
+    // (its finalise address) is held.
+    const creation = `${S}://x-signup.${root}/finalise`;
     let held = 0;
     await page.route(creation, async (route) => {
-        if (held++ === 0) {
+        const body = route.request().method() === "POST" ? (route.request().postData() ?? "") : "";
+        if (body.includes('"owner"') && held++ === 0) {
             // (Through the provider, as every account is made.)
             await anotherThroughProvider(d, H);
             madeH = JSON.stringify(await record(d, H));
@@ -813,18 +815,27 @@ await step(h, `a passkey made for ${H}, which went to somebody else: a browser t
         await route.continue();
     });
     await page.click("#create");
-    await page.waitForSelector("#notice:not([hidden])", { timeout: 90000 });
+    // The vault's page says so, in its own words, and what becomes of the passkey it made.
+    await page.waitForURL((u) => u.host === `vault.${root}`, { timeout: T });
+    await page.waitForSelector('#act:not([hidden]):has-text("Choose another name")', { timeout: 90000 });
     await page.unroute(creation);
     check(held > 0, "the account's creation was never asked for");
     check(!!madeH && madeH !== "null", `${H} was not made by the other visitor`);
-    const first = await acctNotice(page);
-    check(first.includes(`${H} can't be used any more`) && first.includes("you can delete it from your password manager"), `the page said: "${first}"`);
+    const first = (await page.locator("#lede").innerText()).trim();
+    check(first.includes(`${H} was taken`) && first.includes("you can delete it from your password manager"), `the vault's page said: "${first}"`);
     check((await passkeys(h)).some((k) => k.says === says(H)), "the passkey is gone from a device that was never told to drop it");
-    // They are asked for another name on the same screen, and give up.
-    check(await visible(page, "#form:not([hidden]) #name"), "another name is not asked for");
-    await page.click("#acct-below >> text=Back");
+    check((await sessionSub(h)) === undefined, `somebody was signed in: ${await sessionSub(h)}`);
+    // They are asked for another name, on the sign-up service's page again, under the same sign-up; and give up.
+    await page.click("#act");
+    await page.waitForURL((u) => u.host === `x-signup.${root}` && u.pathname === "/name", { timeout: T });
+    await page.waitForSelector("#form:not([hidden]) #name", { timeout: T });
+    const second = await acctNotice(page);
+    check(second.includes("taken"), `the name page said: "${second}"`);
+    check((await page.inputValue("#name")) === "", `the name field still holds "${await page.inputValue("#name")}"`);
+    check(!/su_error/.test(page.url()), `the address keeps the word for it: ${page.url()}`);
+    await page.click("#leave");
     await welcome(page);
-    check((await signUpKept(h)) === null, "the sign-up's own session is still kept");
+    check((await signUpKept(h)) === null, "a session of the sign-up's own is kept");
     // Later, on a browser that can, the same person tries the name again.
     // The device offers what it has: that passkey.
     await page.goto(`${S}://vault.${root}/common/chainid`);
