@@ -1834,6 +1834,16 @@ void RTransact::recv(psio::pssz_view<SignedTransaction> trx)
    pushTransaction(id, trx, enforceAuth);
 }
 
+void RTransact::submit(psio::pssz_view<SignedTransaction> trx)
+{
+   // See RTransact.hpp for why nobody else may.
+   check(getSender() == AccountNumber{"x-signup"}, "Wrong sender");
+   auto packed      = trx.transaction().bytes();
+   auto id          = psibase::sha256(packed.data(), packed.size());
+   bool enforceAuth = validateTransaction(id, trx);
+   pushTransaction(id, trx, enforceAuth);
+}
+
 // Looks at the held transactions. Run by x-timer when a block has ended
 // (wakeHeld) and when a held transaction's time is up; it does not matter
 // which, or how often.
