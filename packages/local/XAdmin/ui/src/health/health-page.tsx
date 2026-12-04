@@ -45,9 +45,9 @@ import {
     pointsOfBuckets,
     pointsOfRecords,
 } from "./series";
-import { STORE_RULES, reclaimOf } from "./store-rules";
+import { ASSUMED, reclaimOf } from "./store-rules";
 import { RECORDER_OFF } from "./stream";
-import { useHealthRange, useHealthStream, useRecorder, useSetRecorder } from "./use-health";
+import { useHealthRange, useHealthStream, useRecorder, useSetRecorder, useStoreRules } from "./use-health";
 
 const LIVE = 300;
 const TIMES = [
@@ -77,6 +77,8 @@ export const HealthPage = () => {
     const setRecorder = useSetRecorder();
     const present = recorder.data !== undefined && !recorder.data.absent;
     const stream = useHealthStream(present);
+    // The node's word on its store's rules, or (from a node that does not say) this page's assumption.
+    const rules = useStoreRules(present).data ?? ASSUMED;
     const [time, setTime] = useState<(typeof TIMES)[number]["key"]>("5m");
     const span = TIMES.find((t) => t.key === time)!.span;
 
@@ -117,7 +119,7 @@ export const HealthPage = () => {
         />
     );
     const kinds = useMemo(() => operationKinds(view.points), [view.points]);
-    const reclaim = useMemo(() => (stream.segments ? reclaimOf(stream.segments.segments) : undefined), [stream.segments]);
+    const reclaim = useMemo(() => (stream.segments ? reclaimOf(stream.segments.segments, rules) : undefined), [stream.segments, rules]);
 
     if (recorder.isLoading) return null;
     if (recorder.isError)
@@ -141,7 +143,8 @@ export const HealthPage = () => {
     const store = latest && !(latest.flags & FLAG.noStore) ? latest : undefined;
     const machine = latest && !(latest.flags & FLAG.noMachine) ? latest : undefined;
     const parts: Part[] = latest ? MEMORY.map((m, i) => ({ key: m.key, label: m.label, value: m.of(latest) ?? 0, color: i + 1 })) : [];
-    const segmentSize = store && store.segments > 0 ? store.store_size / store.segments : undefined;
+    // A segment's size: the node's word; where it does not say, the store's size over its segments.
+    const segmentSize = !rules.assumed ? rules.segmentSize : store && store.segments > 0 ? store.store_size / store.segments : undefined;
 
     return (
         <div className="health-viz space-y-6" data-testid="health-page">
@@ -289,7 +292,7 @@ export const HealthPage = () => {
                         "chart-reclaimable",
                         "Reclaimable",
                         [RECLAIMABLE],
-                        `Bytes freed in segments that are not free. It includes freed space in segments the compactor will not take yet: it takes a read-only segment only once ${formatBytes(STORE_RULES.compactAtFreed)} of it are freed.`,
+                        `Bytes freed in segments that are not free. It includes freed space in segments the compactor will not take yet: it takes a read-only segment only once ${formatBytes(rules.compactAtFreed)} of it are freed.`,
                     )}
                     {chart(
                         "chart-segments",
@@ -301,7 +304,7 @@ export const HealthPage = () => {
                     {chart("chart-reader-lag", "Oldest reader lag", [READER_LAG], "How far the oldest reader is behind the end of the recycle queue; 0: none is behind.")}
                 </div>
                 {stream.segments ? (
-                    <SegmentMap testId="segment-map" segments={stream.segments.segments} segmentSize={segmentSize} time={stream.segments.time} />
+                    <SegmentMap testId="segment-map" segments={stream.segments.segments} segmentSize={segmentSize} rules={rules} time={stream.segments.time} />
                 ) : null}
             </Section>
 

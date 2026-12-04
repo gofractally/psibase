@@ -6,7 +6,6 @@ import { Alert, AlertDescription, AlertTitle } from "@shared/shadcn/ui/alert";
 import { useConfig } from "../hooks/use-config";
 import { usePeers } from "../hooks/use-peers";
 import { useStatuses } from "../hooks/use-statuses";
-import { pressureUnavailableMessage } from "../lib/storage-diagnostics";
 
 export const StatusBanner = () => {
     const { error: peersError } = usePeers();
@@ -14,8 +13,12 @@ export const StatusBanner = () => {
     const { error: configError } = useConfig();
     const { data: status, error: statusError } = useStatuses();
 
+    // "storage-pressure-unavailable" is not a state of the node's: it says
+    // that the storage engine has no word on its own pressure. It is not
+    // shown; what the store is doing is read from the node's health record
+    // (the dashboard's "Storage", and the "Database health" page).
     const serverStatus = [
-        ...(status || []),
+        ...(status || []).filter((s) => s !== "storage-pressure-unavailable"),
         ...(!statusError ? [] : [statusError]),
         ...(!peersError ? [] : [peersError]),
         ...(!configError ? [] : [configError]),
@@ -23,8 +26,6 @@ export const StatusBanner = () => {
         switch (s) {
             case "startup":
                 return <>Initializing</>;
-            case "storage-pressure-unavailable":
-                return <>{pressureUnavailableMessage}</>;
             case "slow":
                 return (
                     <>
@@ -63,12 +64,10 @@ export const StatusBanner = () => {
     }
 
     const disconnected = Boolean(peersError && configError && statusError);
-    const informationOnly = status?.length === 1 && status[0] === "storage-pressure-unavailable"
-        && !peersError && !configError && !statusError;
-    const statusTitle = disconnected ? "Node connection error" : informationOnly ? "Storage information" : "Warning";
+    const statusTitle = disconnected ? "Node connection error" : "Warning";
 
     return (
-        <Alert variant={disconnected ? "destructive" : informationOnly ? "default" : "warning"}>
+        <Alert variant={disconnected ? "destructive" : "warning"}>
             {disconnected ? <Unplug /> : <TriangleAlert />}
             <AlertTitle>{statusTitle}</AlertTitle>
             {serverStatus.map((status, idx) => (

@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { PeersType, chain } from "@/lib/chain-endpoints";
+import { NotUnderstood } from "@/lib/node-answers";
 import { queryKeys } from "@/lib/query-keys";
 
 import { useChainReady } from "./use-statuses";
@@ -15,7 +16,7 @@ export const usePeers = () => {
                 return await chain.getPeers();
             } catch (e) {
                 console.error("Failed to fetch peers", e);
-                throw "Failed to fetch peers";
+                throw e instanceof NotUnderstood ? e.message : "Failed to fetch peers";
             }
         },
         initialData: [],

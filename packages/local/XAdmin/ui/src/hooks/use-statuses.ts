@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
-import { z } from "zod";
 
 import { chain } from "@/lib/chain-endpoints";
+import { NotUnderstood } from "@/lib/node-answers";
 import { queryKeys } from "@/lib/query-keys";
 
 export const useStatuses = () =>
@@ -9,11 +9,11 @@ export const useStatuses = () =>
         queryKey: queryKeys.statuses,
         queryFn: async () => {
             try {
-                const res = await chain.getStatus();
-                return z.string().array().parse(res);
+                return await chain.getStatus();
             } catch (e) {
                 console.error("Failed to fetch status", e);
-                throw "Failed to fetch status";
+                // (An answer that came and was not understood is said to be that, not a failed request.)
+                throw e instanceof NotUnderstood ? e.message : "Failed to fetch status";
             }
         },
         refetchInterval: 10000,

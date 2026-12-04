@@ -1,4 +1,5 @@
 import * as React from "react";
+import { Link } from "react-router-dom";
 import { Label, Pie, PieChart } from "recharts";
 
 import { PageHeading } from "@/components/page-heading";
@@ -18,9 +19,13 @@ import {
 } from "@shared/shadcn/ui/chart";
 import { Skeleton } from "@shared/shadcn/ui/skeleton";
 
+import { FLAG } from "../health/record";
+import { formatBytes } from "../health/series";
+import { useLatestHealth } from "../health/use-health";
 import { usePerformance } from "../hooks/use-performance";
 import { useStatuses } from "../hooks/use-statuses";
 import { useTransactStats } from "../hooks/use-transact-stats";
+import { sayError } from "../lib/node-answers";
 import { databaseMemoryNotice } from "../lib/storage-diagnostics";
 
 const chartConfig = {
@@ -71,8 +76,15 @@ const Stat = ({
 );
 
 export function DashboardPage() {
-    const { data, isPending: isLoadingPerf } = usePerformance();
-    const { data: txStats, isPending: isLoadingTx } = useTransactStats();
+    const { data, isPending: isLoadingPerf, error: perfError } = usePerformance();
+    const { data: txStats, isPending: isLoadingTx, error: txError } = useTransactStats();
+    const health = useLatestHealth();
+    // The store's figures, from the node's health record: nothing where the
+    // node does not record health, or the record has no store figures.
+    const store =
+        health.data && !health.data.absent && health.data.record && !(health.data.record.flags & FLAG.noStore)
+            ? health.data.record
+            : undefined;
     const { data: status } = useStatuses();
     const needgenesis = Boolean(status?.includes("needgenesis"));
 
@@ -149,7 +161,12 @@ export function DashboardPage() {
                         </CardDescription>
                     </CardHeader>
                     <CardContent className="flex items-center justify-center">
-                        {data?.memory == null ? (
+                        {perfError ? (
+                            // The node answered and the answer was not what this page reads, or it did not answer: said, not left empty.
+                            <p className="text-destructive text-sm" role="alert" data-testid="dashboard-perf-error">
+                                {sayError(perfError)}
+                            </p>
+                        ) : data?.memory == null ? (
                             <p className="text-muted-foreground text-sm">
                                 Process memory statistics are unavailable on this platform.
                             </p>
@@ -224,7 +241,11 @@ export function DashboardPage() {
                         </CardDescription>
                     </CardHeader>
                     <CardContent className="grid grid-cols-2 gap-3">
-                        {needgenesis ? (
+                        {txError && !needgenesis ? (
+                            <p className="text-destructive col-span-2 text-sm" role="alert" data-testid="dashboard-tx-error">
+                                {sayError(txError)}
+                            </p>
+                        ) : needgenesis ? (
                             <p className="text-muted-foreground col-span-2 text-sm">
                                 Transaction counts are unavailable until this
                                 node is connected to a chain.
@@ -248,6 +269,56 @@ export function DashboardPage() {
                         )}
                     </CardContent>
                 </Card>
+                {store ? (
+                    <Card className="lg:col-span-2" data-testid="dashboard-storage">
+                        <CardHeader>
+                            <CardTitle>Storage</CardTitle>
+                            <CardDescription>
+                                The node's store, from its health record.{" "}
+                                <Link className="text-primary font-medium underline underline-offset-4" to="/health">
+                                    Database health
+                                </Link>{" "}
+                                has the rest.
+                                {health.data && !health.data.absent && health.data.sample ? " (Sample data: made up by a stand-in, not a node's.)" : ""}
+                            </CardDescription>
+                        </CardHeader>
+                        <CardContent className="grid gap-3 sm:grid-cols-3">
+                            <div className="bg-muted/40 rounded-lg border p-4">
+                                <div className="text-muted-foreground text-xs">Store size</div>
+                                <div className="mt-1 text-2xl font-semibold" data-testid="dashboard-store-size">
+                                    {formatBytes(store.store_size)}
+                                </div>
+                                <div className="text-muted-foreground mt-1 text-xs" data-testid="dashboard-store-limit">
+                                    {store.store_limit > 0
+                                        ? `${((store.store_size / store.store_limit) * 100).toFixed(store.store_size / store.store_limit < 0.1 ? 1 : 0)}% of its limit of ${formatBytes(store.store_limit)} (${store.limit_kind === 2 ? "the disk's space" : "the size it is configured for"})`
+                                        : "no limit known"}
+                                </div>
+                            </div>
+                            <div className="bg-muted/40 rounded-lg border p-4">
+                                <div className="text-muted-foreground text-xs">Reclaimable</div>
+                                <div className="mt-1 text-2xl font-semibold" data-testid="dashboard-reclaimable">
+                                    {formatBytes(store.reclaimable)}
+                                </div>
+                                <div className="text-muted-foreground mt-1 text-xs">
+                                    freed in segments that are in use; {store.segments_compactable.toLocaleString("en-US")} of {store.segments.toLocaleString("en-US")} segments compactable
+                                </div>
+                            </div>
+                            <div className="bg-muted/40 rounded-lg border p-4">
+                                <div className="text-muted-foreground text-xs">Room to grow</div>
+                                <div className="mt-1 text-2xl font-semibold" data-testid="dashboard-store-grow">
+                                    {store.cannot_grow ? "Refused" : store.store_limit > 0 ? formatBytes(Math.max(0, store.store_limit - store.store_size)) : "–"}
+                                </div>
+                                <div className="text-muted-foreground mt-1 text-xs">
+                                    {store.cannot_grow
+                                        ? "the store's last attempt to grow was refused"
+                                        : store.store_limit > 0
+                                          ? "left before the limit"
+                                          : "no limit known"}
+                                </div>
+                            </div>
+                        </CardContent>
+                    </Card>
+                ) : null}
             </div>
         </div>
     );

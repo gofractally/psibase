@@ -9,7 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@shared/shadcn/ui/card
 import type { Segment } from "./record";
 import { type Block, STATES, STATE_COLOR, groupSegments, groupSizeFor } from "./segment-states";
 import { type KindRate, formatBytes, formatCount, formatSeconds } from "./series";
-import { STORE_RULES } from "./store-rules";
+import type { StoreRules } from "./store-rules";
 
 // ------------------------------------------------------------------- a tile
 
@@ -217,22 +217,25 @@ export const blockWords = (block: Block, segmentSize: number | undefined): strin
 export const SegmentMap = memo(function SegmentMap({
     segments,
     segmentSize,
+    rules,
     time,
     testId,
 }: {
     segments: Segment[];
     /** Bytes in a segment, where it is known. */
     segmentSize: number | undefined;
+    /** The compactor's lines: the node's word, or this page's assumption. */
+    rules: StoreRules;
     /** When the node sent them (unix seconds). */
     time: number;
     testId: string;
 }) {
     const size = groupSizeFor(segments.length);
-    const blocks = useMemo(() => groupSegments(segments, size), [segments, size]);
-    const total = useMemo(() => groupSegments(segments, Math.max(1, segments.length))[0], [segments]);
+    const blocks = useMemo(() => groupSegments(segments, size, rules), [segments, size, rules]);
+    const total = useMemo(() => groupSegments(segments, Math.max(1, segments.length), rules)[0], [segments, rules]);
     const sent = new Date(time * 1000);
     const pinned = (total?.pinned ?? 0) > 0;
-    const line = STORE_RULES.compactAtFreed;
+    const line = rules.compactAtFreed;
     return (
         <Card data-testid={testId} className="gap-2 py-4">
             <CardHeader className="px-4">
@@ -282,7 +285,7 @@ export const SegmentMap = memo(function SegmentMap({
                 <div className="flex flex-wrap gap-1.5 p-1" role="list" aria-label="The store's segments">
                     {blocks.map((block) => {
                         const words = blockWords(block, segmentSize);
-                        const tick = size === 1 && segmentSize && block.readOnly ? Math.min(1, (block.pinned ? STORE_RULES.compactAtFreedPinned : line) / segmentSize) : undefined;
+                        const tick = size === 1 && segmentSize && block.readOnly ? Math.min(1, (block.pinned ? rules.compactAtFreedPinned : line) / segmentSize) : undefined;
                         return (
                             <div
                                 key={block.first}
@@ -309,8 +312,14 @@ export const SegmentMap = memo(function SegmentMap({
                 <p className="text-muted-foreground mt-3 text-xs" data-testid={`${testId}-rule`}>
                     The compactor takes a read-only segment only once at least {formatBytes(line)}
                     {segmentSize ? ` of its ${formatBytes(segmentSize)}` : ""} are freed
-                    {pinned ? ` (${formatBytes(STORE_RULES.compactAtFreedPinned)} for one pinned in memory)` : ""}; below that line it leaves
+                    {pinned ? ` (${formatBytes(rules.compactAtFreedPinned)} for one pinned in memory)` : ""}; below that line it leaves
                     the segment alone on purpose. {total ? `${total.compactable.toLocaleString("en-US")} of the ${total.readOnly.toLocaleString("en-US")} read-only segments ${total.compactable === 1 ? "is" : "are"} over it.` : ""}
+                    {rules.assumed ? (
+                        <span data-testid={`${testId}-assumed`}>
+                            {" "}
+                            These numbers are assumed: this node does not say its store's rules.
+                        </span>
+                    ) : null}
                 </p>
             </CardContent>
         </Card>

@@ -1,6 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 
 import { chain } from "@/lib/chain-endpoints";
+import { NotUnderstood } from "@/lib/node-answers";
 import { queryKeys } from "@/lib/query-keys";
 
 import {
@@ -33,8 +34,7 @@ export const useConfig = () =>
                 return transformConfigServerToUI(await chain.getConfig());
             } catch (e) {
                 console.error(e);
-                const message = `Failed to fetch config`;
-                throw message;
+                throw e instanceof NotUnderstood ? e.message : "Failed to fetch config";
             }
         },
         refetchInterval: 10000,

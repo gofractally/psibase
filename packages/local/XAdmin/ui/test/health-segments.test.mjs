@@ -8,11 +8,16 @@ import fs from "node:fs";
 import test from "node:test";
 
 import { SEGMENT, decodeFrame } from "../src/health/record.ts";
-import { MOST_BLOCKS, STATES, STATE_COLOR, groupSegments, groupSizeFor, stateOf } from "../src/health/segment-states.ts";
+import { MOST_BLOCKS, STATES, STATE_COLOR, groupSegments as group, groupSizeFor, stateOf } from "../src/health/segment-states.ts";
 import { SEGMENT_LINES } from "../src/health/series.ts";
-import { STORE_RULES, isCompactable, isReadOnly, lineOf, reclaimOf } from "../src/health/store-rules.ts";
+import { ASSUMED, isCompactable as over, isReadOnly, lineOf as line, reclaimOf as reclaim, rulesOf } from "../src/health/store-rules.ts";
+
+const isCompactable = (segment, rules = ASSUMED) => over(segment, rules);
+const lineOf = (segment, rules = ASSUMED) => line(segment, rules);
+const reclaimOf = (segments, rules = ASSUMED) => reclaim(segments, rules);
 
 const MIB = 1048576;
+const groupSegments = (segments, size, rules) => group(segments, size, rules ?? ASSUMED);
 const seg = (flags, freedMiB = 0, age = 0) => ({ flags, freed: freedMiB * MIB, age });
 
 test("a state has one colour: the chart's line and the map's block take the same token", () => {
@@ -58,7 +63,8 @@ test("a segment's state, from its bits", () => {
 });
 
 test("the compactor's line: 16 MiB freed, 4 MiB for a pinned segment, and only read-only segments", () => {
-    assert.deepEqual(STORE_RULES, { compactAtFreed: 16 * MIB, compactAtFreedPinned: 4 * MIB });
+    // Where the node does not say: 32 MiB a segment, 16 MiB and 4 MiB, marked as assumed.
+    assert.deepEqual(ASSUMED, { segmentSize: 32 * MIB, compactAtFreed: 16 * MIB, compactAtFreedPinned: 4 * MIB, assumed: true });
     assert.equal(isCompactable(seg(SEGMENT.readOnly, 13)), false);
     assert.equal(isCompactable(seg(SEGMENT.readOnly, 15.99)), false);
     assert.equal(isCompactable(seg(SEGMENT.readOnly, 16)), true);
@@ -122,4 +128,15 @@ test("a block: its segments by state, what is freed in those in use, and how man
     assert.deepEqual(sent.map(stateOf), ["read-only", "active", "pending", "free", "prepared"]);
     const [all] = groupSegments(sent, 8);
     assert.deepEqual([all.count, all.inUse, all.readOnly, all.compactable], [5, 4, 1, 0]);
+});
+
+test("the node's word on its store's rules is used where it gives it, and is not marked as assumed", () => {
+    const said = rulesOf({ version: 1, recordSize: 384, capacity: 604800, segmentSize: 64 * MIB, compactThreshold: 24 * MIB, compactThresholdPinned: 6 * MIB, enabled: true });
+    assert.deepEqual(said, { segmentSize: 64 * MIB, compactAtFreed: 24 * MIB, compactAtFreedPinned: 6 * MIB, assumed: false });
+    assert.equal(isCompactable(seg(SEGMENT.readOnly, 20), said), false);
+    assert.equal(isCompactable(seg(SEGMENT.readOnly, 20)), true);
+    assert.equal(isCompactable(seg(SEGMENT.readOnly, 24), said), true);
+    assert.equal(isCompactable(seg(SEGMENT.readOnly | SEGMENT.pinned, 5), said), false);
+    assert.equal(reclaimOf([seg(SEGMENT.readOnly, 20), seg(SEGMENT.readOnly, 30)], said).compactable, 1);
+    assert.equal(groupSegments([seg(SEGMENT.readOnly, 20), seg(SEGMENT.readOnly, 30)], 8, said)[0].compactable, 1);
 });

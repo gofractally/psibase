@@ -18,6 +18,18 @@
 // its own machine). Someone at the machine who opens this page sees the
 // same screen as someone far away.
 //
+// THE QUESTION IS ASKED AGAIN whenever an answer of the node's puts it in
+// doubt: any request of the pages that is answered 401, or not at all, and
+// any WebSocket of the node's that closes (src/lib/admin-watch.ts). A tab
+// left open while the node is started again, the session runs out, the
+// visitor signs out elsewhere or the passkey is reset then shows the screen
+// for what the node says now, within one of the pages' own requests, and
+// not a panel's "connection error". While a screen is up nothing of the
+// admin pages is drawn, so nothing asks the admin routes and no stream is
+// held; the tokens in memory are dropped. A node that does not answer the
+// question at all is a connection error, said as one, and asked again every
+// few seconds: when it answers, its answer decides what is shown.
+//
 // THIS IS WHAT A PERSON SEES, NOT WHAT PROTECTS THE NODE. Who may do what
 // is the node's to decide, on every request: a visitor who gets past this
 // screen by other means gets pages whose every request the node refuses,
@@ -29,8 +41,11 @@ import {
     useContext,
     useEffect,
     useMemo,
+    useRef,
     useState,
 } from "react";
+
+import { queryClient } from "@shared/lib/query-client";
 
 import { Button } from "@shared/shadcn/ui/button";
 
@@ -39,7 +54,13 @@ import {
     adminLogin,
     screenFor,
 } from "../lib/admin-login";
-import { forgetAdminTokens, setAdminSignedIn } from "../lib/admin-fetch";
+import {
+    adminWatcher,
+    closeAdminSockets,
+    forgetAdminTokens,
+    setAdminSignedIn,
+} from "../lib/admin-fetch";
+import { oneAtATime } from "../lib/admin-watch";
 import { EnrollScreen, NotArmedScreen, Screen, SignInScreen } from "./screens";
 
 const node = adminLogin();
@@ -64,30 +85,72 @@ export const useAdminLogin = () => useContext(Context);
 
 type Asked =
     | { status: "asking" }
-    | { status: "failed"; why: string }
+    /** The node did not answer the question; `state`: its last answer, if it ever gave one. */
+    | { status: "unreachable"; why: string; state?: AdminLoginState }
     | { status: "known"; state: AdminLoginState | undefined };
+
+/** How often the node is asked again while it does not answer. */
+const RETRY = 3000;
 
 export const AdminLoginGate = ({ children }: { children: ReactNode }) => {
     const [asked, setAsked] = useState<Asked>({ status: "asking" });
+    /** Whether the admin pages were what was last shown. */
+    const inside = useRef(false);
 
     const refresh = useCallback(async () => {
+        let state: AdminLoginState | undefined;
         try {
-            const state = await node.state();
-            // Before the admin pages are drawn for it: what their requests
-            // to other hosts carry depends on it.
-            setAdminSignedIn(state?.signedIn ?? false);
-            setAsked({ status: "known", state });
+            state = await node.state();
         } catch (e) {
-            setAsked({
-                status: "failed",
-                why: e instanceof Error ? e.message : String(e),
-            });
+            // No answer, or not one a node gives: the node is not there. The
+            // admin pages go (they would only ask a node that is not
+            // answering), and the question is put again until it is.
+            if (inside.current) closeAdminSockets();
+            inside.current = false;
+            const why = e instanceof Error ? e.message : String(e);
+            setAsked((was) => ({
+                status: "unreachable",
+                why,
+                state: was.status === "asking" ? undefined : was.state,
+            }));
+            return;
         }
+        const admitted = screenFor(state) === "admin" || screenFor(state) === "open";
+        if (!admitted && inside.current) {
+            // The visitor is no longer who the pages were shown to: what the
+            // pages held for that visitor is let go of. Their requests end
+            // with them (nothing of them is drawn while a screen is up).
+            forgetAdminTokens();
+            closeAdminSockets();
+            void queryClient.cancelQueries();
+        }
+        if (admitted && !inside.current) {
+            // Let in (again): what the pages last heard, refusals among it,
+            // is not shown as if it were news.
+            queryClient.clear();
+        }
+        inside.current = admitted;
+        // Before the admin pages are drawn for it: what their requests
+        // to other hosts carry depends on it.
+        setAdminSignedIn(state?.signedIn ?? false);
+        setAsked({ status: "known", state });
     }, []);
 
+    /** `refresh`, once at a time however many answers call for it. */
+    const recheck = useMemo(() => oneAtATime(refresh), [refresh]);
+
     useEffect(() => {
-        void refresh();
-    }, [refresh]);
+        void recheck();
+        // A refusal, or silence, from any of the node's hosts: who the
+        // visitor is to the node is asked again (src/lib/admin-watch.ts).
+        return adminWatcher.onSuspicion(() => void recheck());
+    }, [recheck]);
+
+    useEffect(() => {
+        if (asked.status !== "unreachable") return;
+        const timer = setInterval(() => void recheck(), RETRY);
+        return () => clearInterval(timer);
+    }, [asked.status, recheck]);
 
     const state = asked.status === "known" ? asked.state : undefined;
 
@@ -114,13 +177,17 @@ export const AdminLoginGate = ({ children }: { children: ReactNode }) => {
     );
 
     if (asked.status === "asking") return null;
-    if (asked.status === "failed")
+    if (asked.status === "unreachable")
         return (
             <Screen
-                testId="admin-login-failed"
-                title="Node admin"
-                description="The node did not say whether you are signed in."
+                testId="admin-login-unreachable"
+                title="Connection error"
+                description="The node is not answering."
             >
+                <p className="text-muted-foreground text-sm">
+                    This page asks it again every few seconds and goes on by
+                    itself when it answers.
+                </p>
                 <p
                     className="text-destructive text-sm"
                     role="alert"
@@ -128,13 +195,8 @@ export const AdminLoginGate = ({ children }: { children: ReactNode }) => {
                 >
                     {asked.why}
                 </p>
-                <Button
-                    onClick={() => {
-                        setAsked({ status: "asking" });
-                        void refresh();
-                    }}
-                >
-                    Try again
+                <Button variant="outline" onClick={() => void recheck()}>
+                    Ask it now
                 </Button>
             </Screen>
         );

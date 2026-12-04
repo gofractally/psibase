@@ -14,7 +14,9 @@
 //   GET  /native/admin/health/stream          the WebSocket: backfill, segments, a notice, then a record a second
 //   GET  /native/admin/health/range           a range, reduced as the format says
 //   GET, PUT /native/admin/health/recorder    the setting
+//   GET  /native/admin/health/info            the store's rules (404 in the C++ scenario: a node that does not say them)
 //   GET  /native/admin/status, /keys, /keys/devices   []
+//   GET  /native/admin/perf                   a C++ node's own answer, its 64-bit figures as numbers or as strings
 //
 // ITS FIGURES ARE MADE UP, and it says so: every answer of its health routes
 // carries the header `X-Psibase-Stand-In: 1`, which the page shows as a
@@ -268,6 +270,10 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
         paused: false,
         empty: false,
         noChain: false,
+        /** `/native/admin/perf`: "numbers", "strings", "broken", or nothing for 404. */
+        perf: "numbers",
+        /** `/native/admin/health/info`: nothing, as the scenario has it; `false`, 404; an object, served with these members over the usual ones. */
+        info: undefined,
         /** Nothing: a segment crosses the compactor's line every four minutes. `true`: one is over it now. `false`: none ever is. */
         cross: undefined,
         /** The second the recorder was last turned on in, for the flag of the record after. */
@@ -525,7 +531,22 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
         // A node with no chain has no chain token to give.
         if (url.pathname === "/admin_login") return reply(503, "No chain");
         // What every admin page asks, whatever it shows: a node that is running, with no keys.
-        if (["/native/admin/status", "/native/admin/keys", "/native/admin/keys/devices"].includes(url.pathname)) return reply(200, "[]", "application/json");
+        // (The status is a running node's with this storage engine: the one flag it has says only that the engine gives no word on its own pressure.)
+        if (url.pathname === "/native/admin/status") return reply(200, '["storage-pressure-unavailable"]', "application/json");
+        if (["/native/admin/keys", "/native/admin/keys/devices"].includes(url.pathname)) return reply(200, "[]", "application/json");
+        if (url.pathname === "/native/admin/perf") {
+            // A C++ node's own answer (read from a running one, shortened), its 64-bit figures as numbers,
+            // as strings of digits, or (for a page that has to say so) in a form no page reads.
+            if (!s.perf) return reply(404, "Not found");
+            const text = (v) => (s.perf === "strings" ? String(v) : v);
+            const task = (id, group, user, system) => ({ id, group, user: text(user), system: text(system), pageFaults: text(0), read: text(0), written: text(0) });
+            const answer = {
+                timestamp: s.perf === "broken" ? "soon" : text(546446400457),
+                memory: { database: text(638812160), databaseAttribution: "file-backed", code: text(16023552), data: text(9633792), wasmMemory: text(0), wasmCode: text(0), unclassified: text(551354368) },
+                tasks: [task(44197028, "chain", 3449677, 826869), task(44197031, "", 11, 67), task(44197036, "", 3816848, 12518368)],
+            };
+            return reply(200, JSON.stringify(answer), "application/json");
+        }
         if (url.pathname.startsWith("/native/admin/health/")) {
             if (!s.routes) return reply(404, "Not found");
             // The stream and a range are GET only.
@@ -546,6 +567,13 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
                     seconds: { from: started, to: now() + 1 },
                 });
                 return reply(200, Buffer.from(body), "application/octet-stream");
+            }
+            if (url.pathname === "/native/admin/health/info") {
+                // The store's rules, from a node that says them; the C++ scenario is a node that does not yet (404).
+                const info = s.info === undefined ? (s.scenario === "cpp" ? null : {}) : s.info;
+                if (!info) return reply(404, "Not found");
+                if (request.method !== "GET") return reply(405, "Method not allowed");
+                return reply(200, JSON.stringify({ version: 1, recordSize: RECORD, capacity: 604800, segmentSize: SEGMENT_BYTES, compactThreshold: COMPACT_AT, compactThresholdPinned: 4 * MIB, enabled: s.enabled, ...info }), "application/json");
             }
             if (url.pathname === "/native/admin/health/recorder") {
                 if (request.method === "GET") return reply(200, JSON.stringify({ enabled: s.enabled }), "application/json");
@@ -602,6 +630,14 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
         /** The C++ scenario's crossing of the compactor's line: `true` now, `false` never, nothing as the clock has it. */
         setCross: (cross) => {
             s.cross = cross;
+        },
+        /** `/native/admin/health/info`: `false` for 404, an object of members to serve (`{}`: the usual ones), nothing for the scenario's own. */
+        setInfo: (info) => {
+            s.info = info === false ? null : info;
+        },
+        /** `GET /native/admin/perf`: its 64-bit figures as "numbers" or "strings", "broken" (not an answer a page reads), or nothing (404). */
+        setPerf: (form) => {
+            s.perf = form;
         },
         /** A node with no chain yet. */
         setNoChain: (none) => {

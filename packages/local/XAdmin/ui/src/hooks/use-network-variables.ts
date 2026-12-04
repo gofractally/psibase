@@ -4,6 +4,7 @@ import { z } from "zod";
 import { queryKeys } from "@/lib/query-keys";
 
 import { adminGraphql } from "@/lib/admin-graphql";
+import { u64Digits, understood } from "@/lib/node-answers";
 
 import { useChainReady } from "./use-statuses";
 
@@ -17,9 +18,9 @@ interface NetworkVariables {
 const zNetworkVariablesResponse = z.object({
     getNetworkVariables: z.object({
         blockReplayFactor: z.number(),
-        perBlockSysCpuNs: z.string(),
-        objStorageBytes: z.string(),
-        subjStorageBytes: z.string(),
+        perBlockSysCpuNs: u64Digits,
+        objStorageBytes: u64Digits,
+        subjStorageBytes: u64Digits,
     }),
 });
 
@@ -38,7 +39,7 @@ export const useNetworkVariables = () => {
             }`;
             const res = await adminGraphql(query, { service: "vserver" });
 
-            const response = zNetworkVariablesResponse.parse(res);
+            const response = understood("vserver, getNetworkVariables", zNetworkVariablesResponse, res);
 
             return {
                 blockReplayFactor:

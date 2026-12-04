@@ -248,8 +248,8 @@ for (const theme of ["light", "dark"]) {
         expect(/^Segment 13: prepared; 0 B freed$/.test(await map.locator(".viz-block").nth(13).getAttribute("title")), `a prepared segment's words: ${await map.locator(".viz-block").nth(13).getAttribute("title")}`);
         same(
             await text("segment-map-rule"),
-            "The compactor takes a read-only segment only once at least 16 MiB of its 32 MiB are freed; below that line it leaves the segment alone on purpose. 0 of the 9 read-only segments are over it.",
-            "the rule, in a sentence",
+            "The compactor takes a read-only segment only once at least 16 MiB of its 32 MiB are freed; below that line it leaves the segment alone on purpose. 0 of the 9 read-only segments are over it. These numbers are assumed: this node does not say its store's rules.",
+            "the rule, in a sentence (the C++ scenario is a node that does not say its store's rules)",
         );
     });
 
@@ -283,7 +283,7 @@ for (const theme of ["light", "dark"]) {
         same(await map.locator('.viz-block[data-over="true"]').count(), 1, "blocks over the line");
         same(await map.locator(".viz-block").nth(5).getAttribute("title"), "Segment 5: read-only; 17 MiB freed; over the compactor's line; " + (await map.locator(".viz-block").nth(5).getAttribute("title")).split("; ").pop(), "its words");
         expect((await map.locator("ul").innerText()).includes("Outlined: freed down to the compactor's line (1 segment)"), "the legend's count");
-        expect((await text("segment-map-rule")).endsWith("1 of the 9 read-only segments is over it."), await text("segment-map-rule"));
+        expect((await text("segment-map-rule")).includes("1 of the 9 read-only segments is over it."), await text("segment-map-rule"));
         await until("the tile", async () => (await text("tile-reclaimable")).includes("17 MiB of it in 1 compactable segment; the rest is in segments the compactor will not take yet"));
         // The outline is the colour of the chart's "Compactable" line.
         const colors = await page.evaluate(() => [
@@ -462,6 +462,80 @@ for (const theme of ["light", "dark"]) {
             same(await text("tile-head-value"), "no chain yet", "the head block's tile");
             expect(!(await text("tile-head")).includes("irreversible"), `the tile: ${await text("tile-head")}`);
             node.setNoChain(false);
+        });
+
+        await step("the store's rules: assumed, and said to be, where the node does not give them; the node's where it does", async () => {
+            node.setScenario("cpp");
+            node.setCross(false);
+            await open();
+            // (The C++ scenario is a node without /native/admin/health/info.)
+            const rule = () => text("segment-map-rule");
+            await page.locator('[data-testid="segment-map"]').waitFor({ timeout: T });
+            same(
+                await rule(),
+                "The compactor takes a read-only segment only once at least 16 MiB of its 32 MiB are freed; below that line it leaves the segment alone on purpose. 0 of the 9 read-only segments are over it. These numbers are assumed: this node does not say its store's rules.",
+                "the rule where the node does not say",
+            );
+            expect(asked.some((a) => a.path === "/native/admin/health/info"), "the node was not asked for its store's rules");
+            // The node says: a line at 12 MiB. Segments with 12 MiB or more freed are then over it, and nothing is assumed.
+            node.setInfo({ compactThreshold: 12 * MIB });
+            const before = asked.filter((a) => a.path === "/native/admin/health/info").length;
+            await open();
+            await page.locator('[data-testid="segment-map"]').waitFor({ timeout: T });
+            const all = node.segments(Math.floor(Date.now() / 1000));
+            const n = all.filter((x) => stateOf(x) === "read-only" && Math.floor(x.freed / 64) * 64 >= 12 * MIB).length;
+            expect(n > 0 && n < 9, `the stand-in's read-only segments over 12 MiB: ${n}`);
+            await until("the rule by the node's word", async () => (await rule()) === `The compactor takes a read-only segment only once at least 12 MiB of its 32 MiB are freed; below that line it leaves the segment alone on purpose. ${n} of the 9 read-only segments ${n === 1 ? "is" : "are"} over it.`).catch(async (e) => {
+                throw new Error(`${e.message}: "${await rule()}"`);
+            });
+            same(await page.locator('[data-testid="segment-map-assumed"]').count(), 0, "\"assumed\" where the node said");
+            same(await page.locator('[data-testid="segment-map"] .viz-block.viz-over').count(), n, "blocks outlined");
+            // Read once when the page opens, not with every record.
+            await page.waitForTimeout(2500);
+            same(asked.filter((a) => a.path === "/native/admin/health/info").length - before, 1, "requests for the store's rules by one page");
+            node.setInfo(undefined);
+        });
+
+        await step("the dashboard: memory from the node's answer whether its figures are numbers or strings; an answer that is not understood is said to be", async () => {
+            const dashboard = async (form) => {
+                node.setPerf(form);
+                await page.goto(`${ORIGIN}/#/dashboard`);
+                await page.reload();
+                await page.locator('h2:has-text("Dashboard")').waitFor({ timeout: T });
+                await page.locator('text="RAM usage"').waitFor({ timeout: T });
+                await page.waitForTimeout(800);
+                return (await page.locator("body").innerText()).replace(/\s+/g, " ");
+            };
+            // 638812160 + 16023552 + 9633792 + 0 + 0 + 551354368 bytes: 610 + 16 + 10 + 526 MB, each rounded up as the chart does.
+            for (const form of ["numbers", "strings"]) {
+                const said = await dashboard(form);
+                expect(/1,162 ?MB/.test(said), `figures as ${form}: the chart's total: "${said.slice(0, 400)}"`);
+                same(await page.locator('[data-testid="dashboard-perf-error"]').count(), 0, `figures as ${form}: an error`);
+                expect(!said.includes("Process memory statistics are unavailable"), `figures as ${form}: "unavailable"`);
+            }
+            await dashboard("broken");
+            same(await text("dashboard-perf-error"), "The node's answer was not understood (/native/admin/perf).", "an answer that is not understood");
+            node.setPerf("numbers");
+        });
+
+        await step("the dashboard's storage: from the health record; nothing, and no word of \"pressure\", from a node without one", async () => {
+            node.setScenario("cpp");
+            await page.goto(`${ORIGIN}/#/dashboard`);
+            await page.reload();
+            await page.locator('[data-testid="dashboard-storage"]').waitFor({ timeout: T });
+            same(await text("dashboard-store-size"), "704 MiB", "the store's size");
+            same(await text("dashboard-store-limit"), "1.1% of its limit of 64 GiB (the size it is configured for)", "against its limit");
+            expect(/^1[4-7]\d MiB$/.test(await text("dashboard-reclaimable")), `reclaimable: ${await text("dashboard-reclaimable")}`);
+            same(await text("dashboard-store-grow"), "63.3 GiB", "room to grow");
+            expect((await text("dashboard-storage")).includes("Sample data"), "the stand-in's figures are not marked on the dashboard");
+            node.setRoutes(false);
+            await page.reload();
+            await page.locator('text="RAM usage"').waitFor({ timeout: T });
+            await page.waitForTimeout(1500);
+            same(await page.locator('[data-testid="dashboard-storage"]').count(), 0, "a storage card from a node that does not record health");
+            const said = await page.locator("body").innerText();
+            expect(!/storage pressure|Storage information/i.test(said), `the page speaks of storage pressure: "${said.match(/[^.]*storage pressure[^.]*/i)?.[0]}"`);
+            node.setRoutes(true);
         });
 
         await step("the routes' other answers: 405 for another method on a range, 404 for another name, and the stand-in's mark on each", async () => {

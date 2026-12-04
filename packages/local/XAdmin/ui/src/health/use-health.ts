@@ -5,12 +5,45 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 
-import { websocketURL } from "../helpers";
-import { adminFetch } from "../lib/admin-fetch";
-import { decodeRange, rangePath } from "./record";
+import { z } from "zod";
+
+import { adminFetch, adminWebSocket } from "../lib/admin-fetch";
+import { u64, understood } from "../lib/node-answers";
+import { type HealthRecord, decodeRange, rangePath } from "./record";
+import { ASSUMED, type StoreRules, rulesOf } from "./store-rules";
 import { type SocketLike, type StreamState, healthStream } from "./stream";
 
 const RECORDER = "/native/admin/health/recorder";
+const INFO = "/native/admin/health/info";
+
+const Info = z.object({
+    version: z.number(),
+    recordSize: z.number(),
+    capacity: z.number(),
+    segmentSize: u64,
+    compactThreshold: u64,
+    compactThresholdPinned: u64,
+    enabled: z.boolean(),
+});
+
+/**
+ * The store's rules, read once when the page opens: the node's word
+ * (`GET /native/admin/health/info`), or, from a node without that route
+ * (404), this page's assumption, marked as one (src/health/store-rules.ts).
+ */
+export const useStoreRules = (on: boolean) =>
+    useQuery({
+        queryKey: ["health", "info"],
+        enabled: on,
+        staleTime: Infinity,
+        retry: false,
+        queryFn: async (): Promise<StoreRules> => {
+            const reply = await adminFetch(INFO, { headers: { Accept: "application/json" } });
+            if (reply.status === 404) return ASSUMED;
+            if (!reply.ok) throw new Error((await reply.text()) || `The node answered ${reply.status}.`);
+            return rulesOf(understood(INFO, Info, await reply.json()));
+        },
+    });
 
 /** The recorder's setting; `absent`: the node has no such route, it does not record health. */
 export type Recorder = { absent: true } | { absent: false; enabled: boolean; sample: boolean };
@@ -58,7 +91,7 @@ export const useHealthStream = (on: boolean): StreamState => {
     const stream = useMemo(() => {
         const listeners = new Set<() => void>();
         const made = healthStream({
-            open: () => new WebSocket(websocketURL("/native/admin/health/stream")) as unknown as SocketLike,
+            open: () => adminWebSocket("/native/admin/health/stream") as unknown as SocketLike,
             onChange: () => listeners.forEach((tell) => tell()),
         });
         return {
@@ -94,5 +127,27 @@ export const useHealthRange = (span: number | undefined, end: () => number, poin
             const reply = await adminFetch(rangePath(to - span!, to, points));
             if (!reply.ok) throw new Error((await reply.text()) || `The node answered ${reply.status}.`);
             return { ...decodeRange(new Uint8Array(await reply.arrayBuffer())), from: to - span!, to };
+        },
+    });
+
+/**
+ * The node's latest health record, for a page that shows a few of its
+ * figures and does not hold the stream (the dashboard): the last ten
+ * seconds as one interval, whose "maximum" record has each gauge's latest
+ * or greatest value. Nothing from a node that does not record health (404)
+ * or has no record of those seconds.
+ */
+export const useLatestHealth = () =>
+    useQuery({
+        queryKey: ["health", "latest"],
+        refetchInterval: 10000,
+        retry: false,
+        queryFn: async (): Promise<{ absent: true } | { absent: false; record: HealthRecord | undefined; sample: boolean }> => {
+            const to = Math.floor(Date.now() / 1000) + 1;
+            const reply = await adminFetch(rangePath(to - 10, to, 1));
+            if (reply.status === 404) return { absent: true };
+            if (!reply.ok) throw new Error((await reply.text()) || `The node answered ${reply.status}.`);
+            const range = decodeRange(new Uint8Array(await reply.arrayBuffer()));
+            return { absent: false, record: range.buckets[0]?.max, sample: reply.headers.get(STAND_IN) === "1" };
         },
     });

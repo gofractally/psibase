@@ -10,7 +10,7 @@ import test from "node:test";
 import { NEVER, SCENARIOS, encode, frame, healthStandIn, layout, range, refusal, ring } from "../e2e/health-standin.mjs";
 import { FLAG, decodeFrame, decodeRecord } from "../src/health/record.ts";
 import { NEVER_PERFORMED } from "../src/health/series.ts";
-import { isCompactable } from "../src/health/store-rules.ts";
+import { ASSUMED, isCompactable } from "../src/health/store-rules.ts";
 
 const at = (name) => new URL(`./fixtures/health/${name}`, import.meta.url);
 const json = (name) => JSON.parse(fs.readFileSync(at(name), "utf8"));
@@ -64,7 +64,7 @@ const told = (segments) => {
         segments_read_only: count("read-only"),
         segments_pending: count("pending"),
         segments_queued: count("prepared"),
-        segments_compactable: segments.filter((x) => isCompactable(x)).length,
+        segments_compactable: segments.filter((x) => isCompactable(x, ASSUMED)).length,
         reclaimable: segments.filter((x) => state(x) !== "free").reduce((sum, x) => sum + x.freed, 0),
         store_size: segments.length * 32 * MIB,
     };
