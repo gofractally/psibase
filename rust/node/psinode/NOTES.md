@@ -322,16 +322,14 @@ option that only has its default is not reported.
 | `--p2p`, `p2p = on` | x-peers' option, in the configuration document as in the C++: with it any node may connect on `/p2p`, without it only a named peer user (a peer that is refused gets `401`). **Reported** when on in a node without the local services (nobody listens there) |
 | `tls-cert`, `tls-key` | the certificate chain and the key of the TLS listeners, PEM, loaded when the node starts whether or not a TLS endpoint is listed (as the C++ loads them): a file that cannot be read or used, or a key that is not the certificate's, is an error (`use_certificate_chain_file: ...`, `use_private_key_file: ...`) and the node does not start. A TLS endpoint without `tls-cert` is an error too (the C++ node listens and fails every handshake). **Reported** in a node without the local services |
 | `ui-events`, `max-websockets`, `socket-lag-budget` | UI events (`psinode_native::ui_events`, made in `run.rs`): `ui-events` (default on) makes the hub that delivers the events of each block to the WebSockets subscribed through `x-events`; off, nobody can subscribe (`socketSubscribe` answers `-ENOSYS`, as in the C++). `max-websockets`: the most sockets subscribed at once; one more only answers queries and is closed with `1013 "too many subscribers"`. `socket-lag-budget` (ms): how late the dispatch thread may come to a block before it closes the hundredth of the subscribers with the most waiting (`1008 "too slow"`). The C++ chain thread also waits for its dispatch thread up to this budget; this node's never waits (`../psinode-native/NOTES.md`, "Events"). History events are indexed with or without `ui-events`. **Reported** in a node without the local services |
-| `mount`, `passphrase-file`, `pkcs11-module`, `tls-trustfile`, `transaction-traces`, `usage-metering`, `usage-trusted-proxy`, `usage-max-records`, `usage-retention-base`, `usage-retention-per-unit`, `usage-retention-max`, `usage-window`, `usage-flush-interval`, `--debug-services` / `PSIBASE_DEBUG_SERVICES` | **reported** (`passphrase-file` only when not empty). Their values are still checked as the C++ checks them: a bad one is the C++ error and the node does not start |
+| `usage-metering`, `usage-trusted-proxy`, `usage-max-records`, `usage-retention-base`, `usage-retention-per-unit`, `usage-retention-max`, `usage-window`, `usage-flush-interval` | the usage meter (`psinode_native::usage_meter`, made in `run.rs`): who used how much of this node. Acted on with or without an HTTP server. See "Usage metering" |
+| `mount`, `passphrase-file`, `pkcs11-module`, `tls-trustfile`, `transaction-traces`, `--debug-services` / `PSIBASE_DEBUG_SERVICES` | **reported** (`passphrase-file` only when not empty). Their values are still checked as the C++ checks them: a bad one is the C++ error and the node does not start |
 | any other `--option`, positional argument or config file key | a service option. x-admin stops the C++ node on one it does not know ("Unknown option: ..."), and so does `psinode-rs`, with the same line at `error` and exit status 1 |
 
 So **accepted and not implemented**, complete list for a node with its
 local services: `passphrase-file`, `mount`, `tls-trustfile` (outgoing
 TLS), `pkcs11-module` (the node signs with software keys
-only), `transaction-traces`,
-`usage-metering`, `usage-trusted-proxy`, `usage-max-records`,
-`usage-retention-base`, `usage-retention-per-unit`, `usage-retention-max`,
-`usage-window`, `usage-flush-interval`, `debug-services`. (A node without
+only), `transaction-traces`, `debug-services`. (A node without
 the local services adds TCP `listen`, `tls-cert`, `tls-key`, `host`,
 `http-timeout`, `database-template`, and the service option `p2p`.) The rule is in `src/settings.rs`
 (`IMPLEMENTED` lists what is acted on; everything else that is given is
@@ -681,7 +679,7 @@ through x-admin (as for every listener: item 7 of "What differs" below).
 **Not wired** (each is listed as not ported in `psinode-http`'s notes, or
 is the node's to do):
 `mount` and file replies; TLS for `socketOpen`; the log stream
-`/native/admin/log`; usage metering; the PKCS #11 key endpoints
+`/native/admin/log`; the PKCS #11 key endpoints
 (`keys/devices`, `keys/unlock`, `keys/lock` answer as a node without a
 module; `GET` and `POST /native/admin/keys` and `push_boot` are wired
 since T23: "Production");
@@ -2747,7 +2745,9 @@ Nothing beyond what a follower persists. In particular:
 6. **`push_boot` reaches the node through a loan** (`producer::NodeLoan`):
    the HTTP server's callbacks are made before the node exists, so the
    loop lends the node to each HTTP job.
-7. Usage metering of `WasmProducerMessage` is not done (T28). (UI events
+7. A `WasmProducerMessage` is charged to the owner of the connection it
+   arrived on when that connection is a service's (x-peers'): "Usage
+   metering". (UI events
    of produced and received blocks are delivered since #2389:
    `../psinode-native/NOTES.md`, "Events".)
 8. `pkcs11-module` and `passphrase-file` are still read and reported: the
@@ -3089,9 +3089,10 @@ What is left of the three tasks:
 
 1. The C++ tests the plan names and that were not run against the Rust
    producer: `test_psibase.py`, `test_txqueue.py`, `block_size_limit.py`,
-   `test_usage.py`, `cross_engine.py` with the Rust node as an engine
+   `cross_engine.py` with the Rust node as an engine
    (they start nodes with `connect`, which needs T20, and several need
-   `service-threads` and usage metering); the consensus unit tests and
+   `service-threads`; `test_usage.py` has been run since, its six
+   one-node tests: "Usage metering"); the consensus unit tests and
    fuzz harnesses (`libraries/net/test`, on mock timers: they need the
    `Chain` trait cut along `Node`'s use of `self.chain`).
 2. The deferral of a transaction whose code is not compiled
@@ -3357,7 +3358,6 @@ for `psinode`, `psinode-http`, `psinode-native`.
 ### What a C++ node does that this one still does not
 
 * **Outgoing TLS**: `https://` peers, `tls-trustfile`. (TLS listeners exist: "TLS".)
-* **Usage metering of a peer connection** (`setUsage` in `enableP2P`).
 * **Logging**: no `RemoteEndpoint` attribute on a peer's log lines (the
   endpoint is in the "Connected" line); a write to a peer that has gone is
   the connection's end at info, where the C++ logs "Broken pipe" at
@@ -3458,6 +3458,145 @@ the state checksum of every block that is 0.6 s a block in a debug build:
 such a node gains about half a block a second on the chain while it
 syncs, and the `peers` phase waits for it (up to 600 s) before it stops
 the producer.
+
+
+## Usage metering (gofractally/psibase#2389, gap c)
+
+The port of the C++ usage meter (`UsageMeter.{hpp,cpp}`, `usage.{hpp,cpp}`,
+gofractally/psibase#2270): who used how much of this node. Node-local, not
+consensus; phase 1 measures and reports and refuses nothing. Code:
+`../psinode-native/src/usage.rs` (identities, counters, retention, the
+forwarding headers), `usage_meter.rs` (records, the meter, a connection's
+identity, the two message rows), and the measuring points named below.
+Tests: `../psinode-native/tests/usage.rs`, `tests/usage_meter.rs`.
+
+**What is counted** (14 counters per identity, `UsageCounters`): HTTP
+requests; bytes in and out (request and reply, WebSocket payloads);
+WebSocket messages in and out; and elapsed time in nanoseconds of handling
+requests and inbound messages (`requestNs`), of trial runs of pushed
+transactions (`trialNs`, with `trxPushed`, `trialOk`, `trialFailed`), of the
+service loads and compiles those runs waited for (`compileNs`), of signature
+checks (`verifyRuns`, `verifyNs`) and of run continuations and other posted
+runs (`callbackNs`). **Time is elapsed time, not thread CPU time**, so a
+stall on cold data is charged (gofractally/psibase#2253).
+
+**To whom**: `local:unix|loopback|node|unknown`, `ip:<v4>` or
+`ip:<v6 /64>`, `account:<name>`, `peer:<address>`, `host:<app>`,
+`visitor:<id>`, and per kind `expired:<kind>` and `overflow:<kind>`, which
+keep the totals exact when records are dropped or the table (4,096 per
+kind) is full.
+
+* A connection is its address (`UsageConnection`, kept with the
+  connection in `server.rs::session`); `Forwarded` / `X-Forwarded-For` are
+  believed only from a unix socket, loopback or a `usage-trusted-proxy`.
+* x-http says whose a request is by writing a `SocketIdentityRow`
+  (`apply_socket_identity`): an account (then the request, its reply, a
+  WebSocket it becomes and the runs it posts are the account's), or, with
+  no session, the app host and the visitor id, which are counted in
+  addition to the address (`UsageMeter::together`).
+* A run is charged to whoever posted it (`note_run_posted` at the write of
+  the run's row, `run_queue::call_run`), and what it posts inherits that.
+  **A held push is charged to the account that pushed it**
+  (gofractally/psibase#2368): x-run's `RunOriginRow` (`apply_run_origin`).
+* A peer connection is `peer:<address>` from `enable_p2p` on, whoever the
+  peer logged in as; a `WasmProducerMessage` is charged to the connection
+  it arrived on (`peer_manager.rs` to `recv_wasm_producer`).
+
+**Where it is stored**: in memory (atomics; a relaxed add per count), and
+in `UsageRow`s of `nativeSubjective` (table 20), absolute values, written
+every `usage-flush-interval` seconds (default 10) and once more when the
+node stops; loaded at start. The settings are published as `UsageConfigRow`
+in `nativeSession` for x-usage, which reads both and works unchanged. The
+rows are gathered on a thread of the runtime and written by the node
+thread, 128 per turn of its loop (`run.rs`); metering has no storage
+session of its own (gofractally/psibase#2273).
+`GET /native/admin/metrics` has the totals per kind (`write_om_usage`).
+
+**Threads.** A request may run up to three times (inline, a query worker,
+the node thread: `../psinode-http/NOTES.md`, "Phase 2 as built"). The
+elapsed time of every run is charged where it ran, to whoever the request
+belonged to at the end of that run; the request and its bytes are counted
+once, by the run whose result is used (`LocalExec::run`,
+`Node::request_usage`).
+
+**Cost on the request path** (measured, `../psinode-http/tests/alloc.rs`,
+which runs with a meter as a node does: 20,000 keep-alive GETs with no
+session on one connection): **0 lookups under the meter's mutex and 452.00
+allocations per request, the number without a meter**; every request
+counted against `local:unix` and `host:x-admin`. What makes it so:
+
+* the connection's record is resolved when the connection's identity
+  changes, not per request (`UsageConnection`, as in the C++);
+* the identity x-http names for a request (`SocketIdentityRow`) is looked
+  up in the thread's own `UsageCache` (in its `SystemContext`): the record
+  of an account, host or visitor the thread has seen, and the combined
+  record of (connection, host, visitor). **Not in the C++**, which takes
+  the meter's mutex for it on every request, from every HTTP thread
+  (`applySocketIdentity`: `meter->find`), and allocates the combined
+  record (first built here that way: 461 allocations and one acquisition
+  of a mutex all service threads share, per request). A cached record that
+  was dropped or evicted is looked up again; an overflow record is never
+  cached;
+* a count is a relaxed atomic add (four per request: requests, bytes in,
+  time, bytes out; twice that with a host). The atomics of a record are
+  shared by every thread that serves the same identity, as in the C++;
+  they are not per-thread counters, so two threads serving one identity
+  write the same lines. Not measured under contention.
+
+The meter's mutex is taken for a new identity, by a posted run with no
+origin, and by the flush; run origins have a mutex of their own, taken
+where a run's row is written or removed and where a run starts (the node
+thread).
+
+**Differences from the C++**, all node-local:
+
+* WebSocket messages are counted where the node thread hands them over
+  (arrival from the connection's task, queueing for it), not where the
+  bytes are read and written: a message queued for a connection that
+  closes first is counted. An event stream's subscriber is charged the
+  events queued for it, to the record its socket had when it subscribed.
+* Reply bytes are counted when the whole reply was written; a reply that
+  fails part way counts nothing (C++: the bytes transferred).
+* `compileNs` is the time a pushed transaction's run spent loading or
+  compiling services (`TransactionContext::unbilled_time`); the C++ counts
+  the compiles the run started. This node compiles where a service first
+  runs and has no bounded wait.
+* The node's own `503` (a full queue, Rust only) counts reply bytes and no
+  request.
+* `/native/admin/metrics` has the usage lines only (the C++ memory, task
+  and event metrics are not ported).
+* Not ported: the C++ test "a flush racing subjective commits" (here every
+  node-local write is the node thread's).
+
+**Live check** (2026-12-03, macOS, release): `programs/psinode/tests/test_usage.py`
+runs against `psinode-rs` through the C++ harness unchanged. The harness
+is given a directory that holds a `psinode` wrapper (it sets
+`PSINODE_RS_PREFIX` and execs `psinode-rs`, as `tools/rust-node/single-node.sh`
+makes one), `share` and `rust/release/psibase` of a C++ build:
+
+```sh
+cd programs/psinode/tests
+PYTHONPATH=../../../external/psio/python/src <python with requests and websockets> \
+  test_usage.py --psinode=<prefix>/psinode --test-packages=<C++ build>/test-packages -v TestUsage.<test>
+```
+
+| test | `psinode-rs` | C++ `psinode` (same packages) |
+|---|---|---|
+| `test_identities` (address, account, host, visitor, CORS, the operator's report, quotas, metrics, restart) | OK | OK |
+| `test_failed_trial` | OK | OK |
+| `test_held_push` (gofractally/psibase#2368) | OK | OK |
+| `test_run_origin_writer` | OK | OK |
+| `test_signature_and_compile` | OK: compile charged to the first caller, 19 to 24 ms | OK: charged to `local:unix`, 13 ms |
+| `test_websocket` | OK | OK |
+| `test_logged_in_peer` (two nodes), `test_forward` (three) | not run | not run |
+
+The harness's default config needs nothing the Rust node lacks for these
+tests (`mount` is reported and not acted on; the node serves the packages
+of its prefix). The compile of new code is charged to whoever's trial run
+first runs it here; in the C++ node the install's own run had started it.
+The two tests not run need more than one node at a time, which the machine
+this was done on did not allow; they use plain `connect` between unix
+sockets, no TLS.
 
 ## Production with peers through services (the merge of T20 and T23 to T25)
 

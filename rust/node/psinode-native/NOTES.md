@@ -349,9 +349,10 @@ usage meter or the host-configuration validator: a `SocketRow` can only be
 rewritten unchanged (the WebSocket-to-P2P hand-over fails). A
 `SocketIdentityRow` (taken from the local `x-http` only) and a `RunOriginRow`
 (taken from the local `x-run` only, for an account, while the run's row
-exists) are checked as the C++ checks them and dropped (`usage_meter.rs`);
-what the C++ then records in its meter, whom a socket's requests and a
-posted run are charged to, is not ported (gofractally/psibase#2368).
+exists) are checked as the C++ checks them and consumed (`usage_meter.rs`):
+they tell the usage meter whom a socket's requests and a posted run are
+charged to (gofractally/psibase#2368; `../psinode/NOTES.md`, "Usage
+metering").
 
 ## Limits and accounting
 

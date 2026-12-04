@@ -333,7 +333,7 @@ HTTP activity on both (`compare_subjective.py`):
 | `nativeSubjective` | code and code-by-hash rows | 36 | 0 | 0 | 0 | the 17 local services and the echo service installed through `x-admin` |
 | `nativeSubjective` | `ConsensusChangeRow` | 3 | 0 | 0 | 0 | |
 | `nativeSubjective` | `SnapshotRow` (table 11) | 0 | 0 | 28 | 0 | written by the C++ fork database when state checksums are signed: consensus (T14, T25), not here |
-| `nativeSubjective` | `UsageRow` (table 20) | 0 | 0 | 37 | 0 | usage metering (T28), not ported |
+| `nativeSubjective` | `UsageRow` (table 20) | 0 | 0 | 37 | 0 | usage metering: not ported when this was measured; ported since (`../psinode/NOTES.md`, "Usage metering") |
 | `writeOnly` | `r-transact` | 2 | 0 | 0 | 0 | were "only in C++" before |
 | `writeOnly` | `events`, its index | 2 | 0 | 802 | 15 | the C++ history indexer (T27); here the chain's `events` service writes its own rows, as before |
 
@@ -434,7 +434,9 @@ them by those headers alone.
   like a connection that was refused, with a warning that says why. The
   rest of `socketOpen` is ported: "Outgoing requests and peer connections
   (T20)" below.
-* The log stream `/native/admin/log`; usage metering and quotas (T28).
+* The log stream `/native/admin/log`. (Usage metering is ported:
+  `../psinode/NOTES.md`, "Usage metering"; quotas are stored by x-usage
+  and enforced by nobody, as in the C++.)
   (UI events and `socketSubscribe` are ported: "UI events as built".)
 * `tls-trustfile`, and with it everything of outgoing TLS (the item
   above). What it needs: a rustls client configuration made from the
@@ -1579,6 +1581,7 @@ its timers in the thread's timer, and flow-control credit in place of
 | the engines, compiled modules (`Arc`) | instantiation from the thread's cache | the engine's own: measured below |
 | the logger | one record per request at `info` ("x-http::serve succeeded"), written after the run | the logger's mutex, once per record |
 | rings, `AtomicWaker` | not touched by an inline request | none |
+| `UsageRecord` (usage metering, added after phase 2) | four relaxed atomic adds to the record of the request's identity (eight with a host); the records are found through the connection and the thread's own `UsageCache` | none: 0 acquisitions of the meter's mutex and 0 allocations added per request, `tests/alloc.rs`; the atomics are shared by the threads that serve the same identity (`../psinode/NOTES.md`, "Usage metering") |
 
 ### False sharing
 
