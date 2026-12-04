@@ -1,8 +1,6 @@
 use crate::fuel;
 use crate::resource_type::ResourceType;
-use crate::tables::tables::{
-    BillingConfig, CapacityPricing, CapacityPricingTable, FeesOwed, FeesOwedTable, UserSettings,
-};
+use crate::tables::tables::{BillingConfig, CapacityPricing, FeesOwed, FeesOwedTable};
 use crate::tx_cache::{accrual, balance_cache};
 use psibase::{
     AccountNumber, ServiceWrapper, Table,
@@ -100,7 +98,7 @@ pub fn reconcile() {
     let capacity_accruals = accrual::capacity_limited::drain();
     let rate_accruals = accrual::rate_limited::drain();
 
-    let Some(config) = BillingConfig::get().filter(|c| c.enabled) else {
+    let Some(config) = BillingConfig::get_enabled() else {
         return;
     };
     let token = config.token;
@@ -112,9 +110,7 @@ pub fn reconcile() {
             // What was last read of the payer's fuel may be older than a transfer
             // into it, and disk is charged without reading at all: read it now
             // before refusing.
-            if !covered
-                && UserSettings::get_resource_balance(*account, sub.clone()).value < cost
-            {
+            if !covered && fuel::balance(token, fuel::fuel(*account, sub)) < cost {
                 balance_cache::insufficient(*account, sub.clone());
             }
             // [DB WRITE] No allocation: the payer's escrow exists (it holds at
@@ -149,11 +145,16 @@ pub fn reconcile() {
         .into_iter()
         .map(|(r, c)| (r, (c.relay_delta, c.fee)))
         .collect();
-    let table = crate::db::read::<CapacityPricingTable, _>();
-    for pricing in &table.get_index_pk() {
-        let resource = pricing.resource();
+    //    Every capacity-limited resource has one pricing row, under its own
+    //    id, so each is fetched by that key and settled as read. The row is
+    //    read here and not earlier: the payers' movements above write to disk,
+    //    which moves the curve.
+    for resource in ResourceType::CAPACITY_LIMITED {
+        let Some(pricing) = CapacityPricing::get(resource) else {
+            continue;
+        };
         let (relay_delta, fee) = accrued.get(&resource).copied().unwrap_or((0, 0));
-        to_fee_receiver += CapacityPricing::settle(resource, relay_delta, fee);
+        to_fee_receiver += pricing.settle(relay_delta, fee);
     }
 
     // 4. What is owed to the fee receiver grows; `pay_fees` pays it out.

@@ -234,15 +234,11 @@ impl CapacityPricing {
         ResourceType::from_id(self.resource_id)
     }
 
-    fn update<F: FnOnce(&mut CapacityPricing)>(resource: ResourceType, f: F) {
-        let id = resource.as_id();
-        let table = crate::db::write::<CapacityPricingTable, _>();
-        let mut pricing = table
-            .get_index_pk()
-            .get(&id)
-            .expect("Capacity pricing not initialized");
-        f(&mut pricing);
-        table.put(&pricing).unwrap();
+    /// Writes the row back. The row was read by the caller (`get`,
+    /// `get_assert`) and is changed in place, so that a change costs one
+    /// read and one write, and the caller is left holding the row as written.
+    fn save(&self) {
+        crate::db::write::<CapacityPricingTable, _>().put(self).unwrap();
     }
 
     fn curve(&self) -> Curve {
@@ -337,52 +333,46 @@ impl CapacityPricing {
         Quantity::new(self.refund_of(amount_freed))
     }
 
-    pub fn consume(&self, amount_consumed: u64) -> u64 {
+    pub fn consume(&mut self, amount_consumed: u64) -> u64 {
         let resource = self.resource();
-        let mut cost = 0u64;
-        Self::update(resource, |p| {
-            assert!(
-                amount_consumed <= p.remaining_capacity,
-                "Insufficient {} capacity",
-                resource.name(),
-            );
-            cost = p
-                .curve()
-                .pos_from_remaining_capacity(p.remaining_capacity)
-                .cost_of(amount_consumed);
-            p.remaining_capacity -= amount_consumed;
-        });
+        assert!(
+            amount_consumed <= self.remaining_capacity,
+            "Insufficient {} capacity",
+            resource.name(),
+        );
+        let cost = self
+            .curve()
+            .pos_from_remaining_capacity(self.remaining_capacity)
+            .cost_of(amount_consumed);
+        self.remaining_capacity -= amount_consumed;
+        self.save();
         cost
     }
 
-    pub fn free(&self, amount_freed: u64) -> (u64, u64) {
-        let resource = self.resource();
-        let mut gross_refund = 0u64;
-        let mut fee_ppm_val = 0u32;
-        Self::update(resource, |p| {
-            let consumed = p.max_capacity - p.remaining_capacity;
+    pub fn free(&mut self, amount_freed: u64) -> (u64, u64) {
+        let consumed = self.max_capacity - self.remaining_capacity;
 
-            // This should not be possible since preallocated bytes are "consumed"
-            // in `init`, every byte should be accounted for on the curve.
-            assert!(
-                amount_freed <= consumed,
-                "freed more disk than was consumed",
-            );
+        // This should not be possible since preallocated bytes are "consumed"
+        // in `init`, every byte should be accounted for on the curve.
+        assert!(
+            amount_freed <= consumed,
+            "freed more disk than was consumed",
+        );
 
-            gross_refund = p
-                .curve()
-                .pos_from_remaining_capacity(p.remaining_capacity)
-                .refund_of(amount_freed);
-            p.remaining_capacity += amount_freed;
-            fee_ppm_val = p.fee_ppm;
-        });
+        let gross_refund = self
+            .curve()
+            .pos_from_remaining_capacity(self.remaining_capacity)
+            .refund_of(amount_freed);
+        self.remaining_capacity += amount_freed;
+        let fee_ppm_val = self.fee_ppm;
+        self.save();
 
         let fee = (gross_refund as u128 * fee_ppm_val as u128 / PPM) as u64;
         let refund = gross_refund - fee;
         (refund, fee)
     }
 
-    pub fn set_capacity(&self, new_max_capacity: u64) {
+    pub fn set_capacity(&mut self, new_max_capacity: u64) {
         assert!(
             new_max_capacity >= self.max_capacity,
             "Capacity can only increase",
@@ -394,23 +384,22 @@ impl CapacityPricing {
         }
     }
 
-    fn increase_capacity(&self, delta_bytes: u64) {
+    fn increase_capacity(&mut self, delta_bytes: u64) {
         assert!(delta_bytes > 0, "invalid capacity increase");
 
-        Self::update(self.resource(), |p| {
-            let old_reserve = p.required_reserve();
+        let old_reserve = self.required_reserve();
 
-            p.max_capacity += delta_bytes;
-            p.remaining_capacity += delta_bytes;
+        self.max_capacity += delta_bytes;
+        self.remaining_capacity += delta_bytes;
 
-            assert!(
-                p.required_reserve() <= old_reserve,
-                "required reserve rose after capacity increase",
-            );
-        });
+        assert!(
+            self.required_reserve() <= old_reserve,
+            "required reserve rose after capacity increase",
+        );
+        self.save();
     }
 
-    pub fn reduce_reserve_budget(&self, delta_supply: u64) {
+    pub fn reduce_reserve_budget(&mut self, delta_supply: u64) {
         assert!(delta_supply > 0, "invalid reserve budget decrease");
         let new_max_reserve = self
             .max_reserve
@@ -418,15 +407,13 @@ impl CapacityPricing {
             .expect("reserve budget decrease exceeds max_reserve");
         check_curve_params(new_max_reserve, self.max_capacity, self.curve_d);
 
-        let mut to_remove = 0u64;
-        Self::update(self.resource(), |p| {
-            let old_reserve = p.required_reserve();
+        let old_reserve = self.required_reserve();
 
-            p.max_reserve -= delta_supply;
+        self.max_reserve -= delta_supply;
 
-            // ceil so pool requires >= ideal reserve, meaning we remove less
-            to_remove = old_reserve.saturating_sub(p.required_reserve());
-        });
+        // ceil so pool requires >= ideal reserve, meaning we remove less
+        let to_remove = old_reserve.saturating_sub(self.required_reserve());
+        self.save();
 
         let consumed = self.max_capacity - self.remaining_capacity;
         assert!(
@@ -436,7 +423,8 @@ impl CapacityPricing {
     }
 
     /// Settles the relay for one transaction, and returns what is left for the
-    /// fee receiver.
+    /// fee receiver. `self` is the row as it is in the database now: the
+    /// caller reads it and settles it with nothing in between.
     ///
     /// `relay_delta` is what the transaction's payers were charged for the
     /// resource less what they were refunded and what was taken as fees
@@ -448,8 +436,8 @@ impl CapacityPricing {
     /// fee, an excess is released and joins it.
     ///
     /// [DB WRITE] No allocation: the row exists and its fields are fixed-size.
-    pub(crate) fn settle(resource: ResourceType, relay_delta: i128, fee: u64) -> u64 {
-        let mut pricing = Self::get_assert(resource);
+    pub(crate) fn settle(self, relay_delta: i128, fee: u64) -> u64 {
+        let mut pricing = self;
         let held = pricing.collateral as i128 + relay_delta;
         if held < 0 {
             abort_message("relay collateral underflow");

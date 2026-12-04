@@ -3,6 +3,7 @@
 use super::is_system_user;
 use crate::resource_type::ResourceType;
 use crate::tx_cache::{balance_cache, drain_cache, with_cache};
+use psibase::services::token_types::TID;
 use psibase::AccountNumber;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -17,7 +18,13 @@ thread_local! {
         RefCell::new(Some(HashMap::new()));
 }
 
-pub fn consume(resource: ResourceType, user: AccountNumber, sub: Option<String>, cost: u64) {
+pub fn consume(
+    token: TID,
+    resource: ResourceType,
+    user: AccountNumber,
+    sub: Option<String>,
+    cost: u64,
+) {
     if cost == 0 {
         return;
     }
@@ -26,7 +33,7 @@ pub fn consume(resource: ResourceType, user: AccountNumber, sub: Option<String>,
     }
     // Network and CPU are billed between actions, where the payer's fuel
     // can be read: a payer who cannot pay is stopped here.
-    balance_cache::charge_checked(user, sub, cost);
+    balance_cache::charge_checked(token, user, sub, cost);
     with_cache(&STATE, |m| m.entry(resource).or_default().fee += cost);
 }
 

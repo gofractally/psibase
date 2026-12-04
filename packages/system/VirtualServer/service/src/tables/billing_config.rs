@@ -26,6 +26,12 @@ impl BillingConfig {
         crate::db::read::<BillingConfigTable, _>().get_index_pk().get(&())
     }
 
+    /// The configuration if billing is enabled: one read answers both
+    /// whether to bill and in which token.
+    pub fn get_enabled() -> Option<Self> {
+        Self::get().filter(|c| c.enabled)
+    }
+
     pub fn get_assert() -> Self {
         crate::db::read::<BillingConfigTable, _>()
             .get_index_pk()

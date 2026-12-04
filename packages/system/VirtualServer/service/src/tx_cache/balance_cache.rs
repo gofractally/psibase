@@ -16,7 +16,8 @@
 //! safe, at the latest when the transaction is settled.
 
 use crate::fuel;
-use crate::tables::tables::{BillingConfig, UserSettings};
+use crate::tables::tables::UserSettings;
+use psibase::services::token_types::TID;
 use crate::tx_cache::{drain_cache, with_cache};
 use psibase::services::token_types::Quantity;
 use psibase::{AccountNumber, abort_message};
@@ -49,9 +50,10 @@ fn with<R>(f: impl FnOnce(&mut HashMap<Payer, Balance>) -> R) -> R {
 }
 
 /// Reads the payer's fuel escrow. Calls `tokens2`: not for use while a
-/// disk write is being billed.
-fn live((account, sub): &Payer) -> u64 {
-    fuel::balance(BillingConfig::get_assert().token, fuel::fuel(*account, sub))
+/// disk write is being billed. `token` is the billing token, from the
+/// billing configuration the caller has already read.
+fn live(token: TID, (account, sub): &Payer) -> u64 {
+    fuel::balance(token, fuel::fuel(*account, sub))
 }
 
 pub fn insufficient(account: AccountNumber, sub: Option<String>) -> ! {
@@ -67,13 +69,13 @@ pub fn charge(account: AccountNumber, sub: Option<String>, cost: u64) {
 
 /// Adds a charge and aborts if the payer's fuel, read again if what is
 /// known of it is not enough, does not cover everything charged so far.
-pub fn charge_checked(account: AccountNumber, sub: Option<String>, cost: u64) {
+pub fn charge_checked(token: TID, account: AccountNumber, sub: Option<String>, cost: u64) {
     charge(account, sub.clone(), cost);
     let payer = (account, sub);
     if with(|m| m[&payer].covered()) {
         return;
     }
-    let known = live(&payer);
+    let known = live(token, &payer);
     let covered = with(|m| {
         let bal = m.get_mut(&payer).unwrap();
         bal.known = Some(known);
@@ -95,11 +97,11 @@ pub fn has_pending(account: AccountNumber, sub: Option<String>) -> bool {
 
 /// What the payer can still spend, by the last reading of its fuel; the
 /// fuel is read if it has not been in this transaction.
-pub fn get_available(account: AccountNumber, sub: Option<String>) -> Quantity {
+pub fn get_available(token: TID, account: AccountNumber, sub: Option<String>) -> Quantity {
     let payer = (account, sub);
     let known = match with(|m| m.get(&payer).and_then(|b| b.known)) {
         Some(known) => known,
-        None => live(&payer),
+        None => live(token, &payer),
     };
     with(|m| {
         let bal = m.entry(payer).or_default();
@@ -110,9 +112,9 @@ pub fn get_available(account: AccountNumber, sub: Option<String>) -> Quantity {
 
 /// Reads the payer's fuel again: something may have been transferred into
 /// it since it was last read.
-pub fn refresh(account: AccountNumber, sub: Option<String>) {
+pub fn refresh(token: TID, account: AccountNumber, sub: Option<String>) {
     let payer = (account, sub);
-    let known = live(&payer);
+    let known = live(token, &payer);
     with(|m| m.entry(payer).or_default().known = Some(known));
 }
 

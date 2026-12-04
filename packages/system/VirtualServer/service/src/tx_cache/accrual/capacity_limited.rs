@@ -32,9 +32,9 @@ fn with<R>(resource: ResourceType, f: impl FnOnce(&mut Accrual) -> R) -> R {
 
 /// The relay's collateral: what its row says is held, which settlement alone
 /// changes, and what this transaction has accrued to it.
-pub fn get_collateral(resource: ResourceType) -> u64 {
-    let actual = CapacityPricing::get_assert(resource).collateral;
-    let pending = with(resource, |a| a.relay_delta);
+fn get_collateral(pricing: &CapacityPricing) -> u64 {
+    let actual = pricing.collateral;
+    let pending = with(pricing.resource(), |a| a.relay_delta);
     (actual as i128 + pending).max(0) as u64
 }
 
@@ -46,8 +46,10 @@ pub fn consume(resource: ResourceType, user: AccountNumber, sub: Option<String>,
     with(resource, |a| a.relay_delta += cost as i128);
 }
 
+/// `pricing` is the resource's row as it is after the free was applied to
+/// the curve (`CapacityPricing::free` leaves the caller holding it).
 pub fn free(
-    resource: ResourceType,
+    pricing: &CapacityPricing,
     user: AccountNumber,
     sub: Option<String>,
     user_refund: u64,
@@ -57,11 +59,12 @@ pub fn free(
     if is_system_user(user) || total_out == 0 {
         return 0;
     }
-    let collateral = get_collateral(resource);
+    let resource = pricing.resource();
+    let collateral = get_collateral(pricing);
     let refund = user_refund.min(collateral);
 
     // Fee only comes from collateral beyond the refund and what the curve must keep.
-    let required_reserve = CapacityPricing::get_assert(resource).required_reserve();
+    let required_reserve = pricing.required_reserve();
     let fee = fee.min(collateral.saturating_sub(refund + required_reserve));
 
     with(resource, |a| {
