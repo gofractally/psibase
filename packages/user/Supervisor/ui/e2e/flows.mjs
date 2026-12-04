@@ -126,6 +126,7 @@ const FLOWS = [
     { id: "a1-provider-has-account", start: "a", state: 1, choice: "the provider identity already has an account", end: "the sign-up service's first page, which says so; nobody is signed in", max: 5, why: "E S H P, and H again: the sign-up service's first page says so", passkey: 0, presses: 3, asked: 0 },
     { id: "a1-not-now", start: "a", state: 1, choice: "through the provider, then \"Not now\" at the username", end: "the sign-in page's first screen, on the way back into the wallet; nobody is signed in", max: 6, why: "H P N, and the wallet again, which asks who the visitor is: E S", passkey: 0, presses: 4, asked: 0 },
     { id: "a1-other-browser", start: "a", state: 1, choice: "sign up; the provider's page is finished in ANOTHER browser, which the sign-up service refuses; then in this one", end: "the wallet, as the new account; the other browser is on the sign-up service's first page, told why", max: 8, why: "as a1-signup", passkey: 1, presses: 4, asked: 0 },
+    { id: "a1-ticket-moved-to-another-browser", start: "a", state: 1, choice: "sign up as far as the name; the vault's address for that sign-up is opened in ANOTHER browser", end: "the other browser makes no passkey and no account, and is told why; this one finishes: the wallet, as the new account", max: 8, why: "as a1-signup", passkey: 1, presses: 4, asked: 0 },
     { id: "y4-host-learns-only-the-chosen", start: "the Bitcoin wallet, never entered on this browser", state: 4, choice: "of two accounts on this browser, the one that is NOT whose session the sign-in pages act under", end: "the Bitcoin wallet, as the chosen account; its host was sent nothing that names the other", max: [5, 8], why: ["E S L R A", "E S K S G S R A at most: the keys have to be fetched"], passkey: [0, 1], presses: [1, 2], asked: [0, 1] },
     { id: "s4-passkey-not-replaced-by-a-link", start: "an address of the vault's passkey page, reached by a bare navigation (any page can send a visitor there)", state: 4, choice: "none: the browser's passkey dialog would be the only question", end: "the account's passkey is the one it was; no passkey was made; the page says why", max: 2, why: "the vault's page, each time", passkey: 0, presses: 0, asked: 0 },
     { id: "e4-logged-out-is-not-re-entered-by-an-address", start: "the sign-in page's address that switches an app to an account, written by anyone (the app itself can)", state: "3: the visitor logged out of the wallet", choice: "none is made: the visitor is asked", end: "the accounts to choose from; the wallet has no session", max: 1, why: "the sign-in page, which asks", passkey: 0, presses: 0, asked: 0 },
@@ -2462,6 +2463,38 @@ await flow("a1-other-browser", async (r) => {
             await p.page.fill("#login", p.name);
             await press(p, "#approve");
             await p.page.waitForSelector(`${NAME_FORM} #create:not([disabled])`, { timeout: T });
+            await press(p, "#create");
+            p.accounts.push(p.name);
+            await arrived(p, wallet);
+        },
+        end: { host: wallet, as: p.name },
+        back: { names: [p.name] },
+    });
+});
+
+// ---- A sign-up's ticket counts only in the browser it was issued to, at the vault's page too.
+
+await flow("a1-ticket-moved-to-another-browser", async (r) => {
+    const p = await fresh("ticket");
+    const other = await fresh("ticket-other");
+    p.name = newName("ft");
+    await measure(r, p, {
+        act: async () => {
+            await p.page.goto(`${WALLET}/`);
+            await welcome(p.page);
+            await press(p, PROVIDER);
+            await byProviderAs(p, p.name, `${NAME_FORM} #create:not([disabled])`);
+            // The vault's address for this sign-up, as the name page would write it, opened in another browser.
+            const ticket = new URL(p.page.url()).searchParams.get("ticket");
+            const address = `${S}://vault.${root}/passkey.html?${new URLSearchParams({ do: "signup", account: p.name, app: wallet, path: "/", ticket, tell: `${S}://x-signup.${root}/finalise`, return: `${S}://x-signup.${root}/name?${new URLSearchParams({ ticket })}` })}`;
+            await other.page.goto(address).catch(() => undefined);
+            await other.page.waitForFunction(() => /another browser/.test(document.getElementById("lede")?.textContent ?? ""), null, { timeout: T }).catch(() => undefined);
+            const said = (await other.page.locator("#lede").innerText().catch(() => "")).trim();
+            expect(r, /started in another browser; start again here/.test(said), `the other browser's vault page says "${said}"`);
+            expect(r, other.log.filter((l) => l.includes("PASSKEY_PROMPT")).length === 0, "a passkey was asked for in the other browser");
+            expect(r, (await other.cdp.send("WebAuthn.getCredentials", { authenticatorId: other.authenticatorId })).credentials.length === 0, "a passkey was made in the other browser");
+            expect(r, !(await sessionAt(other, wallet)), "the other browser is signed in to the wallet");
+            // The browser the sign-up belongs to can still finish.
             await press(p, "#create");
             p.accounts.push(p.name);
             await arrived(p, wallet);

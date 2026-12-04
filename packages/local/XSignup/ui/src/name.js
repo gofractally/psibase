@@ -14,7 +14,7 @@
 // name, this service's finalise address and one line for the visitor to
 // read while the account is made. The vault makes the passkey and the keys
 // and tells `/finalise` the public keys; nothing of keys is on this page.
-import { $, TICKET, api, appAddress, appName, localPath, notice, root, rootName } from "./common.js";
+import { $, TICKET, api, appAddress, appName, localPath, notice, providerErrorWords, root, rootName } from "./common.js";
 
 const query = new URLSearchParams(location.search);
 const ticket = query.get("ticket");
@@ -60,7 +60,9 @@ const start = async () => {
     try {
         info = await api("/ticket/info", { ticket });
     } catch (e) {
-        $("lede").textContent = e.status === 404 || e.status === 410 ? "This sign-up ran out of time. Start again from the app." : e.message;
+        // (A ticket counts only in the browser it was issued to.)
+        $("lede").textContent =
+            e.code === "other-browser" ? providerErrorWords("other-browser") : e.status === 404 || e.status === 410 ? "This sign-up ran out of time. Start again from the app." : e.message;
         $("leave").hidden = true;
         return;
     }

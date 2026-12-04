@@ -435,6 +435,7 @@ const WORDS: Record<FinaliseCode, (name: string) => string> = {
     closed: () => "This network isn't creating new accounts right now.",
     "no-funds": () => "The network cannot pay for new accounts right now. Try again later.",
     "not-confirmed": (name) => `The network did not confirm ${name} in time. Nothing was lost: try again, or choose another name.`,
+    "other-browser": () => "This sign-up was started in another browser; start again here.",
     unreachable: () => "The sign-up service could not be reached. Check your connection and try again.",
     refused: () => "The sign-up service refused the request. Start again.",
 };
@@ -484,7 +485,17 @@ const signUp = async () => {
     if (await heldHere()) return screen("You already have this account", `${account} is in this browser. Log in with its passkey; a new one is not made for it here.`);
     const standing = await finalise(tell, { ticket }, account, () => undefined);
     if (standing.created || (standing.code !== "not-confirmed" && standing.code !== "name-taken" && standing.code !== "name-invalid")) {
-        screen("Nothing to do here", standing.created ? `${account} was created already. Log in with its passkey.` : "This sign-up is not one the network knows. Start again from the app.");
+        // (A ticket counts only in the browser it was issued to: one brought here from another makes nothing, and the
+        // visitor is offered the app, where a sign-up of their own begins.)
+        const elsewhere = !standing.created && standing.code === "other-browser";
+        screen(
+            elsewhere ? "Start again here" : "Nothing to do here",
+            standing.created ? `${account} was created already. Log in with its passkey.` : elsewhere ? WORDS["other-browser"](account) : "This sign-up is not one the network knows. Start again from the app.",
+        );
+        if (elsewhere) {
+            await button(`Go to ${app}.${rootName}`);
+            location.replace(`${location.protocol}//${app}.${rootHost()}${path}`);
+        }
         return;
     }
 
