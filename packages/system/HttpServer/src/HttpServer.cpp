@@ -949,10 +949,15 @@ namespace SystemService
             {
                auto dest = req.getHeader("sec-fetch-dest");
                auto user = req.getHeader("sec-fetch-user");
+               // Only a navigation from a page of this network: a pressed
+               // link on any other website also has the visitor's
+               // activation, and is not the visitor choosing an account.
+               auto site    = req.getHeader("sec-fetch-site");
+               bool ourPage = site && (*site == "same-origin" || *site == "same-site");
                std::erase_if(result->headers,
                              [](const auto& h) { return h.matches("Cache-Control"); });
                result->headers.push_back({"Cache-Control", "no-store"});
-               if (dest && *dest == "document" && user && *user == "?1")
+               if (dest && *dest == "document" && user && *user == "?1" && ourPage)
                   own.push_back({"Server-Timing", std::string{switchByVisitor}});
             }
             sendReplyImpl(server, sock, std::move(*result), proxied, std::move(own));

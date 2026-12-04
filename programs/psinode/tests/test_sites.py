@@ -369,7 +369,13 @@ class TestSites(unittest.TestCase):
             self.assertEqual(reply.status_code, 200, reply.text)
             self.assertEqual(reply.headers['Server-Timing'], 'psibase-visitor')
             self.assertEqual(reply.headers['Cache-Control'], 'no-store')
-        for headers in [{k: v for k, v in pressed.items() if k != 'Sec-Fetch-User'}, dict(pressed, **{'Sec-Fetch-User': '?0'}),
+        with a.get('/switch.html?app=foo', 'supervisor', headers=dict(pressed, **{'Sec-Fetch-Site': 'same-origin'})) as reply:
+            self.assertEqual(reply.headers['Server-Timing'], 'psibase-visitor')
+        # ... and only from a page of this network: a pressed link on another website, an address
+        # typed or a bookmark is not the visitor choosing an account here
+        for headers in [dict(pressed, **{'Sec-Fetch-Site': 'cross-site'}), dict(pressed, **{'Sec-Fetch-Site': 'none'}),
+                        {k: v for k, v in pressed.items() if k != 'Sec-Fetch-Site'},
+                        {k: v for k, v in pressed.items() if k != 'Sec-Fetch-User'}, dict(pressed, **{'Sec-Fetch-User': '?0'}),
                         dict(pressed, **{'Sec-Fetch-Dest': 'iframe'}), dict(pressed, **{'Sec-Fetch-Dest': 'empty'}), {}]:
             with a.get('/switch.html?app=foo', 'supervisor', headers=headers) as reply:
                 self.assertEqual(reply.status_code, 200, headers)
