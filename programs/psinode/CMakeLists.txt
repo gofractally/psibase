@@ -34,6 +34,13 @@ target_link_libraries(psibase-precompile psibase)
 target_link_directories(psibase-precompile PUBLIC ${ICU_LIBRARY_DIR})
 set_target_properties(psibase-precompile PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${ROOT_BINARY_DIR})
 
+# The process statistics of /native/admin/perf on macOS (MachPerf.hpp),
+# checked against a process that knows what it holds.
+if(APPLE)
+    add_executable(psinode-mach-perf tests/mach_perf_main.cpp)
+    add_test(NAME psinode_mach_perf COMMAND psinode-mach-perf)
+endif()
+
 find_package(Python COMPONENTS Interpreter)
 if(Python_Interpreter_FOUND)
     # These tests would otherwise fail one by one with ModuleNotFoundError.
