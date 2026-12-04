@@ -240,6 +240,14 @@ impl TestNode {
                     });
                     let writer = shared.create_writer();
                     let system = Rc::new(SystemContext::new(shared, cache));
+                    // Usage metering as a node has it by default: one
+                    // meter for every thread. (Nothing is flushed here.)
+                    // PSINODE_HTTP_TEST_USAGE=0: no meter.
+                    let usage = (std::env::var("PSINODE_HTTP_TEST_USAGE").as_deref() != Ok("0")).then(|| {
+                        Arc::new(psinode_native::usage_meter::UsageMeter::new(Default::default()))
+                    });
+                    *system.usage.borrow_mut() = usage.clone();
+                    threads.usage = usage;
                     let mut http = HttpConfig::new(options.http_timeout.0, None).with_native_defaults();
                     if setup.p2p {
                         http.socket_p2p = Some(peer_manager(p2p_log));

@@ -393,8 +393,39 @@ fn an_inline_query_allocates_a_bounded_number_of_times_and_nothing_accumulates()
     let mut stream = node.connect();
     // Warm-up: the modules, the pools, the buffers.
     window(&node, &mut stream, 500);
+    // Usage metering is on, as in a node: what the meter counted for these
+    // requests, and how often anything took its mutex.
+    let usage = |node: &TestNode| {
+        node.on_node(|node| {
+            let meter = node.system.usage.borrow().clone().expect("the test node has a meter");
+            let requests: Vec<(String, u64, u64)> = meter
+                .rows()
+                .into_iter()
+                .filter(|row| row.total.requests != 0)
+                .map(|row| (format!("{}:{}", row.kind, row.id), row.total.requests, row.total.requestNs))
+                .collect();
+            (meter.lookups(), requests)
+        })
+    };
+    let (lookups_before, counted_before) = usage(&node);
     let first = window(&node, &mut stream, N);
     let second = window(&node, &mut stream, N);
+    let (lookups_after, counted_after) = usage(&node);
+    println!("usage meter: {} lookups under its mutex in 20,000 requests", lookups_after - lookups_before);
+    println!("  counted before: {counted_before:?}");
+    println!("  counted after:  {counted_after:?}");
+    // No request took the meter's mutex: the connection keeps its record
+    // and the thread keeps the record of the host x-http named.
+    assert_eq!(lookups_after, lookups_before);
+    // Every request was counted, against the connection (kind 0,
+    // `local:unix`) and against the host it asked (kind 5), with its time.
+    for kind in ["0:", "5:"] {
+        let of = |rows: &[(String, u64, u64)]| {
+            rows.iter().find(|row| row.0.starts_with(kind)).map_or((0, 0), |row| (row.1, row.2))
+        };
+        assert_eq!(of(&counted_after).0 - of(&counted_before).0, 2 * N, "{kind} {counted_after:?}");
+        assert!(of(&counted_after).1 > of(&counted_before).1, "{kind} {counted_after:?}");
+    }
     println!("allocations of 10,000 keep-alive GETs, by thread (slot, allocations, bytes kept):");
     println!("  first window:  {first:?}");
     println!("  second window: {second:?}");

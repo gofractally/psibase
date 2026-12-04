@@ -87,16 +87,28 @@ pub fn apply_socket_identity(bc: &crate::block_context::BlockContext, key: &[u8]
         has_account || has_host || !row.visitor.is_empty(),
         "SocketIdentityRow names nobody",
     )?;
-    let identity = if has_account {
-        UsageIdentity::account(row.account)
+    // The record of the account, the host or (with neither) the visitor.
+    // One this thread found before is used again without the meter's lock;
+    // it was valid then, and whether an identity is valid does not change.
+    let mut cache = bc.system_context.usage_cache.borrow_mut();
+    let named = if has_account {
+        Named::Account(row.account)
     } else if has_host {
-        UsageIdentity::host(row.host)
+        Named::Host(row.host)
     } else {
-        UsageIdentity::visitor(&row.visitor)
+        Named::Visitor(&row.visitor)
     };
-    check(identity.is_valid(), "SocketIdentityRow does not name an account")?;
+    let mut record = cache.get(&named);
+    if record.is_none() {
+        let identity = match named {
+            Named::Account(account) => UsageIdentity::account(account),
+            Named::Host(host) => UsageIdentity::host(host),
+            Named::Visitor(id) => UsageIdentity::visitor(id),
+        };
+        check(identity.is_valid(), "SocketIdentityRow does not name an account")?;
+    }
     check(
-        row.visitor.is_empty() || (!has_account && UsageIdentity::visitor(&row.visitor).is_valid()),
+        row.visitor.is_empty() || (!has_account && is_visitor_id(&row.visitor)),
         "SocketIdentityRow does not name a visitor",
     )?;
     let Some(socket) = bc.system_context.sockets().and_then(|sockets| sockets.get(row.fd)) else {
@@ -107,18 +119,30 @@ pub fn apply_socket_identity(bc: &crate::block_context::BlockContext, key: &[u8]
     if previous.as_ref().is_some_and(|previous| previous.identity.kind == UsageKind::Peer) {
         return Ok(());
     }
-    let mut record = meter.find(&identity);
+    if record.is_none() {
+        record = cache.find(&meter, &named);
+    }
     // No session: the request stays the address's and is the host's too
     if !has_account {
-        match &previous {
-            Some(previous) if !previous.combined() => {}
+        let previous = match &previous {
+            Some(previous) if !previous.combined() => previous,
             _ => return Ok(()),
-        }
-        record = meter.together(previous.as_ref(), record.as_ref());
-        if has_host && !row.visitor.is_empty() {
-            record = meter.together(record.as_ref(), meter.find(&UsageIdentity::visitor(&row.visitor)).as_ref());
-        }
+        };
+        let visitor = if has_host { row.visitor.as_str() } else { "" };
+        record = match cache.combined(previous, record.as_ref(), visitor) {
+            Some(combined) => Some(combined),
+            None => {
+                let mut combined = meter.together(Some(previous), record.as_ref());
+                if !visitor.is_empty() {
+                    let visitor_record = cache.find(&meter, &Named::Visitor(visitor));
+                    combined = meter.together(combined.as_ref(), visitor_record.as_ref());
+                }
+                cache.keep_combined(previous, record.as_ref(), visitor, combined.as_ref());
+                combined
+            }
+        };
     }
+    drop(cache);
     socket.base().set_usage(record.clone());
     // Only the context that serves this socket's request changes with it
     let mut serving = bc.usage.borrow_mut();
@@ -128,6 +152,125 @@ pub fn apply_socket_identity(bc: &crate::block_context::BlockContext, key: &[u8]
         }
     }
     Ok(())
+}
+
+/// C++ `isValid(UsageIdentity::visitor(id))`, without making the identity.
+fn is_visitor_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
+/// Whom a `SocketIdentityRow` names.
+enum Named<'a> {
+    Account(AccountNumber),
+    Host(AccountNumber),
+    Visitor(&'a str),
+}
+
+/// Not in the C++, which looks every `SocketIdentityRow`'s identity up
+/// under the meter's mutex (one acquisition per request, by every HTTP
+/// thread): the records one thread found for the accounts, hosts and
+/// visitors x-http named, and the combined records it made for requests
+/// with no session. A thread's own; nothing in it is shared but the
+/// records themselves.
+///
+/// What it keeps is what the meter would return: a record that was dropped
+/// or evicted since (`detached`) is looked up again, and the overflow
+/// record of a full table is never kept, so that the identity gets its own
+/// record as soon as there is room. It holds at most [`Self::CAPACITY`]
+/// records of each sort and starts again when one is full. (A record that
+/// is held here and never counted anything is not forgotten by the meter
+/// until this thread lets go of it; x-http names an identity for a request
+/// that is then counted, so there is no such record in practice.)
+#[derive(Default)]
+pub struct UsageCache {
+    /// By kind (account or host) and account number
+    accounts: HashMap<(UsageKind, u64), UsageHandle>,
+    visitors: HashMap<String, UsageHandle>,
+    /// By the connection's record and the host's (their addresses, which
+    /// the kept record keeps alive), then by the visitor's id
+    combined: HashMap<(usize, usize), Vec<(String, UsageHandle)>>,
+    combined_count: usize,
+}
+
+impl UsageCache {
+    pub const CAPACITY: usize = 1024;
+
+    fn usable(record: &UsageHandle) -> bool {
+        !record.detached() && !record.identity.kind.is_aggregate()
+    }
+
+    fn get(&mut self, named: &Named) -> Option<UsageHandle> {
+        let found = match named {
+            Named::Account(account) => self.accounts.get(&(UsageKind::Account, account.value)),
+            Named::Host(host) => self.accounts.get(&(UsageKind::Host, host.value)),
+            Named::Visitor(id) => self.visitors.get(*id),
+        };
+        found.filter(|record| Self::usable(record)).cloned()
+    }
+
+    /// The meter's record, kept for the next time if it is the identity's
+    /// own.
+    fn find(&mut self, meter: &UsageMeter, named: &Named) -> Option<UsageHandle> {
+        let identity = match named {
+            Named::Account(account) => UsageIdentity::account(*account),
+            Named::Host(host) => UsageIdentity::host(*host),
+            Named::Visitor(id) => UsageIdentity::visitor(id),
+        };
+        let record = meter.find(&identity)?;
+        if Self::usable(&record) && record.identity == identity {
+            match named {
+                Named::Account(account) | Named::Host(account) => {
+                    if self.accounts.len() >= Self::CAPACITY {
+                        self.accounts.clear();
+                    }
+                    self.accounts.insert((identity.kind, account.value), record.clone());
+                }
+                Named::Visitor(id) => {
+                    if self.visitors.len() >= Self::CAPACITY {
+                        self.visitors.clear();
+                    }
+                    self.visitors.insert(id.to_string(), record.clone());
+                }
+            }
+        }
+        Some(record)
+    }
+
+    fn combined_key(previous: &UsageHandle, record: Option<&UsageHandle>) -> (usize, usize) {
+        (Arc::as_ptr(previous) as usize, record.map_or(0, |record| Arc::as_ptr(record) as usize))
+    }
+
+    /// The record made before for this connection's record, this host's
+    /// (or visitor's) and this visitor id, if every record it counts
+    /// against is still listed by the meter.
+    fn combined(&self, previous: &UsageHandle, record: Option<&UsageHandle>, visitor: &str) -> Option<UsageHandle> {
+        self.combined
+            .get(&Self::combined_key(previous, record))?
+            .iter()
+            .find(|(id, combined)| id == visitor && combined.also.iter().all(Self::usable))
+            .map(|(_, combined)| combined.clone())
+    }
+
+    fn keep_combined(
+        &mut self,
+        previous: &UsageHandle,
+        record: Option<&UsageHandle>,
+        visitor: &str,
+        combined: Option<&UsageHandle>,
+    ) {
+        let Some(combined) = combined.filter(|combined| combined.combined() && combined.also.iter().all(Self::usable))
+        else {
+            return;
+        };
+        if self.combined_count >= Self::CAPACITY {
+            self.combined.clear();
+            self.combined_count = 0;
+        }
+        let entries = self.combined.entry(Self::combined_key(previous, record)).or_default();
+        entries.retain(|(id, _)| id != visitor);
+        entries.push((visitor.to_string(), combined.clone()));
+        self.combined_count += 1;
+    }
 }
 
 /// C++ `runIdOfKey`: the run a key of `nativeSubjective` is the row of.
@@ -419,6 +562,9 @@ pub struct UsageMeter {
     pending: Mutex<Vec<SubjectiveWrite>>,
     /// Ordered: run ids grow, so the first entry is the oldest.
     run_origins: Mutex<BTreeMap<u64, UsageHandle>>,
+    /// How many times `find` took the meter's mutex (for tests and
+    /// measurements: a request whose identity is known must not).
+    lookups: AtomicU64,
 }
 
 impl UsageMeter {
@@ -442,6 +588,7 @@ impl UsageMeter {
             flush: Mutex::default(),
             pending: Mutex::default(),
             run_origins: Mutex::default(),
+            lookups: AtomicU64::new(0),
         }
     }
 
@@ -487,11 +634,17 @@ impl UsageMeter {
         if !self.settings.enabled {
             return None;
         }
+        self.lookups.fetch_add(1, Ordering::Relaxed);
         let mut records = locked(&self.records);
         if !identity.is_valid() {
             return Some(self.find_locked(&mut records, &UsageIdentity::local("unknown")));
         }
         Some(self.find_locked(&mut records, identity))
+    }
+
+    /// How many times `find` looked an identity up under the meter's mutex.
+    pub fn lookups(&self) -> u64 {
+        self.lookups.load(Ordering::Relaxed)
     }
 
     /// `find`, keeping `cached` if it is still the live record of
@@ -998,5 +1151,50 @@ impl UsageConnection {
             );
         }
         self.forwarded.as_ref()
+    }
+}
+
+/// C++ `write_om_usage` (`programs/psinode/main.cpp`): the totals per kind
+/// as the metrics endpoint exports them (OpenMetrics text).
+pub fn write_om_usage(totals: &[KindTotal], out: &mut String) {
+    use std::fmt::Write;
+    if totals.is_empty() {
+        return;
+    }
+    fn descriptor(out: &mut String, name: &str, kind: &str, unit: &str, help: &str) {
+        let _ = writeln!(out, "# TYPE {name} {kind}");
+        if !unit.is_empty() {
+            let _ = writeln!(out, "# UNIT {name} {unit}");
+        }
+        let _ = writeln!(out, "# HELP {name} {help}");
+    }
+    descriptor(out, "psinode_usage_identities", "gauge", "", "Identities with a usage record");
+    for item in totals {
+        let _ = writeln!(out, "psinode_usage_identities{{kind=\"{}\"}} {}", item.kind.name(), item.records);
+    }
+    let counters: [(&str, &str, &str, UsageField, bool); 10] = [
+        ("psinode_usage_requests", "", "HTTP requests", UsageField::Requests, false),
+        ("psinode_usage_received_bytes", "bytes", "Bytes received", UsageField::BytesIn, false),
+        ("psinode_usage_sent_bytes", "bytes", "Bytes sent", UsageField::BytesOut, false),
+        ("psinode_usage_received_messages", "", "Websocket messages received", UsageField::MessagesIn, false),
+        ("psinode_usage_sent_messages", "", "Websocket messages sent", UsageField::MessagesOut, false),
+        ("psinode_usage_request_seconds", "seconds", "Wall clock of handling requests", UsageField::RequestNs, true),
+        ("psinode_usage_pushed_transactions", "", "Trial runs started", UsageField::TrxPushed, false),
+        ("psinode_usage_trial_seconds", "seconds", "Wall clock of trial runs", UsageField::TrialNs, true),
+        ("psinode_usage_compile_seconds", "seconds", "Compile time started by trial runs", UsageField::CompileNs, true),
+        ("psinode_usage_verify_seconds", "seconds", "Wall clock of signature checks", UsageField::VerifyNs, true),
+    ];
+    for (name, unit, help, field, time) in counters {
+        descriptor(out, name, "counter", unit, help);
+        for item in totals {
+            let value = to_array(&item.total)[field as usize];
+            // (a time: nanoseconds with the exponent, as the C++ writes it)
+            let _ = writeln!(
+                out,
+                "{name}_total{{kind=\"{}\"}} {value}{}",
+                item.kind.name(),
+                if time { "e-9" } else { "" }
+            );
+        }
     }
 }

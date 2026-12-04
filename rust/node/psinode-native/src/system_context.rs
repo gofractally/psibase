@@ -65,6 +65,10 @@ pub struct SystemContext {
     /// in the system context of every thread. `None`: nothing is metered
     /// (a tool).
     pub usage: RefCell<Option<Arc<crate::usage_meter::UsageMeter>>>,
+    /// Not in the C++: the records this thread last found for the accounts,
+    /// hosts and visitors x-http named (`usage_meter::UsageCache`), so that
+    /// a request whose identity the thread has seen takes no lock.
+    pub usage_cache: RefCell<crate::usage_meter::UsageCache>,
 }
 
 impl SystemContext {
@@ -87,6 +91,7 @@ impl SystemContext {
             event_indexer: RefCell::new(None),
             ui_events: RefCell::new(None),
             usage: RefCell::new(None),
+            usage_cache: RefCell::default(),
             indexer_port: RefCell::new(None),
         }
     }

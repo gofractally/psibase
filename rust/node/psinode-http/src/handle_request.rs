@@ -214,7 +214,16 @@ impl HttpConfig {
             format!(r#"{{"timestamp":{timestamp},"memory":null,"tasks":null,"events":null}}"#)
                 .into_bytes()
         }));
-        self.get_metrics = Some(Box::new(|_| b"# EOF\n".to_vec()));
+        // The usage totals per kind (C++ `write_om_usage`); the C++ node's
+        // memory, task and event metrics before them are not here.
+        self.get_metrics = Some(Box::new(|node| {
+            let mut out = String::new();
+            if let Some(meter) = node.system.usage.borrow().as_ref() {
+                psinode_native::usage_meter::write_om_usage(&meter.totals(), &mut out);
+            }
+            out.push_str("# EOF\n");
+            out.into_bytes()
+        }));
         self
     }
 }
