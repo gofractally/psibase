@@ -315,14 +315,23 @@ fn verify_write_subjective(db: &Database, key: &[u8], value: &[u8]) -> Result<()
     }
 }
 
-/// `verifyWriteSession`: a write to `nativeSession`. `Ok(false)`: the write
-/// was consumed and must not be stored.
+/// `verifyWriteSession`: a write to `nativeSession` by the service whose
+/// code is `writer` (`writer_is_local`: the node's own code, not the
+/// chain's). `Ok(false)`: the write was consumed and must not be stored.
 ///
 /// A `SocketRow` can be rewritten unchanged, or from `WebSocketInfo` to
 /// `P2PSocketInfo` with the same endpoint, which hands the socket to the
-/// peer manager (`socketEnableP2P`). The usage meter is not part of this
-/// port yet (plan T28): a `SocketIdentityRow` is checked and dropped.
-fn verify_write_session(tc: &TransactionContext, key: &[u8], value: &[u8]) -> Result<bool> {
+/// peer manager (`socketEnableP2P`). A `SocketIdentityRow` and a
+/// `RunOriginRow` are messages: checked (their form, and for a run origin
+/// who writes it and that the run exists) and dropped. What the C++ then
+/// records in its usage meter is not part of this port yet (plan T28).
+fn verify_write_session(
+    tc: &TransactionContext,
+    writer: AccountNumber,
+    writer_is_local: bool,
+    key: &[u8],
+    value: &[u8],
+) -> Result<bool> {
     let db = &tc.block_context.db;
     check(key.len() >= 2, "Unrecognized key in nativeSession")?;
     let table = native_table_of(key);
@@ -390,16 +399,11 @@ fn verify_write_session(tc: &TransactionContext, key: &[u8], value: &[u8]) -> Re
             db.set_callback_flags(DatabaseCallbacks::RUN_QUEUE_FLAG);
         }
     } else if table == nt::SOCKET_IDENTITY_TABLE {
-        check(
-            strict::<psibase::SocketIdentityRow>(value),
-            "SocketIdentityRow has invalid format",
-        )?;
-        let row: psibase::SocketIdentityRow = psio::from_pssz_trusted(value);
-        check(
-            key == psio::to_key(&nt::socket_identity_key(row.fd)).as_slice(),
-            "SocketIdentityRow has incorrect key",
-        )?;
-        // No usage meter: nothing is done with it. Never stored.
+        crate::usage_meter::apply_socket_identity(key, value)?;
+        return Ok(false);
+    } else if table == nt::RUN_ORIGIN_TABLE {
+        // A run posted for an account: taken from x-run's code only
+        crate::usage_meter::apply_run_origin(db, writer, writer_is_local, key, value)?;
         return Ok(false);
     } else {
         return Err(Error::msg("Unrecognized key in nativeSession"));
@@ -783,7 +787,9 @@ fn kv_put_impl(
             verify_write_subjective(&database, &full_key, value)?;
             admit_stored_code(tc, &full_key, value, true)?;
             // noteRunPosted: no usage meter.
-        } else if bucket_db == DbId::NativeSession && !verify_write_session(tc, &full_key, value)? {
+        } else if bucket_db == DbId::NativeSession
+            && !verify_write_session(tc, host.code.codeNum, host.is_local(), &full_key, value)?
+        {
             return Ok(());
         }
         (bucket_db, full_key, value.to_vec(), notify)

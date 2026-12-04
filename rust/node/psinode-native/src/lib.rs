@@ -22,6 +22,7 @@
 //! | [`log_socket`] | `LogSocket.{hpp,cpp}`: socket 1, the node's log |
 //! | [`watchdog`] | `Watchdog.{hpp,cpp}`: time limits |
 //! | [`published`] | not in the C++: a value one thread publishes and many read without a lock (the head) |
+//! | [`usage_meter`] | the part of `UsageMeter.{hpp,cpp}` that is not metering: what is done with a `SocketIdentityRow` and a `RunOriginRow` |
 //! | [`run_queue`] | `RunQueue.{hpp,cpp}`, `BlockContext::callRun` / `callTimer` / `execAsync*` |
 //!
 //! The storage adapter under [`db`] is the crate `psinode-storage`; the wasm
@@ -50,6 +51,7 @@ pub mod socket;
 pub mod system_context;
 pub mod transaction_context;
 pub mod ui_events;
+pub mod usage_meter;
 pub mod verify_prover;
 pub mod vm_engine;
 pub mod watchdog;

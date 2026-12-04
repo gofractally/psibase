@@ -2,10 +2,16 @@
 //! (C++ `psibase/serviceEntry.hpp`, `common/src/serviceEntry.cpp`).
 #![allow(non_snake_case)]
 
+// (`account!` names the crate)
+use crate as psibase;
 use crate::{AccountNumber, Action, Checksum256, Claim, MethodNumber, SignedTransaction, Transaction};
 
 /// C++ `transactionServiceNum`.
 pub const TRANSACTION_SERVICE: AccountNumber = crate::services::transact::SERVICE;
+
+/// C++ `runServiceNum`: the local service that posts runs; native takes a
+/// `RunOriginRow` from its code only.
+pub const RUN_SERVICE: AccountNumber = psibase::account!("x-run");
 
 /// The argument of `transact`'s `processTransaction` export: the packed
 /// transaction, as it is carried in the block.

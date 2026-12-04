@@ -41,6 +41,7 @@ pub const TIMER_TABLE: NativeTable = 19;
 pub const USAGE_TABLE: NativeTable = 20;
 pub const USAGE_CONFIG_TABLE: NativeTable = 21;
 pub const SOCKET_IDENTITY_TABLE: NativeTable = 22;
+pub const RUN_ORIGIN_TABLE: NativeTable = 23;
 
 pub const NATIVE_TABLE_PRIMARY_INDEX: NativeIndex = 0;
 
@@ -1052,6 +1053,9 @@ pub fn usage_config_key() -> KeyPrefixType {
 pub fn socket_identity_key(fd: i32) -> (NativeTable, NativeIndex, i32) {
     (SOCKET_IDENTITY_TABLE, NATIVE_TABLE_PRIMARY_INDEX, fd)
 }
+pub fn run_origin_key(run: u64) -> (NativeTable, NativeIndex, u64) {
+    (RUN_ORIGIN_TABLE, NATIVE_TABLE_PRIMARY_INDEX, run)
+}
 
 /// The timer a node wakes a service for (table 19, `nativeSession`).
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
@@ -1160,5 +1164,24 @@ impl SocketIdentityRow {
     pub const DB: DbId = DbId::NativeSession;
     pub fn key(&self) -> (NativeTable, NativeIndex, i32) {
         socket_identity_key(self.fd)
+    }
+}
+
+/// Table 23, `nativeSession` (gofractally/psibase#2368). A message to native
+/// code, not a stored row: writing it says that run `run` was posted for
+/// `account`. Native consumes the write; nothing is stored and nothing can
+/// be read back. It is taken only from the code of the local service
+/// `x-run`, for an account that is a valid name, while the `RunRow` of `run`
+/// exists as the writer sees it.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct RunOriginRow {
+    pub run: u64,
+    pub account: AccountNumber,
+}
+
+impl RunOriginRow {
+    pub const DB: DbId = DbId::NativeSession;
+    pub fn key(&self) -> (NativeTable, NativeIndex, u64) {
+        run_origin_key(self.run)
     }
 }

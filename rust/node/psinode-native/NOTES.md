@@ -346,8 +346,12 @@ options; a wasm configuration row is checked against the ceilings
 (`psizam::admission::VmOptions::check_ceilings`). `nativeSubjective` and
 `nativeSession` writes are ported as far as they do not need sockets, the
 usage meter or the host-configuration validator: a `SocketRow` can only be
-rewritten unchanged (the WebSocket-to-P2P hand-over fails), a
-`SocketIdentityRow` is checked and dropped.
+rewritten unchanged (the WebSocket-to-P2P hand-over fails). A
+`SocketIdentityRow` is checked and dropped. A `RunOriginRow` (taken from the
+local `x-run` only, for an account, while the run's row exists) is checked
+as the C++ checks it and dropped (`usage_meter.rs`); what the C++ then
+records in its meter, whom a posted run is charged to, is not ported
+(gofractally/psibase#2368).
 
 ## Limits and accounting
 
