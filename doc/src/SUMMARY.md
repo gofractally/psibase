@@ -23,6 +23,7 @@
     - [Plugins](specifications/app-architecture/plugins.md)
     - [Client plugins and their hosts (design)](specifications/app-architecture/client-plugins.md)
     - [Services](specifications/app-architecture/services.md)
+    - [Signing in](specifications/app-architecture/signing-in.md)
     - [Supervisor](specifications/app-architecture/supervisor.md)
   - [High-level concepts]()
     - [User onboarding](specifications/concepts/user-onboarding.md)
