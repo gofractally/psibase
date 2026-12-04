@@ -1,0 +1,904 @@
+// x-admin: the direct admin's passkey (gofractally/psibase#2395). A
+// one-time password enrols it, a sign-in with it gives a cookie session,
+// and the session is an admin's authority under the same-origin rule.
+//
+// The passkey is a P-256 key held by the test; authenticatorData and
+// clientDataJSON are written by hand, as a browser and an authenticator
+// would write them.
+#include <services/local/XAdmin.hpp>
+
+#include <catch2/catch_test_macros.hpp>
+#include <psibase/Actor.hpp>
+#include <psibase/DefaultTestChain.hpp>
+#include <psibase/base64.hpp>
+#include <psibase/nativeTables.hpp>
+#include <psibase/tester.hpp>
+#include <psibase/testerApi.hpp>
+#include <services/local/XHttp.hpp>
+#include <services/system/PrivateKeyInfo.hpp>
+#include <services/system/Spki.hpp>
+
+#include <algorithm>
+#include <array>
+#include <format>
+#include <span>
+#include <vector>
+
+using namespace psibase;
+using namespace LocalService;
+using SystemService::AuthSig::PrivateKeyInfo;
+using SystemService::AuthSig::SubjectPublicKeyInfo;
+
+namespace
+{
+   const std::string adminHost = "x-admin.psibase.io";
+   const std::string ownOrigin = "https://x-admin.psibase.io";
+   const std::string password  = "correct horse battery";
+   // Not loopback: a request that carries it is not an admin by the
+   // socket rule, so a cookie is its only authority.
+   const HttpHeader remote{"X-Forwarded-For", "203.0.113.9"};
+
+   struct State
+   {
+      bool        enrolled;
+      bool        armed;
+      bool        signedIn;
+      bool        authorized;
+      std::string rpId;
+      std::string rootHost;
+      PSIO_REFLECT(State, enrolled, armed, signedIn, authorized, rpId, rootHost)
+   };
+   struct Challenge
+   {
+      std::string challenge;
+      std::string rpId;
+      PSIO_REFLECT(Challenge, challenge, rpId)
+   };
+   struct SignInChallenge
+   {
+      std::string              challenge;
+      std::string              rpId;
+      std::vector<std::string> credentialIds;
+      std::uint32_t            timeout;
+      PSIO_REFLECT(SignInChallenge, challenge, rpId, credentialIds, timeout)
+   };
+   struct CredentialParam
+   {
+      std::string  type;
+      std::int32_t alg;
+      PSIO_REFLECT(CredentialParam, type, alg)
+   };
+   struct User
+   {
+      std::string id;
+      std::string name;
+      PSIO_REFLECT(User, id, name)
+   };
+   struct EnrollChallenge
+   {
+      std::string                  challenge;
+      std::string                  rpId;
+      std::string                  rpName;
+      User                         user;
+      std::vector<CredentialParam> pubKeyCredParams;
+      std::uint32_t                timeout;
+      PSIO_REFLECT(EnrollChallenge, challenge, rpId, rpName, user, pubKeyCredParams, timeout)
+   };
+
+   std::string text(const HttpReply& reply)
+   {
+      return std::string(reply.body.begin(), reply.body.end());
+   }
+
+   template <typename T>
+   T as(const HttpReply& reply)
+   {
+      INFO(text(reply));
+      REQUIRE(reply.status == HttpStatus::ok);
+      return psio::from_ijson<T>(text(reply));
+   }
+
+   std::string b64(std::string_view bytes)
+   {
+      return toBase64Url(bytes);
+   }
+
+   std::string b64(const std::vector<unsigned char>& bytes)
+   {
+      return toBase64Url(std::string_view{reinterpret_cast<const char*>(bytes.data()), bytes.size()});
+   }
+
+   // The order of P-256, big-endian
+   constexpr std::array<unsigned char, 32> order = {
+       0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+       0xbc, 0xe6, 0xfa, 0xad, 0xa7, 0x17, 0x9e, 0x84, 0xf3, 0xb9, 0xca, 0xc2, 0xfc, 0x63, 0x25, 0x51};
+
+   // DER INTEGER of a 32-byte big-endian number
+   void derInteger(std::string& out, std::span<const unsigned char> number)
+   {
+      while (number.size() > 1 && number[0] == 0)
+         number = number.subspan(1);
+      bool pad = number[0] & 0x80;
+      out += '\x02';
+      out += static_cast<char>(number.size() + pad);
+      if (pad)
+         out += '\0';
+      out.append(reinterpret_cast<const char*>(number.data()), number.size());
+   }
+
+   // r || s as a DER ECDSA-Sig-Value
+   std::string derSignature(std::span<const unsigned char> rs)
+   {
+      std::string body;
+      derInteger(body, rs.subspan(0, 32));
+      derInteger(body, rs.subspan(32, 32));
+      std::string out = "\x30";
+      out += static_cast<char>(body.size());
+      return out + body;
+   }
+
+   struct Passkey
+   {
+      PrivateKeyInfo       priv = PrivateKeyInfo::create("secp256r1");
+      SubjectPublicKeyInfo pub  = getSubjectPublicKeyInfo(priv);
+      std::string          id   = "credential-one";
+
+      // r || s over authenticatorData || SHA-256(clientDataJSON), low-S
+      std::vector<unsigned char> rawSign(std::string_view authData, std::string_view clientData) const
+      {
+         auto        clientHash = sha256(clientData.data(), clientData.size());
+         std::string message{authData};
+         message.append(reinterpret_cast<const char*>(clientHash.data()), clientHash.size());
+         return SystemService::AuthSig::sign(priv, sha256(message.data(), message.size()));
+      }
+      std::string sign(std::string_view authData, std::string_view clientData) const
+      {
+         return derSignature(rawSign(authData, clientData));
+      }
+      // The same signature with s replaced by n - s: as valid, and what
+      // an authenticator is free to produce.
+      std::string signHighS(std::string_view authData, std::string_view clientData) const
+      {
+         auto rs     = rawSign(authData, clientData);
+         int  borrow = 0;
+         for (int i = 31; i >= 0; --i)
+         {
+            int d      = order[i] - rs[32 + i] - borrow;
+            borrow     = d < 0;
+            rs[32 + i] = static_cast<unsigned char>(d + (borrow ? 256 : 0));
+         }
+         return derSignature(rs);
+      }
+   };
+
+   std::string authData(std::string_view rpId, unsigned char flags)
+   {
+      auto        hash = sha256(rpId.data(), rpId.size());
+      std::string out(reinterpret_cast<const char*>(hash.data()), hash.size());
+      out += static_cast<char>(flags);
+      out.append(4, '\0');  // signature counter
+      return out;
+   }
+
+   std::string clientData(std::string_view type, std::string_view challenge, std::string_view origin)
+   {
+      return std::format(R"({{"type":"{}","challenge":"{}","origin":"{}","crossOrigin":false}})",
+                         type, challenge, origin);
+   }
+
+   struct Fixture
+   {
+      TestChain t;
+      Passkey   passkey;
+
+      // What a start of the node does, with this environment and command line
+      void start(const std::string& enrollPassword, bool reset = false)
+      {
+         HostConfigRow config{
+             "psitest",
+             reset ? R"({"host":{"hosts":["psibase.io"]},"service":{"argv":["--admin-reset-passkey"]}})"
+                   : R"({"host":{"hosts":["psibase.io"]}})"};
+         EnvRow env{"PSIBASE_ADMIN_ENROLL_PASSWORD", enrollPassword};
+         tester::raw::checkoutSubjective(t.nativeHandle());
+         t.kvPut(config.db, config.key(), config);
+         t.kvPut(env.db, env.key(), env);
+         check(tester::raw::commitSubjective(t.nativeHandle()), "Failed to commit changes");
+         transactor<XHttp> xhttp{AccountNumber{}, XHttp::service};
+         expect(tester::runAction(t.nativeHandle(), RunMode::rpc, true, xhttp.startSession()));
+      }
+
+      HttpReply send(std::string             method,
+                     std::string             target,
+                     std::string             body    = "",
+                     std::vector<HttpHeader> headers = {},
+                     std::string             host    = adminHost)
+      {
+         return t.http(HttpRequest{.host        = std::move(host),
+                                   .method      = std::move(method),
+                                   .target      = std::move(target),
+                                   .contentType = body.empty() ? "" : "application/json",
+                                   .headers     = std::move(headers),
+                                   .body        = std::vector<char>(body.begin(), body.end())});
+      }
+
+      // A POST from the admin host's own page
+      HttpReply post(std::string target, std::string body, std::vector<HttpHeader> headers = {})
+      {
+         headers.push_back({"Origin", ownOrigin});
+         return send("POST", std::move(target), std::move(body), std::move(headers));
+      }
+
+      State state(std::vector<HttpHeader> headers = {})
+      {
+         return as<State>(send("GET", "/admin-login/state", "", std::move(headers)));
+      }
+
+      HttpReply enrollBegin(const std::string& pw = password)
+      {
+         return post("/admin-login/enroll/begin", std::format(R"({{"password":"{}"}})", pw));
+      }
+
+      std::string enrollChallenge() { return as<Challenge>(enrollBegin()).challenge; }
+
+      HttpReply enrollFinish(const std::string& challenge,
+                             const std::string& client,
+                             const std::string& auth,
+                             const std::string& publicKey,
+                             int                algorithm = -7)
+      {
+         return post("/admin-login/enroll/finish",
+                     std::format(R"({{"challenge":"{}","credentialId":"{}","clientDataJSON":"{}",)"
+                                 R"("authenticatorData":"{}","publicKey":"{}","algorithm":{}}})",
+                                 challenge, b64(passkey.id), b64(client), b64(auth), publicKey,
+                                 algorithm));
+      }
+
+      // Enrols the fixture's passkey; returns the reply
+      HttpReply enroll()
+      {
+         auto challenge = enrollChallenge();
+         return enrollFinish(challenge, clientData("webauthn.create", challenge, ownOrigin),
+                             authData(adminHost, 0x45), b64(passkey.pub.data));
+      }
+
+      std::string signInChallenge()
+      {
+         return as<Challenge>(post("/admin-login/begin", "{}")).challenge;
+      }
+
+      HttpReply signInFinish(const std::string& challenge,
+                             const std::string& client,
+                             const std::string& auth,
+                             const std::string& signature,
+                             const std::string& credentialId = "credential-one")
+      {
+         return post("/admin-login/finish",
+                     std::format(R"({{"challenge":"{}","credentialId":"{}","clientDataJSON":"{}",)"
+                                 R"("authenticatorData":"{}","signature":"{}"}})",
+                                 challenge, b64(credentialId), b64(client), b64(auth),
+                                 b64(signature)));
+      }
+
+      HttpReply signIn()
+      {
+         auto challenge = signInChallenge();
+         auto client    = clientData("webauthn.get", challenge, ownOrigin);
+         auto auth      = authData(adminHost, 0x05);
+         return signInFinish(challenge, client, auth, passkey.sign(auth, client));
+      }
+   };
+
+   // The value of the session cookie a reply sets
+   std::string cookieOf(const HttpReply& reply)
+   {
+      for (const auto& header : reply.headers)
+      {
+         if (header.matches("set-cookie") && header.value.starts_with("__Host-ADMIN="))
+         {
+            std::string_view value{header.value};
+            value.remove_prefix(13);
+            auto attributes = value.substr(std::min(value.size(), value.find(';')));
+            CHECK(attributes.find("; HttpOnly") != std::string_view::npos);
+            CHECK(attributes.find("; Secure") != std::string_view::npos);
+            CHECK(attributes.find("; SameSite=Strict") != std::string_view::npos);
+            CHECK(attributes.find("; Path=/") != std::string_view::npos);
+            return std::string{value.substr(0, value.find(';'))};
+         }
+      }
+      return {};
+   }
+
+   HttpHeader cookie(const std::string& value)
+   {
+      return {"Cookie", "__Host-ADMIN=" + value};
+   }
+
+   bool hasHeader(const HttpReply& reply, std::string_view name)
+   {
+      return std::ranges::any_of(reply.headers, [&](const auto& h) { return h.matches(name); });
+   }
+
+   std::size_t challengeCount()
+   {
+      std::size_t n = 0;
+      for (auto row : XAdmin{}.open<AdminChallengeTable>().getIndex<0>())
+         ++n;
+      return n;
+   }
+}  // namespace
+
+TEST_CASE("x-admin login: state, arming and the wrong-try limit, with no chain")
+{
+   Fixture f;
+
+   // No password: nobody can enrol. Over the tester's local connection
+   // every request is an admin already, without being signed in.
+   {
+      auto reply = f.send("GET", "/admin-login/state");
+      CHECK(hasHeader(reply, "cache-control"));
+      CHECK(!hasHeader(reply, "access-control-allow-origin"));
+      auto state = as<State>(reply);
+      CHECK(!state.enrolled);
+      CHECK(!state.armed);
+      CHECK(!state.signedIn);
+      CHECK(state.authorized);
+      CHECK(state.rpId == adminHost);
+      CHECK(state.rootHost == "psibase.io");
+   }
+   // A visitor from elsewhere has no authority, and may still ask
+   CHECK(!f.state({remote}).authorized);
+   CHECK(f.send("GET", "/config", "", {remote}).status == HttpStatus::unauthorized);
+   CHECK(f.send("GET", "/config").status == HttpStatus::ok);
+   CHECK(f.enrollBegin().status == HttpStatus::conflict);
+   CHECK(f.post("/admin-login/begin", "{}").status == HttpStatus::conflict);
+
+   // Too short
+   f.start("fifteen chars..");
+   CHECK(!f.state().armed);
+   CHECK(f.enrollBegin("fifteen chars..").status == HttpStatus::conflict);
+
+   f.start(password);
+   CHECK(f.state().armed);
+   CHECK(f.state({remote}).armed);
+
+   // Only the admin host's own pages
+   auto body = std::format(R"({{"password":"{}"}})", password);
+   CHECK(f.send("POST", "/admin-login/enroll/begin", body).status == HttpStatus::forbidden);
+   CHECK(f.send("POST", "/admin-login/enroll/begin", body, {{"Origin", "https://psibase.io"}})
+             .status == HttpStatus::forbidden);
+   CHECK(f.send("POST", "/admin-login/enroll/begin", body,
+                {{"Origin", "https://evil.psibase.io"}})
+             .status == HttpStatus::forbidden);
+   // http is this host's own origin on a localhost name only
+   CHECK(f.send("POST", "/admin-login/enroll/begin", body,
+                {{"Origin", "http://x-admin.psibase.io"}})
+             .status == HttpStatus::forbidden);
+   CHECK(f.send("POST", "/admin-login/out", "").status == HttpStatus::forbidden);
+   CHECK(f.send("GET", "/admin-login/enroll/begin").status == HttpStatus::methodNotAllowed);
+   CHECK(f.send("GET", "/admin-login/nothing").status == HttpStatus::notFound);
+
+   // The right password gives what navigator.credentials.create needs
+   {
+      auto begin = as<EnrollChallenge>(f.enrollBegin());
+      CHECK(begin.challenge.size() == 43);
+      CHECK(begin.rpId == adminHost);
+      CHECK(begin.rpName == "psibase.io node admin");
+      CHECK(begin.user.name == "admin");
+      REQUIRE(begin.pubKeyCredParams.size() == 1);
+      CHECK(begin.pubKeyCredParams[0].type == "public-key");
+      CHECK(begin.pubKeyCredParams[0].alg == -7);
+      CHECK(begin.timeout == 300000);
+   }
+   // Not a password at all
+   CHECK(f.post("/admin-login/enroll/begin", "{}").status == HttpStatus::badRequest);
+   CHECK(f.post("/admin-login/enroll/begin", "nonsense").status == HttpStatus::badRequest);
+   CHECK(f.enrollBegin(std::string(257, 'x')).status == HttpStatus::badRequest);
+
+   // Five wrong tries disarm enrolment, for the right password too
+   for (int i = 0; i < 5; ++i)
+   {
+      CHECK(f.state().armed);
+      CHECK(f.enrollBegin("correct horse batterx").status == HttpStatus::forbidden);
+   }
+   CHECK(!f.state().armed);
+   CHECK(f.enrollBegin().status == HttpStatus::conflict);
+   CHECK(f.enrollBegin("correct horse batterx").status == HttpStatus::conflict);
+
+   // Until the node starts again
+   f.start(password);
+   CHECK(f.state().armed);
+   CHECK(f.enrollBegin().status == HttpStatus::ok);
+}
+
+TEST_CASE("x-admin login: enrolment checks what the browser sends")
+{
+   Fixture f;
+   f.start(password);
+   auto key  = b64(f.passkey.pub.data);
+   auto auth = authData(adminHost, 0x45);
+
+   auto refused = [&](const HttpReply& reply)
+   {
+      INFO(text(reply));
+      CHECK(reply.status == HttpStatus::badRequest);
+      auto state = f.state();
+      // Nothing stored, and the password is still good
+      CHECK(!state.enrolled);
+      CHECK(state.armed);
+      CHECK(cookieOf(reply).empty());
+   };
+
+   // A challenge nobody issued
+   refused(f.enrollFinish(std::string(43, 'A'),
+                          clientData("webauthn.create", std::string(43, 'A'), ownOrigin), auth,
+                          key));
+   {
+      // Signed for another origin
+      auto c = f.enrollChallenge();
+      refused(f.enrollFinish(c, clientData("webauthn.create", c, "https://evil.psibase.io"), auth,
+                             key));
+   }
+   {
+      // The wrong ceremony
+      auto c = f.enrollChallenge();
+      refused(f.enrollFinish(c, clientData("webauthn.get", c, ownOrigin), auth, key));
+   }
+   {
+      // The browser saw another challenge
+      auto c     = f.enrollChallenge();
+      auto other = f.enrollChallenge();
+      refused(f.enrollFinish(c, clientData("webauthn.create", other, ownOrigin), auth, key));
+   }
+   {
+      // A passkey of another host
+      auto c = f.enrollChallenge();
+      refused(f.enrollFinish(c, clientData("webauthn.create", c, ownOrigin),
+                             authData("psibase.io", 0x45), key));
+   }
+   {
+      // The user was present and not verified, verified and not present
+      auto c = f.enrollChallenge();
+      refused(f.enrollFinish(c, clientData("webauthn.create", c, ownOrigin),
+                             authData(adminHost, 0x41), key));
+      c = f.enrollChallenge();
+      refused(f.enrollFinish(c, clientData("webauthn.create", c, ownOrigin),
+                             authData(adminHost, 0x44), key));
+   }
+   {
+      // authenticatorData cut short
+      auto c = f.enrollChallenge();
+      refused(f.enrollFinish(c, clientData("webauthn.create", c, ownOrigin), auth.substr(0, 36),
+                             key));
+   }
+   {
+      // clientDataJSON that is not JSON
+      auto c = f.enrollChallenge();
+      refused(f.enrollFinish(c, "webauthn.create " + c, auth, key));
+   }
+   {
+      // Not ES256
+      auto c = f.enrollChallenge();
+      refused(f.enrollFinish(c, clientData("webauthn.create", c, ownOrigin), auth, key, -257));
+   }
+   {
+      // A key that is not a point of the curve
+      auto bytes = f.passkey.pub.data;
+      bytes.back() ^= 1;
+      auto c = f.enrollChallenge();
+      refused(f.enrollFinish(c, clientData("webauthn.create", c, ownOrigin), auth, b64(bytes)));
+      // A key of another curve
+      auto k1 = getSubjectPublicKeyInfo(PrivateKeyInfo::create("secp256k1"));
+      c       = f.enrollChallenge();
+      refused(
+          f.enrollFinish(c, clientData("webauthn.create", c, ownOrigin), auth, b64(k1.data)));
+      // Bytes after the key
+      bytes = f.passkey.pub.data;
+      bytes.push_back(0);
+      c = f.enrollChallenge();
+      refused(f.enrollFinish(c, clientData("webauthn.create", c, ownOrigin), auth, b64(bytes)));
+   }
+   {
+      // A sign-in challenge cannot exist yet, and an expired one is no good
+      auto c     = f.enrollChallenge();
+      auto table = XAdmin{}.open<AdminChallengeTable>();
+      auto row   = table.get(c);
+      REQUIRE(row.has_value());
+      CHECK(row->purpose == AdminChallengeRow::enroll);
+      row->expires = 1;
+      table.put(*row);
+      refused(f.enrollFinish(c, clientData("webauthn.create", c, ownOrigin), auth, key));
+   }
+   {
+      // A challenge is good once, also when the try failed
+      auto c = f.enrollChallenge();
+      refused(f.enrollFinish(c, clientData("webauthn.get", c, ownOrigin), auth, key));
+      refused(f.enrollFinish(c, clientData("webauthn.create", c, ownOrigin), auth, key));
+   }
+
+   // What a browser sends
+   auto reply = f.enroll();
+   INFO(text(reply));
+   REQUIRE(reply.status == HttpStatus::ok);
+   CHECK(!hasHeader(reply, "access-control-allow-origin"));
+   auto session = cookieOf(reply);
+   CHECK(session.size() == 43);
+   {
+      auto state = f.state({cookie(session)});
+      CHECK(state.enrolled);
+      CHECK(!state.armed);
+      CHECK(state.signedIn);
+   }
+   CHECK(!f.state().signedIn);
+
+   // What is kept: the key, and hashes
+   {
+      auto stored = XAdmin{}.open<AdminPasskeyTable>().get({});
+      REQUIRE(stored.has_value());
+      CHECK(std::ranges::equal(stored->credentialId, f.passkey.id));
+      CHECK(std::ranges::equal(stored->publicKey, f.passkey.pub.data,
+                               [](char a, unsigned char b)
+                               { return static_cast<unsigned char>(a) == b; }));
+      auto spent = XAdmin{}.open<AdminEnrollSpentTable>().get({});
+      REQUIRE(spent.has_value());
+      CHECK(spent->passwordHash.size() == 64);
+      CHECK(spent->passwordHash.find(password) == std::string::npos);
+      std::size_t sessions = 0;
+      for (auto row : XAdmin{}.open<AdminSessionTable>().getIndex<0>())
+      {
+         ++sessions;
+         CHECK(row.id.size() == 64);
+         CHECK(row.id != session);
+      }
+      CHECK(sessions == 1);
+   }
+
+   // Enrolment is closed: the password does nothing now
+   CHECK(f.enrollBegin().status == HttpStatus::conflict);
+   // ... nor after a restart, with the same password or a new one
+   f.start(password);
+   CHECK(f.state().enrolled);
+   CHECK(!f.state().armed);
+   CHECK(f.enrollBegin().status == HttpStatus::conflict);
+   f.start("another password, long enough");
+   CHECK(f.state().enrolled);
+   CHECK(!f.state().armed);
+   CHECK(f.enrollBegin("another password, long enough").status == HttpStatus::conflict);
+   // The session outlives a restart
+   CHECK(f.state({cookie(session)}).signedIn);
+}
+
+TEST_CASE("x-admin login: the session is an admin's authority, from the admin host's own pages")
+{
+   Fixture f;
+   f.start(password);
+   auto session = cookieOf(f.enroll());
+   REQUIRE(session.size() == 43);
+   const std::string grant = R"({"account":"alice","admin":true})";
+
+   // Without the cookie, as before
+   CHECK(f.send("GET", "/config", "", {remote}).status == HttpStatus::unauthorized);
+   CHECK(f.send("POST", "/admin_accounts", grant, {remote}).status == HttpStatus::unauthorized);
+   CHECK(f.send("POST", "/admin_accounts", grant, {remote, {"Origin", ownOrigin}}).status ==
+         HttpStatus::unauthorized);
+   CHECK(!f.state({remote}).authorized);
+   // A cookie that is not a session
+   CHECK(f.send("GET", "/config", "", {remote, cookie(std::string(43, 'A'))}).status ==
+         HttpStatus::unauthorized);
+   CHECK(f.send("GET", "/config", "", {remote, cookie("")}).status == HttpStatus::unauthorized);
+
+   // With it: a read
+   {
+      auto reply = f.send("GET", "/config", "", {remote, cookie(session)});
+      CHECK(reply.status == HttpStatus::ok);
+      CHECK(!hasHeader(reply, "access-control-allow-origin"));
+      auto state = f.state({remote, cookie(session)});
+      CHECK(state.signedIn);
+      CHECK(state.authorized);
+   }
+   // A native route is behind the same check (the node answers it, so
+   // here it is only not refused)
+   CHECK(f.send("GET", "/native/admin/status", "", {remote}).status == HttpStatus::unauthorized);
+
+   // A change needs the admin host's own Origin as well
+   CHECK(f.send("POST", "/admin_accounts", grant, {remote, cookie(session)}).status ==
+         HttpStatus::unauthorized);
+   CHECK(f.send("POST", "/admin_accounts", grant,
+                {remote, cookie(session), {"Origin", "https://evil.psibase.io"}})
+             .status == HttpStatus::unauthorized);
+   CHECK(f.send("POST", "/admin_accounts", grant,
+                {remote, cookie(session), {"Origin", "https://psibase.io"}})
+             .status == HttpStatus::unauthorized);
+   CHECK(f.send("POST", "/admin_accounts", grant, {remote, cookie(session), {"Origin", "null"}})
+             .status == HttpStatus::unauthorized);
+   CHECK(as<std::vector<AccountNumber>>(f.send("GET", "/admin_accounts")).empty());
+   {
+      auto reply =
+          f.send("POST", "/admin_accounts", grant, {remote, cookie(session), {"Origin", ownOrigin}});
+      CHECK(reply.status == HttpStatus::ok);
+      CHECK(!hasHeader(reply, "access-control-allow-origin"));
+      CHECK(as<std::vector<AccountNumber>>(f.send("GET", "/admin_accounts")) ==
+            std::vector{AccountNumber{"alice"}});
+   }
+   // So does a protocol upgrade (the log stream), though it is a GET
+   CHECK(f.send("GET", "/config", "", {remote, cookie(session), {"Upgrade", "websocket"}})
+             .status == HttpStatus::unauthorized);
+   CHECK(f.send("GET", "/config", "",
+                {remote, cookie(session), {"Upgrade", "websocket"}, {"Origin", ownOrigin}})
+             .status == HttpStatus::ok);
+
+   // The cookie is the admin host's: it is nothing on another host
+   CHECK(f.send("GET", "/identity_gate", "", {remote}, "x-http.psibase.io").status ==
+         HttpStatus::unauthorized);
+   CHECK(f.send("GET", "/identity_gate", "", {remote, cookie(session)}, "x-http.psibase.io")
+             .status == HttpStatus::unauthorized);
+
+   // The local connection needs no cookie and no Origin, as before
+   CHECK(f.send("POST", "/admin_accounts", R"({"account":"alice","admin":false})").status ==
+         HttpStatus::ok);
+
+   // Signing out forgets the session
+   CHECK(f.send("POST", "/admin-login/out", "", {cookie(session)}).status ==
+         HttpStatus::forbidden);
+   CHECK(f.state({cookie(session)}).signedIn);
+   {
+      auto reply = f.post("/admin-login/out", "", {cookie(session)});
+      CHECK(reply.status == HttpStatus::noContent);
+      bool cleared = false;
+      for (const auto& header : reply.headers)
+         if (header.matches("set-cookie") && header.value.starts_with("__Host-ADMIN=;") &&
+             header.value.find("Max-Age=0") != std::string::npos)
+            cleared = true;
+      CHECK(cleared);
+   }
+   CHECK(!f.state({cookie(session)}).signedIn);
+   CHECK(f.send("GET", "/config", "", {remote, cookie(session)}).status ==
+         HttpStatus::unauthorized);
+}
+
+TEST_CASE("x-admin login: signing in with the passkey")
+{
+   Fixture f;
+   CHECK(f.post("/admin-login/begin", "{}").status == HttpStatus::conflict);
+   f.start(password);
+   REQUIRE(f.enroll().status == HttpStatus::ok);
+   auto auth = authData(adminHost, 0x05);
+
+   auto refused = [&](const HttpReply& reply)
+   {
+      INFO(text(reply));
+      CHECK(reply.status == HttpStatus::forbidden);
+      CHECK(cookieOf(reply).empty());
+   };
+   auto get = [](const std::string& c, const std::string& origin = ownOrigin)
+   { return clientData("webauthn.get", c, origin); };
+
+   {
+      auto begin = as<SignInChallenge>(f.post("/admin-login/begin", "{}"));
+      CHECK(begin.challenge.size() == 43);
+      CHECK(begin.rpId == adminHost);
+      CHECK(begin.credentialIds == std::vector{b64("credential-one")});
+      CHECK(begin.timeout == 120000);
+   }
+   CHECK(f.send("POST", "/admin-login/begin", "{}").status == HttpStatus::forbidden);
+   CHECK(f.send("POST", "/admin-login/finish", "{}").status == HttpStatus::forbidden);
+
+   {
+      // Another key
+      Passkey other;
+      auto    c = f.signInChallenge();
+      refused(f.signInFinish(c, get(c), auth, other.sign(auth, get(c))));
+   }
+   {
+      // clientDataJSON changed after it was signed
+      auto c      = f.signInChallenge();
+      auto signed_ = get(c);
+      auto sent    = std::format(
+          R"({{"type":"webauthn.get","challenge":"{}","origin":"{}","crossOrigin":false,"x":1}})", c,
+          ownOrigin);
+      refused(f.signInFinish(c, sent, auth, f.passkey.sign(auth, signed_)));
+   }
+   {
+      // authenticatorData changed after it was signed
+      auto c       = f.signInChallenge();
+      auto changed = auth;
+      changed.back() = 1;
+      refused(f.signInFinish(c, get(c), changed, f.passkey.sign(auth, get(c))));
+   }
+   {
+      // Signed for another origin, by a page that got the user to use the passkey
+      auto c      = f.signInChallenge();
+      auto client = get(c, "https://evil.psibase.io");
+      refused(f.signInFinish(c, client, auth, f.passkey.sign(auth, client)));
+   }
+   {
+      // Signed inside another site's page
+      auto c      = f.signInChallenge();
+      auto client = std::format(
+          R"({{"type":"webauthn.get","challenge":"{}","origin":"{}","crossOrigin":true}})", c,
+          ownOrigin);
+      refused(f.signInFinish(c, client, auth, f.passkey.sign(auth, client)));
+   }
+   {
+      // The enrolment ceremony's type
+      auto c      = f.signInChallenge();
+      auto client = clientData("webauthn.create", c, ownOrigin);
+      refused(f.signInFinish(c, client, auth, f.passkey.sign(auth, client)));
+   }
+   {
+      // Another challenge than the one named
+      auto c      = f.signInChallenge();
+      auto other  = f.signInChallenge();
+      auto client = get(other);
+      refused(f.signInFinish(c, client, auth, f.passkey.sign(auth, client)));
+   }
+   {
+      // For another host
+      auto c     = f.signInChallenge();
+      auto wrong = authData("psibase.io", 0x05);
+      refused(f.signInFinish(c, get(c), wrong, f.passkey.sign(wrong, get(c))));
+   }
+   {
+      // Present and not verified; verified and not present
+      for (unsigned char flags : {0x01, 0x04, 0x00})
+      {
+         auto c     = f.signInChallenge();
+         auto wrong = authData(adminHost, flags);
+         refused(f.signInFinish(c, get(c), wrong, f.passkey.sign(wrong, get(c))));
+      }
+   }
+   {
+      // Not the enrolled credential
+      auto c = f.signInChallenge();
+      refused(f.signInFinish(c, get(c), auth, f.passkey.sign(auth, get(c)), "credential-two"));
+   }
+   {
+      // Signatures that are not the one DER encoding
+      auto good = f.passkey.sign(auth, get("x"));
+      for (auto bad : {good + std::string(1, '\0'),             // bytes after it
+                       good.substr(0, good.size() - 1),         // cut short
+                       std::string("\x30\x06\x02\x01\x00\x02\x01\x01", 8),  // r = 0
+                       std::string("\x30\x08\x02\x02\x00\x01\x02\x02\x00\x01", 10),  // padded
+                       std::string("\x30\x06\x02\x01\x81\x02\x01\x01", 8),  // negative
+                       std::string(64, '\x01'),                 // r || s, not DER
+                       std::string()})
+      {
+         auto c = f.signInChallenge();
+         refused(f.signInFinish(c, get(c), auth, bad));
+      }
+      // Too long to be looked at
+      auto c = f.signInChallenge();
+      refused(f.signInFinish(c, get(c), auth, std::string(81, '\x30')));
+   }
+   {
+      // Expired
+      auto c     = f.signInChallenge();
+      auto table = XAdmin{}.open<AdminChallengeTable>();
+      auto row   = table.get(c);
+      REQUIRE(row.has_value());
+      CHECK(row->purpose == AdminChallengeRow::signIn);
+      row->expires = 1;
+      table.put(*row);
+      refused(f.signInFinish(c, get(c), auth, f.passkey.sign(auth, get(c))));
+   }
+   {
+      // Not a body
+      refused(f.post("/admin-login/finish", "{}"));
+      refused(f.post("/admin-login/finish", std::string(20000, ' ')));
+   }
+
+   // The real thing, and then the same message again
+   {
+      auto c         = f.signInChallenge();
+      auto signature = f.passkey.sign(auth, get(c));
+      auto reply     = f.signInFinish(c, get(c), auth, signature);
+      INFO(text(reply));
+      REQUIRE(reply.status == HttpStatus::ok);
+      auto session = cookieOf(reply);
+      CHECK(session.size() == 43);
+      CHECK(f.state({cookie(session)}).signedIn);
+      CHECK(f.send("GET", "/config", "", {remote, cookie(session)}).status == HttpStatus::ok);
+      refused(f.signInFinish(c, get(c), auth, signature));
+   }
+   // A failed try uses the challenge up too
+   {
+      auto c = f.signInChallenge();
+      refused(f.signInFinish(c, get(c), auth, std::string(8, '\x30')));
+      refused(f.signInFinish(c, get(c), auth, f.passkey.sign(auth, get(c))));
+   }
+   // An authenticator need not give the low-S form
+   {
+      auto c     = f.signInChallenge();
+      auto reply = f.signInFinish(c, get(c), auth, f.passkey.signHighS(auth, get(c)));
+      INFO(text(reply));
+      CHECK(reply.status == HttpStatus::ok);
+   }
+
+   // At most 16 challenges are outstanding: the oldest gives way
+   {
+      auto first = f.signInChallenge();
+      for (int i = 0; i < 20; ++i)
+         f.signInChallenge();
+      CHECK(challengeCount() == 16);
+      refused(f.signInFinish(first, get(first), auth, f.passkey.sign(auth, get(first))));
+   }
+   // At most 16 sessions: the oldest gives way
+   {
+      auto oldest = cookieOf(f.signIn());
+      REQUIRE(oldest.size() == 43);
+      CHECK(f.state({cookie(oldest)}).signedIn);
+      std::string newest;
+      for (int i = 0; i < 16; ++i)
+         newest = cookieOf(f.signIn());
+      CHECK(!f.state({cookie(oldest)}).signedIn);
+      CHECK(f.state({cookie(newest)}).signedIn);
+      std::size_t sessions = 0;
+      for (auto row : XAdmin{}.open<AdminSessionTable>().getIndex<0>())
+         ++sessions;
+      CHECK(sessions == 16);
+   }
+}
+
+TEST_CASE("x-admin login: only the reset argument displaces the passkey")
+{
+   Fixture f;
+   f.start(password);
+   auto session = cookieOf(f.enroll());
+   REQUIRE(session.size() == 43);
+   f.signInChallenge();
+
+   // A start without it changes nothing
+   f.start(password);
+   CHECK(f.state({cookie(session)}).signedIn);
+   CHECK(f.state().enrolled);
+   // ... but the challenges of the last run are gone
+   CHECK(challengeCount() == 0);
+
+   // With it: no passkey, no session, and the same password arms again
+   f.start(password, true);
+   {
+      auto state = f.state({cookie(session)});
+      CHECK(!state.enrolled);
+      CHECK(!state.signedIn);
+      CHECK(state.armed);
+   }
+   CHECK(f.send("GET", "/config", "", {remote, cookie(session)}).status ==
+         HttpStatus::unauthorized);
+   CHECK(f.post("/admin-login/begin", "{}").status == HttpStatus::conflict);
+
+   // Another passkey can be enrolled, and the first no longer signs in
+   Passkey first = f.passkey;
+   f.passkey     = Passkey{};
+   REQUIRE(f.enroll().status == HttpStatus::ok);
+   {
+      auto c      = f.signInChallenge();
+      auto client = clientData("webauthn.get", c, ownOrigin);
+      auto auth   = authData(adminHost, 0x05);
+      CHECK(f.signInFinish(c, client, auth, first.sign(auth, client)).status ==
+            HttpStatus::forbidden);
+   }
+   CHECK(f.signIn().status == HttpStatus::ok);
+
+   // With the argument and no password: nothing is enrolled and nobody can enrol
+   f.start("", true);
+   CHECK(!f.state().enrolled);
+   CHECK(!f.state().armed);
+   CHECK(f.enrollBegin().status == HttpStatus::conflict);
+}
+
+TEST_CASE("x-admin login: on a node with a chain")
+{
+   DefaultTestChain t;
+   auto             get = [&](std::vector<HttpHeader> headers)
+   {
+      return as<State>(t.http(HttpRequest{.host    = adminHost,
+                                          .method  = "GET",
+                                          .target  = "/admin-login/state",
+                                          .headers = std::move(headers)}));
+   };
+   CHECK(get({}).authorized);
+   auto state = get({remote});
+   CHECK(!state.authorized);
+   CHECK(!state.enrolled);
+   CHECK(!state.armed);
+   CHECK(state.rootHost == "psibase.io");
+}

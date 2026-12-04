@@ -1,0 +1,942 @@
+#include "AdminLogin.hpp"
+
+#include <botan/internal/pcurves.h>
+#include <botan/internal/pcurves_instance.h>
+#include <psibase/HttpHeaders.hpp>
+#include <psibase/api.hpp>
+#include <psibase/base64.hpp>
+#include <psibase/crypto.hpp>
+#include <psibase/nativeTables.hpp>
+#include <psibase/verifier.hpp>
+#include <psio/json.hpp>
+#include <services/local/XAdmin.hpp>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <vector>
+
+// The direct admin of a node (gofractally/psibase#2395).
+//
+// Enrolment is armed by a one-time password in the environment variable
+// PSIBASE_ADMIN_ENROLL_PASSWORD. The first visitor who gives it enrols a
+// passkey for the admin host; the password is then spent. After that a
+// sign-in with the passkey gives a cookie session, `__Host-ADMIN`, for the
+// admin host only. A saved passkey is displaced only by starting the node
+// with --admin-reset-passkey.
+//
+// Nothing here calls another service: the admin page is what boots a chain,
+// so this has to work when there is none. The P-256 check is the code of
+// verify-r1 (packages/system/VerifyR1/src/VerifyR1.cpp), linked in.
+//
+// What is kept: the passkey's id and public key, the SHA-256 of each
+// session cookie, the SHA-256 of the spent password. Neither the password
+// nor a cookie's value is stored or written to the log.
+
+using namespace psibase;
+
+namespace LocalService::AdminLogin
+{
+   namespace
+   {
+      constexpr std::string_view passwordVariable = "PSIBASE_ADMIN_ENROLL_PASSWORD";
+      constexpr std::string_view cookieName       = "__Host-ADMIN";
+
+      constexpr std::size_t   minPassword       = 16;
+      constexpr std::size_t   maxPassword       = 256;
+      constexpr std::uint32_t maxWrongTries     = 5;
+      constexpr std::size_t   maxChallenges     = 16;
+      constexpr std::size_t   maxSessions       = 16;
+      constexpr std::size_t   maxCredentialId   = 1023;
+      constexpr std::size_t   maxClientData     = 4096;
+      constexpr std::size_t   maxAuthData       = 1024;
+      constexpr std::size_t   maxSignature      = 80;
+      constexpr std::size_t   maxPasswordBody   = 1024;
+      // The limits above in base64url, and the JSON around them
+      constexpr std::size_t   maxFinishBody     = 10240;
+      constexpr std::int64_t  second            = 1'000'000;
+      constexpr std::int64_t  enrollChallengeUs = 300 * second;
+      constexpr std::int64_t  signInChallengeUs = 120 * second;
+      constexpr std::uint32_t sessionSeconds    = 43200;
+      // Authenticator data flags
+      constexpr std::uint8_t userPresent  = 0x01;
+      constexpr std::uint8_t userVerified = 0x04;
+      // COSE ES256: ECDSA on P-256 with SHA-256
+      constexpr std::int32_t es256 = -7;
+
+      using Bytes = std::span<const std::uint8_t>;
+
+      Bytes bytesOf(std::string_view s)
+      {
+         return {reinterpret_cast<const std::uint8_t*>(s.data()), s.size()};
+      }
+      Bytes bytesOf(const std::vector<char>& s)
+      {
+         return {reinterpret_cast<const std::uint8_t*>(s.data()), s.size()};
+      }
+
+      std::int64_t nowUs()
+      {
+         return std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::system_clock::now().time_since_epoch())
+             .count();
+      }
+
+      std::string hexOf(const Checksum256& hash)
+      {
+         static const char digits[] = "0123456789abcdef";
+         std::string       result;
+         result.reserve(hash.size() * 2);
+         for (unsigned char b : hash)
+         {
+            result += digits[b >> 4];
+            result += digits[b & 15];
+         }
+         return result;
+      }
+
+      Checksum256 hashOf(std::string_view s)
+      {
+         return sha256(s.data(), s.size());
+      }
+
+      // Takes the same time whatever the two values are
+      bool sameHash(const Checksum256& a, const Checksum256& b)
+      {
+         unsigned char diff = 0;
+         for (std::size_t i = 0; i < a.size(); ++i)
+            diff |= static_cast<unsigned char>(a[i] ^ b[i]);
+         return diff == 0;
+      }
+
+      std::string randomBase64Url()
+      {
+         char bytes[32];
+         raw::getRandom(bytes, sizeof(bytes));
+         return toBase64Url(std::string_view{bytes, sizeof(bytes)});
+      }
+
+      std::optional<std::string> getEnv(std::string_view name)
+      {
+         auto env = Native::session(KvMode::read).open<EnvTable>().get(std::string(name));
+         if (env)
+            return std::move(env->value);
+         return {};
+      }
+
+      // ------------------------------------------------------------ host
+
+      // The node's root host if `host` is the admin host of it: x-admin.<root>
+      std::optional<std::string> adminRootHost(std::string_view host)
+      {
+         std::string prefix = XAdmin::service.str() + ".";
+         if (!host.starts_with(prefix))
+            return {};
+         auto rest    = host.substr(prefix.size());
+         auto options = XAdmin{}.open<AdminOptionsTable>().get({});
+         if (options)
+            for (const auto& name : options->hosts)
+               if (name == rest)
+                  return name;
+         return {};
+      }
+
+      // Whether `origin` is the origin of the host the request was sent to:
+      // https, or http when the host is a localhost name, with the port the
+      // request came on. The rule of common-api's fromOwnHost.
+      bool isOwnOrigin(const HttpRequest& req, std::string_view origin)
+      {
+         std::string host = req.host + std::string{hostHeaderPortSuffix(req)};
+         if (origin.starts_with("https://"))
+            return origin.substr(8) == host;
+         if (origin.starts_with("http://") && origin.substr(7) == host)
+            return req.host == "localhost" || req.host.ends_with(".localhost");
+         return false;
+      }
+
+      bool fromOwnOrigin(const HttpRequest& req)
+      {
+         auto origin = req.getHeader("origin");
+         return origin && isOwnOrigin(req, *origin);
+      }
+
+      // The value of one cookie of the request, if it has it exactly once
+      std::optional<std::string> cookieValue(const HttpRequest& req, std::string_view name)
+      {
+         std::optional<std::string> found;
+         for (const auto& header : req.headers)
+         {
+            if (!header.matches("cookie"))
+               continue;
+            std::string_view rest{header.value};
+            while (!rest.empty())
+            {
+               auto item = rest.substr(0, rest.find(';'));
+               rest.remove_prefix(std::min(rest.size(), item.size() + 1));
+               while (!item.empty() && item.front() == ' ')
+                  item.remove_prefix(1);
+               auto eq = item.find('=');
+               if (eq != std::string_view::npos && item.substr(0, eq) == name)
+               {
+                  if (found)
+                     return std::nullopt;
+                  found = std::string{item.substr(eq + 1)};
+               }
+            }
+         }
+         return found;
+      }
+
+      HttpHeader sessionCookie(std::string_view value, std::uint32_t maxAge)
+      {
+         std::string cookie{cookieName};
+         cookie += '=';
+         cookie += value;
+         cookie += "; Path=/; SameSite=Strict; Secure; Max-Age=" + std::to_string(maxAge);
+         cookie += "; HttpOnly";
+         return HttpHeader{"Set-Cookie", std::move(cookie)};
+      }
+
+      // --------------------------------------------------------- replies
+
+      struct ErrorBody
+      {
+         std::string error;
+         PSIO_REFLECT(ErrorBody, error)
+      };
+
+      // Replies are never kept and carry no CORS headers: a page of another
+      // origin cannot read them.
+      template <typename T>
+      HttpReply json(HttpStatus status, const T& value, std::vector<HttpHeader> headers = {})
+      {
+         headers.push_back({"Cache-Control", "no-store"});
+         HttpReply reply{.status      = status,
+                         .contentType = "application/json",
+                         .headers     = std::move(headers)};
+         psio::to_ijson(value, reply.body);
+         return reply;
+      }
+
+      HttpReply fail(HttpStatus status, std::string_view message)
+      {
+         return json(status, ErrorBody{std::string{message}});
+      }
+
+      template <typename T>
+      bool parse(const std::vector<char>& body, T& out)
+      {
+         return psio::decode_json_checked(psio::ijson{},
+                                          std::span<const char>{body.data(), body.size()}, out)
+             .ok();
+      }
+
+      // ------------------------------------------------------- P-256
+
+      using Curve = Botan::PCurve::PrimeOrderCurve;
+
+      const Curve* curve = nullptr;
+
+      // Botan computes the curve's tables when it is first asked for; that
+      // costs several verifications and happens once in a request that
+      // enrols or signs in, never in one that only carries a session.
+      const Curve& getCurve()
+      {
+         if (!curve)
+            curve = (new std::shared_ptr<const Curve>(Botan::PCurve::PCurveInstance::secp256r1()))
+                        ->get();
+         return *curve;
+      }
+
+      // The point of a passkey's public key: nothing unless `spki` is
+      // exactly the DER SubjectPublicKeyInfo of a P-256 key (the fixed
+      // encoding verify-r1 accepts, psibase/verifier.hpp) holding an
+      // uncompressed point (04 || X || Y, which is what a browser gives)
+      // that is on the curve.
+      std::optional<Curve::AffinePoint> publicKeyPoint(Bytes spki)
+      {
+         auto encoded = verifier::ecPoint(spki, KeyType::secp256r1);
+         if (encoded.size() != 65 || encoded[0] != 0x04)
+            return {};
+         return getCurve().deserialize_point_uncompressed(encoded);
+      }
+
+      // A DER ECDSA-Sig-Value, SEQUENCE { INTEGER r, INTEGER s }, as
+      // r || s with each number in 32 bytes. Only the one DER encoding of
+      // two positive numbers below 2^256 is accepted: definite short
+      // lengths, no leading zero that is not needed, nothing after the
+      // sequence.
+      bool parseSignature(Bytes der, std::array<std::uint8_t, 64>& out)
+      {
+         if (der.size() < 8 || der.size() > 72)
+            return false;
+         if (der[0] != 0x30 || der[1] != der.size() - 2)
+            return false;
+         std::size_t pos = 2;
+         out.fill(0);
+         for (std::size_t n = 0; n < 2; ++n)
+         {
+            if (der.size() - pos < 2 || der[pos] != 0x02)
+               return false;
+            std::size_t len = der[pos + 1];
+            pos += 2;
+            if (len == 0 || len > 33 || der.size() - pos < len)
+               return false;
+            auto number = der.subspan(pos, len);
+            pos += len;
+            // Negative
+            if (number[0] & 0x80)
+               return false;
+            if (number[0] == 0 && len > 1)
+            {
+               // A leading zero is there only to keep the number positive
+               if (!(number[1] & 0x80))
+                  return false;
+               number = number.subspan(1);
+            }
+            if (number.size() > 32)
+               return false;
+            std::copy(number.begin(), number.end(),
+                      out.begin() + 32 * n + (32 - number.size()));
+         }
+         return pos == der.size();
+      }
+
+      // ECDSA verification of r || s over a 32-byte digest: the steps of
+      // verify-r1's `verify`, which says how they correspond to Botan's own
+      // ECDSA verification. Unlike a transaction's signature, a passkey's
+      // is not required to be in the low-S form (WebAuthn does not).
+      bool verify(const Curve::AffinePoint& q, Bytes hash, std::span<const std::uint8_t, 64> signature)
+      {
+         const Curve& c = getCurve();
+         // Each is nothing unless it is in [1, n-1].
+         auto r = c.deserialize_scalar(signature.first(32));
+         auto s = c.deserialize_scalar(signature.last(32));
+         if (!r || !s)
+            return false;
+         auto m = c.scalar_from_wide_bytes(hash);
+         if (!m)
+            return false;
+         // Nothing here is secret, so the variable-time functions are used.
+         auto w     = c.scalar_invert_vartime(*s);
+         auto u1    = c.scalar_mul(*m, w);
+         auto u2    = c.scalar_mul(*r, w);
+         auto table = c.mul2_setup_g(q);
+         return c.mul2_vartime_x_mod_order_eq(*table, *r, u1, u2);
+      }
+
+      // ----------------------------------------------------- enrolment
+
+      enum class Arming
+      {
+         armed,
+         unset,
+         tooShort,
+         tooLong,
+         spent,
+         enrolled,
+         triesUsed,
+      };
+
+      struct Enrolment
+      {
+         Arming      state    = Arming::unset;
+         bool        enrolled = false;
+         // Of the password in the environment, when one of usable length is set
+         Checksum256 passwordHash{};
+      };
+
+      Enrolment enrolment()
+      {
+         Enrolment result;
+         auto      service = XAdmin{};
+         result.enrolled   = service.open<AdminPasskeyTable>().get({}).has_value();
+         auto password     = getEnv(passwordVariable);
+         if (!password || password->empty())
+            result.state = Arming::unset;
+         else if (password->size() < minPassword)
+            result.state = Arming::tooShort;
+         else if (password->size() > maxPassword)
+            result.state = Arming::tooLong;
+         else
+         {
+            result.passwordHash = hashOf(*password);
+            auto spent          = service.open<AdminEnrollSpentTable>().get({});
+            auto tries          = service.open<AdminEnrollTriesTable>().get({});
+            if (spent && spent->passwordHash == hexOf(result.passwordHash))
+               result.state = Arming::spent;
+            else if (tries && tries->wrong >= maxWrongTries)
+               result.state = Arming::triesUsed;
+            else
+               result.state = Arming::armed;
+         }
+         if (result.enrolled)
+            result.state = Arming::enrolled;
+         return result;
+      }
+
+      // ---------------------------------------------------- challenges
+
+      // Call in a subjective transaction. Expired challenges go; if as
+      // many as may be outstanding remain, the oldest go too.
+      void putChallenge(AdminChallengeTable& table, const AdminChallengeRow& row, std::int64_t now)
+      {
+         std::vector<AdminChallengeRow> rows;
+         for (auto existing : table.getIndex<0>())
+            rows.push_back(std::move(existing));
+         std::ranges::sort(rows, {}, &AdminChallengeRow::issued);
+         std::size_t live = 0;
+         for (const auto& existing : rows)
+            if (existing.expires > now)
+               ++live;
+         for (const auto& existing : rows)
+         {
+            if (existing.expires <= now)
+               table.remove(existing);
+            else if (live >= maxChallenges)
+            {
+               table.remove(existing);
+               --live;
+            }
+         }
+         table.put(row);
+      }
+
+      std::string issueChallenge(std::uint8_t purpose, std::int64_t lifetime)
+      {
+         auto              now = nowUs();
+         AdminChallengeRow row{.challenge = randomBase64Url(),
+                               .purpose   = purpose,
+                               .expires   = now + lifetime,
+                               .issued    = now};
+         auto              table = XAdmin{}.open<AdminChallengeTable>();
+         PSIBASE_SUBJECTIVE_TX
+         {
+            putChallenge(table, row, now);
+         }
+         return row.challenge;
+      }
+
+      // True if the challenge was issued for this purpose and has not
+      // expired. Either way it is gone afterwards: a challenge is used once.
+      bool takeChallenge(std::string_view challenge, std::uint8_t purpose)
+      {
+         if (challenge.empty() || challenge.size() > 64)
+            return false;
+         bool result = false;
+         auto now    = nowUs();
+         auto table  = XAdmin{}.open<AdminChallengeTable>();
+         PSIBASE_SUBJECTIVE_TX
+         {
+            auto row = table.get(std::string(challenge));
+            result   = row && row->purpose == purpose && row->expires > now;
+            if (row)
+               table.remove(*row);
+         }
+         return result;
+      }
+
+      // ------------------------------------------------------ sessions
+
+      std::string sessionId(std::string_view cookie)
+      {
+         return hexOf(hashOf(cookie));
+      }
+
+      // Call in a subjective transaction. Expired sessions go; if as many
+      // as may exist remain, the oldest go too.
+      void putSession(AdminSessionTable& table, const AdminSessionRow& row, std::int64_t now)
+      {
+         std::vector<AdminSessionRow> rows;
+         for (auto existing : table.getIndex<0>())
+            rows.push_back(std::move(existing));
+         std::ranges::sort(rows, {}, &AdminSessionRow::created);
+         std::size_t live = 0;
+         for (const auto& existing : rows)
+            if (existing.expires > now)
+               ++live;
+         for (const auto& existing : rows)
+         {
+            if (existing.expires <= now)
+               table.remove(existing);
+            else if (live >= maxSessions)
+            {
+               table.remove(existing);
+               --live;
+            }
+         }
+         table.put(row);
+      }
+
+      AdminSessionRow newSession(std::string_view cookie, std::int64_t now)
+      {
+         return {.id      = sessionId(cookie),
+                 .expires = now + static_cast<std::int64_t>(sessionSeconds) * second,
+                 .created = now};
+      }
+
+      bool hasSession(const HttpRequest& req)
+      {
+         auto cookie = cookieValue(req, cookieName);
+         // 32 bytes in base64url
+         if (!cookie || cookie->size() != 43)
+            return false;
+         auto row = XAdmin{}.open<AdminSessionTable>().get(sessionId(*cookie));
+         return row && row->expires > nowUs();
+      }
+
+      // ------------------------------------------------- the assertion
+
+      // What a browser writes in clientDataJSON; other members are skipped
+      struct ClientData
+      {
+         std::string         type;
+         std::string         challenge;
+         std::string         origin;
+         std::optional<bool> crossOrigin;
+         PSIO_REFLECT(ClientData, type, challenge, origin, crossOrigin)
+      };
+
+      // The checks that enrolment and sign-in share. `clientData` and
+      // `authData` are the decoded bytes. Returns what is wrong, or nothing.
+      std::optional<std::string_view> checkCeremony(const HttpRequest& req,
+                                                    std::string_view   type,
+                                                    std::string_view   challenge,
+                                                    std::string_view   clientData,
+                                                    std::string_view   authData)
+      {
+         ClientData client;
+         if (!psio::decode_json_checked(psio::ijson{},
+                                        std::span<const char>{clientData.data(), clientData.size()},
+                                        client)
+                  .ok())
+            return "clientDataJSON is not what a browser writes";
+         if (client.type != type)
+            return "Wrong ceremony type";
+         if (client.challenge != challenge)
+            return "The challenge is not the one that was signed";
+         if (!isOwnOrigin(req, client.origin))
+            return "The passkey was used on another origin";
+         if (client.crossOrigin.value_or(false))
+            return "The passkey was used inside another site's page";
+         auto data = bytesOf(authData);
+         if (data.size() < 37)
+            return "authenticatorData is too short";
+         // The relying party is the admin host, without port
+         auto rpIdHash = hashOf(req.host);
+         if (!std::equal(rpIdHash.begin(), rpIdHash.end(), data.begin()))
+            return "The passkey is for another host";
+         if ((data[32] & (userPresent | userVerified)) != (userPresent | userVerified))
+            return "The user was not verified";
+         return {};
+      }
+
+      std::optional<std::string> decode(std::string_view text, std::size_t maxBytes)
+      {
+         // 4 characters for every 3 bytes
+         if (text.size() > (maxBytes * 4 + 2) / 3)
+            return {};
+         auto result = tryFromBase64Url(text);
+         if (result && result->size() > maxBytes)
+            return {};
+         return result;
+      }
+
+      // ---------------------------------------------------- the routes
+
+      struct StateReply
+      {
+         bool        enrolled   = false;
+         bool        armed      = false;
+         bool        signedIn   = false;
+         bool        authorized = false;
+         std::string rpId;
+         std::string rootHost;
+         PSIO_REFLECT(StateReply, enrolled, armed, signedIn, authorized, rpId, rootHost)
+      };
+
+      struct SignedInReply
+      {
+         bool signedIn = true;
+         PSIO_REFLECT(SignedInReply, signedIn)
+      };
+
+      struct PasswordRequest
+      {
+         std::string password;
+         PSIO_REFLECT(PasswordRequest, password)
+      };
+
+      struct UserEntity
+      {
+         std::string id;
+         std::string name;
+         PSIO_REFLECT(UserEntity, id, name)
+      };
+
+      struct CredentialParam
+      {
+         std::string  type;
+         std::int32_t alg = 0;
+         PSIO_REFLECT(CredentialParam, type, alg)
+      };
+
+      struct EnrollBeginReply
+      {
+         std::string                  challenge;
+         std::string                  rpId;
+         std::string                  rpName;
+         UserEntity                   user;
+         std::vector<CredentialParam> pubKeyCredParams;
+         std::uint32_t                timeout = 0;
+         PSIO_REFLECT(EnrollBeginReply, challenge, rpId, rpName, user, pubKeyCredParams, timeout)
+      };
+
+      struct EnrollFinishRequest
+      {
+         std::string  challenge;
+         std::string  credentialId;
+         std::string  clientDataJSON;
+         std::string  authenticatorData;
+         std::string  publicKey;
+         std::int32_t algorithm = 0;
+         PSIO_REFLECT(EnrollFinishRequest,
+                      challenge,
+                      credentialId,
+                      clientDataJSON,
+                      authenticatorData,
+                      publicKey,
+                      algorithm)
+      };
+
+      struct BeginReply
+      {
+         std::string              challenge;
+         std::string              rpId;
+         std::vector<std::string> credentialIds;
+         std::uint32_t            timeout = 0;
+         PSIO_REFLECT(BeginReply, challenge, rpId, credentialIds, timeout)
+      };
+
+      struct FinishRequest
+      {
+         std::string challenge;
+         std::string credentialId;
+         std::string clientDataJSON;
+         std::string authenticatorData;
+         std::string signature;
+         PSIO_REFLECT(FinishRequest,
+                      challenge,
+                      credentialId,
+                      clientDataJSON,
+                      authenticatorData,
+                      signature)
+      };
+
+      HttpReply state(const HttpRequest&           req,
+                      const std::string&           rootHost,
+                      const std::function<bool()>& authorized)
+      {
+         auto enrol = enrolment();
+         return json(HttpStatus::ok, StateReply{.enrolled   = enrol.enrolled,
+                                                .armed      = enrol.state == Arming::armed,
+                                                .signedIn   = hasSession(req),
+                                                .authorized = authorized(),
+                                                .rpId       = req.host,
+                                                .rootHost   = rootHost});
+      }
+
+      HttpReply enrollBegin(const HttpRequest& req, const std::string& rootHost)
+      {
+         PasswordRequest body;
+         if (req.body.size() > maxPasswordBody || !parse(req.body, body) ||
+             body.password.size() > maxPassword)
+            return fail(HttpStatus::badRequest, "Expected {\"password\": \"...\"}");
+         auto enrol = enrolment();
+         if (enrol.state == Arming::enrolled)
+            return fail(HttpStatus::conflict, "A passkey is already enrolled");
+         if (enrol.state != Arming::armed)
+            return fail(HttpStatus::conflict, "Enrolment is not armed");
+         if (!sameHash(hashOf(body.password), enrol.passwordHash))
+         {
+            auto table = XAdmin{}.open<AdminEnrollTriesTable>();
+            PSIBASE_SUBJECTIVE_TX
+            {
+               auto row = table.get({}).value_or(AdminEnrollTriesRow{});
+               if (row.wrong < maxWrongTries)
+                  ++row.wrong;
+               table.put(row);
+            }
+            return fail(HttpStatus::forbidden, "Wrong password");
+         }
+         return json(HttpStatus::ok,
+                     EnrollBeginReply{
+                         .challenge = issueChallenge(AdminChallengeRow::enroll, enrollChallengeUs),
+                         .rpId      = req.host,
+                         .rpName    = rootHost + " node admin",
+                         .user      = UserEntity{toBase64Url("admin"), "admin"},
+                         .pubKeyCredParams = std::vector<CredentialParam>{
+                             CredentialParam{"public-key", es256}},
+                         .timeout          = 300000});
+      }
+
+      HttpReply enrollFinish(const HttpRequest& req)
+      {
+         auto bad = [](std::string_view message) { return fail(HttpStatus::badRequest, message); };
+         EnrollFinishRequest body;
+         if (req.body.size() > maxFinishBody || !parse(req.body, body))
+            return bad("Not an enrolment");
+         if (!takeChallenge(body.challenge, AdminChallengeRow::enroll))
+            return bad("The challenge was not issued for enrolment, was used, or has expired");
+         if (body.algorithm != es256)
+            return bad("Only ES256 passkeys are accepted");
+         auto credentialId = decode(body.credentialId, maxCredentialId);
+         auto clientData   = decode(body.clientDataJSON, maxClientData);
+         auto authData     = decode(body.authenticatorData, maxAuthData);
+         auto publicKey    = decode(body.publicKey, 128);
+         if (!credentialId || credentialId->empty() || !clientData || !authData || !publicKey)
+            return bad("A field is not base64url or is too long");
+         if (auto wrong =
+                 checkCeremony(req, "webauthn.create", body.challenge, *clientData, *authData))
+            return bad(*wrong);
+         if (!publicKeyPoint(bytesOf(*publicKey)))
+            return bad("The public key is not a P-256 key");
+
+         auto enrol = enrolment();
+         if (enrol.state != Arming::armed)
+            return bad("Enrolment is not armed");
+
+         auto            now    = nowUs();
+         auto            cookie = randomBase64Url();
+         AdminPasskeyRow passkey{
+             .credentialId = std::vector<char>(credentialId->begin(), credentialId->end()),
+             .publicKey    = std::vector<char>(publicKey->begin(), publicKey->end()),
+             .created      = now};
+         bool            stored   = false;
+         auto            service  = XAdmin{};
+         auto            passkeys = service.open<AdminPasskeyTable>();
+         auto            spent    = service.open<AdminEnrollSpentTable>();
+         auto            sessions = service.open<AdminSessionTable>();
+         PSIBASE_SUBJECTIVE_TX
+         {
+            // Two enrolments at once: the first one stands
+            stored = !passkeys.get({}).has_value();
+            if (stored)
+            {
+               passkeys.put(passkey);
+               spent.put(AdminEnrollSpentRow{hexOf(enrol.passwordHash)});
+               putSession(sessions, newSession(cookie, now), now);
+            }
+         }
+         if (!stored)
+            return bad("A passkey is already enrolled");
+         return json(HttpStatus::ok, SignedInReply{}, {sessionCookie(cookie, sessionSeconds)});
+      }
+
+      HttpReply signInBegin(const HttpRequest& req)
+      {
+         auto passkey = XAdmin{}.open<AdminPasskeyTable>().get({});
+         if (!passkey)
+            return fail(HttpStatus::conflict, "No passkey is enrolled");
+         return json(
+             HttpStatus::ok,
+             BeginReply{.challenge = issueChallenge(AdminChallengeRow::signIn, signInChallengeUs),
+                        .rpId      = req.host,
+                        .credentialIds = std::vector<std::string>{toBase64Url(std::string_view{
+                            passkey->credentialId.data(), passkey->credentialId.size()})},
+                        .timeout       = 120000});
+      }
+
+      HttpReply signInFinish(const HttpRequest& req)
+      {
+         auto refuse = [](std::string_view message)
+         { return fail(HttpStatus::forbidden, message); };
+         FinishRequest body;
+         if (req.body.size() > maxFinishBody || !parse(req.body, body))
+            return refuse("Not a sign-in");
+         if (!takeChallenge(body.challenge, AdminChallengeRow::signIn))
+            return refuse("The challenge was not issued for sign-in, was used, or has expired");
+         auto credentialId = decode(body.credentialId, maxCredentialId);
+         auto clientData   = decode(body.clientDataJSON, maxClientData);
+         auto authData     = decode(body.authenticatorData, maxAuthData);
+         auto signature    = decode(body.signature, maxSignature);
+         if (!credentialId || !clientData || !authData || !signature)
+            return refuse("A field is not base64url or is too long");
+         if (auto wrong = checkCeremony(req, "webauthn.get", body.challenge, *clientData, *authData))
+            return refuse(*wrong);
+
+         auto service = XAdmin{};
+         auto passkey = service.open<AdminPasskeyTable>().get({});
+         if (!passkey)
+            return refuse("No passkey is enrolled");
+         if (!std::ranges::equal(*credentialId, passkey->credentialId))
+            return refuse("Not the enrolled passkey");
+         auto point = publicKeyPoint(bytesOf(passkey->publicKey));
+         if (!point)
+            return refuse("The enrolled key cannot be used");
+         std::array<std::uint8_t, 64> rs;
+         if (!parseSignature(bytesOf(*signature), rs))
+            return refuse("The signature is not a DER ECDSA signature");
+         // ES256 over authenticatorData || SHA-256(clientDataJSON)
+         auto        clientHash = hashOf(*clientData);
+         std::string message    = *authData;
+         message.append(reinterpret_cast<const char*>(clientHash.data()), clientHash.size());
+         auto digest = hashOf(message);
+         if (!verify(*point, Bytes{digest.data(), digest.size()}, rs))
+            return refuse("The signature does not verify");
+
+         auto now      = nowUs();
+         auto cookie   = randomBase64Url();
+         auto sessions = service.open<AdminSessionTable>();
+         PSIBASE_SUBJECTIVE_TX
+         {
+            putSession(sessions, newSession(cookie, now), now);
+         }
+         return json(HttpStatus::ok, SignedInReply{}, {sessionCookie(cookie, sessionSeconds)});
+      }
+
+      HttpReply signOut(const HttpRequest& req)
+      {
+         if (auto cookie = cookieValue(req, cookieName); cookie && cookie->size() == 43)
+         {
+            auto sessions = XAdmin{}.open<AdminSessionTable>();
+            auto id       = sessionId(*cookie);
+            PSIBASE_SUBJECTIVE_TX
+            {
+               if (auto row = sessions.get(id))
+                  sessions.remove(*row);
+            }
+         }
+         return HttpReply{.status  = HttpStatus::noContent,
+                          .headers = {sessionCookie("", 0), {"Cache-Control", "no-store"}}};
+      }
+   }  // namespace
+
+   std::optional<std::pair<LogMessage::Severity, std::string>> onStart(bool reset)
+   {
+      auto service = XAdmin{};
+      PSIBASE_SUBJECTIVE_TX
+      {
+         // A start is a start: the tries are counted and the challenges
+         // are good within one run of the node.
+         auto tries = service.open<AdminEnrollTriesTable>();
+         if (auto row = tries.get({}))
+            tries.remove(*row);
+         auto                           challenges = service.open<AdminChallengeTable>();
+         std::vector<AdminChallengeRow> issued;
+         for (auto row : challenges.getIndex<0>())
+            issued.push_back(std::move(row));
+         for (const auto& row : issued)
+            challenges.remove(row);
+         if (reset)
+         {
+            auto passkeys = service.open<AdminPasskeyTable>();
+            if (auto row = passkeys.get({}))
+               passkeys.remove(*row);
+            auto spent = service.open<AdminEnrollSpentTable>();
+            if (auto row = spent.get({}))
+               spent.remove(*row);
+            auto                         sessions = service.open<AdminSessionTable>();
+            std::vector<AdminSessionRow> signedIn;
+            for (auto row : sessions.getIndex<0>())
+               signedIn.push_back(std::move(row));
+            for (const auto& row : signedIn)
+               sessions.remove(row);
+         }
+      }
+
+      using Severity = LogMessage::Severity;
+      std::string message;
+      if (reset)
+         message = "The admin passkey and every admin session were forgotten (" +
+                   std::string{resetOption} + "). ";
+      auto        severity = Severity::notice;
+      std::string variable{passwordVariable};
+      switch (enrolment().state)
+      {
+         case Arming::armed:
+            message += "Admin passkey enrolment is armed: the one-time password in " + variable +
+                       " enrols a passkey on the admin page.";
+            break;
+         case Arming::unset:
+            if (!reset)
+               severity = Severity::info;
+            message += "Admin passkey enrolment is not armed: " + variable + " is not set.";
+            break;
+         case Arming::tooShort:
+            message += "Admin passkey enrolment is not armed: " + variable +
+                       " is shorter than 16 characters.";
+            break;
+         case Arming::tooLong:
+            message += "Admin passkey enrolment is not armed: " + variable +
+                       " is longer than 256 characters.";
+            break;
+         case Arming::spent:
+            message += "Admin passkey enrolment is not armed: the password in " + variable +
+                       " was used already.";
+            break;
+         case Arming::enrolled:
+            // Nothing to say unless a password was given and does nothing
+            if (!getEnv(passwordVariable))
+               return {};
+            message += "An admin passkey is enrolled: " + variable +
+                       " is ignored. Start the node once with " + std::string{resetOption} +
+                       " to enrol another.";
+            break;
+         case Arming::triesUsed:
+            break;
+      }
+      if (message.empty())
+         return {};
+      return std::pair{severity, std::move(message)};
+   }
+
+   bool authorizes(const HttpRequest& req)
+   {
+      // The cookie belongs to the admin host: it means nothing elsewhere
+      if (!adminRootHost(req.host) || !hasSession(req))
+         return false;
+      // A browser sends the cookie with requests that other sites of this
+      // network make (they are the same site to it). Such a request may
+      // read nothing, since no reply to it carries CORS headers, and it may
+      // change nothing: whatever is more than a plain read has to come
+      // from the admin host's own pages.
+      bool read = (req.method == "GET" || req.method == "HEAD") && !req.getHeader("upgrade");
+      return read || fromOwnOrigin(req);
+   }
+
+   std::optional<HttpReply> serve(const HttpRequest& req, const std::function<bool()>& authorized)
+   {
+      auto rootHost = adminRootHost(req.host);
+      if (!rootHost)
+         return {};
+      auto path = req.path();
+      if (path == "/admin-login/state")
+      {
+         if (req.method != "GET")
+            return HttpReply::methodNotAllowed(req);
+         return state(req, *rootHost, authorized);
+      }
+      bool known = path == "/admin-login/enroll/begin" || path == "/admin-login/enroll/finish" ||
+                   path == "/admin-login/begin" || path == "/admin-login/finish" ||
+                   path == "/admin-login/out";
+      if (!known)
+         return fail(HttpStatus::notFound, "No such route");
+      if (req.method != "POST")
+         return HttpReply::methodNotAllowed(req);
+      if (!fromOwnOrigin(req))
+         return fail(HttpStatus::forbidden, "Only the admin host's own pages");
+      if (path == "/admin-login/enroll/begin")
+         return enrollBegin(req, *rootHost);
+      if (path == "/admin-login/enroll/finish")
+         return enrollFinish(req);
+      if (path == "/admin-login/begin")
+         return signInBegin(req);
+      if (path == "/admin-login/finish")
+         return signInFinish(req);
+      return signOut(req);
+   }
+}  // namespace LocalService::AdminLogin

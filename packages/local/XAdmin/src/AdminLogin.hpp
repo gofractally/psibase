@@ -1,0 +1,37 @@
+#pragma once
+
+#include <psibase/Rpc.hpp>
+#include <psibase/nativeTables.hpp>
+
+#include <functional>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+
+// The direct admin of a node: one passkey, enrolled with a one-time
+// password, and the cookie session a sign-in with it gives
+// (gofractally/psibase#2395). Part of x-admin; it uses no other service, so
+// it works before a chain exists.
+namespace LocalService::AdminLogin
+{
+   /// The node option that forgets the passkey when the node starts
+   inline constexpr std::string_view resetOption = "--admin-reset-passkey";
+
+   /// Run when the node starts. With `reset`, forgets the enrolled passkey,
+   /// every session and the spent-password record. Always forgets the
+   /// wrong-try count and the outstanding challenges. Returns what to
+   /// write to the log, if anything. Neither the password nor anything
+   /// derived from it is in the message.
+   std::optional<std::pair<psibase::LogMessage::Severity, std::string>> onStart(bool reset);
+
+   /// True if the request carries a valid `__Host-ADMIN` session for the
+   /// admin host and may act on it: a GET or HEAD that is not a protocol
+   /// upgrade, or any request whose Origin is the admin host's own origin.
+   bool authorizes(const psibase::HttpRequest& req);
+
+   /// The routes under /admin-login/. `authorized` says whether the request
+   /// passes x-admin's admin check; it is asked only by the state route.
+   std::optional<psibase::HttpReply> serve(const psibase::HttpRequest&  req,
+                                           const std::function<bool()>& authorized);
+}  // namespace LocalService::AdminLogin

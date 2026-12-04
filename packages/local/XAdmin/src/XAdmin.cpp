@@ -12,6 +12,8 @@
 #include <services/system/HttpServer.hpp>
 #include <services/system/RTransact.hpp>
 
+#include "AdminLogin.hpp"
+
 using namespace psibase;
 using namespace LocalService;
 using namespace SystemService;
@@ -639,8 +641,12 @@ namespace LocalService
       check(getSender() == XHttp::service, "Wrong sender");
       bool                       isBooted = chainIsBooted();
       std::optional<std::string> setupMessage;
+      // Forget the direct admin's passkey: only ever from the command line,
+      // so that it shows in how the node was started.
+      bool resetPasskey = false;
       PSIBASE_SUBJECTIVE_TX
       {
+         resetPasskey = false;
          HostConfigRow hostConfig = Native::session().open<HostConfigTable>().get({}).value();
          auto          json       = psio::from_ijson<PsinodeConfig>(hostConfig.config);
 
@@ -685,7 +691,8 @@ namespace LocalService
             {
                if (!parseOption("-o", "--host", iter, end, cli.hosts) &&
                    !parseOption("--peer", iter, end, cli.peers) &&
-                   !parseOption("--p2p", iter, end, adminOpts.p2p))
+                   !parseOption("--p2p", iter, end, adminOpts.p2p) &&
+                   !parseOption(AdminLogin::resetOption, iter, end, resetPasskey))
                {
                   abortMessage(std::format("Unknown option: {}", *iter));
                }
@@ -717,8 +724,13 @@ namespace LocalService
          }
          open<AdminOptionsTable>().put(adminOpts);
       }
+      auto loginMessage = AdminLogin::onStart(resetPasskey);
       to<XBasic>().startSession();
       recurse().to<XPeers>().onConfig();
+      if (loginMessage)
+      {
+         to<XHttp>().log(loginMessage->first, std::move(loginMessage->second));
+      }
       if (setupMessage)
       {
          to<XHttp>().log(LogMessage::Severity::notice, std::move(*setupMessage));
@@ -750,6 +762,10 @@ namespace LocalService
          return std::nullopt;
       if (authenticator.add(to<XBasic>().checkAuth(subrequest, socket)))
          return std::nullopt;
+      // Last, so that nothing above gives a different answer than before:
+      // the direct admin's session (see AdminLogin.cpp for its rule).
+      if (AdminLogin::authorizes(req))
+         return std::nullopt;
 
       return std::move(authenticator).getError();
    }
@@ -779,6 +795,11 @@ namespace LocalService
             return reply;
 
          return {};
+      }
+      else if (target.starts_with("/admin-login/"))
+      {
+         // Open to a visitor with no authority: this is how one is gained.
+         return AdminLogin::serve(req, [&] { return !checkAuth(req, socket).has_value(); });
       }
       else if (target == "/config")
       {
@@ -847,6 +868,14 @@ namespace LocalService
                HostConfigRow hostConfig = Native::session().open<HostConfigTable>().get({}).value();
                auto          opts       = psio::from_ijson<PsinodeConfig>(hostConfig.config);
                args.restart             = opts.serviceArgv();
+               // A restart from the admin page is not the operator asking
+               // again for the passkey to be forgotten.
+               std::erase_if(*args.restart,
+                             [](const std::string& arg)
+                             {
+                                return arg == AdminLogin::resetOption ||
+                                       arg.starts_with(std::string{AdminLogin::resetOption} + "=");
+                             });
             }
             PendingShutdownRow row{.args = psio::to_ijson(args)};
 

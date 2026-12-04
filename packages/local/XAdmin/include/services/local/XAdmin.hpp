@@ -28,6 +28,68 @@ namespace LocalService
    using AdminOptionsTable = psibase::Table<AdminOptionsRow, psibase::SingletonKey{}>;
    PSIO_REFLECT_TYPENAME(AdminOptionsTable)
 
+   // ---- The direct admin: one passkey, enrolled with a one-time password
+   // (gofractally/psibase#2395). Times are microseconds since 1970.
+
+   /// The enrolled passkey. At most one.
+   struct AdminPasskeyRow
+   {
+      /// The credential's id, as the browser gave it
+      std::vector<char> credentialId;
+      /// DER SubjectPublicKeyInfo of a P-256 key, uncompressed point
+      std::vector<char> publicKey;
+      std::int64_t      created = 0;
+      PSIO_REFLECT(AdminPasskeyRow, credentialId, publicKey, created)
+   };
+   using AdminPasskeyTable = psibase::Table<AdminPasskeyRow, psibase::SingletonKey{}>;
+   PSIO_REFLECT_TYPENAME(AdminPasskeyTable)
+
+   /// A signed-in browser. The cookie's value is not kept: `id` is the
+   /// SHA-256 of it, in hex.
+   struct AdminSessionRow
+   {
+      std::string  id;
+      std::int64_t expires = 0;
+      std::int64_t created = 0;
+      PSIO_REFLECT(AdminSessionRow, id, expires, created)
+   };
+   using AdminSessionTable = psibase::Table<AdminSessionRow, &AdminSessionRow::id>;
+   PSIO_REFLECT_TYPENAME(AdminSessionTable)
+
+   /// The SHA-256 (hex) of the enrolment password that was used: the same
+   /// value never arms enrolment again.
+   struct AdminEnrollSpentRow
+   {
+      std::string passwordHash;
+      PSIO_REFLECT(AdminEnrollSpentRow, passwordHash)
+   };
+   using AdminEnrollSpentTable = psibase::Table<AdminEnrollSpentRow, psibase::SingletonKey{}>;
+   PSIO_REFLECT_TYPENAME(AdminEnrollSpentTable)
+
+   /// Wrong enrolment passwords since the node started
+   struct AdminEnrollTriesRow
+   {
+      std::uint32_t wrong = 0;
+      PSIO_REFLECT(AdminEnrollTriesRow, wrong)
+   };
+   using AdminEnrollTriesTable = psibase::Table<AdminEnrollTriesRow, psibase::SingletonKey{}>;
+   PSIO_REFLECT_TYPENAME(AdminEnrollTriesTable)
+
+   /// A challenge that was issued and not yet used. `challenge` is 32 random
+   /// bytes in base64url.
+   struct AdminChallengeRow
+   {
+      static constexpr std::uint8_t enroll = 0;
+      static constexpr std::uint8_t signIn = 1;
+      std::string                   challenge;
+      std::uint8_t                  purpose = 0;
+      std::int64_t                  expires = 0;
+      std::int64_t                  issued  = 0;
+      PSIO_REFLECT(AdminChallengeRow, challenge, purpose, expires, issued)
+   };
+   using AdminChallengeTable = psibase::Table<AdminChallengeRow, &AdminChallengeRow::challenge>;
+   PSIO_REFLECT_TYPENAME(AdminChallengeTable)
+
    namespace Auth
    {
       struct Account
@@ -60,8 +122,14 @@ namespace LocalService
    struct XAdmin : psibase::Service
    {
       static constexpr auto service = psibase::AccountNumber{"x-admin"};
-      using Subjective = psibase::SubjectiveTables<AdminAccountTable, CodeRefCountTable>;
-      using Session    = psibase::SessionTables<AdminOptionsTable>;
+      using Subjective = psibase::SubjectiveTables<AdminAccountTable,
+                                                   CodeRefCountTable,
+                                                   AdminPasskeyTable,
+                                                   AdminSessionTable,
+                                                   AdminEnrollSpentTable>;
+      using Session    = psibase::SessionTables<AdminOptionsTable,
+                                                AdminEnrollTriesTable,
+                                                AdminChallengeTable>;
       /// Returns true if the account or the remote end of socket is a node admin
       bool isAdmin(std::optional<psibase::AccountNumber>          account,
                    std::optional<std::int32_t>                    socket,
