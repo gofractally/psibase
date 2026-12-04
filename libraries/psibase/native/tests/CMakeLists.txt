@@ -35,6 +35,16 @@ target_link_libraries(UsageMeterTests PRIVATE psibase Catch2::Catch2WithMain Thr
 add_test(NAME UsageMeterTests COMMAND UsageMeterTests)
 set_tests_properties(UsageMeterTests PROPERTIES TIMEOUT 60)
 
+# The health record, ring, range and frames (gofractally/psibase#2396) against
+# the example files both nodes read (doc/node-files/health-ring.md).
+add_executable(HealthTests HealthTests.cpp)
+target_compile_definitions(HealthTests PRIVATE
+    PSIBASE_HEALTH_VECTORS="${ROOT_SOURCE_DIR}/doc/node-files/vectors/health")
+target_link_directories(HealthTests PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(HealthTests PRIVATE psibase Catch2::Catch2WithMain Threads::Threads)
+add_test(NAME HealthTests COMMAND HealthTests)
+set_tests_properties(HealthTests PROPERTIES TIMEOUT 60)
+
 add_executable(UiEventsTests UiEventsTests.cpp)
 target_link_directories(UiEventsTests PRIVATE ${ICU_LIBRARY_DIR})
 target_link_libraries(UiEventsTests PRIVATE psibase Catch2::Catch2WithMain Threads::Threads)

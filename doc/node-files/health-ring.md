@@ -295,8 +295,11 @@ Notices:
   turned off, and after the backfill to one who connects while it is off.
   Records resume without a notice when it is turned on (the first has flag
   bit 7).
-* `write error: ` followed by the system's words for the failure: the
-  record could not be written to the ring. Sent once per distinct failure
+* `write error: ` followed by the system's words for the failure, in the
+  form `<the error's text> (os error <its number>)`, for example
+  `write error: No space left on device (os error 28)`: the record could
+  not be written to the ring. (The text is `strerror`'s; the form is what
+  the Rust node's error type prints, and the C++ node writes the same.) Sent once per distinct failure
   (not every second) and to one who connects while the failure lasts. The
   record is still sent as type 1.
 

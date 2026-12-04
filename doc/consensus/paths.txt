@@ -68,6 +68,8 @@ none libraries/psibase/native/src/EventIndexer.cpp
 none libraries/psibase/native/src/Mount.cpp
 none libraries/psibase/native/src/FileStore.cpp
 none libraries/psibase/native/src/UsageMeter.cpp
+none libraries/psibase/native/src/Health
+none libraries/psibase/native/include/psibase/Health
 none rust/node/psinode-native/src/usage.rs
 none rust/node/psinode-native/src/usage_meter.rs
 none rust/node/psinode-native/src/ui_events.rs
