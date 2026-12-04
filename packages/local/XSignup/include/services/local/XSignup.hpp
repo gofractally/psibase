@@ -95,8 +95,9 @@ namespace LocalService
       /// partner.
       std::optional<psibase::AccountNumber> recover;
       /// The ticket of the sign-up this round trip is for, when it was
-      /// started by `/begin`: then there is no guest and no browser secret,
-      /// and the provider's answer is taken when the browser comes back
+      /// started by `/begin`: then there is no guest, `browser` is the
+      /// hash of the secret `/begin` set as a cookie, and the provider's
+      /// answer is taken when the browser that holds the cookie comes back
       /// (`/oauth/callback`), for that ticket.
       std::optional<std::string> ticket;
       using ByExpires = psibase::CompositeKey<&SignupAuthRequest::expires,
@@ -245,6 +246,9 @@ namespace LocalService
       /// For a ticket's round trip: when the provider is no longer waited
       /// for, and the browser is sent back with `timeout`.
       psibase::MonotonicTimePointUSec deadline;
+      /// For a ticket's round trip: the name of the cookie that tied it to
+      /// the browser, cleared with the answer.
+      std::string cookie;
       PSIO_REFLECT(SignupPendingRequest,
                    socket,
                    client,
@@ -253,7 +257,8 @@ namespace LocalService
                    attr(origin, utf8),
                    recover,
                    attr(ticket, utf8),
-                   deadline)
+                   deadline,
+                   attr(cookie, utf8))
    };
    using SignupPendingRequestTable =
        psibase::Table<SignupPendingRequest, &SignupPendingRequest::socket>;
@@ -434,11 +439,15 @@ namespace LocalService
    ///   `{ticket, url}`: a new ticket that keeps `app` and `path`, and the
    ///   provider's page to send the browser to, or null for a provider
    ///   that has none (the development provider: the ticket is verified
-   ///   already). The provider sends the browser back to
-   ///   `/oauth/callback`, which takes the provider's answer for the
-   ///   ticket and redirects (303) to `/name?ticket=<ticket>`, or on
-   ///   failure to `/?app=<app>&path=<path>&provider_error=cancelled|
-   ///   timeout|has-account`.
+   ///   already). With a provider's page it also sets a cookie,
+   ///   `__Host-SIGNUP-<8 hex digits from the state>`, for the ten
+   ///   minutes the round trip may take. The provider sends the browser
+   ///   back to `/oauth/callback`, which takes the provider's answer for
+   ///   the ticket, from the browser that holds the cookie only, and
+   ///   redirects (303) to `/name?ticket=<ticket>`, or on failure to
+   ///   `/?app=<app>&path=<path>&provider_error=cancelled|timeout|
+   ///   has-account|other-browser`. Another browser gets `other-browser`
+   ///   and changes nothing.
    /// - `POST /ticket/info {ticket}`, from this host's own pages only:
    ///   `{state: "started"|"verified"|"created", handle, provider (its
    ///   label), app, path, account (when created)}`; 404 for a ticket

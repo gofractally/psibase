@@ -856,9 +856,33 @@ namespace
 
    // The way back from the provider for a round trip that /begin started
    // (see the tickets below)
-   std::optional<HttpReply> ticketCallback(std::int32_t      socket,
-                                           SignupAuthRequest started,
+   std::optional<HttpReply> ticketCallback(std::int32_t       socket,
+                                           SignupAuthRequest  started,
                                            const std::string& code);
+   // Its answer to a browser that is not the one that began
+   HttpReply otherBrowser(const SignupAuthRequest& started, std::string_view problem);
+   HttpReply seeOther(std::string location);
+
+   // The cookie that ties a round trip /begin started to the browser that
+   // began it. Its name comes from the state, so that sign-ups begun in two
+   // tabs each keep their own; a browser holds no more of them than it
+   // began in the ten minutes one lives.
+   std::string beginCookieName(std::string_view state)
+   {
+      return "__Host-SIGNUP-" + sha256Hex(state).substr(0, 8);
+   }
+
+   // Whether two hashes (hex) are the same, in time that does not depend on
+   // where they differ.
+   bool sameHash(std::string_view a, std::string_view b)
+   {
+      if (a.size() != b.size())
+         return false;
+      unsigned char differ = 0;
+      for (std::size_t i = 0; i < a.size(); ++i)
+         differ |= static_cast<unsigned char>(a[i] ^ b[i]);
+      return differ == 0;
+   }
 
    // The provider sends the browser here. For a round trip of the sign-in
    // page nothing is trusted yet: the code is parked, and the sign-in page,
@@ -870,14 +894,34 @@ namespace
       auto                             query = req.query<CallbackQuery>();
       std::optional<SignupAuthRequest> started;
       bool                             ofTicket = false;
+      bool                             sameBrowser = false;
+      bool                             used        = false;
+      bool                             unknown     = false;
+      // What this browser shows of the secret /begin gave the one that began
+      std::string shown;
+      for (auto value : req.getCookie(beginCookieName(query.state)))
+         shown = sha256Hex(value);
       PSIBASE_SUBJECTIVE_TX
       {
-         auto table = XSignup{}.open<SignupAuthRequestTable>();
-         started    = table.get(query.state);
-         ofTicket   = started && started->ticket;
-         // One attempt: whatever happens next, the round trip is over.
-         if (ofTicket)
-            table.remove(*started);
+         auto table  = XSignup{}.open<SignupAuthRequestTable>();
+         started     = table.get(query.state);
+         ofTicket    = started && started->ticket;
+         sameBrowser = ofTicket && sameHash(shown, started->browser);
+         used        = sameBrowser && started->code.has_value();
+         unknown     = !started;
+         // The browser that began gets one attempt: whatever happens next,
+         // the round trip is over. The row is kept, marked as used, so that
+         // coming here again is answered with the app to go back to. Any
+         // other browser changes nothing: it cannot spend somebody else's
+         // round trip.
+         if (sameBrowser && !used)
+         {
+            auto spent = *started;
+            spent.code = std::string{};
+            table.put(spent);
+         }
+         else if (ofTicket)
+            ;
          else if (started && !started->code && started->expires > wallNow())
          {
             if (query.code.empty())
@@ -891,6 +935,15 @@ namespace
          else
             started.reset();
       }
+      // A state nobody was given, or one that has been used: the first
+      // page, which says so. (A state the sign-in page's own flow was given
+      // is answered below as it always was, used or not.)
+      if (unknown)
+         return seeOther("/?" + formEncode({{"provider_error", "unknown"}}));
+      if (ofTicket && !sameBrowser)
+         return otherBrowser(*started, "other-browser");
+      if (used)
+         return otherBrowser(*started, "unknown");
       if (ofTicket)
          return ticketCallback(*socket, std::move(*started), query.code);
       auto page = siblingOrigin(req, socket, supervisor) + signInPage;
@@ -1943,6 +1996,26 @@ namespace
                                          {"provider_error", problem}}));
    }
 
+   // The same, at the end of a round trip: the cookie that tied it to this
+   // browser has done its work.
+   HttpReply endRoundTrip(HttpReply reply, std::string_view cookie)
+   {
+      reply.headers.push_back(
+          {"Set-Cookie",
+           std::string{cookie} + "=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0"});
+      return reply;
+   }
+
+   // Back to the first page for a round trip that this request does not
+   // take further: `other-browser`, or `unknown` for a state that was used.
+   HttpReply otherBrowser(const SignupAuthRequest& started, std::string_view problem)
+   {
+      auto ticket = readTicket(*started.ticket);
+      if (ticket && ticket->expires <= wallNow())
+         ticket.reset();
+      return toHow(ticket, problem);
+   }
+
    // Gives a provider identity to a sign-up that has no guest session: the
    // link is made, or kept as it is with the handle of today. Nothing if
    // the identity has an account already.
@@ -2033,15 +2106,30 @@ namespace
       auto provider = findProvider(config, body.provider);
       if (!provider)
          return ownError(HttpStatus::notFound, "Unknown sign-in provider.");
-      auto              ticket = issueTicket(std::nullopt, {}, body.app, body.path);
+      auto ticket = issueTicket(std::nullopt, {}, body.app, body.path);
+      // The provider's answer is taken only from the browser that began
+      // here: it is given a secret in a cookie, and the round trip keeps
+      // the secret's hash. Without that, somebody could sign in at the
+      // provider as themselves and have another person open the way back,
+      // whose account would then be tied to the first one's identity.
+      auto              secret = newTicketId();
       SignupAuthRequest started{
           .state         = randomToken(),
           .provider      = provider->name,
           .code_verifier = randomToken(),
           .redirect_uri  = siblingOrigin(req, socket, XSignup::service) + "/oauth/callback",
+          .browser       = sha256Hex(secret),
           .expires       = wallNow() + authRequestTtl,
           .ticket        = ticket.ticket};
-      return ownJson(BeginReply{ticket.ticket, beginRoundTrip(*provider, started)});
+      auto reply = ownJson(BeginReply{ticket.ticket, beginRoundTrip(*provider, started)});
+      // Lax, not Strict: the way back is a navigation from the provider's site.
+      reply.headers.push_back(
+          {"Set-Cookie",
+           beginCookieName(started.state) + "=" + secret +
+               "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=" +
+               std::to_string(std::chrono::duration_cast<std::chrono::seconds>(authRequestTtl)
+                                  .count())});
+      return reply;
    }
 
    std::optional<HttpReply> ticketCallback(std::int32_t       socket,
@@ -2051,13 +2139,14 @@ namespace
       auto ticket = readTicket(*started.ticket);
       if (ticket && ticket->expires <= wallNow())
          ticket.reset();
+      auto cookie = beginCookieName(started.state);
       if (!ticket)
-         return toHow(ticket, "timeout");
+         return endRoundTrip(toHow(ticket, "timeout"), cookie);
       if (code.empty())
-         return toHow(ticket, "cancelled");
+         return endRoundTrip(toHow(ticket, "cancelled"), cookie);
       auto provider = findProvider(readConfig(), started.provider);
       if (started.expires <= wallNow() || !provider)
-         return toHow(ticket, "timeout");
+         return endRoundTrip(toHow(ticket, "timeout"), cookie);
       // The browser waits here while the provider is asked who this is.
       started.code  = code;
       auto outbound = requestToken(*provider, started);
@@ -2066,7 +2155,8 @@ namespace
             SignupPendingRequest{.client   = socket,
                                  .provider = provider->name,
                                  .ticket   = started.ticket,
-                                 .deadline = deadline});
+                                 .deadline = deadline,
+                                 .cookie   = cookie});
       PSIBASE_SUBJECTIVE_TX
       {
          to<XHttp>().autoClose(socket, false);
@@ -2076,8 +2166,9 @@ namespace
    }
 
    // Sends the browser that waits in /oauth/callback where it goes next.
-   void redirectBrowser(const SignupPendingRequest& pending, const HttpReply& reply)
+   void redirectBrowser(const SignupPendingRequest& pending, HttpReply reply)
    {
+      reply = endRoundTrip(std::move(reply), pending.cookie);
       PSIBASE_SUBJECTIVE_TX
       {
          to<XHttp>().autoClose(pending.client, true);

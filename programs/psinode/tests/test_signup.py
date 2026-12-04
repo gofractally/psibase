@@ -356,15 +356,30 @@ class TestSignup(unittest.TestCase):
             with begin('standin') as reply:
                 self.assertEqual(reply.status_code, 200, reply.text)
                 begun = reply.json()
+                given = reply.headers['Set-Cookie']
             self.assertTrue(begun['url'].startswith(provider.url + '/authorize?'), begun['url'])
             self.assertNotIn(begun['ticket'], begun['url'])
             state = begun['url'].split('&state=')[1].split('&')[0]
             with info(begun['ticket']) as reply:
                 self.assertEqual(reply.json()['state'], 'started')
+            # The browser that began was given a cookie for this host; the way back counts only with it
+            self.assertRegex(given, r'^__Host-SIGNUP-[0-9a-f]{8}=[A-Za-z0-9_-]{43}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600$')
+            cookie = given.split(';')[0]
             query = 'error=access_denied' if code is None else 'code=' + code
-            with a.get('/oauth/callback?%s&state=%s' % (query, state), 'x-signup', allow_redirects=False, timeout=30) as reply:
+            asked = len(provider.asked)
+            for stranger in [{}, {'Cookie': cookie.split('=')[0] + '=' + 'A' * 43}]:
+                with a.get('/oauth/callback?%s&state=%s' % (query, state), 'x-signup', headers=stranger, allow_redirects=False) as reply:
+                    self.assertEqual(reply.status_code, 303, reply.text)
+                    self.assertEqual(reply.headers['Location'], back + 'other-browser')
+            self.assertEqual(len(provider.asked), asked)
+            with a.get('/oauth/callback?%s&state=%s' % (query, state), 'x-signup', headers={'Cookie': cookie}, allow_redirects=False, timeout=30) as reply:
                 self.assertEqual(reply.status_code, 303, reply.text)
-                return (begun['ticket'], reply.headers['Location'])
+                self.assertEqual(reply.headers['Set-Cookie'], cookie.split('=')[0] + '=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0')
+                location = reply.headers['Location']
+            # Used: coming again goes to the first page
+            with a.get('/oauth/callback?%s&state=%s' % (query, state), 'x-signup', headers={'Cookie': cookie}, allow_redirects=False) as reply:
+                self.assertEqual(reply.headers['Location'], back + 'unknown')
+            return (begun['ticket'], location)
         back = '/?app=homepage&path=%2Fwelcome%3Ffrom%3Dmenu&provider_error='
         (ticket, location) = round_trip('visitor7')
         self.assertEqual(location, '/name?ticket=' + ticket)
@@ -379,6 +394,9 @@ class TestSignup(unittest.TestCase):
         with info(ticket) as reply:
             self.assertEqual(reply.json()['state'], 'started')
         self.assertEqual(finalise(ticket, 'ownpage003')[-1]['code'], 'not-verified')
+        with a.get('/oauth/callback?code=abc&state=' + 'a' * 64, 'x-signup', allow_redirects=False) as reply:
+            self.assertEqual(reply.status_code, 303)
+            self.assertEqual(reply.headers['Location'], '/?provider_error=unknown')
         # The visitor said no; the provider said no
         self.assertEqual(round_trip(None)[1], back + 'cancelled')
         self.assertEqual(round_trip('refused')[1], back + 'timeout')
