@@ -9,6 +9,10 @@ use crate::{AccountNumber, Action, Checksum256, Claim, MethodNumber, SignedTrans
 /// C++ `transactionServiceNum`.
 pub const TRANSACTION_SERVICE: AccountNumber = crate::services::transact::SERVICE;
 
+/// C++ `proxyServiceNum`: the local service that takes the node's HTTP
+/// requests; native takes a `SocketIdentityRow` from its code only.
+pub const PROXY_SERVICE: AccountNumber = psibase::account!("x-http");
+
 /// C++ `runServiceNum`: the local service that posts runs; native takes a
 /// `RunOriginRow` from its code only.
 pub const RUN_SERVICE: AccountNumber = psibase::account!("x-run");

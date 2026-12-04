@@ -322,8 +322,8 @@ fn verify_write_subjective(db: &Database, key: &[u8], value: &[u8]) -> Result<()
 /// A `SocketRow` can be rewritten unchanged, or from `WebSocketInfo` to
 /// `P2PSocketInfo` with the same endpoint, which hands the socket to the
 /// peer manager (`socketEnableP2P`). A `SocketIdentityRow` and a
-/// `RunOriginRow` are messages: checked (their form, and for a run origin
-/// who writes it and that the run exists) and dropped. What the C++ then
+/// `RunOriginRow` are messages: checked (who writes them, their form, and
+/// for a run origin that the run exists) and dropped. What the C++ then
 /// records in its usage meter is not part of this port yet (plan T28).
 fn verify_write_session(
     tc: &TransactionContext,
@@ -399,6 +399,8 @@ fn verify_write_session(
             db.set_callback_flags(DatabaseCallbacks::RUN_QUEUE_FLAG);
         }
     } else if table == nt::SOCKET_IDENTITY_TABLE {
+        // Whose a socket's requests are: taken from x-http's code only
+        crate::usage_meter::check_socket_identity_writer(writer, writer_is_local)?;
         crate::usage_meter::apply_socket_identity(key, value)?;
         return Ok(false);
     } else if table == nt::RUN_ORIGIN_TABLE {

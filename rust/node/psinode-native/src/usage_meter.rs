@@ -21,6 +21,19 @@ where
     psio::pssz::validate_strict::<Pssz, T>(bytes).is_ok()
 }
 
+/// C++ `checkSocketIdentityWriter` (gofractally/psibase#2372). A
+/// `SocketIdentityRow` says whose a socket's requests are, and so whom the
+/// node charges for them. It is taken from the local service `x-http`
+/// only: `x-http` is the code that verified the request's login token. Any
+/// local service that is privileged can hold a handle to `nativeSession`; a
+/// chain service that has the name is not the node's `x-http`.
+pub fn check_socket_identity_writer(writer: AccountNumber, writer_is_local: bool) -> Result<()> {
+    check(
+        writer_is_local && writer == psibase::PROXY_SERVICE,
+        "Only x-http may say whose a socket's requests are",
+    )
+}
+
 /// C++ `applySocketIdentity`, as far as it goes with no meter or with
 /// metering off: the row is well formed and under its own key.
 pub fn apply_socket_identity(key: &[u8], value: &[u8]) -> Result<()> {

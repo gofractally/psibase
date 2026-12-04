@@ -347,11 +347,11 @@ options; a wasm configuration row is checked against the ceilings
 `nativeSession` writes are ported as far as they do not need sockets, the
 usage meter or the host-configuration validator: a `SocketRow` can only be
 rewritten unchanged (the WebSocket-to-P2P hand-over fails). A
-`SocketIdentityRow` is checked and dropped. A `RunOriginRow` (taken from the
-local `x-run` only, for an account, while the run's row exists) is checked
-as the C++ checks it and dropped (`usage_meter.rs`); what the C++ then
-records in its meter, whom a posted run is charged to, is not ported
-(gofractally/psibase#2368).
+`SocketIdentityRow` (taken from the local `x-http` only) and a `RunOriginRow`
+(taken from the local `x-run` only, for an account, while the run's row
+exists) are checked as the C++ checks them and dropped (`usage_meter.rs`);
+what the C++ then records in its meter, whom a socket's requests and a
+posted run are charged to, is not ported (gofractally/psibase#2368).
 
 ## Limits and accounting
 

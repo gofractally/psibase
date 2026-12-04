@@ -1,6 +1,6 @@
-//! A `RunOriginRow`, a row of `nativeSession` that is a message to native
-//! code: who may write it and what a write must be (`usage_meter`, C++
-//! `applyRunOrigin`).
+//! The two rows of `nativeSession` that are messages to native code: who
+//! may write them and what a write must be (`usage_meter`, C++
+//! `applyRunOrigin` and `checkSocketIdentityWriter`).
 //!
 //! The cases are those of the C++ `UsageMeterTests.cpp` that concern the
 //! row and its checks:
@@ -9,6 +9,7 @@
 //!   write is taken inside the section that posts the run, and nothing is
 //!   stored. What is charged to whom is the meter's and is not here.
 //! * "only x-run's code may say which account a run is posted for"
+//! * "only x-http's code may say whose a socket's requests are"
 //! * "a run origin for a run that does not exist is refused"
 //! * "a run origin names an account, under its own key, or is refused"
 //!   (its last part, the same with metering off, is every case here: this
@@ -31,7 +32,7 @@ use psinode_native::db_mode::DbMode;
 use psinode_native::prover::FixedProver;
 use psinode_native::system_context::SystemContext;
 use psinode_native::transaction_context::TransactionContext;
-use psinode_native::usage_meter::apply_run_origin;
+use psinode_native::usage_meter::{apply_run_origin, check_socket_identity_writer};
 use psinode_native::vm_engine::WasmCache;
 use psinode_native::Result;
 use psinode_storage::{DatabaseConfig, OpenMode};
@@ -155,6 +156,29 @@ fn only_x_runs_code_may_say_which_account_a_run_is_posted_for() {
         REFUSED
     );
     write(&db, &row, x_run(), true).unwrap();
+}
+
+#[test]
+fn only_x_https_code_may_say_whose_a_sockets_requests_are() {
+    const REFUSED: &str = "Only x-http may say whose a socket's requests are";
+    check_socket_identity_writer(account("x-http"), true).unwrap();
+    // Other local services that can write nativeSession, and near names
+    for other in ["x-run", "x-admin", "x-timer", "r-transact", "http-server", "x-htt", "x-httpp"] {
+        assert_eq!(
+            message(check_socket_identity_writer(account(other), true)),
+            REFUSED,
+            "{other}"
+        );
+    }
+    assert_eq!(
+        message(check_socket_identity_writer(AccountNumber::default(), true)),
+        REFUSED
+    );
+    // A chain service that has the name is not the node's x-http
+    assert_eq!(
+        message(check_socket_identity_writer(account("x-http"), false)),
+        REFUSED
+    );
 }
 
 #[test]
@@ -475,10 +499,34 @@ fn post_for(run: u64, name: &str, post_run: bool) -> Vec<u8> {
     script(&ops)
 }
 
+/// What `x-http` does when it has verified a request's login token.
+fn identify(fd: i32, name: &str) -> Vec<u8> {
+    let row = SocketIdentityRow {
+        fd,
+        account: account(name),
+        host: AccountNumber::default(),
+        visitor: String::new(),
+    };
+    script(&[
+        (
+            KV_OPEN,
+            vec![U32(DbId::NativeSession as u32), Bytes(vec![]), U32(WRITE)],
+        ),
+        (
+            KV_PUT,
+            vec![
+                U32(0),
+                Bytes(psio::to_key(&row.key())),
+                Bytes(psio::to_pssz(&row)),
+            ],
+        ),
+    ])
+}
+
 /// The writer the checks are given is the service whose code makes the
 /// `kvPut`, and whether that code is the node's own.
 #[test]
-fn kv_put_takes_a_run_origin_from_the_local_x_run_only() {
+fn kv_put_takes_each_message_from_its_local_service_only() {
     let chain = Chain::new(
         "origin-kvput",
         &[],
@@ -508,4 +556,13 @@ fn kv_put_takes_a_run_origin_from_the_local_x_run_only() {
         );
     }
 
+    // x-http says whose a socket's requests are; nobody else does
+    assert_eq!(chain.run("x-http", DbMode::rpc(), identify(5, "alice")), None);
+    for other in ["x-run", "x-admin", "r-transact"] {
+        assert_eq!(
+            chain.run(other, DbMode::rpc(), identify(5, "alice")),
+            aborted("Only x-http may say whose a socket's requests are"),
+            "{other}"
+        );
+    }
 }
