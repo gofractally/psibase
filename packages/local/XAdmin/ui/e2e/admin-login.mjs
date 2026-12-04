@@ -53,10 +53,14 @@
 // cookie is their only authority; what the page sends is asserted as here,
 // and the steps that need a state only the stand-in can be put in (not armed,
 // a node without the routes) are left out and said to be.
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
-import { chromium } from "playwright-core";
+const { chromium } = await import(process.env.PLAYWRIGHT_CORE ?? "playwright-core");
 
 import { adminLoginStandIn } from "./admin-login-standin.mjs";
 
@@ -66,6 +70,21 @@ if (!/^\d+$/.test(port ?? "")) {
     process.exit(2);
 }
 const REAL = process.env.ADMIN_LOGIN_REAL === "1";
+// WITH NO NODE ON THE PORT (the stand-in only): `ADMIN_NODE_SOCKET=<a node's unix socket>` and
+// `ADMIN_UI_DIST=<this tree's built admin UI>`. A node that has a listener on a port takes nobody
+// for an admin without a passkey, so the stand-in's sign-in would let a visitor into pages whose
+// every request the node refuses. Instead nothing listens on the port: the admin UI's files are
+// served from the directory, `/admin-login/*` is the stand-in's as always, and every other request
+// (and the admin host's WebSockets) is answered as a node answers it: 401 where the stand-in says
+// the visitor is no admin, and otherwise by the node behind the socket, to which a request over
+// its socket is an admin's. So the stand-in's state decides who is let in, as a node's does; a
+// test changes it mid-run (the node "started again", a session ended) and takes the node "down".
+const SOCKET = REAL ? undefined : process.env.ADMIN_NODE_SOCKET;
+const DIST = SOCKET ? path.resolve(process.env.ADMIN_UI_DIST ?? "") : undefined;
+if (SOCKET && !(process.env.ADMIN_UI_DIST && fs.existsSync(path.join(DIST, "index.html")))) {
+    console.error("ADMIN_NODE_SOCKET needs ADMIN_UI_DIST: the directory of this tree's built admin UI (it has index.html)");
+    process.exit(2);
+}
 const rootHost = process.env.PSIBASE_HOST ?? "psibase.localhost";
 const host = `x-admin.${rootHost}:${port}`;
 const ORIGIN = `https://${host}`;
@@ -108,6 +127,84 @@ const expect = (ok, message) => {
 };
 const same = (got, want, what) => expect(JSON.stringify(got) === JSON.stringify(want), `${what}: ${JSON.stringify(got)}, expected ${JSON.stringify(want)}`);
 
+// ---- The node behind its socket (ADMIN_NODE_SOCKET), for a request the stand-in lets through.
+const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".wasm": "application/wasm", ".json": "application/json" };
+/** The request, made over the node's socket: plain http, the service named by the host without the port. */
+const overSocket = (method, url, headers, body) =>
+    new Promise((resolve, reject) => {
+        const sent = Object.fromEntries(Object.entries(headers).filter(([name]) => !name.startsWith(":") && !["host", "content-length", "accept-encoding", "connection"].includes(name)));
+        // (Where the request came from, as it reads over the socket: the same host, plain http, no port.)
+        if (sent.origin) sent.origin = `http://${new URL(sent.origin).hostname}`;
+        const request = http.request({ socketPath: SOCKET, method, path: url.pathname + url.search, headers: { ...sent, host: url.hostname, ...(body ? { "content-length": body.length } : {}) } }, (response) => {
+            const chunks = [];
+            response.on("data", (chunk) => chunks.push(chunk));
+            response.on("end", () => resolve({ status: response.statusCode, headers: response.headers, body: Buffer.concat(chunks) }));
+        });
+        request.on("error", reject);
+        request.end(body ?? undefined);
+    });
+/** A WebSocket of the node's, over its socket: `onMessage(data)` for each message, `onClose()`; gives `send` and `close`. */
+const socketOverSocket = (url, { onMessage, onClose }) => {
+    const socket = net.connect(SOCKET);
+    let buffered = Buffer.alloc(0);
+    let open = false;
+    let parts = [];
+    socket.on("connect", () =>
+        socket.write(`GET ${url.pathname + url.search} HTTP/1.1\r\nHost: ${url.hostname}\r\nOrigin: http://${url.hostname}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${crypto.randomBytes(16).toString("base64")}\r\nSec-WebSocket-Version: 13\r\n\r\n`),
+    );
+    socket.on("data", (data) => {
+        buffered = Buffer.concat([buffered, data]);
+        if (!open) {
+            const end = buffered.indexOf("\r\n\r\n");
+            if (end < 0) return;
+            if (!/^HTTP\/1\.1 101/.test(buffered.subarray(0, end).toString())) return socket.destroy();
+            open = true;
+            buffered = buffered.subarray(end + 4);
+        }
+        for (;;) {
+            if (buffered.length < 2) return;
+            let length = buffered[1] & 127;
+            let at = 2;
+            if (length === 126) {
+                if (buffered.length < 4) return;
+                length = buffered.readUInt16BE(2);
+                at = 4;
+            } else if (length === 127) {
+                if (buffered.length < 10) return;
+                length = Number(buffered.readBigUInt64BE(2));
+                at = 10;
+            }
+            if (buffered.length < at + length) return;
+            const opcode = buffered[0] & 15;
+            const final = buffered[0] & 128;
+            const payload = buffered.subarray(at, at + length);
+            buffered = buffered.subarray(at + length);
+            if (opcode === 8) return socket.end();
+            if (opcode > 2) continue;
+            if (opcode) parts = [{ text: opcode === 1 }];
+            parts.push(payload);
+            if (final) {
+                const whole = Buffer.concat(parts.slice(1));
+                onMessage(parts[0].text ? whole.toString("utf8") : whole);
+                parts = [];
+            }
+        }
+    });
+    socket.on("close", onClose);
+    socket.on("error", () => undefined);
+    return {
+        send: (message) => {
+            const payload = Buffer.from(message);
+            const mask = crypto.randomBytes(4);
+            const head = payload.length < 126 ? Buffer.from([0x80 | (typeof message === "string" ? 1 : 2), 0x80 | payload.length]) : Buffer.from([0x80 | (typeof message === "string" ? 1 : 2), 0x80 | 126, payload.length >> 8, payload.length & 255]);
+            if (!socket.destroyed) socket.write(Buffer.concat([head, mask, payload.map((b, i) => b ^ mask[i % 4])]));
+        },
+        close: () => socket.destroy(),
+    };
+};
+/** The node is "down": every request to it and every WebSocket of it fails, as when nothing listens. */
+const world = { down: false };
+
 /**
  * A visitor: a browser profile with one page and one passkey device. `node`:
  * the stand-in that answers `/admin-login/*` for it (none: the node itself
@@ -117,13 +214,74 @@ const same = (got, want, what) => expect(JSON.stringify(got) === JSON.stringify(
 const visitor = async (node, { init, absent, local } = {}) => {
     const context = await browser.newContext(REAL && !local ? { extraHTTPHeaders: { "X-Forwarded-For": "203.0.113.9" } } : {});
     if (init) await context.addInitScript(init);
-    const p = { context, node, sent: [], native: [] };
+    /** `upgrades`: WebSockets the page tried, by path; `cookies`: the admin host's cookies as the page last sent them. */
+    const p = { context, node, sent: [], native: [], sockets: [], upgrades: [], cookies: "" };
+    if (SOCKET) {
+        const ours = (url) => url.host === host || url.host.endsWith(`.${rootHost}:${port}`) || url.host === `${rootHost}:${port}`;
+        // (Routes made later are asked first: the stand-in's own, below, come before this one.)
+        await context.route(ours, async (route) => {
+            const request = route.request();
+            const url = new URL(request.url());
+            const headers = await request.allHeaders();
+            const cors =
+                url.host === host
+                    ? {}
+                    : { "Access-Control-Allow-Origin": ORIGIN, "Access-Control-Allow-Credentials": "true", "Access-Control-Allow-Headers": "Content-Type, Authorization, Accept", "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS", "Access-Control-Expose-Headers": "*" };
+            if (url.host === host && request.method() === "GET") {
+                const file = path.join(DIST, url.pathname === "/" ? "index.html" : path.normalize(url.pathname));
+                if (file.startsWith(DIST) && fs.existsSync(file) && fs.statSync(file).isFile()) return route.fulfill({ status: 200, body: fs.readFileSync(file), headers: { "Content-Type": TYPES[path.extname(file)] ?? "application/octet-stream", "Cache-Control": "no-store" } });
+            }
+            if (world.down) return route.abort("connectionrefused");
+            if (request.method() === "OPTIONS") return route.fulfill({ status: 204, body: "", headers: cors });
+            // Who is an admin is the stand-in's to say, of every request, as it is a node's.
+            const admin = url.pathname.startsWith("/native/admin/") || url.pathname === "/admin_login" || url.pathname === "/config" || (url.host !== host && url.host.startsWith("x-"));
+            if (node && admin && !node.admits(headers)) return route.fulfill({ status: 401, body: "Not authorized", headers: { "Content-Type": "text/plain", ...cors } });
+            try {
+                const answer = await overSocket(request.method(), url, headers, request.postDataBuffer());
+                const kept = Object.fromEntries(Object.entries(answer.headers).filter(([name]) => !["connection", "transfer-encoding", "content-length", "keep-alive"].includes(name) && !name.startsWith("access-control-")));
+                // (The node behind its socket does not know the port the page is on: where it names its own hosts in a content policy, the port is added.)
+                if (kept["content-security-policy"]) kept["content-security-policy"] = String(kept["content-security-policy"]).replaceAll(new RegExp(`((?:\\*\\.)?${rootHost.replaceAll(".", "\\.")})(?![:\\w.-])`, "g"), `$1:${port}`);
+                return route.fulfill({ status: answer.status, body: answer.body, headers: { ...kept, ...cors } });
+            } catch (e) {
+                return route.fulfill({ status: 502, body: `the node behind ${SOCKET} did not answer: ${e.message}`, headers: { "Content-Type": "text/plain", ...cors } });
+            }
+        });
+        await context.routeWebSocket(
+            (url) => ours(url),
+            (ws) => {
+                const url = new URL(ws.url());
+                p.upgrades.push(url.pathname);
+                // (A refused upgrade is a WebSocket that closes without a message.)
+                if (world.down || (node && !node.admits({ cookie: p.cookies, origin: ORIGIN }))) return void ws.close({ code: 1006, reason: "" });
+                // (A WebSocket answered here is not one the browser reports to the test: it is noted here, as `visitor` notes the others.)
+                const entry = { url: ws.url(), received: 0, closed: false, error: undefined };
+                p.sockets.push(entry);
+                const behind = socketOverSocket(url, {
+                    onMessage: (data) => {
+                        entry.received += 1;
+                        ws.send(data);
+                    },
+                    onClose: () => {
+                        entry.closed = true;
+                        ws.close();
+                    },
+                });
+                ws.onMessage((message) => behind.send(message));
+                ws.onClose(() => {
+                    entry.closed = true;
+                    behind.close();
+                });
+            },
+        );
+    }
     if (absent) await context.route((url) => url.host === host && url.pathname.startsWith("/admin-login/"), (route) => route.fulfill({ status: 404, contentType: "text/plain", body: "Not found" }));
     else if (node)
         await context.route(
             (url) => url.host === host && url.pathname.startsWith("/admin-login/"),
             async (route) => {
+                if (world.down) return route.abort("connectionrefused");
                 const request = route.request();
+                p.cookies = (await request.allHeaders()).cookie ?? "";
                 const answer = node.handle(request.method(), new URL(request.url()).pathname, await request.allHeaders(), request.postData() ?? "");
                 answers.set(request, answer.body);
                 return route.fulfill({
@@ -158,7 +316,6 @@ const visitor = async (node, { init, absent, local } = {}) => {
     // Every answer to the page and to the frames in it, every request that got none, and every WebSocket.
     p.replies = [];
     p.lost = [];
-    p.sockets = [];
     /** What the page and its frames wrote to the console as errors. */
     p.errors = [];
     p.page.on("console", (message) => message.type() === "error" && p.errors.push(message.text().replace(/\s+/g, " ").slice(0, 200)));
@@ -754,6 +911,155 @@ if (REAL) {
         same(p.sent.map((x) => `${x.method} ${x.path} ${x.status}`), ["GET /admin-login/state 404"], "what was asked of the sign-in's routes");
         await p.context.close();
     });
+}
+
+// ---- A TAB LEFT OPEN while the node's answer to "who is this" changes under it (gofractally/psibase#2395).
+// The admin pages ask the node every few seconds. When it stops taking the visitor for an admin, every one of
+// those requests is answered 401; the page has to go back to asking who the visitor is, and show the screen for
+// that, with nothing of the admin pages behind it and nothing asked of the admin routes while it is up.
+if (!SOCKET) skip("a tab left open: the node started again, a session ended, the node down", "needs ADMIN_NODE_SOCKET and ADMIN_UI_DIST: without them a node on the port answers the admin routes, and this test cannot change what it says");
+else {
+    const NEXT = "another-one-time-password";
+    const tabNode = adminLoginStandIn({ host, rootHost, password: PASSWORD });
+    const t = await visitor(tabNode);
+    /** Requests of the page to an admin route (not the sign-in's own), from `mark` on. */
+    const adminRequests = (mark) => t.replies.slice(mark).filter((r) => r.from === "the page" && (r.path.startsWith("/native/admin/") || r.path === "/admin_login" || r.path === "/admin-login/token" || (r.host !== host && r.host.startsWith("x-"))));
+    const SAYS_ERROR = /Node connection error|Failed to fetch|connection error|Something went wrong|Storage pressure information/i;
+    /** The screen `id` and nothing else: no admin page, no error box; and from then on nothing asked of the admin routes, no WebSocket held. */
+    const onlyTheScreen = async (id, what) => {
+        await waitFor(t, `admin-login-${id}`);
+        const s = await shown(t);
+        same(s.screen, id, `${what}: the screen`);
+        same(await t.page.locator('[data-sidebar="sidebar"], [data-slot="sidebar"], [data-testid="admin-sign-out"], [role="alert"]:has-text("Node connection error")').count(), 0, `${what}: anything of the admin pages behind the screen`);
+        expect(!SAYS_ERROR.test(s.text), `${what}: the screen says "${s.text.match(SAYS_ERROR)?.[0]}": "${s.text}"`);
+        // One more poll's time (the pages ask every 10 seconds): nothing more is asked of the admin routes, and no WebSocket is tried.
+        await t.page.waitForTimeout(500);
+        const mark = t.replies.length;
+        const upgrades = t.upgrades.length;
+        const lost = t.lost.length;
+        await t.page.waitForTimeout(11500);
+        same(adminRequests(mark).map((r) => `${r.method} ${r.host}${r.path} > ${r.status}`), [], `${what}: requests to the admin routes while the screen is up`);
+        same(t.upgrades.slice(upgrades), [], `${what}: WebSockets tried while the screen is up`);
+        same(t.lost.slice(lost), [], `${what}: requests that got no answer while the screen is up`);
+        same((await shown(t)).screen, id, `${what}: the screen, a poll later`);
+        return s;
+    };
+    /** The admin pages, with their data, in the page that was open all along (not loaded again). */
+    const pagesAgain = async (what) => {
+        await adminPages(t);
+        await waitFor(t, "admin-sign-out");
+        same(await t.page.evaluate(() => window.__leftOpen), true, `${what}: the page is the one that was open (it was not loaded again)`);
+        const mark = t.replies.length;
+        const until = Date.now() + T;
+        while (Date.now() < until && !t.replies.slice(mark).some((r) => r.path === "/native/admin/status" && r.status === 200)) await t.page.waitForTimeout(100);
+        expect(t.replies.slice(mark).some((r) => r.path === "/native/admin/status" && r.status === 200), `${what}: the pages did not ask the node again`);
+        await t.page.waitForTimeout(1500);
+        const text = (await t.page.locator("body").innerText()).replace(/\s+/g, " ");
+        expect(!/Node connection error|Failed to fetch/.test(text), `${what}: the pages say "${text.match(/Node connection error|Failed to fetch[^.]*/)?.[0]}"`);
+    };
+
+    await step("a tab left open, set up: enrolled, signed in, on the dashboard", async () => {
+        await open(t);
+        await t.page.fill("#admin-login-password", PASSWORD);
+        await t.page.click('button:has-text("Enrol a passkey")');
+        same((await answered(t, "/admin-login/enroll/finish", 0)).status, 200, "the enrolment");
+        await adminPages(t);
+        await t.page.goto(`${ORIGIN}/#/dashboard`);
+        await waitFor(t, "admin-sign-out");
+        await t.page.evaluate(() => (window.__leftOpen = true));
+        await t.page.waitForTimeout(1500);
+        expect(adminRequests(0).some((r) => r.path === "/native/admin/status" && r.status === 200), "the dashboard asked the node nothing");
+    });
+
+    await step("the node is started again with no passkey, armed: within one poll the one-time password's screen and nothing else; enrolled anew, the pages go on", async () => {
+        const mark = t.replies.length;
+        tabNode.restart({ password: NEXT });
+        // Within one poll of the pages (10 seconds), by the first request the node refuses.
+        await t.page.waitForSelector('[data-testid="admin-login-enroll"]', { timeout: 13000 });
+        const refused = adminRequests(mark).filter((r) => r.status === 401);
+        expect(refused.length >= 1, "no request was refused before the screen came");
+        const s = await onlyTheScreen("enroll", "the node started again");
+        same(s.title, `Set up the admin passkey for ${rootHost}`, "its heading");
+        const state = last(t, "/admin-login/state");
+        same([state.answer.enrolled, state.answer.armed, state.answer.signedIn], [false, true, false], "the state the screen was drawn for");
+        // The tokens the page held are not presented again: a new passkey, and new ones are asked for.
+        const tokens = sentTo(t, "/admin-login/token").length;
+        // (The passkey of the node as it was is of no use to the node as it is: the device makes another.)
+        await t.page.fill("#admin-login-password", NEXT);
+        await t.page.click('button:has-text("Enrol a passkey")');
+        const finishes = sentTo(t, "/admin-login/enroll/finish");
+        await answered(t, "/admin-login/enroll/finish", finishes.length - 1 < 0 ? 0 : finishes.length - 1);
+        same(last(t, "/admin-login/enroll/finish").status, 200, "the enrolment");
+        await pagesAgain("enrolled anew");
+        await t.page.goto(`${ORIGIN}/#/peers`);
+        await t.page.waitForSelector('h2:has-text("Peers")', { timeout: T });
+        const until = Date.now() + T;
+        while (Date.now() < until && sentTo(t, "/admin-login/token").length === tokens) await t.page.waitForTimeout(100);
+        expect(sentTo(t, "/admin-login/token").length > tokens, "no new admin token was asked for after signing in again");
+        await t.page.goto(`${ORIGIN}/#/dashboard`);
+        await waitFor(t, "admin-sign-out");
+    });
+
+    await step("the session ends (expired, or signed out in another tab): within one poll the passkey's sign-in and nothing else; signed in, the pages go on", async () => {
+        tabNode.revoke();
+        await t.page.waitForSelector('[data-testid="admin-login-sign-in"]', { timeout: 13000 });
+        await onlyTheScreen("sign-in", "the session ended");
+        expect(await t.page.locator('button:has-text("Sign in with your passkey")').isVisible(), "no \"Sign in with your passkey\"");
+        const finishes = sentTo(t, "/admin-login/finish").length;
+        await t.page.click('button:has-text("Sign in with your passkey")');
+        same((await answered(t, "/admin-login/finish", finishes)).status, 200, "the sign-in");
+        await pagesAgain("signed in again");
+    });
+
+    await step("the health page's stream is let go with the session, and opened again after the sign-in", async () => {
+        await t.page.goto(`${ORIGIN}/#/health`);
+        await t.page.waitForSelector('[data-testid="health-page"], [data-testid="health-absent"]', { timeout: T });
+        if (await t.page.locator('[data-testid="health-absent"]').count()) return void console.log("     (the node behind the socket does not record health: the stream was not tried)");
+        const before = t.upgrades.filter((u) => u === "/native/admin/health/stream").length;
+        expect(before >= 1, "the health page opened no stream");
+        await t.page.waitForSelector('[data-testid="health-footer"]:has-text("Latest record")', { timeout: T });
+        // A node's own figures: no "Sample data".
+        same(await t.page.locator('[data-testid="health-sample"]').count(), 0, "\"Sample data\" over a node's own figures");
+        tabNode.revoke();
+        await t.page.waitForSelector('[data-testid="admin-login-sign-in"]', { timeout: 40000 });
+        await onlyTheScreen("sign-in", "the session ended on the health page");
+        const open = t.sockets.filter((x) => x.url.endsWith("/native/admin/health/stream") && !x.closed).length;
+        same(open, 0, "health streams still open behind the screen");
+        const finishes = sentTo(t, "/admin-login/finish").length;
+        await t.page.click('button:has-text("Sign in with your passkey")');
+        same((await answered(t, "/admin-login/finish", finishes)).status, 200, "the sign-in");
+        await t.page.waitForSelector('[data-testid="health-footer"]:has-text("Latest record")', { timeout: T });
+        expect(t.upgrades.filter((u) => u === "/native/admin/health/stream").length > before, "the stream was not opened again");
+        same(await t.page.evaluate(() => window.__leftOpen), true, "the page is the one that was open");
+        await t.page.goto(`${ORIGIN}/#/dashboard`);
+        await waitFor(t, "admin-sign-out");
+    });
+
+    await step("the node is down: a connection error, worded as one; the node back, the pages go on by themselves", async () => {
+        world.down = true;
+        await t.page.waitForSelector('[data-testid="admin-login-unreachable"]', { timeout: 15000 });
+        const text = (await t.page.locator('[data-testid="admin-login-unreachable"]').innerText()).replace(/\s+/g, " ");
+        expect(/The node is not answering/.test(text) && /again/.test(text), `the screen says "${text}"`);
+        same(await t.page.locator('[data-testid="admin-login-sign-in"], [data-testid="admin-login-enroll"], [data-sidebar="sidebar"], [data-slot="sidebar"]').count(), 0, "a sign-in screen or the admin pages for a node that is down");
+        // It asks the node who the visitor is, and nothing else, until the node answers.
+        await t.page.waitForTimeout(1000);
+        const mark = t.lost.length;
+        await t.page.waitForTimeout(8000);
+        const asked = t.lost.slice(mark);
+        expect(asked.length >= 1 && asked.every((line) => line.includes("/admin-login/state")), `asked while the node was down:\n${asked.join("\n")}`);
+        world.down = false;
+        await pagesAgain("the node back, the session still good");
+    });
+
+    await step("the node is down and comes back without the session: the sign-in, not the pages and not an error", async () => {
+        world.down = true;
+        await t.page.waitForSelector('[data-testid="admin-login-unreachable"]', { timeout: 15000 });
+        tabNode.revoke();
+        world.down = false;
+        await t.page.waitForSelector('[data-testid="admin-login-sign-in"]', { timeout: 15000 });
+        await onlyTheScreen("sign-in", "the node back without the session");
+    });
+    await t.context.close();
 }
 
 await browser.close();

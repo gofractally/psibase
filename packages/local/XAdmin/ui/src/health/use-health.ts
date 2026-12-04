@@ -5,12 +5,33 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 
-import { websocketURL } from "../helpers";
-import { adminFetch } from "../lib/admin-fetch";
-import { decodeRange, rangePath } from "./record";
+import { adminFetch, adminWebSocket } from "../lib/admin-fetch";
+import { type HealthRecord, decodeRange, rangePath } from "./record";
+import { type HealthInfo, INFO_ROUTE, assumedInfo, infoOf } from "./info";
 import { type SocketLike, type StreamState, healthStream } from "./stream";
 
 const RECORDER = "/native/admin/health/recorder";
+/**
+ * What the node says of its record and its store (src/health/info.ts), asked
+ * each time the page opens and never kept from one opening to the next.
+ */
+export const useHealthInfo = (on: boolean) =>
+    useQuery({
+        queryKey: ["health", "info"],
+        enabled: on,
+        staleTime: 0,
+        gcTime: 0,
+        refetchOnMount: "always",
+        refetchOnWindowFocus: false,
+        retry: false,
+        queryFn: async (): Promise<HealthInfo> => {
+            const reply = await adminFetch(INFO_ROUTE, { headers: { Accept: "application/json" } });
+            if (reply.status === 404) return assumedInfo("this node does not say its store's sizes");
+            if (reply.status === 503) return assumedInfo("this node had no store open when it started, and does not know its sizes");
+            if (!reply.ok) throw new Error((await reply.text()) || `The node answered ${reply.status}.`);
+            return infoOf(await reply.json());
+        },
+    });
 
 /** The recorder's setting; `absent`: the node has no such route, it does not record health. */
 export type Recorder = { absent: true } | { absent: false; enabled: boolean; sample: boolean };
@@ -58,7 +79,7 @@ export const useHealthStream = (on: boolean): StreamState => {
     const stream = useMemo(() => {
         const listeners = new Set<() => void>();
         const made = healthStream({
-            open: () => new WebSocket(websocketURL("/native/admin/health/stream")) as unknown as SocketLike,
+            open: () => adminWebSocket("/native/admin/health/stream") as unknown as SocketLike,
             onChange: () => listeners.forEach((tell) => tell()),
         });
         return {
@@ -94,5 +115,27 @@ export const useHealthRange = (span: number | undefined, end: () => number, poin
             const reply = await adminFetch(rangePath(to - span!, to, points));
             if (!reply.ok) throw new Error((await reply.text()) || `The node answered ${reply.status}.`);
             return { ...decodeRange(new Uint8Array(await reply.arrayBuffer())), from: to - span!, to };
+        },
+    });
+
+/**
+ * The node's latest health record, for a page that shows a few of its
+ * figures and does not hold the stream (the dashboard): the last ten
+ * seconds as one interval, whose "maximum" record has each gauge's latest
+ * or greatest value. Nothing from a node that does not record health (404)
+ * or has no record of those seconds.
+ */
+export const useLatestHealth = () =>
+    useQuery({
+        queryKey: ["health", "latest"],
+        refetchInterval: 10000,
+        retry: false,
+        queryFn: async (): Promise<{ absent: true } | { absent: false; record: HealthRecord | undefined; sample: boolean }> => {
+            const to = Math.floor(Date.now() / 1000) + 1;
+            const reply = await adminFetch(rangePath(to - 10, to, 1));
+            if (reply.status === 404) return { absent: true };
+            if (!reply.ok) throw new Error((await reply.text()) || `The node answered ${reply.status}.`);
+            const range = decodeRange(new Uint8Array(await reply.arrayBuffer()));
+            return { absent: false, record: range.buckets[0]?.max, sample: reply.headers.get(STAND_IN) === "1" };
         },
     });

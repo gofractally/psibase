@@ -13,7 +13,7 @@
 //
 // Nothing here draws anything.
 import { type FieldName, SEGMENT, type Segment } from "./record.ts";
-import { isCompactable, isReadOnly } from "./store-rules.ts";
+import { type StoreRules, isCompactable, isReadOnly } from "./store-rules.ts";
 
 export type StateKey = "read-only" | "active" | "pending" | "prepared" | "free";
 
@@ -83,7 +83,7 @@ export interface Block {
     oldest: number;
 }
 
-export const groupSegments = (segments: Segment[], size: number): Block[] => {
+export const groupSegments = (segments: Segment[], size: number, rules: StoreRules): Block[] => {
     const blocks: Block[] = [];
     for (let first = 0; first < segments.length; first += size) {
         const block: Block = {
@@ -111,7 +111,7 @@ export const groupSegments = (segments: Segment[], size: number): Block[] => {
             if (segment.age > block.oldest) block.oldest = segment.age;
             if (isReadOnly(segment)) {
                 block.readOnly += 1;
-                if (isCompactable(segment)) block.compactable += 1;
+                if (isCompactable(segment, rules)) block.compactable += 1;
             }
         }
         blocks.push(block);

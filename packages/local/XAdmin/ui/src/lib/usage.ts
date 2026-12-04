@@ -3,10 +3,12 @@ import { z } from "zod";
 import { siblingUrl } from "@psibase/common-lib";
 
 import { adminGetJson, adminPostJson } from "./admin-fetch";
+import { u64, understood } from "./node-answers";
 
 // Usage metering (the x-usage service): what each connection identity used
-// of this node. 64-bit counters arrive as strings.
-const count = z.coerce.number();
+// of this node. 64-bit counters arrive as numbers, or as strings of digits
+// where they are too large for one (src/lib/node-answers.ts).
+const count = u64;
 
 export const usageCounterNames = [
     "requests",
@@ -113,7 +115,9 @@ export async function getUsageReport(
     if (options.recent) params.set("recent", "1");
     if (options.limit) params.set("limit", String(options.limit));
     const query = params.toString();
-    return UsageReport.parse(
+    return understood(
+        "x-usage /report",
+        UsageReport,
         await adminGetJson(
             usageUrl("/report" + (query ? "?" + query : "")),
             adminOptions,
@@ -122,7 +126,9 @@ export async function getUsageReport(
 }
 
 export async function getUsageQuotas(): Promise<UsageQuotaType[]> {
-    return UsageQuota.array().parse(
+    return understood(
+        "x-usage /quotas",
+        UsageQuota.array(),
         await adminGetJson(usageUrl("/quotas"), adminOptions),
     );
 }

@@ -1,0 +1,54 @@
+// What the node says of its record and its store (src/health/info.ts),
+// against the format's example answers (test/fixtures/health/info.json).
+//
+// yarn test (from packages/local/XAdmin/ui)
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import test from "node:test";
+
+import { NotUnderstood } from "../src/lib/node-answers.ts";
+import { ASSUMED_CAPACITY, assumedInfo, infoOf, reach, timeChoices } from "../src/health/info.ts";
+import { ASSUMED } from "../src/health/store-rules.ts";
+
+const cases = JSON.parse(fs.readFileSync(new URL("./fixtures/health/info.json", import.meta.url), "utf8")).cases;
+
+test("every example answer: the capacity and the store's sizes are the node's, none of them this page's", () => {
+    for (const c of cases) {
+        assert.deepEqual(
+            infoOf(JSON.parse(c.body)),
+            { known: true, capacity: c.capacity, rules: { segmentSize: c.segmentSize, compactAtFreed: c.compactThreshold, compactAtFreedPinned: c.compactThresholdPinned, assumed: false }, assumed: false },
+            c.note,
+        );
+    }
+    // (A size as a string of digits is read as a number is.)
+    assert.equal(infoOf({ ...JSON.parse(cases[0].body), segmentSize: "33554432" }).rules.segmentSize, 33554432);
+});
+
+test("another version, or another record size: a record this page does not read", () => {
+    const body = JSON.parse(cases[0].body);
+    assert.deepEqual(infoOf({ ...body, version: 2 }), { known: false, version: 2, recordSize: 384 });
+    assert.deepEqual(infoOf({ ...body, recordSize: 512 }), { known: false, version: 1, recordSize: 512 });
+    assert.throws(() => infoOf({ version: 1 }), NotUnderstood);
+    assert.throws(() => infoOf("The store's sizes are not known"), NotUnderstood);
+});
+
+test("where the node gives no word the sizes are assumed, and marked", () => {
+    assert.deepEqual(assumedInfo("why"), { known: true, capacity: ASSUMED_CAPACITY, rules: ASSUMED, assumed: true, why: "why" });
+    assert.equal(ASSUMED.assumed, true);
+});
+
+test("the times offered are the ones the ring holds whole", () => {
+    const keys = (capacity) => timeChoices(capacity).map((c) => c.key);
+    assert.deepEqual(keys(604800), ["5m", "1h", "24h", "7d"]);
+    assert.deepEqual(keys(86400), ["5m", "1h", "24h"]);
+    assert.deepEqual(keys(86399), ["5m", "1h"]);
+    assert.deepEqual(keys(3600), ["5m", "1h"]);
+    assert.deepEqual(keys(16), ["5m"]);
+    assert.deepEqual(keys(2592000), ["5m", "1h", "24h", "7d", "30d"]);
+    assert.deepEqual(keys(1209600), ["5m", "1h", "24h", "7d"]);
+    for (const choice of timeChoices(2592000).slice(1)) assert.ok(choice.span <= 2592000);
+});
+
+test("how far back the record goes, in words", () => {
+    assert.deepEqual([604800, 86400, 172800, 43200, 3600, 5400, 600, 16].map(reach), ["7 days", "1 day", "2 days", "12 hours", "1.0 hours", "1.5 hours", "10 minutes", "16 seconds"]);
+});

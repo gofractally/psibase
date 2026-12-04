@@ -41,6 +41,7 @@ import {
     buildManifestPayload,
     extractPackage,
 } from "./chain-endpoints/package-extraction";
+import { Performance, u64, understood } from "./node-answers";
 import { recursiveFetch } from "./recursive-fetch";
 
 export const Peer = z
@@ -67,37 +68,12 @@ export const UIPeer = z
     })
     .strict();
 
-const schem = z.object({
-    timestamp: z.string(),
-    memory: z.object({
-        database: z.coerce.number().nullable(),
-        databaseAttribution: z.enum(["file-backed", "unavailable"]).default("unavailable"),
-        code: z.coerce.number(),
-        data: z.coerce.number(),
-        wasmMemory: z.coerce.number(),
-        wasmCode: z.coerce.number(),
-        unclassified: z.coerce.number(),
-    }).nullable(),
-    tasks: z
-        .object({
-            id: z.number(),
-            group: z.string(),
-            user: z.string(),
-            system: z.string(),
-            pageFaults: z.string(),
-            read: z.string(),
-            written: z.string(),
-        })
-        .array()
-        .nullable(),
-});
-
 const TransactStats = z.object({
-    unprocessed: z.coerce.number(),
-    total: z.coerce.number(),
-    failed: z.coerce.number(),
-    succeeded: z.coerce.number(),
-    expired: z.coerce.number(),
+    unprocessed: u64,
+    total: u64,
+    failed: u64,
+    succeeded: u64,
+    expired: u64,
 });
 export type TransactStatsType = z.infer<typeof TransactStats>;
 
@@ -153,17 +129,22 @@ class Chain {
         const res: any = await (
             await adminPostGraphQL(url, query, { credentials: "include" })
         ).json();
-        return Peers.parse(res.data.peers.edges.map((e: any) => e.node));
+        return understood(
+            "x-peers /graphql, peers",
+            Peers,
+            res?.data?.peers?.edges?.map((e: any) => e.node),
+        );
     }
 
     public async getPeerUsers(): Promise<string[]> {
         const url = siblingUrl(null, "x-peers", "/graphql");
         const query = "query { users { edges { node { name } } } }";
         const res: any = await (await adminPostGraphQL(url, query)).json();
-        return z
-            .string()
-            .array()
-            .parse(res.data.users.edges.map((e: any) => e.node.name));
+        return understood(
+            "x-peers /graphql, users",
+            z.string().array(),
+            res?.data?.users?.edges?.map((e: any) => e.node.name),
+        );
     }
 
     public async setPeerUser(account: string, accept: boolean): Promise<void> {
@@ -172,10 +153,11 @@ class Chain {
     }
 
     public async getAdminAccounts(): Promise<string[]> {
-        return z
-            .string()
-            .array()
-            .parse(await getJson("/admin_accounts"));
+        return understood(
+            "/admin_accounts",
+            z.string().array(),
+            await getJson("/admin_accounts"),
+        );
     }
 
     public async setAdminAccount(
@@ -186,12 +168,16 @@ class Chain {
     }
 
     public async getStatus(): Promise<string[]> {
-        return getJson("/native/admin/status");
+        return understood(
+            "/native/admin/status",
+            z.string().array(),
+            await getJson("/native/admin/status"),
+        );
     }
 
     public async getConfig(): Promise<PsinodeConfigSelect> {
         const config = await getJson("/config");
-        return psinodeConfigSchema.parse(config);
+        return understood("/config", psinodeConfigSchema, config);
     }
 
     public async getPackages(fileNames: string[]): Promise<ArrayBuffer[]> {
@@ -310,7 +296,7 @@ class Chain {
     }
 
     public async performance() {
-        return schem.parse(await getJson("/native/admin/perf"));
+        return understood("/native/admin/perf", Performance, await getJson("/native/admin/perf"));
     }
 
     public async addServerKey({
@@ -348,9 +334,7 @@ class Chain {
 
     public async getTransactStats(): Promise<TransactStatsType> {
         const url = siblingUrl(null, "transact", "/stats");
-        return TransactStats.parse(
-            await adminGetJson(url),
-        );
+        return understood("transact /stats", TransactStats, await adminGetJson(url));
     }
 
     public async installNodeLocalPackage(file: File): Promise<{

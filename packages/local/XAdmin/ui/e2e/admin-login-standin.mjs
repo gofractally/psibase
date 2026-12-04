@@ -180,8 +180,41 @@ export const adminLoginStandIn = ({ host, rootHost, password }) => {
         }
     };
 
+    /**
+     * Whether the node would take a request to one of its admin routes for an
+     * admin's: it comes with a session's cookie, or with a token the session
+     * was given (`Authorization: Bearer padm.<token>`); or the node has no
+     * passkey and is not waiting for one, and takes the visitor for an admin
+     * by other means. A node that has a passkey, or is armed for one, takes
+     * nothing else: that is what a tab left open meets after the node was
+     * started again, or its session ended.
+     */
+    const admits = (headers) => {
+        if (sessionOf(headers)) return true;
+        const bearer = /^Bearer padm\.(.+)$/.exec(headers.authorization ?? "");
+        if (bearer && s.tokens.has(bearer[1])) return true;
+        return !s.passkey && !armed() && s.authorizedOtherwise;
+    };
+    /** The node is started again: no passkey, no session, no token, and armed with `password` (none: not armed). */
+    const restart = ({ password: next } = {}) => {
+        s.password = typeof next === "string" && next.length >= 16 ? next : undefined;
+        s.wrong = 0;
+        s.passkey = undefined;
+        s.challenges.clear();
+        s.sessions.clear();
+        s.tokens.clear();
+    };
+    /** Every session ends (expired, signed out in another tab): the passkey stays. */
+    const revoke = () => {
+        s.sessions.clear();
+        s.tokens.clear();
+    };
+
     return {
         handle,
+        admits,
+        restart,
+        revoke,
         origin,
         rpId,
         /** What the stand-in holds, for a test to look at or to set (`authorizedOtherwise`, `passkey`, ...). */

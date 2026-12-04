@@ -21,6 +21,7 @@ import {
 } from "@shared/shadcn/ui/table";
 
 import { websocketURL } from "../helpers";
+import { adminWebSocket } from "../lib/admin-fetch";
 import { LogFilterInputs, LogRecord } from "./interfaces";
 
 const MAX_LOGS_ROWS = 20;
@@ -87,7 +88,11 @@ export const LogsPage = () => {
 
     useEffect(() => {
         if (logSocket === null && logTimeout === null) {
-            const newSocket = new WebSocket(websocketURL("/native/admin/log"));
+            // (In development the log's socket is proxied under /ws.)
+            const newSocket =
+                import.meta.env.MODE === "development"
+                    ? new WebSocket(websocketURL("/native/admin/log"))
+                    : adminWebSocket("/native/admin/log");
             setLogSocket(newSocket);
             newSocket.addEventListener("open", () => {
                 setLogConnectionError(undefined);

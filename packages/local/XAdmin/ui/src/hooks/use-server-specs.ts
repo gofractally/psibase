@@ -4,6 +4,7 @@ import { z } from "zod";
 import { queryKeys } from "@/lib/query-keys";
 
 import { adminGraphql } from "@/lib/admin-graphql";
+import { understood } from "@/lib/node-answers";
 
 import { useChainReady } from "./use-statuses";
 
@@ -51,7 +52,7 @@ export const useServerSpecs = () => {
                 throw new Error("GraphQL query failed");
             }
 
-            const response = zServerSpecsResponse.parse(res);
+            const response = understood("vserver, getServerSpecs", zServerSpecsResponse, res);
             const specs = response.getServerSpecs;
 
             return {
