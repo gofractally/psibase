@@ -58,7 +58,8 @@ RUNNING=$(ps -axo pid=,command= | awk -v dir="$DIR" -v real="$REAL" -v host="$HO
           if (($i == "--host" && $(i + 1) == host) || $i == "--host=" host) { print "pid " $1 " runs with --host " host; next }
       } }')
 [ -z "$RUNNING" ] || refuse "a psinode is running for this chain ($(echo "$RUNNING" | head -1)): choose a new name and host, or stop it yourself"
-LISTENING=$(lsof -nP -iTCP:"$PORT" -sTCP:LISTEN 2>/dev/null | awk 'NR > 1 { print $1 " (pid " $2 ")"; exit }')
+# (lsof exits 1 when nothing listens, which is the usual case: that must not end the script.)
+LISTENING=$( (lsof -nP -iTCP:"$PORT" -sTCP:LISTEN 2>/dev/null || true) | awk 'NR > 1 { print $1 " (pid " $2 ")"; exit }')
 [ -z "$LISTENING" ] || refuse "port $PORT is in use by $LISTENING: choose another port, or stop it yourself"
 CA=${PSIBASE_CA:-$HOME/.psibase-dev-ca}
 CERT=${PSIBASE_TLS_CERT:-$CA/$HOST.pem}
