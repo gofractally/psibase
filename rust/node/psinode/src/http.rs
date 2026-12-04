@@ -244,7 +244,24 @@ impl Http {
         // The health recorder (gofractally/psibase#2396): `health.ring` in
         // the node's directory, and the sampler thread. A node whose ring
         // cannot be opened runs without it (the targets are not found).
-        http.health = match psinode_http::health::Health::start(&settings.database, &system.shared_database) {
+        // Its length is `health-span`; with a span of 0 or `health-recorder
+        // = off` there is no file (gofractally/psibase#2400). The recorder
+        // turned on or off through its route is written to the config file.
+        let persist_recorder: psinode_http::health::PersistRecorder = {
+            let config_path = settings.database.join("config");
+            Box::new(move |enabled| {
+                let existing = std::fs::read(&config_path).unwrap_or_default();
+                let text = psinode_options::config::rewrite_health_recorder(&existing, enabled)?;
+                std::fs::write(&config_path, text).map_err(|e| format!("{}: {e}", config_path.display()))
+            })
+        };
+        http.health = match psinode_http::health::Health::start(
+            &settings.database,
+            &system.shared_database,
+            options.health_span,
+            options.health_recorder,
+            Some(persist_recorder),
+        ) {
             Ok(health) => Some(health),
             Err(e) => {
                 log::warn!(target: "psinode", "health: no recorder: {} in {}: {e}",

@@ -135,7 +135,7 @@ if(Python_Interpreter_FOUND)
     # Database health (gofractally/psibase#2396): the recorder, a range and
     # the stream of a running node. It waits for real seconds.
     add_psinode_test(test_health)
-    set_tests_properties(psinode_test_health PROPERTIES TIMEOUT 180)
+    set_tests_properties(psinode_test_health PROPERTIES TIMEOUT 300)
     set_tests_properties(psinode_test_usage PROPERTIES PROCESSORS 4)
     # The log at the default filter (gofractally/psibase#2401): blocks,
     # transactions and requests are counted, not told; one line an interval

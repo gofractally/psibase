@@ -223,7 +223,7 @@ namespace
             bytes[100] ^= 0x10;
          slots[(base + step) % 16] = bytes;
       }
-      auto                      header = Ring::header(Ring::testCapacity, base - 100, true);
+      auto                      header = Ring::header(Ring::testCapacity, base - 100);
       std::vector<std::uint8_t> file(header.begin(), header.end());
       for (const auto& slot : slots)
       {
@@ -312,9 +312,11 @@ TEST_CASE("health vectors: records.json and ring-small.bin")
 {
    auto file = readFile(vectors("ring-small.bin"));
    REQUIRE(file.size() == Ring::headerSize + 16 * recordSize);
-   CHECK(Ring::headerFault(std::span{file}.first(Ring::headerSize), 16) == nullptr);
+   std::uint32_t headerCapacity = 0;
+   CHECK(Ring::headerFault(std::span{file}.first(Ring::headerSize), headerCapacity) == nullptr);
+   CHECK(headerCapacity == 16);
    CHECK(file[32] == 1);
-   auto header = Ring::header(Ring::testCapacity, base - 100, true);
+   auto header = Ring::header(Ring::testCapacity, base - 100);
    CHECK(std::equal(header.begin(), header.end(), file.begin()));
 
    auto records = readJson("records.json");
@@ -341,7 +343,6 @@ TEST_CASE("health vectors: records.json and ring-small.bin")
    Ring::OpenResult opened;
    Ring             ring(path, Ring::testCapacity, 0, &opened);
    CHECK(opened.what == Ring::Opened::existing);
-   CHECK(ring.enabled());
    CHECK(ring.created() == base - 100);
 
    const auto& slots = records["slots"];
@@ -613,7 +614,7 @@ TEST_CASE("health vectors: frames.json")
 TEST_CASE("health vectors: info.json")
 {
    auto info = readJson("info.json");
-   REQUIRE(info["cases"].Size() >= 3);
+   REQUIRE(info["cases"].Size() >= 6);
    for (const auto& entry : info["cases"].GetArray())
    {
       INFO(entry["note"].GetString());
@@ -621,13 +622,21 @@ TEST_CASE("health vectors: info.json")
           .segment_size             = entry["segmentSize"].GetUint64(),
           .compact_threshold        = entry["compactThreshold"].GetUint64(),
           .compact_threshold_pinned = entry["compactThresholdPinned"].GetUint64()};
-      auto body = infoBody(entry["capacity"].GetUint(), sizes, entry["enabled"].GetBool());
+      auto body = infoBody(entry["capacity"].GetUint(), sizes, entry["enabled"].GetBool(),
+                           entry["span"].GetUint());
       CHECK(std::string(body.begin(), body.end()) == entry["body"].GetString());
       // and the body is JSON whose members are those numbers
       rapidjson::Document parsed;
       parsed.Parse(body.data(), body.size());
       REQUIRE((!parsed.HasParseError() && parsed.IsObject()));
-      CHECK(parsed.MemberCount() == 7);
+      // (`span` is a member only when it is not the capacity)
+      bool withSpan = entry["span"].GetUint() != entry["capacity"].GetUint();
+      CHECK(parsed.MemberCount() == (withSpan ? 8 : 7));
+      if (withSpan)
+      {
+         CHECK(parsed["span"].GetUint() == entry["span"].GetUint());
+         CHECK(std::string_view((parsed.MemberEnd() - 1)->name.GetString()) == "span");
+      }
       CHECK(parsed["version"].GetUint() == Ring::version);
       CHECK(parsed["recordSize"].GetUint() == recordSize);
       CHECK(parsed["capacity"].GetUint() == entry["capacity"].GetUint());
@@ -635,6 +644,46 @@ TEST_CASE("health vectors: info.json")
       CHECK(parsed["compactThreshold"].GetUint64() == sizes.compact_threshold);
       CHECK(parsed["compactThresholdPinned"].GetUint64() == sizes.compact_threshold_pinned);
       CHECK(parsed["enabled"].GetBool() == entry["enabled"].GetBool());
+   }
+}
+
+TEST_CASE("health vectors: resize.json")
+{
+   auto old    = readFile(vectors("ring-small.bin"));
+   auto resize = readJson("resize.json");
+   REQUIRE(resize["cases"].Size() >= 2);
+   for (const auto& entry : resize["cases"].GetArray())
+   {
+      INFO(entry["note"].GetString());
+      CHECK(std::string_view(entry["from"].GetString()) == "ring-small.bin");
+      auto capacity = entry["capacity"].GetUint();
+      auto expected = readFile(vectors(entry["file"].GetString()));
+      REQUIRE(expected.size() == Ring::fileSize(capacity));
+      // the bytes
+      std::uint32_t kept = 0;
+      CHECK(Ring::resized(old, capacity, &kept) == expected);
+      CHECK(kept == entry["kept"].GetUint());
+      // and the file, as a node whose span is not the ring's opens it
+      TempDirectory dir;
+      auto          path = dir.path / std::string(Ring::fileName);
+      writeFile(path, old);
+      {
+         Ring::OpenResult opened;
+         Ring             ring(path, capacity, 5, &opened);
+         CHECK(opened.what == Ring::Opened::resized);
+         CHECK(opened.from == Ring::testCapacity);
+         CHECK(opened.kept == entry["kept"].GetUint());
+         CHECK(ring.capacity() == capacity);
+         CHECK(ring.created() == base - 100);
+         for (const auto& slot : entry["slots"].GetArray())
+         {
+            auto record = ring.read(slot[1].GetUint64());
+            REQUIRE(record);
+            CHECK(ring.slot(timeOf(*record)) == slot[0].GetUint());
+         }
+      }
+      CHECK(readFile(path) == expected);
+      CHECK(!std::filesystem::exists(Ring::resizePath(path)));
    }
 }
 
@@ -656,8 +705,6 @@ TEST_CASE("health ring: a new file has the header and the full length and opens 
       CHECK(h[32] == 1);
       for (std::size_t at = 33; at < h.size(); ++at)
          REQUIRE(h[at] == 0);
-      CHECK(ring.enabled());
-      ring.setEnabled(false);
       Record r;
       r.time = 1'800'000'123;
       r.seq  = 7;
@@ -666,7 +713,6 @@ TEST_CASE("health ring: a new file has the header and the full length and opens 
    Ring::OpenResult opened;
    Ring             ring(path, Ring::fullCapacity, 1'800'000'500, &opened);
    CHECK(opened.what == Ring::Opened::existing);
-   CHECK(!ring.enabled());  // the setting is the file's
    CHECK(ring.created() == 1'800'000'000);
    auto back = ring.read(1'800'000'123);
    REQUIRE(back);
@@ -679,7 +725,7 @@ TEST_CASE("health ring: a foreign file is put aside and a new one made")
    auto                   path = dir.path / std::string(Ring::fileName);
    auto headerWith = [](std::uint32_t capacity, auto&& change)
    {
-      auto                      h = Ring::header(capacity, 5, true);
+      auto                      h = Ring::header(capacity, 5);
       std::vector<std::uint8_t> v(h.begin(), h.end());
       change(v);
       return v;
@@ -692,7 +738,10 @@ TEST_CASE("health ring: a foreign file is put aside and a new one made")
         headerWith(Ring::testCapacity, [](auto& h) { writeLe(h, 10, 2, 256); })},
        {"another header size",
         headerWith(Ring::testCapacity, [](auto& h) { writeLe(h, 12, 4, 8192); })},
-       {"another capacity", headerWith(Ring::fullCapacity, [](auto&) {})},
+       // (a whole ring of another capacity is not foreign: it is made
+       // anew, see below; this one says 604800 and holds no record)
+       {"another length", headerWith(Ring::fullCapacity, [](auto&) {})},
+       {"no capacity", headerWith(0, [](auto&) {})},
        {"another interval",
         headerWith(Ring::testCapacity, [](auto& h) { writeLe(h, 20, 4, 500); })},
        {"another length", headerWith(Ring::testCapacity, [](auto&) {})},
@@ -711,7 +760,6 @@ TEST_CASE("health ring: a foreign file is put aside and a new one made")
       CHECK(opened.aside == aside);
       CHECK(readFile(aside) == bytes);  // the old file is kept as it was
       CHECK(std::filesystem::file_size(path) == Ring::fileSize(Ring::testCapacity));
-      CHECK(ring.enabled());
       CHECK(ring.created() == now);
    }
 }
@@ -757,6 +805,265 @@ TEST_CASE("health ring: a record lies in the slot of its second and the ring wra
    seen.clear();
    ring.forEach(1008, 1013, [&](auto r) { seen.push_back(timeOf(r)); });
    CHECK(seen == std::vector<std::uint64_t>{1008, 1009, 1011, 1012});
+}
+
+namespace
+{
+   RecordBytes plainRecord(std::uint64_t time, std::uint32_t seq)
+   {
+      Record r;
+      r.time = time;
+      r.seq  = seq;
+      return r.encode();
+   }
+   // Every record of `ring`, by slot: (slot, time, seq)
+   std::vector<std::array<std::uint64_t, 3>> held(const Ring& ring)
+   {
+      std::vector<std::array<std::uint64_t, 3>> result;
+      for (std::uint32_t slot = 0; slot < ring.capacity(); ++slot)
+      {
+         auto b = ring.readSlot(slot);
+         if (timeOf(b) != 0)
+            result.push_back({slot, timeOf(b), Record::decode(b).seq});
+      }
+      return result;
+   }
+   void pwriteRecord(const std::filesystem::path& path, std::uint32_t slot, const RecordBytes& b)
+   {
+      std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
+      file.seekp(static_cast<std::streamoff>(Ring::headerSize + std::uint64_t{slot} * recordSize));
+      file.write(reinterpret_cast<const char*>(b.data()), static_cast<std::streamsize>(b.size()));
+      REQUIRE(file);
+   }
+}  // namespace
+
+TEST_CASE("health ring: a shorter span keeps the newest records and a longer one keeps all")
+{
+   TempDirectory dir;
+   auto          path = dir.path / std::string(Ring::fileName);
+   {
+      Ring ring(path, 600, 1'800'000'000);
+      // 400 seconds, of which two are missing
+      for (std::uint64_t second = 1'800'000'001; second <= 1'800'000'400; ++second)
+         if (second % 1000 != 250 && second % 1000 != 251)
+            ring.write(plainRecord(second, static_cast<std::uint32_t>(second)));
+   }
+   // shorter: the last 120 seconds up to the newest record
+   {
+      Ring::OpenResult opened;
+      Ring             ring(path, 120, 1'800'000'500, &opened);
+      CHECK(opened.what == Ring::Opened::resized);
+      CHECK(opened.from == 600);
+      CHECK(opened.kept == 120);
+      CHECK(std::filesystem::file_size(path) == 4096 + 120 * 384);
+      CHECK(ring.capacity() == 120);
+      CHECK(ring.created() == 1'800'000'000);  // the ring's, not the resize's
+      CHECK(!std::filesystem::exists(Ring::resizePath(path)));
+      std::vector<std::array<std::uint64_t, 3>> expected;
+      for (std::uint64_t t = 1'800'000'281; t <= 1'800'000'400; ++t)
+         expected.push_back({t % 120, t, static_cast<std::uint32_t>(t)});
+      std::sort(expected.begin(), expected.end());
+      CHECK(held(ring) == expected);
+      CHECK(!ring.read(1'800'000'280));  // older than the span
+      // the ring goes on
+      ring.write(plainRecord(1'800'000'401, 9));
+      CHECK(!ring.read(1'800'000'281));  // its slot holds 401 now
+   }
+   // opened again with the same span: as it is
+   {
+      Ring::OpenResult opened;
+      Ring             ring(path, 120, 1'800'000'600, &opened);
+      CHECK(opened.what == Ring::Opened::existing);
+   }
+   // longer: everything is kept, each record in its new slot
+   Ring::OpenResult opened;
+   Ring             ring(path, 3600, 1'800'000'700, &opened);
+   CHECK(opened.what == Ring::Opened::resized);
+   CHECK(opened.from == 120);
+   CHECK(opened.kept == 120);
+   CHECK(std::filesystem::file_size(path) == 4096 + 3600 * 384);
+   std::vector<std::array<std::uint64_t, 3>> expected;
+   for (std::uint64_t t = 1'800'000'282; t <= 1'800'000'400; ++t)
+      expected.push_back({t % 3600, t, static_cast<std::uint32_t>(t)});
+   expected.push_back({1'800'000'401 % 3600, 1'800'000'401, 9});
+   std::sort(expected.begin(), expected.end());
+   CHECK(held(ring) == expected);
+}
+
+TEST_CASE("health ring: a resize skips what is not a record and what is older than the new span")
+{
+   TempDirectory dir;
+   auto          path = dir.path / std::string(Ring::fileName);
+   {
+      Ring ring(path, 60, 7);
+      for (std::uint64_t second = 6000; second < 6010; ++second)
+         ring.write(plainRecord(second, static_cast<std::uint32_t>(second)));
+      // a wrong check
+      auto bad = plainRecord(6003, 1);
+      bad[200] ^= 4;
+      ring.write(bad);
+      // a record of long before, never overwritten (slot 30)
+      ring.write(plainRecord(1230, 3));
+   }
+   // a right check in the wrong slot (second 6100 lies in slot 40)
+   pwriteRecord(path, 5, plainRecord(6100, 2));
+   auto times = [](const Ring& ring)
+   {
+      std::vector<std::uint64_t> result;
+      for (const auto& entry : held(ring))
+         result.push_back(entry[1]);
+      return result;
+   };
+   // longer: the old record is within no span of the newest (6009)
+   {
+      Ring::OpenResult opened;
+      Ring             ring(path, 600, 8, &opened);
+      CHECK(opened.what == Ring::Opened::resized);
+      CHECK(opened.kept == 8);
+      CHECK(times(ring) == std::vector<std::uint64_t>{6000, 6001, 6002, 6004, 6006, 6007, 6008, 6009});
+      CHECK(ring.created() == 7);
+   }
+   // long enough for it: kept
+   std::filesystem::remove(path);
+   {
+      Ring ring(path, 60, 7);
+      ring.write(plainRecord(1230, 3));
+      ring.write(plainRecord(6009, 4));
+   }
+   {
+      Ring::OpenResult opened;
+      Ring             ring(path, 6000, 8, &opened);
+      CHECK(opened.kept == 2);
+      CHECK(held(ring) == std::vector<std::array<std::uint64_t, 3>>{{9, 6009, 4}, {1230, 1230, 3}});
+   }
+   // a ring without a record
+   std::filesystem::remove(path);
+   {
+      Ring ring(path, 60, 7);
+   }
+   Ring::OpenResult opened;
+   Ring             ring(path, 61, 8, &opened);
+   CHECK(opened.what == Ring::Opened::resized);
+   CHECK(opened.from == 60);
+   CHECK(opened.kept == 0);
+   CHECK(held(ring).empty());
+   auto file = readFile(path);
+   auto h    = Ring::header(61, 7);
+   CHECK(std::equal(h.begin(), h.end(), file.begin()));
+}
+
+TEST_CASE("health ring: the file and the bytes are resized alike")
+{
+   TempDirectory dir;
+   auto          path = dir.path / std::string(Ring::fileName);
+   {
+      Ring ring(path, 2500, 11);
+      // more than one run of slots, over the wrap
+      for (std::uint64_t second = 50'000; second < 53'000; ++second)
+         if (second % 7 != 0)
+            ring.write(plainRecord(second, static_cast<std::uint32_t>(second)));
+   }
+   auto old = readFile(path);
+   for (std::uint32_t capacity : {60u, 1024u, 2499u, 5000u})
+   {
+      INFO("capacity " << capacity);
+      writeFile(path, old);
+      std::uint32_t kept     = 0;
+      auto          expected = Ring::resized(old, capacity, &kept);
+      {
+         Ring::OpenResult opened;
+         Ring             ring(path, capacity, 12, &opened);
+         CHECK(opened.what == Ring::Opened::resized);
+         CHECK(opened.from == 2500);
+         CHECK(opened.kept == kept);
+      }
+      CHECK(readFile(path) == expected);
+   }
+}
+
+TEST_CASE("health ring: a file left by a resize that did not finish is removed")
+{
+   TempDirectory             dir;
+   auto                      path      = dir.path / std::string(Ring::fileName);
+   auto                      temporary = dir.path / "health.ring.resize";
+   std::vector<std::uint8_t> half      = {'h', 'a', 'l', 'f'};
+   CHECK(Ring::resizePath(path) == temporary);
+   // the stop came before the rename: the old ring is whole
+   {
+      Ring ring(path, 600, 1);
+      ring.write(plainRecord(5000, 1));
+   }
+   writeFile(temporary, half);
+   {
+      Ring::OpenResult opened;
+      Ring             ring(path, 600, 2, &opened);
+      CHECK(opened.what == Ring::Opened::existing);
+      CHECK(!std::filesystem::exists(temporary));
+      CHECK(ring.read(5000));
+   }
+   // the same, and the span is still another: the resize is done again
+   writeFile(temporary, half);
+   {
+      Ring::OpenResult opened;
+      Ring             ring(path, 120, 3, &opened);
+      CHECK(opened.what == Ring::Opened::resized);
+      CHECK(opened.from == 600);
+      CHECK(opened.kept == 1);
+      CHECK(!std::filesystem::exists(temporary));
+      CHECK(ring.read(5000));
+   }
+   // no ring at all, only what was left
+   std::filesystem::remove(path);
+   writeFile(temporary, half);
+   Ring::OpenResult opened;
+   Ring             ring(path, 120, 4, &opened);
+   CHECK(opened.what == Ring::Opened::created);
+   CHECK(!std::filesystem::exists(temporary));
+}
+
+TEST_CASE("health ring: removing takes the ring and what a resize left, and nothing else")
+{
+   TempDirectory             dir;
+   auto                      path = dir.path / std::string(Ring::fileName);
+   std::vector<std::uint8_t> kept = {'k', 'e', 'p', 't'};
+   CHECK(!Ring::remove(path));  // nothing there
+   {
+      Ring ring(path, 60, 1);
+   }
+   writeFile(dir.path / "health.ring.resize", kept);
+   writeFile(dir.path / "health.ring.bad-5", kept);
+   writeFile(dir.path / "config", kept);
+   CHECK(Ring::remove(path));
+   std::vector<std::string> left;
+   for (const auto& entry : std::filesystem::directory_iterator(dir.path))
+      left.push_back(entry.path().filename().string());
+   std::sort(left.begin(), left.end());
+   CHECK(left == std::vector<std::string>{"config", "health.ring.bad-5"});
+}
+
+TEST_CASE("health options: the span is 0 or 60 to 604800 seconds, digits only")
+{
+   CHECK(parseSpan("0") == 0);
+   CHECK(parseSpan("60") == 60);
+   CHECK(parseSpan("120") == 120);
+   CHECK(parseSpan(" 86400 ") == 86400);
+   CHECK(parseSpan("604800") == 604800);
+   for (std::string text : {"1", "59", "604801", "4294967296", "-5", "1h", "120s", "12.5", "x", ""})
+   {
+      INFO(text);
+      try
+      {
+         parseSpan(text);
+         FAIL("accepted");
+      }
+      catch (std::runtime_error& e)
+      {
+         CHECK(std::string(e.what()) ==
+               "health-span is " + text +
+                   ": it is a number of seconds, 60 to 604800 (a week), or 0 for no health "
+                   "record. The node does not start");
+      }
+   }
 }
 
 TEST_CASE("health recorder: the first record, the clock, the recorder off, groups that appear")
@@ -1298,7 +1605,10 @@ namespace
       std::shared_ptr<TestClock> clock;
       std::shared_ptr<TestState> state = std::make_shared<TestState>();
       std::unique_ptr<Service>   service;
-      Ring::OpenResult           opened;
+      // What the next start is given: health-span, health-recorder
+      std::uint32_t    span    = 600;
+      bool             enabled = true;
+      Ring::OpenResult opened;
 
       explicit Harness(std::uint64_t startMs) : clock(std::make_shared<TestClock>(startMs))
       {
@@ -1307,8 +1617,9 @@ namespace
       std::filesystem::path path() const { return dir.path / std::string(Ring::fileName); }
       void                  start()
       {
-         service = std::make_unique<Service>(path(), 600, std::make_unique<TestSources>(state),
-                                             clock, &opened);
+         opened  = {};
+         service = std::make_unique<Service>(path(), span, enabled,
+                                             std::make_unique<TestSources>(state), clock, &opened);
       }
       void stop() { service.reset(); }
       // Moves the clock to `ms` and waits for the record that makes due
@@ -1326,7 +1637,10 @@ namespace
       void seen() { std::this_thread::sleep_for(std::chrono::milliseconds(300)); }
       std::optional<Record> record(std::uint64_t second)
       {
-         auto bytes = service->ring().read(second);
+         auto ring = service->ring();
+         if (!ring)
+            return std::nullopt;
+         auto bytes = ring->read(second);
          if (!bytes)
             return std::nullopt;
          return Record::decode(*bytes);
@@ -1572,67 +1886,243 @@ TEST_CASE("health sampler: a subscriber that does not keep up is closed and the 
    CHECK(h.service->stats().subscribers == 1);
 }
 
-TEST_CASE("health sampler: the recorder setting is the file's; turning it off stops the sampling")
+TEST_CASE("health sampler: turning the recorder off removes the file and the stream goes on from memory")
 {
    Harness h(1'800'000'000'000);
+   CHECK(h.opened.what == Ring::Opened::created);
+   CHECK(h.service->span() == 600);
+   CHECK(h.service->capacity() == 600);
    h.tick(1'800'000'001'000);
    h.tick(1'800'000'002'000);
    auto sink = h.subscribe();
    until("backfill and segments", [&] { return sink->count() == 2; });
-   auto enabledInFile = [&] { return Ring(h.path(), 600, 0).enabled(); };
+   auto exists     = [&] { return std::filesystem::exists(h.path()); };
+   auto recordOf   = [](const std::vector<std::uint8_t>& frame)
+   {
+      RecordBytes b;
+      std::copy(frame.begin() + 1, frame.end(), b.begin());
+      return Record::decode(b);
+   };
 
-   h.service->setEnabled(false);
+   CHECK(h.service->setEnabled(false) == std::optional<bool>{true});  // it was on
    until("the notice", [&] { return sink->count() == 3; });
    CHECK(sink->frameAt(2) == unhex("047265636f72646572206f6666"));
    CHECK(!h.service->enabled());
-   until("the byte", [&] { return !enabledInFile(); });
+   until("the file to go", [&] { return !exists(); });
+   CHECK(h.service->span() == 600);
+   CHECK(h.service->capacity() == 0);
+   CHECK(!h.service->ring());
+   CHECK(h.service->setEnabled(false) == std::optional<bool>{false});  // it was off already
+
+   // the stream goes on: a record each second, written nowhere
+   h.tick(1'800'000'003'000);
+   until("the record and the segments", [&] { return sink->count() == 5; });
+   CHECK(slice(sink->types(), 3, 5) == std::vector<std::uint8_t>{frame::record, frame::segments});
+   auto live = recordOf(sink->frameAt(3));
+   CHECK(live.time == 1'800'000'003);
+   CHECK(live.seq == 2);
+   CHECK(live.flags == flags::wasOff);
+   {
+      std::lock_guard l{h.state->mutex};
+      h.state->sample.http.requests += 7;
+   }
+   h.tick(1'800'000'004'000);
+   until("the record", [&] { return sink->count() == 6; });
+   live = recordOf(sink->frameAt(5));
+   CHECK(live.time == 1'800'000'004);
+   CHECK(live.flags == 0);
+   CHECK(live.requests == 7);
+   CHECK(!exists());  // off means no file
+
+   // a client that connects while it is off: no history, the segments, the notice
+   auto late = h.subscribe();
+   until("backfill, segments and notice", [&] { return late->count() == 3; });
+   CHECK(late->types() ==
+         std::vector<std::uint8_t>{frame::backfill, frame::segments, frame::notice});
+   CHECK(late->frameAt(0) == std::vector<std::uint8_t>{frame::backfill, 0, 0, 0, 0});
+   // a range: every bucket is empty
+   RangePlan plan;
+   REQUIRE(planRange(1'800'000'000, 1'800'000'004, 4, 600, plan) == nullptr);
+   auto answer = bytesOf(h.service->range(plan));
+   REQUIRE(answer.size() == 16 + 4 * bucketSize);
+   CHECK(readLe(answer, 0, 8) == 1'800'000'000);
+   CHECK(std::all_of(answer.begin() + 16, answer.end(), [](auto b) { return b == 0; }));
+
+   // nobody listens any more: after the sample that finds it out, the sampler rests
+   sink->gone = true;
+   late->gone = true;
+   h.tick(1'800'000'005'000);
+   until("the subscribers to be forgotten", [&] { return h.service->stats().subscribers == 0; });
    auto taken  = h.state->samplesTaken.load();
    h.clock->ms = 1'800'000'010'000;
    h.settle();
-   CHECK(h.service->stats().records == 2);  // off: nothing is written
-   CHECK(h.state->samplesTaken == taken);   // and nothing is sampled
-   CHECK(!h.record(1'800'000'010));
-   // a client that connects while it is off: the history, then the notice
-   auto late = h.subscribe();
-   until("backfill and notice", [&] { return late->count() == 2; });
-   CHECK(late->types() == std::vector<std::uint8_t>{frame::backfill, frame::notice});
-   CHECK(readLe(late->frameAt(0), 1, 4) == 2);
-   // ranges still answer from what the ring holds
-   RangePlan plan;
-   REQUIRE(planRange(1'800'000'000, 1'800'000'004, 1, 600, plan) == nullptr);
-   CHECK(readLe(bytesOf(h.service->range(plan)), rangeHeaderSize, 4) == 2);
+   CHECK(h.state->samplesTaken == taken);  // off and nobody listens: nothing is sampled
+   // one comes: the first record says that there was a pause
+   auto again = h.subscribe();
+   until("backfill, segments and notice", [&] { return again->count() == 3; });
+   h.tick(1'800'000'011'000);
+   until("the record", [&] { return again->count() >= 4; });
+   live = recordOf(again->frameAt(3));
+   CHECK(live.time == 1'800'000'011);
+   CHECK(live.flags == flags::wasOff);
 
-   // a restart of the node: still off, and no sampler turn writes
+   // a node started with the recorder off (as its config file says after
+   // the route): no file, and nothing is sampled
    h.stop();
+   h.enabled = false;
    h.start();
-   CHECK(h.opened.what == Ring::Opened::existing);
    CHECK(!h.service->enabled());
+   CHECK(!exists());
    h.clock->ms = 1'800'000'020'000;
    h.settle();
    CHECK(h.service->stats().records == 0);
 
-   // on again, without a restart
-   h.service->setEnabled(true);
-   until("the byte", enabledInFile);
+   // on again, without a restart: a new, empty ring of the span
+   CHECK(h.service->setEnabled(true) == std::optional<bool>{false});
+   CHECK(h.service->capacity() == 600);
+   until("the file",
+         [&]
+         {
+            std::error_code ec;
+            return std::filesystem::file_size(h.path(), ec) == 4096 + 600 * 384 && h.service->ring();
+         });
+   CHECK(h.service->enabled());
    h.tick(1'800'000'021'000);
    auto first = h.record(1'800'000'021);
    REQUIRE(first);
    CHECK(first->seq == 0);
    CHECK(first->flags == (flags::first | flags::wasOff));
-   h.service->setEnabled(false);
-   until("the byte", [&] { return !enabledInFile(); });
-   h.service->setEnabled(true);
-   until("the byte", enabledInFile);
+   CHECK(!h.record(1'800'000'002));  // what was recorded before went with the file
+   // off and on at once: still a ring removed and a new one made
+   CHECK(h.service->setEnabled(false) == std::optional<bool>{true});
+   CHECK(h.service->setEnabled(true) == std::optional<bool>{false});
+   until("the new ring",
+         [&]
+         {
+            auto ring = h.service->ring();
+            return ring && ring->created() == 1'800'000'021;
+         });
    h.tick(1'800'000'022'000);
    CHECK(h.record(1'800'000'022)->flags == flags::wasOff);
+   CHECK(!h.record(1'800'000'021));  // gone with the ring that was removed
    h.tick(1'800'000'023'000);
    CHECK(h.record(1'800'000'023)->flags == 0);
    // and on after a restart
    h.stop();
+   h.enabled = true;
    h.start();
+   CHECK(h.opened.what == Ring::Opened::existing);
    CHECK(h.service->enabled());
    h.tick(1'800'000'024'000);
    CHECK(h.record(1'800'000'024)->flags == flags::first);
+
+   // a node that starts with the recorder off removes the file it finds
+   h.stop();
+   h.enabled = false;
+   writeFile(h.dir.path / "health.ring.resize", std::vector<std::uint8_t>{'x'});
+   h.start();
+   CHECK(!exists());
+   CHECK(!std::filesystem::exists(h.dir.path / "health.ring.resize"));
+}
+
+TEST_CASE("health sampler: a span of zero is no record and cannot be turned on")
+{
+   Harness h(1'800'000'000'000);
+   h.tick(1'800'000'001'000);
+   h.stop();
+   h.span = 0;
+   h.start();
+   CHECK(!std::filesystem::exists(h.path()));  // the file of the run before is removed
+   CHECK(!h.service->enabled());
+   CHECK(h.service->span() == 0);
+   CHECK(h.service->capacity() == 0);
+   CHECK(h.service->rangeSpan() == 604800);
+   CHECK(!h.service->setEnabled(true));
+   CHECK(!h.service->setRecorder(true));
+   CHECK(h.service->setEnabled(false) == std::optional<bool>{false});
+   h.settle();
+   CHECK(!h.service->enabled());
+   CHECK(!std::filesystem::exists(h.path()));
+   // the stream works all the same
+   auto sink = h.subscribe();
+   until("backfill, segments and notice", [&] { return sink->count() == 3; });
+   CHECK(sink->types() ==
+         std::vector<std::uint8_t>{frame::backfill, frame::segments, frame::notice});
+   h.tick(1'800'000'002'000);
+   until("the record", [&] { return sink->count() >= 4; });
+   CHECK(sink->types()[3] == frame::record);
+   CHECK(!std::filesystem::exists(h.path()));
+}
+
+TEST_CASE("health sampler: a node started with another span keeps the records that fit")
+{
+   Harness h(1'800'000'000'000);
+   for (std::uint64_t second = 1; second <= 300; ++second)
+      h.tick((1'800'000'000 + second) * 1000);
+   h.stop();
+   // shorter
+   h.span      = 120;
+   h.clock->ms = 1'800'000'300'500;
+   h.start();
+   CHECK(h.opened.what == Ring::Opened::resized);
+   CHECK(h.opened.from == 600);
+   CHECK(h.opened.kept == 120);
+   CHECK(std::filesystem::file_size(h.path()) == 4096 + 120 * 384);
+   CHECK(h.service->capacity() == 120);
+   h.tick(1'800'000'301'000);
+   auto sink     = h.subscribe();
+   auto backfill = sink->frameAt(0);
+   REQUIRE(backfill.size() == 5 + 120 * recordSize);
+   for (std::size_t i = 0; i < 120; ++i)
+      REQUIRE(readLe(backfill, 5 + i * recordSize, 8) == 1'800'000'182 + i);
+   CHECK(h.record(1'800'000'301)->flags == flags::first);
+   h.stop();
+   // longer
+   h.span = 3600;
+   h.start();
+   CHECK(h.opened.what == Ring::Opened::resized);
+   CHECK(h.opened.from == 120);
+   CHECK(h.opened.kept == 120);
+   CHECK(std::filesystem::file_size(h.path()) == 4096 + 3600 * 384);
+   for (std::uint64_t second = 182; second <= 301; ++second)
+      REQUIRE(h.record(1'800'000'000 + second));
+   CHECK(!h.record(1'800'000'181));
+}
+
+TEST_CASE("health sampler: the recorder's setting is written where the node reads it, or the change says not")
+{
+   Harness           h(1'800'000'000'000);
+   std::vector<bool> written;
+   bool              fail = false;
+   h.service->setPersist(
+       [&](bool enabled)
+       {
+          if (fail)
+             throw std::runtime_error("read-only");
+          written.push_back(enabled);
+       });
+   auto change = h.service->setRecorder(true);  // on when it is on
+   REQUIRE(change);
+   CHECK((!change->removed && change->persisted));
+   change = h.service->setRecorder(false);
+   REQUIRE(change);
+   CHECK((change->removed && change->persisted));
+   change = h.service->setRecorder(false);  // off when it is off: nothing was removed
+   REQUIRE(change);
+   CHECK((!change->removed && change->persisted));
+   CHECK(written == std::vector<bool>{true, false, false});
+   until("the file to go", [&] { return !std::filesystem::exists(h.path()); });
+   // the config file cannot be written: the setting holds until the node stops
+   fail   = true;
+   change = h.service->setRecorder(true);
+   REQUIRE(change);
+   CHECK((!change->removed && !change->persisted));
+   CHECK(h.service->enabled());
+   change = h.service->setRecorder(false);
+   REQUIRE(change);
+   CHECK((change->removed && !change->persisted));
+   CHECK(!h.service->enabled());
+   CHECK(written.size() == 3);
 }
 
 TEST_CASE("health sampler: info is there once the store's sizes are set, with the setting")
@@ -1650,8 +2140,14 @@ TEST_CASE("health sampler: info is there once the store's sizes are set, with th
    };
    CHECK(text() == R"({"version":1,"recordSize":384,"capacity":600,"segmentSize":33554432,)"
                    R"("compactThreshold":16777216,"compactThresholdPinned":4194304,"enabled":true})");
+   // off: the node holds no ring, and `span` is what turning it on would make
    h.service->setEnabled(false);
-   CHECK(text().ends_with(R"("enabled":false})"));
+   CHECK(text() == R"({"version":1,"recordSize":384,"capacity":0,"segmentSize":33554432,)"
+                   R"("compactThreshold":16777216,"compactThresholdPinned":4194304,"enabled":false,)"
+                   R"("span":600})");
+   h.service->setEnabled(true);
+   CHECK(text().ends_with(R"("capacity":600,"segmentSize":33554432,"compactThreshold":16777216,)"
+                          R"("compactThresholdPinned":4194304,"enabled":true})"));
 }
 
 TEST_CASE("health sampler: a file that is not a ring is put aside when the service starts")

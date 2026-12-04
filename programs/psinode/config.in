@@ -20,6 +20,16 @@ http-timeout = 4s
 # consensus-record-wait-min = 300
 # consensus-record-wait-max = 600
 
+# How many seconds of health records the node keeps in health.ring (384
+# bytes a second: a week is 222 MiB, a day 32 MiB). 60 to 604800, or 0 to
+# keep none and have no file. A file of another length is made anew at the
+# next start with the records that fit.
+# health-span = 604800
+# Whether the node keeps the health record. The node writes this line
+# itself when the recorder is turned off or on from the admin page; off,
+# health.ring is removed.
+# health-recorder = on
+
 [logger.stderr]
 type   = console
 filter = Severity >= info

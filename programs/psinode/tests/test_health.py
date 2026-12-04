@@ -1,13 +1,16 @@
 #!/usr/bin/python
 
 # Database health (gofractally/psibase#2396): the recorder's setting, the
-# ring file, a range and the stream of a running node. The format is
+# ring file, a range and the stream of a running node; the record's length
+# and a node without a record (gofractally/psibase#2400). The format is
 # doc/node-files/health-ring.md; the bytes themselves are checked against
 # the example files by HealthTests.
 
 import asyncio
 import os
 import struct
+import subprocess
+import tempfile
 import time
 import unittest
 
@@ -91,6 +94,38 @@ async def wait_records(node, since, n, timeout=20):
             raise TimeoutError('%d records of %d' % (len(found), n))
         await asyncio.sleep(0.25)
 
+def info_body(capacity, enabled, span=None):
+    return ('{"version":1,"recordSize":384,"capacity":%d,"segmentSize":33554432,'
+            '"compactThreshold":16777216,"compactThresholdPinned":4194304,"enabled":%s%s}'
+            % (capacity, 'true' if enabled else 'false', '' if span is None else ',"span":%d' % span))
+
+async def wait_for(what, done, timeout=10):
+    deadline = time.time() + timeout
+    while not done():
+        if time.time() > deadline:
+            raise TimeoutError(what)
+        await asyncio.sleep(0.1)
+
+async def live_records(stream, n):
+    '''The next n records of the stream; segments in between are skipped'''
+    live = []
+    while len(live) < n:
+        message = await asyncio.wait_for(stream.recv(), 10)
+        if message[0] == 3:
+            continue
+        assert message[0] == 1 and len(message) == 1 + RECORD, message[:16]
+        live.append(Record(message[1:]))
+    return live
+
+async def off_stream_start(stream):
+    '''What one who connects while the record is off gets first: no history, the segments if the store gives them, the notice'''
+    backfill = await asyncio.wait_for(stream.recv(), 10)
+    assert backfill == b'\x02\x00\x00\x00\x00', backfill[:16]
+    message = await asyncio.wait_for(stream.recv(), 10)
+    if message[0] == 3:
+        message = await asyncio.wait_for(stream.recv(), 10)
+    assert message == b'\x04recorder off', message[:16]
+
 class TestHealth(unittest.TestCase):
     @testutil.psinode_test
     async def test_health(self, cluster):
@@ -116,9 +151,7 @@ class TestHealth(unittest.TestCase):
         with a.get(health_path('info'), service='x-admin') as reply:
             reply.raise_for_status()
             self.assertEqual(reply.headers['Content-Type'], 'application/json')
-            self.assertEqual(reply.text,
-                             '{"version":1,"recordSize":384,"capacity":604800,"segmentSize":33554432,'
-                             '"compactThreshold":16777216,"compactThresholdPinned":4194304,"enabled":true}')
+            self.assertEqual(reply.text, info_body(604800, True))
 
         started = int(time.time())
         a.boot(packages=['Minimal', 'Explorer'])
@@ -272,32 +305,46 @@ class TestHealth(unittest.TestCase):
             # what is sent is what is written
             self.assertEqual(records_between(a, live[1].time, live[1].time + 1)[0].data, live[1].data)
 
-            # Off: the notice, and nothing more is written
+            # Off: the reply says that the record was removed, the notice,
+            # and the file is gone
             with a.put(health_path('recorder'), service='x-admin', json={'enabled': False}) as reply:
                 reply.raise_for_status()
-                self.assertEqual(reply.text, '{"enabled":false}')
+                self.assertEqual(reply.text, '{"enabled":false,"removed":true}')
             while True:
                 message = await asyncio.wait_for(stream.recv(), 10)
-                if message[0] != 1:
+                if message[0] not in (1, 3):
                     break
             self.assertEqual(message, b'\x04recorder off')
             with a.get(health_path('recorder'), service='x-admin') as reply:
                 self.assertEqual(reply.text, '{"enabled":false}')
-            off_at = int(time.time()) + 1
-            with self.assertRaises(asyncio.TimeoutError):
-                await asyncio.wait_for(stream.recv(), 2.5)
-            self.assertEqual(records_between(a, off_at, off_at + 2), [])
-        with open(ring, 'rb') as f:
-            self.assertEqual(f.read(33)[32], 0)
+            await wait_for('the file to go', lambda: not os.path.exists(ring))
+            # no ring: capacity 0, and `span` is the ring that turning it on would make
+            with a.get(health_path('info'), service='x-admin') as reply:
+                self.assertEqual(reply.text, info_body(0, False, 604800))
+            # The stream goes on from memory: a record each second, written nowhere
+            unwritten = await live_records(stream, 3)
+            self.assertTrue(all(r.valid() for r in unwritten))
+            self.assertEqual([r.time for r in unwritten], [unwritten[0].time + i for i in range(3)])
+            self.assertEqual(unwritten[0].flags & WAS_OFF, WAS_OFF)
+            self.assertEqual(unwritten[1].flags & (FIRST | WAS_OFF), 0)
+            self.assertGreater(unwritten[1].store_size, 0)
+            self.assertGreaterEqual(unwritten[1].head_block, last.head_block)
+            self.assertLessEqual(abs(unwritten[-1].time - time.time()), 2)
+            self.assertFalse(os.path.exists(ring))
+            # and a range has no records: what was recorded went with the file
+            self.assertEqual(records_between(a, found[0].time, unwritten[-1].time + 1), [])
+            # off when it is off: nothing was removed
+            with a.put(health_path('recorder'), service='x-admin', json={'enabled': False}) as reply:
+                self.assertEqual(reply.text, '{"enabled":false}')
 
-        # One who connects while it is off: the history, then the notice
+        # One who connects while it is off: no history, the segments, the notice, then records
         async with websockets.unix_connect(a.socketpath, url, compression=None) as stream:
-            backfill = await asyncio.wait_for(stream.recv(), 10)
-            self.assertEqual(backfill[0], 2)
-            self.assertGreaterEqual(struct.unpack_from('<I', backfill, 1)[0], len(found))
-            self.assertEqual(await asyncio.wait_for(stream.recv(), 10), b'\x04recorder off')
+            await off_stream_start(stream)
+            self.assertEqual(len(await live_records(stream, 1)), 1)
 
-        # The setting holds across a restart
+        # The setting holds across a restart: it is in the config file
+        with open(os.path.join(a.dir, 'config')) as f:
+            self.assertIn('\nhealth-recorder = off\n', f.read())
         a.shutdown()
         a.start(database_cache_policy='disabled')
         with a.get(health_path('recorder'), service='x-admin') as reply:
@@ -306,12 +353,17 @@ class TestHealth(unittest.TestCase):
         restarted = int(time.time())
         await asyncio.sleep(1.5)
         self.assertEqual(records_between(a, restarted, restarted + 2), [])
+        self.assertFalse(os.path.exists(ring))
 
-        # On again, without a restart: the first record after the start says
-        # so, and that the recorder was off
+        # On again, without a restart: a new ring of the configured span;
+        # the first record after the start says so, and that the recorder
+        # was off
         with a.put(health_path('recorder'), service='x-admin', json={'enabled': True}) as reply:
             reply.raise_for_status()
             self.assertEqual(reply.text, '{"enabled":true}')
+        await wait_for('the new ring', lambda: os.path.exists(ring) and os.path.getsize(ring) == RING_SIZE)
+        with a.get(health_path('info'), service='x-admin') as reply:
+            self.assertEqual(reply.text, info_body(604800, True))
         again = await wait_records(a, restarted, 2)
         self.assertEqual(again[0].seq, 0)
         self.assertEqual(again[0].flags & (FIRST | WAS_OFF), FIRST | WAS_OFF)
@@ -321,6 +373,10 @@ class TestHealth(unittest.TestCase):
         self.assertGreaterEqual(again[1].head_block, last.head_block)
         with open(ring, 'rb') as f:
             self.assertEqual(f.read(33)[32], 1)
+        with open(os.path.join(a.dir, 'config')) as f:
+            config = f.read()
+        self.assertIn('\nhealth-recorder = on\n', config)
+        self.assertNotIn('health-recorder = off', config)
 
         # And on after a restart: a first record, the earlier ones still there
         await wait_records(a, again[1].time + 1, 1)
@@ -337,7 +393,127 @@ class TestHealth(unittest.TestCase):
             self.assertLess(time.time(), deadline)
             await asyncio.sleep(0.25)
         self.assertEqual(fresh[0].flags & (FIRST | WAS_OFF), FIRST)
-        self.assertEqual(records_between(a, found[0].time, found[0].time + 1)[0].data, found[0].data)
+        self.assertEqual(records_between(a, again[1].time, again[1].time + 1)[0].data, again[1].data)
+
+    # The record's length (health-span) and a node that keeps none
+    # (gofractally/psibase#2400)
+    @testutil.psinode_test
+    async def test_health_span(self, cluster):
+        def size_of(span):
+            return 4096 + span * RECORD
+        (a,) = cluster.complete('a', extra_args=['--health-span', '120'])
+        ring = os.path.join(a.dir, 'health.ring')
+        config_path = os.path.join(a.dir, 'config')
+        def info():
+            with a.get(health_path('info'), service='x-admin') as reply:
+                reply.raise_for_status()
+                return reply.text
+        def capacity_in_file():
+            with open(ring, 'rb') as f:
+                return struct.unpack_from('<I', f.read(20), 16)[0]
+
+        # Two minutes: the file's length, its header, and what the node says
+        started = int(time.time())
+        self.assertEqual(os.path.getsize(ring), size_of(120))
+        self.assertEqual(capacity_in_file(), 120)
+        self.assertEqual(info(), info_body(120, True))
+        found = await wait_records(a, started, 3)
+        with open(ring, 'rb') as f:
+            for r in found:
+                f.seek(4096 + (r.time % 120) * RECORD)
+                self.assertEqual(f.read(RECORD), r.data)
+        # A range wider than the span is clipped to it; one that is older has no records
+        now = int(time.time())
+        (first, length, buckets) = get_range(a, now - 1000, now + 2, 10)
+        self.assertEqual((first, length, len(buckets)), (now + 2 - 120, 12, 10))
+        self.assertGreaterEqual(sum(count for (_, count, _, _, _) in buckets), 3)
+        (first, length, buckets) = get_range(a, started - 500, started - 400, 4)
+        self.assertEqual((first, length), (started - 500, 25))
+        self.assertEqual([count for (_, count, _, _, _) in buckets], [0, 0, 0, 0])
+        self.assertTrue(all(minimum.data == bytes(RECORD) for (_, _, minimum, _, _) in buckets))
+
+        # Off: the file is gone, the stream still sends
+        with a.put(health_path('recorder'), service='x-admin', json={'enabled': False}) as reply:
+            self.assertEqual(reply.text, '{"enabled":false,"removed":true}')
+        await wait_for('the file to go', lambda: not os.path.exists(ring))
+        self.assertEqual(info(), info_body(0, False, 120))
+        url = stream_url(a)
+        async with websockets.unix_connect(a.socketpath, url, compression=None) as stream:
+            await off_stream_start(stream)
+            unwritten = await live_records(stream, 2)
+            self.assertTrue(all(r.valid() for r in unwritten))
+            self.assertEqual(unwritten[1].time, unwritten[0].time + 1)
+            self.assertLessEqual(abs(unwritten[1].time - time.time()), 2)
+        self.assertFalse(os.path.exists(ring))
+        self.assertEqual(sorted(name for name in os.listdir(a.dir) if name.startswith('health')), [])
+
+        # On: a new file of the configured span
+        with a.put(health_path('recorder'), service='x-admin', json={'enabled': True}) as reply:
+            self.assertEqual(reply.text, '{"enabled":true}')
+        await wait_for('the new ring', lambda: os.path.exists(ring) and os.path.getsize(ring) == size_of(120))
+        self.assertEqual(info(), info_body(120, True))
+        on_at = int(time.time())
+        kept = await wait_records(a, on_at, 3)
+        self.assertEqual(records_between(a, found[0].time, found[0].time + 1), [])
+
+        # Another span, longer: the records are still there
+        a.shutdown()
+        a.extra_args = ['--health-span', '300']
+        a.start(database_cache_policy='disabled')
+        self.assertEqual(os.path.getsize(ring), size_of(300))
+        self.assertEqual(capacity_in_file(), 300)
+        self.assertEqual(info(), info_body(300, True))
+        for r in kept:
+            self.assertEqual(records_between(a, r.time, r.time + 1)[0].data, r.data)
+        with open(ring, 'rb') as f:
+            f.seek(4096 + (kept[0].time % 300) * RECORD)
+            self.assertEqual(f.read(RECORD), kept[0].data)
+        more = await wait_records(a, int(time.time()) + 1, 2)
+
+        # Shorter, from the config file: the newest minute is kept
+        a.shutdown()
+        a.extra_args = []
+        with open(config_path) as f:
+            config = f.read()
+        with open(config_path, 'w') as f:
+            # (at the top: before any section of the file)
+            f.write('health-span = 60\n' + config)
+        a.start(database_cache_policy='disabled')
+        self.assertEqual(os.path.getsize(ring), size_of(60))
+        self.assertEqual(info(), info_body(60, True))
+        self.assertEqual(records_between(a, more[-1].time, more[-1].time + 1)[0].data, more[-1].data)
+        self.assertFalse(os.path.exists(ring + '.resize'))
+        (first, length, buckets) = get_range(a, more[-1].time - 200, more[-1].time + 1, 201)
+        self.assertEqual((first, length, len(buckets)), (more[-1].time + 1 - 60, 1, 60))
+
+        # No record at all: no file, and the recorder cannot be turned on
+        a.shutdown()
+        a.extra_args = ['--health-span', '0']
+        a.start(database_cache_policy='disabled')
+        self.assertFalse(os.path.exists(ring))
+        self.assertEqual(info(), info_body(0, False))
+        with a.get(health_path('recorder'), service='x-admin') as reply:
+            self.assertEqual(reply.text, '{"enabled":false}')
+        with a.put(health_path('recorder'), service='x-admin', json={'enabled': True}) as reply:
+            self.assertEqual(reply.status_code, 409)
+            self.assertEqual(reply.text, 'health-span is 0: this node keeps no health record')
+        now = int(time.time())
+        (first, length, buckets) = get_range(a, now - 700000, now, 2)
+        self.assertEqual((first, [count for (_, count, _, _, _) in buckets]), (now - 604800, [0, 0]))
+        async with websockets.unix_connect(a.socketpath, url, compression=None) as stream:
+            await off_stream_start(stream)
+            self.assertTrue((await live_records(stream, 1))[0].valid())
+        self.assertFalse(os.path.exists(ring))
+        a.shutdown()
+
+        # A span that is out of range: the node says so and does not start
+        for value in ['59', '604801', '2h']:
+            with tempfile.TemporaryDirectory() as dir:
+                done = subprocess.run([a.executable, os.path.join(dir, 'db'), '--health-span', value],
+                                      stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+                self.assertNotEqual(done.returncode, 0, value)
+                self.assertIn('health-span is %s: it is a number of seconds, 60 to 604800 (a week), or 0 for no health record. The node does not start' % value,
+                              (done.stdout + done.stderr).decode())
 
 if __name__ == '__main__':
     testutil.main()

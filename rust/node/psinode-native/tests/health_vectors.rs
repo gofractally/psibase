@@ -6,7 +6,9 @@
 //! * `records.json`: what lies in each of its slots, as numbers and as hex;
 //! * `range.json`: range requests on that ring and their answers;
 //! * `frames.json`: one frame of each type of the stream;
-//! * `info.json`: answers of `GET /native/admin/health/info`.
+//! * `info.json`: answers of `GET /native/admin/health/info`;
+//! * `resize.json`, `ring-resized-8.bin`, `ring-resized-40.bin`: the small
+//!   ring made anew with another capacity.
 //!
 //! This test fails when a file is not what the code here gives. Run it with
 //! `PSIBASE_WRITE_HEALTH_VECTORS=1` to rewrite them; a rewrite is a change
@@ -167,7 +169,7 @@ fn slots() -> Vec<(String, Option<[u8; RECORD_SIZE]>)> {
 }
 
 fn ring_bytes() -> Vec<u8> {
-    let mut file = ring::header(ring::TEST_CAPACITY, BASE - 100, true).to_vec();
+    let mut file = ring::header(ring::TEST_CAPACITY, BASE - 100).to_vec();
     for (_, bytes) in slots() {
         file.extend_from_slice(&bytes.unwrap_or([0; RECORD_SIZE]));
     }
@@ -204,7 +206,7 @@ fn records_json() -> Value {
     json!({
         "about": "The 16 slots of ring-small.bin. `fields` are the slot's bytes read as the record's fields (little-endian), whatever the slot holds; `isRecordOfSecond` says whether the slot holds the record of `second` = 1800000000 + slot (time equal and check right).",
         "capacity": ring::TEST_CAPACITY,
-        "headerHex": hex(&ring::header(ring::TEST_CAPACITY, BASE - 100, true)[..40]),
+        "headerHex": hex(&ring::header(ring::TEST_CAPACITY, BASE - 100)[..40]),
         "layout": layout,
         "slots": list,
     })
@@ -286,23 +288,48 @@ fn frames_json() -> Value {
     })
 }
 
+/// The small ring made anew with other capacities (`health-span` changed
+/// between two starts): (capacity, file, note).
+const RESIZES: [(u32, &str, &str); 2] = [
+    (8, "ring-resized-8.bin", "shorter: the last 8 seconds up to the newest record (of second 1800000013) are kept"),
+    (40, "ring-resized-40.bin", "longer: every record is kept, the one of the lap before too (it is within 40 seconds of the newest); the wrong check is not"),
+];
+
+fn resize_json() -> Value {
+    let old = ring_bytes();
+    json!({
+        "about": "A ring opened by a node whose health-span is not the ring's capacity is made anew. `from` is the old ring, `file` the new one, whole: both nodes make these bytes. Kept are the records (right check, time not 0, lying in the slot of their time) with time > newest - capacity, newest being the greatest time of a record in the old ring; each lies in slot time mod capacity. The header is the old one with the new capacity. `slots` lists the new ring's records as [slot, time].",
+        "cases": RESIZES.iter().map(|(capacity, file, note)| {
+            let (new, kept) = ring::resized(&old, *capacity);
+            let slots: Vec<Value> = new[4096..].chunks_exact(RECORD_SIZE).enumerate()
+                .filter(|(_, r)| record::read(r, 0, 8) != 0)
+                .map(|(slot, r)| json!([slot, record::read(r, 0, 8)]))
+                .collect();
+            json!({ "note": note, "from": "ring-small.bin", "capacity": capacity, "file": file, "kept": kept, "slots": slots })
+        }).collect::<Vec<_>>(),
+    })
+}
+
 fn info_json() -> Value {
     use psinode_native::health::info::{body, StoreSizes};
-    // (capacity, segment size, threshold, pinned threshold, enabled)
-    let cases: [(u32, u64, u64, u64, bool, &str); 3] = [
-        (ring::CAPACITY, 32 << 20, 16 << 20, 4 << 20, true, "a node with psitri's sizes at 207d27eb, the recorder on"),
-        (ring::CAPACITY, 32 << 20, 16 << 20, 4 << 20, false, "the same, the recorder off"),
-        (ring::TEST_CAPACITY, 1 << 26, 255 << 20, 0, true, "other sizes: every member is what the node holds, none is fixed text"),
+    // (capacity, segment size, threshold, pinned threshold, enabled, span)
+    let cases: [(u32, u64, u64, u64, bool, u32, &str); 6] = [
+        (ring::CAPACITY, 32 << 20, 16 << 20, 4 << 20, true, ring::CAPACITY, "a node with psitri's sizes at 207d27eb and the default span, the recorder on"),
+        (0, 32 << 20, 16 << 20, 4 << 20, false, ring::CAPACITY, "the same, the recorder turned off: no ring; `span` is the ring that turning it on would make"),
+        (86_400, 32 << 20, 16 << 20, 4 << 20, true, 86_400, "health-span = 86400"),
+        (0, 32 << 20, 16 << 20, 4 << 20, false, 86_400, "health-span = 86400, the recorder turned off"),
+        (0, 32 << 20, 16 << 20, 4 << 20, false, 0, "health-span = 0: no record, and no `span` member (it is the capacity)"),
+        (ring::TEST_CAPACITY, 1 << 26, 255 << 20, 0, true, ring::TEST_CAPACITY, "other sizes: every member is what the node holds, none is fixed text"),
     ];
     json!({
-        "about": "GET /native/admin/health/info. `body` is the whole answer (application/json): these members in this order, no spaces. `capacity` is the ring's, the three sizes are the store's (bytes), `enabled` is the recorder's setting.",
-        "cases": cases.iter().map(|(capacity, segment, threshold, pinned, enabled, note)| {
+        "about": "GET /native/admin/health/info. `body` is the whole answer (application/json): these members in this order, no spaces. `capacity` is the ring's (0: the node holds no ring), the three sizes are the store's (bytes), `enabled` is the recorder's setting. `span` (a case's input: the node's health-span) is a member of the body, the last, only when it is not the capacity.",
+        "cases": cases.iter().map(|(capacity, segment, threshold, pinned, enabled, span, note)| {
             let sizes = StoreSizes { segment_size: *segment, compact_threshold: *threshold, compact_threshold_pinned: *pinned };
             json!({
                 "note": note,
                 "capacity": capacity, "segmentSize": segment, "compactThreshold": threshold,
-                "compactThresholdPinned": pinned, "enabled": enabled,
-                "body": body(*capacity, &sizes, *enabled),
+                "compactThresholdPinned": pinned, "enabled": enabled, "span": span,
+                "body": body(*capacity, &sizes, *enabled, *span),
             })
         }).collect::<Vec<_>>(),
     })
@@ -312,7 +339,7 @@ fn info_json() -> Value {
 fn the_info_body_is_json_with_the_members_in_order() {
     use psinode_native::health::info::{body, StoreSizes};
     let sizes = StoreSizes { segment_size: 32 << 20, compact_threshold: 16 << 20, compact_threshold_pinned: 4 << 20 };
-    let text = body(ring::CAPACITY, &sizes, true);
+    let text = body(ring::CAPACITY, &sizes, true, ring::CAPACITY);
     assert_eq!(
         text,
         r#"{"version":1,"recordSize":384,"capacity":604800,"segmentSize":33554432,"compactThreshold":16777216,"compactThresholdPinned":4194304,"enabled":true}"#
@@ -323,7 +350,10 @@ fn the_info_body_is_json_with_the_members_in_order() {
         json!({"version": 1, "recordSize": RECORD_SIZE, "capacity": 604800, "segmentSize": 33554432u64,
                "compactThreshold": 16777216, "compactThresholdPinned": 4194304, "enabled": true})
     );
-    assert!(body(16, &sizes, false).ends_with(r#""enabled":false}"#));
+    assert!(body(0, &sizes, false, 0).ends_with(r#""capacity":0,"segmentSize":33554432,"compactThreshold":16777216,"compactThresholdPinned":4194304,"enabled":false}"#));
+    let off = body(0, &sizes, false, 86_400);
+    assert!(off.ends_with(r#""enabled":false,"span":86400}"#), "{off}");
+    assert_eq!(serde_json::from_str::<Value>(&off).unwrap()["span"], json!(86400));
 }
 
 fn pretty(value: &Value) -> Vec<u8> {
@@ -345,13 +375,28 @@ fn the_example_files_are_what_the_code_gives() {
     std::fs::write(&scratch_ring, &ring_file).unwrap();
     let (ring, opened) = Ring::open(&scratch_ring, ring::TEST_CAPACITY, 0).unwrap();
     assert_eq!(opened, ring::Opened::Existing, "the example is a ring file as a node accepts one");
-    let files: Vec<(&str, Vec<u8>)> = vec![
+    let mut files: Vec<(&str, Vec<u8>)> = RESIZES
+        .iter()
+        .map(|(capacity, name, _)| (*name, ring::resized(&ring_file, *capacity).0))
+        .collect();
+    // What a node makes of the file is what the function makes of the bytes.
+    for (capacity, name, _) in RESIZES {
+        let copy = scratch.join(name);
+        std::fs::write(&copy, &ring_file).unwrap();
+        let (resized, opened) = Ring::open(&copy, capacity, 5).unwrap();
+        drop(resized);
+        let (expected, kept) = ring::resized(&ring_file, capacity);
+        assert_eq!(opened, ring::Opened::Resized { from: ring::TEST_CAPACITY, kept });
+        assert!(std::fs::read(&copy).unwrap() == expected, "{name}");
+    }
+    files.extend([
         ("ring-small.bin", ring_file.clone()),
         ("records.json", pretty(&records_json())),
         ("range.json", pretty(&range_json(&ring))),
         ("frames.json", pretty(&frames_json())),
         ("info.json", pretty(&info_json())),
-    ];
+        ("resize.json", pretty(&resize_json())),
+    ]);
     drop(ring);
     std::fs::remove_dir_all(&scratch).unwrap();
     let write = std::env::var_os("PSIBASE_WRITE_HEALTH_VECTORS").is_some_and(|v| v == "1");
@@ -381,7 +426,7 @@ fn the_example_files_agree_with_each_other_and_with_the_decoder() {
     };
     let file = std::fs::read(dir.join("ring-small.bin")).unwrap();
     assert_eq!(file.len(), 4096 + 16 * 384);
-    assert_eq!(ring::header_fault(&file[..4096], 16), None);
+    assert_eq!(ring::header_capacity(&file[..4096]), Ok(16));
     assert_eq!(file[32], 1);
 
     // records.json against the file, field by field, by the layout the file itself gives
@@ -455,6 +500,45 @@ fn the_example_files_agree_with_each_other_and_with_the_decoder() {
         }
     }
     assert!(empty_buckets >= 2);
+
+    // resize.json: each new ring holds what the rule keeps of the old one, where it says
+    let resize = read_json("resize.json");
+    let old_records: Vec<&[u8]> = file[4096..]
+        .chunks_exact(384)
+        .enumerate()
+        .filter(|(slot, r)| {
+            let time = record::read(r, 0, 8);
+            time != 0 && time % 16 == *slot as u64 && is_valid((*r).try_into().unwrap())
+        })
+        .map(|(_, r)| r)
+        .collect();
+    let newest = old_records.iter().map(|r| record::read(r, 0, 8)).max().unwrap();
+    assert_eq!(newest, BASE + 13);
+    let cases = resize["cases"].as_array().unwrap();
+    assert!(cases.len() >= 2);
+    for case in cases {
+        let capacity = case["capacity"].as_u64().unwrap();
+        let new = std::fs::read(dir.join(case["file"].as_str().unwrap())).unwrap();
+        assert_eq!(new.len() as u64, 4096 + capacity * 384);
+        assert_eq!(ring::header_capacity(&new[..4096]), Ok(capacity as u32));
+        assert!(new[..16] == file[..16] && new[20..4096] == file[20..4096], "the old header but for the capacity");
+        let mut expected = vec![0u8; new.len() - 4096];
+        let mut listed = Vec::new();
+        for r in &old_records {
+            let time = record::read(r, 0, 8);
+            if newest - time < capacity {
+                let slot = (time % capacity) as usize;
+                expected[slot * 384..(slot + 1) * 384].copy_from_slice(r);
+                listed.push(json!([slot, time]));
+            }
+        }
+        assert!(new[4096..] == expected[..], "{}", case["file"]);
+        listed.sort_by_key(|v| v[0].as_u64());
+        assert_eq!(case["slots"], Value::Array(listed.clone()));
+        assert_eq!(case["kept"].as_u64().unwrap(), listed.len() as u64);
+    }
+    assert_eq!(cases[0]["kept"], json!(6));
+    assert_eq!(cases[1]["kept"], json!(11));
 
     // frames.json: one of each type, each with its type in the first byte
     let frames = read_json("frames.json");

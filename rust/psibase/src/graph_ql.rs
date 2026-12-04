@@ -238,15 +238,34 @@ impl<Key: KeyPack, Record: TableRecord + OutputType> TableQuery<Key, Record> {
         }
     }
 
+    // The range is the index's prefix and nothing else, whatever the
+    // bounds say. A bound may come from a client (`before`, `after`): a
+    // cursor is a raw key, and the node matches a found key against the
+    // first bytes of the key it is GIVEN, so a bound from outside the
+    // prefix moved the whole query into another sub-index, past whatever
+    // the service checked before building the query
+    // (gofractally/psibase#2403). So a bound is brought inside the prefix
+    // before it is used, and a key that comes back is looked at again.
+
     fn next(&mut self) -> Option<(&[u8], Record)> {
-        let key = self
-            .begin
-            .as_ref()
-            .map_or(&self.index.prefix[..], |k| &k.data[..]);
-        let value = kv_greater_equal_bytes(&self.index.db, key, self.index.prefix.len() as u32);
+        let prefix = &self.index.prefix[..];
+        let key = match &self.begin {
+            // Before the prefix's first key: from its start.
+            Some(k) if k.data[..] > *prefix => &k.data[..],
+            _ => prefix,
+        };
+        // After the prefix's last key: nothing.
+        if !key.starts_with(prefix) {
+            return None;
+        }
+        let value = kv_greater_equal_bytes(&self.index.db, key, prefix.len() as u32);
 
         if let Some(value) = value {
-            self.begin = Some(RawKey::new(get_key_bytes()));
+            let found = get_key_bytes();
+            if !found.starts_with(&self.index.prefix) {
+                return None;
+            }
+            self.begin = Some(RawKey::new(found));
             if self.end.is_some() && self.begin >= self.end {
                 return None;
             }
@@ -260,24 +279,30 @@ impl<Key: KeyPack, Record: TableRecord + OutputType> TableQuery<Key, Record> {
     }
 
     fn next_back(&mut self) -> Option<(&[u8], Record)> {
-        let value = if let Some(back_key) = &self.end {
-            kv_less_than_bytes(
-                &self.index.db,
-                &back_key.data[..],
-                self.index.prefix.len() as u32,
-            )
-        } else {
-            kv_max_bytes(&self.index.db, &self.index.prefix)
+        let prefix = &self.index.prefix[..];
+        let value = match &self.end {
+            // At or before the prefix's first key: nothing.
+            Some(back_key) if back_key.data[..] <= *prefix => return None,
+            Some(back_key) if back_key.data.starts_with(prefix) => {
+                kv_less_than_bytes(&self.index.db, &back_key.data[..], prefix.len() as u32)
+            }
+            // After the prefix's last key, or no bound: from its end.
+            _ => kv_max_bytes(&self.index.db, prefix),
         };
 
         if let Some(value) = value {
-            self.end = Some(RawKey::new(get_key_bytes()));
+            let found = get_key_bytes();
+            if !found.starts_with(&self.index.prefix) {
+                return None;
+            }
+            self.end = Some(RawKey::new(found));
             if self.end <= self.begin {
                 return None;
             }
+            // The whole key: it is the row's cursor. (`next` cuts the
+            // byte it added to step past the row; nothing is added here.)
             let k = &self.end.as_ref().unwrap().data;
-            self.get_value_from_bytes(value)
-                .map(|v| (&k[..k.len() - 1], v))
+            self.get_value_from_bytes(value).map(|v| (&k[..], v))
         } else {
             None
         }

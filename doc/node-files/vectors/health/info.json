@@ -1,23 +1,55 @@
 {
-  "about": "GET /native/admin/health/info. `body` is the whole answer (application/json): these members in this order, no spaces. `capacity` is the ring's, the three sizes are the store's (bytes), `enabled` is the recorder's setting.",
+  "about": "GET /native/admin/health/info. `body` is the whole answer (application/json): these members in this order, no spaces. `capacity` is the ring's (0: the node holds no ring), the three sizes are the store's (bytes), `enabled` is the recorder's setting. `span` (a case's input: the node's health-span) is a member of the body, the last, only when it is not the capacity.",
   "cases": [
     {
-      "note": "a node with psitri's sizes at 207d27eb, the recorder on",
+      "note": "a node with psitri's sizes at 207d27eb and the default span, the recorder on",
       "capacity": 604800,
       "segmentSize": 33554432,
       "compactThreshold": 16777216,
       "compactThresholdPinned": 4194304,
       "enabled": true,
+      "span": 604800,
       "body": "{\"version\":1,\"recordSize\":384,\"capacity\":604800,\"segmentSize\":33554432,\"compactThreshold\":16777216,\"compactThresholdPinned\":4194304,\"enabled\":true}"
     },
     {
-      "note": "the same, the recorder off",
-      "capacity": 604800,
+      "note": "the same, the recorder turned off: no ring; `span` is the ring that turning it on would make",
+      "capacity": 0,
       "segmentSize": 33554432,
       "compactThreshold": 16777216,
       "compactThresholdPinned": 4194304,
       "enabled": false,
-      "body": "{\"version\":1,\"recordSize\":384,\"capacity\":604800,\"segmentSize\":33554432,\"compactThreshold\":16777216,\"compactThresholdPinned\":4194304,\"enabled\":false}"
+      "span": 604800,
+      "body": "{\"version\":1,\"recordSize\":384,\"capacity\":0,\"segmentSize\":33554432,\"compactThreshold\":16777216,\"compactThresholdPinned\":4194304,\"enabled\":false,\"span\":604800}"
+    },
+    {
+      "note": "health-span = 86400",
+      "capacity": 86400,
+      "segmentSize": 33554432,
+      "compactThreshold": 16777216,
+      "compactThresholdPinned": 4194304,
+      "enabled": true,
+      "span": 86400,
+      "body": "{\"version\":1,\"recordSize\":384,\"capacity\":86400,\"segmentSize\":33554432,\"compactThreshold\":16777216,\"compactThresholdPinned\":4194304,\"enabled\":true}"
+    },
+    {
+      "note": "health-span = 86400, the recorder turned off",
+      "capacity": 0,
+      "segmentSize": 33554432,
+      "compactThreshold": 16777216,
+      "compactThresholdPinned": 4194304,
+      "enabled": false,
+      "span": 86400,
+      "body": "{\"version\":1,\"recordSize\":384,\"capacity\":0,\"segmentSize\":33554432,\"compactThreshold\":16777216,\"compactThresholdPinned\":4194304,\"enabled\":false,\"span\":86400}"
+    },
+    {
+      "note": "health-span = 0: no record, and no `span` member (it is the capacity)",
+      "capacity": 0,
+      "segmentSize": 33554432,
+      "compactThreshold": 16777216,
+      "compactThresholdPinned": 4194304,
+      "enabled": false,
+      "span": 0,
+      "body": "{\"version\":1,\"recordSize\":384,\"capacity\":0,\"segmentSize\":33554432,\"compactThreshold\":16777216,\"compactThresholdPinned\":4194304,\"enabled\":false}"
     },
     {
       "note": "other sizes: every member is what the node holds, none is fixed text",
@@ -26,6 +58,7 @@
       "compactThreshold": 267386880,
       "compactThresholdPinned": 0,
       "enabled": true,
+      "span": 16,
       "body": "{\"version\":1,\"recordSize\":384,\"capacity\":16,\"segmentSize\":67108864,\"compactThreshold\":267386880,\"compactThresholdPinned\":0,\"enabled\":true}"
     }
   ]

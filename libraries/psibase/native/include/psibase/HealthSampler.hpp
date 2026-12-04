@@ -11,8 +11,9 @@
 // subscribe and setEnabled are a push onto a list under a mutex that the
 // sampler holds only to take the list (never while it gathers, writes or
 // sends), or the store of an atomic; range reads the ring file with
-// positioned reads on the caller's thread and takes no lock at all. The
-// sampler never waits for a subscriber: a frame is handed to the
+// positioned reads on the caller's thread, having copied the pointer to
+// the ring under a mutex that the sampler takes only when the ring is made
+// or removed. The sampler never waits for a subscriber: a frame is handed to the
 // subscriber's sink, which takes it or says it is too far behind, and then
 // the subscriber is closed.
 //
@@ -22,6 +23,13 @@
 // figures are what happened since the previous record. A sampler that wakes
 // late skips the seconds it missed: their slots stay as they were, and the
 // next record's differences cover the whole gap.
+//
+// Off (gofractally/psibase#2400): the record is off when the node's span is
+// 0 (`health-span`) or the recorder was turned off. Off means no file: the
+// ring is removed and the service holds none. The stream still works: while
+// it has a subscriber the sampler takes its sample each second and sends
+// the record, which is written nowhere. With the record off and no
+// subscriber the sampler rests: nothing is sampled.
 
 #include <psibase/HealthCounters.hpp>
 #include <psibase/HealthReduce.hpp>
@@ -153,21 +161,52 @@ namespace psibase::health
    // below 2^53); the Rust node writes the same bytes
    // (psinode_native::health::info::body). The example is
    // doc/node-files/vectors/health/info.json.
+   //
+   // `capacity`: the records the ring holds, 0 when the node holds no
+   // ring. `span`: the configured span (`health-span`), which is the
+   // capacity of the ring whenever there is one; it is a member of its
+   // own, the last, only when it is not the capacity: the recorder was
+   // turned off on a node with a span, and `span` is the ring that turning
+   // it on would make.
    std::vector<char> infoBody(std::uint32_t              capacity,
                               const storage::store_sizes& sizes,
-                              bool                        enabled);
+                              bool                        enabled,
+                              std::uint32_t               span);
+
+   // What a change of the recorder's setting did
+   struct RecorderChange
+   {
+      // The recorder was on and is off: the record (the ring file) is
+      // removed
+      bool removed = false;
+      // The setting is where the node reads it at its next start. false:
+      // it could not be written and holds until the node stops.
+      bool persisted = true;
+   };
 
    // The running health service: the sampler thread and the way to it.
    class Service
    {
      public:
-      // Opens (or makes) the ring file `path` and starts the sampler
-      // thread. The recorder is on or off as the file's header says; when
-      // it is off the thread samples nothing and only serves the stream's
-      // subscribers (a backfill and the notice). Throws std::system_error
-      // if the file cannot be opened or made.
+      // Why the recorder cannot be turned on
+      static constexpr std::string_view spanIsZero =
+          "health-span is 0: this node keeps no health record";
+
+      // Starts the sampler thread.
+      //
+      // `span`: the record's length in seconds (`health-span`), which is
+      // the ring's capacity; 0 is "no record". `enabled`: the recorder's
+      // setting (`health-recorder`). With a span and the recorder on, the
+      // ring file `path` is opened, made, or made anew with another
+      // capacity (Ring's constructor), and `opened` says what was found.
+      // Otherwise the file is removed if it is there (and what a resize
+      // left beside it), the service holds no ring and `opened` is left as
+      // it was: the thread then samples only while the stream has a
+      // subscriber. Throws std::system_error if the file cannot be opened,
+      // made or removed.
       Service(const std::filesystem::path& path,
-              std::uint32_t                capacity,
+              std::uint32_t                span,
+              bool                         enabled,
               std::unique_ptr<Sources>     sources,
               std::shared_ptr<Clock>       clock,
               Ring::OpenResult*            opened = nullptr);
@@ -176,20 +215,39 @@ namespace psibase::health
       Service(const Service&)            = delete;
       Service& operator=(const Service&) = delete;
 
-      // The recorder setting
+      // The recorder setting: whether the node keeps the record. Never
+      // true with a span of 0.
       bool enabled() const { return shared_->enabled.load(std::memory_order_relaxed); }
-      // Turns the recorder on or off. The sampler thread writes the byte to
-      // the file's header and starts or stops sampling; the caller does not
-      // wait for it.
-      void setEnabled(bool enabled);
+      // The configured span, seconds
+      std::uint32_t span() const { return shared_->span; }
+      // Turns the recorder on or off; the result is what the setting was
+      // before. Off: the sampler thread removes the ring file. On: it
+      // makes a new, empty ring of the configured span. The caller does
+      // not wait for either. No result (see spanIsZero): on was asked for
+      // and the span is 0; nothing changes.
+      std::optional<bool> setEnabled(bool enabled);
+      // What writes the recorder's setting where the node reads it at its
+      // next start (the config file's `health-recorder`); it throws when
+      // it cannot. Set once by the node, before anything asks.
+      void setPersist(std::function<void(bool)> persist) { persist_ = std::move(persist); }
+      // setEnabled, and the setting written through setPersist's function
+      // (`PUT /native/admin/health/recorder`). No result: as setEnabled.
+      std::optional<RecorderChange> setRecorder(bool enabled);
       // Adds a subscriber of the stream. The sampler thread sends it the
       // backfill and what follows.
       void subscribe(std::shared_ptr<Sink> sink);
       // The answer of a range, read from the ring on the calling thread
       // (positioned reads; no lock)
       std::vector<char> range(const RangePlan& plan) const;
-      // Records the ring holds
-      std::uint32_t capacity() const { return shared_->ring.capacity(); }
+      // The capacity of the ring the node holds: the span, or 0 when the
+      // record is off (as the setting says: the sampler thread makes or
+      // removes the file a moment after the setting changes)
+      std::uint32_t capacity() const { return enabled() ? shared_->span : 0; }
+      // What a range is clipped to, seconds: the configured span, which is
+      // the capacity of the ring whenever the node holds one; a week when
+      // the span is 0 (there is never a ring then, and every bucket is
+      // empty)
+      std::uint32_t rangeSpan() const { return shared_->span ? shared_->span : Ring::maxCapacity; }
       // The store's segment size and compactor thresholds, for
       // /native/admin/health/info. Set once by the node, before anything
       // asks (before the HTTP server starts); empty where there is no
@@ -199,8 +257,11 @@ namespace psibase::health
       // The body of /native/admin/health/info, or nothing when the store's
       // sizes are not known
       std::optional<std::vector<char>> info() const;
-      const Ring&   ring() const { return shared_->ring; }
-      ServiceStats  stats() const;
+      // The ring the node holds now; null when the record is off
+      std::shared_ptr<Ring> ring() const;
+      // `records`: samples made into records since the start, written to
+      // the ring or (with the record off) only sent to the stream
+      ServiceStats stats() const;
       // Stops the sampler thread and waits for it (it finishes the turn it
       // is in). Subscribers are closed. Ranges and the setting still
       // answer.
@@ -209,14 +270,16 @@ namespace psibase::health
      private:
       struct Shared
       {
-         Shared(const std::filesystem::path& path,
-                std::uint32_t                capacity,
-                std::uint64_t                now,
-                Ring::OpenResult*            opened)
-             : ring(path, capacity, now, opened)
-         {
-         }
-         Ring                    ring;
+         // Where the ring file is, or would be
+         std::filesystem::path path;
+         // The configured span, seconds: the capacity of the ring when
+         // there is one. 0: the node keeps no record.
+         std::uint32_t span = 0;
+         // The ring; null: the record is off. Written by the sampler
+         // thread (and by the constructor) under ringMutex; a reader
+         // copies the pointer under it and reads without it.
+         mutable std::mutex      ringMutex;
+         std::shared_ptr<Ring>   ring;
          std::mutex              mutex;
          std::condition_variable wake;
          // Under the mutex
@@ -224,9 +287,13 @@ namespace psibase::health
          bool poke = false;
          // Subscribers that have not had their backfill yet
          std::vector<std::shared_ptr<Sink>> joining;
-         // The recorder setting as last asked for; the sampler writes it
-         // to the file's header
-         std::atomic<bool>          enabled{true};
+         // The recorder setting as last asked for; the sampler thread
+         // makes or removes the ring
+         std::atomic<bool> enabled{true};
+         // How many times the setting was changed: off and on again
+         // before the sampler looked is still a ring removed and a new
+         // one made
+         std::atomic<std::uint32_t> changes{0};
          std::atomic<std::uint32_t> subscribers{0};
          std::atomic<std::uint64_t> records{0};
          std::atomic<std::uint64_t> busyNs{0};
@@ -236,6 +303,7 @@ namespace psibase::health
       std::shared_ptr<Shared>             shared_;
       std::thread                         thread_;
       std::optional<storage::store_sizes> storeSizes_;
+      std::function<void(bool)>           persist_;
    };
 
    // The store's own sample as the record wants it

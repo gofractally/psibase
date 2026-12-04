@@ -15,6 +15,9 @@
 #include <fstream>
 #include <map>
 #include <random>
+#include <set>
+#include <algorithm>
+#include <optional>
 #include <psibase/CpuAccounting.hpp>
 #include <psibase/Socket.hpp>
 #include <psibase/api.hpp>
@@ -173,6 +176,429 @@ TEST_CASE("psitri native database preserves complete nested root frames", "[stor
       for (unsigned i = 0; i < numChainDatabases; ++i)
          REQUIRE(value(db, DbId(i)) == "inner");
    }
+}
+
+TEST_CASE("an exact read answers what it always did", "[storage][psitri][point]")
+{
+   // What an exact read answers, case by case (gofractally/psibase#2402): the
+   // read went from a positioned cursor to the store's point read, and nothing
+   // a caller sees may differ. The Rust node's storage_contract.rs has the
+   // same cases (an_exact_read_answers_what_it_always_did).
+   namespace st = psibase::storage;
+   using Roots  = std::vector<st::shared_root>;
+   st::database db(directory("point"), config, st::open_mode::create_new);
+   auto         w = db.start_write_session();
+   auto         r = db.start_read_session();
+   std::string  large(300'000, '\0');
+   for (std::size_t i = 0; i < large.size(); ++i)
+      large[i] = char(i * 31 % 251);
+   auto put = [&](st::shared_root& root, std::string_view key, std::string_view v)
+   { w->upsert(root, span(key), span(v)); };
+   auto putRoots = [&](st::shared_root& root, std::string_view key, const Roots& roots)
+   { w->upsert(root, span(key), std::span<const st::shared_root>(roots)); };
+   using namespace std::string_view_literals;
+
+   st::shared_root leaf;
+   put(leaf, "leaf", "in the list");
+   st::shared_root root;
+   put(root, "empty", "");
+   put(root, "small", "value");
+   put(root, "large", large);
+   put(root, "key", "k");
+   put(root, "\0"sv, "zero");
+   putRoots(root, "list", {leaf, nullptr, leaf});
+   putRoots(root, "none", {});
+
+   // What each kind of caller is given: the answer, the value buffer and the
+   // roots, each of which starts with something in it. Null roots read "0".
+   struct Answer
+   {
+      bool        found;
+      std::string value;
+      std::string roots;
+      bool        operator==(const Answer&) const = default;
+   };
+   auto read = [&](st::read_session& s, const st::shared_root& from, std::string_view key,
+                   bool value, bool roots)
+   {
+      std::vector<char> v{'s', 't', 'a', 'l', 'e'};
+      Roots             l{leaf};
+      bool        found = s.get(from, span(key), value ? &v : nullptr, roots ? &l : nullptr);
+      std::string which;
+      for (const auto& x : l)
+         which += x ? '1' : '0';
+      return Answer{found, std::string(v.begin(), v.end()), which};
+   };
+   auto whole = [&](st::read_session& s, const st::shared_root& from, std::string_view key)
+   {
+      auto v = s.get(from, span(key));
+      return v ? std::string(v->begin(), v->end()) : std::string("<missing>");
+   };
+   const Answer untouched{false, "stale", "1"};
+   for (st::read_session* s : {r.get(), static_cast<st::read_session*>(w.get())})
+   {
+      // bytes: the value replaces what the buffer held; roots are emptied
+      for (auto [key, expect] : {std::pair{"empty"sv, ""sv},
+                                 {"small"sv, "value"sv},
+                                 {"large"sv, std::string_view{large}},
+                                 {"key"sv, "k"sv},
+                                 {"\0"sv, "zero"sv}})
+      {
+         CHECK(read(*s, root, key, true, true) == Answer{true, std::string(expect), ""});
+         CHECK(read(*s, root, key, true, false) == Answer{true, std::string(expect), "1"});
+         CHECK(read(*s, root, key, false, true) == Answer{true, "stale", ""});
+         CHECK(read(*s, root, key, false, false) == Answer{true, "stale", "1"});
+         CHECK(whole(*s, root, key) == expect);
+      }
+      // no such key, also beside keys it is a prefix of or that it extends:
+      // nothing the caller passed is touched
+      for (auto key : {"missing"sv, ""sv, "ke"sv, "keys"sv, "key\0"sv, "smal"sv, "small\0"sv,
+                       "lis"sv, "list\0"sv, "list\0\0\0\0"sv, "listcount"sv, "\0\0"sv, "\xff"sv})
+      {
+         INFO(std::string(key));
+         for (auto [value, roots] :
+              {std::pair{true, true}, {true, false}, {false, true}, {false, false}})
+            CHECK(read(*s, root, key, value, roots) == untouched);
+         CHECK(whole(*s, root, key) == "<missing>");
+      }
+      // a null root has no keys
+      CHECK(read(*s, nullptr, "small", true, true) == untouched);
+      // a root list: there for every caller; a byte buffer is emptied, the
+      // roots are given to who asks for them, empty entries included
+      CHECK(read(*s, root, "list", true, true) == Answer{true, "", "101"});
+      CHECK(read(*s, root, "list", false, true) == Answer{true, "stale", "101"});
+      CHECK(read(*s, root, "list", true, false) == Answer{true, "", "1"});
+      CHECK(read(*s, root, "list", false, false) == Answer{true, "stale", "1"});
+      CHECK(whole(*s, root, "list") == "");
+      CHECK(read(*s, root, "none", true, true) == Answer{true, "", ""});
+      CHECK(read(*s, root, "none", true, false) == Answer{true, "", "1"});
+      Roots roots;
+      REQUIRE(s->get(root, span("list"), nullptr, &roots));
+      REQUIRE(roots.size() == 3);
+      CHECK(whole(*s, roots[0], "leaf") == "in the list");
+      CHECK(whole(*s, roots[2], "leaf") == "in the list");
+      // through changes kept aside: a key they do not name is read from the
+      // tree, a root list as a key with no bytes
+      st::delta changes;
+      changes.put(span("small"), span("pending"));
+      changes.put(span("new"), span(""));
+      changes.erase(span("large"));
+      auto through = [&](std::string_view key)
+      {
+         std::vector<char> v{'s', 't', 'a', 'l', 'e'};
+         bool              found = s->get(root, changes, span(key), &v);
+         CHECK(found == s->get(root, changes, span(key), nullptr));
+         return std::pair{found, std::string(v.begin(), v.end())};
+      };
+      CHECK(through("small") == std::pair{true, std::string("pending")});
+      CHECK(through("new") == std::pair{true, std::string()});
+      CHECK(through("large") == std::pair{false, std::string("stale")});
+      CHECK(through("key") == std::pair{true, std::string("k")});
+      CHECK(through("empty") == std::pair{true, std::string()});
+      CHECK(through("ke") == std::pair{false, std::string("stale")});
+      CHECK(through("list") == std::pair{true, std::string()});
+   }
+
+   // Inside a write session, before anything is published: each change is
+   // read back at once, and a root taken before it still reads as it did.
+   const auto before = root;
+   put(root, "added", "1");
+   CHECK(read(*w, root, "added", true, true) == Answer{true, "1", ""});
+   CHECK(read(*w, before, "added", true, true) == untouched);
+   put(root, "small", large);
+   CHECK(whole(*w, root, "small") == large);
+   CHECK(whole(*w, before, "small") == "value");
+   put(root, "large", "");
+   CHECK(read(*w, root, "large", true, false) == Answer{true, "", "1"});
+   CHECK(whole(*w, before, "large") == large);
+   w->remove(root, span("key"));
+   CHECK(read(*w, root, "key", true, true) == untouched);
+   CHECK(whole(*w, before, "key") == "k");
+   w->remove(root, span("list"));
+   CHECK(read(*w, root, "list", true, true) == untouched);
+   CHECK(read(*w, before, "list", true, true) == Answer{true, "", "101"});
+   // a root list where bytes were, and bytes where a root list was
+   putRoots(root, "empty", {leaf});
+   CHECK(read(*w, root, "empty", true, true) == Answer{true, "", "1"});
+   put(root, "none", "bytes now");
+   CHECK(read(*w, root, "none", true, true) == Answer{true, "bytes now", ""});
+   CHECK(!w->get(w->get_top_root(), span("added"), nullptr, nullptr));  // nothing was published
+   // the reader that was open all along reads the same unpublished roots
+   CHECK(read(*r, root, "added", true, true) == Answer{true, "1", ""});
+   CHECK(read(*r, root, "key", true, true) == untouched);
+   CHECK(read(*r, root, "empty", true, true) == Answer{true, "", "1"});
+}
+
+TEST_CASE("an exact read agrees with the cursor read on a tree of many pages",
+          "[storage][psitri][point]")
+{
+   // The exact read against the read it replaced (gofractally/psibase#2402),
+   // on a tree large enough to have many pages and to have had them split,
+   // edited in place, emptied and given new prefixes. The old read is written
+   // here from the range read, which still is what the exact read was: a
+   // lower bound, a key compare and the value or the roots through the
+   // cursor. A model (std::map) is the third opinion. The Rust node's
+   // storage_contract.rs has the same test.
+   namespace st = psibase::storage;
+   using Roots  = std::vector<st::shared_root>;
+   st::database    db(directory("point-many"), config, st::open_mode::create_new);
+   auto            w = db.start_write_session();
+   auto            r = db.start_read_session();
+   std::mt19937_64 rng(2402);
+   auto            below = [&](std::uint64_t n) { return rng() % n; };
+   auto            random = [&](std::size_t n)
+   {
+      std::string s(n, '\0');
+      for (auto& c : s)
+         c = char(rng());
+      return s;
+   };
+   auto text = [&](std::size_t n, unsigned alphabet)
+   {
+      std::string s(n, 'a');
+      for (auto& c : s)
+         c = char('a' + below(alphabet));
+      return s;
+   };
+
+   // The trees the root lists hold: each says which it is.
+   Roots leaves(8);
+   for (std::size_t i = 0; i < leaves.size(); ++i)
+      w->upsert(leaves[i], span("id"), span(std::to_string(i)));
+   auto signature = [&](const Roots& list)
+   {
+      std::string s;
+      for (const auto& x : list)
+      {
+         if (!x)
+            s += "-,";
+         else
+         {
+            auto v = r->get(x, span("id"));
+            s += (v ? std::string(v->begin(), v->end()) : std::string("?")) + ",";
+         }
+      }
+      return s;
+   };
+   auto randomList = [&]
+   {
+      Roots list(below(5));
+      for (auto& x : list)
+         if (below(4))
+            x = leaves[below(leaves.size())];
+      return list;
+   };
+
+   struct Entry
+   {
+      bool        list = false;
+      std::string value;
+      std::string roots;
+   };
+   std::map<std::string, Entry> model;
+   st::shared_root              root;
+   std::size_t                  largeLeft = 6;
+   auto                         randomValue = [&]() -> std::string
+   {
+      auto kind = below(100);
+      if (kind < 15)
+         return {};
+      if (kind < 85)
+         return random(1 + below(60));
+      if (kind == 99 && largeLeft)
+      {
+         --largeLeft;
+         return random(300'000);  // in several allocations
+      }
+      return random(2000 + below(4000));  // outside the page, one allocation
+   };
+   auto putBytes = [&](const std::string& key, std::string value)
+   {
+      w->upsert(root, span(key), span(value));
+      model[key] = {false, std::move(value), {}};
+   };
+   auto putList = [&](const std::string& key, const Roots& list)
+   {
+      w->upsert(root, span(key), std::span<const st::shared_root>(list));
+      model[key] = {true, {}, signature(list)};
+   };
+   auto remove = [&](const std::string& key)
+   {
+      w->remove(root, span(key));
+      model.erase(key);
+   };
+
+   // Keys: the empty key; short ones over four letters, so most are a
+   // strict prefix or an extension of others; a long prefix in common; 1024
+   // bytes; a long tail after a short head; and binary ones.
+   std::set<std::string> made{std::string()};
+   const auto            common = text(200, 26);
+   const auto            kilo   = random(1000);
+   while (made.size() < 5'000)
+      made.insert(text(1 + below(8), 4));
+   while (made.size() < 10'000)
+      made.insert(common + text(1 + below(7), 5));
+   while (made.size() < 10'300)
+      made.insert(below(2) ? kilo + random(24) : random(1024));
+   while (made.size() < 11'300)
+      made.insert(text(2, 26) + random(500));
+   while (made.size() < 21'000)
+      made.insert(random(1 + below(40)));
+   std::vector<std::string> keys(made.begin(), made.end());
+   std::shuffle(keys.begin(), keys.end(), rng);
+   for (const auto& key : keys)
+      putBytes(key, randomValue());
+   // Root lists: under a 1024-byte key, under a key that is a prefix of
+   // others, under one that extends others, and under ordinary ones.
+   std::vector<std::string> lists{kilo + random(24), common, common + "abcabcabc", text(3, 4),
+                                  random(20),        random(20), random(20),        random(20)};
+   for (std::size_t i = 0; i < lists.size(); ++i)
+      putList(lists[i], i == 0 ? Roots{leaves[1], nullptr, leaves[2]} : randomList());
+   const std::string becomesList = keys[0];
+   keys.erase(keys.begin());
+
+   struct Answer
+   {
+      bool        found;
+      std::string value;
+      std::string roots;
+      bool        operator==(const Answer&) const = default;
+   };
+   const std::string stale = "stale";
+   const std::string staleRoots = signature({leaves[0]});
+   auto              exact = [&](st::read_session& s, const std::string& key, bool value, bool roots)
+   {
+      std::vector<char> v(stale.begin(), stale.end());
+      Roots             l{leaves[0]};
+      bool found = s.get(root, span(key), value ? &v : nullptr, roots ? &l : nullptr);
+      return Answer{found, std::string(v.begin(), v.end()), signature(l)};
+   };
+   // The read as it was: the first key >= key, which must be the key, and
+   // what readValue gives for the cursor's position.
+   auto cursor = [&](st::read_session& s, const std::string& key, bool value, bool roots)
+   {
+      std::vector<char> v(stale.begin(), stale.end());
+      Roots             l{leaves[0]};
+      std::vector<char> at;
+      bool              found = s.get_greater_equal(root, span(key), &at, nullptr, nullptr) &&
+                                std::string_view(at.data(), at.size()) == key;
+      if (found)
+         s.get_greater_equal(root, span(key), &at, value ? &v : nullptr, roots ? &l : nullptr);
+      return Answer{found, std::string(v.begin(), v.end()), signature(l)};
+   };
+   auto expected = [&](const std::string& key, bool value, bool roots)
+   {
+      auto it = model.find(key);
+      if (it == model.end())
+         return Answer{false, stale, staleRoots};
+      return Answer{true, value ? it->second.value : stale,
+                    roots ? it->second.roots : staleRoots};
+   };
+   auto name = [](const std::string& key)
+   {
+      std::string s = std::to_string(key.size()) + " bytes: ";
+      for (std::size_t i = 0; i < key.size() && i < 48; ++i)
+      {
+         char hex[3];
+         std::snprintf(hex, sizeof(hex), "%02x", static_cast<unsigned char>(key[i]));
+         s += hex;
+      }
+      return s;
+   };
+   std::size_t compared = 0;
+   auto        compare  = [&](const std::string& key)
+   {
+      for (st::read_session* s : {r.get(), static_cast<st::read_session*>(w.get())})
+         for (auto [value, roots] :
+              {std::pair{true, false}, {true, true}, {false, false}, {false, true}})
+         {
+            const auto got = exact(*s, key, value, roots);
+            if (got != cursor(*s, key, value, roots) || got != expected(key, value, roots))
+               FAIL("the exact read differs at key " << name(key) << " (value " << value
+                                                    << ", roots " << roots << ")");
+            ++compared;
+         }
+   };
+   // Every key ever used, and each one byte shorter, one byte longer and
+   // with its last byte changed.
+   std::vector<std::string> used(keys);
+   used.insert(used.end(), lists.begin(), lists.end());
+   used.push_back(becomesList);
+   auto compareAll = [&]
+   {
+      for (const auto& key : used)
+      {
+         compare(key);
+         compare(key + char(below(256)));
+         if (!key.empty())
+         {
+            compare(key.substr(0, key.size() - 1));
+            auto flipped = key;
+            flipped.back() ^= char(1 + below(255));
+            compare(flipped);
+         }
+      }
+   };
+   compareAll();
+
+   // A third removed, a third written again, and the kind of value changed
+   // both ways.
+   std::shuffle(keys.begin(), keys.end(), rng);
+   for (std::size_t i = 0; i < keys.size() / 3; ++i)
+      remove(keys[i]);
+   for (std::size_t i = keys.size() / 3; i < 2 * keys.size() / 3; ++i)
+      putBytes(keys[i], randomValue());
+   remove(lists[2]);
+   putBytes(lists[3], "bytes where a root list was");
+   putList(lists[4], {leaves[7], leaves[6], nullptr, nullptr, leaves[5]});
+   putList(becomesList, {nullptr, leaves[3]});
+   REQUIRE(model.size() > 13'000);
+   compareAll();
+
+   // Through changes kept aside: they answer for the keys they name, also
+   // where the tree has a root list; any other key is the exact read.
+   st::delta                                         changes;
+   std::map<std::string, std::optional<std::string>> pending;
+   auto                                              set = [&](const std::string& key, std::optional<std::string> v)
+   {
+      if (v)
+         changes.put(span(key), span(*v));
+      else
+         changes.erase(span(key));
+      pending[key] = std::move(v);
+   };
+   set(lists[0], std::nullopt);                     // removed over a root list
+   set(lists[1], std::string("bytes over a list"));  // bytes over a root list
+   for (int i = 0; i < 500; ++i)
+   {
+      set(keys[below(keys.size())], std::nullopt);
+      set(keys[below(keys.size())], random(below(80)));
+      set(random(1 + below(12)), random(below(80)));
+   }
+   REQUIRE(!pending.contains(becomesList));  // a root list over bytes, not named
+   REQUIRE(!pending.contains(lists[4]));
+   auto through = [&](const std::string& key)
+   {
+      for (st::read_session* s : {r.get(), static_cast<st::read_session*>(w.get())})
+      {
+         std::vector<char> v(stale.begin(), stale.end());
+         const bool        found = s->get(root, changes, span(key), &v);
+         const bool        there = s->get(root, changes, span(key), nullptr);
+         Answer            want  = cursor(*s, key, true, false);
+         if (auto it = pending.find(key); it != pending.end())
+            want = {it->second.has_value(), it->second.value_or(stale), staleRoots};
+         if (found != want.found || there != want.found ||
+             std::string_view(v.data(), v.size()) != want.value)
+            FAIL("the exact read through changes differs at key " << name(key));
+         ++compared;
+      }
+   };
+   for (const auto& key : used)
+      through(key);
+   for (const auto& [key, v] : pending)
+      through(key);
+   INFO(compared);
+   CHECK(compared > 1'000'000);
 }
 
 TEST_CASE("psitri write sessions read their own pending changes in every direction",

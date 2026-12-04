@@ -274,7 +274,10 @@ struct Harness {
     clock: Arc<TestClock>,
     sources: TestSources,
     service: Option<Service>,
-    opened: Opened,
+    /// What the next start is given: `health-span`, `health-recorder`.
+    span: u32,
+    enabled: bool,
+    opened: Option<Opened>,
 }
 
 fn until(what: &str, done: impl Fn() -> bool) {
@@ -302,7 +305,9 @@ impl Harness {
                 samples_taken: Arc::new(AtomicU64::new(0)),
             },
             service: None,
-            opened: Opened::Created,
+            span: 600,
+            enabled: true,
+            opened: None,
         };
         h.start();
         h
@@ -312,7 +317,8 @@ impl Harness {
     }
     fn start(&mut self) {
         let (service, opened) =
-            Service::start(&self.path(), 600, Box::new(self.sources.clone()), self.clock.clone()).unwrap();
+            Service::start(&self.path(), self.span, self.enabled, Box::new(self.sources.clone()), self.clock.clone())
+                .unwrap();
         self.service = Some(service);
         self.opened = opened;
     }
@@ -335,8 +341,11 @@ impl Harness {
     fn settle(&self) {
         std::thread::sleep(Duration::from_millis(30));
     }
+    /// The file as a reader opens it (which would make it: only when it
+    /// is there).
     fn ring(&self) -> Ring {
-        Ring::open(&self.path(), 600, 0).unwrap().0
+        assert!(self.path().exists(), "no ring file");
+        Ring::open(&self.path(), self.span, 0).unwrap().0
     }
     fn record(&self, second: u64) -> Option<Record> {
         self.ring().read(second).unwrap().map(|b| Record::decode(&b))
@@ -360,7 +369,7 @@ impl Drop for Harness {
 fn the_sampler_writes_a_record_on_each_second_into_the_slot_of_that_second() {
     // started 300 ms into second 1_800_000_000
     let h = Harness::new("seconds", 1_800_000_000_300);
-    assert_eq!(h.opened, Opened::Created);
+    assert_eq!(h.opened, Some(Opened::Created));
     assert!(h.service().enabled());
     h.settle();
     assert_eq!(h.stats().records, 0, "nothing before the first whole second");
@@ -530,59 +539,173 @@ fn a_subscriber_that_does_not_keep_up_is_closed_and_the_sampler_goes_on() {
 }
 
 #[test]
-fn the_recorder_setting_is_the_files_and_turning_it_off_stops_the_sampling() {
+fn turning_the_recorder_off_removes_the_file_and_the_stream_goes_on_from_memory() {
     let mut h = Harness::new("setting", 1_800_000_000_000);
+    assert_eq!(h.opened, Some(Opened::Created));
+    assert_eq!((h.service().span(), h.service().capacity()), (600, 600));
     h.tick(1_800_000_001_000);
     h.tick(1_800_000_002_000);
     let sink = h.subscribe();
     until("backfill and segments", || sink.count() == 2);
 
-    h.service().set_enabled(false);
+    assert_eq!(h.service().set_enabled(false), Ok(true), "it was on");
     until("the notice", || sink.count() == 3);
     assert_eq!(sink.frame_at(2), b"\x04recorder off");
     assert!(!h.service().enabled());
-    until("the byte", || !h.ring().enabled().unwrap());
+    until("the file to go", || !h.path().exists());
+    assert_eq!((h.service().span(), h.service().capacity()), (600, 0));
+    assert_eq!(h.service().set_enabled(false), Ok(false), "it was off already");
+
+    // the stream goes on: a record each second, written nowhere
+    h.tick(1_800_000_003_000);
+    until("the record and the segments", || sink.count() == 5);
+    assert_eq!(sink.types()[3..], [frame::RECORD, frame::SEGMENTS]);
+    let record = Record::decode(sink.frame_at(3)[1..].try_into().unwrap());
+    assert_eq!((record.time, record.seq, record.flags), (1_800_000_003, 2, flags::WAS_OFF));
+    h.sources.sample.lock().unwrap().http.requests += 7;
+    h.tick(1_800_000_004_000);
+    until("the record", || sink.count() == 6);
+    let record = Record::decode(sink.frame_at(5)[1..].try_into().unwrap());
+    assert_eq!((record.time, record.flags, record.requests), (1_800_000_004, 0, 7));
+    assert!(!h.path().exists(), "off means no file");
+
+    // a client that connects while it is off: no history, the segments, the notice
+    let late = h.subscribe();
+    until("backfill, segments and notice", || late.count() == 3);
+    assert_eq!(late.types(), [frame::BACKFILL, frame::SEGMENTS, frame::NOTICE]);
+    assert_eq!(late.frame_at(0), [frame::BACKFILL, 0, 0, 0, 0]);
+    // a range: every bucket is empty
+    let plan = reduce::plan(1_800_000_000, 1_800_000_004, 4, 600).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    h.service().range(plan, Box::new(move |answer| tx.send(answer).unwrap()));
+    let answer = rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+    assert_eq!(answer.len(), 16 + 4 * reduce::BUCKET_SIZE);
+    assert_eq!(answer[0..8], 1_800_000_000u64.to_le_bytes());
+    assert!(answer[16..].iter().all(|b| *b == 0));
+
+    // nobody listens any more: after the sample that finds it out, the sampler rests
+    sink.gone.store(true, Ordering::SeqCst);
+    late.gone.store(true, Ordering::SeqCst);
+    h.tick(1_800_000_005_000);
+    until("the subscribers to be forgotten", || h.stats().subscribers == 0);
     let taken = h.sources.samples_taken.load(Ordering::SeqCst);
     h.clock.0.store(1_800_000_010_000, Ordering::SeqCst);
     h.settle();
-    assert_eq!(h.stats().records, 2, "off: nothing is written");
-    assert_eq!(h.sources.samples_taken.load(Ordering::SeqCst), taken, "and nothing is sampled");
-    assert!(h.record(1_800_000_010).is_none());
-    // a client that connects while it is off: the history, then the notice
-    let late = h.subscribe();
-    until("backfill and notice", || late.count() == 2);
-    assert_eq!(late.types(), [frame::BACKFILL, frame::NOTICE]);
-    assert_eq!(u32::from_le_bytes(late.frame_at(0)[1..5].try_into().unwrap()), 2);
+    assert_eq!(h.sources.samples_taken.load(Ordering::SeqCst), taken, "off and nobody listens: nothing is sampled");
+    // one comes: the first record says that there was a pause
+    let again = h.subscribe();
+    until("backfill, segments and notice", || again.count() == 3);
+    h.tick(1_800_000_011_000);
+    until("the record", || again.count() >= 4);
+    let record = Record::decode(again.frame_at(3)[1..].try_into().unwrap());
+    assert_eq!((record.time, record.flags), (1_800_000_011, flags::WAS_OFF));
 
-    // a restart of the node object: still off, and no sampler turn writes
+    // a node started with the recorder off (as its config file says after
+    // the route): no file, and nothing is sampled
     h.stop();
+    h.enabled = false;
     h.start();
-    assert_eq!(h.opened, Opened::Existing);
-    assert!(!h.service().enabled());
+    assert_eq!(h.opened, None);
+    assert!(!h.service().enabled() && !h.path().exists());
     h.clock.0.store(1_800_000_020_000, Ordering::SeqCst);
     h.settle();
     assert_eq!(h.stats().records, 0);
 
-    // on again, without a restart
-    h.service().set_enabled(true);
-    until("the byte", || h.ring().enabled().unwrap());
+    // on again, without a restart: a new, empty ring of the span
+    assert_eq!(h.service().set_enabled(true), Ok(false));
+    assert_eq!(h.service().capacity(), 600);
+    until("the file", || std::fs::metadata(h.path()).is_ok_and(|m| m.len() == 4096 + 600 * 384));
+    assert!(h.service().enabled());
     h.tick(1_800_000_021_000);
     let first = h.record(1_800_000_021).unwrap();
     assert_eq!((first.seq, first.flags), (0, flags::FIRST | flags::WAS_OFF));
-    h.service().set_enabled(false);
-    until("the byte", || !h.ring().enabled().unwrap());
-    h.service().set_enabled(true);
-    until("the byte", || h.ring().enabled().unwrap());
+    assert!(h.record(1_800_000_002).is_none(), "what was recorded before went with the file");
+    // off and on at once: still a ring removed and a new one made
+    assert_eq!(h.service().set_enabled(false), Ok(true));
+    assert_eq!(h.service().set_enabled(true), Ok(false));
+    until("the new ring", || {
+        std::fs::read(h.path()).is_ok_and(|b| b.len() >= 32 && b[24..32] == 1_800_000_021u64.to_le_bytes())
+    });
     h.tick(1_800_000_022_000);
     assert_eq!(h.record(1_800_000_022).unwrap().flags, flags::WAS_OFF);
+    assert!(h.record(1_800_000_021).is_none(), "gone with the ring that was removed");
     h.tick(1_800_000_023_000);
     assert_eq!(h.record(1_800_000_023).unwrap().flags, 0);
     // and on after a restart
     h.stop();
+    h.enabled = true;
     h.start();
+    assert_eq!(h.opened, Some(Opened::Existing));
     assert!(h.service().enabled());
     h.tick(1_800_000_024_000);
     assert_eq!(h.record(1_800_000_024).unwrap().flags, flags::FIRST);
+
+    // a node that starts with the recorder off removes the file it finds
+    h.stop();
+    h.enabled = false;
+    std::fs::write(h.dir.join("health.ring.resize"), b"left by a resize").unwrap();
+    h.start();
+    assert_eq!(h.opened, None);
+    assert!(!h.path().exists() && !h.dir.join("health.ring.resize").exists());
+}
+
+#[test]
+fn a_span_of_zero_is_no_record_and_cannot_be_turned_on() {
+    let mut h = Harness::new("zero", 1_800_000_000_000);
+    h.tick(1_800_000_001_000);
+    h.stop();
+    h.span = 0;
+    h.start();
+    assert_eq!(h.opened, None);
+    assert!(!h.path().exists(), "the file of the run before is removed");
+    assert_eq!((h.service().enabled(), h.service().span(), h.service().capacity()), (false, 0, 0));
+    assert_eq!(h.service().set_enabled(true), Err(psinode_native::health::sampler::SPAN_IS_ZERO));
+    assert_eq!(h.service().set_enabled(false), Ok(false));
+    h.settle();
+    assert!(!h.service().enabled() && !h.path().exists());
+    // the stream works all the same
+    let sink = h.subscribe();
+    until("backfill, segments and notice", || sink.count() == 3);
+    assert_eq!(sink.types(), [frame::BACKFILL, frame::SEGMENTS, frame::NOTICE]);
+    h.tick(1_800_000_002_000);
+    until("the record", || sink.count() >= 4);
+    assert_eq!(sink.types()[3], frame::RECORD);
+    assert!(!h.path().exists());
+}
+
+#[test]
+fn a_node_started_with_another_span_keeps_the_records_that_fit() {
+    let mut h = Harness::new("span", 1_800_000_000_000);
+    for second in 1..=300u64 {
+        h.tick((1_800_000_000 + second) * 1000);
+    }
+    h.stop();
+    // shorter
+    h.span = 120;
+    h.clock.0.store(1_800_000_300_500, Ordering::SeqCst);
+    h.start();
+    assert_eq!(h.opened, Some(Opened::Resized { from: 600, kept: 120 }));
+    assert_eq!(std::fs::metadata(h.path()).unwrap().len(), 4096 + 120 * 384);
+    assert_eq!(h.service().capacity(), 120);
+    h.tick(1_800_000_301_000);
+    let sink = h.subscribe();
+    let backfill = sink.frame_at(0);
+    let times: Vec<u64> = backfill[5..]
+        .chunks_exact(RECORD_SIZE)
+        .map(|r| Record::decode(r.try_into().unwrap()).time - 1_800_000_000)
+        .collect();
+    assert_eq!(times, (182..=301).collect::<Vec<u64>>(), "the span, the new record included");
+    assert_eq!(h.record(1_800_000_301).unwrap().flags, flags::FIRST);
+    h.stop();
+    // longer
+    h.span = 3600;
+    h.start();
+    assert_eq!(h.opened, Some(Opened::Resized { from: 120, kept: 120 }));
+    assert_eq!(std::fs::metadata(h.path()).unwrap().len(), 4096 + 3600 * 384);
+    for second in 182..=301u64 {
+        assert!(h.record(1_800_000_000 + second).is_some(), "{second}");
+    }
+    assert!(h.record(1_800_000_181).is_none());
 }
 
 #[test]
@@ -592,7 +715,7 @@ fn a_file_that_is_not_a_ring_is_put_aside_when_the_service_starts() {
     std::fs::write(h.path(), b"not a ring").unwrap();
     h.start();
     let aside = h.dir.join("health.ring.bad-1800000000");
-    assert_eq!(h.opened, Opened::Replaced("shorter than a header", aside.clone()));
+    assert_eq!(h.opened, Some(Opened::Replaced("shorter than a header", aside.clone())));
     assert_eq!(std::fs::read(&aside).unwrap(), b"not a ring");
     h.tick(1_800_000_001_000);
     assert!(h.record(1_800_000_001).is_some());

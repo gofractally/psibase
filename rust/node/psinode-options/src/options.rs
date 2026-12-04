@@ -506,6 +506,58 @@ fn consensus_record_wait_options() -> Vec<OptionDescription> {
     ]
 }
 
+/// `health-span`, `health-recorder` (C++ `psinode`, in its common options;
+/// gofractally/psibase#2400): the length of the health record
+/// (`health.ring`, `doc/node-files/health-ring.md`) in seconds, and whether
+/// the node keeps the record. Options of the command line and of the config
+/// file, read when the node starts; not part of the host configuration
+/// that x-admin shows and edits. `health-recorder` is also written to the
+/// config file by the node, when the recorder is turned on or off through
+/// `PUT /native/admin/health/recorder`. (Like the wait of a producer
+/// without a consensus record, they are not in the help text, which is
+/// compared with the help of the C++ build the fixtures were taken from.)
+pub const DEFAULT_HEALTH_SPAN: u32 = 604_800;
+pub const MIN_HEALTH_SPAN: u32 = 60;
+pub const MAX_HEALTH_SPAN: u32 = 604_800;
+pub const HEALTH_RECORDER_COMMENT: &str = "Whether the node keeps the health record (health.ring). Off: the file is removed";
+fn health_options() -> Vec<OptionDescription> {
+    let boolean = |s: &str| parse_bool(s).map(|_| ());
+    vec![
+        option(
+            "health-span",
+            "",
+            with_default(value("seconds", any), "604800", "604800"),
+            "How many seconds of health records the node keeps in health.ring (384 bytes a second): 60 to 604800 (a week), or 0 to keep none and have no file. A file of another length is made anew with the records that fit",
+        ),
+        option(
+            "health-recorder",
+            "",
+            with_default(value("arg", boolean), "on", "on"),
+            HEALTH_RECORDER_COMMENT,
+        ),
+    ]
+}
+
+/// The text of `health-span` as a span: a whole number of seconds, digits
+/// only, 0 (no record) or 60 to 604800. `Err` is what the node says before
+/// it does not start.
+pub fn parse_health_span(text: &str) -> Result<u32, String> {
+    let given = text.trim();
+    let refused = || {
+        format!(
+            "health-span is {given}: it is a number of seconds, {MIN_HEALTH_SPAN} to {MAX_HEALTH_SPAN} (a week), or 0 for no health record. The node does not start"
+        )
+    };
+    if given.is_empty() || given.len() > 9 || !given.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(refused());
+    }
+    match given.parse::<u32>() {
+        Ok(0) => Ok(0),
+        Ok(span) if (MIN_HEALTH_SPAN..=MAX_HEALTH_SPAN).contains(&span) => Ok(span),
+        _ => Err(refused()),
+    }
+}
+
 /// The options of this node only, not of the chain: every engine computes
 /// the same results, so a config file should not pin one (C++
 /// `engine_opts`)
@@ -670,6 +722,7 @@ pub fn command_line_options() -> OptionsDescription {
     d.options.extend(command_only_options());
     d.options.extend(consensus_record_options());
     d.options.extend(consensus_record_wait_options());
+    d.options.extend(health_options());
     d.add_all(&engine_options());
     d.options.extend(legacy_options());
     d.add_all(&rust_only_options());
@@ -681,6 +734,7 @@ pub fn command_line_options() -> OptionsDescription {
 pub fn config_file_options() -> OptionsDescription {
     let mut d = common_options();
     d.options.extend(consensus_record_wait_options());
+    d.options.extend(health_options());
     d.add(option("logger.*", "", value("arg", any), "Log configuration"));
     d.options.extend(legacy_options());
     d.options.extend(thread_options().options);
@@ -787,6 +841,10 @@ pub struct Options {
     /// of the wait of a producer without a consensus record, in seconds
     pub consensus_record_wait_min: u64,
     pub consensus_record_wait_max: u64,
+    /// `health-span`: seconds of health records the node keeps; 0: none
+    pub health_span: u32,
+    /// `health-recorder`: whether the node keeps the health record
+    pub health_recorder: bool,
     /// `logger.<name>.<option>` of the config file, in order of name
     pub loggers: Vec<(String, String)>,
     /// What the node does not know and the services get
@@ -1085,6 +1143,8 @@ fn notify(vm: &VariablesMap, env: &Environment, out: &mut Options) -> Result<(),
             "skip-consensus-record-wait" => out.skip_consensus_record_wait = true,
             "consensus-record-wait-min" => out.consensus_record_wait_min = cast(name, 32),
             "consensus-record-wait-max" => out.consensus_record_wait_max = cast(name, 32),
+            "health-span" => out.health_span = parse_health_span(&text(name))?,
+            "health-recorder" => out.health_recorder = boolean(name),
             "artifacts" => out.rust.artifacts = Some(text(name)),
             "dump-dbs" => out.rust.dump_dbs = parse_dbs(&text(name)).unwrap_or_default(),
             "dump-state" => out.rust.dump_state = Some(text(name)),
@@ -1258,6 +1318,8 @@ fn new_options(database: String) -> Options {
         skip_consensus_record_wait: false,
         consensus_record_wait_min: DEFAULT_CONSENSUS_RECORD_WAIT_MIN,
         consensus_record_wait_max: DEFAULT_CONSENSUS_RECORD_WAIT_MAX,
+        health_span: DEFAULT_HEALTH_SPAN,
+        health_recorder: true,
         loggers: Vec::new(),
         service: ServiceConfig::default(),
         command_line: Vec::new(),
@@ -1488,6 +1550,48 @@ mod tests {
         assert!(!help_text().contains("consensus-record-wait"));
         // Both the command line and the config file know them
         for name in ["consensus-record-wait-min", "consensus-record-wait-max"] {
+            assert!(command_line_options().options.iter().any(|o| o.long_name == name));
+            assert!(config_file_options().options.iter().any(|o| o.long_name == name));
+        }
+    }
+
+    /// `health-span`, `health-recorder` (gofractally/psibase#2400)
+    #[test]
+    fn the_span_of_the_health_record_is_configured_and_out_of_range_does_not_start() {
+        let o = read(&["db-health"]).unwrap();
+        assert_eq!((o.health_span, o.health_recorder), (604_800, true));
+        assert!(!o.given.iter().any(|g| g.starts_with("health-")));
+        for (text, span) in [("0", 0), ("60", 60), ("120", 120), ("86400", 86_400), ("604800", 604_800)] {
+            assert_eq!(read(&["db-health", "--health-span", text]).unwrap().health_span, span, "{text}");
+        }
+        for text in ["1", "59", "604801", "4294967296", "-5", "1h", "120s", "12.5", "x"] {
+            assert_eq!(
+                read(&["db-health", &format!("--health-span={text}")]).err().unwrap(),
+                format!("health-span is {text}: it is a number of seconds, 60 to 604800 (a week), or 0 for no health record. The node does not start"),
+            );
+        }
+        let o = read(&["db-health", "--health-recorder", "off", "--health-span=3600"]).unwrap();
+        assert_eq!((o.health_span, o.health_recorder), (3600, false));
+        assert!(read(&["db-health", "--health-recorder", "perhaps"]).is_err());
+
+        // The config file, and the command line over it
+        let dir = std::env::temp_dir().join(format!("psinode-rs-integ-options-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("db-health-file")).unwrap();
+        std::fs::write(dir.join("db-health-file/config"), "health-span = 86400\nhealth-recorder = off\n").unwrap();
+        let o = read(&["db-health-file"]).unwrap();
+        assert_eq!((o.health_span, o.health_recorder), (86_400, false));
+        let o = read(&["db-health-file", "--health-span", "120", "--health-recorder=on"]).unwrap();
+        assert_eq!((o.health_span, o.health_recorder), (120, true));
+        std::fs::write(dir.join("db-health-file/config"), "health-span = 30\n").unwrap();
+        assert_eq!(
+            read(&["db-health-file"]).err().unwrap(),
+            "health-span is 30: it is a number of seconds, 60 to 604800 (a week), or 0 for no health record. The node does not start"
+        );
+        std::fs::write(dir.join("db-health-file/config"), "").unwrap();
+
+        // Not in the help text, which is the reference build's
+        assert!(!help_text().contains("health-"));
+        for name in ["health-span", "health-recorder"] {
             assert!(command_line_options().options.iter().any(|o| o.long_name == name));
             assert!(config_file_options().options.iter().any(|o| o.long_name == name));
         }

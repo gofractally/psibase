@@ -16,6 +16,32 @@ pub mod tables {
         #[primary_key]
         pub n: u32,
     }
+
+    /// Rows that belong to an owner: what a query confines to one owner
+    /// with a sub-index (gofractally/psibase#2403).
+    #[table(name = "OwnedTable", index = 1)]
+    #[derive(
+        Default,
+        Debug,
+        Clone,
+        async_graphql::SimpleObject,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Owned {
+        pub owner: u32,
+        pub item: u32,
+    }
+    impl Owned {
+        #[primary_key]
+        fn pk(&self) -> (u32, u32) {
+            (self.owner, self.item)
+        }
+    }
 }
 
 // Recursive, so that an action can call the service it runs in: the handles
@@ -23,7 +49,7 @@ pub mod tables {
 #[psibase::service(tables = "tables", recursive = true)]
 #[allow(non_snake_case)]
 mod service {
-    use crate::tables::{Number, NumberTable};
+    use crate::tables::{Number, NumberTable, Owned, OwnedTable};
     use psibase::{DbId, KvHandle, KvMode, ServiceWrapper, Table};
     use std::ops::Bound;
 
@@ -39,6 +65,14 @@ mod service {
         let table = NumberTable::new();
         for n in numbers {
             table.put(&Number { n }).unwrap();
+        }
+    }
+
+    #[action]
+    fn put_owned(rows: Vec<(u32, u32)>) {
+        let table = OwnedTable::new();
+        for (owner, item) in rows {
+            table.put(&Owned { owner, item }).unwrap();
         }
     }
 
@@ -272,5 +306,118 @@ fn a_table_opened_by_two_actions_of_a_transaction(
         Wrapper::push(&chain).backward(300, true, 309).get()?,
         (300..310).rev().collect::<Vec<u32>>()
     );
+    Ok(())
+}
+
+/// Asks the query service for an owner's rows; returns `(owner, item)` of
+/// every edge with its cursor, or the error.
+#[cfg(test)]
+fn owned(
+    chain: &psibase::Chain,
+    args: &str,
+) -> Result<Vec<((u64, u64), String)>, String> {
+    use psibase::ServiceWrapper;
+    let query = format!("{{ owned({args}) {{ edges {{ cursor node {{ owner item }} }} }} }}");
+    let reply: serde_json::Value = chain
+        .graphql(Wrapper::SERVICE, &query)
+        .map_err(|e| e.to_string())?;
+    if let Some(error) = reply["errors"][0]["message"].as_str() {
+        return Err(error.to_string());
+    }
+    Ok(reply["data"]["owned"]["edges"]
+        .as_array()
+        .ok_or_else(|| reply.to_string())?
+        .iter()
+        .map(|edge| {
+            (
+                (
+                    edge["node"]["owner"].as_u64().unwrap(),
+                    edge["node"]["item"].as_u64().unwrap(),
+                ),
+                edge["cursor"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect())
+}
+
+#[cfg(test)]
+fn owned_rows(chain: &psibase::Chain) -> Result<(), psibase::Error> {
+    use psibase::Push;
+    Wrapper::push(chain)
+        .put_owned(vec![(1, 10), (1, 11), (1, 12), (2, 20), (2, 21), (3, 30)])
+        .get()?;
+    chain.finish_block();
+    Ok(())
+}
+
+// gofractally/psibase#2403: a query confined to one owner by a sub-index
+// answers with that owner's rows only, whatever cursor the client sends.
+// A cursor is the client's to make up: one taken from another owner's page
+// (or made by hand) must not move the query outside its sub-index.
+#[psibase::test_case(packages("TestPackage"))]
+fn a_cursor_from_outside_a_sub_index_returns_no_rows_outside_it(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    owned_rows(&chain)?;
+    let rows = |args: &str| owned(&chain, args).map(|edges| edges.into_iter().map(|e| e.0).collect::<Vec<_>>());
+
+    // Each owner's own pages, with the cursors they hand out
+    let two = owned(&chain, "owner: 2").unwrap();
+    assert_eq!(two.iter().map(|e| e.0).collect::<Vec<_>>(), [(2, 20), (2, 21)]);
+    let three = owned(&chain, "owner: 3").unwrap();
+    assert_eq!(three.iter().map(|e| e.0).collect::<Vec<_>>(), [(3, 30)]);
+    let last_of_2 = &two[1].1;
+    let only_of_3 = &three[0].1;
+
+    // Owner 1 asked with cursors that belong to owners 2 and 3
+    for args in [
+        format!(r#"owner: 1, after: "{last_of_2}""#),
+        format!(r#"owner: 1, after: "{}""#, two[0].1),
+        format!(r#"owner: 1, first: 5, after: "{}""#, two[0].1),
+        format!(r#"owner: 1, last: 5, before: "{only_of_3}""#),
+        format!(r#"owner: 1, last: 1, before: "{last_of_2}""#),
+        format!(r#"owner: 1, before: "{only_of_3}""#),
+        format!(r#"owner: 2, last: 5, before: "{only_of_3}00""#),
+        format!(r#"owner: 3, after: "{}""#, two[0].1),
+        // The one row of an owner and item, with another owner's cursors
+        format!(r#"owner: 1, item: 10, after: "{}""#, two[0].1),
+        format!(r#"owner: 1, item: 10, last: 1, before: "{only_of_3}""#),
+        format!(r#"owner: 1, item: 99, last: 1, before: "{last_of_2}00""#),
+    ] {
+        let owner: u64 = args[7..8].parse().unwrap();
+        // An answer or a refusal, but no row of another owner
+        if let Ok(found) = rows(&args) {
+            assert!(
+                found.iter().all(|row| row.0 == owner),
+                "owned({args}) returned rows outside owner {owner}: {found:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+// gofractally/psibase#2403: the last rows of a sub-index are asked for the
+// same way whether the sub-index holds many rows or, its prefix being a
+// whole key, one. And the cursors of a page read from the back are the
+// cursors of the same rows read from the front.
+#[psibase::test_case(packages("TestPackage"))]
+fn the_last_rows_of_a_whole_key_sub_index_are_answered(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    owned_rows(&chain)?;
+
+    let forwards = owned(&chain, "owner: 1").unwrap();
+    assert_eq!(forwards.iter().map(|e| e.0).collect::<Vec<_>>(), [(1, 10), (1, 11), (1, 12)]);
+    // Read from the back: the same rows under the same cursors
+    let backwards = owned(&chain, "owner: 1, last: 2").unwrap();
+    assert_eq!(backwards, forwards[1..]);
+
+    // The one row of a whole key
+    let one = owned(&chain, "owner: 1, item: 11").unwrap();
+    assert_eq!(one.iter().map(|e| e.0).collect::<Vec<_>>(), [(1, 11)]);
+    assert_eq!(owned(&chain, "owner: 1, item: 11, first: 1"), Ok(one.clone()));
+    assert_eq!(owned(&chain, "owner: 1, item: 11, last: 1"), Ok(one.clone()));
+    assert_eq!(owned(&chain, "owner: 1, item: 11, last: 5"), Ok(one));
+    assert_eq!(owned(&chain, "owner: 1, item: 99, last: 1"), Ok(vec![]));
     Ok(())
 }

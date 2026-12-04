@@ -1,0 +1,91 @@
+{
+  "about": "A ring opened by a node whose health-span is not the ring's capacity is made anew. `from` is the old ring, `file` the new one, whole: both nodes make these bytes. Kept are the records (right check, time not 0, lying in the slot of their time) with time > newest - capacity, newest being the greatest time of a record in the old ring; each lies in slot time mod capacity. The header is the old one with the new capacity. `slots` lists the new ring's records as [slot, time].",
+  "cases": [
+    {
+      "note": "shorter: the last 8 seconds up to the newest record (of second 1800000013) are kept",
+      "from": "ring-small.bin",
+      "capacity": 8,
+      "file": "ring-resized-8.bin",
+      "kept": 6,
+      "slots": [
+        [
+          0,
+          1800000008
+        ],
+        [
+          2,
+          1800000010
+        ],
+        [
+          3,
+          1800000011
+        ],
+        [
+          4,
+          1800000012
+        ],
+        [
+          5,
+          1800000013
+        ],
+        [
+          6,
+          1800000006
+        ]
+      ]
+    },
+    {
+      "note": "longer: every record is kept, the one of the lap before too (it is within 40 seconds of the newest); the wrong check is not",
+      "from": "ring-small.bin",
+      "capacity": 40,
+      "file": "ring-resized-40.bin",
+      "kept": 11,
+      "slots": [
+        [
+          1,
+          1800000001
+        ],
+        [
+          2,
+          1800000002
+        ],
+        [
+          3,
+          1800000003
+        ],
+        [
+          4,
+          1800000004
+        ],
+        [
+          6,
+          1800000006
+        ],
+        [
+          8,
+          1800000008
+        ],
+        [
+          10,
+          1800000010
+        ],
+        [
+          11,
+          1800000011
+        ],
+        [
+          12,
+          1800000012
+        ],
+        [
+          13,
+          1800000013
+        ],
+        [
+          38,
+          1799999998
+        ]
+      ]
+    }
+  ]
+}
