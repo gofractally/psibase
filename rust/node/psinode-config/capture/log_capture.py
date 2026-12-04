@@ -351,6 +351,13 @@ def reduce(src, dest, keep_one_in, max_probe):
             return False
         if shape(probe) in rare:
             return True
+        # A block that starts a consensus: its header is the only place the
+        # members of a Consensus and of a Producer are written out, and the
+        # capture has one or two such blocks (set_producers, above). Kept
+        # whatever the hash says, so that a member added to those types is
+        # in a line the tests format.
+        if b'"newConsensus":{' in probe:
+            return True
         return hashlib.sha256(probe).digest()[0] % keep_one_in == 0
     total = 0
     summary = {}
