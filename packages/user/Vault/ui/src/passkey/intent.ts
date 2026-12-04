@@ -22,12 +22,17 @@
 // another app) is another address, and the note does not stand for it. A
 // parameter added to the page later is bound from the day it is added.
 //
-// It crosses through the node (transit.ts, slot `intent`); it is not secret.
+// ONE NOTE PER VISIT. Each note waits under a name of its own, made from
+// the address it is for (`slotOf`): two tabs on their way to the passkey
+// page at once leave two notes, and each visit takes its own. (They once
+// shared one place, and the second note took the first one's.)
+//
+// It crosses through the node (transit.ts, kind `intent`); it is not secret.
 import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils";
 
 import { fromB64Url, toB64Url } from "../enter/transport";
-import { put, take } from "../transit";
+import { putFor, takeFor } from "../transit";
 
 const GOOD_FOR_MS = 120_000;
 
@@ -56,10 +61,14 @@ export const noteOf = (params: Record<string, string>, at = Date.now()): string 
     return toB64Url(new TextEncoder().encode(JSON.stringify({ v: 2, do: params.do, bind: binding(new URLSearchParams(params)), at })));
 };
 
+/** Where the note for an address waits: a name of that address's own (a letter, then the first of its binding). */
+export const slotOf = (query: URLSearchParams): string => `h${binding(query).slice(0, 17)}`;
+
 /** Leaves the note for the address these parameters make. Throws if the node did not keep it. */
 export const noteIntent = async (params: unknown): Promise<void> => {
     const note = noteOf(params as Record<string, string>);
-    if (note) await put("intent", note);
+    if (!note) return;
+    if (!(await putFor("intent", slotOf(new URLSearchParams(params as Record<string, string>)), note))) throw new Error("the note could not be left");
 };
 
 /** What a note says: nothing if it is not one. */
@@ -84,4 +93,4 @@ export const intended = (note: Intent | undefined, query: URLSearchParams, now =
     now - note.at <= GOOD_FOR_MS;
 
 /** Takes the note (it is gone from then on, whatever it said) and says whether it stands for this address. */
-export const takeIntent = async (query: URLSearchParams): Promise<boolean> => intended(readIntent(await take("intent")), query);
+export const takeIntent = async (query: URLSearchParams): Promise<boolean> => intended(readIntent(await takeFor("intent", slotOf(query))), query);

@@ -99,6 +99,7 @@
 // here changes who an app acts as: the page does nothing when it is framed
 // (and its content policy refuses to be).
 import { settleArrivals } from "../arrived-list";
+import { takeAsked } from "../asked-list";
 import { ENTERED, ENTERED_DONE } from "../entered-message";
 import { leaveBy, submitting } from "./last-step";
 import { loadGuestSession, rootHost } from "../guest-session";
@@ -541,6 +542,20 @@ const ask = (now: string, appOrigin: string) => {
 
 // ------------------------------------------------------------------ start
 
+/**
+ * Whether the app's own page asked for this switch (the frame's note is taken). In a window of its own the page
+ * that opened it asks its frame as it opens the window, and the note may come a moment after this page has loaded:
+ * it is looked for a few times before the question is shown instead.
+ */
+const ASKED_WAIT_MS = 2500;
+const appAsked = async (app: string, inWindow: boolean): Promise<boolean> => {
+    for (const end = Date.now() + (inWindow ? ASKED_WAIT_MS : 0); ; ) {
+        if (takeAsked(app, wanted, once)) return true;
+        if (Date.now() >= end) return false;
+        await new Promise((later) => window.setTimeout(later, 50));
+    }
+};
+
 const start = async () => {
     // An account made on the vault's own page, which came by none of these pages: taken up, and the passkey's guest login exchanged here (arrived-list.ts).
     if (window.top === window) await settleArrivals(`${siblingOrigin("transact")}/guest-login`);
@@ -582,8 +597,16 @@ const start = async () => {
         return;
     }
     // (In a window of its own the visitor's mark is not asked for: see the top of this file.)
-    if (isFast(app) && !usedBefore() && (by || visitorStarted())) going(appOrigin, SHOWN_MS);
-    else ask(now, appOrigin);
+    // "DON'T ASK AGAIN" IS FOR THE APP'S OWN SWITCH, and only the supervisor's frame under the app's page can say
+    // that the app's page asked: it notes the switch (../asked-list.ts), and that note, for this app, this account
+    // and this address's one-use value, is taken here. Any other arrival (another app's page, another site, an
+    // address written by hand, a frame that did not answer) gets the question, whatever the box says.
+    const quick = isFast(app) && !usedBefore() && (by || visitorStarted());
+    if (quick && (await appAsked(app, !!by))) return going(appOrigin, SHOWN_MS);
+    // (Not noted, where the box would have had the page go on: an account the app was never entered as is still
+    // not asked about here, as it was not when the page went on by itself; the round is the sign-in page's.)
+    if (quick && !(await connectedAccounts(app).catch(() => [] as string[])).includes(wanted)) return void (await toSignIn());
+    ask(now, appOrigin);
 };
 
 void start();

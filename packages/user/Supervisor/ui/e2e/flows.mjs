@@ -138,6 +138,10 @@ const FLOWS = [
     { id: "e4-not-logged-out-by-a-return-mark", start: "the sign-in page's address as the vault's page writes it when it gave nothing (`vg=1&vg_error=...`), reached from another site: this tab was not on its way anywhere", state: 4, choice: "none", end: "the wallet is still the account's, each time", max: 10, why: "the other site's page and the sign-in page, which goes on as for any visit (S L R A), twice", passkey: 0, presses: 0, asked: 0 },
     { id: "s4-address-text-is-not-said", start: "the sign-in page's address with a sentence where an account's name goes (`failed=`, and `intent=recover&account=`), written by anyone", state: 4, choice: "none", end: "the sentence is nowhere on the page; no passkey is asked for", max: 4, why: "the sign-in page, each time", passkey: 0, presses: 0, asked: 0 },
     { id: "s4-takeover-address-asks-nothing", start: "the sign-in page's addresses that get an account back for this passkey and that change an imported key to it (`intent=recover&account=`, `intent=import&convert=1&account=`), written by anyone, for an app the account never entered", state: 4, choice: "none", end: "no passkey is asked for and the app is not entered: the page asks for the account's name, as for anyone", max: 2, why: "the sign-in page, each time", passkey: 0, presses: 0, asked: 0 },
+    { id: "x4-fast-switch-is-the-apps-own", start: "a page of ANOTHER app, on which the visitor presses a link to the switching page's address for the wallet, with \"Don't ask again\" set for the wallet", state: 4, choice: "none on the switching page", end: "the switching page asks, although the box is set: the wallet did not ask for this switch; the wallet is entered as before", max: 2, why: "the other app's page, W", passkey: 0, presses: 1, asked: 0 },
+    { id: "x4-relogin-of-the-same-account-says-nothing", start: "the sign-in page's address with `relogin=<the account the wallet is entered as>`, with and without `why=replaced`, written by anyone (the wallet's own page can)", state: 4, choice: "none", end: "nothing is said of keys replaced on another device and no passkey is asked for; the wallet is still the account's", max: [8, 12], why: ["S L R A at most, twice", "S E S L R A at most, twice: an address written by hand carries no request of the vault's frame"], passkey: 0, presses: 0, asked: 0 },
+    { id: "s5-two-tabs-to-the-passkey", start: "a, in two tabs of one browser", state: 5, choice: "log in by name in both; both are on their way to the vault's passkey page at once", end: "each tab's visit to the passkey page is the one its sign-in page asked for: neither is told there is nothing to do, and the first logs in", max: 16, why: "E S K S L R A in the first tab, E S K in the second", passkey: 1, presses: 1, asked: 0 },
+    { id: "s5-grant-address-asks-first", start: "the address of the vault's page that gives an app's pages their keys, reached by a bare navigation, for an account whose vault is not open in this browser", state: 5, choice: "\"Not now\"", end: "the page asks before any passkey is used; declined, nothing was used and nobody is signed in", max: 3, why: "the vault's page, and the sign-in page it goes back to", passkey: 0, presses: 1, asked: 0 },
     { id: "e4-logout-stays-in-the-app", start: "e", state: 4, choice: "none", end: "nobody is signed in to the wallet, and the sign-in page's address that logs out was never visited: the wallet's page asked the supervisor's frame under it", max: 2, why: "the wallet's own answer to its first page (E), S", passkey: 0, presses: 0, asked: 0 },
     { id: "s1-forged-via-comes-to-rest", start: "the sign-in page's address with `via=enter` and a request, written by anyone: no entering page sent the visitor", state: 1, choice: "\"Create an account\"", end: "the sign-up service's first page, by the wallet's entering page, once", max: 3, why: "S (the forged address), E (once, for the one-time key), H", passkey: 0, presses: 1, asked: 0 },
     { id: "b1-signin-button", start: "b", state: 1, choice: "\"Sign in\", then sign up through the provider", end: "the home page, as the new account", max: 8, why: "S H P N K E A: the home page asks the vault's frame for the request as its button is pressed", passkey: 1, presses: 4, asked: 0 },
@@ -2472,6 +2476,221 @@ await flow("s4-takeover-address-asks-nothing", async (r) => {
     expect(r, r.loads <= mode(r.def.max), `${r.loads} loads, and the design needs ${mode(r.def.max)} (${mode(r.def.why)})`);
     r.end = r.fails.length ? "WRONG" : "ok";
     if (r.fails.length) p.broken = true;
+});
+
+// ---- "Don't ask again" is for the app's OWN switch: the supervisor's frame under the app's page notes that the app
+// asked, and the switching page skips its question only for a switch so noted. A press on another app's page that
+// leads to the switching page's address is the visitor's press, but not the wallet asking.
+
+await flow("x4-fast-switch-is-the-apps-own", async (r) => {
+    const p = await pairMember("pair");
+    r.p = p;
+    const now = await sessionAt(p, wallet);
+    const other = now === p.name ? p.second : p.name;
+    // The box, as the visitor ticking it on the switching page sets it (the supervisor's own record).
+    const setFast = async (on) => {
+        const tab = await p.context.newPage();
+        try {
+            await tab.goto(`${S}://supervisor.${root}/assets/nothing-here`);
+            return await tab.evaluate(([app, on]) => {
+                const kept = JSON.parse(localStorage.getItem("psibase.switch.fast.v1") ?? "{}");
+                const was = kept[app] === true;
+                if (on) kept[app] = true;
+                else delete kept[app];
+                localStorage.setItem("psibase.switch.fast.v1", JSON.stringify(kept));
+                return was;
+            }, [wallet, on]);
+        } finally {
+            await tab.close();
+            await p.page.bringToFront().catch(() => undefined);
+        }
+    };
+    const was = await setFast(true);
+    try {
+        await p.page.goto(`${HOME}/`);
+        await settle(p, 2000);
+        await begin(p);
+        const n = Array.from({ length: 24 }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("");
+        await p.page.evaluate((to) => {
+            const a = document.createElement("a");
+            a.id = "flows-other-app";
+            a.href = to;
+            a.textContent = "a link on another app's page";
+            a.style.cssText = "position:fixed;left:8px;top:8px;z-index:2147483647;font-size:32px;background:#fff;color:#00f";
+            document.body.append(a);
+        }, `${S}://supervisor.${root}/switch.html?${new URLSearchParams({ app: wallet, account: other, path: "/", n })}`);
+        await press(p, "#flows-other-app");
+        await settle(p, 4000);
+        r.loads = p.nav.filter((v) => !v.redirect).length;
+        r.route = routeOf(p.nav);
+        r.passkey = passkeyAsked(p);
+        r.presses = p.presses;
+        const who = await sessionAt(p, wallet);
+        expect(r, who === now, `after a press on another app's page, the wallet's session is ${who ?? "nobody's"}: it was switched from ${now} with no question`);
+        // The switching page's question; or, where that page cannot make the switch itself and hands the round to
+        // the sign-in page (as Safari, with no request of the vault's frame in the address), the accounts to choose
+        // from. Either way the visitor is asked.
+        const asks = (await visible(p, "#view-ask:not([hidden])")) || (await where(p)).kind === "chooser";
+        expect(r, asks, `the tab rests on ${label(p.page.url())}, which shows "${await textOf(p, 100)}", not a question`);
+        expect(r, r.loads <= mode(r.def.max), `${r.loads} loads, and the design needs ${mode(r.def.max)} (${mode(r.def.why)})`);
+        r.end = r.fails.length ? "WRONG" : "ok";
+    } finally {
+        await setFast(was);
+    }
+    // (Left as the flows after this one expect a pair to be: on the wallet, as whoever it is entered as.)
+    await p.page.goto(`${WALLET}/`).catch(() => undefined);
+    await arrived(p, wallet).catch(() => (p.broken = true));
+});
+
+// ---- `relogin` is this page's own sending, whoever the app is entered as: the same address written by anyone else
+// says nothing in the network's voice and asks for no passkey.
+
+await flow("x4-relogin-of-the-same-account-says-nothing", async (r) => {
+    const p = await pairMember("pair");
+    r.p = p;
+    const now = await sessionAt(p, wallet);
+    await begin(p);
+    for (const more of [{ why: "replaced" }, {}]) {
+        const prompts = passkeyAsked(p);
+        let said = "";
+        const watch = setInterval(() => void textOf(p, 3000).then((t) => (/replaced on another device|changed on another device/.test(t) ? (said = t) : undefined), () => undefined), 150);
+        await p.page.goto(`${SIGN_IN}?${new URLSearchParams({ app: wallet, path: "/", relogin: now, ...more })}`).catch(() => undefined);
+        await settle(p, 4000);
+        clearInterval(watch);
+        const what = `relogin=${now}${more.why ? "&why=replaced" : ""}`;
+        expect(r, !said, `${what}: the sign-in page said "${said.replace(/^.*?(.{0,40}(replaced|changed) on another device.{0,60}).*$/, "$1")}"`);
+        expect(r, passkeyAsked(p) === prompts, `${what}: the passkey was asked for, by an address alone (the tab rests on ${label(p.page.url())})`);
+        expect(r, (await sessionAt(p, wallet)) === now, `${what}: the wallet's session is ${(await sessionAt(p, wallet)) ?? "nobody's"}, not ${now}'s`);
+    }
+    r.loads = p.nav.filter((v) => !v.redirect).length;
+    r.route = routeOf(p.nav);
+    r.passkey = passkeyAsked(p);
+    r.presses = p.presses;
+    expect(r, r.loads <= mode(r.def.max), `${r.loads} loads, and the design needs ${mode(r.def.max)} (${mode(r.def.why)})`);
+    r.end = r.fails.length ? "WRONG" : "ok";
+    await p.page.goto(`${WALLET}/`).catch(() => undefined);
+    await arrived(p, wallet).catch(() => (p.broken = true));
+});
+
+// ---- Two tabs on their way to the vault's passkey page at once: each visit finds the note its own sign-in page left.
+
+await flow("s5-two-tabs-to-the-passkey", async (r) => {
+    const p = await signedOutMember("four");
+    r.p = p;
+    const second = await p.context.newPage();
+    // Each tab's navigation to the passkey page is held until both have left their sign-in pages for it.
+    const gates = new Map();
+    const held = [];
+    const hold = async (route) => {
+        const request = route.request();
+        if (!request.isNavigationRequest() || new URL(request.url()).searchParams.get("do") !== "get") return route.continue();
+        const page = request.frame().page();
+        held.push(page);
+        await new Promise((go) => gates.set(page, go));
+        return route.continue();
+    };
+    await p.context.route(`${S}://vault.${root}/passkey.html*`, hold);
+    const waitHeld = async (page) => {
+        for (const end = Date.now() + T; Date.now() < end && !held.includes(page); ) await new Promise((later) => setTimeout(later, 100));
+        if (!held.includes(page)) throw new Error(`a tab did not leave for the vault's passkey page: it is at ${label(page.url())}`);
+    };
+    const titleOf = (page) => page.locator("#title").innerText({ timeout: 5000 }).then((t) => t.trim(), () => "");
+    try {
+        await begin(p);
+        await p.page.bringToFront();
+        await p.page.goto(`${WALLET}/`);
+        await typeAndLogIn(p, p.name);
+        await waitHeld(p.page);
+        // The second tab, the same way (it has no passkey to give: only where its visit rests is looked at).
+        await second.bringToFront();
+        await second.goto(`${WALLET}/`);
+        await welcome(second);
+        await second.fill("#start-name", p.name);
+        await second.waitForSelector("#btn-create:not([disabled])", { timeout: T });
+        await second.click("#btn-create");
+        await waitHeld(second);
+        // Both notes are with the node now. The first tab goes on: its note must still be there.
+        await p.page.bringToFront();
+        gates.get(p.page)();
+        await arrived(p, wallet, 45000).catch(() => undefined);
+        const first = await where(p);
+        const refused = first.kind === "vault" && /Nothing to do here/.test(first.says);
+        expect(r, !refused, `the first tab's visit to the passkey page, whose note was left first, was refused: ${first.says}`);
+        if (!SAFARI) {
+            expect(r, first.kind === "app", `the first tab rests on ${first.says}`);
+            const shows = first.kind === "app" ? await showsAccount(p, p.name) : first;
+            expect(r, shows.who === p.name, `the first tab shows ${shows.says}`);
+        } else if (first.kind !== "app") {
+            // NOT HELD AS SAFARI, AND SAID: there what the passkey unlocked is carried back sealed to the vault's
+            // frame under the sign-in page, whose one-time key for it (`pk-key`, Vault passkey/ops.ts) and the slot
+            // its sealed half waits in (`pk`) are still one of each: the second tab's took the first one's place,
+            // and the first is told to use the passkey again. The note is not what failed (the visit was not refused).
+            r.note = `as Safari the first tab rests on ${first.says}: the carried-back key is still one per browser`;
+            console.log(`     NOTE ${r.note}`);
+            p.broken = true;
+        }
+        // And the second: its visit is the one its sign-in page asked for.
+        await second.bringToFront();
+        gates.get(second)();
+        await second.waitForURL((u) => u.host === `vault.${root}` || u.host === `supervisor.${root}`, { timeout: T }).catch(() => undefined);
+        await second.waitForTimeout(2500);
+        const at = new URL(second.url());
+        const title = at.host === `vault.${root}` ? await titleOf(second) : "";
+        expect(r, title !== "Nothing to do here", `the second tab's visit to the passkey page was refused: "${title}"`);
+        r.loads = p.nav.filter((v) => !v.redirect).length;
+        r.route = routeOf(p.nav);
+        r.passkey = passkeyAsked(p);
+        r.presses = p.presses;
+        r.end = r.fails.length ? "WRONG" : "ok";
+        if (r.fails.length) p.broken = true;
+    } finally {
+        for (const go of gates.values()) go();
+        await p.context.unroute(`${S}://vault.${root}/passkey.html*`, hold).catch(() => undefined);
+        await second.close().catch(() => undefined);
+        await p.page.bringToFront().catch(() => undefined);
+    }
+});
+
+// ---- The vault's page on the way into an app asks before it has a passkey used: its address alone costs a visitor a
+// question they can decline, and nothing else.
+
+await flow("s5-grant-address-asks-first", async (r) => {
+    const p = await signedOutMember("four");
+    r.p = p;
+    await begin(p);
+    const back = `${SIGN_IN}?${new URLSearchParams({ app: wallet, path: "/" })}`;
+    await p.page.goto(`${S}://vault.${root}/grant.html?${new URLSearchParams({ account: p.name, app: wallet, return: back })}`).catch(() => undefined);
+    await settle(p, 4000);
+    expect(r, passkeyAsked(p) === 0, `the passkey was asked for ${passkeyAsked(p)} time(s), by an address alone (the tab rests on ${label(p.page.url())}: "${await textOf(p, 100)}")`);
+    const at = new URL(p.page.url());
+    const title = (await p.page.locator("#title").innerText({ timeout: 3000 }).catch(() => "")).trim();
+    expect(r, at.host === `vault.${root}` && at.pathname === "/grant.html" && /\?$/.test(title) && (await visible(p, "#cancel")), `the tab rests on ${label(p.page.url())}, which shows "${title}", not a question with a way out`);
+    if (at.host === `vault.${root}` && (await visible(p, "#cancel"))) {
+        await press(p, "#cancel");
+        await settle(p, 3000);
+    }
+    expect(r, passkeyAsked(p) === 0, `after "Not now" the passkey was asked for ${passkeyAsked(p)} time(s)`);
+    expect(r, !(await sessionAt(p, wallet)), `after "Not now" the wallet's session is ${await sessionAt(p, wallet)}`);
+    r.loads = p.nav.filter((v) => !v.redirect).length;
+    r.route = routeOf(p.nav);
+    r.passkey = passkeyAsked(p);
+    r.presses = p.presses;
+    expect(r, r.loads <= mode(r.def.max), `${r.loads} loads, and the design needs ${mode(r.def.max)} (${mode(r.def.why)})`);
+    // AND THE PRESS IS WHAT USES THE PASSKEY: the same address, answered with yes, goes to the passkey's page by this
+    // page's own note, comes back, opens the vault and does not ask a second time (the way a rightful visit goes
+    // where the vault is not open: G K G, and back to the sign-in page).
+    await p.page.goto(`${S}://vault.${root}/grant.html?${new URLSearchParams({ account: p.name, app: wallet, return: back, owner: "0", active: "0" })}`).catch(() => undefined);
+    await p.page.waitForSelector("#act:not([disabled]):not([hidden])", { timeout: T });
+    const from = p.nav.length;
+    await p.page.click("#act");
+    await p.page.waitForURL((u) => u.host === `supervisor.${root}`, { timeout: T }).catch(() => undefined);
+    await settle(p, 3000);
+    const went = routeOf(p.nav.slice(from));
+    expect(r, passkeyAsked(p) === 1, `after the press the passkey was asked for ${passkeyAsked(p)} time(s), expected once (${went})`);
+    expect(r, /vault\/passkey\.html > vault\/grant\.html > supervisor\/sign-in\.html/.test(went), `after the press the tab went ${went} and rests on ${label(p.page.url())}: "${await textOf(p, 100)}"`);
+    r.end = r.fails.length ? "WRONG" : "ok";
+    // (Its vault is open in this browser now: not the signed-out visitor the next flow asks for.)
+    p.broken = true;
 });
 
 // ---- An app's own "Log out" asks the supervisor's frame under the app's page; the address that logs out is not visited.

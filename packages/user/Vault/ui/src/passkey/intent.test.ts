@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 
 import { toB64Url } from "../enter/transport";
-import { NOTED, intended, noteOf, readIntent } from "./intent";
+import { NOTED, intended, noteOf, readIntent, slotOf } from "./intent";
 
 const raw = (o: object) => toB64Url(new TextEncoder().encode(JSON.stringify(o)));
 const query = (o: Record<string, string>) => new URLSearchParams(o);
@@ -83,5 +83,14 @@ describe("the note of what the vault's passkey page is asked for", () => {
         const long = noteOf({ ...takeover, enter: "A".repeat(1500), to: "B".repeat(1500) }, at);
         expect(long).toBeDefined();
         expect(long!.length).toBeLessThan(400);
+    });
+
+    it("waits under a name of its own address: two tabs on their way to the passkey page do not share a place", () => {
+        const a = query({ do: "get", account: "alice-name", return: SIGN_IN });
+        const b = query({ do: "get", account: "alice-name", return: SIGN_IN.replace("pk_state=0123", "pk_state=4567") });
+        expect(slotOf(a)).not.toBe(slotOf(b));
+        expect(slotOf(a)).toBe(slotOf(new URLSearchParams([...a.entries()].reverse())));
+        // A name the node's route and transit.ts take for a slot: a letter, then letters and digits, 18 in all.
+        for (const slot of [slotOf(a), slotOf(b)]) expect(slot).toMatch(/^[a-z][a-z0-9]{17}$/);
     });
 });

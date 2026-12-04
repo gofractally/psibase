@@ -62,6 +62,8 @@ export type Payload =
     | { kind: "accounts"; id: number; accounts: string[] }
     /** The frame's own answer (frame.ts, sign-out.ts): whether the page's app was logged out here. */
     | { kind: "sign-out"; id: number; done: boolean }
+    /** The frame's own answer (frame.ts, ../asked-list.ts): whether the page's switch was noted for the switching page. */
+    | { kind: "switch-intent"; id: number; noted: boolean }
     | { kind: "session-changed" }
     /** The network's name as of `block` (0: the node did not say which). */
     | { kind: "network-name"; id: number; ok: true; name: string; block: number }

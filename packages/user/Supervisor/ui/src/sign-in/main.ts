@@ -1854,10 +1854,12 @@ const start = async () => {
 // Sent from the account step: this account's key is not in the
         // vault, and logging in to it with its passkey puts it there.
         const relogin = query.get("relogin");
-        // ONLY ON THIS PAGE'S OWN WORD (switch-sent.ts `noteRelogin`), or where the app is entered as that account
-        // already. `relogin` in an address anybody wrote is dropped, and the visit goes on as any other: nothing is
-        // chosen for the app, and no passkey is asked for.
-        const reloginMeant = !!relogin && ANY_NAME_RULE.test(relogin) && (takeRelogin(query.get("app") ?? "", relogin) || accountFor(destination.app) === relogin);
+        // ONLY ON THIS PAGE'S OWN WORD (switch-sent.ts `noteRelogin`), also where the app is entered as that account
+        // already: an app's page could otherwise have its visitor told, in the network's voice, that their keys
+        // were replaced on another device, and taken to their passkey. `relogin` in an address anybody wrote is
+        // dropped, and the visit goes on as any other: nothing is said, nothing is chosen for the app, and no
+        // passkey is asked for.
+        const reloginMeant = !!relogin && ANY_NAME_RULE.test(relogin) && takeRelogin(query.get("app") ?? "", relogin);
         if (relogin && reloginMeant && query.get("why") === "replaced") {
             // The account's keys on the chain are no longer the ones this
             // browser has (they were replaced on another device): said,

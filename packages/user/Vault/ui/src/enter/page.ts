@@ -14,7 +14,9 @@
 //    passkey page (`pk`, kept in this same storage: passkey/held.ts). If
 //    that is gone, the passkey is asked for (on the passkey page, which
 //    comes back here). So the passkey is asked for when an account is first
-//    signed in to the vault on a browser, and not after.
+//    signed in to the vault on a browser, and not after. THE PAGE ASKS
+//    BEFORE IT SENDS ANYONE TO THEIR PASSKEY, unless the visitor chose this
+//    account for this app on the sign-in page a moment ago: see `beforePasskey`.
 //
 // 2. THE GRANT, when `enter` carries a request of the vault's frame in the
 //    entering page of the app (enter/frame.ts) that does not say storage is
@@ -53,6 +55,7 @@ import { accountOfUserId, toB64Url } from "../passkey/labels";
 import { adopt } from "../passkey/ops";
 import { chainId, idOf, rootHost } from "../session";
 import * as store from "../store";
+import { noteAnswered, takeAnswered } from "./answered";
 import { takeChosen } from "./chosen";
 import { epochs } from "./epoch";
 import { enteredByGroup } from "./groups";
@@ -192,7 +195,7 @@ const seqOf = (name: string): bigint | undefined => {
  * Step 1: the account's vault, unlocked, and its signing key, in this
  * page's storage. Returns V (the caller wipes it).
  */
-const ownCopy = async (): Promise<Uint8Array | undefined> => {
+const ownCopy = async (beforePasskey: () => Promise<void>): Promise<Uint8Array | undefined> => {
     const id = await idOf(account);
     let record = await store.load(id);
     let v = record ? await store.recall(id) : undefined;
@@ -251,6 +254,8 @@ const ownCopy = async (): Promise<Uint8Array | undefined> => {
                 label: "Use your passkey",
                 run: toPasskey,
             });
+        // ASKED FIRST, THEN THE PASSKEY (`beforePasskey`): nobody is sent to their passkey by this page's address alone.
+        await beforePasskey();
         await toPasskey();
         throw new Error("unreachable");
     }
@@ -306,8 +311,54 @@ const start = async () => {
     // FIRST: whatever happens next, it is used.
     const request = decodeRequest(query.get("enter"));
     const wanted = request !== undefined && !request.shared;
-    const chosen = wanted ? await takeChosen(app, account) : false;
-    const v = await ownCopy();
+    // (Taken whether or not there is anything to hand over: it also says the passkey may be used with no question.)
+    const noted = await takeChosen(app, account);
+    // And this page's own note that the visitor answered its question, or had chosen, before it sent them to their
+    // passkey: they are back from there (answered.ts).
+    const answered = takeAnswered(window.sessionStorage, app, account);
+    const chosen = noted || answered;
+    const question = () =>
+        screen(
+            `Let ${appHost} use ${account}?`,
+            `Pages of ${appHost} will be able to sign as ${account} on this device, until you sign out.` + (first ? ` ${appHost} has not been given this on this device before.` : ""),
+        );
+    let first = false;
+    let approved = false;
+    /**
+     * THE QUESTION COMES BEFORE THE PASSKEY. This page's address is anybody's to write, and where the account's
+     * vault is not open in this browser the page would send the visitor straight to their passkey: the browser's
+     * dialog would be the first thing they saw, with nothing said of which app it is for. So, unless the visitor
+     * chose this account for this app on the sign-in page a moment ago (or the app is of a trusted group), the
+     * page asks here, before anything is used: a visitor sent here by a link is out a question they can decline,
+     * and nothing else. What they answer is noted for this tab, and not asked again when they are back.
+     */
+    const beforePasskey = async (): Promise<void> => {
+        const trusted = chosen || (wanted && (await enteredByGroup(bytesToHex(await chainId()), app).catch(() => false)));
+        if (!trusted) {
+            // (Nobody asked to be signed in to this app: nothing is asked, and nothing is used or handed over.)
+            if (query.get("quiet") === "1") {
+                leave({ vg_error: "quiet" });
+                return new Promise<void>(() => undefined);
+            }
+            let yes: boolean;
+            if (wanted) {
+                question();
+                $("lede").textContent += " Your passkey is asked for next.";
+                yes = await ask(`Let ${appHost} use ${account}`, "Not now");
+            } else {
+                screen(`Use ${account}'s passkey?`, `This browser's vault has no key for ${account} yet. Its passkey puts it there, on the way into ${appHost}.`);
+                yes = await ask("Use your passkey", "Not now");
+            }
+            if (!yes) {
+                leave({ vg_error: "declined" });
+                return new Promise<void>(() => undefined);
+            }
+            approved = true;
+            screen("One moment", "Checking this browser's vault.", true);
+        }
+        noteAnswered(window.sessionStorage, app, account);
+    };
+    const v = await ownCopy(beforePasskey);
     try {
         // No request, or the frame said it sees this page's storage: there
         // is nothing to hand over. (If that was not true, the frame finds
@@ -315,16 +366,12 @@ const start = async () => {
         // request that does not say it.) Nor for an account with no vault.
         if (!v || !request || !wanted) return leave();
         const chainHex = bytesToHex(await chainId());
-        const first = !(await store.getRecord(`partition:${chainHex}:${account}:${app}`));
-        if (chosen || (await enteredByGroup(chainHex, app))) {
+        first = !(await store.getRecord(`partition:${chainHex}:${account}:${app}`));
+        if (chosen || approved || (await enteredByGroup(chainHex, app))) {
             screen(`${appHost} can now use ${account}`, `Pages of ${appHost} can sign as ${account} on this device, until you sign out.`);
             await new Promise((r) => setTimeout(r, SHOWN_MS));
         } else {
-            screen(
-                `Let ${appHost} use ${account}?`,
-                `Pages of ${appHost} will be able to sign as ${account} on this device, until you sign out.` +
-                    (first ? ` ${appHost} has not been given this on this device before.` : ""),
-            );
+            question();
             // Nobody asked to be signed in to this app (a public page sent a signed-in browser
             // here by itself: `quiet`): nothing is asked, and nothing is handed over.
             if (query.get("quiet") === "1") return leave({ vg_error: "quiet" });
