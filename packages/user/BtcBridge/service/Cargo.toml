@@ -8,7 +8,7 @@ publish.workspace = true
 server = "r-btcbridge"
 plugins = ["btcbridge-plugin"]
 postinstall = [
-    { sender = "btcbridge", service = "sites", method = "setcsp", data = { path = "*", csp = "default-src 'self';script-src 'self';style-src 'self';img-src 'self' data: profiles.{{root}}/avatar/;connect-src 'self' profiles.{{root}} auth-sig.{{root}} https:;frame-src supervisor.{{root}};frame-ancestors 'self';base-uri 'none';form-action 'self';object-src 'none';" } },
+    { sender = "btcbridge", service = "sites", method = "setcsp", data = { path = "*", csp = "default-src 'self';script-src 'self';style-src 'self';img-src 'self' data: profiles.{{root}}/avatar/;connect-src 'self' profiles.{{root}} auth-sig.{{root}} https:;frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'self';base-uri 'none';form-action 'self';object-src 'none';" } },
 ]
 data = [{ src = "../ui/dist", dst = "/" }]
 

@@ -2,7 +2,9 @@ import {HDKey} from '@scure/bip32';
 import {sortedMultisig,TEST_NETWORK,NETWORK,Transaction} from '@scure/btc-signer';
 import QRCode from 'qrcode';
 import {createExplorer} from './explorer';
-import {getSupervisor,siblingUrl,isRedirectErrorObject,handlePluginUserPrompt} from 'psibase-common';
+// Who is signed in, and the rounds of signing in, switching and signing out, are the library's
+// `account`, as in every app (named `session` here: `account` is this page's own word for the name).
+import {account as session,getSupervisor,siblingUrl,isRedirectErrorObject,handlePluginUserPrompt} from 'psibase-common';
 const supervisor=getSupervisor();
 const callPlugin=(service:string,intf:string,method:string,params:unknown[]=[],plugin='plugin',redirect=true)=>{
  let timer:ReturnType<typeof setTimeout>;
@@ -33,15 +35,19 @@ function message(text:string,error=false){const m=el('message');m.hidden=false;m
 function action(sender:string,service:string,method:string,data:unknown){return{sender,service,method,data};}
 async function transact(actions:any[]){
  if(!account)throw Error('Connect your Psibase account to continue.');
- const current=await callPlugin('accounts','api','getCurrentUser',[],'query',false);
- if(current!==account||state?.owner!==account)throw Error('Your connected account changed. Refresh before signing.');
+ // The account this page shows must still be the one the node takes this app's host for, and
+ // the one the plugins sign as: they are called by the legacy path, which acts as whoever the
+ // supervisor has the app entered as and is told no name.
+ const [signedIn,current]=await Promise.all([session.refresh(),callPlugin('accounts','api','getCurrentUser',[],'query',false)]);
+ if(signedIn!==account||current!==account||state?.owner!==account)throw Error('Your connected account changed. Refresh before signing.');
  const record=await callPlugin('accounts','api','getAccount',[account],'query',false);
  if(record?.authService!=='auth-sig')throw Error('This account must use key-based Psibase authentication.');
  if(actions.some(a=>a.sender!==account))throw Error('Transaction sender must be your connected account.');
  return callPlugin('btcbridge','api','submit',[JSON.stringify(actions)]);
 }
 async function wallet(){
- const current=await callPlugin('accounts','api','getCurrentUser',[],'query',false)||'';
+ // The node's word for this app's host; where it could not be asked, as before.
+ const current=(await session.refresh())||'';
  if(current!==account){account=current;recipient=current;recipientState=null;profile=null;contacts=[];contactsLoaded=false;pending.clear();++loadSequence;}
  el('account-label').textContent=account?`@${account}`:'Connect account';el('account-handle').textContent=account?`@${account}`:'';el('account-handle').hidden=!account;
  document.querySelectorAll<HTMLButtonElement|HTMLSelectElement|HTMLInputElement>('[data-account-required],#withdraw-form input,#withdraw-form button,#new-address,#fresh-address,#sync,#participate,[data-wallet-required]').forEach(b=>b.disabled=!account);
@@ -172,9 +178,10 @@ async function sync(){if(syncing||busy||!state||!account)return;syncing=true;try
  }catch(e){el('sync-status').textContent=(e as Error).message;}finally{syncing=false;}}
 async function refreshUntil(predicate:(snapshot:any)=>boolean){for(let n=0;n<20;n++){await load();if(predicate(state))return;await new Promise(resolve=>setTimeout(resolve,500));}throw Error('Transaction submitted. Chain confirmation is still pending; refresh to check its status.');}
 function newAddress(){return run('Deposit address created and independently verified.',async()=>{const owner=account,last=Math.max(-1,...state.addresses.map((a:any)=>a.index));if(recipient!==account)throw Error('Only the recipient can create a new deposit address.');await transact([action(account,'btcbridge','newAddress',{})]);await refreshUntil(s=>s.owner===owner&&s.addresses.some((a:any)=>a.owner===owner&&a.index>last));});}
-el('connect-account').onclick=()=>{if(account)el<HTMLDialogElement>('account-dialog').showModal();else void callPlugin('accounts','activeApp','connectAccount',[],'plugin').then(wallet).catch(e=>message(e.message,true));};
-el('switch-account').onclick=()=>{el<HTMLDialogElement>('account-dialog').close();void callPlugin('accounts','activeApp','connectAccount',[],'plugin').then(wallet).catch(e=>message(e.message,true));};
-el('disconnect-account').onclick=()=>{void callPlugin('accounts','activeApp','logout',[],'plugin').then(()=>{el<HTMLDialogElement>('account-dialog').close();return wallet();}).catch(e=>message(e.message,true));};
+// The rounds leave this page and come back to it: what is typed in its forms is kept for the return.
+el('connect-account').onclick=()=>{if(account)el<HTMLDialogElement>('account-dialog').showModal();else{rememberDraft();void session.signIn().catch(e=>message(e.message,true));}};
+el('switch-account').onclick=()=>{el<HTMLDialogElement>('account-dialog').close();rememberDraft();void session.switchTo().catch(e=>message(e.message,true));};
+el('disconnect-account').onclick=()=>{el<HTMLDialogElement>('account-dialog').close();void session.signOut().catch(e=>message(e.message,true));};
 el('deposit-recipient').onchange=()=>{recipient=el<HTMLSelectElement>('deposit-recipient').value;void loadRecipient().catch(e=>message(e.message,true));};
 el('avatar-file').onchange=e=>{const file=(e.target as HTMLInputElement).files?.[0];if(!file)return;void run('Your on-chain avatar was updated.',async()=>{if(file.size>100*1024)throw Error('Choose an avatar smaller than 100 KB.');await callPlugin('profiles','api','uploadAvatar',[{contentType:file.type,content:Array.from(new Uint8Array(await file.arrayBuffer()))}]);await wallet();});};
 el('remove-avatar').onclick=()=>{void run('Profile avatar removed.',async()=>{await callPlugin('profiles','api','removeAvatar');await wallet();});};
@@ -190,5 +197,7 @@ el('save-endpoint').onclick=()=>{try{const url=new URL(el<HTMLInputElement>('end
 el('withdraw-form').onsubmit=e=>{e.preventDefault();const data=new FormData(e.currentTarget as HTMLFormElement);void run('Withdrawal queued. Funds are locked until payment or cancellation.',async()=>{const amount=atoms(String(data.get('amount'))),max_fee=atoms(String(data.get('max_fee'))),locked=amount+max_fee+state.policy.service_fee,actions:any[]=[],claim=Math.max(0,Math.min(state.wallet.incoming,locked-state.wallet.balance));if(claim)actions.push(action(account,'tokens','debit',{token_id:state.config.token,creditor:'btcbridge',amount:{value:claim},memo:'Receive bridge BTC'}));actions.push(action(account,'tokens','credit',{token_id:state.config.token,debitor:'btcbridge',amount:{value:locked},memo:'Authorize Bitcoin withdrawal'}));actions.push(action(account,'btcbridge','withdraw',{address:String(data.get('address')).trim(),amount,max_fee}));await transact(actions);});};
 el('recover-form').onsubmit=e=>{e.preventDefault();if(checkingDeposit)return;checkingDeposit=true;const data=new FormData(e.currentTarget as HTMLFormElement);el('deposit-review').textContent='Fetching Bitcoin transaction bytes, public address bindings, and confirmation data…';void findDeposit(String(data.get('txid')).trim()).then(d=>{depositCandidate=d;renderDepositReview();}).catch(error=>{depositCandidate=null;el('deposit-review').textContent=(error as Error).message;}).finally(()=>checkingDeposit=false);};
 const explorer=createExplorer({state:()=>state,account:()=>account,request,bitcoin,transact,syncHeaders,complete:completeTransaction,reload:load,notify:message,fmt,esc});
-controls();void request('/config.json').then(config=>{deployment=config;}).catch(()=>{}).then(async()=>{await load();await wallet();}).catch(e=>message(e.message,true));
+controls();void request('/config.json').then(config=>{deployment=config;}).catch(()=>{}).then(async()=>{await load();await wallet();
+ // Signed in, switched or signed out, here or in another tab: the page is drawn again as whoever it is now.
+ session.on('change',who=>{if((who||'')!==account)void wallet().catch(e=>message(e.message,true));});}).catch(e=>message(e.message,true));
 setInterval(()=>{if(!busy)void load().catch(e=>el('updated').textContent=e.message);},5000);setInterval(()=>{if(el<HTMLInputElement>('participate').checked)void sync();else void watchDeposits();},12000);
