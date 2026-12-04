@@ -1,0 +1,2077 @@
+//! UI events on the node (`UiEvents.{hpp,cpp}`, `UiEvent.hpp`; plan T27,
+//! gofractally/psibase#2311, #2389): the events services emit, delivered
+//! to the WebSockets that subscribed to them.
+//!
+//! What a client sees is the C++'s, byte for byte: binary messages, each a
+//! packed `EventSocketMessage` (`EventsSubscribed`, `EventsOfBlock`,
+//! `EventsReset`, `EventsGap`; `QueryResult` is written by the `x-events`
+//! service). What a service sees is the C++'s: `socketSubscribe(fd,
+//! UiSubscription)` with the same results.
+//!
+//! # How it is built here, and where that differs from the C++
+//!
+//! The C++ has one ring that the chain thread writes event by event and
+//! publishes transaction by transaction, a dispatch thread that reads it,
+//! and connections that copy their events out of it. Here:
+//!
+//! * **The chain thread** keeps a block's events in the block's own buffer
+//!   (`BlockContext::events`: one copy out of wasm memory per event, taken
+//!   back when a transaction fails). When the block is the head it hands
+//!   the buffer over ([`UiEventHub::publish`]): one move of a `Vec` into a
+//!   channel. It never reads a subscriber's state, never formats a
+//!   message, never takes a lock a subscriber holds and **never waits**:
+//!   when the dispatch thread is more than [`MAX_BLOCKS_WAITING`] blocks
+//!   behind, the block's events are dropped and the subscribers are told
+//!   to read again (`EventsReset`). Its cost per block does not depend on
+//!   how many sockets are subscribed.
+//! * **The dispatch thread** (the hub's own; [`Dispatcher`]) checks each
+//!   event once, finds who is sent it through an index from (service,
+//!   account) to subscriptions, builds each subscriber's `EventsOfBlock`
+//!   and gives it to the subscriber's sink. It keeps the blocks of the
+//!   last [`LIFETIME`] for subscriptions that start at a block gone by.
+//! * **A sink** ([`UiEventSink`]: a WebSocket's queue to its connection)
+//!   takes a message or says it cannot: it holds at most a fixed number of
+//!   bytes that are not written yet, and nothing older than the lifetime.
+//!   A sink that cannot take a message is unsubscribed and closed (`1008
+//!   "too slow"`); nobody waits for it.
+//!
+//! So a subscriber is sent a block's events **when the block is the head,
+//! in one message per subscription**, where the C++ sends them a
+//! transaction at a time while the block is built. The messages are the
+//! same messages (a client is written for either: `EventsOfBlock` of one
+//! block "in one message or in several"); what is gone with the partial
+//! block is the need to take one back, and a first subscriber that falls
+//! inside a block. Events are kept for [`LIFETIME`] whether or not anyone
+//! is subscribed, so a first subscription whose query was answered a
+//! moment ago is replayed and not reset.
+//!
+//! The limits (`EventLimits`): `max-websockets` is the most sinks
+//! subscribed at once; one more only answers queries and is closed (`1013
+//! "too many subscribers"`) [`ANSWER_ONLY_IDLE`] after it last asked for a
+//! subscription, at the latest after [`ANSWER_ONLY_MAX`].
+//! `socket-lag-budget` is how late the dispatch thread may come to a
+//! block: later than that, it first ends the hundredth (at least one) of
+//! the subscribers with the most waiting. The chain thread's own wait of
+//! at most that budget, which the C++ has, does not exist here.
+
+use crate::block_context::EmittedEvent;
+use psibase::{AccountNumber, BlockNum, Checksum256};
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// `eventKindShift`
+pub const EVENT_KIND_SHIFT: u32 = 56;
+/// `eventTypeBits`
+pub const EVENT_TYPE_BITS: u64 = (1 << EVENT_KIND_SHIFT) - 1;
+/// `eventKindBits`
+pub const EVENT_KIND_BITS: u64 = !EVENT_TYPE_BITS;
+/// `numEventKinds`
+pub const NUM_EVENT_KINDS: u32 = 2;
+/// `maxUiEventFilters`
+pub const MAX_UI_EVENT_FILTERS: usize = 64;
+/// `blockEventBit`
+pub const BLOCK_EVENT_BIT: u64 = 1 << 55;
+
+/// For how long a block's events can be replayed, and the longest a
+/// message may wait in a sink (C++ `UiEventDispatcher::lifetimeMs`).
+pub const LIFETIME: Duration = Duration::from_millis(5000);
+/// How many blocks may wait for the dispatch thread. One more is dropped
+/// (and everyone is told to read again): that is the bound on what the
+/// chain thread can make the hub hold, in place of the C++ ring's size.
+pub const MAX_BLOCKS_WAITING: usize = 64;
+/// `EventLimits::answerOnlyIdleMs`, `answerOnlyMaxMs`
+pub const ANSWER_ONLY_IDLE: Duration = Duration::from_millis(2000);
+pub const ANSWER_ONLY_MAX: Duration = Duration::from_millis(10000);
+
+/// WebSocket close codes the hub uses (C++ `uiTooSlow`): a subscriber that
+/// is too slow is at fault (1008, policy), one that is refused is to try
+/// again later (1013).
+pub const CLOSE_POLICY: u16 = 1008;
+pub const CLOSE_TRY_AGAIN_LATER: u16 = 1013;
+
+/// `eventKindBit`
+pub const fn event_kind_bit(kind: u32) -> u64 {
+    1 << (EVENT_KIND_SHIFT + kind)
+}
+
+/// `eventMatches`: whether a subscription with this mask is sent an event
+/// of this type.
+pub const fn event_matches(r#type: u64, mask: u64) -> bool {
+    (r#type & mask & EVENT_KIND_BITS) != 0 && (r#type & mask & EVENT_TYPE_BITS) != 0
+}
+
+// ---------------------------------------------------------------------------
+// The packed types (`UiEvent.hpp`)
+// ---------------------------------------------------------------------------
+
+#[allow(non_snake_case)]
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct UiEventBody {
+    pub service: AccountNumber,
+    pub r#type: u64,
+    #[psio(max = 2048)]
+    pub data: Vec<u8>,
+}
+
+#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack)]
+pub struct EventReaders {
+    #[psio(max = 64)]
+    pub accounts: Vec<AccountNumber>,
+}
+
+#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack)]
+#[psio(definition_will_not_change)]
+pub struct EventKey {
+    pub key: [u8; 32],
+}
+
+#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack)]
+pub enum EventAudience {
+    EventReaders(EventReaders),
+    EventKey(EventKey),
+}
+
+/// `maxUiEventBodySize`: 2 + 8 + 8 + 2 + 2048
+#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack)]
+pub struct UiEvent {
+    pub audience: EventAudience,
+    pub body: psio::pssz::Nested<UiEventBody, psio::pssz::Checked, 2068>,
+}
+
+/// `BlockEvent`: the node's own event, the last of every block.
+#[allow(non_snake_case)]
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct BlockEvent {
+    pub blockNum: u32,
+    /// Microseconds since the epoch
+    pub time: i64,
+    pub producer: AccountNumber,
+    pub commitNum: u32,
+    pub blockId: Checksum256,
+    pub previous: Checksum256,
+}
+
+/// `UiEventFilter`
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct UiEventFilter {
+    pub service: AccountNumber,
+    pub mask: u64,
+    pub user: AccountNumber,
+    pub sub: u32,
+    pub from: u32,
+}
+
+/// `UiSubscription`: the argument of the `socketSubscribe` host function.
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct UiSubscription {
+    #[psio(max = 64)]
+    pub filters: Vec<UiEventFilter>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct EventsSubscribed {
+    pub block: u32,
+}
+#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack)]
+pub struct EventsOfBlock {
+    pub block: u32,
+    pub sub: u32,
+    pub events: Vec<psio::pssz::Nested<UiEventBody>>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct EventsReset {
+    pub block: u32,
+}
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct QueryResult {
+    pub sub: u32,
+    pub block: u32,
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct EventsGap {
+    pub sub: u32,
+    pub oldest: u32,
+}
+/// `EventSocketMessage`: what is written to a subscribed WebSocket.
+#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack)]
+pub enum EventSocketMessage {
+    EventsSubscribed(EventsSubscribed),
+    EventsOfBlock(EventsOfBlock),
+    EventsReset(EventsReset),
+    QueryResult(QueryResult),
+    EventsGap(EventsGap),
+}
+
+/// The argument of `socketSubscribe`, if it is well formed (C++
+/// `validate_strict<UiSubscription>` and `from_pssz`).
+pub fn parse_subscription(packed: &[u8]) -> Option<UiSubscription> {
+    if psio::validate_pssz::<UiSubscription>(packed).is_err() {
+        return None;
+    }
+    let subscription: UiSubscription = psio::from_pssz(packed).ok()?;
+    (subscription.filters.len() <= MAX_UI_EVENT_FILTERS).then_some(subscription)
+}
+
+/// Who an event is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Audience {
+    /// The accounts named (the empty account names nobody).
+    Readers(Vec<u64>),
+    /// Anybody the node serves (the key of all zeros).
+    Public,
+    /// Any other key: a group, delivered to nobody until the node can
+    /// encrypt to it.
+    Nobody,
+}
+
+/// An event the node delivers (C++ `wellFormed`, `copyRun`): its body as
+/// a subscriber is sent it, with the service that emitted it and its kind
+/// written in whatever the service wrote there.
+#[derive(Debug, Clone)]
+pub struct CheckedEvent {
+    pub service: u64,
+    /// The event bit and the kind bit
+    pub r#type: u64,
+    pub audience: Audience,
+    /// The packed `UiEventBody`
+    pub body: Vec<u8>,
+}
+
+/// Checks the bytes a service gave to `emitEvent`: a well-formed `UiEvent`
+/// with exactly one type bit, of a kind there is. `None`: delivered to
+/// nobody.
+pub fn check_event(caller: AccountNumber, kind: u32, event: &[u8]) -> Option<CheckedEvent> {
+    if kind >= NUM_EVENT_KINDS || psio::validate_pssz::<UiEvent>(event).is_err() {
+        return None;
+    }
+    let decoded: UiEvent = psio::from_pssz(event).ok()?;
+    let bit = decoded.body.decode().ok()?.r#type & EVENT_TYPE_BITS;
+    if bit.count_ones() != 1 {
+        return None;
+    }
+    let r#type = bit | event_kind_bit(kind);
+    // The body: [u16 size of its fixed part][u64 service][u64 type] ...
+    let mut body = decoded.body.into_bytes();
+    if body.len() < 18 || u16::from_le_bytes([body[0], body[1]]) < 16 {
+        return None;
+    }
+    body[2..10].copy_from_slice(&caller.value.to_le_bytes());
+    body[10..18].copy_from_slice(&r#type.to_le_bytes());
+    let audience = match decoded.audience {
+        EventAudience::EventReaders(readers) => {
+            Audience::Readers(readers.accounts.iter().map(|a| a.value).collect())
+        }
+        EventAudience::EventKey(key) if key.key == [0u8; 32] => Audience::Public,
+        EventAudience::EventKey(_) => Audience::Nobody,
+    };
+    Some(CheckedEvent {
+        service: caller.value,
+        r#type,
+        audience,
+        body,
+    })
+}
+
+/// C++ `eventsOfBlockHeader` and the bodies behind it: the packed
+/// `EventSocketMessage` holding an `EventsOfBlock`, written without
+/// building the value.
+///
+/// `[u8 which message][u32 size of the record's fixed part][u32 block]
+/// [u32 sub][u32 where the list begins]`, the list `[u32 where body i
+/// begins] * n`, and the bodies.
+pub fn events_of_block_message<'a>(
+    block: BlockNum,
+    sub: u32,
+    bodies: impl Iterator<Item = &'a [u8]> + Clone,
+) -> Vec<u8> {
+    const FIXED: usize = 1 + 4 + 4 + 4 + 4;
+    let n = bodies.clone().count();
+    let size: usize = bodies.clone().map(|b| b.len()).sum();
+    let mut out = Vec::with_capacity(FIXED + 4 * n + size);
+    out.push(1); // which alternative of EventSocketMessage
+    let list_at: u32 = 4 + 4 + 4;
+    out.extend_from_slice(&list_at.to_le_bytes());
+    out.extend_from_slice(&block.to_le_bytes());
+    out.extend_from_slice(&sub.to_le_bytes());
+    out.extend_from_slice(&list_at.to_le_bytes());
+    let mut at = (n * 4) as u32; // from the start of the list
+    for body in bodies.clone() {
+        out.extend_from_slice(&at.to_le_bytes());
+        at += body.len() as u32;
+    }
+    for body in bodies {
+        out.extend_from_slice(body);
+    }
+    out
+}
+
+/// The node's own event of a block (C++ `BlockContext::blockEvent`), as
+/// the body a subscriber is sent: public, in the name of `transact`, a UI
+/// event with the bit [`BLOCK_EVENT_BIT`].
+pub fn block_event(block: &PublishedBlock) -> CheckedEvent {
+    let service = block_event_service();
+    let r#type = BLOCK_EVENT_BIT | event_kind_bit(0);
+    let body = psio::to_pssz(&UiEventBody {
+        service,
+        r#type,
+        data: psio::to_pssz(&BlockEvent {
+            blockNum: block.block_num,
+            time: block.time_us,
+            producer: block.producer,
+            commitNum: block.commit_num,
+            blockId: block.block_id,
+            previous: block.previous,
+        }),
+    });
+    CheckedEvent {
+        service: service.value,
+        r#type,
+        audience: Audience::Public,
+        body,
+    }
+}
+
+/// `blockEventService`
+pub fn block_event_service() -> AccountNumber {
+    "transact".parse().expect("a valid account name")
+}
+
+// ---------------------------------------------------------------------------
+// The sink
+// ---------------------------------------------------------------------------
+
+/// What is sent events: a WebSocket (C++ `UiEventSink`). Called on the
+/// dispatch thread; an implementation passes what it is given to its own
+/// thread and returns.
+pub trait UiEventSink: Send + Sync {
+    /// Names the sink; no two sinks of a process have the same.
+    fn ui_key(&self) -> u64;
+    /// One binary message for the client. `false`: the sink cannot take it
+    /// (it holds its share of memory already, or what it holds is older
+    /// than the lifetime): it is too far behind. Nothing was queued then.
+    fn ui_message(&self, data: Vec<u8>) -> bool;
+    /// How much the sink was given and has not written yet (bytes).
+    fn ui_backlog(&self) -> usize;
+    /// The sink is to close, with this WebSocket close code and reason.
+    /// `drop_pending`: what waits for it is dropped (it is too slow);
+    /// otherwise what waits is written first (it was one too many, and its
+    /// answers are still owed). No more messages are taken afterwards.
+    fn ui_close(&self, code: u16, reason: &'static str, drop_pending: bool);
+    /// Whether the connection is still there.
+    fn ui_alive(&self) -> bool;
+}
+
+/// Limits of the socket side that the node's options set (C++
+/// `EventLimits`), read as the node runs.
+#[derive(Debug)]
+pub struct EventLimits {
+    /// `max-websockets`: the most sinks subscribed at once.
+    pub max_subscribers: AtomicU32,
+    /// `socket-lag-budget`, milliseconds: how late the dispatch thread may
+    /// come to a block before it ends the subscribers with the most
+    /// waiting.
+    pub lag_budget_ms: AtomicU32,
+}
+
+impl Default for EventLimits {
+    fn default() -> Self {
+        EventLimits {
+            max_subscribers: AtomicU32::new(4096),
+            lag_budget_ms: AtomicU32::new(50),
+        }
+    }
+}
+
+/// What happened, for whoever measures (any thread). C++
+/// `UiEventHub::Counters`, the ones that exist here.
+#[derive(Debug, Default)]
+pub struct Counters {
+    /// Blocks handed to the hub
+    pub published: AtomicU64,
+    /// Blocks dropped because the dispatch thread was too far behind
+    pub dropped: AtomicU64,
+    /// Events checked and kept for delivery
+    pub events: AtomicU64,
+    /// Messages given to sinks
+    pub messages: AtomicU64,
+    /// Subscribers ended for being behind
+    pub shed: AtomicU64,
+    /// Subscriptions over the limit
+    pub refused: AtomicU64,
+    /// Sinks subscribed now
+    pub subscribers: AtomicU32,
+    /// Whether the dispatch thread was over its budget at the last block
+    pub overloaded: AtomicBool,
+}
+
+/// A block that became the head, with the events its transactions
+/// emitted, as the chain thread hands it over.
+#[derive(Debug, Clone, Default)]
+pub struct PublishedBlock {
+    pub block_num: BlockNum,
+    pub block_id: Checksum256,
+    pub previous: Checksum256,
+    /// The header's time, microseconds since the epoch
+    pub time_us: i64,
+    pub producer: AccountNumber,
+    pub commit_num: BlockNum,
+    pub events: Vec<EmittedEvent>,
+}
+
+// ---------------------------------------------------------------------------
+// The dispatcher: the dispatch thread's state
+// ---------------------------------------------------------------------------
+
+struct Subscriber {
+    key: u64,
+    sub: u32,
+    from: BlockNum,
+    filters: Vec<UiEventFilter>,
+    // Scratch of a block's delivery
+    picked: Vec<u32>,
+}
+
+struct SinkEntry {
+    sink: Arc<dyn UiEventSink>,
+    subs: Vec<u32>,
+}
+
+struct TopicEntry {
+    subscriber: u32,
+    mask: u64,
+}
+
+struct RecentBlock {
+    block_num: BlockNum,
+    expires: Instant,
+    events: Vec<CheckedEvent>,
+}
+
+struct AnswerOnly {
+    sink: Arc<dyn UiEventSink>,
+    since: Instant,
+    last_request: Instant,
+}
+
+/// The subscriptions and the pass over a block that finds who is sent
+/// what (C++ `UiEventDispatcher` and the dispatch thread's part of
+/// `UiEventHub`). Not thread safe: the hub runs it on its thread; a test
+/// calls it directly, with the time it wants it to be.
+pub struct Dispatcher {
+    limits: Arc<EventLimits>,
+    counters: Arc<Counters>,
+    sinks: HashMap<u64, SinkEntry>,
+    subs: Vec<Option<Subscriber>>,
+    free_subs: Vec<u32>,
+    /// (service, account) -> who is subscribed; account 0: public events
+    topics: HashMap<(u64, u64), Vec<TopicEntry>>,
+    recent: VecDeque<RecentBlock>,
+    have_last: bool,
+    last_num: BlockNum,
+    last_id: Checksum256,
+    answer_only: HashMap<u64, AnswerOnly>,
+    touched: Vec<u32>,
+    /// For how long a block is kept
+    pub lifetime: Duration,
+}
+
+impl Dispatcher {
+    pub fn new(limits: Arc<EventLimits>, counters: Arc<Counters>) -> Dispatcher {
+        Dispatcher {
+            limits,
+            counters,
+            sinks: HashMap::new(),
+            subs: Vec::new(),
+            free_subs: Vec::new(),
+            topics: HashMap::new(),
+            recent: VecDeque::new(),
+            have_last: false,
+            last_num: 0,
+            last_id: Checksum256::default(),
+            answer_only: HashMap::new(),
+            touched: Vec::new(),
+            lifetime: LIFETIME,
+        }
+    }
+
+    /// How many sinks are subscribed
+    pub fn subscribers(&self) -> usize {
+        self.sinks.len()
+    }
+    pub fn subscribed(&self, key: u64) -> bool {
+        self.sinks.contains_key(&key)
+    }
+    /// How many sinks only answer queries until they close
+    pub fn answer_only(&self) -> usize {
+        self.answer_only.len()
+    }
+    /// The blocks kept for replay
+    pub fn recent_blocks(&self) -> usize {
+        self.recent.len()
+    }
+
+    fn count(&self) {
+        self.counters
+            .subscribers
+            .store(self.sinks.len() as u32, Ordering::Relaxed);
+    }
+
+    fn link(&mut self, index: u32, add: bool) {
+        let Some(sub) = &self.subs[index as usize] else {
+            return;
+        };
+        let mut topics: Vec<((u64, u64), u64)> = Vec::new();
+        for filter in &sub.filters {
+            if filter.mask == 0 {
+                continue;
+            }
+            // Public events, and the ones that name the account this
+            // filter reads as
+            topics.push(((filter.service.value, 0), filter.mask));
+            if filter.user.value != 0 {
+                topics.push(((filter.service.value, filter.user.value), filter.mask));
+            }
+        }
+        for (topic, mask) in topics {
+            if add {
+                self.topics.entry(topic).or_default().push(TopicEntry {
+                    subscriber: index,
+                    mask,
+                });
+            } else if let Some(entries) = self.topics.get_mut(&topic) {
+                entries.retain(|e| e.subscriber != index);
+                if entries.is_empty() {
+                    self.topics.remove(&topic);
+                }
+            }
+        }
+    }
+
+    /// C++ `UiEventDispatcher::unsubscribe`, and the sink is no longer
+    /// answer-only either.
+    pub fn unsubscribe(&mut self, key: u64) {
+        self.answer_only.remove(&key);
+        self.remove_subscriptions(key);
+        self.count();
+    }
+
+    fn remove_subscriptions(&mut self, key: u64) {
+        if let Some(entry) = self.sinks.remove(&key) {
+            for index in entry.subs {
+                self.link(index, false);
+                self.subs[index as usize] = None;
+                self.free_subs.push(index);
+            }
+        }
+    }
+
+    /// C++ `UiEventHub::subscribeNow`: replaces the sink's subscriptions
+    /// with `subscription` (none: unsubscribes), replays to the new ones
+    /// the blocks they start at, and says where the ones without a start
+    /// begin.
+    pub fn subscribe(
+        &mut self,
+        sink: Arc<dyn UiEventSink>,
+        subscription: UiSubscription,
+        now: Instant,
+    ) {
+        let key = sink.ui_key();
+        // A sink that was refused only answers queries until it closes
+        if let Some(refused) = self.answer_only.get_mut(&key) {
+            refused.last_request = now;
+            return;
+        }
+        // The node takes so many subscribers and no more
+        let most = self.limits.max_subscribers.load(Ordering::Relaxed) as usize;
+        if !subscription.filters.is_empty()
+            && !self.sinks.contains_key(&key)
+            && self.sinks.len() >= most
+        {
+            // The limit counts the sinks that are alive
+            self.prune();
+            if self.sinks.len() >= most {
+                self.refuse(sink, now);
+                return;
+            }
+        }
+        // A subscription the sink already has, named again, goes on: it is
+        // not new, and is not given again the blocks it has had.
+        let had: Vec<u32> = self
+            .sinks
+            .get(&key)
+            .map(|entry| {
+                entry
+                    .subs
+                    .iter()
+                    .filter_map(|i| self.subs[*i as usize].as_ref().map(|s| s.sub))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.remove_subscriptions(key);
+        if subscription.filters.is_empty() {
+            self.count();
+            return;
+        }
+        // One subscriber per subscription number; within one, one entry
+        // per service and account: masks of one named twice are joined
+        let mut filters = subscription.filters;
+        filters.sort_by_key(|f| (f.sub, f.service.value, f.user.value));
+        let mut indexes = Vec::new();
+        let mut added = Vec::new();
+        let mut i = 0;
+        while i < filters.len() {
+            let mut sub = Subscriber {
+                key,
+                sub: filters[i].sub,
+                from: 0,
+                filters: Vec::new(),
+                picked: Vec::new(),
+            };
+            while i < filters.len() && filters[i].sub == sub.sub {
+                // The latest start asked for is the one that holds
+                sub.from = sub.from.max(filters[i].from);
+                match sub.filters.last_mut() {
+                    Some(last) if last.service == filters[i].service && last.user == filters[i].user => {
+                        last.mask |= filters[i].mask
+                    }
+                    _ => sub.filters.push(filters[i].clone()),
+                }
+                i += 1;
+            }
+            sub.filters.shrink_to_fit();
+            // 0 is the number of subscriptions that have none: one more
+            // service under it is something new
+            let new = sub.sub == 0 || !had.contains(&sub.sub);
+            let index = match self.free_subs.pop() {
+                Some(index) => {
+                    self.subs[index as usize] = Some(sub);
+                    index
+                }
+                None => {
+                    self.subs.push(Some(sub));
+                    (self.subs.len() - 1) as u32
+                }
+            };
+            self.link(index, true);
+            indexes.push(index);
+            if new {
+                added.push(index);
+            }
+        }
+        self.sinks.insert(
+            key,
+            SinkEntry {
+                sink: sink.clone(),
+                subs: indexes,
+            },
+        );
+        self.count();
+
+        let mut from_next = false;
+        self.forget_expired(now);
+        let newest = self.last_num;
+        for index in added {
+            let Some(sub) = &self.subs[index as usize] else {
+                // Its sink was ended while an earlier one was replayed
+                return;
+            };
+            let (from, number) = (sub.from, sub.sub);
+            if from == 0 {
+                from_next = true;
+                continue;
+            }
+            // Starts at a block already dispatched: it is given those
+            // blocks from the ones kept, or told they are gone
+            if from > newest {
+                continue;
+            }
+            // The oldest block that is still there
+            let oldest = self.recent.front().map_or(newest + 1, |b| b.block_num);
+            if from < oldest {
+                if !self.send(key, message(EventSocketMessage::EventsGap(EventsGap {
+                    sub: number,
+                    oldest,
+                }))) {
+                    return;
+                }
+                continue;
+            }
+            for at in 0..self.recent.len() {
+                if self.recent[at].block_num >= from && !self.replay(index, at) {
+                    return;
+                }
+            }
+        }
+        // A subscription with no starting block is told where it starts
+        if from_next {
+            self.send(
+                key,
+                message(EventSocketMessage::EventsSubscribed(EventsSubscribed {
+                    block: self.last_num,
+                })),
+            );
+        }
+    }
+
+    /// One subscriber too many (C++ `WebSocket::uiRefused`). A page's first
+    /// view comes over this socket, as the answers to its queries: so it
+    /// is not closed at once but only answers queries, and is closed when
+    /// it has asked nothing for a while or has been answer-only for long
+    /// enough. Unless there are too many of those as well.
+    fn refuse(&mut self, sink: Arc<dyn UiEventSink>, now: Instant) {
+        self.counters.refused.fetch_add(1, Ordering::Relaxed);
+        let cap = self.limits.max_subscribers.load(Ordering::Relaxed) as usize;
+        if self.answer_only.len() >= cap {
+            log::info!(target: "psinode", "Closing a connection: too many subscribers");
+            sink.ui_close(CLOSE_TRY_AGAIN_LATER, "too many subscribers", false);
+            return;
+        }
+        log::info!(target: "psinode",
+            "One subscriber too many: the connection only answers queries, then closes");
+        self.answer_only.insert(
+            sink.ui_key(),
+            AnswerOnly {
+                sink,
+                since: now,
+                last_request: now,
+            },
+        );
+    }
+
+    /// Whether [`Dispatcher::tick`] has something to do as time passes.
+    pub fn needs_tick(&self) -> bool {
+        !self.answer_only.is_empty()
+    }
+
+    /// What is done as time passes: the sinks that only answer queries are
+    /// closed when they are due.
+    pub fn tick(&mut self, now: Instant) {
+        if self.answer_only.is_empty() {
+            return;
+        }
+        let due: Vec<u64> = self
+            .answer_only
+            .iter()
+            .filter(|(_, a)| {
+                !a.sink.ui_alive()
+                    || now.duration_since(a.last_request) >= ANSWER_ONLY_IDLE
+                    || now.duration_since(a.since) >= ANSWER_ONLY_MAX
+            })
+            .map(|(key, _)| *key)
+            .collect();
+        for key in due {
+            if let Some(refused) = self.answer_only.remove(&key) {
+                if refused.sink.ui_alive() {
+                    log::info!(target: "psinode", "Closing a connection: too many subscribers");
+                    refused
+                        .sink
+                        .ui_close(CLOSE_TRY_AGAIN_LATER, "too many subscribers", false);
+                }
+            }
+        }
+    }
+
+    /// Gives a sink a message. `false`: it could not take it, and was
+    /// ended for it.
+    fn send(&mut self, key: u64, data: Vec<u8>) -> bool {
+        let Some(entry) = self.sinks.get(&key) else {
+            return false;
+        };
+        if entry.sink.ui_message(data) {
+            self.counters.messages.fetch_add(1, Ordering::Relaxed);
+            true
+        } else {
+            self.end(key, "queue full");
+            false
+        }
+    }
+
+    /// The sink is ended for being behind, and no more follows (C++
+    /// `uiEnded`). `why` is for the node's log; the client is told "too
+    /// slow" whatever it was.
+    fn end(&mut self, key: u64, why: &str) {
+        let Some(entry) = self.sinks.get(&key) else {
+            return;
+        };
+        let sink = entry.sink.clone();
+        self.remove_subscriptions(key);
+        self.count();
+        self.counters.shed.fetch_add(1, Ordering::Relaxed);
+        log::info!(target: "psinode", "Closing a connection: too slow ({why})");
+        sink.ui_close(CLOSE_POLICY, "too slow", true);
+    }
+
+    /// C++ `UiEventDispatcher::replay`: gives one subscription what it is
+    /// to be sent of a block that was dispatched before it existed.
+    /// `false`: its sink was ended.
+    fn replay(&mut self, index: u32, at: usize) -> bool {
+        let Some(sub) = &self.subs[index as usize] else {
+            return false;
+        };
+        let block = &self.recent[at];
+        let picked: Vec<&[u8]> = block
+            .events
+            .iter()
+            .filter(|event| sub.filters.iter().any(|filter| wants(filter, event)))
+            .map(|event| event.body.as_slice())
+            .collect();
+        if picked.is_empty() {
+            return true;
+        }
+        let data = events_of_block_message(block.block_num, sub.sub, picked.iter().copied());
+        let key = sub.key;
+        self.send(key, data)
+    }
+
+    fn matches(&mut self, topic: (u64, u64), r#type: u64, event: u32, block: BlockNum) {
+        let Some(entries) = self.topics.get(&topic) else {
+            return;
+        };
+        for entry in entries {
+            if !event_matches(r#type, entry.mask) {
+                continue;
+            }
+            let Some(sub) = self.subs[entry.subscriber as usize].as_mut() else {
+                continue;
+            };
+            // A subscription that starts after this block (its query
+            // already read the block's effects)
+            if sub.from > block {
+                continue;
+            }
+            // Events are visited in order, so one that was just recorded
+            // for this subscriber (it is in the audience twice) is the
+            // last one.
+            if sub.picked.last() == Some(&event) {
+                continue;
+            }
+            if sub.picked.is_empty() {
+                self.touched.push(entry.subscriber);
+            }
+            sub.picked.push(event);
+        }
+    }
+
+    /// C++ `UiEventDispatcher::deliver`, for a whole block.
+    fn deliver(&mut self, block_num: BlockNum, events: &[CheckedEvent]) {
+        self.touched.clear();
+        if !self.topics.is_empty() {
+            for (i, event) in events.iter().enumerate() {
+                match &event.audience {
+                    Audience::Readers(accounts) => {
+                        for account in accounts {
+                            // The empty account stands for public in a
+                            // topic: an event that names it is not thereby
+                            // public.
+                            if *account != 0 {
+                                self.matches((event.service, *account), event.r#type, i as u32, block_num);
+                            }
+                        }
+                    }
+                    Audience::Public => self.matches((event.service, 0), event.r#type, i as u32, block_num),
+                    Audience::Nobody => {}
+                }
+            }
+        }
+        let served = std::mem::take(&mut self.touched);
+        for index in &served {
+            // (`None`: removed with its sink, a moment ago)
+            let Some(sub) = self.subs[*index as usize].as_mut() else {
+                continue;
+            };
+            let picked = std::mem::take(&mut sub.picked);
+            let (key, number) = (sub.key, sub.sub);
+            let alive = self.sinks.get(&key).is_some_and(|entry| entry.sink.ui_alive());
+            if !alive {
+                self.remove_subscriptions(key);
+                self.count();
+                continue;
+            }
+            let data = events_of_block_message(
+                block_num,
+                number,
+                picked.iter().map(|i| events[*i as usize].body.as_slice()),
+            );
+            self.send(key, data);
+        }
+        self.touched = served;
+    }
+
+    /// C++ `UiEventDispatcher::reset`: tells every subscriber that events
+    /// were lost; its subscriptions continue with the blocks after `after`.
+    fn reset(&mut self, after: BlockNum) {
+        let keys: Vec<u64> = self.sinks.keys().copied().collect();
+        for key in keys {
+            self.send(
+                key,
+                message(EventSocketMessage::EventsReset(EventsReset { block: after })),
+            );
+        }
+    }
+
+    /// C++ `UiEventDispatcher::prune`: forgets the sinks that are gone (one
+    /// may go without having said so).
+    pub fn prune(&mut self) {
+        let gone: Vec<u64> = self
+            .sinks
+            .iter()
+            .filter(|(_, entry)| !entry.sink.ui_alive())
+            .map(|(key, _)| *key)
+            .collect();
+        for key in gone {
+            self.remove_subscriptions(key);
+        }
+        self.count();
+    }
+
+    /// C++ `UiEventDispatcher::shed`: overload: ends, as too slow, the
+    /// hundredth (at least one) of the sinks that have something waiting,
+    /// the ones with the most first. A sink with nothing waiting is never
+    /// ended: that would not help.
+    fn shed(&mut self) -> usize {
+        let mut behind: Vec<(usize, u64)> = self
+            .sinks
+            .iter()
+            .filter_map(|(key, entry)| {
+                let backlog = entry.sink.ui_backlog();
+                (backlog != 0).then_some((backlog, *key))
+            })
+            .collect();
+        if behind.is_empty() {
+            return 0;
+        }
+        let n = behind.len().min((self.sinks.len() / 100).max(1));
+        behind.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        for (_, key) in behind.iter().take(n) {
+            self.end(*key, "shed");
+        }
+        n
+    }
+
+    fn forget_expired(&mut self, now: Instant) {
+        while self.recent.front().is_some_and(|b| now >= b.expires) {
+            self.recent.pop_front();
+        }
+    }
+
+    /// A block became the head (C++ `blockEnded` after its parts).
+    /// `handed_off`: when the chain thread gave it; `lost`: blocks before
+    /// it were dropped because this thread was too far behind.
+    pub fn block(&mut self, block: PublishedBlock, handed_off: Instant, lost: bool, now: Instant) {
+        self.counters.published.fetch_add(1, Ordering::Relaxed);
+        if lost {
+            // Part of what went before reached nobody: everyone reads
+            // again, now that this block is in what they read
+            self.recent.clear();
+            self.reset(block.block_num);
+        } else {
+            if self.have_last && block.previous != self.last_id {
+                // What is kept is of another fork. Its subscribers read
+                // again, and are then given this block whole.
+                self.recent.clear();
+                self.reset(block.block_num.wrapping_sub(1));
+            }
+            // How far behind the chain thread this thread is. Over the
+            // budget, the connections that have the most waiting from
+            // before go, before this block is handed out.
+            let budget = Duration::from_millis(u64::from(self.limits.lag_budget_ms.load(Ordering::Relaxed)));
+            if now.saturating_duration_since(handed_off) >= budget {
+                self.counters.overloaded.store(true, Ordering::Relaxed);
+                self.shed();
+            } else {
+                self.counters.overloaded.store(false, Ordering::Relaxed);
+            }
+            let mut events: Vec<CheckedEvent> = block
+                .events
+                .iter()
+                .filter_map(|e| check_event(e.service, e.kind, &e.event))
+                .collect();
+            events.push(block_event(&block));
+            self.counters
+                .events
+                .fetch_add(events.len() as u64, Ordering::Relaxed);
+            self.deliver(block.block_num, &events);
+            self.recent.push_back(RecentBlock {
+                block_num: block.block_num,
+                expires: now + self.lifetime,
+                events,
+            });
+        }
+        self.have_last = true;
+        self.last_num = block.block_num;
+        self.last_id = block.block_id;
+        self.forget_expired(now);
+        // Once a block: the sinks that went without saying so are not
+        // counted
+        self.prune();
+    }
+
+    /// C++ `UiEventHub::headIs`: the head is this block, and its events
+    /// (if it was not the last block published) were not seen:
+    /// subscribers are told to read their state again.
+    pub fn head_is(&mut self, block_num: BlockNum, block_id: Checksum256) {
+        if self.have_last && self.last_id == block_id {
+            return;
+        }
+        self.have_last = true;
+        self.last_num = block_num;
+        self.last_id = block_id;
+        self.recent.clear();
+        self.reset(block_num);
+    }
+}
+
+/// Whether a filter is to be sent this event (C++ `wants`).
+fn wants(filter: &UiEventFilter, event: &CheckedEvent) -> bool {
+    if filter.service.value != event.service || !event_matches(event.r#type, filter.mask) {
+        return false;
+    }
+    match &event.audience {
+        Audience::Readers(accounts) => filter.user.value != 0 && accounts.contains(&filter.user.value),
+        Audience::Public => true,
+        Audience::Nobody => false,
+    }
+}
+
+fn message(message: EventSocketMessage) -> Vec<u8> {
+    psio::to_pssz(&message)
+}
+
+// ---------------------------------------------------------------------------
+// The hub
+// ---------------------------------------------------------------------------
+
+enum Request {
+    Block(Box<PublishedBlock>, Instant, bool),
+    HeadIs(BlockNum, Checksum256),
+    Subscribe(Arc<dyn UiEventSink>, UiSubscription),
+    Unsubscribe(u64),
+    Drain(mpsc::Sender<()>),
+    Stop,
+}
+
+/// The node's UI events (C++ `UiEventHub`): the chain thread's end, and
+/// the dispatch thread.
+///
+/// A hub that was not started keeps nothing.
+pub struct UiEventHub {
+    tx: mpsc::Sender<Request>,
+    rx: Mutex<Option<mpsc::Receiver<Request>>>,
+    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    enabled: AtomicBool,
+    /// Blocks handed over that the dispatch thread has not taken yet
+    waiting: Arc<AtomicUsize>,
+    /// Whether a block was dropped since the last one handed over
+    lost: AtomicBool,
+    /// Whether sockets may subscribe (the HTTP server says).
+    pub serve_sockets: AtomicBool,
+    pub limits: Arc<EventLimits>,
+    pub counters: Arc<Counters>,
+}
+
+impl UiEventHub {
+    pub fn new(limits: EventLimits) -> Arc<UiEventHub> {
+        let (tx, rx) = mpsc::channel();
+        Arc::new(UiEventHub {
+            tx,
+            rx: Mutex::new(Some(rx)),
+            thread: Mutex::new(None),
+            enabled: AtomicBool::new(false),
+            waiting: Arc::new(AtomicUsize::new(0)),
+            lost: AtomicBool::new(false),
+            serve_sockets: AtomicBool::new(false),
+            limits: Arc::new(limits),
+            counters: Arc::new(Counters::default()),
+        })
+    }
+
+    /// Events are kept and delivered from now on, by a thread of the
+    /// hub's own.
+    pub fn start(&self) {
+        let Some(rx) = self.rx.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+            return;
+        };
+        let mut dispatcher = Dispatcher::new(self.limits.clone(), self.counters.clone());
+        let waiting = self.waiting.clone();
+        let thread = std::thread::Builder::new()
+            .name("ui-events".into())
+            .spawn(move || loop {
+                let request = if dispatcher.needs_tick() {
+                    match rx.recv_timeout(Duration::from_millis(250)) {
+                        Ok(request) => Some(request),
+                        Err(mpsc::RecvTimeoutError::Timeout) => None,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    }
+                } else {
+                    match rx.recv() {
+                        Ok(request) => Some(request),
+                        Err(_) => return,
+                    }
+                };
+                let now = Instant::now();
+                match request {
+                    Some(Request::Block(block, handed_off, lost)) => {
+                        waiting.fetch_sub(1, Ordering::SeqCst);
+                        dispatcher.block(*block, handed_off, lost, now);
+                    }
+                    Some(Request::HeadIs(num, id)) => dispatcher.head_is(num, id),
+                    Some(Request::Subscribe(sink, subscription)) => dispatcher.subscribe(sink, subscription, now),
+                    Some(Request::Unsubscribe(key)) => dispatcher.unsubscribe(key),
+                    Some(Request::Drain(done)) => {
+                        let _ = done.send(());
+                    }
+                    Some(Request::Stop) => return,
+                    None => {}
+                }
+                dispatcher.tick(now);
+            })
+            .expect("the ui-events thread");
+        *self.thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(thread);
+        self.enabled.store(true, Ordering::SeqCst);
+    }
+
+    /// No more are kept. The dispatch thread has ended when this returns.
+    pub fn stop(&self) {
+        self.enabled.store(false, Ordering::SeqCst);
+        let thread = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(thread) = thread {
+            let _ = self.tx.send(Request::Stop);
+            let _ = thread.join();
+        }
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled.load(Ordering::Relaxed)
+    }
+
+    // ---- chain thread ----
+
+    /// The block is finished and is the head. Never waits: a block that
+    /// the dispatch thread has no room for is dropped, and the subscribers
+    /// are told to read again when the next one is taken.
+    pub fn publish(&self, block: PublishedBlock) {
+        if !self.enabled() {
+            return;
+        }
+        if self.waiting.load(Ordering::SeqCst) >= MAX_BLOCKS_WAITING {
+            self.lost.store(true, Ordering::SeqCst);
+            self.counters.dropped.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        let lost = self.lost.swap(false, Ordering::SeqCst);
+        if self
+            .tx
+            .send(Request::Block(Box::new(block), Instant::now(), lost))
+            .is_err()
+        {
+            self.waiting.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    /// The head is this block, however it got there, and its events were
+    /// not seen.
+    pub fn head_changed(&self, block_num: BlockNum, block_id: Checksum256) {
+        if self.enabled() {
+            let _ = self.tx.send(Request::HeadIs(block_num, block_id));
+        }
+    }
+
+    // ---- any thread ----
+
+    pub fn subscribe(&self, sink: Arc<dyn UiEventSink>, subscription: UiSubscription) {
+        if self.enabled() {
+            let _ = self.tx.send(Request::Subscribe(sink, subscription));
+        }
+    }
+
+    /// The sink is going away.
+    pub fn unsubscribe(&self, key: u64) {
+        if self.enabled() {
+            let _ = self.tx.send(Request::Unsubscribe(key));
+        }
+    }
+
+    /// How many sinks are subscribed now
+    pub fn subscribers(&self) -> u32 {
+        self.counters.subscribers.load(Ordering::Relaxed)
+    }
+
+    /// Returns when the dispatch thread has done everything asked of it so
+    /// far (a test, before it looks at what its sinks were given).
+    pub fn drain(&self) {
+        if !self.enabled() {
+            return;
+        }
+        let (done, wait) = mpsc::channel();
+        if self.tx.send(Request::Drain(done)).is_ok() {
+            let _ = wait.recv();
+        }
+    }
+}
+
+impl Drop for UiEventHub {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The cases of `libraries/psibase/native/tests/UiEventsTests.cpp` that
+    //! are about what a subscriber is sent (the ring's own cases have
+    //! nothing to test here: there is no ring).
+    use super::*;
+
+    fn account(name: &str) -> AccountNumber {
+        name.parse().unwrap()
+    }
+
+    /// A sink that keeps what it is given.
+    #[derive(Default)]
+    struct Capture {
+        key: u64,
+        messages: Mutex<Vec<Vec<u8>>>,
+        closed: Mutex<Option<(u16, &'static str, bool)>>,
+        dead: AtomicBool,
+        /// It takes no message (its queue is full)
+        full: AtomicBool,
+        backlog: AtomicUsize,
+    }
+    impl UiEventSink for Capture {
+        fn ui_key(&self) -> u64 {
+            self.key
+        }
+        fn ui_message(&self, data: Vec<u8>) -> bool {
+            if self.full.load(Ordering::SeqCst) {
+                return false;
+            }
+            self.messages.lock().unwrap().push(data);
+            true
+        }
+        fn ui_backlog(&self) -> usize {
+            self.backlog.load(Ordering::SeqCst)
+        }
+        fn ui_close(&self, code: u16, reason: &'static str, drop_pending: bool) {
+            *self.closed.lock().unwrap() = Some((code, reason, drop_pending));
+        }
+        fn ui_alive(&self) -> bool {
+            !self.dead.load(Ordering::SeqCst)
+        }
+    }
+    fn sink(key: u64) -> Arc<Capture> {
+        Arc::new(Capture {
+            key,
+            ..Default::default()
+        })
+    }
+    impl Capture {
+        fn take(&self) -> Vec<EventSocketMessage> {
+            std::mem::take(&mut *self.messages.lock().unwrap())
+                .iter()
+                .map(|m| {
+                    assert!(psio::validate_pssz::<EventSocketMessage>(m).is_ok());
+                    psio::from_pssz::<EventSocketMessage>(m).unwrap()
+                })
+                .collect()
+        }
+        /// (block, sub, [(service, type, data)]) of each `EventsOfBlock`
+        fn events(&self) -> Vec<(u32, u32, Vec<(String, u64, String)>)> {
+            self.take()
+                .into_iter()
+                .filter_map(|m| match m {
+                    EventSocketMessage::EventsOfBlock(e) => Some((
+                        e.block,
+                        e.sub,
+                        e.events
+                            .iter()
+                            .map(|b| {
+                                let b = b.decode().unwrap();
+                                (b.service.to_string(), b.r#type, String::from_utf8_lossy(&b.data).into_owned())
+                            })
+                            .collect(),
+                    )),
+                    _ => None,
+                })
+                .collect()
+        }
+        fn closed(&self) -> Option<(u16, &'static str, bool)> {
+            *self.closed.lock().unwrap()
+        }
+    }
+
+    /// What a service packs: an event to `readers`, or to the key `key`.
+    fn packed(claimed: &str, bit: u64, data: &str, readers: Option<&[&str]>, key: [u8; 32]) -> Vec<u8> {
+        let audience = match readers {
+            Some(readers) => EventAudience::EventReaders(EventReaders {
+                accounts: readers.iter().map(|r| if r.is_empty() { AccountNumber::default() } else { account(r) }).collect(),
+            }),
+            None => EventAudience::EventKey(EventKey { key }),
+        };
+        let body = UiEventBody {
+            service: if claimed.is_empty() { AccountNumber::default() } else { account(claimed) },
+            r#type: bit,
+            data: data.as_bytes().to_vec(),
+        };
+        psio::to_pssz(&UiEvent {
+            audience,
+            body: psio::pssz::Nested::new(&body).unwrap(),
+        })
+    }
+    fn public(bit: u64, data: &str) -> Vec<u8> {
+        packed("", bit, data, None, [0; 32])
+    }
+    fn emitted(service: &str, kind: u32, event: Vec<u8>) -> EmittedEvent {
+        EmittedEvent {
+            service: account(service),
+            kind,
+            event,
+        }
+    }
+    fn id(n: u32) -> Checksum256 {
+        let mut bytes = [0u8; 32];
+        bytes[..4].copy_from_slice(&n.to_be_bytes());
+        Checksum256::from(bytes)
+    }
+    /// Block `n` of the chain whose block `k` has the id `id(k)`.
+    fn block(n: u32, events: Vec<EmittedEvent>) -> PublishedBlock {
+        PublishedBlock {
+            block_num: n,
+            block_id: id(n),
+            previous: id(n - 1),
+            time_us: 1_000_000 * i64::from(n),
+            producer: account("prod"),
+            commit_num: n - 1,
+            events,
+        }
+    }
+    fn dispatcher() -> Dispatcher {
+        Dispatcher::new(Arc::new(EventLimits::default()), Arc::new(Counters::default()))
+    }
+    fn filter(service: &str, mask: u64, user: &str, sub: u32, from: u32) -> UiEventFilter {
+        UiEventFilter {
+            service: account(service),
+            mask,
+            user: if user.is_empty() { AccountNumber::default() } else { account(user) },
+            sub,
+            from,
+        }
+    }
+    fn subscription(filters: Vec<UiEventFilter>) -> UiSubscription {
+        UiSubscription { filters }
+    }
+    const UI: u64 = 1 << 56;
+    const HISTORY: u64 = 1 << 57;
+    /// Everything of a service but the node's block event
+    const ALL: u64 = !BLOCK_EVENT_BIT;
+
+    fn give(d: &mut Dispatcher, block: PublishedBlock) {
+        let now = Instant::now();
+        d.block(block, now, false, now);
+    }
+
+    #[test]
+    fn the_bytes_of_the_messages() {
+        // "the bytes of a UiEventBody"
+        let body = psio::to_pssz(&UiEventBody {
+            service: account("tokens"),
+            r#type: 4,
+            data: b"hello".to_vec(),
+        });
+        assert_eq!(body.len(), 2 + 8 + 8 + 2 + 5);
+        assert_eq!(&body[0..2], &18u16.to_le_bytes());
+        assert_eq!(&body[2..10], &account("tokens").value.to_le_bytes());
+        assert_eq!(&body[10..18], &4u64.to_le_bytes());
+        assert_eq!(&body[18..20], &18u16.to_le_bytes());
+        assert_eq!(&body[20..], b"hello");
+        // The whole event: two 2-byte offsets, the audience, the body
+        let event = packed("", 4, "hello", Some(&["alice", "bob"]), [0; 32]);
+        assert_eq!(event.len(), 2 + 2 + 2 + 1 + 2 + 2 + 2 * 8 + body.len());
+        assert_eq!(public(4, "hello").len(), 2 + 2 + 2 + 1 + 32 + body.len());
+        // What the service SDK packs is the same bytes
+        assert_eq!(
+            psibase::pack_history_event(Some(&[account("alice"), account("bob")]), 4, b"hello"),
+            event
+        );
+        // The largest there is
+        let largest = psio::to_pssz(&UiEvent {
+            audience: EventAudience::EventReaders(EventReaders {
+                accounts: vec![account("alice"); 64],
+            }),
+            body: psio::pssz::Nested::new(&UiEventBody {
+                service: account("tokens"),
+                r#type: 1,
+                data: vec![0; 2048],
+            })
+            .unwrap(),
+        });
+        assert_eq!(largest.len(), crate::native_functions::MAX_UI_EVENT_SIZE);
+
+        // "the small ones are what they look like": which message, the
+        // size of its fixed part, the fields
+        assert_eq!(
+            message(EventSocketMessage::EventsSubscribed(EventsSubscribed { block: 7 })),
+            [0, 4, 7, 0, 0, 0]
+        );
+        assert_eq!(
+            message(EventSocketMessage::EventsGap(EventsGap { sub: 3, oldest: 9 })),
+            [4, 8, 3, 0, 0, 0, 9, 0, 0, 0]
+        );
+        assert_eq!(
+            message(EventSocketMessage::EventsReset(EventsReset { block: 0x01020304 })),
+            [2, 4, 4, 3, 2, 1]
+        );
+    }
+
+    #[test]
+    fn the_events_message_is_the_packed_events_of_block_written_without_building_it() {
+        let mut d = dispatcher();
+        let s = sink(1);
+        d.subscribe(s.clone(), subscription(vec![filter("tokens", ALL, "", 17, 0)]), Instant::now());
+        s.take();
+        give(
+            &mut d,
+            block(
+                1234,
+                vec![
+                    emitted("tokens", 0, public(1, "first")),
+                    emitted("symbol", 0, public(1, "not this service")),
+                    emitted("tokens", 1, public(2, "")),
+                    emitted("tokens", 0, public(4, &"z".repeat(300))),
+                ],
+            ),
+        );
+        let messages = std::mem::take(&mut *s.messages.lock().unwrap());
+        assert_eq!(messages.len(), 1);
+        // The same thing built as a value and packed by psio
+        let expected = EventsOfBlock {
+            block: 1234,
+            sub: 17,
+            events: [(UI, 1u64, "first".to_string()), (HISTORY, 2, String::new()), (UI, 4, "z".repeat(300))]
+                .into_iter()
+                .map(|(kind, bit, data)| {
+                    psio::pssz::Nested::new(&UiEventBody {
+                        service: account("tokens"),
+                        r#type: bit | kind,
+                        data: data.into_bytes(),
+                    })
+                    .unwrap()
+                })
+                .collect(),
+        };
+        assert_eq!(messages[0], psio::to_pssz(&EventSocketMessage::EventsOfBlock(expected)));
+        // No events at all is a message too
+        assert_eq!(
+            events_of_block_message(5, 6, std::iter::empty()),
+            psio::to_pssz(&EventSocketMessage::EventsOfBlock(EventsOfBlock {
+                block: 5,
+                sub: 6,
+                events: vec![]
+            }))
+        );
+    }
+
+    #[test]
+    fn the_caller_is_the_service_whatever_the_event_claims() {
+        let mut d = dispatcher();
+        let s = sink(1);
+        d.subscribe(
+            s.clone(),
+            subscription(vec![filter("tokens", ALL, "", 0, 0), filter("symbol", ALL, "", 0, 0)]),
+            Instant::now(),
+        );
+        // tokens emits an event that says it is from symbol, with kind
+        // bits of its own choosing
+        give(
+            &mut d,
+            block(2, vec![emitted("tokens", 1, packed("symbol", 8 | UI | (1 << 60), "x", None, [0; 32]))]),
+        );
+        assert_eq!(s.events(), vec![(2, 0, vec![("tokens".to_string(), 8 | HISTORY, "x".to_string())])]);
+    }
+
+    #[test]
+    fn who_may_see_an_event() {
+        let mut d = dispatcher();
+        let (alice, bob, nobody, other) = (sink(1), sink(2), sink(3), sink(4));
+        let now = Instant::now();
+        d.subscribe(alice.clone(), subscription(vec![filter("tokens", ALL, "alice", 0, 0)]), now);
+        d.subscribe(bob.clone(), subscription(vec![filter("tokens", ALL, "bob", 0, 0)]), now);
+        d.subscribe(nobody.clone(), subscription(vec![filter("tokens", ALL, "", 0, 0)]), now);
+        // "a socket is signed in per service": alice for symbol only
+        d.subscribe(
+            other.clone(),
+            subscription(vec![filter("tokens", ALL, "", 0, 0), filter("symbol", ALL, "alice", 0, 0)]),
+            now,
+        );
+        let mut group = [0u8; 32];
+        group[5] = 1;
+        give(
+            &mut d,
+            block(
+                2,
+                vec![
+                    emitted("tokens", 0, packed("", 1, "to alice", Some(&["alice"]), [0; 32])),
+                    emitted("tokens", 0, packed("", 1, "to both, alice twice", Some(&["alice", "bob", "alice"]), [0; 32])),
+                    emitted("tokens", 0, public(1, "public")),
+                    // No readers: nobody, which is the default
+                    emitted("tokens", 0, packed("", 1, "to nobody", Some(&[]), [0; 32])),
+                    // The empty account names nobody; it does not make the
+                    // event public
+                    emitted("tokens", 0, packed("", 1, "to the empty account", Some(&[""]), [0; 32])),
+                    // "a key that is not zero names a group, sent to
+                    // nobody for now"
+                    emitted("tokens", 0, packed("", 1, "to a group", None, group)),
+                    emitted("symbol", 0, packed("", 1, "symbol to alice", Some(&["alice"]), [0; 32])),
+                ],
+            ),
+        );
+        let data = |s: &Capture| -> Vec<String> {
+            s.events().into_iter().flat_map(|(_, _, e)| e.into_iter().map(|e| e.2)).collect()
+        };
+        assert_eq!(data(&alice), ["to alice", "to both, alice twice", "public"]);
+        assert_eq!(data(&bob), ["to both, alice twice", "public"]);
+        assert_eq!(data(&nobody), ["public"]);
+        assert_eq!(data(&other), ["public", "symbol to alice"]);
+    }
+
+    #[test]
+    fn type_masks() {
+        let mut d = dispatcher();
+        let (ui_only, history_only, bit2, none) = (sink(1), sink(2), sink(3), sink(4));
+        let now = Instant::now();
+        d.subscribe(ui_only.clone(), subscription(vec![filter("tokens", UI | EVENT_TYPE_BITS, "", 0, 0)]), now);
+        d.subscribe(history_only.clone(), subscription(vec![filter("tokens", HISTORY | EVENT_TYPE_BITS, "", 0, 0)]), now);
+        d.subscribe(bit2.clone(), subscription(vec![filter("tokens", UI | HISTORY | 2, "", 0, 0)]), now);
+        // A mask of nothing matches nothing (and is still a subscription)
+        d.subscribe(none.clone(), subscription(vec![filter("tokens", 0, "", 0, 0)]), now);
+        give(
+            &mut d,
+            block(
+                2,
+                vec![
+                    emitted("tokens", 0, public(1, "ui 1")),
+                    emitted("tokens", 1, public(1, "history 1")),
+                    emitted("tokens", 0, public(2, "ui 2")),
+                    emitted("tokens", 1, public(2, "history 2")),
+                ],
+            ),
+        );
+        let data = |s: &Capture| -> Vec<String> {
+            s.events().into_iter().flat_map(|(_, _, e)| e.into_iter().map(|e| e.2)).collect()
+        };
+        // (the block event is a UI event of transact, not of tokens)
+        assert_eq!(data(&ui_only), ["ui 1", "ui 2"]);
+        assert_eq!(data(&history_only), ["history 1", "history 2"]);
+        assert_eq!(data(&bit2), ["ui 2", "history 2"]);
+        assert!(data(&none).is_empty());
+        assert!(event_matches(UI | 4, UI | 4));
+        assert!(!event_matches(UI | 4, HISTORY | 4));
+        assert!(!event_matches(UI | 4, UI | 2));
+    }
+
+    #[test]
+    fn malformed_events_are_sent_to_nobody() {
+        let good = public(1, "good");
+        let caller = account("tokens");
+        assert!(check_event(caller, 0, &good).is_some());
+        // Not a UiEvent
+        assert!(check_event(caller, 0, b"").is_none());
+        assert!(check_event(caller, 0, b"not an event at all").is_none());
+        // Cut off inside the body's fixed part
+        assert!(check_event(caller, 0, &good[..good.len() - 6]).is_none());
+        // No type bit, two type bits, a bit among the kind's only
+        for bits in [0u64, 0b11, 1 << 60] {
+            assert!(check_event(caller, 0, &public(bits, "x")).is_none(), "{bits:#x}");
+        }
+        // A kind there is not
+        assert!(check_event(caller, 2, &good).is_none());
+        // "an event over the bounds is sent to nobody": more data, more
+        // readers than an event may have
+        let too_long = psio::to_pssz(&UiEvent {
+            audience: EventAudience::EventKey(EventKey { key: [0; 32] }),
+            body: psio::pssz::Nested::unchecked(psio::to_pssz(&(account("tokens"), 1u64, vec![0u8; 2049]))),
+        });
+        assert!(check_event(caller, 0, &too_long).is_none());
+
+        let mut d = dispatcher();
+        let s = sink(1);
+        d.subscribe(s.clone(), subscription(vec![filter("tokens", ALL, "", 0, 0)]), Instant::now());
+        give(
+            &mut d,
+            block(
+                2,
+                vec![
+                    emitted("tokens", 0, b"garbage".to_vec()),
+                    emitted("tokens", 0, public(3, "two bits")),
+                    emitted("tokens", 0, good),
+                ],
+            ),
+        );
+        assert_eq!(s.events(), vec![(2, 0, vec![("tokens".to_string(), UI | 1, "good".to_string())])]);
+    }
+
+    #[test]
+    fn subscriptions_of_one_socket_and_the_block_event_last() {
+        let mut d = dispatcher();
+        let s = sink(1);
+        d.subscribe(
+            s.clone(),
+            subscription(vec![
+                // The block event, by itself, first in the list
+                filter("transact", UI | BLOCK_EVENT_BIT, "", 1, 0),
+                filter("tokens", ALL, "alice", 2, 0),
+                filter("symbol", ALL, "alice", 2, 0),
+                filter("tokens", UI | HISTORY | 1, "", 3, 0),
+            ]),
+            Instant::now(),
+        );
+        // One subscription was made without a starting block: it is told
+        // where it starts, once
+        assert!(matches!(
+            s.take().as_slice(),
+            [EventSocketMessage::EventsSubscribed(EventsSubscribed { block: 0 })]
+        ));
+        give(
+            &mut d,
+            block(
+                7,
+                vec![
+                    emitted("tokens", 0, public(1, "a")),
+                    emitted("symbol", 0, packed("", 1, "b", Some(&["alice"]), [0; 32])),
+                    emitted("tokens", 0, public(2, "c")),
+                ],
+            ),
+        );
+        let messages = s.events();
+        // Each event under the subscription it is for; one under each of
+        // two that match it; and the block event after everything else of
+        // the block, so it marks the block complete
+        assert_eq!(messages.len(), 3);
+        let t = |s: &str, bit: u64, d: &str| (s.to_string(), UI | bit, d.to_string());
+        assert_eq!(messages[0], (7, 2, vec![t("tokens", 1, "a"), t("symbol", 1, "b"), t("tokens", 2, "c")]));
+        assert_eq!(messages[1], (7, 3, vec![t("tokens", 1, "a")]));
+        assert_eq!((messages[2].0, messages[2].1, messages[2].2.len()), (7, 1, 1));
+        assert_eq!(messages[2].2[0].0, "transact");
+        assert_eq!(messages[2].2[0].1, UI | BLOCK_EVENT_BIT);
+        // The block event says what the block is
+        let raw = block_event(&block(7, vec![]));
+        let body: UiEventBody = psio::from_pssz(&raw.body).unwrap();
+        let event: BlockEvent = psio::from_pssz(&body.data).unwrap();
+        assert_eq!(
+            event,
+            BlockEvent {
+                blockNum: 7,
+                time: 7_000_000,
+                producer: account("prod"),
+                commitNum: 6,
+                blockId: id(7),
+                previous: id(6)
+            }
+        );
+        // A block that holds nothing else for it still has its block event
+        give(&mut d, block(8, vec![]));
+        let messages = s.events();
+        assert_eq!(messages.len(), 1);
+        assert_eq!((messages[0].0, messages[0].1), (8, 1));
+    }
+
+    #[test]
+    fn unsubscribe_replace_dead_sinks_slow_sinks() {
+        let mut d = dispatcher();
+        let (a, b, c) = (sink(1), sink(2), sink(3));
+        let now = Instant::now();
+        let all = || subscription(vec![filter("tokens", ALL, "", 0, 0)]);
+        d.subscribe(a.clone(), all(), now);
+        d.subscribe(b.clone(), all(), now);
+        d.subscribe(c.clone(), all(), now);
+        assert_eq!(d.subscribers(), 3);
+        // Replaced: the whole set each time
+        d.subscribe(a.clone(), subscription(vec![filter("symbol", ALL, "", 0, 0)]), now);
+        give(&mut d, block(2, vec![emitted("tokens", 0, public(1, "x")), emitted("symbol", 0, public(1, "y"))]));
+        assert_eq!(a.events()[0].2[0].2, "y");
+        assert_eq!(b.events()[0].2[0].2, "x");
+        assert_eq!(c.events().len(), 1);
+        // No filters: unsubscribed
+        d.subscribe(a.clone(), subscription(vec![]), now);
+        assert_eq!(d.subscribers(), 2);
+        // A sink that went without saying so is forgotten, and not counted
+        b.dead.store(true, Ordering::SeqCst);
+        // A sink that cannot take its events is too slow: it is closed and
+        // told why, what waits for it is dropped, and the others go on
+        c.full.store(true, Ordering::SeqCst);
+        let d2 = sink(4);
+        d.subscribe(d2.clone(), all(), now);
+        give(&mut d, block(3, vec![emitted("tokens", 0, public(1, "z"))]));
+        assert!(a.events().is_empty());
+        assert!(b.events().is_empty());
+        assert_eq!(c.closed(), Some((CLOSE_POLICY, "too slow", true)));
+        assert!(b.closed().is_none());
+        assert_eq!(d2.events()[0].2[0].2, "z");
+        assert_eq!(d.subscribers(), 1);
+        assert!(!d.subscribed(3));
+        // Nothing more is sent to the one that was ended
+        c.full.store(false, Ordering::SeqCst);
+        give(&mut d, block(4, vec![emitted("tokens", 0, public(1, "w"))]));
+        assert!(c.events().is_empty());
+        assert_eq!(d2.events().len(), 1);
+        d.unsubscribe(4);
+        assert_eq!(d.subscribers(), 0);
+        give(&mut d, block(5, vec![emitted("tokens", 0, public(1, "v"))]));
+        assert!(d2.events().is_empty());
+    }
+
+    #[test]
+    fn a_subscription_starts_at_the_block_after_its_query() {
+        let mut d = dispatcher();
+        let t0 = Instant::now();
+        // Blocks 10, 11, 12 go by with nobody subscribed: they are kept
+        for n in 10..=12 {
+            d.block(block(n, vec![emitted("tokens", 0, public(1, &format!("e{n}")))]), t0, false, t0);
+        }
+        assert_eq!(d.recent_blocks(), 3);
+        let s = sink(1);
+        // A query answered at block 10: the subscription is sent 11 and 12
+        // from what is kept, with no EventsSubscribed (its query said where
+        // it starts)
+        d.subscribe(s.clone(), subscription(vec![filter("tokens", ALL, "", 5, 11)]), t0);
+        let replayed = s.events();
+        assert_eq!(replayed.iter().map(|m| (m.0, m.1, m.2[0].2.clone())).collect::<Vec<_>>(),
+            vec![(11, 5, "e11".to_string()), (12, 5, "e12".to_string())]);
+        // and then what follows
+        d.block(block(13, vec![emitted("tokens", 0, public(1, "e13"))]), t0, false, t0);
+        assert_eq!(s.events()[0].0, 13);
+        // The same subscription named again (the set is replaced when
+        // another is added) goes on and is not given those blocks again;
+        // the new one, answered at the head, is sent nothing yet
+        d.subscribe(
+            s.clone(),
+            subscription(vec![filter("tokens", ALL, "", 5, 11), filter("symbol", ALL, "", 6, 14)]),
+            t0,
+        );
+        assert!(s.take().is_empty());
+        // A subscription that starts after a block is not sent that
+        // block's events even if they arrive after it was made
+        d.subscribe(s.clone(), subscription(vec![filter("tokens", ALL, "", 7, 15)]), t0);
+        d.block(block(14, vec![emitted("tokens", 0, public(1, "e14"))]), t0, false, t0);
+        assert!(s.events().is_empty());
+        d.block(block(15, vec![emitted("tokens", 0, public(1, "e15"))]), t0, false, t0);
+        assert_eq!(s.events().iter().map(|m| (m.0, m.1)).collect::<Vec<_>>(), vec![(15, 7)]);
+        // Blocks the node no longer keeps: a gap, with the oldest it could
+        // have started at; the client asks again
+        let late = sink(2);
+        let t1 = t0 + LIFETIME - Duration::from_millis(1);
+        d.block(block(16, vec![]), t1, false, t1);
+        let t2 = t0 + LIFETIME;
+        d.subscribe(late.clone(), subscription(vec![filter("tokens", ALL, "", 9, 12)]), t2);
+        assert!(matches!(
+            late.take().as_slice(),
+            [EventSocketMessage::EventsGap(EventsGap { sub: 9, oldest: 16 })]
+        ));
+        // Nothing kept at all: the oldest is the next block
+        let t3 = t2 + LIFETIME;
+        d.subscribe(late.clone(), subscription(vec![filter("tokens", ALL, "", 10, 16)]), t3);
+        assert!(matches!(
+            late.take().as_slice(),
+            [EventSocketMessage::EventsGap(EventsGap { sub: 10, oldest: 17 })]
+        ));
+        // Without a starting block: from the next block on, and told so
+        let plain = sink(3);
+        d.subscribe(plain.clone(), subscription(vec![filter("tokens", ALL, "", 0, 0)]), t3);
+        assert!(matches!(
+            plain.take().as_slice(),
+            [EventSocketMessage::EventsSubscribed(EventsSubscribed { block: 16 })]
+        ));
+    }
+
+    #[test]
+    fn a_fork_switch_tells_subscribers_to_read_again() {
+        let mut d = dispatcher();
+        let s = sink(1);
+        let now = Instant::now();
+        d.subscribe(s.clone(), subscription(vec![filter("tokens", ALL, "", 0, 0)]), now);
+        s.take();
+        give(&mut d, block(5, vec![emitted("tokens", 0, public(1, "a"))]));
+        give(&mut d, block(6, vec![emitted("tokens", 0, public(1, "b"))]));
+        assert_eq!(s.events().len(), 2);
+        // Another block 6 takes its place (it does not follow the last
+        // one published): what the client holds is to be read again as of
+        // block 5, and then it is given the new block whole
+        let mut other = block(6, vec![emitted("tokens", 0, public(1, "c"))]);
+        other.block_id = id(600);
+        other.previous = id(5);
+        give(&mut d, other);
+        let messages = s.take();
+        assert!(matches!(messages[0], EventSocketMessage::EventsReset(EventsReset { block: 5 })));
+        assert!(matches!(&messages[1], EventSocketMessage::EventsOfBlock(e) if e.block == 6));
+        assert_eq!(d.recent_blocks(), 1);
+        // The head is a block whose events were not seen
+        d.head_is(9, id(9));
+        assert!(matches!(
+            s.take().as_slice(),
+            [EventSocketMessage::EventsReset(EventsReset { block: 9 })]
+        ));
+        assert_eq!(d.recent_blocks(), 0);
+        // Says nothing if the head is the last block published
+        d.head_is(9, id(9));
+        assert!(s.take().is_empty());
+        // Blocks were dropped because the dispatch thread was behind:
+        // everyone reads again, as of the block that says so
+        d.block(block(12, vec![emitted("tokens", 0, public(1, "d"))]), now, true, now);
+        assert!(matches!(
+            s.take().as_slice(),
+            [EventSocketMessage::EventsReset(EventsReset { block: 12 })]
+        ));
+    }
+
+    #[test]
+    fn the_node_takes_so_many_subscribers_and_one_more_only_answers_queries() {
+        let limits = Arc::new(EventLimits::default());
+        limits.max_subscribers.store(2, Ordering::Relaxed);
+        let counters = Arc::new(Counters::default());
+        let mut d = Dispatcher::new(limits, counters.clone());
+        let (a, b, c, e) = (sink(1), sink(2), sink(3), sink(4));
+        let t0 = Instant::now();
+        let all = || subscription(vec![filter("tokens", ALL, "", 0, 0)]);
+        d.subscribe(a.clone(), all(), t0);
+        d.subscribe(b.clone(), all(), t0);
+        // One more is refused: not subscribed, told nothing, not closed
+        // yet (its queries are still answered, by the service)
+        d.subscribe(c.clone(), all(), t0);
+        assert_eq!((d.subscribers(), d.answer_only()), (2, 1));
+        assert!(c.take().is_empty() && c.closed().is_none());
+        assert_eq!(counters.refused.load(Ordering::Relaxed), 1);
+        // One that is subscribed may change its subscription
+        d.subscribe(a.clone(), subscription(vec![filter("symbol", ALL, "", 0, 0)]), t0);
+        assert_eq!(d.subscribers(), 2);
+        // The others go on
+        d.block(block(2, vec![emitted("tokens", 0, public(1, "x"))]), t0, false, t0);
+        assert_eq!(b.events().len(), 1);
+        assert!(c.events().is_empty());
+        // It stays answer-only while it asks, even when there is room
+        d.unsubscribe(1);
+        let t1 = t0 + Duration::from_millis(1500);
+        d.subscribe(c.clone(), all(), t1);
+        assert_eq!((d.subscribers(), d.answer_only()), (1, 1));
+        d.tick(t0 + ANSWER_ONLY_IDLE);
+        assert!(c.closed().is_none());
+        // and is closed when it has asked nothing for a while: try again
+        // later; what waits for it is still written
+        d.tick(t1 + ANSWER_ONLY_IDLE);
+        assert_eq!(c.closed(), Some((CLOSE_TRY_AGAIN_LATER, "too many subscribers", false)));
+        assert_eq!(d.answer_only(), 0);
+        // or, however much it asks, after so long
+        d.subscribe(a.clone(), all(), t1);
+        d.subscribe(e.clone(), all(), t1);
+        assert_eq!(d.answer_only(), 1);
+        let mut t = t1;
+        while t < t1 + ANSWER_ONLY_MAX - Duration::from_millis(1000) {
+            t += Duration::from_millis(1000);
+            d.subscribe(e.clone(), all(), t);
+            d.tick(t);
+            assert!(e.closed().is_none());
+        }
+        d.tick(t1 + ANSWER_ONLY_MAX);
+        assert_eq!(e.closed(), Some((CLOSE_TRY_AGAIN_LATER, "too many subscribers", false)));
+        // "the count is of the sinks that are alive, however one ended":
+        // a subscriber that went without saying so makes room
+        a.dead.store(true, Ordering::SeqCst);
+        let f = sink(5);
+        d.subscribe(f.clone(), all(), t);
+        assert!(d.subscribed(5));
+        assert_eq!((d.subscribers(), d.answer_only()), (2, 0));
+    }
+
+    #[test]
+    fn over_its_budget_the_connections_with_the_most_waiting_go() {
+        let limits = Arc::new(EventLimits::default());
+        limits.lag_budget_ms.store(50, Ordering::Relaxed);
+        let counters = Arc::new(Counters::default());
+        let mut d = Dispatcher::new(limits, counters.clone());
+        let sinks: Vec<Arc<Capture>> = (1..=250).map(sink).collect();
+        let t0 = Instant::now();
+        for s in &sinks {
+            d.subscribe(s.clone(), subscription(vec![filter("tokens", ALL, "", 0, 0)]), t0);
+        }
+        // Some have something waiting
+        sinks[10].backlog.store(500, Ordering::SeqCst);
+        sinks[20].backlog.store(9000, Ordering::SeqCst);
+        sinks[30].backlog.store(700, Ordering::SeqCst);
+        sinks[40].backlog.store(100, Ordering::SeqCst);
+        // On time: nobody goes, whatever waits
+        d.block(block(2, vec![]), t0, false, t0 + Duration::from_millis(49));
+        assert!(sinks.iter().all(|s| s.closed().is_none()));
+        assert!(!counters.overloaded.load(Ordering::Relaxed));
+        // This late: the hundredth (of 250: two) with the most waiting
+        // are ended before the block is handed out
+        d.block(block(3, vec![emitted("tokens", 0, public(1, "x"))]), t0, false, t0 + Duration::from_millis(50));
+        assert!(counters.overloaded.load(Ordering::Relaxed));
+        assert_eq!(sinks[20].closed(), Some((CLOSE_POLICY, "too slow", true)));
+        assert_eq!(sinks[30].closed(), Some((CLOSE_POLICY, "too slow", true)));
+        assert_eq!(sinks.iter().filter(|s| s.closed().is_some()).count(), 2);
+        assert_eq!(d.subscribers(), 248);
+        assert_eq!(counters.shed.load(Ordering::Relaxed), 2);
+        // The ones that were ended are not sent the block; the rest are
+        for (i, s) in sinks.iter().enumerate() {
+            let got = s.events().iter().filter(|m| m.0 == 3).count();
+            assert_eq!(got, usize::from(i != 20 && i != 30), "{i}");
+        }
+        // A sink with nothing waiting is never ended: that would not help
+        sinks[10].backlog.store(0, Ordering::SeqCst);
+        sinks[40].backlog.store(0, Ordering::SeqCst);
+        d.block(block(4, vec![]), t0, false, t0 + Duration::from_secs(10));
+        assert_eq!(d.subscribers(), 248);
+        // On time again
+        d.block(block(5, vec![]), t0, false, t0);
+        assert!(!counters.overloaded.load(Ordering::Relaxed));
+    }
+
+    /// The owner's rule: the chain thread never waits for a subscriber.
+    /// With the dispatch thread stuck in a sink, blocks are handed over
+    /// (and then dropped) at the cost of a hand-off; the subscribers are
+    /// told to read again when the dispatch thread comes back.
+    #[test]
+    fn the_chain_thread_never_waits_for_the_dispatch_thread() {
+        struct Stuck {
+            gate: Arc<Mutex<()>>,
+            inner: Capture,
+        }
+        impl UiEventSink for Stuck {
+            fn ui_key(&self) -> u64 {
+                1
+            }
+            fn ui_message(&self, data: Vec<u8>) -> bool {
+                let _held = self.gate.lock().unwrap();
+                self.inner.ui_message(data)
+            }
+            fn ui_backlog(&self) -> usize {
+                0
+            }
+            fn ui_close(&self, code: u16, reason: &'static str, drop_pending: bool) {
+                self.inner.ui_close(code, reason, drop_pending)
+            }
+            fn ui_alive(&self) -> bool {
+                true
+            }
+        }
+        let limits = EventLimits::default();
+        // (so that being late ends nobody here)
+        limits.lag_budget_ms.store(u32::MAX, Ordering::Relaxed);
+        let hub = UiEventHub::new(limits);
+        // A hub that was not started keeps nothing
+        hub.publish(block(1, vec![]));
+        assert_eq!(hub.counters.published.load(Ordering::Relaxed), 0);
+        hub.start();
+        assert!(hub.enabled());
+        let gate = Arc::new(Mutex::new(()));
+        let stuck = Arc::new(Stuck {
+            gate: gate.clone(),
+            inner: Capture::default(),
+        });
+        let held = gate.lock().unwrap();
+        // The dispatch thread stops in the sink at the subscription's
+        // first message, and stays there
+        hub.subscribe(stuck.clone(), subscription(vec![filter("tokens", ALL, "", 0, 0)]));
+        let started = Instant::now();
+        let blocks = 20_000u32;
+        for n in 2..2 + blocks {
+            hub.publish(block(n, vec![emitted("tokens", 0, public(1, "x"))]));
+        }
+        let elapsed = started.elapsed();
+        // 20,000 blocks with a subscriber that takes nothing: well under a
+        // millisecond each (a wait of the C++ budget, 50 ms, even once per
+        // block, would be 1,000 seconds)
+        assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+        let dropped = hub.counters.dropped.load(Ordering::Relaxed);
+        assert_eq!(dropped, u64::from(blocks) - MAX_BLOCKS_WAITING as u64);
+        // What the hub holds is bounded: so many blocks and no more
+        assert_eq!(hub.waiting.load(Ordering::SeqCst), MAX_BLOCKS_WAITING);
+        drop(held);
+        hub.drain();
+        assert_eq!(hub.waiting.load(Ordering::SeqCst), 0);
+        // One more block, after the gap
+        hub.publish(block(2 + blocks, vec![emitted("tokens", 0, public(1, "after"))]));
+        hub.drain();
+        let messages = stuck.inner.take();
+        assert!(matches!(messages[0], EventSocketMessage::EventsSubscribed(_)));
+        // The blocks that were taken, in order, then "read again" as of
+        // the block after the gap
+        let taken: Vec<u32> = messages
+            .iter()
+            .filter_map(|m| match m {
+                EventSocketMessage::EventsOfBlock(e) => Some(e.block),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(taken, (2..2 + MAX_BLOCKS_WAITING as u32).collect::<Vec<_>>());
+        assert!(matches!(
+            messages.last(),
+            Some(EventSocketMessage::EventsReset(EventsReset { block })) if *block == 2 + blocks
+        ));
+        assert_eq!(hub.subscribers(), 1);
+        hub.unsubscribe(1);
+        hub.drain();
+        assert_eq!(hub.subscribers(), 0);
+        hub.stop();
+        assert!(!hub.enabled());
+    }
+
+    /// Not a check: prints what the dispatch thread holds for a subscriber
+    /// that is sent nothing (`cargo test ... -- --ignored --nocapture
+    /// memory_per_idle_subscriber`). The wallet's shape: the block event
+    /// and two services read as one account.
+    #[test]
+    #[ignore]
+    fn memory_per_idle_subscriber() {
+        fn rss_kb() -> u64 {
+            let out = std::process::Command::new("ps")
+                .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().parse().unwrap()
+        }
+        let limits = Arc::new(EventLimits::default());
+        limits.max_subscribers.store(u32::MAX, Ordering::Relaxed);
+        let mut d = Dispatcher::new(limits, Arc::new(Counters::default()));
+        let n = 200_000u64;
+        let now = Instant::now();
+        let before = rss_kb();
+        let mut sinks = Vec::new();
+        for key in 1..=n {
+            let s = sink(key);
+            s.full.store(false, Ordering::Relaxed);
+            d.subscribe(
+                s.clone(),
+                subscription(vec![
+                    filter("transact", UI | BLOCK_EVENT_BIT, "", 1, 0),
+                    filter("tokens", ALL, "alice", 2, 100),
+                    filter("symbol", ALL, "alice", 2, 100),
+                ]),
+                now,
+            );
+            sinks.push(s);
+        }
+        let after = rss_kb();
+        println!(
+            "{} subscribers: {} kB, {} bytes each (with the test's own sink and its EventsSubscribed)",
+            n,
+            after - before,
+            (after - before) * 1024 / n
+        );
+    }
+
+    #[test]
+    fn the_argument_of_socket_subscribe() {
+        let good = subscription(vec![filter("tokens", ALL, "alice", 1, 2)]);
+        assert_eq!(parse_subscription(&psio::to_pssz(&good)), Some(good));
+        assert_eq!(parse_subscription(&psio::to_pssz(&UiSubscription::default())), Some(UiSubscription::default()));
+        assert!(parse_subscription(b"").is_none());
+        assert!(parse_subscription(b"\x01\x02\x03").is_none());
+        // More services than one subscription may name
+        let many = subscription((0..65).map(|i| filter("tokens", ALL, "", i, 0)).collect());
+        assert!(parse_subscription(&psio::to_pssz(&many)).is_none());
+    }
+}

@@ -682,6 +682,8 @@ fn rust_callers_pack_what_cpp_packs() {
         };
         assert_eq!(hex(&psio::to_pssz(&signed)), hex(&vector.signed), "{name}: bytes");
         assert_eq!(hex(&sha256(signed.transaction.bytes())), hex(&vector.id), "{name}: id");
+        // The node's id function (block_id.rs) is the same hash.
+        assert_eq!(hex(&transaction_id(&signed)), hex(&vector.id), "{name}: transaction_id");
         assert_eq!(hex(&sha256(&psio::to_pssz(&trx))), hex(&vector.id), "{name}: id");
         assert_eq!(psio::to_ijson(&signed), vector.ijson, "{name}: I-JSON");
         let read = psio::from_ijson::<SignedTransaction>(&vector.ijson).unwrap();

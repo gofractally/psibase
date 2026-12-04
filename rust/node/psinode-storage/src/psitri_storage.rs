@@ -1,0 +1,1671 @@
+//! `psitriStorage.cpp`, in the order of that file.
+
+use crate::accounting;
+use psitri::big as engine;
+pub use psitri::big::{HealthLimitKind, HealthReader, PriorShutdown, SegmentHealth, StoreHealth};
+use psitri::prelude::*;
+use psitri::{EmptyCursor, MergedCursor, PooledDeltaStore};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+/// `identity`: the value that marks a store as this adapter's.
+pub const IDENTITY: &[u8] = b"psibase.psitri.big.manifest.v1\n";
+/// `identityKey`: where the identity is in engine root 0.
+pub const IDENTITY_KEY: &[u8] = b"\xffpsibase-storage-format";
+/// `formatFile`: the sidecar file that holds the identity.
+pub const FORMAT_FILE: &str = "psibase-storage-format";
+/// `initFile`: present from before the engine creates its first file until
+/// the identity sidecar is durable. While it exists without a valid sidecar,
+/// everything in the directory is this adapter's own unfinished
+/// initialization.
+pub const INIT_FILE: &str = "psibase-storage-initializing";
+/// `countKey`: the length of a root list.
+pub const COUNT_KEY: &[u8] = b"count";
+/// Engine root 0 is the flushed manifest (the "top root").
+pub const TOP_ROOT_INDEX: u32 = 0;
+/// Engine root 1 is node-local state that is published without flushing.
+pub const LOCAL_ROOT_INDEX: u32 = 1;
+/// Engine root 2 is rebuildable data ([`CacheRoot`]): nothing under roots 0
+/// and 1 refers to it.
+pub const CACHE_ROOT_INDEX: u32 = 2;
+/// Engine root 3: where an [`OwnedWriter`] commits what it builds. Nothing
+/// reads this root; a tree is reached from the revision it is stored in.
+pub const OWNED_ROOT_INDEX: u32 = 3;
+/// The most roots a root list holds.
+pub const MAX_ROOT_LIST: usize = 4096;
+
+/// What the C++ throws out of this boundary, kept apart by kind.
+#[derive(Debug)]
+pub enum Error {
+    /// A `std::runtime_error` of the adapter, with the C++ text.
+    Runtime(String),
+    /// The engine's error.
+    Engine(psitri::Error),
+    /// A file of the adapter's own (the sidecars, the directory).
+    Io(String, std::io::Error),
+    /// The caller's budget is used up (`accounting::Cancelled`).
+    Cancelled(accounting::Cancelled),
+}
+
+impl Error {
+    fn runtime(text: impl Into<String>) -> Error {
+        Error::Runtime(text.into())
+    }
+    /// C++ `catch (const psitri::storage_full&)`: the write had no room. It
+    /// changed nothing.
+    pub fn is_storage_full(&self) -> bool {
+        matches!(self, Error::Engine(e) if psitri::is_storage_full(e))
+    }
+}
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Runtime(text) => f.write_str(text),
+            Error::Engine(e) => write!(f, "{e}"),
+            Error::Io(what, e) => write!(f, "{what}: {e}"),
+            Error::Cancelled(e) => write!(f, "{e}"),
+        }
+    }
+}
+impl std::error::Error for Error {}
+impl From<psitri::Error> for Error {
+    fn from(e: psitri::Error) -> Error {
+        Error::Engine(e)
+    }
+}
+impl From<accounting::Cancelled> for Error {
+    fn from(e: accounting::Cancelled) -> Error {
+        Error::Cancelled(e)
+    }
+}
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// What a publication of the top root waits for. Durability is opt-in: the
+/// default survives a process crash (the C++ engine recovers on the next
+/// open) but not a power loss or kernel crash, and never waits on the disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Durability {
+    /// never flush
+    #[default]
+    None,
+    /// fsync each top-root publication
+    Flush,
+    /// also flush the drive cache (F_FULLFSYNC where it differs)
+    Full,
+}
+
+/// C++ `database_config`.
+#[derive(Clone, Copy, Debug)]
+pub struct DatabaseConfig {
+    /// Validated legacy tester ABI sizing hints. They do not reserve memory,
+    /// configure independent psitri tiers, or control an aggregate cache
+    /// budget.
+    pub hot_bytes: u64,
+    pub warm_bytes: u64,
+    pub cool_bytes: u64,
+    pub cold_bytes: u64,
+    pub sync: Durability,
+    /// The most the store's file may grow to; 0: no limit of the operator's.
+    pub max_bytes: u64,
+    /// What the store leaves free on its filesystem.
+    pub min_free_bytes: u64,
+    /// Not in the C++. The C++ sets the engine's `checksum_on_commit`
+    /// whenever `sync` is not `None`; the Rust engine refuses a store opened
+    /// with it (it writes no checksums). `false` (the default) passes the
+    /// flag as the C++ does, so `Flush` and `Full` fail to open; `true` opens
+    /// them without commit checksums: every publication is still flushed, but
+    /// a C++ power-loss rebuild has no checksum to tell a whole flush from a
+    /// partial one.
+    pub allow_sync_without_checksums: bool,
+}
+
+impl DatabaseConfig {
+    /// The four sizing hints set to `bytes`, everything else as the C++
+    /// member initializers.
+    pub fn with_sizes(bytes: u64) -> DatabaseConfig {
+        DatabaseConfig {
+            hot_bytes: bytes,
+            warm_bytes: bytes,
+            cool_bytes: bytes,
+            cold_bytes: bytes,
+            sync: Durability::None,
+            max_bytes: 0,
+            min_free_bytes: 1 << 30,
+            allow_sync_without_checksums: false,
+        }
+    }
+}
+
+/// A write the store had no room for (gofractally/psibase#2322). The write
+/// changed nothing and the caller gets the engine's error; this is what the
+/// node is told so that it can stop.
+///
+/// The Rust engine's error carries a text, not the C++ numbers:
+/// `limit_bytes` and `min_free_bytes` are the configured bounds, `size_bytes`
+/// is the store's size as `usage()` reports it afterwards, and `disk_bound`
+/// and `disk_free_bytes` are not known (false and 0). `what` is the engine's
+/// text.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FullInfo {
+    /// false: max_bytes was reached
+    pub disk_bound: bool,
+    pub limit_bytes: u64,
+    pub size_bytes: u64,
+    pub disk_free_bytes: u64,
+    pub min_free_bytes: u64,
+    /// Not in the C++: the engine's description of the refusal.
+    pub what: String,
+}
+
+/// C++ `usage_info`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UsageInfo {
+    pub size_bytes: u64,
+    pub limit_bytes: u64,
+    pub disk_bound: bool,
+    /// False: the filesystem does not reserve blocks, so a full disk can
+    /// still end the process instead of refusing a write.
+    pub blocks_reserved: bool,
+}
+
+/// Whether the store at `path` (the engine's directory, `<database>/state`
+/// for a node) exists and was not closed by its last writer: the next
+/// read-write open recovers it. Not in the C++ interface (the C++ node
+/// recovers without saying so); the Rust node uses it to log the recovery.
+pub fn needs_recovery(path: &Path) -> bool {
+    path.join(FORMAT_FILE).exists() && !engine::Database::closed_cleanly(path)
+}
+
+/// C++ `open_mode`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenMode {
+    Create,
+    CreateNew,
+    ReadWrite,
+    ReadOnly,
+    Temporary,
+    Trunc,
+    Resize,
+}
+
+/// `indexKey`: where entry `index` of a root list is.
+fn index_key(index: u32) -> [u8; 4] {
+    index.to_be_bytes()
+}
+
+/// `prefixEnd`: the least key greater than every key that starts with
+/// `prefix`; empty when there is none.
+pub fn prefix_end(prefix: &[u8]) -> Vec<u8> {
+    let mut result = prefix.to_vec();
+    while result.last() == Some(&255) {
+        result.pop();
+    }
+    if let Some(last) = result.last_mut() {
+        *last += 1;
+    }
+    result
+}
+
+// ---- the open store ---------------------------------------------------------
+
+static NEXT_STATE_ID: AtomicU64 = AtomicU64::new(1);
+
+type OnFull = Arc<dyn Fn(&FullInfo) + Send + Sync>;
+
+/// A lock of this adapter's own, never held across a call into the engine
+/// or into the caller: a thread that panicked while it held one left
+/// nothing half done.
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// C++ `State`. One engine, its one writer and the writer thread's reader.
+///
+/// `Send + Sync`: it is shared (`Arc`) by every root, view and session of the
+/// store, on whatever thread they are. The C++ has here the writer's gate
+/// (`SerializedNativeAccess`), a reader per thread and a pool of 32
+/// (`ReaderPool`, `threadReader`), and the cache root's writer thread
+/// (`CacheWriter`). Here:
+///
+/// * **one writer**: `writer` is used by the thread that opened the store
+///   (the node thread). Nothing in this adapter takes a lock around it; the
+///   engine's session serializes its own calls, so a second thread that used
+///   it would wait, not corrupt. Sessions for other threads
+///   ([`Database::start_thread_session`]) refuse every write before it
+///   reaches the store;
+/// * **a reader per thread**: `reader` is the writer thread's. Every other
+///   thread reads through an engine read session of its own, which its
+///   [`ReadSession`] owns: a read on one thread never waits for a read on
+///   another, and no lock of this adapter is on the read path.
+struct State {
+    // Declared in the order they have to go: sessions before the engine.
+    writer: Option<engine::WriteSession>,
+    reader: Option<engine::ReadSession>,
+    engine: Option<engine::Database>,
+    #[allow(dead_code)]
+    id: u64,
+    path: PathBuf,
+    readonly: bool,
+    temporary: AtomicBool,
+    config: DatabaseConfig,
+    /// Taken only when a write was refused for lack of room.
+    on_full: Mutex<Option<OnFull>>,
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        // Whoever could use the store holds this State, and no one does any
+        // longer: every root made from it is gone.
+        self.reader = None;
+        self.writer = None;
+        self.engine = None;
+        if self.temporary.load(Ordering::Relaxed) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+impl State {
+    fn writable(&self) -> Result<()> {
+        if self.readonly {
+            return Err(Error::runtime("database is read-only"));
+        }
+        Ok(())
+    }
+    fn writer(&self) -> Result<&engine::WriteSession> {
+        self.writable()?;
+        self.writer
+            .as_ref()
+            .ok_or_else(|| Error::runtime("database is closed"))
+    }
+    fn reader(&self) -> Result<&engine::ReadSession> {
+        self.reader
+            .as_ref()
+            .ok_or_else(|| Error::runtime("database is closed"))
+    }
+    fn engine(&self) -> Result<&engine::Database> {
+        self.engine
+            .as_ref()
+            .ok_or_else(|| Error::runtime("database is closed"))
+    }
+
+    /// C++ `SerializedNativeAccess::invoke`: every mutating native operation
+    /// comes through here. There is no gate to take; what is left is the
+    /// caller's budget, checked before and after, and telling the node when
+    /// the store is full.
+    fn invoke<T>(&self, function: impl FnOnce() -> Result<T>) -> Result<T> {
+        accounting::check()?;
+        match function() {
+            Ok(result) => {
+                accounting::check()?;
+                Ok(result)
+            }
+            Err(e) => {
+                if let Error::Engine(inner) = &e {
+                    if psitri::is_storage_full(inner) {
+                        // Whoever called gets the error; the node is told
+                        // too, because most callers treat it as one failed
+                        // request.
+                        let on_full = locked(&self.on_full).clone();
+                        if let Some(on_full) = on_full {
+                            let size_bytes = self
+                                .engine
+                                .as_ref()
+                                .and_then(|db| db.usage().ok())
+                                .map_or(0, |u| u.size_bytes);
+                            on_full(&FullInfo {
+                                disk_bound: false,
+                                limit_bytes: self.config.max_bytes,
+                                size_bytes,
+                                disk_free_bytes: 0,
+                                min_free_bytes: self.config.min_free_bytes,
+                                what: inner.to_string(),
+                            });
+                        }
+                    }
+                }
+                Err(e)
+            }
+        }
+    }
+}
+
+/// C++ `storage::root`: an immutable tree plus a reference that keeps it (and
+/// the store) alive.
+struct Root {
+    state: Arc<State>,
+    tree: engine::SharedTree,
+}
+
+/// C++ `shared_root` (`std::shared_ptr<const root>`): a tree of a store, or
+/// null. A null root reads as an empty tree. Copies share the tree.
+#[derive(Clone, Default)]
+pub struct SharedRoot(Option<Arc<Root>>);
+
+impl SharedRoot {
+    /// The null root.
+    pub fn null() -> SharedRoot {
+        SharedRoot(None)
+    }
+    pub fn is_null(&self) -> bool {
+        self.0.is_none()
+    }
+    /// C++ `reset()`.
+    pub fn reset(&mut self) {
+        self.0 = None;
+    }
+    /// The same tree behind a handle of its own. Copies of a root share one
+    /// reference count, which every copy and drop writes; a thread that
+    /// reads a root that other threads hold too takes this once and then
+    /// copies its own handle as often as it likes without touching a cache
+    /// line anyone else writes. ([`SharedRoot::ptr_eq`] is false between
+    /// the two.)
+    pub fn unshared(&self) -> SharedRoot {
+        SharedRoot(self.0.as_ref().map(|root| {
+            Arc::new(Root {
+                state: root.state.clone(),
+                tree: root.tree.clone(),
+            })
+        }))
+    }
+    /// Whether both are the same tree object (C++ `shared_ptr` equality), or
+    /// both null.
+    pub fn ptr_eq(&self, other: &SharedRoot) -> bool {
+        match (&self.0, &other.0) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+impl std::fmt::Debug for SharedRoot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.0 {
+            None => f.write_str("SharedRoot(null)"),
+            Some(root) => write!(f, "SharedRoot({:?})", root.tree),
+        }
+    }
+}
+
+/// C++ `retain`.
+fn retain(state: &Arc<State>, tree: engine::SharedTree) -> SharedRoot {
+    SharedRoot(Some(Arc::new(Root {
+        state: state.clone(),
+        tree,
+    })))
+}
+
+fn foreign() -> Error {
+    Error::runtime("foreign storage root")
+}
+
+/// C++ `native`: writer side, continue from a root. The shared reference
+/// makes every edit copy-on-write, so readers of the root never see a change.
+fn native(state: &Arc<State>, r: &SharedRoot) -> Result<engine::Tree> {
+    let writer = state.writer()?;
+    match &r.0 {
+        None => Ok(writer.create_temporary_tree()?),
+        Some(root) => {
+            if !Arc::ptr_eq(&root.state, state) {
+                return Err(foreign());
+            }
+            Ok(writer.adopt(&root.tree))
+        }
+    }
+}
+
+/// C++ `publishable`.
+fn publishable(state: &Arc<State>, tree: engine::Tree) -> Result<SharedRoot> {
+    Ok(retain(state, state.writer()?.share(tree)))
+}
+
+/// C++ `database_view`: one logical view of a store: what it last published
+/// (or, for a clone, what it would have).
+struct DatabaseView {
+    state: Arc<State>,
+    // Written by the store's writer when it publishes, read by it when it
+    // prepares the next publication: never on a read of the state.
+    top: Mutex<SharedRoot>,
+    local: Mutex<SharedRoot>,
+    publish: bool,
+}
+
+/// C++ `readValue`: the value under the cursor, or the roots of the root list
+/// stored there.
+fn read_value(
+    state: &Arc<State>,
+    cursor: &mut engine::Cursor,
+    value: Option<&mut Vec<u8>>,
+    roots: Option<&mut Vec<SharedRoot>>,
+) -> Result<()> {
+    let mut value = value;
+    let mut roots = roots;
+    if let Some(value) = value.as_deref_mut() {
+        value.clear();
+    }
+    if let Some(roots) = roots.as_deref_mut() {
+        roots.clear();
+    }
+    if cursor.is_subtree()? {
+        let Some(roots) = roots else {
+            return Ok(());
+        };
+        let mut list = cursor
+            .subtree_cursor()?
+            .ok_or_else(|| Error::runtime("invalid root-list header"))?;
+        let encoded = list.get(COUNT_KEY)?;
+        let count = match encoded.as_deref() {
+            Some(&[a, b, c, d]) => u32::from_be_bytes([a, b, c, d]),
+            _ => return Err(Error::runtime("invalid root-list header")),
+        };
+        if count as usize > MAX_ROOT_LIST {
+            return Err(Error::runtime("invalid root-list length"));
+        }
+        roots.resize(count as usize, SharedRoot::null());
+        for i in 0..count {
+            accounting::check()?;
+            let key = index_key(i);
+            if !list.lower_bound(&key)? || list.key() != key {
+                continue;
+            }
+            match list.subtree()? {
+                Some(tree) => roots[i as usize] = retain(state, tree.share()),
+                None => return Err(Error::runtime("invalid owned root-list entry")),
+            }
+        }
+    } else if let Some(value) = value {
+        if !cursor.get_value(|v| value.extend_from_slice(v))? {
+            return Err(Error::runtime("invalid byte value"));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Seek {
+    Lower,
+    Less,
+    Max,
+}
+
+/// The three seeks of the node, on any cursor: the first key `>= key`; the
+/// last key `< key`; the last key that starts with `key`.
+fn position<C: MergeableCursor>(
+    c: &mut C,
+    key: &[u8],
+    kind: Seek,
+) -> std::result::Result<bool, C::Error> {
+    Ok(match kind {
+        Seek::Lower => c.lower_bound(key)?,
+        Seek::Less => {
+            if c.lower_bound(key)? {
+                c.prev()?
+            } else {
+                c.seek_last()?
+            }
+        }
+        Seek::Max => {
+            let end = prefix_end(key);
+            let found = if end.is_empty() {
+                c.seek_last()?
+            } else if c.lower_bound(&end)? {
+                c.prev()?
+            } else {
+                c.seek_last()?
+            };
+            found && c.key().starts_with(key)
+        }
+    })
+}
+
+/// C++ `seek` (on a tree).
+fn seek(
+    reader: &ReadSession,
+    source: &SharedRoot,
+    key: &[u8],
+    kind: Seek,
+    out_key: Option<&mut Vec<u8>>,
+    value: Option<&mut Vec<u8>>,
+    roots: Option<&mut Vec<SharedRoot>>,
+) -> Result<bool> {
+    let Some(root) = &source.0 else {
+        return Ok(false);
+    };
+    reader.reading(|session| {
+        let mut c = session.borrow_cursor(&root.tree)?;
+        if !position(&mut c, key, kind)? {
+            return Ok(false);
+        }
+        if let Some(out_key) = out_key {
+            out_key.clear();
+            out_key.extend_from_slice(c.key());
+        }
+        read_value(&root.state, &mut c, value, roots)?;
+        Ok(true)
+    })
+}
+
+/// C++ `seekMerged`: the same seeks on a tree seen through changes.
+fn seek_merged<Base>(
+    mut c: MergedCursor<Base>,
+    key: &[u8],
+    kind: Seek,
+    out_key: Option<&mut Vec<u8>>,
+    value: Option<&mut Vec<u8>>,
+) -> Result<bool>
+where
+    Base: MergeableCursor,
+    Error: From<Base::Error>,
+{
+    if !position(&mut c, key, kind)? {
+        return Ok(false);
+    }
+    if c.is_subtree()? {
+        return Err(Error::runtime("root-list read through pending changes"));
+    }
+    if let Some(out_key) = out_key {
+        out_key.clear();
+        out_key.extend_from_slice(c.key());
+    }
+    if let Some(value) = value {
+        value.clear();
+        c.get_value(|v| value.extend_from_slice(v))?;
+    }
+    Ok(true)
+}
+
+impl From<std::convert::Infallible> for Error {
+    fn from(e: std::convert::Infallible) -> Error {
+        match e {}
+    }
+}
+
+// ---- changes kept aside -----------------------------------------------------
+
+/// C++ `delta::mark`: a point the changes can be rolled back to. Marks nest.
+///
+/// In the C++ it is two integers (`root`, `size`); the Rust delta store's
+/// mark owns what it marks. `Mark::default()` is the mark of no changes, as
+/// the C++ default (`{0xffffffff, 0}`) is.
+#[derive(Clone, Default, Debug)]
+pub struct Mark(psitri::Mark);
+
+impl Mark {
+    /// How many keys had a change at the mark.
+    pub fn size(&self) -> u32 {
+        self.0.size()
+    }
+}
+
+/// C++ `storage::delta`: changes to one tree, kept aside in key order until
+/// they are applied. Reading a tree "through" a delta shows the tree with the
+/// changes made. Nothing here touches the store: writing, marking and rolling
+/// back cost no copy of the tree, so a caller that throws its changes away
+/// never becomes a writer at all.
+#[derive(Default)]
+pub struct Delta {
+    store: Option<PooledDeltaStore>,
+}
+
+impl Delta {
+    pub fn new() -> Delta {
+        Delta::default()
+    }
+    fn store_mut(&mut self) -> &mut PooledDeltaStore {
+        self.store.get_or_insert_with(PooledDeltaStore::new)
+    }
+    pub fn put(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
+        self.store_mut()
+            .put(key, value)
+            .map_err(|e| Error::runtime(e.to_string()))
+    }
+    pub fn erase(&mut self, key: &[u8]) {
+        self.store_mut().erase(key);
+    }
+    pub fn empty(&self) -> bool {
+        self.store.as_ref().is_none_or(|s| s.empty())
+    }
+    /// Bytes held. Rolling back does not lower it; `clear()` does.
+    pub fn bytes(&self) -> u64 {
+        self.store.as_ref().map_or(0, |s| s.bytes())
+    }
+    /// A point the changes can be rolled back to. Marks nest.
+    pub fn save(&self) -> Mark {
+        match &self.store {
+            None => Mark::default(),
+            Some(store) => Mark(store.save()),
+        }
+    }
+    pub fn restore(&mut self, mark: &Mark) {
+        if let Some(store) = &mut self.store {
+            store.restore(&mark.0);
+        }
+    }
+    pub fn clear(&mut self) {
+        if let Some(store) = &mut self.store {
+            store.clear();
+        }
+    }
+    /// The changes as they are, or as they were at `at`.
+    fn view(&self, at: Option<&Mark>) -> Option<psitri::View> {
+        let store = self.store.as_ref()?;
+        Some(match at {
+            Some(mark) => store.at(&mark.0),
+            None => store.freeze(),
+        })
+    }
+}
+
+// ---- sessions ---------------------------------------------------------------
+
+/// C++ `read_session`. It reads through one engine read session: the
+/// store's own on the thread that opened the store, one of its own on any
+/// other thread ([`Database::start_thread_session`]). `Send`, and meant for
+/// one thread: two threads that used one would take turns inside the engine.
+#[derive(Clone)]
+pub struct ReadSession {
+    view: Arc<DatabaseView>,
+    reader: engine::ReadSession,
+}
+
+impl ReadSession {
+    /// C++ `reading`: a read on the caller's thread through its reader.
+    fn reading<T>(&self, function: impl FnOnce(&engine::ReadSession) -> Result<T>) -> Result<T> {
+        accounting::check()?;
+        let result = function(&self.reader)?;
+        accounting::check()?;
+        Ok(result)
+    }
+
+    fn own(&self, source: &SharedRoot) -> Result<()> {
+        match &source.0 {
+            Some(root) if !Arc::ptr_eq(&root.state, &self.view.state) => Err(foreign()),
+            _ => Ok(()),
+        }
+    }
+
+    /// C++ `get(root, key, value*, roots*)`: whether `key` is there. `value`
+    /// receives a byte value, `roots` the roots of a root list.
+    pub fn get_into(
+        &self,
+        source: &SharedRoot,
+        key: &[u8],
+        value: Option<&mut Vec<u8>>,
+        roots: Option<&mut Vec<SharedRoot>>,
+    ) -> Result<bool> {
+        let Some(root) = &source.0 else {
+            return Ok(false);
+        };
+        self.own(source)?;
+        self.reading(|session| {
+            let mut c = session.borrow_cursor(&root.tree)?;
+            if !c.lower_bound(key)? || c.key() != key {
+                return Ok(false);
+            }
+            read_value(&root.state, &mut c, value, roots)?;
+            Ok(true)
+        })
+    }
+    /// C++ `get(root, key)`.
+    pub fn get(&self, source: &SharedRoot, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        let mut result = Vec::new();
+        Ok(self
+            .get_into(source, key, Some(&mut result), None)?
+            .then_some(result))
+    }
+    /// The first key `>= key`.
+    pub fn get_greater_equal(
+        &self,
+        r: &SharedRoot,
+        key: &[u8],
+        out_key: Option<&mut Vec<u8>>,
+        value: Option<&mut Vec<u8>>,
+        roots: Option<&mut Vec<SharedRoot>>,
+    ) -> Result<bool> {
+        self.own(r)?;
+        seek(self, r, key, Seek::Lower, out_key, value, roots)
+    }
+    /// The last key `< key`.
+    pub fn get_less_than(
+        &self,
+        r: &SharedRoot,
+        key: &[u8],
+        out_key: Option<&mut Vec<u8>>,
+        value: Option<&mut Vec<u8>>,
+        roots: Option<&mut Vec<SharedRoot>>,
+    ) -> Result<bool> {
+        self.own(r)?;
+        seek(self, r, key, Seek::Less, out_key, value, roots)
+    }
+    /// The last key that starts with `key`.
+    pub fn get_max(
+        &self,
+        r: &SharedRoot,
+        key: &[u8],
+        out_key: Option<&mut Vec<u8>>,
+        value: Option<&mut Vec<u8>>,
+        roots: Option<&mut Vec<SharedRoot>>,
+    ) -> Result<bool> {
+        self.own(r)?;
+        seek(self, r, key, Seek::Max, out_key, value, roots)
+    }
+
+    // The same reads through changes kept aside. A null root is an empty tree.
+
+    /// C++ `get(root, delta, key, value*)`.
+    pub fn get_through(
+        &self,
+        source: &SharedRoot,
+        changes: &Delta,
+        key: &[u8],
+        value: Option<&mut Vec<u8>>,
+    ) -> Result<bool> {
+        if let Some(store) = &changes.store {
+            if let Some(entry) = store.find(key) {
+                // Answered without touching the store; still a storage call
+                // the caller's budget has to be able to stop.
+                accounting::check()?;
+                if entry.removed {
+                    return Ok(false);
+                }
+                if let Some(value) = value {
+                    value.clear();
+                    value.extend_from_slice(entry.value());
+                }
+                return Ok(true);
+            }
+        }
+        self.get_into(source, key, value, None)
+    }
+    fn seek_through(
+        &self,
+        source: &SharedRoot,
+        changes: &Delta,
+        key: &[u8],
+        kind: Seek,
+        out_key: Option<&mut Vec<u8>>,
+        value: Option<&mut Vec<u8>>,
+    ) -> Result<bool> {
+        self.own(source)?;
+        let store = match &changes.store {
+            Some(store) if !store.empty() => store,
+            _ => return seek(self, source, key, kind, out_key, value, None),
+        };
+        match &source.0 {
+            None => {
+                accounting::check()?;
+                seek_merged(
+                    MergedCursor::new(store.freeze(), EmptyCursor),
+                    key,
+                    kind,
+                    out_key,
+                    value,
+                )
+            }
+            Some(root) => self.reading(|session| {
+                seek_merged(
+                    MergedCursor::new(store.freeze(), session.borrow_cursor(&root.tree)?),
+                    key,
+                    kind,
+                    out_key,
+                    value,
+                )
+            }),
+        }
+    }
+    pub fn get_greater_equal_through(
+        &self,
+        r: &SharedRoot,
+        d: &Delta,
+        key: &[u8],
+        out_key: Option<&mut Vec<u8>>,
+        value: Option<&mut Vec<u8>>,
+    ) -> Result<bool> {
+        self.seek_through(r, d, key, Seek::Lower, out_key, value)
+    }
+    pub fn get_less_than_through(
+        &self,
+        r: &SharedRoot,
+        d: &Delta,
+        key: &[u8],
+        out_key: Option<&mut Vec<u8>>,
+        value: Option<&mut Vec<u8>>,
+    ) -> Result<bool> {
+        self.seek_through(r, d, key, Seek::Less, out_key, value)
+    }
+    pub fn get_max_through(
+        &self,
+        r: &SharedRoot,
+        d: &Delta,
+        key: &[u8],
+        out_key: Option<&mut Vec<u8>>,
+        value: Option<&mut Vec<u8>>,
+    ) -> Result<bool> {
+        self.seek_through(r, d, key, Seek::Max, out_key, value)
+    }
+    /// Whether no key is in `[lower, upper)`; an empty `upper` is no bound.
+    pub fn is_empty(&self, r: &SharedRoot, lower: &[u8], upper: &[u8]) -> Result<bool> {
+        let Some(root) = &r.0 else {
+            return Ok(true);
+        };
+        self.own(r)?;
+        self.reading(|session| {
+            let mut c = session.borrow_cursor(&root.tree)?;
+            Ok(!c.lower_bound(lower)? || (!upper.is_empty() && c.key() >= upper))
+        })
+    }
+}
+
+/// C++ `write_session`. Also what existing callers read through; on a
+/// read-only database every mutating method refuses before touching storage.
+#[derive(Clone)]
+pub struct WriteSession {
+    read: ReadSession,
+    /// A session of a thread that is not the store's writer
+    /// ([`Database::start_thread_session`]): it reads, and refuses to write.
+    detached: bool,
+}
+
+impl std::ops::Deref for WriteSession {
+    type Target = ReadSession;
+    fn deref(&self) -> &ReadSession {
+        &self.read
+    }
+}
+
+/// One ordered edit of `source` with the changes of `pending`.
+fn apply_view(
+    session: &engine::WriteSession,
+    base: engine::Tree,
+    pending: &psitri::View,
+) -> Result<engine::Tree> {
+    let mut edit = session.start_write_transaction(base)?;
+    let mut it = pending.begin();
+    while !it.is_end() {
+        accounting::check()?;
+        let entry = it.value();
+        if entry.removed {
+            edit.remove(it.key())?;
+        } else {
+            edit.upsert(it.key(), entry.value())?;
+        }
+        it.advance();
+    }
+    Ok(edit.get_tree()?)
+}
+
+impl WriteSession {
+    fn state(&self) -> &Arc<State> {
+        &self.read.view.state
+    }
+    /// Whether this session may write: the store is writable and the session
+    /// is the writer's.
+    fn writable(&self) -> Result<()> {
+        if self.detached {
+            return Err(Error::runtime(
+                "this session only reads: the store is written by the thread that opened it",
+            ));
+        }
+        self.read.view.state.writable()
+    }
+    /// Not in the C++: whether this is a session of a thread that only reads.
+    pub fn is_detached(&self) -> bool {
+        self.detached
+    }
+    /// One edit of `source`: continue from it, change it, make the result a
+    /// root.
+    fn edit(
+        &self,
+        source: &SharedRoot,
+        change: impl FnOnce(&mut engine::WriteTransaction) -> Result<()>,
+    ) -> Result<SharedRoot> {
+        let state = self.state();
+        self.writable()?;
+        state.invoke(|| {
+            let mut edit = state
+                .writer()?
+                .start_write_transaction(native(state, source)?)?;
+            change(&mut edit)?;
+            publishable(state, edit.get_tree()?)
+        })
+    }
+
+    pub fn get_top_root(&self) -> SharedRoot {
+        locked(&self.read.view.top).clone()
+    }
+    /// Publishes `source` as the store's top root (engine root 0), flushed as
+    /// the database's durability says, and stamps it with the identity.
+    pub fn set_top_root(&self, source: SharedRoot) -> Result<()> {
+        let state = self.state();
+        self.writable()?;
+        let updated = self.edit(&source, |edit| Ok(edit.upsert(IDENTITY_KEY, IDENTITY)?))?;
+        // (C++: accounting::Publication from here to the end)
+        if self.read.view.publish {
+            state.invoke(|| {
+                let mut tx = state.writer()?.start_transaction(TOP_ROOT_INDEX)?;
+                tx.primary().set_root(native(state, &updated)?)?;
+                Ok(tx.commit()?)
+            })?;
+        }
+        *locked(&self.read.view.top) = updated;
+        Ok(())
+    }
+    /// A second published root for node-local state. Publishing it never
+    /// flushes and never touches the top root. After a power loss it is the
+    /// newest version that reached the disk whole, which may be older than
+    /// the top root.
+    pub fn get_local_root(&self) -> SharedRoot {
+        locked(&self.read.view.local).clone()
+    }
+    pub fn set_local_root(&self, source: SharedRoot) -> Result<()> {
+        let state = self.state();
+        self.writable()?;
+        if self.read.view.publish {
+            state.invoke(|| {
+                // Published, never flushed: it becomes durable with the next
+                // flushed publication of the top root.
+                Ok(state
+                    .writer()?
+                    .set_root(LOCAL_ROOT_INDEX, &native(state, &source)?)?)
+            })?;
+        } else {
+            self.read.own(&source)?;
+        }
+        *locked(&self.read.view.local) = source;
+        Ok(())
+    }
+    /// C++ `upsert(root&, key, value)`.
+    pub fn upsert(&self, source: &mut SharedRoot, key: &[u8], value: &[u8]) -> Result<()> {
+        *source = self.edit(source, |edit| Ok(edit.upsert(key, value)?))?;
+        Ok(())
+    }
+    /// C++ `upsert(root&, key, roots)`: stores a root list under `key`.
+    pub fn upsert_roots(
+        &self,
+        source: &mut SharedRoot,
+        key: &[u8],
+        roots: &[SharedRoot],
+    ) -> Result<()> {
+        if roots.len() > MAX_ROOT_LIST {
+            return Err(Error::runtime("root-list too large"));
+        }
+        let state = self.state();
+        self.writable()?;
+        *source = state.invoke(|| {
+            let writer = state.writer()?;
+            let mut list = writer.start_write_transaction(writer.create_temporary_tree()?)?;
+            list.upsert(COUNT_KEY, &index_key(roots.len() as u32))?;
+            for (i, root) in roots.iter().enumerate() {
+                accounting::check()?;
+                if !root.is_null() {
+                    list.upsert_subtree(&index_key(i as u32), &native(state, root)?)?;
+                }
+            }
+            let list = list.get_tree()?;
+            let mut edit = writer.start_write_transaction(native(state, source)?)?;
+            edit.upsert_subtree(key, &list)?;
+            publishable(state, edit.get_tree()?)
+        })?;
+        Ok(())
+    }
+    pub fn remove(&self, source: &mut SharedRoot, key: &[u8]) -> Result<()> {
+        self.writable()?;
+        if source.is_null() {
+            return Ok(());
+        }
+        *source = self.edit(source, |edit| {
+            edit.remove(key)?;
+            Ok(())
+        })?;
+        Ok(())
+    }
+    /// Apply changes kept aside to a tree, in key order, as one edit. With a
+    /// mark: the changes as they were at that mark. The delta keeps them.
+    pub fn apply(&self, source: &mut SharedRoot, changes: &Delta, at: Option<&Mark>) -> Result<()> {
+        let Some(pending) = changes.view(at) else {
+            return Ok(());
+        };
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let state = self.state();
+        self.writable()?;
+        self.read.own(source)?;
+        // One edit for all of it: each node on the way to a changed key is
+        // copied once, however many of the keys below it changed.
+        *source = state.invoke(|| {
+            let tree = apply_view(state.writer()?, native(state, source)?, &pending)?;
+            publishable(state, tree)
+        })?;
+        Ok(())
+    }
+    /// Fails on a read-only database.
+    pub fn require_writable(&self) -> Result<()> {
+        self.writable()
+    }
+}
+
+/// C++ `owned_writer`: a writer of trees that belong to one thread
+/// (gofractally/psibase#2311: the history index of a block, built while
+/// another thread executes the block). What it builds is committed to an
+/// engine root of its own (root 3) and is from then on an immutable tree like
+/// any other.
+///
+/// In the C++ it has an engine write session of its own, so that its edits
+/// never wait behind the chain's writer. The Rust engine has one session per
+/// database and one thread; this is the same edits through that session.
+pub struct OwnedWriter {
+    state: Arc<State>,
+}
+
+impl OwnedWriter {
+    /// As [`WriteSession::apply`]: the changes, in key order, as one edit of
+    /// `source`, which becomes the new tree. The delta keeps them.
+    pub fn apply(&self, source: &mut SharedRoot, changes: &Delta) -> Result<()> {
+        let Some(pending) = changes.view(None) else {
+            return Ok(());
+        };
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let state = &self.state;
+        state.writable()?;
+        if let Some(root) = &source.0 {
+            if !Arc::ptr_eq(&root.state, state) {
+                return Err(foreign());
+            }
+        }
+        let session = state.writer()?;
+        let tree = apply_view(session, native(state, source)?, &pending)?;
+        // Committed: an immutable tree from here on
+        session.set_root(OWNED_ROOT_INDEX, &tree)?;
+        *source = retain(state, session.share(tree));
+        Ok(())
+    }
+}
+
+// ---- the sidecar files ------------------------------------------------------
+
+fn io(what: &str) -> impl FnOnce(std::io::Error) -> Error + '_ {
+    move |e| Error::Io(what.to_string(), e)
+}
+
+fn read_identity_file(path: &Path) -> Result<Vec<u8>> {
+    std::fs::read(path.join(FORMAT_FILE))
+        .map_err(|_| Error::runtime("psitri database identity missing"))
+}
+
+fn sync_directory(path: &Path) -> Result<()> {
+    let dir = std::fs::File::open(path).map_err(io("cannot open database directory"))?;
+    dir.sync_all()
+        .map_err(io("cannot persist database directory"))
+}
+
+fn write_identity_file(path: &Path) -> Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path.join(FORMAT_FILE))
+        .map_err(io("cannot create database identity"))?;
+    file.write_all(IDENTITY)
+        .and_then(|_| file.sync_all())
+        .map_err(io("cannot persist database identity"))?;
+    drop(file);
+    sync_directory(path)
+}
+
+fn write_initializing_file(path: &Path) -> Result<()> {
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path.join(INIT_FILE))
+        .map_err(io("cannot begin database initialization"))?;
+    file.sync_all()
+        .map_err(io("cannot begin database initialization"))?;
+    drop(file);
+    sync_directory(path)
+}
+
+fn remove_contents(path: &Path) {
+    if let Ok(entries) = std::fs::read_dir(path) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() && !p.is_symlink() {
+                let _ = std::fs::remove_dir_all(&p);
+            } else {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+}
+
+fn is_empty_dir(path: &Path) -> bool {
+    std::fs::read_dir(path)
+        .map(|mut d| d.next().is_none())
+        .unwrap_or(false)
+}
+
+/// `mkdtemp(path/"psibase-temporary-XXXXXX")`: a new, empty, private
+/// directory that nothing else has.
+fn make_temporary_directory(parent: &Path) -> Result<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    let mut seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64)
+        ^ ((std::process::id() as u64) << 32);
+    let letters = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    for _ in 0..1000 {
+        let mut name = String::from("psibase-temporary-");
+        for _ in 0..6 {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            name.push(letters[((seed >> 33) % letters.len() as u64) as usize] as char);
+        }
+        let candidate = parent.join(name);
+        match std::fs::DirBuilder::new().mode(0o700).create(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(Error::Io(
+                    "create temporary psibase database directory".into(),
+                    e,
+                ))
+            }
+        }
+    }
+    Err(Error::runtime(
+        "create temporary psibase database directory",
+    ))
+}
+
+fn absolute(path: &Path) -> PathBuf {
+    // std::filesystem::absolute(..).lexically_normal()
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(path)
+    };
+    let mut result = PathBuf::new();
+    for part in joined.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                result.pop();
+            }
+            other => result.push(other),
+        }
+    }
+    result
+}
+
+// ---- the database -----------------------------------------------------------
+
+/// C++ `storage::database`: an open store, or a clone's view of one.
+pub struct Database {
+    view: Arc<DatabaseView>,
+}
+
+impl Database {
+    /// C++ `database(path, config, mode)`.
+    pub fn open(requested: &Path, config: &DatabaseConfig, mode: OpenMode) -> Result<Database> {
+        // The maintained C++ engine reads these benchmark environment
+        // overrides. The Rust engine does not; they are refused all the same,
+        // so that a configuration one node refuses the other refuses too.
+        for name in [
+            "HEART_PAGE_BYTES",
+            "HEART_PINNED_MB",
+            "HEART_READ_CACHE",
+            "HEART_READ_CACHE_SEC",
+        ] {
+            if std::env::var_os(name).is_some() {
+                return Err(Error::runtime(format!(
+                    "Unsupported psitri engine environment override {name}; psibase uses explicit \
+                     storage configuration"
+                )));
+            }
+        }
+        let temporary = mode == OpenMode::Temporary;
+        let mut path = absolute(&if temporary && requested.as_os_str().is_empty() {
+            std::env::temp_dir()
+        } else {
+            requested.to_path_buf()
+        });
+        if temporary {
+            std::fs::create_dir_all(&path)
+                .map_err(io("create temporary psibase database directory"))?;
+            // A new, empty, private directory. Never adopt or remove a
+            // pre-existing store.
+            path = make_temporary_directory(&path)?;
+        }
+        let result = Self::open_at(&path, config, mode);
+        if result.is_err() && temporary {
+            let _ = std::fs::remove_dir_all(&path);
+        }
+        result
+    }
+
+    fn open_at(path: &Path, config: &DatabaseConfig, mode: OpenMode) -> Result<Database> {
+        let readonly = mode == OpenMode::ReadOnly;
+        let temporary = mode == OpenMode::Temporary;
+        let directory_exists = path.exists();
+        if path.join(INIT_FILE).exists() {
+            let complete = path.join(FORMAT_FILE).exists() && read_identity_file(path)? == IDENTITY;
+            if complete {
+                // Only removing the marker was left to do.
+                if !readonly {
+                    let _ = std::fs::remove_file(path.join(INIT_FILE));
+                }
+            } else if matches!(mode, OpenMode::ReadOnly | OpenMode::ReadWrite) {
+                return Err(Error::runtime(
+                    "database does not exist: its initialization was interrupted",
+                ));
+            } else {
+                // An earlier initialization of this directory stopped before
+                // the identity was durable. Nothing was ever published from
+                // it.
+                remove_contents(path);
+            }
+        }
+        let nonempty = directory_exists && !is_empty_dir(path);
+        let existing = path.join(FORMAT_FILE).exists();
+        if existing && read_identity_file(path)? != IDENTITY {
+            return Err(Error::runtime("unsupported psibase storage format"));
+        }
+        if nonempty && !existing {
+            return Err(Error::runtime(
+                "unidentified database directory; use a fresh psitri database",
+            ));
+        }
+        if matches!(mode, OpenMode::ReadOnly | OpenMode::ReadWrite) && !existing {
+            return Err(Error::runtime("database does not exist"));
+        }
+        if mode == OpenMode::CreateNew && nonempty {
+            return Err(Error::runtime("database already exists"));
+        }
+        if mode == OpenMode::Trunc && existing {
+            std::fs::remove_dir_all(path).map_err(io("cannot remove the database"))?;
+        }
+        let fresh = !existing || mode == OpenMode::Trunc;
+        // A store whose last writer never closed it (killed, crashed,
+        // fail-stopped) is recovered by the C++ engine on the next read-write
+        // open. Recovery writes, so a read-only open cannot do it and must
+        // not read through what was left behind. (So does the Rust engine,
+        // from psitri e52df935 on.)
+        let unclean = !fresh && !engine::Database::closed_cleanly(path);
+        if unclean && readonly {
+            return Err(Error::runtime(
+                "database was not shut down cleanly; open it read-write once to recover it",
+            ));
+        }
+        let created_directory = fresh && !path.exists();
+        let opened = (|| -> Result<Database> {
+            if fresh && !temporary {
+                std::fs::create_dir_all(path)
+                    .map_err(io("cannot create the database directory"))?;
+                write_initializing_file(path)?;
+            }
+            let mut cfg = engine::Config::default();
+            // A temporary store is deleted when it closes; nothing in it can
+            // outlive the process, so it never pays for a flush.
+            let sync = if temporary {
+                Durability::None
+            } else {
+                config.sync
+            };
+            cfg.set_sync_mode(match sync {
+                Durability::None => psitri::SyncMode::None,
+                Durability::Flush => psitri::SyncMode::Fsync,
+                Durability::Full => psitri::SyncMode::Full,
+            });
+            // A flushed commit is only as good as the proof that all of it
+            // reached the disk: checksum what each durable commit covers so a
+            // power-loss rebuild can tell a complete flush from a partial
+            // one. (Refused by the Rust engine: see
+            // `allow_sync_without_checksums`.)
+            cfg.checksum_on_commit =
+                (sync != Durability::None && !config.allow_sync_without_checksums) as u8;
+            cfg.enable_read_cache = 0;
+            cfg.max_pinned_cache_size_mb = 0;
+            // The store's bounds (gofractally/psibase#2322): a write that
+            // needs room beyond them is refused.
+            if config.max_bytes != 0 {
+                cfg.max_database_size = config.max_bytes as i64;
+            }
+            cfg.min_free_disk_space = config.min_free_bytes as i64;
+            let mut checked = false;
+            if !fresh && !unclean && !readonly {
+                checked = true;
+                // Validate the native manifest in genuine read-only mode
+                // before acquiring a writable engine/session. Never repair
+                // another store.
+                let check = engine::Database::open(path, psitri::OpenMode::ReadOnly, &cfg)?;
+                let reader = check.start_read_session()?;
+                if reader
+                    .create_cursor(TOP_ROOT_INDEX)?
+                    .get(IDENTITY_KEY)?
+                    .as_deref()
+                    != Some(IDENTITY)
+                {
+                    return Err(Error::runtime("psibase manifest identity mismatch"));
+                }
+            }
+            // The check above held the store's files locked a moment ago.
+            // A child process that another thread is starting at that
+            // moment inherits copies of those descriptors, and with them
+            // the locks, until its exec closes them: the open that follows
+            // then finds the store locked by nobody that exists. So after
+            // the check, and only then, a locked store is waited for, for a
+            // bounded time (3 s); a store that another process really holds
+            // is still refused.
+            let mut tries = 0;
+            let db = loop {
+                match engine::Database::open(
+                    path,
+                    if readonly {
+                        psitri::OpenMode::ReadOnly
+                    } else if fresh {
+                        psitri::OpenMode::CreateOnly
+                    } else {
+                        psitri::OpenMode::OpenExisting
+                    },
+                    &cfg,
+                ) {
+                    Err(psitri::Error::Locked { .. }) if checked && tries < 300 => {
+                        tries += 1;
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    other => break other?,
+                }
+            };
+            let reader = db.start_read_session()?;
+            let writer = if readonly {
+                None
+            } else {
+                Some(db.start_write_session()?)
+            };
+            let state = Arc::new(State {
+                writer,
+                reader: Some(reader),
+                engine: Some(db),
+                id: NEXT_STATE_ID.fetch_add(1, Ordering::Relaxed),
+                path: path.to_path_buf(),
+                readonly,
+                // Set once the store is known to be whole: until then the
+                // caller removes the directory.
+                temporary: AtomicBool::new(false),
+                config: *config,
+                on_full: Mutex::new(None),
+            });
+            let (top, local);
+            if readonly {
+                let reader = state.reader()?;
+                if reader
+                    .create_cursor(TOP_ROOT_INDEX)?
+                    .get(IDENTITY_KEY)?
+                    .as_deref()
+                    != Some(IDENTITY)
+                {
+                    return Err(Error::runtime("psibase manifest identity mismatch"));
+                }
+                top = retain(&state, reader.get_root(TOP_ROOT_INDEX)?.share());
+                local = retain(&state, reader.get_root(LOCAL_ROOT_INDEX)?.share());
+            } else {
+                let writer = state.writer()?;
+                if fresh {
+                    let mut tx = writer.start_transaction(TOP_ROOT_INDEX)?;
+                    tx.upsert(IDENTITY_KEY, IDENTITY)?;
+                    tx.commit()?;
+                }
+                top = publishable(&state, writer.get_root(TOP_ROOT_INDEX)?)?;
+                local = publishable(&state, writer.get_root(LOCAL_ROOT_INDEX)?)?;
+            }
+            if fresh {
+                write_identity_file(path)?;
+                if !temporary {
+                    std::fs::remove_file(path.join(INIT_FILE))
+                        .map_err(io("cannot finish database initialization"))?;
+                }
+            }
+            Ok(Database {
+                view: Arc::new(DatabaseView {
+                    state,
+                    top: Mutex::new(top),
+                    local: Mutex::new(local),
+                    publish: true,
+                }),
+            })
+        })();
+        match opened {
+            Ok(db) => {
+                // From here on the store is whole and its directory is the
+                // State's to remove.
+                db.view.state.temporary.store(temporary, Ordering::Relaxed);
+                Ok(db)
+            }
+            Err(e) => {
+                if fresh && !temporary {
+                    // The engine is closed (everything made above is
+                    // dropped). Take back everything this call created, so
+                    // the same path can be initialized again. An existing
+                    // store is never touched: `fresh` means the directory was
+                    // absent or empty.
+                    remove_contents(path);
+                    if created_directory {
+                        let _ = std::fs::remove_dir(path);
+                    }
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// C++ `clone()`: a view that starts from what this one has published
+    /// and publishes nothing itself. The storage is shared.
+    pub fn clone_view(&self) -> Database {
+        Database {
+            view: Arc::new(DatabaseView {
+                state: self.view.state.clone(),
+                top: Mutex::new(locked(&self.view.top).clone()),
+                local: Mutex::new(locked(&self.view.local).clone()),
+                publish: false,
+            }),
+        }
+    }
+    /// The store's own reader: the writer thread's.
+    fn own_reader(&self) -> engine::ReadSession {
+        self.view
+            .state
+            .reader
+            .clone()
+            .expect("the store's reader lives as long as its state")
+    }
+    /// A compatibility proxy is also used for reads by existing psibase
+    /// callers. On a read-only database every mutating method rejects the
+    /// operation before touching storage.
+    ///
+    /// This is the session of the thread that opened the store: it reads
+    /// through the store's own reader and writes through its one writer. A
+    /// thread that only reads takes [`Database::start_thread_session`].
+    pub fn start_write_session(&self) -> WriteSession {
+        WriteSession {
+            read: ReadSession {
+                view: self.view.clone(),
+                reader: self.own_reader(),
+            },
+            detached: false,
+        }
+    }
+    /// C++ `start_owned_writer()`. See [`OwnedWriter`].
+    pub fn start_owned_writer(&self) -> Result<OwnedWriter> {
+        self.view.state.writable()?;
+        Ok(OwnedWriter {
+            state: self.view.state.clone(),
+        })
+    }
+    /// The read session of the thread that opened the store (it shares the
+    /// store's reader).
+    pub fn start_read_session(&self) -> ReadSession {
+        ReadSession {
+            view: self.view.clone(),
+            reader: self.own_reader(),
+        }
+    }
+    /// Not in the C++ (which keeps a reader per thread behind `threadReader`
+    /// and gives every thread the one writer behind a gate): the session of
+    /// a thread that is not the store's writer. It has an engine read session
+    /// of its own, so its reads share nothing with any other thread's (the
+    /// engine gives it one of the store's 64 session slots at its first
+    /// read), and it refuses every write. It has the shape of a writer
+    /// because that is what the database layer holds; make one per thread
+    /// and keep it, do not make one per request.
+    pub fn start_thread_session(&self) -> Result<WriteSession> {
+        Ok(WriteSession {
+            read: ReadSession {
+                view: self.view.clone(),
+                reader: self.view.state.engine()?.start_read_session()?,
+            },
+            detached: true,
+        })
+    }
+    /// Unknown: the engine has no pressure signal.
+    pub fn is_slow(&self) -> Option<bool> {
+        None
+    }
+    /// C++ `usage()`. The Rust engine reports the size and the configured
+    /// bound; which bound is in force and whether the filesystem reserves
+    /// blocks it does not say (`disk_bound` false, `blocks_reserved` true). A
+    /// read-only database reports zeros.
+    pub fn usage(&self) -> UsageInfo {
+        let usage = self
+            .view
+            .state
+            .engine
+            .as_ref()
+            .and_then(|db| db.usage().ok());
+        UsageInfo {
+            size_bytes: usage.map_or(0, |u| u.size_bytes),
+            limit_bytes: usage.map_or(0, |u| u.configured_bytes),
+            disk_bound: false,
+            blocks_reserved: true,
+        }
+    }
+    /// Not in the C++ adapter: the store's passive health reader
+    /// (gofractally/psibase#2396), for a thread that samples the store's
+    /// figures without being a session. It takes no lock a writer takes
+    /// and does not keep the store open: once the store is closed its
+    /// samples are `None`. `None` here: the store is closed already.
+    pub fn health_reader(&self) -> Option<HealthReader> {
+        self.view.state.engine.as_ref().and_then(|db| db.health_reader().ok())
+    }
+    /// Called each time a write is refused for lack of room. Set once, before
+    /// the database is shared.
+    pub fn on_full(&self, f: impl Fn(&FullInfo) + Send + Sync + 'static) {
+        *locked(&self.view.state.on_full) = Some(Arc::new(f));
+    }
+    pub fn directory(&self) -> &Path {
+        &self.view.state.path
+    }
+    /// The sync level the store was opened with (`database-sync`).
+    pub fn sync(&self) -> Durability {
+        self.view.state.config.sync
+    }
+    pub fn read_only(&self) -> bool {
+        self.view.state.readonly
+    }
+    /// Whether `writer` was made by this view (not by a clone or another
+    /// database).
+    pub fn owns(&self, writer: &WriteSession) -> bool {
+        Arc::ptr_eq(&writer.read.view, &self.view)
+    }
+    /// The root beside the chain's two. Every handle is the same root.
+    pub fn get_cache_root(&self) -> CacheRoot {
+        CacheRoot {
+            state: self.view.state.clone(),
+        }
+    }
+    /// Not in the C++ (where the engine closes with the last
+    /// `shared_ptr`): whether the store's engine reports itself whole. For
+    /// tests.
+    pub fn engine_is_open(&self) -> bool {
+        self.view.state.engine().is_ok()
+    }
+}
+
+/// C++ `cache_root`: a flat key/value tree on an engine root of its own
+/// (root 2), for data that can be rebuilt: the node's compiled service
+/// modules.
+///
+/// It is no part of the chain. Nothing under the top root or the local root
+/// refers to this root, so it is in no revision, fork, state hash or
+/// snapshot; publishing, reverting or pruning a revision does not touch it,
+/// and a clone of the database sees the same one.
+///
+/// In the C++ this root is written by a thread of its own, which owns the
+/// root's engine session; `put`, `erase` and `clear` hand the change to it
+/// and return when it is published. Here the caller's thread is the only one
+/// there is, and the change is published before the call returns just the
+/// same. Like the local root it is published without a flush.
+#[derive(Clone)]
+pub struct CacheRoot {
+    state: Arc<State>,
+}
+
+impl CacheRoot {
+    /// False for a read-only database: reads work, writes do nothing.
+    pub fn writable(&self) -> bool {
+        !self.state.readonly
+    }
+    pub fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        // Unlike `reading`, not charged to, or cancelled with, the request
+        // that happens to need a module.
+        Ok(self
+            .state
+            .reader()?
+            .create_cursor(CACHE_ROOT_INDEX)?
+            .get(key)?)
+    }
+    fn edit(
+        &self,
+        change: impl FnOnce(&engine::WriteSession) -> Result<engine::Tree>,
+    ) -> Result<()> {
+        if self.state.readonly {
+            return Ok(());
+        }
+        let writer = self.state.writer()?;
+        let tree = change(writer)?;
+        Ok(writer.set_root(CACHE_ROOT_INDEX, &tree)?)
+    }
+    pub fn put(&self, key: &[u8], value: &[u8]) -> Result<()> {
+        self.edit(|writer| {
+            let mut edit = writer.start_write_transaction(writer.get_root(CACHE_ROOT_INDEX)?)?;
+            edit.upsert(key, value)?;
+            Ok(edit.get_tree()?)
+        })
+    }
+    pub fn erase(&self, key: &[u8]) -> Result<()> {
+        self.edit(|writer| {
+            let mut edit = writer.start_write_transaction(writer.get_root(CACHE_ROOT_INDEX)?)?;
+            edit.remove(key)?;
+            Ok(edit.get_tree()?)
+        })
+    }
+    pub fn clear(&self) -> Result<()> {
+        self.edit(|writer| Ok(writer.create_temporary_tree()?))
+    }
+    /// Every key with the size of its value, in key order.
+    pub fn sizes(&self) -> Result<Vec<(Vec<u8>, u64)>> {
+        let mut result = Vec::new();
+        let mut cursor = self.state.reader()?.create_cursor(CACHE_ROOT_INDEX)?;
+        let mut found = cursor.seek_begin()?;
+        while found {
+            if let Some(size) = cursor.value_size()? {
+                result.push((cursor.key().to_vec(), size));
+            }
+            found = cursor.next()?;
+        }
+        Ok(result)
+    }
+}

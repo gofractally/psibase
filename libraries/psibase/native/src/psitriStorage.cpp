@@ -1461,6 +1461,53 @@ namespace psibase::storage
               .disk_bound      = u.bound == psitri::storage_full::bound::disk_space,
               .blocks_reserved = u.blocks_reserved};
    }
+   // Node-local statistics (gofractally/psibase#2396): the engine's passive
+   // accessor, copied field by field. No lock is taken here or there.
+   health_info database::health() const noexcept
+   {
+      static_assert(std::tuple_size<decltype(sal::store_health::operations)>::value ==
+                    std::tuple_size<decltype(health_info::operations)>::value);
+      const auto  h = view->state->engine->health();
+      health_info result;
+      result.store_bytes                = h.store_bytes;
+      result.limit_bytes                = h.limit_bytes;
+      result.limit_kind                 = static_cast<std::uint8_t>(h.limit_kind);
+      result.cannot_grow                = h.cannot_grow;
+      result.compactor_running          = h.compactor_running;
+      result.prior_shutdown             = static_cast<std::uint8_t>(h.prior_shutdown);
+      result.segment_count              = h.segment_count;
+      result.segments_free              = h.segments_free;
+      result.segments_active            = h.segments_active;
+      result.segments_read_only         = h.segments_read_only;
+      result.segments_pending           = h.segments_pending;
+      result.segments_queued            = h.segments_queued;
+      result.segments_pinned            = h.segments_pinned;
+      result.segments_compactable       = h.segments_compactable;
+      result.reclaimable_bytes          = h.reclaimable_bytes;
+      result.oldest_reader_lag          = h.oldest_reader_lag;
+      result.sessions                   = h.sessions;
+      result.recycled_queue_depth       = h.recycled_queue_depth;
+      result.control_block_zones        = h.control_block_zones;
+      result.compactor_heartbeat_age_ms = h.compactor_heartbeat_age_ms;
+      result.bytes_written              = h.bytes_written;
+      result.mlock_failures             = h.mlock_failures;
+      result.cache_difficulty           = h.cache_difficulty;
+      for (std::size_t i = 0; i < result.operations.size(); ++i)
+         result.operations[i] = h.operations[i];
+      return result;
+   }
+   std::uint32_t database::health_segments(health_segment* out,
+                                           std::uint32_t   capacity) const
+   {
+      // The engine fills its own type; ours is copied from it so that the
+      // engine's type stays behind this file. (The buffer is the caller's
+      // only allocation: the sampler asks at most every ten seconds.)
+      std::vector<sal::segment_health> buffer(capacity);
+      const auto count = view->state->engine->health_segments(buffer.data(), capacity);
+      for (std::uint32_t i = 0; i < count; ++i)
+         out[i] = {buffer[i].vage, buffer[i].freed, buffer[i].flags};
+      return count;
+   }
    void database::on_full(std::function<void(const full_info&)> f)
    {
       view->state->access.onFull = std::move(f);

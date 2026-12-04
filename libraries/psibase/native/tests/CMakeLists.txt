@@ -35,6 +35,16 @@ target_link_libraries(UsageMeterTests PRIVATE psibase Catch2::Catch2WithMain Thr
 add_test(NAME UsageMeterTests COMMAND UsageMeterTests)
 set_tests_properties(UsageMeterTests PROPERTIES TIMEOUT 60)
 
+# The health record, ring, range and frames (gofractally/psibase#2396) against
+# the example files both nodes read (doc/node-files/health-ring.md).
+add_executable(HealthTests HealthTests.cpp)
+target_compile_definitions(HealthTests PRIVATE
+    PSIBASE_HEALTH_VECTORS="${ROOT_SOURCE_DIR}/doc/node-files/vectors/health")
+target_link_directories(HealthTests PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(HealthTests PRIVATE psibase Catch2::Catch2WithMain Threads::Threads)
+add_test(NAME HealthTests COMMAND HealthTests)
+set_tests_properties(HealthTests PROPERTIES TIMEOUT 60)
+
 add_executable(UiEventsTests UiEventsTests.cpp)
 target_link_directories(UiEventsTests PRIVATE ${ICU_LIBRARY_DIR})
 target_link_libraries(UiEventsTests PRIVATE psibase Catch2::Catch2WithMain Threads::Threads)
@@ -46,6 +56,18 @@ target_compile_definitions(PsitriDatabaseTests PRIVATE PSIBASE_STORAGE_TEST_ROOT
 target_link_directories(PsitriDatabaseTests PRIVATE ${ICU_LIBRARY_DIR})
 target_link_libraries(PsitriDatabaseTests PRIVATE psibase Catch2::Catch2WithMain Threads::Threads)
 add_test(NAME PsitriDatabaseTests COMMAND PsitriDatabaseTests)
+# The databases these cases make are removed whatever happens to the test
+# binary: by the binary itself when its run ends (a listener in the source),
+# and here by ctest before and after, so that a run that crashed or was
+# killed leaves nothing either. They are some hundred megabytes each and
+# once filled build directories with hundreds of gigabytes.
+add_test(NAME PsitriDatabaseTests-clean-before
+         COMMAND ${CMAKE_COMMAND} -E rm -rf "${ROOT_BINARY_DIR}/storage-contract-databases")
+add_test(NAME PsitriDatabaseTests-clean-after
+         COMMAND ${CMAKE_COMMAND} -E rm -rf "${ROOT_BINARY_DIR}/storage-contract-databases")
+set_tests_properties(PsitriDatabaseTests-clean-before PROPERTIES FIXTURES_SETUP psitri_test_databases)
+set_tests_properties(PsitriDatabaseTests-clean-after PROPERTIES FIXTURES_CLEANUP psitri_test_databases)
+set_tests_properties(PsitriDatabaseTests PROPERTIES FIXTURES_REQUIRED psitri_test_databases)
 
 # Keep the VM's trap handlers in charge; this bounded standalone consumer does
 # not install Catch2 fatal-signal handlers over the native runtime.

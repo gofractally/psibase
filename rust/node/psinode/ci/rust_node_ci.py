@@ -1,0 +1,340 @@
+#!/usr/bin/env python3
+"""The generated inputs of the Rust node's tests in CI, and the live phases.
+
+The ctest entries of rust/CMakeLists.txt (label `rust-node`) call this, one
+step per entry. Every step can also be run by hand; rust/node/psinode/NOTES.md,
+section "CI", has the commands.
+
+  rust_node_ci.py corpus  --build B --fixtures F --tools T --state-dump W
+  rust_node_ci.py kept    --build B --fixtures F --tools T --state-dump W
+  rust_node_ci.py logs    --build B --fixtures F
+  rust_node_ci.py modules --build B --fixtures F
+  rust_node_ci.py live    --build B --fixtures F --tools T --state-dump W
+                          --psinode-rs P --phase PHASE --out DIR
+                          [options of sync_live.py]
+  rust_node_ci.py p2p     --build B --fixtures F --tools T --out DIR
+                          [options of p2p_live.py]
+  rust_node_ci.py clean   --fixtures F
+
+B is the C++ build directory (the CMake build directory of this commit:
+psinode, psitest, share/psibase/packages, rust/release/psibase). Nothing is
+written to it except below F, which CMake puts at B/rust-node-fixtures.
+T holds p2p-tap, ws-relay, snapshot-file and p2p-dump (and, for `live`,
+psinode-replay; psinode-rs-load-snapshot is beside P). W is state-dump.wasm.
+
+What each step writes below F, and the variable that names it to the tests:
+
+  corpus   F/corpus          PSINODE_DIFFTEST_CORPUS
+           the two scenarios of capture_chain.py, in full (about 12 minutes,
+           about 750 MB)
+  kept     F/kept            PSINODE_STORAGE_CPP_CAPTURE
+           F/kept/out/single PSINODE_REPLAY_CAPTURE
+           a `single` capture that kept the directories of its two C++
+           nodes (F/kept/work/single/{a,1}), with every database of both
+           dumped by the C++ psitest (about 5 minutes, about 1.2 GB)
+  logs     F/logs            PSINODE_LOG_CAPTURE
+           log_capture.py: the log records of a C++ node in every format
+  modules  F/modules         PSINODE_ADMISSION_MODULES
+           copies of the *.wasm files directly in B (the admission test
+           walks a directory recursively and B holds much else)
+
+`live` runs one phase of live/sync_live.py with its scratch directory in
+/tmp (nodes listen on unix sockets, whose paths are short) and its reports
+in --out; the scratch directory is removed when the phase ends, however it
+ends. --out is removed when the phase passes (the reports hold a state dump
+of every node, hundreds of MB) and kept when it fails.
+
+`p2p` runs psinode-net/live/p2p_live.py the same way: the ignored tests of
+psinode-net/tests/live.rs against a C++ node it boots; its report is
+--out/report.txt.
+
+`clean` removes what the steps wrote: each directory by its name, then F
+itself. A directory it does not know is left, and reported.
+
+Every capture runs under its own time limit and under a second one here.
+Nodes listen on unix sockets; the live phases add a loopback port to some
+(peers over TCP). Such a node starts only with an admin passkey or a
+one-time password to enrol one (x-admin, gofractally/psibase#2395): the
+scripts give it PSIBASE_ADMIN_ENROLL_PASSWORD themselves
+(`capture_chain.admin_env`) and do everything an administrator does over
+the node's socket, so nothing is set here. The capture scripts kill their
+children by PID and fail if one is left.
+"""
+import argparse
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+NODE = os.path.abspath(os.path.join(HERE, '..', '..'))
+CAPTURE = os.path.join(NODE, 'psinode-difftest', 'capture', 'capture_chain.py')
+LOG_CAPTURE = os.path.join(NODE, 'psinode-config', 'capture', 'log_capture.py')
+SYNC_LIVE = os.path.join(NODE, 'psinode', 'live', 'sync_live.py')
+P2P_LIVE = os.path.join(NODE, 'psinode-net', 'live', 'p2p_live.py')
+
+# Everything a step or a ctest entry puts below the fixtures directory.
+# `clean` removes these and nothing else.
+KNOWN = ['corpus', 'kept', 'logs', 'modules', 'aot-cache', 'rust-artifacts', 'state-dump-target',
+         'admission-reference', 'vm-reference']
+
+# The databases of a node, by number (psibase::DbId).
+DATABASES = [0, 1, 2, 3, 4, 5, 64, 65]
+
+
+def run(argv, limit, env=None):
+    print('+ ' + ' '.join(argv), flush=True)
+    try:
+        status = subprocess.run(argv, timeout=limit, env=env).returncode
+    except subprocess.TimeoutExpired:
+        raise SystemExit('no result after %d s: %s' % (limit, argv[0]))
+    if status != 0:
+        raise SystemExit('exit status %d: %s' % (status, ' '.join(argv)))
+
+
+def need(path, what):
+    if not os.path.exists(path):
+        raise SystemExit('%s is missing: %s' % (what, path))
+
+
+def check_build(build):
+    need(os.path.join(build, 'psinode'), 'the C++ psinode (is --build the CMake build directory?)')
+    need(os.path.join(build, 'psitest'), 'the C++ psitest')
+    need(os.path.join(build, 'rust', 'release', 'psibase'), 'the psibase command line tool')
+    need(os.path.join(build, 'share', 'psibase', 'packages', 'index.json'), 'the package index')
+
+
+def check_tools(tools, names=('p2p-tap', 'ws-relay', 'snapshot-file', 'p2p-dump')):
+    for name in names:
+        need(os.path.join(tools, name),
+             'the tool %s (cargo build -p psinode-difftest --bins, and for the node tools -p psinode -p psinode-replay)' % name)
+
+
+def fresh(path):
+    """An empty directory at `path`: a step starts from nothing."""
+    if os.path.lexists(path):
+        shutil.rmtree(path)
+    os.makedirs(path)
+
+
+def scratch(prefix):
+    # Short: a unix socket's path is limited to about 100 bytes.
+    return tempfile.mkdtemp(prefix=prefix, dir='/tmp')
+
+
+def remove_scratch(path):
+    shutil.rmtree(path, ignore_errors=True)
+    if os.path.lexists(path):
+        print('could not remove %s' % path, flush=True)
+
+
+def capture(args, out, scenario, extra, work, keep=False):
+    argv = [sys.executable, CAPTURE, '--build', args.build, '--out', out, '--scenario', scenario,
+            '--work', work, '--tools', args.tools, '--state-dump', args.state_dump,
+            '--aot-cache', os.path.join(args.fixtures, 'aot-cache'), '--time-limit', '820'] + extra
+    if keep:
+        argv.append('--keep')
+    run(argv, 880)
+
+
+def copy_regular_files(source, target):
+    """`source` as `target`, regular files and directories only: a stopped
+    node leaves its socket behind, which is not part of its database."""
+    for root, dirs, files in os.walk(source):
+        to = os.path.join(target, os.path.relpath(root, source))
+        os.makedirs(to, exist_ok=True)
+        for name in files:
+            path = os.path.join(root, name)
+            if stat.S_ISREG(os.lstat(path).st_mode):
+                shutil.copy2(path, os.path.join(to, name))
+
+
+def step_corpus(args):
+    check_build(args.build)
+    check_tools(args.tools)
+    need(args.state_dump, 'state-dump.wasm')
+    out = os.path.join(args.fixtures, 'corpus')
+    fresh(out)
+    # One scenario at a time, as rust/node/psinode-difftest/NOTES.md runs them.
+    for scenario, extra in (('cluster', []), ('single', ['--follow-seconds', '170'])):
+        work = scratch('psinode-rs-ci-')
+        try:
+            capture(args, out, scenario, extra, work)
+        finally:
+            remove_scratch(work)
+    for name in ('single/a.snapshot', 'single/tap-a.p2pcap', 'cluster/a.snapshot', 'cluster/relay-g-e.p2pcap'):
+        need(os.path.join(out, name), 'a file of the capture')
+    print('PSINODE_DIFFTEST_CORPUS=%s' % out, flush=True)
+
+
+def step_kept(args):
+    check_build(args.build)
+    check_tools(args.tools)
+    need(args.state_dump, 'state-dump.wasm')
+    kept = os.path.join(args.fixtures, 'kept')
+    fresh(kept)
+    out = os.path.join(kept, 'out')
+    work = scratch('psinode-rs-ci-')
+    try:
+        capture(args, out, 'single', ['--follow-seconds', '20'], work, keep=True)
+        # The node directories, out of /tmp and without their sockets.
+        for node in ('a', '1'):
+            source = os.path.join(work, 'single', node)
+            need(os.path.join(source, 'state'), 'the store of the stopped C++ node %s' % node)
+            copy_regular_files(source, os.path.join(kept, 'work', 'single', node))
+    finally:
+        remove_scratch(work)
+    # Every database of both nodes as the C++ psitest reads it, one file
+    # each (one psitest run cannot hold them all; psitest needs absolute
+    # paths).
+    psitest = os.path.join(args.build, 'psitest')
+    env = dict(os.environ, PSIBASE_NATIVE_AOT_CACHE=os.path.join(args.fixtures, 'aot-cache'))
+    for node in ('a', '1'):
+        for db in DATABASES:
+            dump = os.path.join(out, 'single', '%s.db%d.statedump' % (node, db))
+            run([psitest, os.path.abspath(args.state_dump), os.path.join(kept, 'work', 'single', node), dump, str(db)],
+                100, env=env)
+            need(dump, 'a database dump')
+    need(os.path.join(out, 'single', 'traces.jsonl'), 'the traces of the capture')
+    print('PSINODE_STORAGE_CPP_CAPTURE=%s' % kept, flush=True)
+    print('PSINODE_REPLAY_CAPTURE=%s' % os.path.join(out, 'single'), flush=True)
+
+
+def step_logs(args):
+    check_build(args.build)
+    out = os.path.join(args.fixtures, 'logs')
+    fresh(out)
+    work = scratch('psinode-rs-ci-')
+    try:
+        run([sys.executable, LOG_CAPTURE, '--build', args.build, '--out', out, '--work', work,
+             '--aot-cache', os.path.join(args.fixtures, 'aot-cache'), '--time-limit', '560'], 600)
+    finally:
+        remove_scratch(work)
+    need(os.path.join(out, 'meta.json'), 'the description of the log capture')
+    print('PSINODE_LOG_CAPTURE=%s' % out, flush=True)
+
+
+def step_modules(args):
+    out = os.path.join(args.fixtures, 'modules')
+    fresh(out)
+    count = 0
+    for name in sorted(os.listdir(args.build)):
+        path = os.path.join(args.build, name)
+        if name.endswith('.wasm') and os.path.isfile(path):
+            shutil.copy2(path, os.path.join(out, name))
+            count += 1
+    if count == 0:
+        raise SystemExit('no *.wasm directly in %s (is --build the CMake build directory?)' % args.build)
+    print('%d modules; PSINODE_ADMISSION_MODULES=%s' % (count, out), flush=True)
+
+
+def passed(out):
+    """A live run that passed keeps nothing: its reports hold the state dumps
+    of every node (about 260 MB for `single`). One that failed keeps them,
+    for whoever reads the failure; the next run of the phase replaces them."""
+    shutil.rmtree(out)
+    print('passed; removed %s' % out, flush=True)
+
+
+def step_live(args):
+    check_build(args.build)
+    check_tools(args.tools, ('p2p-tap', 'ws-relay', 'snapshot-file', 'p2p-dump', 'psinode-replay'))
+    need(args.psinode_rs, 'psinode-rs')
+    # sync_live.py takes it from beside the node.
+    need(os.path.join(os.path.dirname(args.psinode_rs), 'psinode-rs-load-snapshot'), 'psinode-rs-load-snapshot')
+    need(args.state_dump, 'state-dump.wasm')
+    fresh(args.out)
+    work = scratch('psinode-rs-ci-')
+    try:
+        run([sys.executable, SYNC_LIVE, '--build', args.build, '--phase', args.phase,
+             '--psinode-rs', args.psinode_rs, '--tools', args.tools, '--state-dump', args.state_dump,
+             '--work', work, '--out', args.out, '--aot-cache', os.path.join(args.fixtures, 'aot-cache'),
+             '--time-limit', str(args.time_limit)] + args.rest, args.time_limit + 60)
+    finally:
+        remove_scratch(work)
+    passed(args.out)
+
+
+def step_p2p(args):
+    check_build(args.build)
+    check_tools(args.tools, ('ws-relay',))
+    fresh(args.out)
+    work = scratch('psinode-rs-ci-')
+    try:
+        run([sys.executable, P2P_LIVE, '--build', args.build, '--tools', args.tools, '--work', work,
+             '--aot-seed', os.path.join(args.fixtures, 'aot-cache'), '--report', os.path.join(args.out, 'report.txt'),
+             '--time-limit', str(args.time_limit)] + args.rest, args.time_limit + 1860)
+    finally:
+        # The logs of its nodes are in its scratch directory.
+        if os.path.isdir(os.path.join(work, 'out')):
+            copy_regular_files(os.path.join(work, 'out'), os.path.join(args.out, 'out'))
+        remove_scratch(work)
+    passed(args.out)
+
+
+def step_clean(args):
+    if not os.path.isdir(args.fixtures):
+        print('nothing to remove: %s' % args.fixtures, flush=True)
+        return
+    for name in KNOWN:
+        path = os.path.join(args.fixtures, name)
+        if os.path.lexists(path):
+            shutil.rmtree(path)
+            print('removed %s' % path, flush=True)
+    left = sorted(os.listdir(args.fixtures))
+    if left:
+        raise SystemExit('%s holds what no step made, left as it is: %s' % (args.fixtures, ', '.join(left)))
+    os.rmdir(args.fixtures)
+    print('removed %s' % args.fixtures, flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('step', choices=['corpus', 'kept', 'logs', 'modules', 'live', 'p2p', 'clean'])
+    parser.add_argument('--build', default=os.environ.get('PSINODE_CPP_BUILD'),
+                        help='the C++ build directory (default: $PSINODE_CPP_BUILD; there is no other default)')
+    parser.add_argument('--fixtures', required=True, help='where the generated inputs go (CMake: <build>/rust-node-fixtures)')
+    parser.add_argument('--tools', help='the directory of p2p-tap, ws-relay, snapshot-file, p2p-dump')
+    parser.add_argument('--state-dump', help='state-dump.wasm')
+    parser.add_argument('--psinode-rs', help='live: the Rust node')
+    parser.add_argument('--phase', help='live: the phase of sync_live.py')
+    parser.add_argument('--out', help='live, p2p: where the reports and logs go')
+    parser.add_argument('--time-limit', type=int, default=1400, help='live, p2p: seconds')
+    # live, p2p: options this script does not know go to the live script as
+    # they are.
+    args, args.rest = parser.parse_known_args()
+    if args.rest and args.step not in ('live', 'p2p'):
+        parser.error('unknown arguments: %s' % ' '.join(args.rest))
+    args.fixtures = os.path.abspath(args.fixtures)
+    if args.step == 'clean':
+        return step_clean(args)
+
+    def required(*names):
+        for name in names:
+            if not getattr(args, name):
+                parser.error('%s needs --%s' % (args.step, name.replace('_', '-')))
+    if not args.build:
+        parser.error('the C++ build directory is not named: pass --build <dir> or set PSINODE_CPP_BUILD')
+    args.build = os.path.abspath(args.build)
+    if args.step in ('corpus', 'kept'):
+        required('tools', 'state_dump')
+    if args.step == 'live':
+        required('tools', 'state_dump', 'psinode_rs', 'phase', 'out')
+        args.out = os.path.abspath(args.out)
+        args.psinode_rs = os.path.abspath(args.psinode_rs)
+    if args.step == 'p2p':
+        required('tools', 'out')
+        args.out = os.path.abspath(args.out)
+    if args.tools:
+        args.tools = os.path.abspath(args.tools)
+    if args.state_dump:
+        args.state_dump = os.path.abspath(args.state_dump)
+    os.makedirs(os.path.join(args.fixtures, 'aot-cache'), exist_ok=True)
+    {'corpus': step_corpus, 'kept': step_kept, 'logs': step_logs, 'modules': step_modules,
+     'live': step_live, 'p2p': step_p2p}[args.step](args)
+
+
+if __name__ == '__main__':
+    main()

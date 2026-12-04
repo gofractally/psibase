@@ -3771,6 +3771,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "clap",
+ "libc",
  "psibase",
  "psibase-rust-workspace-hack",
  "psio",

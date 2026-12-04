@@ -12,6 +12,8 @@ pub use crate::services::events::EventDb;
     Debug,
     Clone,
     Copy,
+    PartialEq,
+    Eq,
     psio::PsszPack,
     psio::PsszUnpack,
     psio::ToPsszSchema,
@@ -97,3 +99,41 @@ pub enum DbId {
 
 const BEGIN_INDEPENDENT: u32 = 64;
 
+
+impl DbId {
+    /// The number of databases a chain revision holds (C++
+    /// `numChainDatabases`): `Service` .. `PrevAuthServices`.
+    pub const NUM_CHAIN_DATABASES: u32 = 6;
+    /// The first database that is independent of any revision (C++
+    /// `beginIndependent`).
+    pub const BEGIN_INDEPENDENT: u32 = BEGIN_INDEPENDENT;
+    /// One past the last independent database that outlives the process
+    /// (C++ `endPersistent`).
+    pub const END_PERSISTENT: u32 = BEGIN_INDEPENDENT + 2;
+    /// One past the last independent database (C++ `endIndependent`);
+    /// `Temporary` has this number.
+    pub const END_INDEPENDENT: u32 = BEGIN_INDEPENDENT + 4;
+
+    /// The database with this number, if there is one.
+    pub fn from_u32(value: u32) -> Option<DbId> {
+        Some(match value {
+            0 => DbId::Service,
+            1 => DbId::WriteOnly,
+            2 => DbId::Native,
+            3 => DbId::BlockLog,
+            4 => DbId::BlockProof,
+            5 => DbId::PrevAuthServices,
+            64 => DbId::Subjective,
+            65 => DbId::NativeSubjective,
+            66 => DbId::Session,
+            67 => DbId::NativeSession,
+            68 => DbId::Temporary,
+            _ => return None,
+        })
+    }
+
+    /// Whether the database is part of a chain revision.
+    pub fn is_chain_database(self) -> bool {
+        (self as u32) < Self::NUM_CHAIN_DATABASES
+    }
+}

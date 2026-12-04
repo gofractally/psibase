@@ -1,0 +1,261 @@
+#pragma once
+
+// What the node's threads publish for the health sampler
+// (gofractally/psibase#2396; doc/node-files/health-ring.md, "Counters and
+// threads").
+//
+// The rule for every figure of the health record: the thread that produces
+// it writes it to a block of its own, aligned and padded to 128 bytes, that
+// no other thread writes, with a plain load and store on a relaxed atomic
+// (it is the only writer, so nothing is lost and no lock-prefixed
+// instruction runs). The sampler reads every block with relaxed loads once
+// a second, sums them, and takes "in this second" as the difference from
+// its previous sum. Nothing on the path of a block or of a request takes a
+// lock, allocates, or writes a cache line another thread writes for these
+// figures.
+//
+// A thread gets its block the first time it counts anything: that once it
+// takes the registry's mutex. When a thread ends its totals are folded into
+// the registry (under the same mutex, which only registration, the end of a
+// thread and the sampler ever take).
+//
+// The gauges that only the chain's thread knows (the head, the irreversible
+// block, peers) are in a block of their own that only that thread writes,
+// each stored only when it changed.
+//
+// The worst block of a second is not a total, so it cannot be a difference.
+// The sampler owns a line with a window number that it raises once a
+// second; a thread that applies a block reads it (a line it never writes,
+// changed once a second) and keeps "the worst and the largest block of
+// window w" in its own block. The sampler raises the number and then takes
+// what was kept for the window that just ended. A block whose figures are
+// being stored during that instant can be missed or counted for the next
+// second: the totals (blocks, transactions) are exact, the worst and the
+// largest are a sample.
+
+#include <psibase/HealthSample.hpp>
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <mutex>
+#include <vector>
+
+namespace psibase::health
+{
+   // One thread's block. Written by that thread only.
+   struct alignas(128) ThreadSlot
+   {
+      // Blocks this thread applied (validated or produced) and their
+      // transactions
+      std::atomic<std::uint64_t> blocksApplied{0};
+      std::atomic<std::uint64_t> transactionsApplied{0};
+      // The window the next three belong to
+      std::atomic<std::uint64_t> window{0};
+      std::atomic<std::uint32_t> worstUs{0};
+      std::atomic<std::uint32_t> worstNumber{0};
+      std::atomic<std::uint32_t> largestBytes{0};
+      // Requests this thread made the reply of, and their handling time
+      std::atomic<std::uint64_t> requests{0};
+      std::atomic<std::uint64_t> requestTimeUs{0};
+      // Connections and WebSockets this thread saw begin and end. One may
+      // begin on one thread and end on another: only the sums mean
+      // anything.
+      std::atomic<std::uint64_t> connectionsOpened{0};
+      std::atomic<std::uint64_t> connectionsClosed{0};
+      std::atomic<std::uint64_t> websocketsOpened{0};
+      std::atomic<std::uint64_t> websocketsClosed{0};
+
+      // total += n, by the only writer: a load and a store, no lock prefix
+      static void add(std::atomic<std::uint64_t>& total, std::uint64_t n)
+      {
+         total.store(total.load(std::memory_order_relaxed) + n, std::memory_order_relaxed);
+      }
+   };
+   static_assert(sizeof(ThreadSlot) == 128, "a thread's figures fit one block");
+   static_assert(alignof(ThreadSlot) == 128);
+
+   // The chain thread's gauges. Written by the chain's thread only.
+   struct alignas(128) ChainGauges
+   {
+      // 1 once the chain has a head block
+      std::atomic<std::uint32_t> hasChain{0};
+      std::atomic<std::uint32_t> headBlock{0};
+      std::atomic<std::uint32_t> headBlockTime{0};
+      std::atomic<std::uint32_t> irreversibleBlock{0};
+      std::atomic<std::uint32_t> peers{0};
+
+      // to = value unless it is that already: a gauge that does not change
+      // leaves its line clean
+      static void set(std::atomic<std::uint32_t>& to, std::uint32_t value)
+      {
+         if (to.load(std::memory_order_relaxed) != value)
+            to.store(value, std::memory_order_relaxed);
+      }
+   };
+
+   // The sampler's line: the window number. Written by the sampler only.
+   struct alignas(128) SamplerLine
+   {
+      std::atomic<std::uint64_t> window{0};
+   };
+
+   // What the sampler reads of the counters
+   struct CounterTotals
+   {
+      NodeTotals node;
+      HttpTotals http;
+   };
+
+   class Counters
+   {
+     public:
+      Counters()                           = default;
+      Counters(const Counters&)            = delete;
+      Counters& operator=(const Counters&) = delete;
+      ~Counters();
+
+      // The process's counters. A process runs one node. Never destroyed.
+      static Counters& global();
+
+      // A block for the calling thread, registered. Takes the mutex.
+      ThreadSlot* attach();
+      // The thread ends: its totals are kept, its block is freed. Takes the
+      // mutex.
+      void detach(ThreadSlot* slot);
+
+      // A block was applied (validated or produced) by the thread that owns
+      // `slot`: it took `micros`, is `bytes` long as stored and has
+      // `transactions` transactions. No lock, no allocation, no write to a
+      // line another thread writes.
+      void blockApplied(ThreadSlot&   slot,
+                        std::uint32_t number,
+                        std::uint64_t micros,
+                        std::uint64_t bytes,
+                        std::uint64_t transactions)
+      {
+         ThreadSlot::add(slot.blocksApplied, 1);
+         ThreadSlot::add(slot.transactionsApplied, transactions);
+         auto us     = static_cast<std::uint32_t>(micros > 0xffffffffu ? 0xffffffffu : micros);
+         auto size   = static_cast<std::uint32_t>(bytes > 0xffffffffu ? 0xffffffffu : bytes);
+         auto window = sampler_.window.load(std::memory_order_relaxed);
+         auto relax  = std::memory_order_relaxed;
+         if (slot.window.load(relax) != window)
+         {
+            // the first block of a new window
+            slot.worstUs.store(us, relax);
+            slot.worstNumber.store(number, relax);
+            slot.largestBytes.store(size, relax);
+            slot.window.store(window, relax);
+         }
+         else
+         {
+            if (us > slot.worstUs.load(relax) || slot.worstNumber.load(relax) == 0)
+            {
+               slot.worstUs.store(us, relax);
+               slot.worstNumber.store(number, relax);
+            }
+            if (size > slot.largestBytes.load(relax))
+               slot.largestBytes.store(size, relax);
+         }
+      }
+
+      // The head as the chain's thread sees it. `headBlockTime`: unix
+      // seconds. Chain thread only.
+      void setHead(bool          hasChain,
+                   std::uint32_t headBlock,
+                   std::uint32_t headBlockTime,
+                   std::uint32_t irreversibleBlock)
+      {
+         ChainGauges::set(chain_.hasChain, hasChain);
+         ChainGauges::set(chain_.headBlock, headBlock);
+         ChainGauges::set(chain_.headBlockTime, headBlockTime);
+         ChainGauges::set(chain_.irreversibleBlock, irreversibleBlock);
+      }
+      // The irreversible block alone. Chain thread only.
+      void setIrreversible(std::uint32_t irreversibleBlock)
+      {
+         ChainGauges::set(chain_.irreversibleBlock, irreversibleBlock);
+      }
+      // Connected peers. Chain thread only.
+      void setPeers(std::size_t peers)
+      {
+         ChainGauges::set(chain_.peers,
+                          static_cast<std::uint32_t>(peers > 0xffffffffu ? 0xffffffffu : peers));
+      }
+
+      // The sampler's read: ends the window and takes its worst and largest
+      // block; sums every thread's block. One caller (the sampler thread),
+      // once a second. Takes the registry's mutex, which no counting path
+      // takes.
+      CounterTotals sample();
+
+      // How many threads have a block now (for tests)
+      std::size_t threads() const;
+      // Where a thread's block, the chain's gauges and the sampler's line
+      // lie (for the test that they share no cache line)
+      const ChainGauges* chainAddress() const { return &chain_; }
+      const SamplerLine* samplerAddress() const { return &sampler_; }
+
+     private:
+      ChainGauges chain_;
+      SamplerLine sampler_;
+      mutable std::mutex       mutex_;
+      std::vector<ThreadSlot*> slots_;
+      // The totals of threads that have ended
+      struct Retired
+      {
+         std::uint64_t blocksApplied       = 0;
+         std::uint64_t transactionsApplied = 0;
+         std::uint64_t requests            = 0;
+         std::uint64_t requestTimeUs       = 0;
+         std::uint64_t connectionsOpened   = 0;
+         std::uint64_t connectionsClosed   = 0;
+         std::uint64_t websocketsOpened    = 0;
+         std::uint64_t websocketsClosed    = 0;
+      } retired_;
+   };
+
+   // The calling thread's block of the process's counters. The first call
+   // on a thread registers it (the registry's mutex, once per thread);
+   // every later call is a thread-local load.
+   ThreadSlot& threadSlot();
+
+   // ---- what the node's paths call ----
+
+   // The calling thread applied (validated or produced) a block
+   inline void blockApplied(std::uint32_t number,
+                            std::uint64_t micros,
+                            std::uint64_t bytes,
+                            std::uint64_t transactions)
+   {
+      Counters::global().blockApplied(threadSlot(), number, micros, bytes, transactions);
+   }
+   // The calling thread made the reply of a request that took `micros`
+   // from being read whole
+   inline void requestAnswered(std::uint64_t micros)
+   {
+      auto& slot = threadSlot();
+      ThreadSlot::add(slot.requests, 1);
+      ThreadSlot::add(slot.requestTimeUs, micros);
+   }
+   // An accepted connection begins or ends (a WebSocket that came from
+   // one counts as one for as long as it lives)
+   inline void connectionOpened()
+   {
+      ThreadSlot::add(threadSlot().connectionsOpened, 1);
+   }
+   inline void connectionClosed()
+   {
+      ThreadSlot::add(threadSlot().connectionsClosed, 1);
+   }
+   // A WebSocket of the node's socket set begins or ends
+   inline void websocketOpened()
+   {
+      ThreadSlot::add(threadSlot().websocketsOpened, 1);
+   }
+   inline void websocketClosed()
+   {
+      ThreadSlot::add(threadSlot().websocketsClosed, 1);
+   }
+}  // namespace psibase::health

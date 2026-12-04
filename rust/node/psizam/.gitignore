@@ -1,0 +1,6 @@
+target/
+cpp-reference/admission/build/
+cpp-reference/admission/build-sanitize/
+cpp-reference/engine/build/
+# The repository ignores *.wat; the corpus is source.
+!tests/corpus/*.wat

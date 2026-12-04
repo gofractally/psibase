@@ -121,6 +121,25 @@ struct Args {
     #[clap(long, default_value = "/common/tapos/head")]
     path: String,
 
+    /// push: push for this many seconds instead of --count requests, without
+    /// a pause: --signers threads prepare transactions into a queue of
+    /// --queue while the connections push (see `sustained`). 0: off
+    #[clap(long, default_value_t = 0.0)]
+    duration: f64,
+
+    /// push --duration: threads that build and sign transactions
+    #[clap(long, default_value_t = 4)]
+    signers: usize,
+
+    /// push --duration: prepared transactions that may wait to be sent
+    #[clap(long, default_value_t = 4096)]
+    queue: usize,
+
+    /// push --duration: transfer in a ring, each --from account to the next
+    /// one, instead of all to --to
+    #[clap(long)]
+    ring: bool,
+
     /// A label copied into the output
     #[clap(long, default_value = "")]
     label: String,
@@ -337,6 +356,199 @@ async fn run_batch_per_connection(
     stats
 }
 
+// What `sustained` measured besides the replies
+#[derive(Default)]
+struct Sustained {
+    // Transactions the signers finished, and how many of them were sent
+    prepared: usize,
+    sent: usize,
+    // The time connections spent waiting for a prepared transaction, summed
+    // over the connections: 0 when the signers kept up, connections x
+    // duration when the client was the limit
+    queue_wait: Duration,
+    // Accepted replies in each second of the run
+    per_second: Vec<usize>,
+}
+
+// Pushes for `duration` without a pause. Signer threads build and sign
+// transactions (tapos and expiration of the last second) into a bounded
+// queue; every connection takes the next one, sends it and waits for the
+// reply. So the load offered is `connections` transactions in flight at all
+// times, as long as the queue is not empty; `queue_wait` says whether it was.
+async fn sustained(
+    args: &Args,
+    client: &reqwest::Client,
+    push_url: url::Url,
+    tapos_url: url::Url,
+    run_id: u32,
+) -> Result<(Stats, Sustained), anyhow::Error> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let get_tapos = |client: reqwest::Client, url: url::Url| async move {
+        let tapos: TaposRefBlock = client
+            .get(url)
+            .send()
+            .await
+            .context("Failed to get tapos")?
+            .error_for_status()?
+            .json()
+            .await
+            .context("Failed to read tapos")?;
+        Ok::<_, anyhow::Error>(tapos)
+    };
+    let expire_seconds = args.expire_seconds;
+    let expiration = move || {
+        psibase::TimePointSec::from_chrono_floor(
+            chrono::Utc::now() + chrono::Duration::seconds(expire_seconds),
+        )
+        .expect("expiration")
+    };
+    let first = get_tapos(client.clone(), tapos_url.clone()).await?;
+    // (refBlockSuffix, refBlockIndex, expiration), replaced every second
+    let head = Arc::new(std::sync::RwLock::new((
+        first.refBlockSuffix,
+        first.refBlockIndex,
+        expiration(),
+    )));
+    let stop = Arc::new(AtomicBool::new(false));
+    let sequence = Arc::new(AtomicUsize::new(0));
+    let (sender, receiver) = tokio::sync::mpsc::channel::<Vec<u8>>(args.queue.max(1));
+    let receiver = Arc::new(tokio::sync::Mutex::new(receiver));
+
+    let mut signer_threads = Vec::new();
+    for _ in 0..args.signers.max(1) {
+        let (head, stop, sequence, sender) =
+            (head.clone(), stop.clone(), sequence.clone(), sender.clone());
+        let (from, to, ring, token_id, keys) = (
+            args.from.clone(),
+            args.to,
+            args.ring,
+            args.token_id,
+            args.sign.clone(),
+        );
+        signer_threads.push(std::thread::spawn(move || -> Result<(), anyhow::Error> {
+            while !stop.load(Ordering::Relaxed) {
+                let n = sequence.fetch_add(1, Ordering::Relaxed);
+                let sender_account = from[n % from.len()];
+                let receiver_account = if ring { from[(n + 1) % from.len()] } else { to };
+                let memo = format!("load {:08x} {}", run_id, n);
+                let action = Tokens::pack_from(sender_account).credit(
+                    token_id,
+                    receiver_account,
+                    Quantity::from(1u64),
+                    memo.try_into()?,
+                );
+                let (suffix, index, expiration) = *head.read().unwrap();
+                let trx = psibase::Transaction {
+                    tapos: psibase::Tapos {
+                        expiration,
+                        refBlockSuffix: suffix,
+                        flags: 0,
+                        refBlockIndex: index,
+                    },
+                    actions: vec![action],
+                    claims: vec![],
+                };
+                let packed = psio::to_pssz(&psibase::sign_transaction(trx, &keys)?);
+                if sender.blocking_send(packed).is_err() {
+                    break;
+                }
+            }
+            Ok(())
+        }));
+    }
+    drop(sender);
+
+    let refresher = {
+        let (head, stop, client, url) = (head.clone(), stop.clone(), client.clone(), tapos_url);
+        tokio::spawn(async move {
+            while !stop.load(Ordering::Relaxed) {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if let Ok(tapos) = get_tapos(client.clone(), url.clone()).await {
+                    *head.write().unwrap() =
+                        (tapos.refBlockSuffix, tapos.refBlockIndex, expiration());
+                }
+            }
+        })
+    };
+
+    // Let the queue fill before the clock starts
+    let fill = Instant::now();
+    while sequence.load(Ordering::Relaxed) < args.queue.max(1)
+        && fill.elapsed() < Duration::from_secs(30)
+    {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let start = Instant::now();
+    let length = Duration::from_secs_f64(args.duration);
+    let mut tasks = Vec::with_capacity(args.connections);
+    for _ in 0..args.connections {
+        let (client, url, receiver) = (client.clone(), push_url.clone(), receiver.clone());
+        tasks.push(tokio::spawn(async move {
+            let mut stats = Stats::default();
+            let mut more = Sustained::default();
+            while start.elapsed() < length {
+                let waiting = Instant::now();
+                let packed = match receiver.lock().await.recv().await {
+                    Some(packed) => packed,
+                    None => break,
+                };
+                more.queue_wait += waiting.elapsed();
+                more.sent += 1;
+                let request = client
+                    .post(url.clone())
+                    .header("Content-Type", "application/octet-stream")
+                    .header("Accept", "application/json")
+                    .body(packed);
+                let sent = Instant::now();
+                match one_request(request, true).await {
+                    Ok(()) => {
+                        stats.accepted += 1;
+                        stats.latencies.push(sent.elapsed());
+                        let second = start.elapsed().as_secs() as usize;
+                        if more.per_second.len() <= second {
+                            more.per_second.resize(second + 1, 0);
+                        }
+                        more.per_second[second] += 1;
+                    }
+                    Err(kind) => *stats.failures.entry(kind).or_default() += 1,
+                }
+            }
+            (stats, more)
+        }));
+    }
+    let mut stats = Stats::default();
+    let mut more = Sustained::default();
+    for task in tasks {
+        match task.await {
+            Ok((part, part_more)) => {
+                stats.merge(part);
+                more.sent += part_more.sent;
+                more.queue_wait += part_more.queue_wait;
+                if more.per_second.len() < part_more.per_second.len() {
+                    more.per_second.resize(part_more.per_second.len(), 0);
+                }
+                for (i, n) in part_more.per_second.iter().enumerate() {
+                    more.per_second[i] += n;
+                }
+            }
+            Err(_) => *stats.failures.entry("task failed".to_string()).or_default() += 1,
+        }
+    }
+    stats.busy = start.elapsed();
+    stop.store(true, Ordering::Relaxed);
+    // Signers blocked on a full queue end when it is closed
+    receiver.lock().await.close();
+    for thread in signer_threads {
+        thread
+            .join()
+            .map_err(|_| anyhow!("a signer thread panicked"))??;
+    }
+    refresher.abort();
+    more.prepared = sequence.load(Ordering::Relaxed);
+    Ok((stats, more))
+}
+
 fn percentile(sorted: &[Duration], p: f64) -> f64 {
     if sorted.is_empty() {
         return 0.0;
@@ -371,6 +583,7 @@ async fn main() -> Result<(), anyhow::Error> {
     let mut total = Stats::default();
     let mut prepare = Duration::ZERO;
     let mut pushing = Duration::ZERO;
+    let mut sustained_result: Option<Sustained> = None;
 
     match args.mode {
         Mode::Get => {
@@ -401,6 +614,14 @@ async fn main() -> Result<(), anyhow::Error> {
             )?;
             let tapos_url = service_url(&args.api, "transact", "/common/tapos/head")?;
             let mut sequence = 0usize;
+            if args.duration > 0.0 {
+                let (stats, more) =
+                    sustained(&args, &client, push_url.clone(), tapos_url.clone(), run_id).await?;
+                pushing = stats.busy;
+                total.merge(stats);
+                sustained_result = Some(more);
+                sequence = args.count;
+            }
             while sequence < args.count {
                 // Prepare a batch: nothing is sent while it is signed
                 let started = Instant::now();
@@ -463,7 +684,7 @@ async fn main() -> Result<(), anyhow::Error> {
     total.latencies.sort();
     let seconds = pushing.as_secs_f64();
     let failed: usize = total.failures.values().sum();
-    let result = serde_json::json!({
+    let mut result = serde_json::json!({
         "label": args.label,
         "mode": match args.mode { Mode::Push => "push", Mode::Get => "get" },
         "requests": args.count,
@@ -486,6 +707,22 @@ async fn main() -> Result<(), anyhow::Error> {
             "max": percentile(&total.latencies, 1.0),
         },
     });
+    if let Some(more) = sustained_result {
+        result["requests"] = more.sent.into();
+        result["sustained"] = serde_json::json!({
+            "signers": args.signers,
+            "queue": args.queue,
+            "ring": args.ring,
+            "prepared": more.prepared,
+            "sent": more.sent,
+            "queue_wait_seconds": more.queue_wait.as_secs_f64(),
+            // 0: the connections never waited for the signers; 1: they
+            // always did, and the client was the limit
+            "queue_wait_fraction": more.queue_wait.as_secs_f64()
+                / (args.connections as f64 * seconds.max(1e-9)),
+            "accepted_per_second_series": more.per_second,
+        });
+    }
     println!("{}", result);
     Ok(())
 }

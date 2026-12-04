@@ -379,7 +379,9 @@ bool psibase::IPAddressPrefix::contains(const IPV4Address& addr) const
       if (prefixBits != 0)
       {
          auto mask = 0xff00 >> prefixBits;
-         if ((addr.bytes[prefixBytes] & mask) != v4->bytes[prefixBytes])
+         // Both are masked: a prefix may be written with any address
+         // inside it (10.1.2.3/12 is 10.0.0.0/12).
+         if ((addr.bytes[prefixBytes] & mask) != (v4->bytes[prefixBytes] & mask))
             return false;
       }
       return true;
@@ -400,7 +402,7 @@ bool psibase::IPAddressPrefix::contains(const IPV6Address& addr) const
       if (prefixBits != 0)
       {
          auto mask = 0xff00 >> prefixBits;
-         if ((addr.bytes[prefixBytes] & mask) != v6->bytes[prefixBytes])
+         if ((addr.bytes[prefixBytes] & mask) != (v6->bytes[prefixBytes] & mask))
             return false;
       }
       if (v6->zone != 0 && v6->zone != addr.zone)

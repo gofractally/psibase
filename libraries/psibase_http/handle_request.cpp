@@ -1,5 +1,6 @@
 #include "http_session_base.hpp"
 #include "websocket.hpp"
+#include "websocket_health_session.hpp"
 #include "websocket_log_session.hpp"
 
 #include <boost/asio/dispatch.hpp>
@@ -9,6 +10,8 @@
 #include <fstream>
 #include <psibase/BlockContext.hpp>
 #include <psibase/FileStore.hpp>
+#include <psibase/HealthSampler.hpp>
+#include <rapidjson/document.h>
 #include <sys/stat.h>
 #include <psibase/UsageMeter.hpp>
 #include <psibase/HttpHeaders.hpp>
@@ -845,6 +848,8 @@ namespace psibase::http
 
          session->pause_read = false;
 
+         constexpr std::string_view healthPrefix = "/native/admin/health/";
+
          // Used for requests that are not subject to CORS such as websockets
          auto forbidCrossOrigin = [this, &req_host, &send, &builder]()
          {
@@ -937,6 +942,112 @@ namespace psibase::http
                     server.register_connection(session);
                     websocket_log_session<stream_type>::run(std::shared_ptr{session});
                  });
+         }
+         else if (req_target.starts_with(healthPrefix) && server.http_config->health)
+         {
+            // Database health (gofractally/psibase#2396;
+            // doc/node-files/health-ring.md). Admin requests like every
+            // /native/admin target: the admin service has let them through.
+            auto&            health = server.http_config->health;
+            std::string_view rest{req_target.data() + healthPrefix.size(),
+                                  req_target.size() - healthPrefix.size()};
+            auto             mark  = rest.find('?');
+            auto             name  = rest.substr(0, mark);
+            auto             query = mark == std::string_view::npos ? std::string_view{}
+                                                                    : rest.substr(mark + 1);
+            if (name == "stream")
+            {
+               if (req.method() != bhttp::verb::get)
+                  return send(builder.methodNotAllowed(req.target(), req.method_string(), "GET"));
+               if (!websocket::is_upgrade(req))
+                  return send(
+                      builder.error(bhttp::status::bad_request,
+                                    "The health stream is a WebSocket: an upgrade is required"));
+               if (forbidCrossOrigin())
+                  return;
+               send.pause_read = true;
+               send(websocket_upgrade{}, std::move(req),
+                    [&server, health](auto&& stream)
+                    {
+                       using stream_type = std::decay_t<decltype(stream)>;
+                       auto session = std::make_shared<websocket_health_session<stream_type>>(
+                           std::move(stream));
+                       server.register_connection(session);
+                       // The sampler thread sends it the backfill and what
+                       // follows; nothing of the stream runs on this
+                       // thread after this.
+                       websocket_health_session<stream_type>::run(std::move(session), *health);
+                    });
+            }
+            else if (name == "range")
+            {
+               if (req.method() != bhttp::verb::get)
+                  return send(builder.methodNotAllowed(req.target(), req.method_string(), "GET"));
+               psibase::health::RangePlan plan;
+               if (auto why = psibase::health::parseRangeQuery(query, health->capacity(), plan);
+                   !why.empty())
+                  return send(builder.error(bhttp::status::bad_request, why));
+               // Read from the ring with positioned reads on this thread:
+               // no lock, and neither the chain nor the sampler waits.
+               try
+               {
+                  send(builder.ok(health->range(plan), "application/octet-stream"));
+               }
+               catch (std::exception& e)
+               {
+                  send(builder.error(bhttp::status::internal_server_error, e.what()));
+               }
+            }
+            else if (name == "recorder")
+            {
+               auto body = [](bool enabled)
+               {
+                  return to_vector(enabled ? std::string_view{"{\"enabled\":true}"}
+                                           : std::string_view{"{\"enabled\":false}"});
+               };
+               if (req.method() == bhttp::verb::get)
+               {
+                  send(builder.ok(body(health->enabled()), "application/json"));
+               }
+               else if (req.method() == bhttp::verb::put)
+               {
+                  if (req[bhttp::field::content_type] != "application/json")
+                     return send(builder.error(bhttp::status::unsupported_media_type,
+                                               "Content-Type must be application/json\n"));
+                  // A JSON object with the one member `enabled`, a boolean
+                  std::optional<bool> wanted;
+                  rapidjson::Document doc;
+                  doc.Parse<rapidjson::kParseValidateEncodingFlag>(req.body().data(),
+                                                                   req.body().size());
+                  if (!doc.HasParseError() && doc.IsObject() && doc.MemberCount() != 0)
+                  {
+                     // (a member given twice is one member: the last value)
+                     bool only = true;
+                     for (const auto& member : doc.GetObject())
+                        only = only && std::string_view{member.name.GetString(),
+                                                        member.name.GetStringLength()} == "enabled";
+                     const auto& last = (doc.MemberEnd() - 1)->value;
+                     if (only && last.IsBool())
+                        wanted = last.GetBool();
+                  }
+                  if (!wanted)
+                     return send(builder.error(
+                         bhttp::status::bad_request,
+                         "The body must be {\"enabled\":true} or {\"enabled\":false}"));
+                  // The sampler thread writes the byte of the file's
+                  // header and starts or stops.
+                  health->setEnabled(*wanted);
+                  send(builder.ok(body(*wanted), "application/json"));
+               }
+               else
+               {
+                  send(builder.methodNotAllowed(req.target(), req.method_string(), "GET, PUT"));
+               }
+            }
+            else
+            {
+               send(builder.notFound(req.target()));
+            }
          }
          else if (req_target == "/native/admin/keys")
          {

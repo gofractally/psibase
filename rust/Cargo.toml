@@ -28,6 +28,9 @@ members = [
     "test_subjective",
 ]
 
+# The Rust node is a workspace of its own, with its own lock file.
+exclude = ["node"]
+
 default-members = [
     "burst-transfer",
     "cargo-psibase",

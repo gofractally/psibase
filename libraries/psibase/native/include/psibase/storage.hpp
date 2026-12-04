@@ -2,6 +2,7 @@
 
 // Native storage boundary. Payloads remain opaque legacy bytes in this stage.
 // Engine types, allocator pointers and sessions never escape this interface.
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -58,6 +59,46 @@ namespace psibase::storage
       // False: the filesystem does not reserve blocks, so a full disk can
       // still end the process instead of refusing a write.
       bool blocks_reserved = true;
+   };
+   // The store's health figures for the node's health sampler
+   // (gofractally/psibase#2396): the engine's passive snapshot, field for
+   // field (sal/health.hpp says what each is). Gauges as they are; the
+   // totals count since the store was opened and the caller takes
+   // differences.
+   struct health_info
+   {
+      std::uint64_t store_bytes                = 0;
+      std::uint64_t limit_bytes                = 0;
+      std::uint8_t  limit_kind                 = 0;    // 0 none, 1 configured size, 2 disk space
+      bool          cannot_grow                = false;
+      bool          compactor_running          = false;
+      std::uint8_t  prior_shutdown             = 255;  // 0 clean, 1 process stopped, 2 system stopped, 255 unknown
+      std::uint32_t segment_count              = 0;
+      std::uint32_t segments_free              = 0;
+      std::uint32_t segments_active            = 0;
+      std::uint32_t segments_read_only         = 0;
+      std::uint32_t segments_pending           = 0;
+      std::uint32_t segments_queued            = 0;
+      std::uint32_t segments_pinned            = 0;
+      std::uint32_t segments_compactable       = 0;
+      std::uint64_t reclaimable_bytes          = 0;
+      std::uint32_t oldest_reader_lag          = 0;
+      std::uint32_t sessions                   = 0;
+      std::uint32_t recycled_queue_depth       = 0;
+      std::uint32_t control_block_zones        = 0;
+      std::uint64_t compactor_heartbeat_age_ms = 0;
+      std::uint64_t bytes_written              = 0;
+      std::uint64_t mlock_failures             = 0;
+      std::uint64_t cache_difficulty           = 0;
+      // Operations by kind, in the order of the store's session_ops.bin
+      std::array<std::uint64_t, 25> operations{};
+   };
+   // One segment of the segment map: its meta as the store keeps it
+   struct health_segment
+   {
+      std::uint64_t vage  = 0;  // age stamp, milliseconds of the store's clock (steady_clock)
+      std::uint32_t freed = 0;  // bytes freed in the segment
+      std::uint32_t flags = 0;  // 1 read-only, 2 pinned, 4 active, 8 pending, 16 free, 32 queued
    };
    enum class open_mode
    {
@@ -281,6 +322,15 @@ namespace psibase::storage
       std::shared_ptr<read_session>  start_read_session();
       std::optional<bool>   is_slow() const;  // unknown: generic API has no pressure signal
       usage_info            usage() const;
+      // The store's health figures (health_info), read passively: atomics of
+      // the engine and of its mapped files. No lock a writer takes, no
+      // allocation, no segment read, nothing asked of the filesystem. Any
+      // thread, at any time while this object lives.
+      health_info health() const noexcept;
+      // The meta of the first `capacity` segments, in the order of the file,
+      // into `out`. Returns how many were written. Takes no lock either; it
+      // allocates a buffer of `capacity` entries for the call.
+      std::uint32_t health_segments(health_segment* out, std::uint32_t capacity) const;
       // Called, on the thread that made the write, each time a write is
       // refused for lack of room. Set once, before the database is shared.
       void on_full(std::function<void(const full_info&)>);

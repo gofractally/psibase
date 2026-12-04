@@ -1,0 +1,988 @@
+//! Block production (plan T23): the producing half of C++
+//! `libraries/net/include/psibase/blocknet.hpp` and what a producer needs
+//! around it.
+//!
+//! | here | C++ |
+//! |---|---|
+//! | [`Node::start_leader`], [`Node::on_block_timer`] | `blocknet::start_leader` and the callback of `_block_timer` (`blocknet.hpp:739-804`) |
+//! | [`Node::stop_leader`], [`Node::drop_deferred_transactions`], [`Node::retry_deferred_transactions`] | `:808-849` |
+//! | [`Node::push_boot`] | `:851-929` |
+//! | [`Node::process_transactions`], [`Node::schedule_process_transactions`] | `:933-988` |
+//! | [`Node::async_shutdown`] | `:991-999` |
+//! | [`Node::set_producer_id`], [`Node::for_each_key`], [`Node::for_each_key_of`] | `:648-702` |
+//! | [`Node::sign_message`] | `message_serializer.hpp:27-34` (`sign_message`) |
+//! | [`Node::multicast_producers`], [`Node::multicast_producers_after_block`], [`Node::sendto_after_block`] | `shortest_path_routing.hpp:232-262` |
+//! | [`Node::publish_state_signatures`] | the commit callback of `blocknet::load_producers` (`:603-617`) |
+//! | [`Node::recv_wasm_producer`], [`ProducerMulticastSocket`] | `:256-280`, `:1388-1399`, `ForkDb::recvMessage` |
+//! | [`Node::next_deadline`], [`Node::on_deadline`] | the timers: `_block_timer`, `cft::_election_timer`, the BFT timers |
+//! | [`NodeProver`] | the `std::shared_ptr<CompoundProver>` the C++ node gives its `ForkDb` |
+//!
+//! # Timers
+//!
+//! The C++ gives each timer to the io context. Here every timer is a
+//! deadline in the node's state; the loop (`run.rs`) sleeps until
+//! [`Node::next_deadline`] and calls [`Node::on_deadline`], which runs what
+//! is due. The block timer is on the system clock (a block's time is wall
+//! time); the others are on the monotonic clock.
+//!
+//! # The transaction loop
+//!
+//! C++ `process_transactions` posts itself to the io context after every
+//! transaction, so that other work (a peer's message, an HTTP request, the
+//! block timer) goes between two transactions. Here the loop calls
+//! [`Node::process_transactions`] once per pass while
+//! [`Node::transaction_loop_running`] says so, after everything else that is
+//! ready.
+
+use crate::blocknet::ProducerState;
+use crate::node::{other, Node};
+use psibase::{AccountNumber, Checksum256, Claim, SignedTransaction, TransactionTrace};
+use psinode_native::fork_db::{BlockHeaderState, ForkError, ForkResult};
+use psinode_net::{
+    Message, NeedsSignature, PeerId, RoutingEnvelope, SignedMessage, StateChecksumMessage,
+    WasmProducerMessage,
+};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeSet, VecDeque};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// The node's keys as the execution layer's `Prover`
+/// (`psinode_native::prover::Prover`): `psinode-prover`'s provers answer
+/// with an empty proof when they do not hold the key, and the fork
+/// database's `CheckedProver` turns that into "No key found for ...".
+pub struct NodeProver(pub Arc<psinode_prover::CompoundProver>);
+
+impl psinode_native::prover::Prover for NodeProver {
+    fn prove(&self, data: &[u8], claim: &Claim) -> psinode_native::Result<Vec<u8>> {
+        use psinode_prover::Prover;
+        self.0
+            .prove(data, claim)
+            .map_err(|e| psinode_native::Error::msg(e.to_string()))
+    }
+}
+
+/// What the services queued for the producers through socket 0
+/// (`SocketRow::producer_multicast`), until the node sends it.
+pub type ProducerOutbox = Rc<RefCell<VecDeque<Vec<u8>>>>;
+
+/// C++ `blocknet::ProducerMulticastSocket`: a `socketSend` on it becomes a
+/// signed `WasmProducerMessage` to every producer. The C++ posts the send to
+/// the chain thread; here the data waits in the outbox for the loop's next
+/// pass ([`Node::flush_production`]).
+pub struct ProducerMulticastSocket {
+    base: psinode_native::socket::SocketBase,
+    outbox: ProducerOutbox,
+}
+
+impl psinode_native::socket::Socket for ProducerMulticastSocket {
+    fn base(&self) -> &psinode_native::socket::SocketBase {
+        &self.base
+    }
+    fn send(
+        self: Rc<Self>,
+        _writer: &psinode_native::db::Writer,
+        data: &[u8],
+        _flags: u32,
+    ) -> psinode_native::Result<()> {
+        self.outbox.borrow_mut().push_back(data.to_vec());
+        Ok(())
+    }
+    fn info(&self) -> psibase::SocketInfo {
+        psibase::SocketInfo::ProducerMulticastSocketInfo(psibase::ProducerMulticastSocketInfo {})
+    }
+}
+
+/// The producer's part of the node's state (C++ members of `blocknet`).
+pub struct ProductionState {
+    /// C++ `_block_timer`: when the block being built is finished. `None`:
+    /// not waiting (C++ `_leader_cancel` tells a cancelled wait from a live
+    /// one; here a cancelled wait is simply gone).
+    pub block_timer: Option<SystemTime>,
+    /// C++ `_block_interval`.
+    pub block_interval: Duration,
+    /// C++ `_trx_loop_running`.
+    pub trx_loop_running: bool,
+    /// A transaction taken from the queue that did not fit in the block
+    /// that was open (ConfigRow::maxBlockSize). It goes first in the next
+    /// block this node produces.
+    pub held_transaction: Option<SignedTransaction>,
+    /// C++ `_deferred_transactions`, `_retry_transactions`, `_deferred_ids`:
+    /// transactions that needed service code this node had not compiled.
+    /// This node compiles where it runs, so `ForkDb::push_transaction`
+    /// never defers and these stay empty; the code that drains them is the
+    /// C++ code.
+    pub deferred_transactions: Vec<SignedTransaction>,
+    pub retry_transactions: VecDeque<SignedTransaction>,
+    pub deferred_ids: BTreeSet<Checksum256>,
+    /// Set by the database's `nextTransaction` callback (C++
+    /// `onChangeNextTransaction`, which posts `schedule_process_transactions`).
+    /// Usage metering: who the peer message being handled is charged to,
+    /// the owner of the connection it arrived on (C++
+    /// `network().connectionUsage(origin)`). Set by the services' peer
+    /// manager around `Node::recv`; `None` for the node's own link.
+    pub recv_usage: Option<psinode_native::usage_meter::UsageHandle>,
+    pub transactions_available: Rc<Cell<bool>>,
+    /// The node's keys (`--key`, the key endpoints).
+    pub prover: Option<Arc<psinode_prover::CompoundProver>>,
+    /// Set by the key endpoints (C++ `node.on_key_update()`).
+    pub key_update: Rc<Cell<bool>>,
+    /// Socket 0 of the services.
+    pub producer_outbox: ProducerOutbox,
+    /// Counters for the status report.
+    pub blocks_produced: u64,
+    pub transactions_pushed: u64,
+    pub state_signatures_made: u64,
+}
+
+impl Default for ProductionState {
+    fn default() -> ProductionState {
+        ProductionState {
+            block_timer: None,
+            block_interval: Duration::from_secs(1),
+            trx_loop_running: false,
+            held_transaction: None,
+            deferred_transactions: Vec::new(),
+            retry_transactions: VecDeque::new(),
+            deferred_ids: BTreeSet::new(),
+            recv_usage: None,
+            transactions_available: Rc::new(Cell::new(false)),
+            prover: None,
+            key_update: Rc::new(Cell::new(false)),
+            producer_outbox: Rc::new(RefCell::new(VecDeque::new())),
+            blocks_produced: 0,
+            transactions_pushed: 0,
+            state_signatures_made: 0,
+        }
+    }
+}
+
+fn transaction_id(trx: &SignedTransaction) -> Checksum256 {
+    psibase::sha256(trx.transaction.bytes())
+}
+
+fn micros_since_epoch(t: SystemTime) -> i64 {
+    match t.duration_since(UNIX_EPOCH) {
+        Ok(d) => d.as_micros() as i64,
+        Err(e) => -(e.duration().as_micros() as i64),
+    }
+}
+
+/// C++ `floor2`: round toward negative infinity to a multiple of `d`.
+fn floor2(micros: i64, d: i64) -> i64 {
+    let mut rem = micros % d;
+    if rem < 0 {
+        rem += d;
+    }
+    micros - rem
+}
+
+fn empty_trace() -> TransactionTrace {
+    TransactionTrace {
+        action_traces: Vec::new(),
+        error: None,
+    }
+}
+
+impl Node {
+    /// C++ `node_type node(chainContext, system.get(), prover);
+    /// node.chain().setProofWatchdogLimit(...); node.set_producer_id(producer);
+    /// node.load_producers();` (`main.cpp:1949-1959`).
+    pub fn new_producer(
+        chain: psinode_native::fork_db::ForkDb,
+        producer: AccountNumber,
+        prover: Arc<psinode_prover::CompoundProver>,
+        proof_timeout: Duration,
+    ) -> ForkResult<Node> {
+        let mut node = Node::unloaded(chain);
+        node.set_prover(prover);
+        node.chain
+            .set_proof_watchdog_limit(proof_timeout)
+            .map_err(production_error)?;
+        node.install_producer_socket().map_err(production_error)?;
+        node.set_producer_id(producer)?;
+        node.load_producers()?;
+        Ok(node)
+    }
+
+    // ---- keys ----
+
+    /// The node's keys: the fork database signs blocks and state checksums
+    /// with them, the node signs its consensus messages.
+    pub fn set_prover(&mut self, prover: Arc<psinode_prover::CompoundProver>) {
+        self.chain.set_prover(Rc::new(NodeProver(prover.clone())));
+        self.production.prover = Some(prover);
+    }
+
+    /// Socket 0 (`SocketRow::producer_multicast`) of the node's socket set
+    /// (C++ `load_producers`: `chain().setSocket(...)`), if the node has
+    /// sockets (it has when it has local services).
+    pub fn install_producer_socket(&mut self) -> Result<(), String> {
+        use psinode_native::socket::Socket;
+        let Some(sockets) = self.chain.system_context().sockets() else {
+            return Ok(());
+        };
+        let socket: Rc<dyn Socket> = Rc::new(ProducerMulticastSocket {
+            base: psinode_native::socket::SocketBase::new(),
+            outbox: self.production.producer_outbox.clone(),
+        });
+        sockets
+            .set(self.chain.writer(), psibase::SocketRow::PRODUCER_MULTICAST, &socket)
+            .map_err(|e| e.to_string())
+    }
+
+    /// C++ `blocknet::set_producer_id`.
+    pub fn set_producer_id(&mut self, prod: AccountNumber) -> ForkResult<()> {
+        if self.self_ != prod {
+            self.self_ = prod;
+            self.chain.set_me(prod);
+            // The wait of a name without a record counts from here
+            // (consensus_record.rs, `RecordState`).
+            self.take_producer_name();
+            // If set_producer_id is called before load_producers,
+            // active_producers may not be initialized yet.
+            if let Some(p0) = self.active_producers[0].clone() {
+                // Re-evaluates producer state
+                // This may leave the leader running even if it changed names.
+                // I believe that this is safe because the fact that it's
+                // still the same node guarantees that the hand-off is atomic.
+                let p1 = self.active_producers[1].clone();
+                self.set_producers((p0, p1))?;
+                self.on_producer_change();
+                // set_producers may abort the current block,
+                // if we are no longer an active producer
+                self.switch_fork()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// C++ `for_each_key(f)`: the claims this node signs with now, one per
+    /// distinct key of the current and the pending producer set.
+    pub(crate) fn for_each_key(&self) -> Vec<Claim> {
+        let mut keys = Vec::new();
+        let claim0 = self.active_producers[0]
+            .as_ref()
+            .and_then(|p| p.get_claim(self.self_));
+        if let Some(claim0) = &claim0 {
+            keys.push(claim0.clone());
+        }
+        if let Some(p1) = &self.active_producers[1] {
+            let claim1 = p1.get_claim(self.self_);
+            if let Some(claim1) = claim1 {
+                if claim0.as_ref() != Some(&claim1) {
+                    keys.push(claim1);
+                }
+            }
+        }
+        keys
+    }
+
+    /// C++ `for_each_key(state, f)`: the same for the producers of a block.
+    pub(crate) fn for_each_key_of(&self, state: &BlockHeaderState) -> Vec<Claim> {
+        let mut keys = Vec::new();
+        let claim0 = state.producers.get_claim(self.self_);
+        if let Some(claim0) = &claim0 {
+            keys.push(claim0.clone());
+        }
+        if let Some(next) = &state.next_producers {
+            if let Some(claim1) = next.get_claim(self.self_) {
+                if claim0.as_ref() != Some(&claim1) {
+                    keys.push(claim1);
+                }
+            }
+        }
+        keys
+    }
+
+    // ---- message_serializer.hpp, shortest_path_routing.hpp: what a producer sends ----
+
+    /// C++ `sign_message`: the message with this node's signature over
+    /// `[type] ‖ pssz(message)`, by the key of the message's `signer`.
+    pub(crate) fn sign_message<T: NeedsSignature>(&self, msg: &T) -> Result<SignedMessage<T>, psinode_native::Error> {
+        let raw = psinode_net::signature_preimage(msg);
+        let signature = self.chain.sign(&raw, msg.signer())?;
+        Ok(SignedMessage::new(msg, signature))
+    }
+
+    /// C++ `multicast_producers(msg)`: one envelope per known producer route.
+    pub(crate) fn multicast_producers(&mut self, msg: &Message) {
+        let producers: Vec<AccountNumber> = self.routing.selected_routes.keys().copied().collect();
+        for producer in producers {
+            self.sendto(producer, msg);
+        }
+    }
+
+    /// C++ `multicast_producers(id, msg)`: the same, each held until the
+    /// next hop has the block.
+    pub(crate) fn multicast_producers_after_block(&mut self, id: &Checksum256, msg: &Message) -> ForkResult<()> {
+        let routes: Vec<(AccountNumber, PeerId)> = self
+            .routing
+            .selected_routes
+            .iter()
+            .map(|(producer, selected)| (*producer, selected.peer))
+            .collect();
+        let data = msg.encode();
+        for (producer, peer) in routes {
+            let envelope = Message::RoutingEnvelope(RoutingEnvelope {
+                destination: producer,
+                data: data.clone(),
+            });
+            self.send_after_block(peer, id, &envelope)?;
+        }
+        Ok(())
+    }
+
+    /// C++ `sendto(producer, id, msg)`. (Nothing in the C++ calls it either.)
+    #[allow(dead_code)]
+    pub(crate) fn sendto_after_block(&mut self, producer: AccountNumber, id: &Checksum256, msg: &Message) -> ForkResult<()> {
+        match self.routing.selected_routes.get(&producer).map(|s| s.peer) {
+            Some(peer) => {
+                let envelope = Message::RoutingEnvelope(RoutingEnvelope {
+                    destination: producer,
+                    data: msg.encode(),
+                });
+                self.send_after_block(peer, id, &envelope)
+            }
+            None => {
+                log::debug!(target: "p2p", "Message discarded for lack of a route to {producer}");
+                Ok(())
+            }
+        }
+    }
+
+    // ---- blocknet.hpp: production ----
+
+    /// C++ `start_leader`.
+    /// \pre state == leader
+    /// \pre no pending block
+    /// \post pending block
+    pub(crate) fn start_leader(&mut self) -> ForkResult<()> {
+        debug_assert!(self.state == ProducerState::Leader);
+        let interval = self.production.block_interval.as_micros() as i64;
+        // The next block production time is the later of:
+        // - The last block interval boundary before the current time
+        // - The head block time + the block interval
+        let head_time = floor2(self.chain.get_head().time.ticks(), 1_000_000);
+        let now = micros_since_epoch(SystemTime::now());
+        let block_start = (head_time + interval).max(floor2(now, interval));
+        self.production.block_timer =
+            Some(UNIX_EPOCH + Duration::from_micros((block_start + interval).max(0) as u64));
+        let commit_index = self.chain.commit_index();
+        if let Err(e) = self.chain.start_block(
+            psibase::BlockTime::from_ticks(block_start),
+            self.self_,
+            self.current_term,
+            commit_index,
+        ) {
+            // (C++: the exception leaves the handler that called
+            // start_leader. Here the block timer stays armed and
+            // `on_block_timer` tries again; see NOTES.md, "Production".)
+            self.chain.abort_block();
+            log::error!(target: "consensus", "Failed to start a block: {e}");
+            return Ok(());
+        }
+        // A new block: what was deferred in the last one is offered again.
+        self.retry_deferred_transactions();
+        self.schedule_process_transactions();
+        Ok(())
+    }
+
+    /// The callback of C++ `_block_timer` in `start_leader`: the block's
+    /// second is over. (Public for the tests, which have no timer.)
+    pub fn on_block_timer(&mut self) -> ForkResult<()> {
+        self.production.block_timer = None;
+        if self.state != ProducerState::Leader {
+            return Ok(());
+        }
+        // A block is a signed consensus message like the others (in BFT a
+        // second block of a view at one height is what a prepare must
+        // never be given for). Nothing is produced by a producer that may
+        // not sign.
+        //
+        // The gap that remains. This save, before finish_block, records
+        // the state from before the block: usually there is nothing new in
+        // it and it writes nothing. So a store that has begun to fail is
+        // first discovered by the save after block B exists (below, and in
+        // do_prepare): B goes out (consensus_on_fork_switch) without this
+        // producer's prepare, and then the leader stands down. The record
+        // does not say that B was produced. A second BLOCK of this view at
+        // B's height (not a second prepare: none was signed for B) then
+        // takes all of: that failed store, which only a sync that fails
+        // (database-sync flush or full) or a record that no longer fits
+        // its file can cause once the file exists; a restart with a
+        // database that has lost B; and the view still being this
+        // producer's. Recording "about to produce at this height" before
+        // finish_block would close it, at the price of one more update of
+        // the record for every block.
+        if !self.save_consensus_record() {
+            return self.stand_down();
+        }
+        if !self.chain.is_producing() {
+            // The last start_leader failed.
+            return self.start_leader();
+        }
+        match self.chain.finish_block() {
+            Some(b) => {
+                self.production.blocks_produced += 1;
+                let data = self.make_block_data(&b)?;
+                self.chain.set_produced_block_data(b.block_id(), data);
+                // Calling start_leader first allows the other functions
+                // to rely on the invariant that there is an active block
+                // iff state == leader.
+                self.start_leader()?;
+                let mut updated_producers = false;
+                // If a new consensus was set while building this block,
+                // our current producers might be out-dated
+                if b.info.header.newConsensus.is_some() {
+                    self.set_producers((b.producers.clone(), b.next_producers.clone()))?;
+                    updated_producers = true;
+                }
+                // on_produce_block and on_fork_switch should both run
+                // before set_producers, because they should see the
+                // producers of this of this block.
+                self.on_produce_block(&b)?;
+                self.consensus_on_fork_switch(&b.info.header)?;
+                // Set tentative producers for the next block
+                if b.ends_joint_consensus() {
+                    let next = b.next_producers.clone().expect("ends joint consensus");
+                    self.set_producers((next, None))?;
+                    updated_producers = true;
+                }
+                if updated_producers {
+                    self.on_producer_change();
+                }
+                // do_gc needs to run after on_fork_switch, because
+                // on_fork_switch is responsible for cleaning up any
+                // pointers that will become dangling.
+                self.do_gc()?;
+                // (What the block made this producer promise, its own
+                // prepare in BFT, could not be recorded: no further block.)
+                if !self.save_consensus_record() {
+                    self.stand_down()?;
+                }
+            }
+            None => self.start_leader()?,
+        }
+        Ok(())
+    }
+
+    /// C++ `stop_leader`.
+    /// \post no pending block
+    pub(crate) fn stop_leader(&mut self, log_message: &str) {
+        if self.state == ProducerState::Leader {
+            self.production.block_timer = None;
+            log::info!(target: "consensus", "{log_message}");
+            self.chain.abort_block();
+        }
+    }
+
+    /// Called where this node stops producing (not where it only abandons
+    /// a block and opens the next one). What was deferred is forgotten: see
+    /// the C++ (`blocknet.hpp:819-836`).
+    pub(crate) fn drop_deferred_transactions(&mut self) {
+        self.production.deferred_transactions.clear();
+        self.production.retry_transactions.clear();
+        self.production.deferred_ids.clear();
+    }
+
+    /// Offers the deferred transactions again.
+    pub(crate) fn retry_deferred_transactions(&mut self) {
+        let deferred = std::mem::take(&mut self.production.deferred_transactions);
+        self.production.retry_transactions.extend(deferred);
+        if !self.production.retry_transactions.is_empty() {
+            self.schedule_process_transactions();
+        }
+    }
+
+    /// C++ `blocknet::push_boot`: the boot transactions become the genesis
+    /// block. `Ok`: the trace the HTTP endpoint answers with (its `error`
+    /// says why the chain was not booted); `Err`: an exception of the C++
+    /// (the endpoint answers 500 with the text).
+    pub fn push_boot(&mut self, transactions: Vec<SignedTransaction>) -> Result<TransactionTrace, String> {
+        let mut trace = empty_trace();
+        if self.self_ == AccountNumber::default() {
+            trace.error = Some("no producer name set".to_string().into());
+            return Ok(trace);
+        }
+        if self.chain.get_block_context().is_some() {
+            trace.error = Some("chain is already booted".to_string().into());
+            return Ok(trace);
+        }
+        let interval = self.production.block_interval.as_micros() as i64;
+        let block_start = floor2(micros_since_epoch(SystemTime::now()), interval);
+        let commit_index = self.chain.commit_index();
+        self.chain
+            .start_block(
+                psibase::BlockTime::from_ticks(block_start),
+                self.self_,
+                self.current_term,
+                commit_index,
+            )
+            .map_err(|e| {
+                self.chain.abort_block();
+                e.to_string()
+            })?;
+        let bc = self.chain.get_block_context().expect("started").clone();
+        if !bc.need_genesis_action.get() {
+            self.chain.abort_block();
+            trace.error = Some("chain is already booted".to_string().into());
+            return Ok(trace);
+        }
+        for trx in transactions {
+            if !trx.proofs.is_empty() {
+                // Proofs execute as of the state at the beginning of a block.
+                // That state is empty, so there are no proof services installed.
+                self.chain.abort_block();
+                trace.error = Some("Transactions in boot block may not have proofs".to_string().into());
+                return Ok(trace);
+            }
+            let (t, result) = bc.push_transaction(trx, true, true);
+            trace = t;
+            if let Err(e) = result {
+                self.chain.abort_block();
+                // "Don't give a false positive": an error that is not in
+                // the trace is an exception of the C++.
+                if trace.error.is_none() {
+                    return Err(e.to_string());
+                }
+                return Ok(trace);
+            }
+        }
+        drop(bc);
+        match self.chain.finish_block() {
+            Some(b) => {
+                self.production.blocks_produced += 1;
+                let result = (|| -> ForkResult<()> {
+                    let data = self.make_block_data(&b)?;
+                    self.chain.set_produced_block_data(b.block_id(), data);
+                    // This process has made the chain: its first block was
+                    // produced here, on an empty database, a moment ago.
+                    // Nothing was signed on this chain before, by this name
+                    // or any other, so the record of the producer starts
+                    // now, with no wait. This is the only place that says
+                    // so.
+                    //
+                    // Matching the record to the new chain can fail here,
+                    // in one way: the directory holds a record file of
+                    // another chain and it cannot be renamed
+                    // (resolve_record_chain; a file that names no chain,
+                    // or no file, cannot fail). Then nothing is signed
+                    // until that is put right, and it is said loudly: the
+                    // node has a chain that only it can extend.
+                    // booting_chain stays set for that later attempt, so
+                    // the node does not then wait on its own new chain as
+                    // if it had learned it. (apply_consensus_record clears
+                    // it. A file that cannot be opened at all is an error
+                    // of the boot.)
+                    self.cft.record.booting_chain = true;
+                    if let Err(e) = self.load_consensus_record() {
+                        self.cft.record.booting_chain = false;
+                        return Err(e);
+                    }
+                    if self.cft.record.store.is_none() {
+                        self.cft.record.booting_chain = false;
+                    } else if !self.cft.record.applied {
+                        log::error!(
+                            target: "consensus",
+                            "This node has booted the chain, but its consensus record file {} could not be made this chain's (see the error above): {} signs nothing and produces no block until the file can be renamed or is moved away",
+                            self.chain.database_directory().join(crate::consensus_record::FILE_NAME).display(),
+                            self.self_
+                        );
+                    }
+                    self.set_producers((b.producers.clone(), b.next_producers.clone()))?;
+                    self.consensus_on_accept_block(&b)?;
+                    self.consensus_on_fork_switch(&b.info.header)?;
+                    if let Some(next) = b.next_producers.clone() {
+                        self.set_producers((next, None))?;
+                    }
+                    self.on_producer_change();
+                    // do_gc needs to run after on_fork_switch, because
+                    // on_fork_switch is responsible for cleaning up any
+                    // pointers that will become dangling.
+                    self.do_gc()
+                })();
+                match result {
+                    Ok(()) => Ok(trace),
+                    Err(ForkError::ConsensusFailure) => {
+                        self.production_failure = true;
+                        Err("consensus failure".to_string())
+                    }
+                    Err(ForkError::Other(e)) => Err(e.to_string()),
+                }
+            }
+            None => {
+                trace.error = Some("Failed to produce boot block".to_string().into());
+                Ok(trace)
+            }
+        }
+    }
+
+    /// This async loop is active when running as the leader and there is at
+    /// least one pending transaction. One pass of C++ `process_transactions`.
+    pub fn process_transactions(&mut self) -> ForkResult<()> {
+        if self.state != ProducerState::Leader || !self.chain.is_producing() {
+            self.production.trx_loop_running = false;
+            return Ok(());
+        }
+        let mut trx = self.production.held_transaction.take();
+        if trx.is_none() {
+            if let Some(retry) = self.production.retry_transactions.pop_front() {
+                self.production.deferred_ids.remove(&transaction_id(&retry));
+                trx = Some(retry);
+            }
+        }
+        if trx.is_none() {
+            trx = match self.chain.next_transaction() {
+                Ok(trx) => trx,
+                Err(e) => {
+                    // (C++: the exception leaves the posted handler and the
+                    // loop is not posted again.)
+                    self.production.trx_loop_running = false;
+                    return Err(production_error(e));
+                }
+            };
+            if let Some(t) = &trx {
+                if self.production.deferred_ids.contains(&transaction_id(t)) {
+                    // Already waiting here; see _deferred_ids.
+                    return Ok(());
+                }
+            }
+        }
+        match trx {
+            None => self.production.trx_loop_running = false,
+            Some(trx) if !self.chain.fits_in_block(&trx) => {
+                // The block is full. start_leader resumes this loop when
+                // the next block opens.
+                self.production.held_transaction = Some(trx);
+                self.production.trx_loop_running = false;
+            }
+            Some(trx) => {
+                self.production.transactions_pushed += 1;
+                match self.chain.push_transaction(trx) {
+                    Ok(Some(deferred)) => {
+                        self.production.deferred_ids.insert(transaction_id(&deferred));
+                        self.production.deferred_transactions.push(deferred);
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        self.production.trx_loop_running = false;
+                        return Err(production_error(e));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// C++ `schedule_process_transactions`.
+    pub fn schedule_process_transactions(&mut self) {
+        if !self.production.trx_loop_running && self.state == ProducerState::Leader {
+            self.production.trx_loop_running = true;
+        }
+    }
+
+    /// Whether the loop should call [`Node::process_transactions`].
+    pub fn transaction_loop_running(&self) -> bool {
+        self.production.trx_loop_running
+    }
+
+    /// C++ `async_shutdown`.
+    pub fn async_shutdown(&mut self) {
+        // TODO (C++): if we are the current leader, finish the
+        // current block and try to hand off leadership before
+        // shutting down.
+        self.stop_leader("Stopping block production");
+        self.drop_deferred_transactions();
+        self.state = ProducerState::Shutdown;
+        self.cft.election_timer.cancel();
+        self.bft_cancel_timers();
+    }
+
+    /// The commit callback of C++ `load_producers`: every state signature
+    /// this node made since the last call goes to every neighbour, after the
+    /// block.
+    pub(crate) fn publish_state_signatures(&mut self) -> ForkResult<()> {
+        let made = std::mem::take(&mut self.chain.state_signatures_made);
+        for (block_id, state, signature) in made {
+            self.production.state_signatures_made += 1;
+            self.multicast_after_block(
+                &block_id,
+                &Message::StateChecksum(StateChecksumMessage {
+                    blockId: block_id,
+                    state,
+                    signature,
+                }),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// C++ `ProducerMulticastSocket::send`, the part that was posted to the
+    /// chain thread.
+    fn send_producer_messages(&mut self) {
+        loop {
+            let Some(data) = self.production.producer_outbox.borrow_mut().pop_front() else {
+                break;
+            };
+            // Not held back while this producer may not sign
+            // (`may_sign_now`): what goes out here is a service's data for
+            // the other producers (a transaction that is forwarded to
+            // them), signed so that they know which producer's node sent
+            // it. It is no statement about the chain: nothing a producer
+            // signed before can contradict it, no threshold counts it, and
+            // the record holds nothing about it. Holding it back would
+            // only lose the transactions this node was given during the
+            // wait.
+            if !matches!(
+                self.state,
+                ProducerState::Leader | ProducerState::Follower | ProducerState::Candidate
+            ) {
+                continue;
+            }
+            for key in self.for_each_key() {
+                let msg = WasmProducerMessage {
+                    data: data.clone(),
+                    producer: self.self_,
+                    signer: key,
+                };
+                match self.sign_message(&msg) {
+                    Ok(signed) => self.multicast_producers(&Message::WasmProducer(signed)),
+                    Err(e) => log::warn!(target: "consensus", "Failed to send to the producers: {e}"),
+                }
+            }
+        }
+    }
+
+    /// C++ `blocknet::recv(WasmProducerMessage)` and `ForkDb::recvMessage`:
+    /// the data goes to `x-http::recv` on the producer socket.
+    ///
+    /// `usage`: who the message is charged to (the owner of the connection
+    /// it arrived on); `None` if nobody is. The wall clock of handling it
+    /// is charged, and the runs it posts are that record's.
+    pub(crate) fn recv_wasm_producer(
+        &mut self,
+        msg: &WasmProducerMessage,
+        usage: Option<psinode_native::usage_meter::UsageHandle>,
+    ) {
+        let system = self.chain.system_context().clone();
+        if system.sockets().is_none() {
+            return;
+        }
+        let action = psibase::Action {
+            sender: AccountNumber::default(),
+            service: psibase::services::x_http::SERVICE,
+            method: psibase::MethodNumber::default(),
+            rawData: psio::to_pssz(&(psibase::SocketRow::PRODUCER_MULTICAST, msg.data.clone(), 0u32)),
+        };
+        // TODO (C++): This can run concurrently
+        let usage_start = std::time::Instant::now();
+        let result = (|| -> psinode_native::Result<()> {
+            let bc = psinode_native::block_context::BlockContext::new(
+                &system,
+                system.shared_database.get_head(),
+                system.shared_database.create_writer(),
+                true,
+            )?;
+            *bc.usage.borrow_mut() = usage.clone();
+            let (_trace, result) = psinode_native::run_queue::exec_async_export(&bc, "recv", action);
+            result
+        })();
+        if let Some(usage) = &usage {
+            usage.add_time(psinode_native::usage::UsageField::RequestNs, usage_start.elapsed());
+        }
+        match result {
+            Ok(()) => log::debug!(target: "transaction", "x-http::recv succeeded"),
+            Err(e) => log::warn!(target: "transaction", "x-http::recv failed: {e}"),
+        }
+    }
+
+    // ---- the loop's side ----
+
+    /// What the loop does after every event (C++: handlers posted to the
+    /// chain thread by callbacks that may run anywhere).
+    pub fn flush_production(&mut self) -> ForkResult<()> {
+        if self.production.transactions_available.replace(false) {
+            log::debug!(target: "consensus", "transactions available");
+            self.schedule_process_transactions();
+        }
+        if self.production.key_update.replace(false) {
+            self.on_key_update()?;
+        }
+        self.send_producer_messages();
+        self.publish_state_signatures()
+    }
+
+    /// When the node wants [`Node::on_deadline`] called.
+    pub fn next_deadline(&self) -> Option<Instant> {
+        let mut next: Option<Instant> = None;
+        let mut take = |at: Option<Instant>| {
+            if let Some(at) = at {
+                next = Some(next.map_or(at, |n: Instant| n.min(at)));
+            }
+        };
+        take(self.production.block_timer.map(|at| {
+            let wait = at.duration_since(SystemTime::now()).unwrap_or(Duration::ZERO);
+            Instant::now() + wait
+        }));
+        take(self.cft.election_timer.deadline());
+        take(self.bft_next_deadline());
+        take(self.record_next_deadline());
+        next
+    }
+
+    /// Runs every timer that is due.
+    pub fn on_deadline(&mut self) -> ForkResult<()> {
+        if self
+            .production
+            .block_timer
+            .is_some_and(|at| at <= SystemTime::now())
+        {
+            self.on_block_timer()?;
+        }
+        if self.cft.election_timer.take_expired(Instant::now()) {
+            self.on_election_timer()?;
+        }
+        self.record_on_deadline()?;
+        self.bft_on_deadline()
+    }
+
+    /// A consensus failure that happened where no `ForkResult` reaches the
+    /// loop (inside an HTTP job).
+    pub fn take_production_failure(&mut self) -> bool {
+        std::mem::take(&mut self.production_failure)
+    }
+}
+
+/// The error of a production path that has no peer to blame.
+pub(crate) fn production_error(e: impl std::fmt::Display) -> ForkError {
+    other(e.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// The native endpoints of a producer (`main.cpp:2101-2123`, `:2145-2254`)
+// ---------------------------------------------------------------------------
+
+/// Lends the chain's [`Node`] to the HTTP server's native endpoints for the
+/// duration of one job. The HTTP server's callbacks are plain closures made
+/// before the node exists (`HttpConfig`), and `push_boot` has to answer the
+/// request it is called for; the C++ captures `&node` in the callback. The
+/// loop lends the node around each HTTP job and does not touch it meanwhile.
+#[derive(Clone, Default)]
+pub struct NodeLoan(Rc<Cell<Option<std::ptr::NonNull<Node>>>>);
+
+impl NodeLoan {
+    /// Runs `f` while the node can be reached through this loan.
+    pub fn lend<R>(&self, node: &mut Node, f: impl FnOnce() -> R) -> R {
+        struct Reset<'a>(&'a NodeLoan);
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0 .0.set(None);
+            }
+        }
+        self.0.set(Some(std::ptr::NonNull::from(node)));
+        let _reset = Reset(self);
+        f()
+    }
+
+    /// Runs `f` with the node if it is lent. Not reentrant: the loan is
+    /// taken for the call.
+    pub fn with<R>(&self, f: impl FnOnce(&mut Node) -> R) -> Option<R> {
+        let ptr = self.0.take()?;
+        // SAFETY: the pointer is set only inside `lend`, which holds the
+        // only reference to the node (`&mut Node`) and does not use it
+        // until its closure has returned; taking the pointer out of the cell
+        // makes this call its only user; everything is on one thread
+        // (`Rc`, `Cell`).
+        let result = f(unsafe { &mut *ptr.as_ptr() });
+        self.0.set(Some(ptr));
+        Some(result)
+    }
+}
+
+/// What the HTTP server's callbacks need from the node that produces: the
+/// native endpoints (`push_boot`, the keys) and the database's
+/// `nextTransaction` callback. `run.rs` makes it before the HTTP server is
+/// prepared and gives it to `Http::prepare`, which puts all of it into the
+/// one `HttpConfig`; the node is given the same flags.
+#[derive(Clone)]
+pub struct HttpHooks {
+    pub loan: NodeLoan,
+    pub prover: Arc<psinode_prover::CompoundProver>,
+    /// Set when the keys changed (C++ `node.on_key_update()`).
+    pub key_update: Rc<Cell<bool>>,
+    /// Set when a service writes the `nextTransaction` notification row
+    /// (C++ `chain().onChangeNextTransaction(...)`, which posts
+    /// `schedule_process_transactions`).
+    pub transactions_available: Rc<Cell<bool>>,
+    /// `<database>/config`: rewritten when a key is added.
+    pub config_path: std::path::PathBuf,
+}
+
+/// C++ `NewKeyRequest`.
+#[derive(Debug, Clone, Default, psio::JsonText)]
+#[allow(non_snake_case)]
+struct NewKeyRequest {
+    service: AccountNumber,
+    rawData: Option<Vec<u8>>,
+    // The PKCS #11 token that holds the key; absent or empty: a key file
+    device: Option<String>,
+}
+
+/// Gives the HTTP server the endpoints of a node that holds keys and
+/// produces: `push_boot`, `GET` and `POST /native/admin/keys`. (The PKCS #11
+/// endpoints stay those of a node without a module.)
+pub fn install_native_endpoints(http: &mut psinode_http::handle_request::HttpConfig, hooks: &HttpHooks) {
+    // main.cpp:2101-2123
+    let loan = hooks.loan.clone();
+    http.push_boot = Some(Box::new(move |_, packed| {
+        let transactions = psio::from_pssz::<Vec<SignedTransaction>>(&packed)
+            .map_err(|e| format!("exception: {e}"))?;
+        match loan.with(|node| node.push_boot(transactions)) {
+            Some(result) => result,
+            None => Err("the node is not available".to_string()),
+        }
+    }));
+    // main.cpp:2145-2155
+    let prover = hooks.prover.clone();
+    http.get_keys = Some(Box::new(move |_| {
+        use psinode_prover::Prover;
+        let mut claims = Vec::new();
+        prover.get_claims(&mut claims);
+        psio::to_ijson(&claims).into_bytes()
+    }));
+    // main.cpp:2157-2254
+    let hooks2 = hooks.clone();
+    http.new_key = Some(Box::new(move |_, json| {
+        use psinode_prover::Prover;
+        let text = std::str::from_utf8(&json).map_err(|e| e.to_string())?;
+        let key: NewKeyRequest = psio::from_ijson(text).map_err(|e| e.to_string())?;
+        if psibase::verified_key_type(key.service).is_none() {
+            return Err(format!("Not implemented for native signing: {}", key.service));
+        }
+        if key.device.as_ref().is_some_and(|d| !d.is_empty()) {
+            // (C++: `getPKCS11Slot(*key.device)`; this node loads no module.)
+            return Err("Device locked".to_string());
+        }
+        let result = match &key.rawData {
+            Some(raw) => psinode_prover::SoftwareProver::from_der(key.service, raw),
+            None => psinode_prover::SoftwareProver::generate(key.service),
+        }
+        .map_err(|e| e.to_string())?;
+        let mut claim = Vec::new();
+        result.get_claims(&mut claim);
+        // Check for duplicates
+        let mut existing = Vec::new();
+        hooks2.prover.get_claims(&mut existing);
+        let store_config = !claim.is_empty() && !existing.contains(&claim[0]);
+        if store_config {
+            hooks2.prover.add(Arc::new(result));
+            let existing_file = std::fs::read(&hooks2.config_path).unwrap_or_default();
+            let text = psinode_options::config::rewrite_keys(&existing_file, &*hooks2.prover)?;
+            std::fs::write(&hooks2.config_path, text).map_err(|e| e.to_string())?;
+            hooks2.key_update.set(true);
+        }
+        Ok(psio::to_ijson(&claim).into_bytes())
+    }));
+}

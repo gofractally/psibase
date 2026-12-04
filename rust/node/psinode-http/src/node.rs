@@ -1,0 +1,747 @@
+//! Where requests run: the node's execution thread, and the way onto it.
+//!
+//! # The abstraction
+//!
+//! Everything that executes a service (a request's `x-http::serve`, a
+//! WebSocket message's `recv`, a socket's `close`, a posted run, the timer)
+//! is a job given to an [`Executor`]. The I/O side never touches the
+//! database or a context; it sends plain data in and gets plain data back.
+//!
+//! # What is behind it today
+//!
+//! One thread ([`Node::run`]) that owns the [`Node`]: the system context,
+//! the socket set, the run queue. The storage handles under the database
+//! layer are not `Send` yet, so every job runs there, one at a time,
+//! between whatever else that thread does. A node that also applies blocks
+//! on that thread (the node binary) gives the block work to the same queue
+//! and queries run between blocks.
+//!
+//! # What changes with thread-capable storage
+//!
+//! The C++ serves queries on HTTP threads and posted runs on service
+//! threads, each with a `SystemContext` of its own from a pool
+//! (`SharedState::getSystemContext`), reading the head revision while the
+//! chain thread executes blocks. To get there:
+//!
+//! * [`Executor::post`] gets a pool of threads behind it, each with its
+//!   own `Node` view (system context, writer); nothing on the I/O side
+//!   changes;
+//! * `Sockets` is shared by those threads (`Arc`, its mutex back) and a
+//!   socket's `on_close` / `on_lock` post to the pool instead of to the
+//!   local queue ([`Node::post_local`]);
+//! * the run queue's `next` / `running` go behind a mutex and
+//!   [`Node::run`]'s polling becomes the C++ condition variable.
+//!
+//! The order of events on one connection does not depend on it: a
+//! connection gives one request at a time and waits for its reply.
+
+use crate::handle_request::HttpConfig;
+use psibase::{HostConfigRow, PendingShutdownRow};
+use psinode_native::db::{DatabaseCallbacks, WriterPtr};
+use psinode_native::log_socket::make_log_socket;
+use psinode_native::run_queue::{Polled, RunQueue};
+use psinode_native::socket::Sockets;
+use psinode_native::system_context::SystemContext;
+use psinode_native::transaction_context::monotonic_nanos;
+use psinode_native::watchdog::WatchdogManager;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
+use std::rc::{Rc, Weak};
+use std::sync::mpsc;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Work for the execution thread, from any thread.
+pub type Job = Box<dyn FnOnce(&Rc<Node>) + Send>;
+/// Work the execution thread gives itself (a socket's `on_close`).
+pub type LocalJob = Box<dyn FnOnce(&Rc<Node>)>;
+
+/// Starts an outgoing connection on the I/O thread.
+pub(crate) type ClientStart = Box<dyn FnOnce(&crate::server::Client)>;
+
+/// The way onto the execution layer. See the module documentation.
+pub trait Executor: Send + Sync {
+    /// Queues `job`. `false`: the node has stopped and the job was dropped.
+    fn post(&self, job: Job) -> bool;
+}
+
+/// The executor of [`Node::run`]: one queue, one thread.
+#[derive(Clone)]
+pub struct NodeExecutor {
+    tx: mpsc::Sender<Job>,
+}
+
+impl Executor for NodeExecutor {
+    fn post(&self, job: Job) -> bool {
+        self.tx.send(job).is_ok()
+    }
+}
+
+/// The queue of the execution thread. Made before the node, so that the
+/// server can be given the executor first.
+pub struct JobQueue {
+    rx: mpsc::Receiver<Job>,
+}
+
+pub fn job_queue() -> (NodeExecutor, JobQueue) {
+    let (tx, rx) = mpsc::channel();
+    (NodeExecutor { tx }, JobQueue { rx })
+}
+
+/// Severity of a log record (the levels of the C++ log).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    Debug,
+    Info,
+    Notice,
+    Warning,
+    Error,
+    Critical,
+}
+
+pub type Logger = Box<dyn Fn(Level, &str)>;
+
+/// What finishes a request whose answer was made on another thread.
+pub(crate) type Deferred = Box<dyn FnOnce(std::result::Result<Vec<u8>, String>)>;
+
+/// `ShutdownArgs` of `PendingShutdownRow::args` (JSON).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ShutdownArgs {
+    pub restart: bool,
+    pub force: bool,
+    pub soft: bool,
+}
+
+/// The state of the execution thread.
+pub struct Node {
+    pub system: Rc<SystemContext>,
+    pub sockets: Rc<Sockets>,
+    pub writer: WriterPtr,
+    pub config: HttpConfig,
+    pub run_queue: RunQueue,
+    posted: RefCell<VecDeque<LocalJob>>,
+    run_queue_notified: Rc<Cell<bool>>,
+    host_config_changed: Rc<Cell<bool>>,
+    shutdown_changed: Rc<Cell<bool>>,
+    /// Set when a service asked the node to stop (`x-admin`'s
+    /// `/shutdown`).
+    pub shutdown: RefCell<Option<ShutdownArgs>>,
+    stop: Cell<bool>,
+    /// Rust only: how many requests this thread has executed
+    /// (`handle_request`), for the measurements of plan T32.
+    pub requests: Cell<u64>,
+    /// Rust only: whether the last request this thread executed
+    /// (`handle_request`) was stopped at its limit before it answered: the
+    /// call of `serve` failed with `Error::Timeout` and the service had not
+    /// sent its reply. A run whose limit passes after the reply was sent,
+    /// or after `serve` has returned, is not one (`LocalExec::run`).
+    pub serve_timed_out: Cell<bool>,
+    /// On a thread's node: whom the request `handle_request` just ran is
+    /// charged to, and its bytes. The caller counts the request if the run
+    /// is the one whose result is used (`threads.rs`).
+    pub request_usage: Cell<Option<(psinode_native::usage_meter::UsageHandle, u64)>>,
+    /// The node is stopping: no outgoing connection is started any more
+    /// (C++ `Sockets::add` fails with "Shutting down" from the moment the
+    /// socket set is shut down, which is before the peers are closed: a
+    /// peer that x-peers would dial again when its connection closes is
+    /// not dialled).
+    pub closing: Cell<bool>,
+    /// When the run queue's timer is due, for [`Node::turn`].
+    next_timer: Cell<Option<std::time::Instant>>,
+    pub(crate) websockets: RefCell<HashMap<u64, Rc<crate::websocket::WebSocket>>>,
+    /// The outgoing requests that have not been answered (`send_request`).
+    pub(crate) clients: RefCell<HashMap<u64, Rc<crate::send_request::HttpClientSocket>>>,
+    /// Names WebSockets and outgoing requests to the I/O thread.
+    pub(crate) next_websocket: Cell<u64>,
+    /// The way onto the I/O thread for outgoing connections, once the
+    /// server has started; until then they wait in `pending_clients`.
+    client: RefCell<Option<crate::server::Client>>,
+    pending_clients: RefCell<Vec<ClientStart>>,
+    /// Plan T32: the rings the replies to the service threads' requests go
+    /// back through, one per service thread; this thread is their one
+    /// producer.
+    reply_ports: RefCell<Option<Rc<Vec<crate::server::NodePort>>>>,
+    /// Requests whose answer another thread is making (a range of the
+    /// health ring): what to do with the answer when it is posted back.
+    deferred: RefCell<HashMap<u64, Deferred>>,
+    next_deferred: Cell<u64>,
+    logger: Logger,
+    /// Plan T32: this is the view of a thread that is not the node thread
+    /// (a service thread or a query worker): its system context is attached
+    /// to the database without the writer, its socket set is its own, and
+    /// what it cannot do fails with "needs the node thread"
+    /// ([`Node::new_thread`]).
+    pub thread: bool,
+    this: Weak<Node>,
+}
+
+impl Node {
+    /// The node-side setup of `psinode`'s `run` up to the HTTP server
+    /// (`main.cpp:1716-1749`, `:1962-2060`): the socket set with the log
+    /// socket, the watchdog, the database callbacks, the environment and
+    /// the host configuration rows, the node-local services if the
+    /// database has none ([`crate::init::initialize_database`] is the
+    /// caller's to run, before or after: it needs the package directory).
+    pub fn new(
+        system: Rc<SystemContext>,
+        writer: WriterPtr,
+        config: HttpConfig,
+        host_config: &HostConfigRow,
+        logger: Logger,
+    ) -> Result<Rc<Node>, String> {
+        let err = |e: psinode_native::Error| e.to_string();
+        let sockets = match system.sockets() {
+            Some(sockets) => sockets,
+            None => {
+                let sockets = Sockets::new(system.shared_database.clone()).map_err(err)?;
+                *system.sockets.borrow_mut() = Some(sockets.clone());
+                sockets
+            }
+        };
+        if system.watchdog_manager.borrow().is_none() {
+            *system.watchdog_manager.borrow_mut() = Some(Arc::new(WatchdogManager::new()));
+        }
+        let run_queue_notified = Rc::new(Cell::new(true));
+        let host_config_changed = Rc::new(Cell::new(false));
+        let shutdown_changed = Rc::new(Cell::new(false));
+        let callbacks = {
+            let run_queue = run_queue_notified.clone();
+            let host_config = host_config_changed.clone();
+            let shutdown = shutdown_changed.clone();
+            move |node: &Node| DatabaseCallbacks {
+                // C++ `node.chain().onChangeNextTransaction(...)`
+                next_transaction: node.config.next_transaction.is_some().then(|| {
+                    let node = node.this.clone();
+                    Box::new(move || {
+                        if let Some(node) = node.upgrade() {
+                            if let Some(next_transaction) = &node.config.next_transaction {
+                                next_transaction();
+                            }
+                        }
+                    }) as Box<dyn Fn()>
+                }),
+                run_queue: Some(Box::new(move || run_queue.set(true))),
+                validate_host_config: None,
+                host_config: Some(Box::new(move || host_config.set(true))),
+                shutdown: Some(Box::new(move || shutdown.set(true))),
+                // C++ `node.chain().onSocketOpen(service.get_connector())`
+                socket_open: Some(Box::new({
+                    let node = node.this.clone();
+                    move |args, add| match node.upgrade() {
+                        Some(node) => crate::send_request::send_request(&node, args, add),
+                        None => Err(psinode_native::Error::msg("Shutting down")),
+                    }
+                })),
+                // C++ `node.chain().onSocketP2P(...)`
+                socket_p2p: node.config.socket_p2p.is_some().then(|| {
+                    let node = node.this.clone();
+                    Box::new(move |connection| {
+                        if let Some(node) = node.upgrade() {
+                            if let Some(socket_p2p) = &node.config.socket_p2p {
+                                socket_p2p(connection);
+                            }
+                        }
+                    }) as Box<psinode_native::socket::SocketP2P>
+                }),
+            }
+        };
+        let node = Rc::new_cyclic(|this| Node {
+            system,
+            sockets,
+            writer,
+            config,
+            run_queue: RunQueue::new(None),
+            posted: RefCell::new(VecDeque::new()),
+            run_queue_notified,
+            host_config_changed,
+            shutdown_changed,
+            shutdown: RefCell::new(None),
+            stop: Cell::new(false),
+            requests: Cell::new(0),
+            serve_timed_out: Cell::new(false),
+            request_usage: Cell::new(None),
+            closing: Cell::new(false),
+            next_timer: Cell::new(Some(std::time::Instant::now())),
+            websockets: RefCell::new(HashMap::new()),
+            clients: RefCell::new(HashMap::new()),
+            next_websocket: Cell::new(1),
+            client: RefCell::new(None),
+            pending_clients: RefCell::new(Vec::new()),
+            reply_ports: RefCell::new(None),
+            deferred: RefCell::new(HashMap::new()),
+            next_deferred: Cell::new(0),
+            logger,
+            thread: false,
+            this: this.clone(),
+        });
+        node.system
+            .shared_database
+            .set_callbacks(Some(Rc::new(callbacks(&node))));
+        // The log socket (`main.cpp:1717`).
+        if node.sockets.get(psibase::SocketRow::LOG).is_none() {
+            let weak = node.this.clone();
+            let log = make_log_socket(Box::new(move |record| {
+                if let Some(node) = weak.upgrade() {
+                    let level = match record.severity {
+                        0 => Level::Debug,
+                        1 => Level::Info,
+                        2 => Level::Notice,
+                        3 => Level::Warning,
+                        4 => Level::Error,
+                        _ => Level::Critical,
+                    };
+                    let service = record
+                        .service
+                        .map(|s| format!("[{s}] "))
+                        .unwrap_or_default();
+                    node.log(level, &format!("{service}{}", record.message));
+                }
+            }));
+            node.sockets
+                .set(&node.writer, psibase::SocketRow::LOG, &log)
+                .map_err(err)?;
+        }
+        node.write_session_rows(host_config).map_err(err)?;
+        Ok(node)
+    }
+
+    /// Plan T32: the view of a thread that serves requests and is not the
+    /// node thread. `system`: a context of this thread, whose database
+    /// handle was attached (`SharedDatabaseRef::attach`: it reads, and
+    /// keeps what it may write aside). `sockets_base`: the thread's block
+    /// of socket numbers (`psinode_native::socket::thread_socket_base`).
+    ///
+    /// Such a node runs `handle_request` for a request that is answered
+    /// inside its own `serve` and changes nothing outside the thread.
+    /// Everything else fails where it would take effect and leaves
+    /// `system.shared_database.needs_node()` set: a write of a node-local
+    /// row, a socket that is not this request's, `socketOpen`, a peer
+    /// connection, an upgrade to a WebSocket. Its configuration has no
+    /// native endpoint (`/native/` is the node thread's).
+    pub fn new_thread(
+        system: Rc<SystemContext>,
+        limits: Arc<crate::handle_request::Limits>,
+        sockets_base: i32,
+        logger: Logger,
+    ) -> Result<Rc<Node>, String> {
+        let shared = system.shared_database.clone();
+        if shared.is_writer() {
+            return Err("a thread's node needs an attached database handle".into());
+        }
+        let sockets = Sockets::new_thread(shared.clone(), sockets_base);
+        *system.sockets.borrow_mut() = Some(sockets.clone());
+        let writer = shared.create_writer();
+        let mut config = HttpConfig::new(0, None);
+        config.limits = limits;
+        {
+            let mut status = config.status.borrow_mut();
+            status.startup = false;
+            status.needgenesis = false;
+        }
+        let node = Rc::new_cyclic(|this| Node {
+            system,
+            sockets,
+            writer,
+            config,
+            run_queue: RunQueue::new(None),
+            posted: RefCell::new(VecDeque::new()),
+            run_queue_notified: Rc::new(Cell::new(false)),
+            host_config_changed: Rc::new(Cell::new(false)),
+            shutdown_changed: Rc::new(Cell::new(false)),
+            shutdown: RefCell::new(None),
+            stop: Cell::new(false),
+            requests: Cell::new(0),
+            serve_timed_out: Cell::new(false),
+            request_usage: Cell::new(None),
+            closing: Cell::new(false),
+            next_timer: Cell::new(None),
+            websockets: RefCell::new(HashMap::new()),
+            clients: RefCell::new(HashMap::new()),
+            next_websocket: Cell::new(1),
+            client: RefCell::new(None),
+            pending_clients: RefCell::new(Vec::new()),
+            reply_ports: RefCell::new(None),
+            deferred: RefCell::new(HashMap::new()),
+            next_deferred: Cell::new(0),
+            logger,
+            thread: true,
+            this: this.clone(),
+        });
+        // An outgoing connection is the node thread's. (The handle in the
+        // closure makes a cycle with the handle's own callbacks;
+        // `shutdown_sockets` breaks it.)
+        shared.set_callbacks(Some(Rc::new(DatabaseCallbacks {
+            socket_open: Some(Box::new({
+                let shared = shared.clone();
+                move |_, _| Err(shared.set_needs_node().into())
+            })),
+            ..DatabaseCallbacks::default()
+        })));
+        // The log socket: its row is the node thread's.
+        let weak = node.this.clone();
+        let log = make_log_socket(Box::new(move |record| {
+            if let Some(node) = weak.upgrade() {
+                let level = match record.severity {
+                    0 => Level::Debug,
+                    1 => Level::Info,
+                    2 => Level::Notice,
+                    3 => Level::Warning,
+                    4 => Level::Error,
+                    _ => Level::Critical,
+                };
+                let service = record.service.map(|s| format!("[{s}] ")).unwrap_or_default();
+                node.log(level, &format!("{service}{}", record.message));
+            }
+        }));
+        node.sockets
+            .set_in_place(psibase::SocketRow::LOG, &log)
+            .map_err(|e| e.to_string())?;
+        Ok(node)
+    }
+
+    /// The environment and the host configuration (`main.cpp:1719-1747`):
+    /// rows of `nativeSession`, which is empty in a new process.
+    fn write_session_rows(&self, host_config: &HostConfigRow) -> psinode_native::Result<()> {
+        use psinode_native::db::Database;
+        let shared = &self.system.shared_database;
+        let db = Database::new(shared.clone(), shared.empty_revision());
+        let _session = db.start_write(self.writer.clone())?;
+        db.checkout_subjective()?;
+        for (name, value) in std::env::vars_os() {
+            use std::os::unix::ffi::OsStrExt;
+            let row = psibase::EnvRow {
+                name: name.as_bytes().to_vec().into(),
+                value: value.as_bytes().to_vec().into(),
+            };
+            db.kv_put(psibase::EnvRow::DB, &row.key(), &row)?;
+        }
+        db.kv_put(HostConfigRow::DB, &host_config.key(), host_config)?;
+        let closing = psinode_native::socket::SocketAutoCloseSet::new();
+        if !db.commit_subjective_sockets(&self.sockets, &closing)? {
+            return Err(psinode_native::Error::msg("Failed to initialize database"));
+        }
+        Ok(())
+    }
+
+    pub fn rc(&self) -> Rc<Node> {
+        self.this.upgrade().expect("in use")
+    }
+
+    pub fn log(&self, level: Level, message: &str) {
+        (self.logger)(level, message)
+    }
+
+    /// Queues work for this thread, to run when what is running has
+    /// returned (C++ `session->post(...)` from a socket callback).
+    pub fn post_local(&self, job: LocalJob) {
+        self.posted.borrow_mut().push_back(job);
+    }
+
+    /// Runs what was posted from this thread.
+    pub fn drain_local(&self) {
+        let node = self.rc();
+        loop {
+            let job = self.posted.borrow_mut().pop_front();
+            match job {
+                Some(job) => job(&node),
+                None => break,
+            }
+        }
+    }
+
+    /// The server has started: outgoing connections can run (those a
+    /// service opened earlier, in `x-http::startSession`, start now).
+    pub fn set_client(&self, client: crate::server::Client) {
+        let pending = std::mem::take(&mut *self.pending_clients.borrow_mut());
+        for start in pending {
+            start(&client);
+        }
+        *self.client.borrow_mut() = Some(client);
+    }
+
+    /// The server has started: where the replies to its threads go.
+    pub fn set_reply_ports(&self, ports: Vec<crate::server::NodePort>) {
+        *self.reply_ports.borrow_mut() = Some(Rc::new(ports));
+    }
+
+    /// How a request that service thread `thread` gave to this thread is
+    /// answered: through that thread's ring, to the connection `token`
+    /// names. Dropped without a call, the connection is closed.
+    pub(crate) fn thread_reply(&self, thread: usize, token: u64) -> crate::handle_request::ReplySender {
+        struct Guard {
+            ports: Option<Rc<Vec<crate::server::NodePort>>>,
+            thread: usize,
+            token: u64,
+        }
+        impl Guard {
+            fn send(&mut self, outcome: Option<crate::handle_request::Outcome>) {
+                let Some(ports) = self.ports.take() else {
+                    return;
+                };
+                let Some(port) = ports.get(self.thread) else {
+                    return;
+                };
+                // The ring holds as many replies as the thread may have
+                // requests here (it counts them and takes a reply out
+                // before it counts one less), so it has room.
+                let pushed = port.to.push((self.token, outcome));
+                debug_assert!(pushed.is_ok(), "the reply ring of a service thread was full");
+                port.thread.waker.wake();
+            }
+        }
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                self.send(None);
+            }
+        }
+        let mut guard = Guard {
+            ports: self.reply_ports.borrow().clone(),
+            thread,
+            token,
+        };
+        Box::new(move |outcome| guard.send(Some(outcome)))
+    }
+
+    /// Keeps `finish` until [`Node::finish_deferred`] is called with the
+    /// number returned. Dropped unanswered when the node ends: the
+    /// request's connection is closed.
+    pub(crate) fn defer(&self, finish: Deferred) -> u64 {
+        let id = self.next_deferred.get();
+        self.next_deferred.set(id + 1);
+        self.deferred.borrow_mut().insert(id, finish);
+        id
+    }
+    /// The answer of deferred request `id` (posted to this thread by the
+    /// thread that made it).
+    pub fn finish_deferred(&self, id: u64, answer: std::result::Result<Vec<u8>, String>) {
+        let finish = self.deferred.borrow_mut().remove(&id);
+        if let Some(finish) = finish {
+            finish(answer);
+        }
+    }
+
+    pub(crate) fn spawn_client(&self, start: ClientStart) {
+        match &*self.client.borrow() {
+            Some(client) => start(client),
+            None => self.pending_clients.borrow_mut().push(start),
+        }
+    }
+
+    /// Rust only, for tests and the node's status: how many sockets the
+    /// socket set has, how many WebSockets (peer connections included) and
+    /// how many outgoing requests are open.
+    pub fn socket_counts(&self) -> (usize, usize, usize) {
+        (
+            self.sockets.count(),
+            self.websockets.borrow().len(),
+            self.clients.borrow().len(),
+        )
+    }
+
+    /// Asks [`Node::run`] to return.
+    pub fn stop(&self) {
+        self.stop.set(true);
+    }
+
+    /// The rows a service wrote for the node (the `hostConfig` and
+    /// `shutdown` callbacks of the database, `main.cpp:1985-2060`).
+    fn handle_changes(&self) {
+        if self.host_config_changed.replace(false) {
+            // The node binary owns the configuration file, the loggers and
+            // the listeners (`on_host_config`). Here: the one setting this
+            // crate applies itself.
+            if let Ok(Some(row)) = self.system.shared_database.kv_get_subjective(
+                &self.writer,
+                HostConfigRow::DB,
+                &psio::to_key(&psibase::host_config_key()),
+            ) {
+                if let Ok(row) = psio::from_pssz::<HostConfigRow>(&row) {
+                    // `http_config->idle_timeout_us = http_timeout`: the
+                    // document has microseconds, or null for no timeout
+                    // (which the C++ keeps as -1 s).
+                    if let Ok(config) = serde_json::from_str::<serde_json::Value>(&row.config) {
+                        let timeout = &config["host"]["http_timeout"];
+                        let usec = if timeout.is_null() {
+                            Some(-1_000_000)
+                        } else {
+                            timeout.as_i64()
+                        };
+                        if let Some(usec) = usec {
+                            self.config
+                                .limits
+                                .idle_timeout_us
+                                .store(usec, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                    if let Some(on_host_config) = &self.config.on_host_config {
+                        on_host_config(self, &row);
+                    }
+                }
+            }
+        }
+        if self.shutdown_changed.replace(false) {
+            let row = self
+                .system
+                .shared_database
+                .kv_get_subjective(
+                    &self.writer,
+                    PendingShutdownRow::DB,
+                    &psio::to_key(&psibase::pending_shutdown_key()),
+                )
+                .ok()
+                .flatten();
+            let Some(row) = row else {
+                return;
+            };
+            let Ok(row) = psio::from_pssz::<PendingShutdownRow>(&row) else {
+                return;
+            };
+            match serde_json::from_str::<serde_json::Value>(&row.args) {
+                Ok(args) if args.is_object() => {
+                    let flag = |name: &str| args.get(name).and_then(|v| v.as_bool()).unwrap_or(false);
+                    let args = ShutdownArgs {
+                        restart: args.get("restart").is_some_and(|v| !v.is_null()),
+                        force: flag("force"),
+                        soft: flag("soft"),
+                    };
+                    self.config.status.borrow_mut().shutdown = true;
+                    self.config
+                        .limits
+                        .shutdown
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                    self.log(Level::Info, "Shutdown requested");
+                    if let Some(on_shutdown) = &self.config.on_shutdown {
+                        on_shutdown(self, &args);
+                    }
+                    *self.shutdown.borrow_mut() = Some(args);
+                }
+                _ => self.log(
+                    Level::Error,
+                    "Ignoring shutdown request with invalid arguments",
+                ),
+            }
+        }
+    }
+
+    /// One turn of the run queue. The wait before the next look, if
+    /// nothing is ready now.
+    fn poll_run_queue(&self) -> Option<Duration> {
+        // A run can post a run; look again until the queue says idle.
+        match self.run_queue.run_one(&self.system, &self.writer) {
+            Ok(Polled::Ran) => {
+                self.run_queue_notified.set(true);
+                Some(Duration::ZERO)
+            }
+            Ok(Polled::Idle { timer_at_micros }) => {
+                self.run_queue_notified.set(false);
+                timer_at_micros.map(|at| {
+                    let now = (monotonic_nanos() / 1000) as i64;
+                    Duration::from_micros((at - now).max(0) as u64 + 1)
+                })
+            }
+            Err(e) => {
+                self.log(Level::Warning, &format!("run queue: {e}"));
+                self.run_queue_notified.set(false);
+                None
+            }
+        }
+    }
+
+    /// The execution thread's loop: jobs from the I/O side, what sockets
+    /// posted, posted runs and the timer. Returns when [`Node::stop`] was
+    /// called or every executor handle is gone.
+    pub fn run(&self, queue: JobQueue) {
+        let node = self.rc();
+        let mut timer_wait: Option<Duration> = Some(Duration::ZERO);
+        while !self.stop.get() {
+            self.drain_local();
+            self.handle_changes();
+            if self.run_queue_notified.get() || timer_wait == Some(Duration::ZERO) {
+                timer_wait = self.poll_run_queue();
+                self.drain_local();
+                self.handle_changes();
+            }
+            // Other work goes between two posted runs.
+            let job = if self.run_queue_notified.get() {
+                match queue.rx.try_recv() {
+                    Ok(job) => Some(job),
+                    Err(mpsc::TryRecvError::Empty) => None,
+                    Err(mpsc::TryRecvError::Disconnected) => break,
+                }
+            } else {
+                // Without a timer, wake now and then anyway: a job that
+                // does not come is not a reason to miss a stop.
+                let wait = timer_wait.unwrap_or(Duration::from_millis(200));
+                let started = std::time::Instant::now();
+                match queue.rx.recv_timeout(wait.min(Duration::from_millis(200))) {
+                    Ok(job) => {
+                        timer_wait = timer_wait.map(|w| w.saturating_sub(started.elapsed()));
+                        Some(job)
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        timer_wait = timer_wait.map(|w| w.saturating_sub(started.elapsed()));
+                        None
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            };
+            if let Some(job) = job {
+                job(&node);
+            }
+        }
+        self.drain_local();
+    }
+
+    /// What [`Node::run`] does between two jobs, for a caller that has a
+    /// loop of its own on the execution thread (the node binary, whose loop
+    /// also applies blocks): what sockets posted, the rows services wrote
+    /// for the node, and at most one posted run. Call it after every job
+    /// and after every block. Returns when it wants to be called again if
+    /// nothing else happens first: now (a posted run is ready, and other
+    /// work may go before it), at a time (the run queue's timer), or never.
+    pub fn turn(&self) -> Option<std::time::Instant> {
+        if !self.thread {
+            // For the health record: this thread's own counter, written
+            // when the number changed.
+            psinode_native::health::counters::node().set_websockets(self.websockets.borrow().len());
+        }
+        self.drain_local();
+        self.handle_changes();
+        let now = std::time::Instant::now();
+        if self.run_queue_notified.get() || self.next_timer.get().is_some_and(|at| at <= now) {
+            let wait = self.poll_run_queue();
+            self.next_timer.set(wait.map(|w| std::time::Instant::now() + w));
+            self.drain_local();
+            self.handle_changes();
+        }
+        if self.run_queue_notified.get() {
+            Some(std::time::Instant::now())
+        } else {
+            self.next_timer.get()
+        }
+    }
+
+    /// Everything a single job leaves behind, run to the end: what sockets
+    /// posted, and posted runs until the queue is idle. For callers
+    /// without [`Node::run`] (tests, tools).
+    pub fn settle(&self) {
+        for _ in 0..10_000 {
+            self.drain_local();
+            self.handle_changes();
+            if !self.run_queue_notified.get() {
+                break;
+            }
+            self.poll_run_queue();
+        }
+        self.drain_local();
+    }
+
+    /// C++ `Sockets::shutdown` and the end of the session rows.
+    pub fn shutdown_sockets(&self) {
+        self.websockets.borrow_mut().clear();
+        self.clients.borrow_mut().clear();
+        self.pending_clients.borrow_mut().clear();
+        self.sockets.shutdown();
+        self.system.shared_database.set_callbacks(None);
+    }
+}

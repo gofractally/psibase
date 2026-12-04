@@ -13,6 +13,8 @@ license.workspace = true
 anyhow.workspace = true
 chrono = "0.4"
 clap.workspace = true
+# setrlimit, getrusage (psibase-sockload). Already in the lock file.
+libc = "0.2"
 psibase.workspace = true
 psio.workspace = true
 reqwest = { version = "0.13", default-features = false, features = [

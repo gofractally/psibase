@@ -1,5 +1,6 @@
 #pragma once
 
+#include <psibase/HealthCounters.hpp>
 #include <psibase/log.hpp>
 #include <psibase/net_base.hpp>
 
@@ -70,6 +71,9 @@ namespace psibase::net
          PSIBASE_LOG(conn->logger, info) << "Connected";
          auto [iter, inserted] = _connections.try_emplace(id, conn);
          assert(inserted);
+         // Node-local statistics (gofractally/psibase#2396): the chain
+         // thread's own gauge, for the health sampler
+         health::Counters::global().setPeers(_connections.size());
          static_cast<Derived*>(this)->network().connect(id);
          async_recv(id, std::move(conn));
       }
@@ -132,6 +136,7 @@ namespace psibase::net
             }
          }
          _connections.clear();
+         health::Counters::global().setPeers(0);
       }
       bool disconnect(peer_id                     id,
                       connection_base::close_code code = connection_base::close_code::error)
@@ -146,6 +151,7 @@ namespace psibase::net
                iter->second->close(code);
             }
             _connections.erase(iter);
+            health::Counters::global().setPeers(_connections.size());
             return true;
          }
          return false;

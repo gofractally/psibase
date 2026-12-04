@@ -14,6 +14,11 @@
 #include <psibase/trace.hpp>
 #include <shared_mutex>
 
+namespace psibase::health
+{
+   class Service;
+}
+
 namespace psibase::http
 {
    using push_transaction_result   = std::variant<TransactionTrace, std::string>;
@@ -149,6 +154,10 @@ namespace psibase::http
 #ifdef PSIBASE_ENABLE_SSL
       tls_context_ptr tls_context = {};
 #endif
+      // Database health (gofractally/psibase#2396): the sampler's service,
+      // for the routes under /native/admin/health/. Null: not recording,
+      // and the routes are not there.
+      std::shared_ptr<psibase::health::Service> health = {};
       push_boot_t         push_boot_async   = {};
       get_config_t        get_perf          = {};
       get_config_t        get_metrics       = {};

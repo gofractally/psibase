@@ -1,0 +1,64 @@
+[package]
+name = "psinode"
+version = "0.29.0"
+rust-version = "1.97"
+repository = "https://github.com/gofractally/psibase"
+homepage = "https://psibase.io"
+edition = "2021"
+publish = false
+description = "The psibase node in Rust (programs/psinode): reads the C++ node's command line and config file, syncs a chain from C++ nodes, follows it and verifies every block (plan milestone M1)"
+license = "MIT"
+# A member of the node workspace (../Cargo.toml). See
+# ../psinode-native/NOTES.md, "Workspaces".
+
+[lib]
+name = "psinode"
+path = "src/lib.rs"
+
+# Built as psinode-rs until one implementation is chosen, so both can be
+# installed side by side (plan 5.1).
+[[bin]]
+name = "psinode-rs"
+path = "src/main.rs"
+
+[features]
+# The test-only crash points of consensus_record.rs in a release build
+# (live/sync_live.py kills a producer right after it signed).
+crash-points = []
+
+[dependencies]
+psibase = { path = "../../psibase" }
+psio = { path = "../../../external/psio/rust/psio" }
+psinode-native = { path = "../psinode-native" }
+psinode-storage = { path = "../psinode-storage" }
+psizam = { path = "../psizam", features = ["engine"] }
+psinode-net = { path = "../psinode-net" }
+# The HTTP server, the node-local services, and (through it) the sockets and
+# the watchdog of the execution layer.
+psinode-http = { path = "../psinode-http" }
+# The command line, the config file and the host configuration (members of
+# rust/, used from here as path dependencies like the others), the loggers,
+# and the keys of --key. psinode-prover brings its pinned crypto crates
+# (k256, p256, aes-gcm, scrypt) into this workspace's lock file, at the
+# versions rust/Cargo.lock has.
+psinode-options = { path = "../psinode-options" }
+psinode-config = { path = "../psinode-config" }
+psinode-prover = { path = "../psinode-prover" }
+# All of these are in the node workspace's lock file already (through
+# psinode-net and psibase); nothing new is downloaded. `signal`: SIGINT and
+# SIGTERM (its one dependency, signal-hook-registry, is in the lock file).
+# `rt-multi-thread`: the peer link's tasks run on worker threads, so that a
+# block being executed on the main thread does not stop reads and writes.
+tokio = { version = "1.49", features = ["rt", "rt-multi-thread", "net", "io-util", "sync", "time", "macros", "signal"] }
+log = "0.4"
+rand = "0.9"
+# T26: a snapshot file may be gzip (`psibase create-snapshot --gzip`), and
+# load_snapshot.rs reads it. Already in the lock file (psinode-difftest).
+flate2 = "1.0"
+
+[dev-dependencies]
+# Reads the recordings and snapshot files of the C++ captures.
+psinode-difftest = { path = "../psinode-difftest" }
+tempfile = "3.10"
+# The record of psinode-options/capture/config_check.py is JSON (tests/cli.rs).
+serde_json = "1.0"

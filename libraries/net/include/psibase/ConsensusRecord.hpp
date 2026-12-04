@@ -36,7 +36,7 @@ namespace psibase::net
    // snapshot, and a fork switch or a loaded snapshot does not change it.
    // It is kept in a small memory-mapped file next to the database
    // (ConsensusRecordStore), in the same format by the C++ and the Rust
-   // node (rust/psinode/src/consensus_record.rs).
+   // node (rust/node/psinode/src/consensus_record.rs).
    //
    // CFT (cft.hpp), the two facts RAFT keeps on stable storage:
    // - term:     the node has voted, asked for votes or confirmed a block

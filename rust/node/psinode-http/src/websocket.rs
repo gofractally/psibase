@@ -1,0 +1,1060 @@
+//! `websocket.hpp`, `websocket.cpp`: a WebSocket a service holds.
+//!
+//! A service answers a request with a `101` handshake reply; the request's
+//! socket is replaced by a [`WebSocket`] with the same number
+//! (`HttpSocket::acceptWebSocket`). From then on:
+//!
+//! * the service sends with `socketSend(fd, bytes, text | binary)`;
+//! * a message from the peer is given to `x-http::recv(fd, bytes, flags)`
+//!   when the service has set the socket's `recv` flag, one message for
+//!   each time it sets it: the connection is not read further until the
+//!   message in hand has been taken (`Sockets::lockRecv`, `onLock`);
+//! * when the peer closes or the connection fails, the socket is marked
+//!   for closing (`Sockets::asyncClose`); when it closes, `x-http::close`
+//!   runs if the service asked for it and the socket leaves the set.
+//!
+//! The object here lives on the execution thread. The connection lives on
+//! the I/O thread; the two talk through [`WsLink`] and the executor.
+//!
+//! # A WebSocket that is a peer connection
+//!
+//! When `x-peers` rewrites the socket's row to `P2PSocketInfo` the socket
+//! is handed to the peer manager ([`Socket::enable_p2p`]): it gives itself
+//! to the node's `socketP2P` callback as a [`ConnectionBase`]. From then on
+//! the one connection carries two kinds of message (C++
+//! `WebSocket::handleP2P`):
+//!
+//! * a message whose first byte is below 64 is the peer manager's: it is
+//!   given to the read the manager asked for ([`ConnectionBase::async_read`]),
+//!   and the connection is not read further until the manager asks again;
+//! * any other message is the service's, as before (`x-http::recv`, which
+//!   is `XPeers::recvP2P` for these sockets).
+//!
+//! Both write to the same connection: the manager with
+//! [`ConnectionBase::async_write`] (binary, with a completion), the service
+//! with `socketSend`. When the socket closes the service is told
+//! (`x-http::close`) and the manager's pending read ends with `None`.
+//!
+//! # UI events (T27)
+//!
+//! A WebSocket can be subscribed to the node's events (`socketSubscribe`,
+//! `psinode_native::ui_events`). The hub's dispatch thread gives the
+//! socket's sink ([`WsSink`]) finished messages; the sink puts them in the
+//! same queue the service's messages take to the connection, so what a
+//! service sent first (the answer to a query) is written first. The sink
+//! counts the bytes it was given that are not written yet and refuses a
+//! message when that would pass [`MAX_UI_PENDING_BYTES`] or when nothing
+//! was written for the events' lifetime: the hub then closes the socket
+//! (`1008 "too slow"`). Nothing here runs on the node thread but making
+//! the sink and telling the hub that the socket has ended.
+//!
+//! Usage metering: a message is counted (bytes, one message, and for an
+//! inbound one the time `x-http::recv` took) against the socket's record
+//! where the node thread hands it over: when it arrives from the
+//! connection's task and when it is queued for it. (The C++ counts where
+//! the bytes are read and written; a message queued for a connection that
+//! closes before it is written is counted here and not there.)
+
+use psinode_native::usage::{UsageField, UsageIdentity};
+use crate::handle_request::{call_close, proxy_service};
+use crate::node::{Level, Node};
+use psibase::{AccountNumber, Action, MethodNumber, SocketEndpoint, SocketInfo, TLSInfo, WebSocketInfo};
+use psinode_native::block_context::BlockContext;
+use psinode_native::db::Writer;
+use psinode_native::db_mode::DbMode;
+use psinode_native::socket::{
+    CloseCode, CloseLock, ConnectionBase, ReadHandler, Socket, SocketBase, SocketP2P, WriteHandler,
+};
+use psinode_native::transaction_context::TransactionContext;
+use psinode_native::{Error, Result};
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+/// How many messages of the peer manager may wait to be written to one
+/// peer. The C++ queue has no bound; a peer that falls this far behind is
+/// disconnected instead (as the node's own link did).
+pub const P2P_OUTBOX_CAPACITY: usize = 4096;
+
+/// The completion of a write (C++ `QueueItem::callback`): told `true` when
+/// the message has been written, `false` when it will not be, exactly once
+/// (dropped unwritten is `false`).
+pub struct Written {
+    callback: Option<WriteHandler>,
+    pending: Arc<AtomicUsize>,
+}
+
+impl Written {
+    pub fn done(mut self, ok: bool) {
+        if let Some(callback) = self.callback.take() {
+            self.pending.fetch_sub(1, Ordering::Relaxed);
+            callback(ok);
+        }
+    }
+}
+
+impl Drop for Written {
+    fn drop(&mut self) {
+        if let Some(callback) = self.callback.take() {
+            self.pending.fetch_sub(1, Ordering::Relaxed);
+            callback(false);
+        }
+    }
+}
+
+impl std::fmt::Debug for Written {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Written")
+    }
+}
+
+/// C++ `WebSocketFlags`.
+pub mod web_socket_flags {
+    pub const TEXT: u32 = 1;
+    pub const BINARY: u32 = 2;
+}
+
+/// The most bytes of events a WebSocket may have been given and not
+/// written yet. A socket that already has something waiting and would pass
+/// this with the next message is too slow and is closed (a message is
+/// always taken by a socket with nothing waiting, however large: one
+/// block's events alone never close a socket that keeps up). The C++ bound
+/// is 16,384 queue entries (`maxUiPendingEntries`, "TODO: node
+/// configuration"); here it is bytes, because bytes are what the node
+/// holds for the socket.
+pub const MAX_UI_PENDING_BYTES: usize = 256 * 1024;
+
+/// What the execution thread tells a WebSocket's connection.
+#[derive(Debug)]
+pub enum WsCommand {
+    Message {
+        data: Vec<u8>,
+        binary: bool,
+        /// The peer manager's messages have a completion.
+        written: Option<Written>,
+    },
+    /// A binary message of the node's event hub. When it has been written
+    /// the connection says so ([`CommandReceiver::ui_written`]).
+    Event { data: Vec<u8> },
+    /// The message in hand was taken: read the next one.
+    ReadNext,
+    Close,
+    /// The event hub closes the socket, with a close code and a reason the
+    /// client is told. `drop_pending`: what waits to be written is dropped
+    /// (the socket is too slow); otherwise it is written first.
+    CloseWith {
+        code: u16,
+        reason: &'static str,
+        drop_pending: bool,
+    },
+}
+
+/// What the execution thread has for a WebSocket's connection, in order.
+///
+/// Plan T32: this was a `tokio::sync::mpsc` channel, which allocates its
+/// first block of 32 commands and the channel itself when it is made:
+/// 2.3 kB of every idle WebSocket. A queue that is empty holds nothing
+/// here. One mutex acquisition per command on each side (a command is a
+/// message of the service for the socket: not the path of a query); the
+/// connection's task is woken through an `AtomicWaker`.
+struct Commands {
+    state: std::sync::Mutex<CommandState>,
+    waker: futures_util::task::AtomicWaker,
+    /// Bytes of events given to the socket and not written yet, and since
+    /// when (milliseconds of [`clock_ms`]) the oldest of them waits.
+    ui_bytes: AtomicUsize,
+    ui_since: std::sync::atomic::AtomicU64,
+}
+
+/// Milliseconds since the process first asked.
+fn clock_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}
+
+#[derive(Default)]
+struct CommandState {
+    queue: std::collections::VecDeque<WsCommand>,
+    /// The socket (the sender) is gone: the connection drains and closes.
+    closed: bool,
+    /// The connection (the receiver) is gone: commands are dropped.
+    abandoned: bool,
+}
+
+impl Commands {
+    fn state(&self) -> std::sync::MutexGuard<'_, CommandState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// The execution thread's end.
+pub struct CommandSender(Arc<Commands>);
+
+impl CommandSender {
+    /// `false`: the connection is gone and the command with it (a
+    /// message's completion is told `false` as it is dropped).
+    pub fn send(&self, command: WsCommand) -> bool {
+        {
+            let mut state = self.0.state();
+            if !state.abandoned {
+                state.queue.push_back(command);
+                drop(state);
+                self.0.waker.wake();
+                return true;
+            }
+        }
+        // Dropped outside the lock: a completion runs.
+        drop(command);
+        false
+    }
+}
+
+impl Drop for CommandSender {
+    fn drop(&mut self) {
+        self.0.state().closed = true;
+        self.0.waker.wake();
+    }
+}
+
+/// The connection's end.
+pub struct CommandReceiver(Arc<Commands>);
+
+impl CommandReceiver {
+    /// The next command; `None` when the socket is gone and nothing is
+    /// left.
+    pub fn poll_recv(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<WsCommand>> {
+        use std::task::Poll;
+        self.0.waker.register(cx.waker());
+        let mut state = self.0.state();
+        match state.queue.pop_front() {
+            Some(command) => {
+                if state.queue.is_empty() {
+                    // An idle socket's queue holds no memory.
+                    state.queue = Default::default();
+                }
+                Poll::Ready(Some(command))
+            }
+            None if state.closed => Poll::Ready(None),
+            None => Poll::Pending,
+        }
+    }
+}
+
+impl CommandReceiver {
+    /// An event message of `bytes` bytes has been written.
+    pub fn ui_written(&self, bytes: usize) {
+        self.ui_written_at(bytes, clock_ms())
+    }
+
+    fn ui_written_at(&self, bytes: usize, now: u64) {
+        let before = self.0.ui_bytes.fetch_sub(bytes, Ordering::SeqCst);
+        if before > bytes {
+            // What still waits has waited since now at the latest.
+            self.0.ui_since.store(now, Ordering::Relaxed);
+        }
+    }
+}
+
+/// A WebSocket as the node's event hub sees it
+/// (`psinode_native::ui_events::UiEventSink`; C++ the `UiEventSink` part
+/// of `WebSocket`). Called on the hub's dispatch thread.
+pub struct WsSink {
+    key: u64,
+    commands: Arc<Commands>,
+    /// The hub closed the socket: nothing more is taken.
+    closed: std::sync::atomic::AtomicBool,
+    /// Whom the events sent to this subscriber are charged to: the
+    /// socket's record when it first subscribed.
+    usage: Option<psinode_native::usage_meter::UsageHandle>,
+}
+
+impl WsSink {
+    /// `UiEventSink::ui_message` at the time `now` ([`clock_ms`]).
+    fn message_at(&self, data: Vec<u8>, now: u64) -> bool {
+        if self.closed.load(Ordering::Relaxed) {
+            return true;
+        }
+        let bytes = data.len();
+        let waiting = self.commands.ui_bytes.load(Ordering::SeqCst);
+        if waiting != 0 {
+            // More than its share of memory, or nothing written for as
+            // long as an event may wait: too far behind.
+            let lifetime = psinode_native::ui_events::LIFETIME.as_millis() as u64;
+            if waiting + bytes > MAX_UI_PENDING_BYTES
+                || now.saturating_sub(self.commands.ui_since.load(Ordering::Relaxed)) >= lifetime
+            {
+                return false;
+            }
+        } else {
+            self.commands.ui_since.store(now, Ordering::Relaxed);
+        }
+        self.commands.ui_bytes.fetch_add(bytes, Ordering::SeqCst);
+        let mut state = self.commands.state();
+        if state.abandoned {
+            // The connection is gone; the hub is told by the node thread.
+            drop(state);
+            self.commands.ui_bytes.fetch_sub(bytes, Ordering::SeqCst);
+            return true;
+        }
+        state.queue.push_back(WsCommand::Event { data });
+        drop(state);
+        if let Some(usage) = &self.usage {
+            usage.add(UsageField::BytesOut, bytes as u64);
+            usage.add(UsageField::MessagesOut, 1);
+        }
+        self.commands.waker.wake();
+        true
+    }
+}
+
+impl psinode_native::ui_events::UiEventSink for WsSink {
+    fn ui_key(&self) -> u64 {
+        self.key
+    }
+
+    fn ui_message(&self, data: Vec<u8>) -> bool {
+        self.message_at(data, clock_ms())
+    }
+
+    fn ui_backlog(&self) -> usize {
+        self.commands.ui_bytes.load(Ordering::Relaxed)
+    }
+
+    fn ui_close(&self, code: u16, reason: &'static str, drop_pending: bool) {
+        if self.closed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let mut state = self.commands.state();
+        if state.abandoned {
+            return;
+        }
+        if drop_pending {
+            // What the connection has not taken yet goes at once.
+            state.queue.retain(|command| !matches!(command, WsCommand::Event { .. }));
+        }
+        state.queue.push_back(WsCommand::CloseWith {
+            code,
+            reason,
+            drop_pending,
+        });
+        drop(state);
+        self.commands.waker.wake();
+    }
+
+    fn ui_alive(&self) -> bool {
+        let state = self.commands.state();
+        !state.abandoned && !state.closed
+    }
+}
+
+/// The most bytes of health frames a subscriber of the health stream may
+/// have been given and not written yet (the backfill is 115 kB; the
+/// segments of a store of a terabyte, 262 kB).
+pub const MAX_HEALTH_PENDING_BYTES: usize = 4 * 1024 * 1024;
+/// How long a subscriber of the health stream may go without anything
+/// being written to it while frames wait: a few seconds of frames.
+pub const MAX_HEALTH_PENDING_MS: u64 = 5000;
+
+/// A subscriber of the health stream (`/native/admin/health/stream`,
+/// gofractally/psibase#2396) as the sampler thread sees it. The rule of the
+/// event stream's sink: nobody waits for the client. A frame is put in the
+/// connection's queue at once, or refused because the client is too far
+/// behind: frames already wait and either they and this one are more than
+/// `max_bytes`, or nothing has been written for `max_ms`. The sampler then
+/// closes the socket (`1008 "too slow"`).
+pub struct HealthSink {
+    /// The sender's end of the connection's queue: when the sampler
+    /// forgets the subscriber the connection is told that its socket is
+    /// gone, writes what waits and closes.
+    sender: CommandSender,
+    closed: std::sync::atomic::AtomicBool,
+    max_bytes: usize,
+    max_ms: u64,
+}
+
+impl HealthSink {
+    fn frame_at(&self, data: Vec<u8>, now: u64) -> bool {
+        if self.closed.load(Ordering::Relaxed) {
+            return false;
+        }
+        let bytes = data.len();
+        let waiting = self.sender.0.ui_bytes.load(Ordering::SeqCst);
+        if waiting != 0 {
+            if waiting + bytes > self.max_bytes
+                || now.saturating_sub(self.sender.0.ui_since.load(Ordering::Relaxed)) >= self.max_ms
+            {
+                return false;
+            }
+        } else {
+            self.sender.0.ui_since.store(now, Ordering::Relaxed);
+        }
+        self.sender.0.ui_bytes.fetch_add(bytes, Ordering::SeqCst);
+        let mut state = self.sender.0.state();
+        if state.abandoned {
+            drop(state);
+            self.sender.0.ui_bytes.fetch_sub(bytes, Ordering::SeqCst);
+            return false;
+        }
+        state.queue.push_back(WsCommand::Event { data });
+        drop(state);
+        self.sender.0.waker.wake();
+        true
+    }
+}
+
+impl psinode_native::health::Sink for HealthSink {
+    fn frame(&self, data: Vec<u8>) -> bool {
+        self.frame_at(data, clock_ms())
+    }
+
+    fn close(&self, reason: &'static str) {
+        if self.closed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let mut state = self.sender.0.state();
+        if state.abandoned {
+            return;
+        }
+        // What the connection has not taken yet goes at once.
+        state.queue.retain(|command| !matches!(command, WsCommand::Event { .. }));
+        state.queue.push_back(WsCommand::CloseWith {
+            code: 1008,
+            reason,
+            drop_pending: true,
+        });
+        drop(state);
+        self.sender.0.waker.wake();
+    }
+
+    fn alive(&self) -> bool {
+        !self.closed.load(Ordering::Relaxed) && !self.sender.0.state().abandoned
+    }
+}
+
+/// The two ends of a health stream's connection: the sampler's sink and
+/// the connection's link. The link's key names no socket of the node's
+/// socket set (the stream is the node's own, not a service's): what the
+/// connection reports to the node thread under it is ignored, and a
+/// message the client sends is read and dropped.
+pub(crate) fn health_link(node: &Node, max_bytes: usize, max_ms: u64) -> (Arc<HealthSink>, WsLink) {
+    let key = node.next_websocket.get();
+    node.next_websocket.set(key + 1);
+    let (tx, rx) = commands();
+    (
+        Arc::new(HealthSink {
+            sender: tx,
+            closed: std::sync::atomic::AtomicBool::new(false),
+            max_bytes,
+            max_ms,
+        }),
+        WsLink { key, commands: rx },
+    )
+}
+
+impl Drop for CommandReceiver {
+    fn drop(&mut self) {
+        let left = {
+            let mut state = self.0.state();
+            state.abandoned = true;
+            std::mem::take(&mut state.queue)
+        };
+        drop(left);
+    }
+}
+
+fn commands() -> (CommandSender, CommandReceiver) {
+    let shared = Arc::new(Commands {
+        state: Default::default(),
+        waker: futures_util::task::AtomicWaker::new(),
+        ui_bytes: AtomicUsize::new(0),
+        ui_since: std::sync::atomic::AtomicU64::new(0),
+    });
+    (CommandSender(shared.clone()), CommandReceiver(shared))
+}
+
+/// The connection's end of a WebSocket.
+pub struct WsLink {
+    /// Names the socket to the execution thread ([`on_ready`],
+    /// [`on_message`], [`on_closed`]).
+    pub key: u64,
+    pub commands: CommandReceiver,
+}
+
+/// C++ `WebSocket::P2PState`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum P2PState {
+    Off,
+    /// Handed over while a read was in progress.
+    Reading,
+    /// A peer message arrived before the manager asked for one.
+    MessageReady,
+    Running,
+}
+
+pub struct WebSocket {
+    base: SocketBase,
+    node: Weak<Node>,
+    info: WebSocketInfo,
+    key: u64,
+    commands: CommandSender,
+    /// The message in hand: it waits for the service to ask for one, or
+    /// for the peer manager's next read.
+    input: RefCell<Option<(Vec<u8>, bool)>>,
+    p2p_state: Cell<P2PState>,
+    /// C++ `readCallback`: the peer manager's read.
+    read_callback: RefCell<Option<ReadHandler>>,
+    /// The peer manager's messages that are not written yet.
+    p2p_pending: Arc<AtomicUsize>,
+    /// `x-http::recv` failed on the last message the service was given.
+    recv_failed: Cell<bool>,
+    /// Held from the handshake reply until the connection is a WebSocket,
+    /// so that the socket does not close in between.
+    setup: RefCell<Option<CloseLock>>,
+    /// C++ `state == StateType::normal`.
+    normal: Cell<bool>,
+    /// What the node's event hub sends this socket's events to: made when
+    /// a service first subscribes the socket (C++ `uiSubscribedOnce`), so
+    /// a WebSocket that never subscribes holds nothing for it.
+    ui_sink: RefCell<Option<Arc<WsSink>>>,
+}
+
+impl WebSocket {
+    /// C++ `WebSocket(server, info)`: `toWebSocketInfo` of the socket it
+    /// replaces (an `HttpSocket` or an `HttpClientSocket`).
+    pub(crate) fn new(
+        node: &Rc<Node>,
+        endpoint: Option<SocketEndpoint>,
+        tls: Option<TLSInfo>,
+        setup: CloseLock,
+    ) -> (Rc<WebSocket>, WsLink) {
+        let key = node.next_websocket.get();
+        node.next_websocket.set(key + 1);
+        let (tx, rx) = commands();
+        let socket = Rc::new(WebSocket {
+            base: SocketBase::new(),
+            node: Rc::downgrade(node),
+            info: WebSocketInfo { endpoint, tls },
+            key,
+            commands: tx,
+            input: RefCell::new(None),
+            p2p_state: Cell::new(P2PState::Off),
+            read_callback: RefCell::new(None),
+            p2p_pending: Arc::new(AtomicUsize::new(0)),
+            recv_failed: Cell::new(false),
+            setup: RefCell::new(Some(setup)),
+            normal: Cell::new(true),
+            ui_sink: RefCell::new(None),
+        });
+        node.websockets.borrow_mut().insert(key, socket.clone());
+        (socket, WsLink { key, commands: rx })
+    }
+
+    /// C++ `WebSocket::handleP2P`: whether the message in hand is the peer
+    /// manager's. If it is, it is given to the manager's read, or kept for
+    /// the read the manager is about to ask for; the connection is not
+    /// read further meanwhile.
+    fn handle_p2p(&self) -> bool {
+        let is_p2p = matches!(&*self.input.borrow(), Some((data, _)) if data.first().is_some_and(|b| *b < 64));
+        if !is_p2p {
+            return false;
+        }
+        let callback = self.read_callback.borrow_mut().take();
+        if let Some(callback) = callback {
+            self.p2p_state.set(P2PState::Running);
+            let (data, _) = self.input.borrow_mut().take().expect("checked");
+            callback(Some(data));
+            true
+        } else if self.p2p_state.get() == P2PState::Reading {
+            self.p2p_state.set(P2PState::MessageReady);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// C++ `uiClosed`: the socket has ended, however it ended: the hub is
+    /// told, if the socket was ever subscribed.
+    fn ui_closed(&self) {
+        let Some(sink) = self.ui_sink.borrow_mut().take() else {
+            return;
+        };
+        sink.closed.store(true, Ordering::SeqCst);
+        if let Some(node) = self.node.upgrade() {
+            if let Some(hub) = node.system.ui_events.borrow().as_ref() {
+                hub.unsubscribe(sink.key);
+            }
+        }
+    }
+
+    /// The peer manager's read ends: the socket has closed.
+    fn end_read(&self) {
+        let callback = self.read_callback.borrow_mut().take();
+        if let Some(callback) = callback {
+            callback(None);
+        }
+    }
+
+    fn count_out(&self, bytes: usize) {
+        if let Some(usage) = self.base.usage() {
+            usage.add(UsageField::BytesOut, bytes as u64);
+            usage.add(UsageField::MessagesOut, 1);
+        }
+    }
+
+    /// C++ `WebSocket::handleMessage`: `x-http::recv` with the message.
+    fn handle_message(self: &Rc<Self>, node: &Rc<Node>, lock: CloseLock) {
+        let Some((data, binary)) = self.input.borrow_mut().take() else {
+            return;
+        };
+        // Usage metering: the wall clock of handling this message
+        let usage = self.base.usage();
+        let usage_start = std::time::Instant::now();
+        let flags = if binary {
+            web_socket_flags::BINARY
+        } else {
+            web_socket_flags::TEXT
+        };
+        let result = (|| -> Result<()> {
+            let bc = BlockContext::new(
+                &node.system,
+                node.system.shared_database.get_head(),
+                node.writer.clone(),
+                true,
+            )?;
+            bc.start(None, AccountNumber::default(), 0, 0)?;
+            *bc.usage.borrow_mut() = usage.clone();
+            let tc = TransactionContext::new(
+                &bc,
+                Rc::new(psibase::SignedTransaction::default()),
+                DbMode::rpc(),
+            );
+            node.sockets.set_owner(lock, &tc.owned_sockets);
+            let action = Action {
+                sender: AccountNumber::default(),
+                service: proxy_service(),
+                method: MethodNumber::default(),
+                rawData: psio::to_pssz(&(self.base.id.get(), data, flags)),
+            };
+            let result = tc.exec_export("recv", action);
+            if result.is_err() {
+                tc.set_failed();
+            }
+            result
+        })();
+        self.recv_failed.set(result.is_err());
+        if let Some(usage) = &usage {
+            usage.add_time(UsageField::RequestNs, usage_start.elapsed());
+        }
+        match result {
+            Ok(()) => node.log(Level::Debug, "x-http::recv succeeded"),
+            Err(e) => node.log(Level::Warning, &format!("x-http::recv failed: {e}")),
+        }
+        let _ = self.commands.send(WsCommand::ReadNext);
+        node.drain_local();
+    }
+}
+
+impl Socket for WebSocket {
+    fn base(&self) -> &SocketBase {
+        &self.base
+    }
+    fn can_auto_close(&self) -> bool {
+        true
+    }
+    fn info(&self) -> SocketInfo {
+        SocketInfo::WebSocketInfo(self.info.clone())
+    }
+    fn send(self: Rc<Self>, _writer: &Writer, data: &[u8], flags: u32) -> Result<()> {
+        if flags != web_socket_flags::BINARY && flags != web_socket_flags::TEXT {
+            return Err(Error::msg(format!("Invalid websocket flags: {flags}")));
+        }
+        if self.normal.get() {
+            self.count_out(data.len());
+            let _ = self.commands.send(WsCommand::Message {
+                data: data.to_vec(),
+                binary: flags == web_socket_flags::BINARY,
+                written: None,
+            });
+        }
+        Ok(())
+    }
+    fn ui_event_sink(&self) -> Option<Arc<dyn psinode_native::ui_events::UiEventSink>> {
+        if !self.normal.get() {
+            return None;
+        }
+        static NEXT_SINK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let sink = self
+            .ui_sink
+            .borrow_mut()
+            .get_or_insert_with(|| {
+                Arc::new(WsSink {
+                    key: NEXT_SINK.fetch_add(1, Ordering::Relaxed),
+                    commands: self.commands.0.clone(),
+                    closed: std::sync::atomic::AtomicBool::new(false),
+                    usage: self.base.usage(),
+                })
+            })
+            .clone();
+        Some(sink)
+    }
+    fn on_lock(self: Rc<Self>, lock: CloseLock) {
+        let Some(node) = self.node.upgrade() else {
+            return;
+        };
+        node.post_local(Box::new(move |node| {
+            // The message waited for the service; meanwhile the socket may
+            // have become a peer connection and the message be the peer
+            // manager's (C++ `onLock`). The lock is released unused then.
+            if self.handle_p2p() {
+                return;
+            }
+            self.handle_message(node, lock)
+        }));
+    }
+    fn supports_p2p(&self) -> bool {
+        true
+    }
+    fn enable_p2p(self: Rc<Self>, connect: &SocketP2P) {
+        if self.p2p_state.get() != P2PState::Off {
+            return;
+        }
+        // Usage metering: from here on the connection is a peer's.
+        // Everything it carries, in both directions, belongs to the owner
+        // of the connection, also if the peer logged in with an account.
+        // What the connection cost before this point (the HTTP request
+        // that asked for the upgrade) stays where it was charged.
+        // Connections this node opened get their record here too.
+        if let Some(meter) = self.node.upgrade().and_then(|node| node.system.usage_meter()) {
+            self.base.set_usage(meter.find(&UsageIdentity::peer(self.info.endpoint.as_ref())));
+        }
+        // A read is in progress: the connection reads from the handshake
+        // on, and after every message a service has taken.
+        self.p2p_state.set(P2PState::Reading);
+        connect(self);
+    }
+    fn on_close(self: Rc<Self>, _message: Option<String>) {
+        let Some(node) = self.node.upgrade() else {
+            return;
+        };
+        node.post_local(Box::new(move |node| {
+            self.normal.set(false);
+            self.setup.borrow_mut().take();
+            self.ui_closed();
+            call_close(node, &*self);
+            let _ = self.commands.send(WsCommand::Close);
+            node.websockets.borrow_mut().remove(&self.key);
+            // C++: the close ends in `error(closed)`, which ends the peer
+            // manager's read; the service was told first.
+            self.end_read();
+        }));
+    }
+    fn abandon(&self) {
+        self.normal.set(false);
+        self.ui_closed();
+        // The lock is of a socket set that has stopped.
+        self.setup.borrow_mut().take();
+        self.read_callback.borrow_mut().take();
+        let _ = self.commands.send(WsCommand::Close);
+    }
+}
+
+impl ConnectionBase for WebSocket {
+    /// C++ `WebSocket::async_write`.
+    fn async_write(&self, data: Vec<u8>, callback: Option<WriteHandler>) {
+        let waiting = self.p2p_pending.fetch_add(1, Ordering::Relaxed);
+        let written = Written {
+            callback: Some(callback.unwrap_or_else(|| Box::new(|_| {}))),
+            pending: self.p2p_pending.clone(),
+        };
+        if !self.normal.get() {
+            // (C++: the write loop of a socket that is closing clears the
+            // outbox with an error.)
+            written.done(false);
+            return;
+        }
+        if waiting >= P2P_OUTBOX_CAPACITY {
+            if let Some(node) = self.node.upgrade() {
+                node.log(
+                    Level::Warning,
+                    &format!(
+                        "socket {}: the peer does not read: {P2P_OUTBOX_CAPACITY} messages are waiting; disconnecting",
+                        self.base.id.get()
+                    ),
+                );
+            }
+            written.done(false);
+            self.close(CloseCode::Error);
+            return;
+        }
+        self.count_out(data.len());
+        // A failed send drops the command, which reports the write as
+        // not done.
+        let _ = self.commands.send(WsCommand::Message {
+            data,
+            binary: true,
+            written: Some(written),
+        });
+    }
+
+    /// C++ `WebSocket::async_read`.
+    fn async_read(&self, callback: ReadHandler) {
+        debug_assert!(self.p2p_state.get() != P2PState::Off);
+        match self.p2p_state.get() {
+            P2PState::MessageReady => {
+                self.p2p_state.set(P2PState::Running);
+                let message = self.input.borrow_mut().take();
+                match message {
+                    Some((data, _)) => callback(Some(data)),
+                    None => callback(None),
+                }
+            }
+            // The read that was in progress at the hand-over.
+            P2PState::Reading if self.normal.get() => {
+                *self.read_callback.borrow_mut() = Some(callback);
+            }
+            _ if self.normal.get() => {
+                *self.read_callback.borrow_mut() = Some(callback);
+                let _ = self.commands.send(WsCommand::ReadNext);
+            }
+            // (C++: the read of a closed stream fails.)
+            _ => callback(None),
+        }
+    }
+
+    /// C++ `WebSocket::close(close_code)`. (The code is not sent: "TODO:
+    /// propagate code" there.)
+    fn close(&self, _code: CloseCode) {
+        if !self.normal.get() {
+            return;
+        }
+        let Some(node) = self.node.upgrade() else {
+            return;
+        };
+        if let Some(socket) = find(&node, self.key) {
+            let socket: Rc<dyn Socket> = socket;
+            node.sockets.async_close(&socket);
+        }
+    }
+
+    fn endpoint(&self) -> String {
+        self.info.endpoint.as_ref().map(|e| e.to_string()).unwrap_or_default()
+    }
+
+    fn socket(&self) -> i32 {
+        self.base.id.get()
+    }
+
+    fn usage_record(&self) -> Option<psinode_native::usage_meter::UsageHandle> {
+        self.base.usage()
+    }
+}
+
+fn find(node: &Node, key: u64) -> Option<Rc<WebSocket>> {
+    node.websockets.borrow().get(&key).cloned()
+}
+
+/// The connection has become a WebSocket (C++ `WebSocket::setImpl`).
+pub fn on_ready(node: &Rc<Node>, key: u64) {
+    if let Some(socket) = find(node, key) {
+        let lock = socket.setup.borrow_mut().take();
+        drop(lock);
+        node.drain_local();
+    }
+}
+
+/// A message arrived. The connection reads no further until it is told to
+/// ([`WsCommand::ReadNext`]).
+pub fn on_message(node: &Rc<Node>, key: u64, data: Vec<u8>, binary: bool) {
+    let Some(socket) = find(node, key) else {
+        return;
+    };
+    if let Some(usage) = socket.base.usage() {
+        usage.add(UsageField::BytesIn, data.len() as u64);
+        usage.add(UsageField::MessagesIn, 1);
+    }
+    *socket.input.borrow_mut() = Some((data, binary));
+    if socket.handle_p2p() {
+        node.drain_local();
+        return;
+    }
+    let lock = node.sockets.lock_recv(&*socket);
+    if lock.is_held() {
+        socket.handle_message(node, lock);
+    } else if socket.recv_failed.get() && socket.normal.get() {
+        // The service failed on this socket's last message and has not
+        // asked for another (a service asks for the next message at the
+        // end of the call that handles one): nobody will take this one, or
+        // anything after it, and the connection would not even be seen to
+        // end, because it is not read while a message waits. The C++ node
+        // keeps such a socket until it stops (`NOTES.md`, "In the C++");
+        // this node closes it.
+        node.log(
+            Level::Warning,
+            &format!(
+                "socket {}: the service failed on the last message and takes no more: closing",
+                socket.base.id.get()
+            ),
+        );
+        let socket: Rc<dyn Socket> = socket;
+        node.sockets.async_close(&socket);
+        node.drain_local();
+    }
+    // Otherwise the service has not asked for a message: `on_lock` when it
+    // does.
+}
+
+/// The peer closed, or the connection failed (C++ `WebSocket::error`).
+pub fn on_closed(node: &Rc<Node>, key: u64) {
+    let Some(socket) = find(node, key) else {
+        return;
+    };
+    let was_normal = socket.normal.replace(false);
+    socket.setup.borrow_mut().take();
+    socket.ui_closed();
+    // C++ `WebSocket::error`: the peer manager's read ends first.
+    socket.end_read();
+    if was_normal {
+        let socket: Rc<dyn Socket> = socket;
+        node.sockets.async_close(&socket);
+    }
+    node.drain_local();
+}
+
+#[cfg(test)]
+mod ui_sink_tests {
+    //! The sink of a WebSocket: what it takes, and when it says it is too
+    //! far behind (the owner's rule: a subscriber is closed the moment it
+    //! would need more than a fixed share of memory; nobody waits for it).
+    use super::*;
+    use psinode_native::ui_events::UiEventSink;
+
+    fn pair() -> (WsSink, CommandSender, CommandReceiver) {
+        let (tx, rx) = commands();
+        let sink = WsSink {
+            key: 7,
+            commands: tx.0.clone(),
+            closed: std::sync::atomic::AtomicBool::new(false),
+            usage: None,
+        };
+        (sink, tx, rx)
+    }
+
+    fn next(rx: &mut CommandReceiver) -> Option<WsCommand> {
+        let waker = futures_util::task::noop_waker();
+        let mut cx = std::task::Context::from_waker(&waker);
+        match rx.poll_recv(&mut cx) {
+            std::task::Poll::Ready(command) => command,
+            std::task::Poll::Pending => None,
+        }
+    }
+
+    #[test]
+    fn a_socket_that_keeps_up_takes_anything_and_one_that_is_behind_has_a_fixed_share() {
+        let (sink, _tx, mut rx) = pair();
+        assert!(sink.ui_alive());
+        assert_eq!(sink.ui_backlog(), 0);
+        // With nothing waiting, a message of any size is taken: one
+        // block's events alone never end a socket
+        assert!(sink.ui_message(vec![0; 2 * MAX_UI_PENDING_BYTES]));
+        assert_eq!(sink.ui_backlog(), 2 * MAX_UI_PENDING_BYTES);
+        // With that waiting, nothing more is: it has more than its share
+        assert!(!sink.ui_message(vec![0; 1]));
+        assert_eq!(sink.ui_backlog(), 2 * MAX_UI_PENDING_BYTES);
+        // The connection writes it: there is room again
+        assert!(matches!(next(&mut rx), Some(WsCommand::Event { data }) if data.len() == 2 * MAX_UI_PENDING_BYTES));
+        rx.ui_written(2 * MAX_UI_PENDING_BYTES);
+        assert_eq!(sink.ui_backlog(), 0);
+        // Up to its share while something waits, and not a byte more
+        assert!(sink.ui_message(vec![0; 1000]));
+        assert!(sink.ui_message(vec![0; MAX_UI_PENDING_BYTES - 1000]));
+        assert!(!sink.ui_message(vec![0; 1]));
+        assert_eq!(sink.ui_backlog(), MAX_UI_PENDING_BYTES);
+        // What it was not given is not in its queue
+        assert!(matches!(next(&mut rx), Some(WsCommand::Event { data }) if data.len() == 1000));
+        assert!(matches!(next(&mut rx), Some(WsCommand::Event { .. })));
+        assert!(next(&mut rx).is_none());
+    }
+
+    #[test]
+    fn nothing_written_for_the_lifetime_is_too_slow() {
+        let lifetime = psinode_native::ui_events::LIFETIME.as_millis() as u64;
+        let (sink, _tx, rx) = pair();
+        // Given at 1,000 and at 3,000; nothing is written
+        assert!(sink.message_at(vec![0; 10], 1000));
+        assert!(sink.message_at(vec![0; 10], 3000));
+        // Just before the first has waited for as long as an event may:
+        // still taken. At that moment: refused, and nothing is queued
+        assert!(sink.message_at(vec![0; 10], 1000 + lifetime - 1));
+        assert!(!sink.message_at(vec![0; 10], 1000 + lifetime));
+        assert_eq!(sink.ui_backlog(), 30);
+        // A socket that made progress is measured from then
+        rx.ui_written_at(10, 1000 + lifetime);
+        assert!(sink.message_at(vec![0; 10], 1000 + lifetime + 1));
+        assert!(sink.message_at(vec![0; 10], 1000 + 2 * lifetime - 1));
+        assert!(!sink.message_at(vec![0; 10], 1000 + 2 * lifetime));
+        // One that wrote everything starts again with the next message,
+        // however long it was idle
+        rx.ui_written_at(40, 1000 + 2 * lifetime);
+        assert_eq!(sink.ui_backlog(), 0);
+        assert!(sink.message_at(vec![0; 10], 100 * lifetime));
+        assert!(sink.message_at(vec![0; 10], 101 * lifetime - 1));
+        assert!(!sink.message_at(vec![0; 10], 101 * lifetime));
+    }
+
+    #[test]
+    fn closing_drops_what_waits_or_writes_it_first() {
+        // Too slow: the events that wait go, the service's messages stay,
+        // and the close says why
+        let (sink, tx, mut rx) = pair();
+        assert!(tx.send(WsCommand::Message {
+            data: b"answer".to_vec(),
+            binary: true,
+            written: None
+        }));
+        assert!(sink.ui_message(vec![1; 10]));
+        assert!(sink.ui_message(vec![2; 10]));
+        sink.ui_close(1008, "too slow", true);
+        // Nothing more is taken, and it is not an error to offer it
+        assert!(sink.ui_message(vec![3; 10]));
+        assert!(matches!(next(&mut rx), Some(WsCommand::Message { .. })));
+        assert!(matches!(
+            next(&mut rx),
+            Some(WsCommand::CloseWith {
+                code: 1008,
+                reason: "too slow",
+                drop_pending: true
+            })
+        ));
+        assert!(next(&mut rx).is_none());
+        // Closed twice is closed once
+        sink.ui_close(1008, "too slow", true);
+        assert!(next(&mut rx).is_none());
+
+        // One too many: what waits is written first
+        let (sink, _tx, mut rx) = pair();
+        assert!(sink.ui_message(vec![1; 10]));
+        sink.ui_close(1013, "too many subscribers", false);
+        assert!(matches!(next(&mut rx), Some(WsCommand::Event { .. })));
+        assert!(matches!(
+            next(&mut rx),
+            Some(WsCommand::CloseWith {
+                code: 1013,
+                reason: "too many subscribers",
+                drop_pending: false
+            })
+        ));
+
+        // The connection is gone: the sink is not alive, takes nothing
+        // and holds nothing
+        let (sink, _tx, rx) = pair();
+        drop(rx);
+        assert!(!sink.ui_alive());
+        assert!(sink.ui_message(vec![0; 10]));
+        assert_eq!(sink.ui_backlog(), 0);
+        // The socket is gone
+        let (sink, tx, _rx) = pair();
+        drop(tx);
+        assert!(!sink.ui_alive());
+    }
+}

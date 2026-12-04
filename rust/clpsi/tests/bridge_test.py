@@ -177,6 +177,12 @@ def packages():
     json.dump(index, open(PACKAGES + '/index.json', 'w'))
 
 
+# A node that listens on TCP starts only with an admin passkey or a one-time
+# password to enrol one (gofractally/psibase#2395). Nobody opens this chain's
+# admin page: the value only lets the node start.
+ADMIN_ENROLL_PASSWORD = 'bridge-test-one-time-password'
+
+
 def start_node(proof_ms):
     """psinode on the chain's directory again, with a proof watchdog."""
     w.stop()
@@ -190,6 +196,7 @@ def start_node(proof_ms):
     except OSError:
         pass
     process = subprocess.Popen(args, cwd=NODE, stdin=subprocess.DEVNULL, stdout=open(CHAIN + '/node.log', 'a'), stderr=subprocess.STDOUT,
+                               env=dict(os.environ, PSIBASE_ADMIN_ENROLL_PASSWORD=ADMIN_ENROLL_PASSWORD),
                                start_new_session=True)
     open(CHAIN + '/psinode.pid', 'w').write(str(process.pid))
     for _ in range(120):
@@ -223,8 +230,10 @@ def boot():
     w.psibase('install', *source, '-y', 'EthBridge')
     # The tools (the relayer, the signing daemons) reach the node over TCP with
     # no session: this chain answers whoever asks.
-    host = 'x-http.psibase.localhost:%d' % PORT
-    subprocess.run(['curl', '-sS', '--resolve', host + ':127.0.0.1', '-X', 'PUT', 'https://%s/identity_gate' % host,
+    # Over the node's own socket: on a node that listens on TCP only the
+    # socket is an administrator without a sign-in (gofractally/psibase#2395).
+    subprocess.run(['curl', '-sS', '--unix-socket', CHAIN + '/socket', '-X', 'PUT',
+                    'http://x-http.psibase.localhost/identity_gate',
                     '-H', 'Content-Type: application/json', '-d', '{"required":false}', '-o', '/dev/null'], check=True)
     for service in ['ethbridge', 'ethrelay', 'signhash']:
         fuel(service)

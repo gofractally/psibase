@@ -1,5 +1,6 @@
 #include "websocket.hpp"
 
+#include <psibase/HealthCounters.hpp>
 #include <psibase/TransactionContext.hpp>
 
 using namespace psibase;
@@ -27,14 +28,32 @@ namespace
 }  // namespace
 
 WebSocket::WebSocket(server_state& server, SocketInfo&& info)
-    : channel("http"), server(server), savedInfo(toWebSocketInfo(std::move(info)))
+    : channel("http"),
+      server(server),
+      // (`accepted` is declared before savedInfo and is set here, before
+      // `info` is moved from)
+      savedInfo((accepted = std::holds_alternative<HttpSocketInfo>(info),
+                 toWebSocketInfo(std::move(info))))
 {
+   // Node-local statistics (gofractally/psibase#2396): this thread's own
+   // block of counters. A WebSocket that came from an accepted connection
+   // is still one of the node's open connections.
+   health::websocketOpened();
+   if (accepted)
+      health::connectionOpened();
    logger.add_attribute("Channel", channel);
    if (savedInfo.endpoint)
    {
       logger.add_attribute("RemoteEndpoint", boost::log::attributes::constant<std::string>(
                                                  to_string(*savedInfo.endpoint)));
    }
+}
+
+WebSocket::~WebSocket()
+{
+   health::websocketClosed();
+   if (accepted)
+      health::connectionClosed();
 }
 
 void WebSocket::handleMessage(CloseLock&& l, bool binary)

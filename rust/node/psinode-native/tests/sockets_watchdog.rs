@@ -1,0 +1,643 @@
+//! Sockets, sections with socket changes, the watchdog and the run queue
+//! (plan T18), with node-local services written here as text.
+//!
+//! There is no chain: the store is empty, the services are rows of
+//! `nativeSubjective` (as `programs/psinode/init.cpp` writes them), and
+//! every entry is one the node makes itself: an `rpc` action, a posted
+//! run, the timer.
+
+mod common;
+use common::Scratch;
+use psibase::{
+    AccountNumber, Action, CodeByHashRow, CodeRow, DbId, HttpSocketInfo, MethodNumber, RunMode,
+    RunRow, ServiceMethod, SignedTransaction, SocketInfo, SocketRow, TimerRow,
+};
+use psinode_native::block_context::BlockContext;
+use psinode_native::db::{SharedDatabase, Writer, WriterPtr};
+use psinode_native::db_mode::DbMode;
+use psinode_native::run_queue::{Polled, RunQueue};
+use psinode_native::socket::{socket_flags, CloseLock, Socket, SocketBase, Sockets};
+use psinode_native::system_context::SystemContext;
+use psinode_native::transaction_context::{monotonic_nanos, TransactionContext};
+use psinode_native::vm_engine::WasmCache;
+use psinode_native::watchdog::WatchdogManager;
+use psinode_native::{Error, Result};
+use psinode_storage::{DatabaseConfig, OpenMode};
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+struct Node {
+    _scratch: Scratch,
+    system: Rc<SystemContext>,
+    sockets: Rc<Sockets>,
+    writer: WriterPtr,
+}
+
+fn account(name: &str) -> AccountNumber {
+    name.parse().unwrap()
+}
+
+impl Node {
+    fn new(name: &str) -> Node {
+        let scratch = Scratch::new(name);
+        let shared = SharedDatabase::open(
+            &scratch.join("node"),
+            &DatabaseConfig::with_sizes(1 << 27),
+            OpenMode::CreateNew,
+        )
+        .unwrap();
+        let system = Rc::new(SystemContext::new(shared.clone(), WasmCache::new(16, None).unwrap()));
+        let sockets = Sockets::new(shared.clone()).unwrap();
+        *system.sockets.borrow_mut() = Some(sockets.clone());
+        *system.watchdog_manager.borrow_mut() = Some(Arc::new(WatchdogManager::new()));
+        let writer = shared.create_writer();
+        Node {
+            _scratch: scratch,
+            system,
+            sockets,
+            writer,
+        }
+    }
+
+    /// A node-local service, as `load_local_packages` stores one.
+    fn install(&self, name: &str, privileged: bool, wat: &str) {
+        let code = wat::parse_str(wat).unwrap();
+        let hash = psibase::sha256(&code);
+        let row = CodeRow {
+            codeNum: account(name),
+            flags: if privileged { CodeRow::IS_PRIVILEGED } else { 0 },
+            codeHash: hash,
+            vmType: 0,
+            vmVersion: 0,
+        };
+        let by_hash = CodeByHashRow {
+            codeHash: hash,
+            vmType: 0,
+            vmVersion: 0,
+            code,
+        };
+        let shared = &self.system.shared_database;
+        shared
+            .kv_put_subjective(
+                &self.writer,
+                DbId::NativeSubjective,
+                &psio::to_key(&row.key()),
+                &psio::to_pssz(&row),
+            )
+            .unwrap();
+        shared
+            .kv_put_subjective(
+                &self.writer,
+                DbId::NativeSubjective,
+                &psio::to_key(&by_hash.key()),
+                &psio::to_pssz(&by_hash),
+            )
+            .unwrap();
+    }
+
+    fn block(&self) -> Rc<BlockContext> {
+        let bc = BlockContext::new(
+            &self.system,
+            self.system.shared_database.get_head(),
+            self.writer.clone(),
+            true,
+        )
+        .unwrap();
+        bc.start(None, AccountNumber::default(), 0, 0).unwrap();
+        bc
+    }
+
+    fn rpc(&self, bc: &Rc<BlockContext>) -> Rc<TransactionContext> {
+        TransactionContext::new(bc, Rc::new(SignedTransaction::default()), DbMode::rpc())
+    }
+
+    fn socket_rows(&self) -> usize {
+        let key = psio::to_key(&psibase::socket_prefix());
+        let mut rows = 0;
+        self.system
+            .shared_database
+            .kv_scan_subjective(&self.writer, SocketRow::DB, &key, |_, _| rows += 1)
+            .unwrap();
+        rows
+    }
+}
+
+fn action(service: &str) -> Action {
+    Action {
+        sender: AccountNumber::default(),
+        service: account(service),
+        method: MethodNumber::default(),
+        rawData: Vec::new(),
+    }
+}
+
+/// What happened to a socket, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Event {
+    Send(Vec<u8>, u32),
+    Close(Option<String>),
+    Lock,
+}
+
+struct Recorder {
+    base: SocketBase,
+    events: RefCell<Vec<Event>>,
+    locks: RefCell<Vec<CloseLock>>,
+}
+
+impl Recorder {
+    fn new() -> Rc<Recorder> {
+        Rc::new(Recorder {
+            base: SocketBase::new(),
+            events: RefCell::new(Vec::new()),
+            locks: RefCell::new(Vec::new()),
+        })
+    }
+    fn events(&self) -> Vec<Event> {
+        self.events.borrow().clone()
+    }
+}
+
+impl Socket for Recorder {
+    fn base(&self) -> &SocketBase {
+        &self.base
+    }
+    fn can_auto_close(&self) -> bool {
+        true
+    }
+    fn send(self: Rc<Self>, _writer: &Writer, data: &[u8], flags: u32) -> Result<()> {
+        if flags > 1 {
+            return Err(Error::msg(format!("Invalid flags for HttpSocket: {flags}")));
+        }
+        self.events.borrow_mut().push(Event::Send(data.to_vec(), flags));
+        Ok(())
+    }
+    fn info(&self) -> SocketInfo {
+        SocketInfo::HttpSocketInfo(HttpSocketInfo {
+            endpoint: None,
+            tls: None,
+        })
+    }
+    fn on_close(self: Rc<Self>, message: Option<String>) {
+        self.events.borrow_mut().push(Event::Close(message));
+    }
+    fn on_lock(self: Rc<Self>, lock: CloseLock) {
+        self.events.borrow_mut().push(Event::Lock);
+        self.locks.borrow_mut().push(lock);
+    }
+}
+
+const LOOP: &str = r#"
+(module
+  (memory 1)
+  (func (export "start") (param i64))
+  (func (export "called") (param i64 i64) (loop (br 0))))
+"#;
+
+const NOTHING: &str = r#"
+(module
+  (memory 1)
+  (func (export "start") (param i64))
+  (func (export "called") (param i64 i64)))
+"#;
+
+/// Sets its own limit to 80 ms, then never returns.
+const LIMIT_THEN_LOOP: &str = r#"
+(module
+  (import "env" "setMaxCpuTime" (func $setMaxCpuTime (param i64)))
+  (memory 1)
+  (func (export "start") (param i64))
+  (func (export "called") (param i64 i64)
+    (call $setMaxCpuTime (i64.const 80000000))
+    (loop (br 0))))
+"#;
+
+/// Sends "hello" on socket 2.
+const SEND: &str = r#"
+(module
+  (import "env" "socketSend" (func $socketSend (param i32 i32 i32 i32) (result i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 16) "hello")
+  (func (export "start") (param i64))
+  (func (export "called") (param i64 i64)
+    (if (call $socketSend (i32.const 2) (i32.const 16) (i32.const 5) (i32.const 0)) (then unreachable))))
+"#;
+
+/// Sends on socket 2, then aborts.
+const SEND_THEN_ABORT: &str = r#"
+(module
+  (import "env" "socketSend" (func $socketSend (param i32 i32 i32 i32) (result i32)))
+  (import "env" "abortMessage" (func $abortMessage (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 16) "hello")
+  (data (i32.const 32) "no")
+  (func (export "start") (param i64))
+  (func (export "called") (param i64 i64)
+    (drop (call $socketSend (i32.const 2) (i32.const 16) (i32.const 5) (i32.const 0)))
+    (call $abortMessage (i32.const 32) (i32.const 2))))
+"#;
+
+/// Aborts without sending.
+const ABORT: &str = r#"
+(module
+  (import "env" "abortMessage" (func $abortMessage (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 32) "no")
+  (func (export "start") (param i64))
+  (func (export "called") (param i64 i64)
+    (call $abortMessage (i32.const 32) (i32.const 2))))
+"#;
+
+/// In a section: clears autoClose and sets notifyClose on socket 2 (a
+/// deferred reply), `$FLAGS` being (mask, value).
+fn set_flags_in_section(mask: u32, value: u32, commit: bool) -> String {
+    format!(
+        r#"
+(module
+  (import "env" "socketSetFlags" (func $socketSetFlags (param i32 i32 i32) (result i32)))
+  (import "env" "checkoutSubjective" (func $checkout))
+  (import "env" "commitSubjective" (func $commit (result i32)))
+  (import "env" "abortSubjective" (func $abort))
+  (memory (export "memory") 1)
+  (func (export "start") (param i64))
+  (func (export "called") (param i64 i64)
+    (call $checkout)
+    (if (call $socketSetFlags (i32.const 2) (i32.const {mask}) (i32.const {value})) (then unreachable))
+    {end}))
+"#,
+        end = if commit {
+            "(if (i32.eqz (call $commit)) (then unreachable))"
+        } else {
+            "(call $abort)"
+        }
+    )
+}
+
+fn run_action(node: &Node, service: &str, limit: Option<Duration>) -> (Result<()>, Duration) {
+    let bc = node.block();
+    let tc = node.rpc(&bc);
+    if let Some(limit) = limit {
+        tc.set_watchdog(limit);
+    }
+    let started = Instant::now();
+    let result = tc.exec_non_trx_action(0, action(service));
+    if result.is_err() {
+        tc.set_failed();
+    }
+    (result, started.elapsed())
+}
+
+#[test]
+fn an_endless_loop_is_interrupted_at_the_limit() {
+    let node = Node::new("watchdog-loop");
+    node.install("x-loop", true, LOOP);
+    let (result, took) = run_action(&node, "x-loop", Some(Duration::from_millis(100)));
+    assert_eq!(result, Err(Error::Timeout));
+    assert_eq!(Error::Timeout.what(), "transaction timed out");
+    assert!(took >= Duration::from_millis(100), "{took:?}");
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    // The node goes on: the next context is not timed out.
+    node.install("x-nothing", false, NOTHING);
+    let (result, _) = run_action(&node, "x-nothing", Some(Duration::from_secs(60)));
+    assert_eq!(result, Ok(()));
+}
+
+#[test]
+fn a_service_sets_its_limit_with_set_max_cpu_time() {
+    let node = Node::new("watchdog-setmax");
+    node.install("x-limit", true, LIMIT_THEN_LOOP);
+    let (result, took) = run_action(&node, "x-limit", None);
+    assert_eq!(result, Err(Error::Timeout));
+    assert!(took >= Duration::from_millis(80), "{took:?}");
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    // Without privilege the call is refused, and nothing loops.
+    node.install("x-nolimit", false, LIMIT_THEN_LOOP);
+    let (result, _) = run_action(&node, "x-nolimit", None);
+    assert_eq!(result, Err(Error::msg("setMaxCpuTime requires privileges")));
+}
+
+#[test]
+fn a_timed_out_context_runs_nothing_more() {
+    let node = Node::new("watchdog-after");
+    node.install("x-loop", true, LOOP);
+    node.install("x-nothing", false, NOTHING);
+    let bc = node.block();
+    let tc = node.rpc(&bc);
+    tc.set_watchdog(Duration::from_millis(30));
+    assert_eq!(tc.exec_non_trx_action(0, action("x-loop")), Err(Error::Timeout));
+    assert!(tc.timed_out());
+    // C++ `getExecutionContext`: `if (impl->timedOut) throw TimeoutException{}`
+    assert!(matches!(tc.get_execution_context(account("x-nothing")), Err(Error::Timeout)));
+    tc.set_failed();
+}
+
+#[test]
+fn a_posted_run_is_limited_and_its_continuation_runs() {
+    let node = Node::new("run-queue");
+    node.install("x-loop", true, LOOP);
+    node.install("x-cont", true, NOTHING);
+    let shared = &node.system.shared_database;
+    let put = |row: &RunRow| {
+        shared
+            .kv_put_subjective(&node.writer, RunRow::DB, &psio::to_key(&row.key()), &psio::to_pssz(row))
+            .unwrap()
+    };
+    let row = |id: u64, service: &str, micros: i64| RunRow {
+        id,
+        mode: RunMode::RPC,
+        maxTime: psibase::MicroSeconds::from_ticks(micros),
+        action: action(service),
+        continuation: ServiceMethod::new(account("x-cont"), MethodNumber::from("done")),
+    };
+    put(&row(7, "x-loop", 60_000));
+    put(&row(3, "x-cont", 5_000_000));
+
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    let mut queue = RunQueue::new(None);
+    queue.report = Some(Box::new({
+        let reports = reports.clone();
+        move |report| {
+            reports
+                .borrow_mut()
+                .push((report.what, report.trace.error.map(|e| e.to_string())))
+        }
+    }));
+    // Lowest id first; the rows stay (their continuation removes them, and
+    // these do not), so the queue goes round.
+    let started = Instant::now();
+    assert_eq!(queue.run_one(&node.system, &node.writer).unwrap(), Polled::Ran);
+    assert_eq!(queue.run_one(&node.system, &node.writer).unwrap(), Polled::Ran);
+    assert!(started.elapsed() >= Duration::from_millis(60));
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(
+        *reports.borrow(),
+        vec![
+            ("async x-cont:: succeeded".to_string(), None),
+            ("async continuation x-cont::done succeeded".to_string(), None),
+            ("async x-loop:: failed".to_string(), Some("transaction timed out".to_string())),
+            ("async continuation x-cont::done succeeded".to_string(), None),
+        ]
+    );
+    // Round again: 3 is the lowest once more.
+    reports.borrow_mut().clear();
+    assert_eq!(queue.run_one(&node.system, &node.writer).unwrap(), Polled::Ran);
+    assert_eq!(reports.borrow()[0].0, "async x-cont:: succeeded");
+    // Without rows the queue is idle.
+    for id in [3u64, 7] {
+        shared
+            .kv_remove_subjective(&node.writer, RunRow::DB, &psio::to_key(&psibase::run_key(id)))
+            .unwrap();
+    }
+    assert_eq!(
+        queue.run_one(&node.system, &node.writer).unwrap(),
+        Polled::Idle { timer_at_micros: None }
+    );
+}
+
+#[test]
+fn the_timer_runs_when_it_expires() {
+    let node = Node::new("timer");
+    node.install("x-tick", true, NOTHING);
+    let shared = &node.system.shared_database;
+    let now = (monotonic_nanos() / 1000) as i64;
+    let set = |at: i64| {
+        let row = TimerRow {
+            expiration: psibase::MonotonicTimePointUSec::from_ticks(at),
+            service: account("x-tick"),
+            method: MethodNumber::from("tick"),
+        };
+        shared
+            .kv_put_subjective(&node.writer, TimerRow::DB, &psio::to_key(&row.key()), &psio::to_pssz(&row))
+            .unwrap();
+    };
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    let mut queue = RunQueue::new(None);
+    queue.report = Some(Box::new({
+        let reports = reports.clone();
+        move |report| reports.borrow_mut().push(report.what)
+    }));
+    // Not yet: the queue says when.
+    let at = now + 60_000_000;
+    set(at);
+    assert_eq!(
+        queue.run_one(&node.system, &node.writer).unwrap(),
+        Polled::Idle { timer_at_micros: Some(at) }
+    );
+    assert!(reports.borrow().is_empty());
+    // Due: it runs (the service is what moves or removes the row).
+    set(now - 1);
+    assert_eq!(queue.run_one(&node.system, &node.writer).unwrap(), Polled::Ran);
+    assert_eq!(*reports.borrow(), vec!["timer callback x-tick::tick".to_string()]);
+}
+
+/// A socket served by a context, as `handle_request` serves a request.
+fn serve(node: &Node, service: &str) -> (Rc<Recorder>, Result<()>) {
+    let socket = Recorder::new();
+    let bc = node.block();
+    let tc = node.rpc(&bc);
+    let dyn_socket: Rc<dyn Socket> = socket.clone();
+    node.sockets
+        .add(&node.writer, &dyn_socket, Some(&tc.owned_sockets), None)
+        .unwrap();
+    assert_eq!(socket.base().id.get(), SocketRow::UNRESERVED_START);
+    assert_eq!(node.socket_rows(), 1);
+    let result = tc.exec_non_trx_action(0, action(service));
+    if result.is_err() {
+        tc.set_failed();
+    }
+    (socket, result)
+}
+
+/// What a closed socket's owner does (C++ `callClose` without a notify).
+fn remove(node: &Node, socket: &Rc<Recorder>) {
+    node.sockets.remove_socket(&node.writer, &**socket).unwrap();
+    assert_eq!(node.socket_rows(), 0);
+    assert_eq!(node.sockets.count(), 0);
+}
+
+#[test]
+fn a_reply_is_sent_and_the_socket_closes_with_its_context() {
+    let node = Node::new("socket-send");
+    node.install("x-send", true, SEND);
+    let (socket, result) = serve(&node, "x-send");
+    assert_eq!(result, Ok(()));
+    assert_eq!(socket.events(), vec![Event::Send(b"hello".to_vec(), 0), Event::Close(None)]);
+    assert!(socket.base().closed.get());
+    remove(&node, &socket);
+    // The number is free again.
+    let (socket, _) = serve(&node, "x-send");
+    remove(&node, &socket);
+}
+
+#[test]
+fn a_failed_context_closes_its_socket_with_the_error() {
+    let node = Node::new("socket-abort");
+    node.install("x-abort", true, ABORT);
+    node.install("x-sendab", true, SEND_THEN_ABORT);
+    let (socket, result) = serve(&node, "x-abort");
+    let text = "service 'x-abort' aborted with message: no";
+    assert_eq!(result, Err(Error::msg(text)));
+    assert_eq!(socket.events(), vec![Event::Close(Some(text.to_string()))]);
+    remove(&node, &socket);
+    // What was sent before the failure stays sent (the reply is the
+    // service's; the error only closes).
+    let (socket, result) = serve(&node, "x-sendab");
+    let text = "service 'x-sendab' aborted with message: no";
+    assert_eq!(result, Err(Error::msg(text)));
+    assert_eq!(
+        socket.events(),
+        vec![Event::Send(b"hello".to_vec(), 0), Event::Close(Some(text.to_string()))]
+    );
+    remove(&node, &socket);
+}
+
+#[test]
+fn socket_functions_need_a_privileged_local_service() {
+    let node = Node::new("socket-unprivileged");
+    node.install("x-plain", false, SEND);
+    let (socket, result) = serve(&node, "x-plain");
+    assert_eq!(result, Err(Error::msg("Service is not allowed to write to socket")));
+    assert_eq!(
+        socket.events(),
+        vec![Event::Close(Some("Service is not allowed to write to socket".to_string()))]
+    );
+    remove(&node, &socket);
+}
+
+#[test]
+fn a_section_defers_a_reply_and_the_host_closes_later() {
+    use socket_flags::*;
+    let node = Node::new("socket-defer");
+    node.install(
+        "x-defer",
+        true,
+        &set_flags_in_section(AUTO_CLOSE | NOTIFY_CLOSE, NOTIFY_CLOSE, true),
+    );
+    let (socket, result) = serve(&node, "x-defer");
+    assert_eq!(result, Ok(()));
+    // Not closed: the service keeps it.
+    assert_eq!(socket.events(), vec![]);
+    assert!(!socket.base().closed.get());
+    assert!(!socket.base().auto_closing.get());
+    assert!(socket.base().notify_close.get());
+    assert_eq!(socket.base().close_locks.get(), 0);
+    assert_eq!(node.socket_rows(), 1);
+    // A later context answers it.
+    {
+        let bc = node.block();
+        let _tc = node.rpc(&bc);
+        assert_eq!(node.sockets.send(&node.writer, 2, b"late", 0, None).unwrap(), 0);
+    }
+    // The connection goes away: the host closes it.
+    let dyn_socket: Rc<dyn Socket> = socket.clone();
+    node.sockets.async_close(&dyn_socket);
+    assert_eq!(socket.events(), vec![Event::Send(b"late".to_vec(), 0), Event::Close(None)]);
+    // Closing twice is closing once.
+    node.sockets.async_close(&dyn_socket);
+    assert_eq!(socket.events().len(), 2);
+    // A closing socket takes no flags.
+    let closing = psinode_native::socket::SocketAutoCloseSet::new();
+    assert_eq!(
+        node.sockets.set_flags(2, AUTO_CLOSE, 0, &closing, None),
+        psinode_native::socket::WASI_ERRNO_ACCES
+    );
+    remove(&node, &socket);
+    assert_eq!(node.sockets.send(&node.writer, 2, b"x", 0, None).unwrap(), psinode_native::socket::WASI_ERRNO_BADF);
+}
+
+#[test]
+fn an_aborted_section_changes_no_socket() {
+    use socket_flags::*;
+    let node = Node::new("socket-section-abort");
+    node.install(
+        "x-undo",
+        true,
+        &set_flags_in_section(AUTO_CLOSE | NOTIFY_CLOSE, NOTIFY_CLOSE, false),
+    );
+    let (socket, result) = serve(&node, "x-undo");
+    assert_eq!(result, Ok(()));
+    // autoClose was still set when the context ended.
+    assert_eq!(socket.events(), vec![Event::Close(None)]);
+    assert!(!socket.base().notify_close.get());
+    remove(&node, &socket);
+}
+
+#[test]
+fn the_recv_flag_hands_out_one_message_at_a_time() {
+    use socket_flags::*;
+    let node = Node::new("socket-recv");
+    node.install("x-recv", true, &set_flags_in_section(AUTO_CLOSE | RECV, RECV, true));
+    let (socket, result) = serve(&node, "x-recv");
+    assert_eq!(result, Ok(()));
+    assert!(socket.base().receiving.get());
+    // A message is there: the lock is given at once, and recv is spent.
+    let lock = node.sockets.lock_recv(&*socket);
+    assert!(lock.is_held());
+    assert!(!socket.base().receiving.get());
+    assert_eq!(socket.base().close_locks.get(), 1);
+    // The peer goes away while the message is handled: not closed yet.
+    let dyn_socket: Rc<dyn Socket> = socket.clone();
+    node.sockets.async_close(&dyn_socket);
+    assert_eq!(socket.events(), vec![]);
+    drop(lock);
+    assert_eq!(socket.events(), vec![Event::Close(None)]);
+    remove(&node, &socket);
+
+    // The other order: the message waits until the service asks.
+    let (socket, _) = serve(&node, "x-recv");
+    let lock = node.sockets.lock_recv(&*socket);
+    assert!(lock.is_held());
+    drop(lock);
+    let lock = node.sockets.lock_recv(&*socket);
+    assert!(!lock.is_held(), "recv was not set again");
+    assert!(socket.base().pending_recv.get());
+    let closing = psinode_native::socket::SocketAutoCloseSet::new();
+    assert_eq!(node.sockets.set_flags(2, RECV, RECV, &closing, None), 0);
+    assert_eq!(socket.events(), vec![Event::Lock]);
+    assert_eq!(socket.base().close_locks.get(), 1);
+    socket.locks.borrow_mut().clear();
+    assert_eq!(socket.base().close_locks.get(), 0);
+    let dyn_socket: Rc<dyn Socket> = socket.clone();
+    node.sockets.async_close(&dyn_socket);
+    remove(&node, &socket);
+}
+
+#[test]
+fn reserved_numbers_and_shutdown() {
+    let node = Node::new("socket-reserved");
+    let log = psinode_native::log_socket::make_log_socket(Box::new(|_| {}));
+    node.sockets.set(&node.writer, SocketRow::LOG, &log).unwrap();
+    assert_eq!(node.socket_rows(), 1);
+    let other = Recorder::new();
+    let dyn_other: Rc<dyn Socket> = other.clone();
+    assert!(node.sockets.set(&node.writer, 5, &dyn_other).is_err());
+    // A log record.
+    let record = psibase::LogMessage {
+        severity: psibase::LogMessage::WARNING,
+        message: "hello".into(),
+        service: Some(account("x-test")),
+    };
+    assert_eq!(node.sockets.send(&node.writer, 1, &psio::to_pssz(&record), 0, None).unwrap(), 0);
+    let bad = psibase::LogMessage {
+        severity: 9,
+        ..record
+    };
+    assert!(node.sockets.send(&node.writer, 1, &psio::to_pssz(&bad), 0, None).is_err());
+    // The log socket cannot be closed by a service.
+    let closing = psinode_native::socket::SocketAutoCloseSet::new();
+    assert_eq!(
+        node.sockets.set_flags(1, socket_flags::AUTO_CLOSE, socket_flags::AUTO_CLOSE, &closing, None),
+        psinode_native::socket::WASI_ERRNO_NOTSUP
+    );
+    node.sockets.add(&node.writer, &dyn_other, None, None).unwrap();
+    assert_eq!(other.base().id.get(), 2);
+    node.sockets.shutdown();
+    assert_eq!(node.sockets.count(), 0);
+    let third = Recorder::new();
+    let dyn_third: Rc<dyn Socket> = third;
+    assert!(node.sockets.add(&node.writer, &dyn_third, None, None).is_err());
+    // A new process starts with an empty socket table.
+    assert!(Sockets::new(node.system.shared_database.clone()).is_err());
+}

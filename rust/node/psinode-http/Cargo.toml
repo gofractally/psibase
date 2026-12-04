@@ -1,0 +1,67 @@
+[package]
+name = "psinode-http"
+version = "0.29.0"
+# The wasmtime fork needs 1.97 (psizam).
+rust-version = "1.97"
+repository = "https://github.com/gofractally/psibase"
+homepage = "https://psibase.io"
+edition = "2021"
+publish = false
+description = "The HTTP server of a psibase node (libraries/psibase_http) and the installation of the node-local services (programs/psinode/init.cpp)"
+license = "MIT"
+# A member of the node workspace: requests are executed by the node's own
+# execution layer (psinode-native), which needs the node's wasmtime. See
+# NOTES.md, "Where this crate is".
+
+[dependencies]
+psibase = { path = "../../psibase" }
+psio = { path = "../../../external/psio/rust/psio" }
+psinode-native = { path = "../psinode-native" }
+psinode-storage = { path = "../psinode-storage" }
+psizam = { path = "../psizam", features = ["engine"] }
+# The test binary gives itself a chain by replaying a captured one, and
+# reads the command line of the C++ psinode to build the host configuration
+# the services see (rust/node/psinode-options has the command line; it brings psinode-config and
+# psinode-prover into this workspace's lock file).
+psinode-replay = { path = "../psinode-replay" }
+psinode-options = { path = "../psinode-options" }
+# Everything below is already in the node workspace's lock file (through
+# psibase and psinode-net) at these versions; no new third-party crate.
+#
+# The connections. A current-thread runtime on one I/O thread.
+tokio = { version = "1.49", features = ["rt", "net", "io-util", "sync", "time", "macros"] }
+# The request head. The rest of HTTP/1.1 (limits, bodies, chunked encoding,
+# keep-alive, pipelining, the reply) is written here: see NOTES.md, "Why
+# not hyper".
+httparse = "1.10"
+# WebSocket framing after the upgrade (the handshake reply is the
+# service's). The feature set psinode-net uses.
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+# SO_SNDBUF / SO_RCVBUF of accepted connections (plan T32). tokio's own
+# dependency, at the version in the lock file.
+socket2 = "0.6"
+serde_json = "1.0"
+# The health sampler's system figures (src/health.rs): getrusage, statvfs,
+# getloadavg, and on macOS proc_pidinfo, proc_pid_rusage and
+# host_statistics64. Its log lines. Both are in the lock file already.
+libc = "0.2"
+log = "0.4"
+# TLS for the listeners (src/tls.rs): rustls with the ring provider, no
+# OpenSSL. Both crates, and ring, are in the lock file already (reqwest, in
+# psibase, uses rustls) and are pinned to those versions; the one change to
+# the lock file is that rustls now also depends on ring. TLS 1.3 only, as
+# the C++ context is, so no `tls12`.
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring"] }
+# Reads the packages of the node-local services (`.psi` files are zip
+# archives). The version and features rust/psibase uses.
+zip = { version = "9.0", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile = "3.10"
+# Bodies of recorded exchanges over 2,000 bytes are recorded by their hash.
+sha2 = "0.10"
+
+[[bin]]
+name = "psinode-http-serve"
+path = "src/bin/serve.rs"

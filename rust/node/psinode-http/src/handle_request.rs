@@ -1,0 +1,1442 @@
+//! `handle_request.cpp` and `close.cpp`: what the node does with a request.
+//!
+//! Every request goes to wasm first: it becomes
+//! `Action{sender: 0, service: "x-http", rawData: pssz((socket, HttpRequest))}`
+//! and runs through the `serve` export in `rpc` mode on the head state. The
+//! service answers with `socketSend` on the request's socket
+//! ([`HttpSocket`]), then or later. If the context ends and the socket
+//! closes without an answer, the node answers ([`HttpSocket::auto_reply`]):
+//! with the failure if `serve` failed, itself if the target is under
+//! `/native/` (the native endpoints, which is how `x-admin` decides who
+//! reaches them), and otherwise with "service did not send a response".
+//!
+//! Everything here runs on the execution thread.
+
+use crate::message::Charged;
+use psinode_native::usage::UsageField;
+use crate::message::{Peer, Request, Response};
+use crate::node::{Level, Node, ShutdownArgs};
+use crate::websocket::WebSocket;
+use psibase::{
+    AccountNumber, Action, HostConfigRow, HttpHeader, HttpReply, HttpRequest, HttpSocketInfo,
+    MethodNumber, SocketInfo, TLSInfo, TransactionTrace,
+};
+use psinode_native::block_context::BlockContext;
+use psinode_native::db::Writer;
+use psinode_native::db_mode::DbMode;
+use psinode_native::run_queue::exec_async_export;
+use psinode_native::socket::{BlockStamp, HeadBlock, Socket, SocketBase};
+use psinode_native::transaction_context::TransactionContext;
+use psinode_native::{Error, Result};
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Arc;
+
+/// C++ `proxyServiceNum`.
+pub fn proxy_service() -> AccountNumber {
+    "x-http".parse().expect("a valid account name")
+}
+
+/// C++ `sendFileFlag`.
+pub const SEND_FILE_FLAG: u32 = 1;
+
+/// The `Server` field. (The C++ sends Beast's version string; plan 2.12
+/// lets it differ.)
+pub const SERVER: &str = concat!("psinode-rs/", env!("CARGO_PKG_VERSION"));
+
+/// C++ `http_status`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HttpStatusFlags {
+    pub slow: Option<bool>,
+    pub startup: bool,
+    pub shutdown: bool,
+    pub needgenesis: bool,
+    /// The node's producer has no consensus record on its chain and signs
+    /// nothing until its wait is over (psinode `consensus_record.rs`,
+    /// "The wait is visible"). How long is in the node's log, once a
+    /// minute.
+    pub record_wait: bool,
+}
+
+impl HttpStatusFlags {
+    /// The JSON of an `http_status` is the list of the names of the states
+    /// that are set: `["startup","needgenesis"]`.
+    pub fn names(&self) -> Vec<&'static str> {
+        let mut result = Vec::new();
+        match self.slow {
+            None => result.push("storage-pressure-unavailable"),
+            Some(true) => result.push("slow"),
+            Some(false) => {}
+        }
+        if self.startup {
+            result.push("startup");
+        }
+        if self.shutdown {
+            result.push("shutdown");
+        }
+        if self.needgenesis {
+            result.push("needgenesis");
+        }
+        if self.record_wait {
+            result.push("consensus-record-wait");
+        }
+        result
+    }
+}
+
+/// What the I/O side reads of the configuration.
+pub struct Limits {
+    /// C++ `max_request_size`: the body limit.
+    pub max_request_size: u64,
+    /// C++ `idle_timeout_us`; negative: none.
+    pub idle_timeout_us: AtomicI64,
+    /// The `shutdown` state of [`HttpStatusFlags`], for the threads that
+    /// are not the node thread (plan T32): replies stop offering
+    /// keep-alive.
+    pub shutdown: std::sync::atomic::AtomicBool,
+}
+
+/// The result of a native handler that can fail: the body, or the reason.
+pub type NativeResult = std::result::Result<Vec<u8>, String>;
+/// A native handler without a request body, that cannot fail (C++
+/// `get_config_t`).
+pub type NativeGet = Box<dyn Fn(&Node) -> Vec<u8>>;
+/// PSSZ `vector<SignedTransaction>` to a trace, or the reason (C++
+/// `push_boot_t`).
+pub type PushBoot = Box<dyn Fn(&Node, Vec<u8>) -> std::result::Result<TransactionTrace, String>>;
+/// C++ `generic_json_t`: a body to a JSON body, or the reason.
+pub type NativePost = Box<dyn Fn(&Node, Vec<u8>) -> NativeResult>;
+/// C++ `connect_t` (`unlock_keyring_t`, `lock_keyring_t`): a body to
+/// nothing, or the reason.
+pub type NativeCommand = Box<dyn Fn(&Node, Vec<u8>) -> Option<String>>;
+
+/// C++ `get_pkcs11_tokens_t`: a JSON body, or the reason.
+pub type NativeList = Box<dyn Fn(&Node) -> NativeResult>;
+pub type OnHostConfig = Box<dyn Fn(&Node, &HostConfigRow)>;
+pub type OnShutdown = Box<dyn Fn(&Node, &ShutdownArgs)>;
+
+/// C++ `http_config`: the limits, the status, and the callbacks into the
+/// node behind the native endpoints. A callback that is `None` is an
+/// endpoint this node does not have (the C++ tests the function objects
+/// the same way for `push_boot`, `perf` and `metrics`; the key endpoints
+/// are always set there).
+pub struct HttpConfig {
+    pub limits: Arc<Limits>,
+    pub status: RefCell<HttpStatusFlags>,
+    pub push_boot: Option<PushBoot>,
+    pub get_perf: Option<NativeGet>,
+    pub get_metrics: Option<NativeGet>,
+    pub get_keys: Option<NativeGet>,
+    pub new_key: Option<NativePost>,
+    pub unlock_keyring: Option<NativeCommand>,
+    pub lock_keyring: Option<NativeCommand>,
+    pub get_pkcs11_tokens: Option<NativeList>,
+    /// Targets under `/native/` that the C++ node does not have, answered
+    /// with `GET` and JSON (the node binary's own status report). Looked at
+    /// after every target of the C++, so one of these can never take the
+    /// place of one of those.
+    pub extra_get: Vec<(&'static str, NativeGet)>,
+    /// C++ `ForkDb::onSocketP2P` (`main.cpp:2358`): a WebSocket that
+    /// `x-peers` made a peer connection is given to the node's peer
+    /// manager. `None`: the node takes no peers through services, and a
+    /// service that tries fails with "P2P not supported".
+    pub socket_p2p: Option<Box<psinode_native::socket::SocketP2P>>,
+    /// C++ `ForkDb::onChangeNextTransaction` (`main.cpp`): a service wrote
+    /// the `nextTransaction` notification row (there are transactions for a
+    /// producer to take). `None`: the node does not produce. Like
+    /// `socket_p2p`, it is the node's part of the database callbacks, which
+    /// [`crate::node::Node::new`] installs, all of them, once.
+    pub next_transaction: Option<Box<dyn Fn()>>,
+    /// The health recorder and its stream (`/native/admin/health/`,
+    /// gofractally/psibase#2396). `None`: the node has none, and the
+    /// targets are not found.
+    pub health: Option<crate::health::Health>,
+    /// A service changed the host configuration.
+    pub on_host_config: Option<OnHostConfig>,
+    /// A service asked the node to stop.
+    pub on_shutdown: Option<OnShutdown>,
+}
+
+impl HttpConfig {
+    /// The C++ node's values (`main.cpp:2093-2099`): bodies up to 20 MiB,
+    /// `startup` and `needgenesis` set until the node says otherwise.
+    pub fn new(idle_timeout_us: i64, slow: Option<bool>) -> HttpConfig {
+        HttpConfig {
+            limits: Arc::new(Limits {
+                max_request_size: 20 * 1024 * 1024,
+                idle_timeout_us: AtomicI64::new(idle_timeout_us),
+                shutdown: std::sync::atomic::AtomicBool::new(false),
+            }),
+            status: RefCell::new(HttpStatusFlags {
+                slow,
+                startup: true,
+                shutdown: false,
+                needgenesis: true,
+                record_wait: false,
+            }),
+            push_boot: None,
+            get_perf: None,
+            get_metrics: None,
+            get_keys: None,
+            new_key: None,
+            unlock_keyring: None,
+            lock_keyring: None,
+            get_pkcs11_tokens: None,
+            extra_get: Vec::new(),
+            socket_p2p: None,
+            next_transaction: None,
+            health: None,
+            on_host_config: None,
+            on_shutdown: None,
+        }
+    }
+
+    /// The native endpoints of a node that holds no keys, has no PKCS #11
+    /// module and produces no block: what each answers when there is
+    /// nothing behind it. The node binary replaces them with its own.
+    ///
+    /// * `keys`, `keys/devices`: an empty list;
+    /// * a new key, `keys/unlock`, `keys/lock`, `push_boot`: refused with
+    ///   the reason (after the request itself was checked as the C++
+    ///   checks it);
+    /// * `perf`: the C++ `Perf` object with the memory and task statistics
+    ///   of the platform (`perf.rs`: macOS and Linux; null elsewhere) and no event
+    ///   statistics; `metrics`: an empty OpenMetrics exposition.
+    pub fn with_native_defaults(mut self) -> HttpConfig {
+        const NO_KEYS: &str = "this node holds no keys";
+        self.get_keys = Some(Box::new(|_| b"[]".to_vec()));
+        self.get_pkcs11_tokens = Some(Box::new(|_| Ok(b"[]".to_vec())));
+        self.new_key = Some(Box::new(|_, _| Err(NO_KEYS.to_string())));
+        self.unlock_keyring = Some(Box::new(|_, _| Some(NO_KEYS.to_string())));
+        self.lock_keyring = Some(Box::new(|_, _| Some(NO_KEYS.to_string())));
+        self.push_boot = Some(Box::new(|_, packed| {
+            psio::from_pssz::<Vec<psibase::SignedTransaction>>(&packed)
+                .map_err(|e| format!("exception: {e}"))?;
+            Err("this node does not produce blocks".to_string())
+        }));
+        // The thread that sets the node up is the one that runs the chain:
+        // the `chain` group of the answer (`perf.rs`).
+        let chain_thread = crate::perf::current_thread_id();
+        self.get_perf = Some(Box::new(move |node| {
+            let timestamp = psinode_native::transaction_context::monotonic_nanos() / 1000;
+            let memory = crate::perf::memory(&node.system.shared_database.directory());
+            let tasks = crate::perf::tasks(chain_thread);
+            crate::perf::json(timestamp, memory.as_ref(), tasks.as_deref())
+        }));
+        // The usage totals per kind (C++ `write_om_usage`); the C++ node's
+        // memory, task and event metrics before them are not here.
+        self.get_metrics = Some(Box::new(|node| {
+            let mut out = String::new();
+            if let Some(meter) = node.system.usage.borrow().as_ref() {
+                psinode_native::usage_meter::write_om_usage(&meter.totals(), &mut out);
+            }
+            out.push_str("# EOF\n");
+            out.into_bytes()
+        }));
+        self
+    }
+}
+
+fn remove_scheme(origin: &str) -> &str {
+    match origin.find("://") {
+        Some(pos) => &origin[pos + 3..],
+        None => origin,
+    }
+}
+
+/// C++ `split_port`: the host without its port.
+fn split_port(host: &str) -> &str {
+    if let Some(pos) = host.rfind(':') {
+        if !host[pos..].contains(']') {
+            return &host[..pos];
+        }
+    }
+    host
+}
+
+fn parse_uri(uri: &str) -> (&str, &str) {
+    let rest = if let Some(rest) = uri.strip_prefix("http://") {
+        rest
+    } else if let Some(rest) = uri.strip_prefix("https://") {
+        rest
+    } else {
+        return ("", "");
+    };
+    let (authority, path) = match rest.find('/') {
+        Some(pos) => (&rest[..pos], &rest[pos..]),
+        None => (rest, "/"),
+    };
+    let host = match authority.find('@') {
+        Some(pos) => &authority[pos + 1..],
+        None => authority,
+    };
+    (host, path)
+}
+
+/// Returns the host and path for the request. See RFC 9112 § 3.2 and 3.3.
+/// (A target that is not UTF-8 is carried as it is; see `handle_request`.)
+pub fn parse_request_target(req: &Request) -> (String, Vec<u8>) {
+    let target = &req.target;
+    if target.starts_with(b"/") || target == b"*" {
+        (req.headers.text("host").to_string(), target.clone())
+    } else {
+        // We are not a proxy, so we don't need to support authority-form
+        match std::str::from_utf8(target) {
+            Ok(text) => {
+                let (host, path) = parse_uri(text);
+                (host.to_string(), path.as_bytes().to_vec())
+            }
+            Err(_) => (String::new(), Vec::new()),
+        }
+    }
+}
+
+/// The block an answer was read at (gofractally/psibase#2357). Every reply
+/// a service sends leaves with these two headers, set here and nowhere
+/// else: a service cannot set or alter them.
+pub const BLOCK_HEADER: &str = "Psibase-Block";
+pub const BLOCK_ID_HEADER: &str = "Psibase-Block-Id";
+/// Set beside the two above on the reply that says a transaction was
+/// applied: the number of the block it is in, which is being executed and
+/// has no id yet (`BlockStamp::in_block`).
+pub const IN_BLOCK_HEADER: &str = "Psibase-In-Block";
+
+fn trim_ows(mut text: &[u8]) -> &[u8] {
+    while let [b' ' | b'\t', rest @ ..] = text {
+        text = rest;
+    }
+    while let [rest @ .., b' ' | b'\t'] = text {
+        text = rest;
+    }
+    text
+}
+
+/// Whether a Cache-Control value lets a cache answer with this reply
+/// later: `immutable`, `max-age` or `s-maxage`. Directive names are
+/// case-insensitive and are separated by commas; a value follows `=`.
+fn is_stored_reply(cache_control: &[u8]) -> bool {
+    cache_control.split(|b| *b == b',').any(|directive| {
+        let name = trim_ows(directive.split(|b| *b == b'=').next().unwrap_or(&[]));
+        name.eq_ignore_ascii_case(b"immutable")
+            || name.eq_ignore_ascii_case(b"max-age")
+            || name.eq_ignore_ascii_case(b"s-maxage")
+    })
+}
+
+/// Says which block a service's reply was read at: `head`, the head of the
+/// run that sent it. Whatever the service put under either name is removed
+/// first. A reply that a cache will give out again (see `is_stored_reply`)
+/// and a 304, which stands for one, are not stamped: the stamp would be
+/// read long after the block. Nor is a reply that no run sent (`head` is
+/// `None`). The two names are added to what a page on another origin may
+/// read, after whatever the service exposed.
+pub fn stamp_block(res: &mut Response, head: Option<&BlockStamp>) {
+    // A service can put a stamp on no reply, cached or not: the names are
+    // removed whether or not the node then sets them.
+    res.headers.erase(BLOCK_HEADER);
+    res.headers.erase(BLOCK_ID_HEADER);
+    res.headers.erase(IN_BLOCK_HEADER);
+    let Some(head) = head else {
+        return;
+    };
+    if res.status == 304 {
+        return;
+    }
+    if res
+        .headers
+        .0
+        .iter()
+        .any(|f| f.name.eq_ignore_ascii_case("cache-control") && is_stored_reply(&f.value))
+    {
+        return;
+    }
+    let id: String = head.block_id.iter().map(|b| format!("{b:02x}")).collect();
+    res.headers.set(BLOCK_HEADER, head.block_num.to_string());
+    res.headers.set(BLOCK_ID_HEADER, id);
+
+    let mut expose: Vec<u8> = Vec::new();
+    let mut both = false;
+    for field in res
+        .headers
+        .0
+        .iter()
+        .filter(|f| f.name.eq_ignore_ascii_case("access-control-expose-headers"))
+    {
+        let (mut num, mut hex) = (false, false);
+        for name in field.value.split(|b| *b == b',') {
+            let name = trim_ows(name);
+            num = num || name.eq_ignore_ascii_case(BLOCK_HEADER.as_bytes());
+            hex = hex || name.eq_ignore_ascii_case(BLOCK_ID_HEADER.as_bytes());
+        }
+        both = both || (num && hex);
+        if !field.value.is_empty() {
+            if !expose.is_empty() {
+                expose.extend_from_slice(b", ");
+            }
+            expose.extend_from_slice(&field.value);
+        }
+    }
+    if !both {
+        if !expose.is_empty() {
+            expose.extend_from_slice(b", ");
+        }
+        expose.extend_from_slice(format!("{BLOCK_HEADER}, {BLOCK_ID_HEADER}").as_bytes());
+    }
+    if head.in_block != 0 {
+        res.headers.set(IN_BLOCK_HEADER, head.in_block.to_string());
+        expose.extend_from_slice(format!(", {IN_BLOCK_HEADER}").as_bytes());
+    }
+    res.headers.set("Access-Control-Expose-Headers", expose);
+}
+
+fn lossy(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// C++ `HttpReplyBuilder`: the replies the node writes itself, and what it
+/// adds to a service's.
+#[derive(Clone)]
+pub struct HttpReplyBuilder {
+    node: Weak<Node>,
+    /// Set where there is no node ([`HttpReplyBuilder::detached`]).
+    limits: Option<Arc<Limits>>,
+    req_version: u8,
+    req_keep_alive: bool,
+    /// Whether replies tell the browser to use https for this host from
+    /// now on: the connection is TLS and the host is not a localhost name.
+    strict_transport: bool,
+    /// Set when the request comes from a page on another host of this
+    /// network (same parent domain). See `fix_sibling_cors`.
+    sibling_origin: String,
+    requested_headers: String,
+}
+
+impl HttpReplyBuilder {
+    pub fn new(node: &Node, req: &Request, secure: bool) -> HttpReplyBuilder {
+        let mut builder = HttpReplyBuilder {
+            node: Rc::downgrade(&node.rc()),
+            limits: None,
+            req_version: req.version,
+            req_keep_alive: req.keep_alive(),
+            strict_transport: false,
+            sibling_origin: String::new(),
+            requested_headers: String::new(),
+        };
+        let host_field = req.headers.text("host");
+        let host_only = |h: &str| h.split(':').next().unwrap_or("").to_string();
+        if secure {
+            let host = host_only(host_field);
+            builder.strict_transport = host != "localhost" && !host.ends_with(".localhost");
+        }
+        let origin = req.headers.text("origin");
+        if let Some(pos) = origin.find("://") {
+            let from = host_only(&origin[pos + 3..]);
+            let to = host_only(host_field);
+            let parent = |h: &str| match h.find('.') {
+                Some(dot) => h[dot + 1..].to_string(),
+                None => String::new(),
+            };
+            // Node-local x- services answer for themselves and are left
+            // alone.
+            if from != to
+                && !parent(&from).is_empty()
+                && parent(&from) == parent(&to)
+                && !to.starts_with("x-")
+            {
+                builder.sibling_origin = origin.to_string();
+                builder.requested_headers =
+                    req.headers.text("access-control-request-headers").to_string();
+            }
+        }
+        builder
+    }
+
+    /// Plan T32: a builder for a reply that a thread writes without a
+    /// node (a full queue, a query cut off). What a reply says about
+    /// keep-alive comes from `limits`.
+    pub fn detached(limits: Arc<Limits>, req: &Request, secure: bool) -> HttpReplyBuilder {
+        let host_only = |h: &str| h.split(':').next().unwrap_or("").to_string();
+        let host = host_only(req.headers.text("host"));
+        HttpReplyBuilder {
+            node: Weak::new(),
+            limits: Some(limits),
+            req_version: req.version,
+            req_keep_alive: req.keep_alive(),
+            strict_transport: secure && host != "localhost" && !host.ends_with(".localhost"),
+            sibling_origin: String::new(),
+            requested_headers: String::new(),
+        }
+    }
+
+    fn base(&self, status: u16) -> Response {
+        let mut res = Response::new(status, self.req_version);
+        res.headers.set("Server", SERVER);
+        res
+    }
+
+    /// Turns "any origin may read this" into "this sibling page may read
+    /// this, with the visitor's cookie attached".
+    pub fn fix_sibling_cors(&self, res: &mut Response) {
+        if self.sibling_origin.is_empty() {
+            return;
+        }
+        // Either "anyone", or this very page named by the service itself.
+        match res.headers.get("access-control-allow-origin") {
+            Some(allow) if allow == b"*" || allow == self.sibling_origin.as_bytes() => {}
+            _ => return,
+        }
+        res.headers
+            .set("Access-Control-Allow-Origin", self.sibling_origin.as_bytes());
+        res.headers.set("Access-Control-Allow-Credentials", "true");
+        res.headers.insert("Vary", "Origin");
+        // With credentials a browser reads "*" in these as a literal name.
+        if let Some(h) = res.headers.get("access-control-allow-headers") {
+            if h.contains(&b'*') && !self.requested_headers.is_empty() {
+                res.headers
+                    .set("Access-Control-Allow-Headers", self.requested_headers.as_bytes());
+            }
+        }
+    }
+
+    fn set_cors(&self, res: &mut Response, allow_cors: bool) {
+        if allow_cors {
+            res.headers.set("Access-Control-Allow-Origin", "*");
+            res.headers
+                .set("Access-Control-Allow-Methods", "POST, GET, OPTIONS, HEAD");
+            res.headers.set("Access-Control-Allow-Headers", "*");
+        }
+    }
+
+    pub fn set_keep_alive(&self, res: &mut Response) {
+        if self.strict_transport {
+            res.headers.set(
+                "Strict-Transport-Security",
+                "max-age=31536000; includeSubDomains",
+            );
+        }
+        let (shutdown, usec) = match self.node.upgrade() {
+            Some(node) => (
+                node.config.status.borrow().shutdown
+                    || node.config.limits.shutdown.load(Ordering::Relaxed),
+                node.config.limits.idle_timeout_us.load(Ordering::Relaxed),
+            ),
+            None => match &self.limits {
+                Some(limits) => (
+                    limits.shutdown.load(Ordering::Relaxed),
+                    limits.idle_timeout_us.load(Ordering::Relaxed),
+                ),
+                None => (true, -1),
+            },
+        };
+        let keep_alive = self.req_keep_alive && !shutdown;
+        res.set_keep_alive(keep_alive);
+        if keep_alive && usec >= 0 {
+            res.headers
+                .set("Keep-Alive", format!("timeout={}", usec / 1_000_000));
+        }
+    }
+
+    pub fn method_not_allowed(
+        &self,
+        target: &[u8],
+        method: &str,
+        allowed_methods: &str,
+        allow_cors: bool,
+    ) -> Response {
+        let mut res = self.base(405);
+        res.headers.set("Content-Type", "text/html");
+        res.headers.set("Allow", allowed_methods);
+        self.set_cors(&mut res, allow_cors);
+        self.set_keep_alive(&mut res);
+        let mut body = b"The resource '".to_vec();
+        body.extend_from_slice(target);
+        body.extend_from_slice(b"' does not accept the method ");
+        body.extend_from_slice(method.as_bytes());
+        body.push(b'.');
+        res.body = body;
+        res
+    }
+
+    pub fn error_with(&self, status: u16, why: &[u8], allow_cors: bool, content_type: &str) -> Response {
+        let mut res = self.base(status);
+        res.headers.set("Content-Type", content_type);
+        self.set_cors(&mut res, allow_cors);
+        self.set_keep_alive(&mut res);
+        res.body = why.to_vec();
+        res
+    }
+
+    pub fn error(&self, status: u16, why: &str) -> Response {
+        self.error_with(status, why.as_bytes(), false, "text/html")
+    }
+
+    pub fn not_found(&self, target: &[u8]) -> Response {
+        let mut why = b"The resource '".to_vec();
+        why.extend_from_slice(target);
+        why.extend_from_slice(b"' was not found.");
+        self.error_with(404, &why, false, "text/html")
+    }
+
+    pub fn bad_request(&self, why: &str) -> Response {
+        self.error(400, why)
+    }
+
+    pub fn ok(&self, body: Vec<u8>, content_type: &str) -> Response {
+        let mut res = self.base(200);
+        res.headers.set("Content-Type", content_type);
+        self.set_keep_alive(&mut res);
+        res.body = body;
+        res
+    }
+
+    pub fn ok_no_content(&self) -> Response {
+        let mut res = self.base(200);
+        self.set_keep_alive(&mut res);
+        res
+    }
+
+    /// A service's reply (the callback `handle_request` gives the socket).
+    /// `head`: the head block of the run that sent it.
+    pub fn service_reply(&self, reply: HttpReply, head: Option<&BlockStamp>) -> Response {
+        let mut res = self.base(reply.status);
+        for h in &reply.headers {
+            // A reply may set several cookies; any other header appears
+            // once.
+            if h.name.eq_ignore_ascii_case("set-cookie") {
+                res.headers.insert(&h.name, h.value.as_bytes());
+            } else {
+                res.headers.set(&h.name, h.value.as_bytes());
+            }
+        }
+        res.headers.set("Content-Type", reply.contentType.as_bytes());
+        stamp_block(&mut res, head);
+        self.fix_sibling_cors(&mut res);
+        self.set_keep_alive(&mut res);
+        res.body = reply.body;
+        res
+    }
+}
+
+/// What a connection is told when its request has been dealt with.
+pub enum Outcome {
+    Response(Response),
+    /// The connection becomes a WebSocket: the handshake reply, then
+    /// frames.
+    Upgrade {
+        response: Response,
+        link: crate::websocket::WsLink,
+    },
+}
+
+/// Gives a request's outcome to its connection. Dropped without a call,
+/// the connection is closed.
+pub type ReplySender = Box<dyn FnOnce(Outcome)>;
+
+/// C++ `HttpSocket`: the socket a service answers a request on.
+pub struct HttpSocket {
+    base: SocketBase,
+    node: Weak<Node>,
+    req: Rc<Request>,
+    peer: Peer,
+    builder: HttpReplyBuilder,
+    reply: RefCell<Option<ReplySender>>,
+    /// Whether `serve` failed, for the log.
+    pub error: RefCell<Option<String>>,
+}
+
+fn is_web_socket_handshake_reply(reply: &HttpReply) -> bool {
+    let get = |name: &str| {
+        reply
+            .headers
+            .iter()
+            .find(|h| h.matches(name))
+            .map(|h| h.value.as_bytes())
+    };
+    reply.status == 101
+        && get("upgrade").is_some_and(|v| v.eq_ignore_ascii_case(b"websocket"))
+        && get("connection").is_some_and(|v| v.eq_ignore_ascii_case(b"upgrade"))
+}
+
+/// C++ `isWebsocketUpgrade(req, reply)`: the request asks for a WebSocket
+/// and the reply is the handshake that answers it.
+fn is_websocket_upgrade(req: &Request, reply: &HttpReply) -> bool {
+    if !req.is_upgrade() || !is_web_socket_handshake_reply(reply) {
+        return false;
+    }
+    let Some(key) = req.headers.get("sec-websocket-key") else {
+        return false;
+    };
+    // requestKey: 16 bytes of base64.
+    let key = key.trim_ascii();
+    if key.len() != 24 {
+        return false;
+    }
+    let accept = tokio_tungstenite::tungstenite::handshake::derive_accept_key(key);
+    let reply_accept = reply
+        .headers
+        .iter()
+        .find(|h| h.matches("Sec-WebSocket-Accept"))
+        .map(|h| h.value.as_bytes());
+    if reply_accept != Some(accept.as_bytes()) {
+        return false;
+    }
+    // Check that the subprotocol is valid if it exists
+    if let Some(protocol) = reply
+        .headers
+        .iter()
+        .find(|h| h.matches("Sec-WebSocket-Protocol"))
+    {
+        let offered = req
+            .headers
+            .0
+            .iter()
+            .filter(|f| f.name.eq_ignore_ascii_case("sec-websocket-protocol"))
+            .flat_map(|f| f.value.split(|b| *b == b','))
+            .any(|p| p.trim_ascii() == protocol.value.as_bytes());
+        if !offered {
+            return false;
+        }
+    }
+    // No extension is negotiated by this node.
+    !reply
+        .headers
+        .iter()
+        .any(|h| h.matches("Sec-WebSocket-Extensions"))
+}
+
+impl HttpSocket {
+    fn new(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: ReplySender) -> Rc<HttpSocket> {
+        let builder = HttpReplyBuilder::new(node, &req, peer.secure);
+        Rc::new(HttpSocket {
+            base: SocketBase::new(),
+            node: Rc::downgrade(node),
+            req,
+            peer,
+            builder,
+            reply: RefCell::new(Some(reply)),
+            error: RefCell::new(None),
+        })
+    }
+
+    /// Whether the request has been answered (C++ `replySent`).
+    pub fn reply_sent(&self) -> bool {
+        self.reply.borrow().is_none()
+    }
+
+    fn send_outcome(&self, mut outcome: Outcome) {
+        if let Some(reply) = self.reply.borrow_mut().take() {
+            // Usage metering: the reply belongs to this request's
+            // identity, whatever the connection is doing by now.
+            match &mut outcome {
+                Outcome::Response(response) | Outcome::Upgrade { response, .. } => {
+                    response.usage = Charged(self.base.usage());
+                }
+            }
+            reply(outcome);
+        }
+    }
+
+    fn auto_close_impl(&self, message: &str) {
+        self.send_outcome(Outcome::Response(self.builder.error(500, message)));
+    }
+
+    /// The node's own answer to a request no service answered.
+    fn auto_reply(&self, message: Option<String>) {
+        let (_, target) = parse_request_target(&self.req);
+        match message {
+            None if target.starts_with(b"/native/") => {
+                let Some(node) = self.node.upgrade() else {
+                    return;
+                };
+                if let Err(e) = self.handle_native_request(&node) {
+                    self.auto_close_impl(&format!("exception: {e}"));
+                }
+            }
+            message => self.auto_close_impl(
+                message
+                    .as_deref()
+                    .unwrap_or("service did not send a response"),
+            ),
+        }
+    }
+
+    /// A reply whose body is part of a file in the node's file store
+    /// (`HttpFileReply`). This node has no file store (plan T29): the
+    /// answer is the C++'s for a file that is not there.
+    fn send_file(&self, data: &[u8], _head: Option<&BlockStamp>) -> Result<()> {
+        if self.reply_sent() {
+            return Ok(());
+        }
+        type HttpFileReply = (HttpReply, AccountNumber, String, u64, u64);
+        let file: HttpFileReply =
+            psio::from_pssz(data).map_err(|e| Error::msg(format!("HttpFileReply: {e}")))?;
+        let fail = |status: u16, message: &str| {
+            // The node's own words: no state was read for them
+            self.send_outcome(Outcome::Response(self.builder.service_reply(
+                HttpReply {
+                    status,
+                    contentType: "text/plain".into(),
+                    body: message.as_bytes().to_vec(),
+                    headers: Vec::new(),
+                },
+                None,
+            )));
+        };
+        if file.0.status < 200 || file.0.status > 599 {
+            fail(500, "Invalid status code");
+        } else {
+            fail(404, "The file is not on this node");
+        }
+        Ok(())
+    }
+
+    fn accept_web_socket(&self, writer: &Writer, result: HttpReply) -> Result<()> {
+        let Some(node) = self.node.upgrade() else {
+            return Ok(());
+        };
+        if node.thread {
+            // A WebSocket lives on the node thread (plan T32, phase 2).
+            return Err(node.system.shared_database.set_needs_node().into());
+        }
+        let SocketInfo::HttpSocketInfo(info) = self.info() else {
+            unreachable!("an HttpSocket's info");
+        };
+        let lock = node.sockets.lock_close(self);
+        if !lock.is_held() {
+            return Ok(());
+        }
+        // C++ `toWebSocketInfo(HttpSocketInfo&&)`
+        let (socket, link) = WebSocket::new(&node, info.endpoint, info.tls, lock);
+        node.sockets
+            .replace(writer, self, socket.clone() as Rc<dyn Socket>)?;
+        // What Beast's accept writes, then the service's headers
+        // (`websocket::stream_base::decorator`).
+        let mut response = Response::new(101, self.req.version);
+        response.headers.set("Upgrade", "websocket");
+        response.headers.set("Connection", "upgrade");
+        let key = self.req.headers.get("sec-websocket-key").unwrap_or(&[]);
+        response.headers.set(
+            "Sec-WebSocket-Accept",
+            tokio_tungstenite::tungstenite::handshake::derive_accept_key(key.trim_ascii()),
+        );
+        response.headers.set("Server", SERVER);
+        for h in &result.headers {
+            if h.matches("Sec-WebSocket-Accept")
+                || h.matches("Upgrade")
+                || h.matches("Sec-WebSocket-Extensions")
+            {
+                // Set above
+            } else if h.matches("Connection") {
+                // Connection may contain additional tokens besides upgrade
+                response.headers.set("Connection", h.value.as_bytes());
+            } else if h.matches(BLOCK_HEADER) || h.matches(BLOCK_ID_HEADER) {
+                // Only the node says which block an answer was read at, and
+                // an upgrade is not one
+            } else {
+                response.headers.insert(&h.name, h.value.as_bytes());
+            }
+        }
+        self.send_outcome(Outcome::Upgrade { response, link });
+        Ok(())
+    }
+
+    /// `GET /native/admin/health/stream`: the connection becomes a
+    /// WebSocket of the node's own (no service holds it, and it is not in
+    /// the socket set). The sampler thread sends it the backfill and what
+    /// follows; nothing of the stream runs on this thread after this.
+    fn accept_health_stream(&self, node: &Rc<Node>, health: &crate::health::Health) {
+        let (sink, link) = crate::websocket::health_link(
+            node,
+            crate::websocket::MAX_HEALTH_PENDING_BYTES,
+            health.stream_idle_ms(),
+        );
+        // What Beast's accept writes (as `accept_web_socket`).
+        let mut response = Response::new(101, self.req.version);
+        response.headers.set("Upgrade", "websocket");
+        response.headers.set("Connection", "upgrade");
+        let key = self.req.headers.get("sec-websocket-key").unwrap_or(&[]);
+        response.headers.set(
+            "Sec-WebSocket-Accept",
+            tokio_tungstenite::tungstenite::handshake::derive_accept_key(key.trim_ascii()),
+        );
+        response.headers.set("Server", SERVER);
+        // Frames wait in the connection's queue until it has written the
+        // handshake reply.
+        health.service.subscribe(sink);
+        self.send_outcome(Outcome::Upgrade { response, link });
+    }
+
+    /// `GET /native/admin/health/range?from=&to=&points=`. The request is
+    /// checked here; the ring is read and reduced on the sampler thread
+    /// (a week of records is 232 MB to read), and the answer comes back to
+    /// this thread as a job.
+    fn answer_health_range(&self, node: &Rc<Node>, health: &crate::health::Health, query: &[u8]) {
+        let builder = &self.builder;
+        let send = |res: Response| self.send_outcome(Outcome::Response(res));
+        let mut values: [Option<u64>; 3] = [None; 3];
+        for pair in query.split(|b| *b == b'&').filter(|pair| !pair.is_empty()) {
+            let (name, value) = match pair.iter().position(|b| *b == b'=') {
+                Some(at) => (&pair[..at], &pair[at + 1..]),
+                None => (pair, &pair[pair.len()..]),
+            };
+            let Some(which) = [b"from".as_slice(), b"to", b"points"].iter().position(|n| *n == name) else {
+                return send(builder.error(400, &format!("Unknown parameter {}", lossy(name))));
+            };
+            // Decimal digits only.
+            let number = std::str::from_utf8(value)
+                .ok()
+                .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|v| v.parse::<u64>().ok());
+            let Some(number) = number else {
+                return send(builder.error(400, &format!("{} must be a whole number", lossy(name))));
+            };
+            if values[which].replace(number).is_some() {
+                return send(builder.error(400, &format!("{} is given twice", lossy(name))));
+            }
+        }
+        let [Some(from), Some(to), Some(points)] = values else {
+            return send(builder.error(400, "from, to and points are required"));
+        };
+        let plan = match psinode_native::health::reduce::plan(from, to, points, health.capacity()) {
+            Ok(plan) => plan,
+            Err(why) => return send(builder.error(400, why)),
+        };
+        let Some(executor) = health.executor().cloned() else {
+            return send(builder.error(503, "The node is starting"));
+        };
+        let Some(reply) = self.reply.borrow_mut().take() else {
+            return;
+        };
+        let builder = self.builder.clone();
+        let usage = self.base.usage();
+        let id = node.defer(Box::new(move |answer| {
+            let mut response = match answer {
+                Ok(body) => builder.ok(body, "application/octet-stream"),
+                Err(why) => builder.error(500, &why),
+            };
+            response.usage = Charged(usage);
+            reply(Outcome::Response(response));
+        }));
+        health.service.range(
+            plan,
+            Box::new(move |answer| {
+                executor.post(Box::new(move |node| node.finish_deferred(id, answer)));
+            }),
+        );
+    }
+
+    /// The native endpoints (`handle_request.cpp:716-870`).
+    fn handle_native_request(&self, node: &Rc<Node>) -> Result<()> {
+        let req = &self.req;
+        let builder = &self.builder;
+        let config = &node.config;
+        let (req_host, req_target) = parse_request_target(req);
+        let send = |res: Response| self.send_outcome(Outcome::Response(res));
+        let method_not_allowed =
+            |allowed: &str| builder.method_not_allowed(&req.target, &req.method, allowed, false);
+        // Used for requests that are not subject to CORS such as websockets
+        let forbid_cross_origin = || {
+            if let Some(origin) = req.headers.get("origin") {
+                let origin = lossy(origin);
+                if origin == "null" || remove_scheme(&origin) != req_host {
+                    send(builder.error(400, "Cross origin request refused"));
+                    return true;
+                }
+            }
+            false
+        };
+        let json_content_type = req.headers.text("content-type") == "application/json";
+        let unsupported_json =
+            || builder.error(415, "Content-Type must be application/json\n");
+
+        if let (Some(health), Some(rest)) =
+            (&config.health, req_target.strip_prefix(b"/native/admin/health/".as_slice()))
+        {
+            let (name, query) = match rest.iter().position(|b| *b == b'?') {
+                Some(at) => (&rest[..at], &rest[at + 1..]),
+                None => (rest, &rest[rest.len()..]),
+            };
+            match name {
+                b"stream" => {
+                    if req.method != "GET" {
+                        send(method_not_allowed("GET"));
+                    } else if !req.is_upgrade() {
+                        send(builder.error(400, "The health stream is a WebSocket: an upgrade is required"));
+                    } else if !forbid_cross_origin() {
+                        self.accept_health_stream(node, health);
+                    }
+                }
+                b"range" => {
+                    if req.method != "GET" {
+                        send(method_not_allowed("GET"));
+                    } else {
+                        self.answer_health_range(node, health, query);
+                    }
+                }
+                b"recorder" => {
+                    let body = |enabled: bool| format!("{{\"enabled\":{enabled}}}").into_bytes();
+                    if req.method == "GET" {
+                        send(builder.ok(body(health.service.enabled()), "application/json"));
+                    } else if req.method == "PUT" {
+                        if !json_content_type {
+                            send(unsupported_json());
+                            return Ok(());
+                        }
+                        let wanted = serde_json::from_slice::<serde_json::Value>(&req.body)
+                            .ok()
+                            .and_then(|v| v.as_object().filter(|o| o.len() == 1)?.get("enabled")?.as_bool());
+                        match wanted {
+                            Some(enabled) => {
+                                // The sampler thread writes the byte of the
+                                // file's header and starts or stops.
+                                health.service.set_enabled(enabled);
+                                send(builder.ok(body(enabled), "application/json"));
+                            }
+                            None => send(builder.error(400, "The body must be {\"enabled\":true} or {\"enabled\":false}")),
+                        }
+                    } else {
+                        send(method_not_allowed("GET, PUT"));
+                    }
+                }
+                _ => send(builder.not_found(&req.target)),
+            }
+            return Ok(());
+        }
+
+        match req_target.as_slice() {
+            b"/native/admin/push_boot" if config.push_boot.is_some() => {
+                if req.method != "POST" {
+                    send(method_not_allowed("POST"));
+                    return Ok(());
+                }
+                if let Some(content_type) = req.headers.get("content-type") {
+                    if content_type != b"application/octet-stream" {
+                        send(builder.error(415, "Content-Type must be application/octet-stream\n"));
+                        return Ok(());
+                    }
+                }
+                if forbid_cross_origin() {
+                    return Ok(());
+                }
+                let push_boot = config.push_boot.as_ref().expect("checked");
+                send(match push_boot(node, req.body.clone()) {
+                    Ok(trace) => {
+                        builder.ok(psio::to_ijson(&trace).into_bytes(), "application/json")
+                    }
+                    Err(e) => builder.error(500, &e),
+                });
+            }
+            b"/native/admin/status" => {
+                if req.method == "GET" {
+                    let mut status = *config.status.borrow();
+                    if status.needgenesis && !need_genesis(node)? {
+                        status.needgenesis = false;
+                        *config.status.borrow_mut() = status;
+                    }
+                    let body = serde_json::to_vec(&status.names()).expect("a list of names");
+                    send(builder.ok(body, "application/json"));
+                } else {
+                    send(method_not_allowed("GET"));
+                }
+            }
+            b"/native/admin/perf" if config.get_perf.is_some() => {
+                if req.method != "GET" {
+                    send(method_not_allowed("GET"));
+                    return Ok(());
+                }
+                let get = config.get_perf.as_ref().expect("checked");
+                send(builder.ok(get(node), "application/json"));
+            }
+            b"/native/admin/metrics" if config.get_metrics.is_some() => {
+                if req.method != "GET" {
+                    send(method_not_allowed("GET"));
+                    return Ok(());
+                }
+                let get = config.get_metrics.as_ref().expect("checked");
+                send(builder.ok(
+                    get(node),
+                    "application/openmetrics-text; version=1.0.0; charset=utf-8",
+                ));
+            }
+            b"/native/admin/log" if req.is_upgrade() => {
+                if forbid_cross_origin() {
+                    return Ok(());
+                }
+                // The log stream is the node binary's (it owns the log).
+                // Until it is wired, the endpoint is not here.
+                send(builder.not_found(&req.target));
+            }
+            b"/native/admin/keys" => {
+                if req.method == "GET" {
+                    match &config.get_keys {
+                        Some(get) => send(builder.ok(get(node), "application/json")),
+                        None => send(builder.not_found(&req.target)),
+                    }
+                } else if req.method == "POST" {
+                    if !json_content_type {
+                        send(unsupported_json());
+                        return Ok(());
+                    }
+                    match &config.new_key {
+                        Some(new_key) => send(match new_key(node, req.body.clone()) {
+                            Ok(body) => builder.ok(body, "application/json"),
+                            Err(e) => builder.error(500, &e),
+                        }),
+                        None => send(builder.not_found(&req.target)),
+                    }
+                } else {
+                    send(method_not_allowed("GET, POST"));
+                }
+            }
+            b"/native/admin/keys/devices" => {
+                // (The C++ goes on to the handler after answering 405 and
+                // sends a second response; the first is what the client
+                // gets. `NOTES.md`, "In the C++".)
+                if req.method != "GET" {
+                    send(method_not_allowed("GET"));
+                    return Ok(());
+                }
+                match &config.get_pkcs11_tokens {
+                    Some(get) => send(match get(node) {
+                        Ok(body) => builder.ok(body, "application/json"),
+                        Err(e) => builder.error(500, &e),
+                    }),
+                    None => send(builder.not_found(&req.target)),
+                }
+            }
+            b"/native/admin/keys/unlock" | b"/native/admin/keys/lock" => {
+                if req.method != "POST" {
+                    send(method_not_allowed("POST"));
+                    return Ok(());
+                }
+                if !json_content_type {
+                    send(unsupported_json());
+                    return Ok(());
+                }
+                let handler = if req_target == b"/native/admin/keys/unlock" {
+                    &config.unlock_keyring
+                } else {
+                    &config.lock_keyring
+                };
+                match handler {
+                    Some(handler) => send(match handler(node, req.body.clone()) {
+                        Some(e) => builder.error(500, &e),
+                        None => builder.ok_no_content(),
+                    }),
+                    None => send(builder.not_found(&req.target)),
+                }
+            }
+            target => match config.extra_get.iter().find(|(name, _)| name.as_bytes() == target) {
+                Some((_, get)) if req.method == "GET" => send(builder.ok(get(node), "application/json")),
+                Some(_) => send(method_not_allowed("GET")),
+                None => send(builder.not_found(&req.target)),
+            },
+        }
+        Ok(())
+    }
+}
+
+/// C++ `SharedState::needGenesis`: the head state has no head block.
+fn need_genesis(node: &Node) -> Result<bool> {
+    use psinode_native::db::Database;
+    let shared = &node.system.shared_database;
+    let db = Database::new(shared.clone(), shared.get_head());
+    let _session = db.start_read()?;
+    let status = db.kv_get::<psibase::StatusRow, _>(psibase::StatusRow::DB, &psibase::status_key())?;
+    Ok(!status.is_some_and(|s| s.head.is_some()))
+}
+
+impl Socket for HttpSocket {
+    fn base(&self) -> &SocketBase {
+        &self.base
+    }
+    fn can_auto_close(&self) -> bool {
+        true
+    }
+    fn info(&self) -> SocketInfo {
+        SocketInfo::HttpSocketInfo(HttpSocketInfo {
+            endpoint: self.peer.endpoint.clone(),
+            tls: self.peer.secure.then_some(TLSInfo {}),
+        })
+    }
+    fn send(self: Rc<Self>, writer: &Writer, data: &[u8], flags: u32) -> Result<()> {
+        self.send_at(writer, data, flags, None)
+    }
+    /// The reply of a service. It is stamped with the head of the run that
+    /// is sending it, which is a later run than the one the request
+    /// arrived in if the reply was deferred (gofractally/psibase#2357).
+    fn send_at(
+        self: Rc<Self>,
+        writer: &Writer,
+        data: &[u8],
+        flags: u32,
+        head_of_run: Option<HeadBlock<'_>>,
+    ) -> Result<()> {
+        if flags != SEND_FILE_FLAG && flags != 0 {
+            return Err(Error::msg(format!("Invalid flags for HttpSocket: {flags}")));
+        }
+        let head = match head_of_run {
+            Some(head_of_run) if !self.reply_sent() => head_of_run(),
+            _ => None,
+        };
+        if flags == SEND_FILE_FLAG {
+            return self.send_file(data, head.as_ref());
+        }
+        if self.reply_sent() {
+            return Ok(());
+        }
+        let result: HttpReply =
+            psio::from_pssz(data).map_err(|e| Error::msg(format!("HttpReply: {e}")))?;
+        if result.status == 101 {
+            if is_websocket_upgrade(&self.req, &result) {
+                self.accept_web_socket(writer, result)
+            } else {
+                self.auto_close_impl("Invalid protocol upgrade");
+                Err(Error::msg("Invalid protocol upgrade"))
+            }
+        } else if result.status < 200 || result.status > 599 {
+            self.auto_close_impl("Invalid status code");
+            Err(Error::msg("Invalid status code"))
+        } else {
+            self.send_outcome(Outcome::Response(
+                self.builder.service_reply(result, head.as_ref()),
+            ));
+            Ok(())
+        }
+    }
+    fn on_close(self: Rc<Self>, message: Option<String>) {
+        let Some(node) = self.node.upgrade() else {
+            return;
+        };
+        node.post_local(Box::new(move |node| {
+            call_close(node, &*self);
+            if !self.reply_sent() {
+                self.auto_reply(message);
+            }
+        }));
+    }
+    fn abandon(&self) {
+        self.reply.borrow_mut().take();
+    }
+}
+
+/// `close.cpp`: a socket has closed. If the service asked to be told,
+/// `x-http::close(socket)` runs; then the socket leaves the set.
+pub fn call_close(node: &Rc<Node>, socket: &dyn Socket) {
+    let id = socket.base().id.get();
+    if socket.base().notify_close.get() {
+        // Usage metering: the wall clock of the close handler
+        let usage = socket.base().usage();
+        let usage_start = std::time::Instant::now();
+        let result = (|| -> Result<()> {
+            let bc = BlockContext::new(
+                &node.system,
+                node.system.shared_database.get_head(),
+                node.writer.clone(),
+                true,
+            )?;
+            bc.start(None, AccountNumber::default(), 0, 0)?;
+            *bc.usage.borrow_mut() = usage.clone();
+            let action = Action {
+                sender: AccountNumber::default(),
+                service: proxy_service(),
+                method: MethodNumber::default(),
+                rawData: psio::to_pssz(&(id,)),
+            };
+            exec_async_export(&bc, "close", action).1
+        })();
+        if let Some(usage) = &usage {
+            usage.add_time(UsageField::RequestNs, usage_start.elapsed());
+        }
+        match result {
+            Ok(()) => node.log(Level::Debug, "x-http::close succeeded"),
+            // While the node stops, a service that wants to open a
+            // connection in its close handler (x-peers dials a peer that
+            // went away again) is refused: that is not worth a warning.
+            Err(e) if node.closing.get() => node.log(Level::Debug, &format!("x-http::close failed: {e}")),
+            Err(e) => node.log(Level::Warning, &format!("x-http::close failed: {e}")),
+        }
+    }
+    if let Err(e) = node.sockets.remove_socket(&node.writer, socket) {
+        node.log(Level::Warning, &format!("removing socket {id}: {e}"));
+    }
+}
+
+fn is_private_header(name: &str) -> bool {
+    // Private HTTP headers that are not forwarded to wasm
+    name.eq_ignore_ascii_case("proxy-authorization")
+}
+
+/// C++ `handle_request`: answers `req`, now or later, through `reply`.
+///
+/// On a thread's node ([`Node::new_thread`]) the caller holds the reply
+/// back and looks at `needs_node()` afterwards: see `threads.rs`.
+pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: ReplySender) {
+    node.requests.set(node.requests.get() + 1);
+    node.serve_timed_out.set(false);
+    // Usage metering: one request, its bytes, and the wall clock of this
+    // function, charged when it returns to whoever the request belongs to
+    // by then: the client's address, or the account if the request turned
+    // out to be authenticated while it was served.
+    let usage_start = std::time::Instant::now();
+    let usage_record = peer.usage.0.clone();
+    let usage_bytes = usage_record.as_ref().map_or(0, |_| request_bytes(&req));
+    let mut usage_socket: Option<Rc<HttpSocket>> = None;
+    let builder = HttpReplyBuilder::new(node, &req, peer.secure);
+    let reply = Rc::new(Cell::new(Some(reply)));
+    let send_now = {
+        let reply = reply.clone();
+        move |res: Response| {
+            if let Some(reply) = reply.take() {
+                reply(Outcome::Response(res));
+            }
+        }
+    };
+    let result = (|| -> Result<()> {
+        let (req_host, req_target) = parse_request_target(&req);
+        if req_target.is_empty() {
+            send_now(builder.bad_request("Invalid request target"));
+            return Ok(());
+        }
+        let host = split_port(&req_host).to_string();
+
+        let mut data = HttpRequest {
+            host,
+            method: String::new(),
+            target: req_target.into(),
+            contentType: String::new(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        };
+        for field in &req.headers.0 {
+            if field.name.eq_ignore_ascii_case("Sec-WebSocket-Extensions") {
+                // TODO (C++): pass through any extensions that we recognize
+            } else if !is_private_header(&field.name) {
+                data.headers.push(HttpHeader {
+                    name: field.name.clone(),
+                    value: field.value.clone().into(),
+                });
+            }
+        }
+        match req.method.as_str() {
+            "GET" | "POST" | "HEAD" | "PUT" | "DELETE" | "OPTIONS" => {
+                data.method = req.method.clone();
+            }
+            _ => {
+                send_now(builder.method_not_allowed(
+                    &req.target,
+                    &req.method,
+                    "GET, POST, OPTIONS",
+                    true,
+                ));
+                return Ok(());
+            }
+        }
+        // host and contentType are declared UTF-8 (HttpRequest in Rpc.hpp),
+        // and a header value may hold any byte above 0x7F. Refuse such a
+        // request here.
+        if req.headers.get("host").is_some_and(|h| std::str::from_utf8(h).is_err()) {
+            send_now(builder.bad_request("The Host header is not valid UTF-8"));
+            return Ok(());
+        }
+        match req.headers.get("content-type").map(std::str::from_utf8) {
+            Some(Ok(content_type)) => data.contentType = content_type.to_string(),
+            Some(Err(_)) => {
+                send_now(builder.bad_request("The Content-Type header is not valid UTF-8"));
+                return Ok(());
+            }
+            None => {}
+        }
+        data.body = req.body.clone();
+
+        let system = &node.system;
+        let bc = BlockContext::new(
+            system,
+            system.shared_database.get_head(),
+            node.writer.clone(),
+            true,
+        )?;
+        bc.start(None, AccountNumber::default(), 0, 0)?;
+        // Runs posted while this request is served are charged to it
+        *bc.usage.borrow_mut() = usage_record.clone();
+
+        let reply = reply.take().expect("not answered yet");
+        let socket = HttpSocket::new(node, req, peer, reply);
+        socket.base().set_usage(usage_record.clone());
+        usage_socket = Some(socket.clone());
+        if let Some(meter) = system.usage_meter() {
+            meter.enforce_quota(usage_record.as_ref());
+        }
+        {
+            let tc = TransactionContext::new(
+                &bc,
+                Rc::new(psibase::SignedTransaction::default()),
+                DbMode::rpc(),
+            );
+            let dyn_socket: Rc<dyn Socket> = socket.clone();
+            node.sockets
+                .add(&node.writer, &dyn_socket, Some(&tc.owned_sockets), None)?;
+            let action = Action {
+                sender: AccountNumber::default(),
+                service: proxy_service(),
+                method: MethodNumber::default(),
+                rawData: psio::to_pssz(&(socket.base().id.get(), data)),
+            };
+            if let Err(e) = tc.exec_serve(action) {
+                tc.set_failed();
+                // Stopped at its limit before it answered. (One that had
+                // sent its reply has answered: on the node thread the
+                // reply is on its way by then, as in the C++.)
+                if matches!(e, Error::Timeout) && !socket.reply_sent() {
+                    node.serve_timed_out.set(true);
+                }
+                *socket.error.borrow_mut() = Some(e.what());
+            }
+        }
+        // If the reply was deferred, the call to serve has a log record of
+        // its own.
+        if !socket.reply_sent() {
+            match &*socket.error.borrow() {
+                Some(error) => node.log(Level::Warning, &format!("x-http::serve failed: {error}")),
+                None => node.log(Level::Info, "x-http::serve succeeded"),
+            }
+        }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        send_now(builder.error(500, &format!("exception: {e}")));
+    }
+    // What the socket posted when its context ended: its close, and the
+    // node's own answer if the service gave none.
+    node.drain_local();
+    if let Some(record) = &usage_record {
+        // The socket's record if the request became an account's while it
+        // was served; otherwise the connection's.
+        let changed = usage_socket.as_ref().and_then(|socket| socket.base().usage_unless(Some(record)));
+        let who = changed.as_ref().unwrap_or(record);
+        // Elapsed time, whatever the thread did with it
+        // (gofractally/psibase#2253).
+        who.add_time(UsageField::RequestNs, usage_start.elapsed());
+        if node.thread {
+            // This run may be given up and the request run again on
+            // another thread: the caller counts it once.
+            node.request_usage.set(Some((who.clone(), usage_bytes)));
+        } else {
+            who.add(UsageField::Requests, 1);
+            who.add(UsageField::BytesIn, usage_bytes);
+        }
+    }
+}
+
+/// C++ `requestBytes`: the size of a request as it was sent, near enough:
+/// the request line, the fields and the body.
+fn request_bytes(req: &Request) -> u64 {
+    // "METHOD target HTTP/1.1\r\n" and the blank line
+    let mut result = req.method.len() + req.target.len() + 12 + 2;
+    for field in &req.headers.0 {
+        // "name: value\r\n"
+        result += field.name.len() + field.value.len() + 4;
+    }
+    (result + req.body.len()) as u64
+}

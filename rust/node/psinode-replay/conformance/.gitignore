@@ -1,0 +1,3 @@
+# The built service is stored: the offline test of psinode-native includes it,
+# and the capture deploys it. (The repository ignores *.wasm.)
+!native-conformance.wasm

@@ -102,6 +102,7 @@ namespace psibase::http
       static constexpr std::size_t maxUiPendingEntries = 16384;
 
       explicit WebSocket(server_state& server, SocketInfo&& info);
+      ~WebSocket();
       template <typename I>
       static void setImpl(CloseLock&                   cl,
                           std::shared_ptr<WebSocket>&& self,
@@ -532,7 +533,10 @@ namespace psibase::http
 
       ChannelAttr                        channel;
       server_state&                      server;
-      WebSocketInfo                      savedInfo;
+      // Whether this came from a connection the node accepted (not one it
+      // made): counted among the node's open connections
+      bool          accepted = false;
+      WebSocketInfo savedInfo;
       std::mutex                         mutex;
       std::unique_ptr<WebSocketImplBase> impl;
       std::deque<QueueItem>              outbox;

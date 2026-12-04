@@ -5,6 +5,7 @@
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/dispatch.hpp>
 #include <cstddef>
+#include <psibase/HealthCounters.hpp>
 #include <span>
 #include <system_error>
 
@@ -15,6 +16,15 @@ namespace psibase::http
    websocket_log_session<StreamType>::websocket_log_session(StreamType&& stream)
        : reader(stream.get_executor()), stream(std::move(stream))
    {
+      // Node-local statistics (gofractally/psibase#2396): still one of the
+      // node's open connections
+      health::connectionOpened();
+   }
+
+   template <typename StreamType>
+   websocket_log_session<StreamType>::~websocket_log_session()
+   {
+      health::connectionClosed();
    }
 
    template <typename StreamType>
