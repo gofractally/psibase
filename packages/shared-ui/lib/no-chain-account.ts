@@ -16,6 +16,18 @@ export const isNodeOwnHost = (hostname: string): boolean => hostname.split(".")[
 export const networkHostName = (hostname: string): string => hostname.split(".").slice(1).join(".") || hostname;
 
 /**
+ * What a page of the node's own shows where the network's name would be:
+ * the node's host, with the producer's name before it where it has one.
+ * `rootHost`: the node's word for its root host, where it gives one (the
+ * admin's sign-in state); without it, the page's own host less its first
+ * label. Never empty and never a placeholder: a page always has a host.
+ */
+export const hostHeading = (hostname: string, rootHost: string | undefined, producer: string | undefined): string => {
+    const host = rootHost || networkHostName(hostname);
+    return producer ? `${producer}@${host}` : host;
+};
+
+/**
  * Whether branding is asked. `entered`: who the page's host is entered as,
  * as common-lib's `account` says: a name, `null` for nobody, `undefined`
  * where it is not known (then it is asked, as before: nothing is concluded
