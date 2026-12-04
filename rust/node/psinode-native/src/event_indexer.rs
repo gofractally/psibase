@@ -1,5 +1,5 @@
-//! `EventIndexer.{hpp,cpp}` (plan T27, the part `psitest` needs): the
-//! history index of a block, built by the node-local service `x-index`.
+//! `EventIndexer.{hpp,cpp}` (plan T27): the history index of a block,
+//! built by the node-local service `x-index`.
 //!
 //! The service is called once for a block (`x-index::run(blockNum)`). It
 //! registers a region of its own linear memory (`eventsRegion`) and reads
@@ -23,10 +23,16 @@
 //! `eventsWait` never waits: every event of the block is already there.
 //! What the service is given and what it may read are the same: the
 //! history events of the transactions that succeeded, in order, and the
-//! state of the block's base revision. The UI event ring and its
-//! subscribers (`UiEvents.cpp`) are not ported.
+//! state of the block's base revision. So there is no ring between the
+//! chain thread and the indexer: the block's own buffer
+//! (`BlockContext::events`) is what the indexer reads, and the cost is the
+//! service's run at the end of a block that has history events (a block
+//! without any does not call it).
 //!
-//! No node sets `SystemContext::event_indexer`; `psitest` does.
+//! The node (`psinode/src/run.rs`) and `psitest` set
+//! `SystemContext::event_indexer`. The fork database marks the blocks it
+//! builds and applies (`BlockContext::keep_ui_events`), produced and
+//! received alike. Delivery to sockets is `ui_events.rs`.
 
 use crate::block_context::BlockContext;
 use crate::db::ConstRevisionPtr;

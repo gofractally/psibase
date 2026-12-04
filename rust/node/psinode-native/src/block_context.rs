@@ -17,11 +17,14 @@
 //! The production side (plan T23) is `call_start_block`, `push_transaction`,
 //! `fits` / `fits_alone`, `call_next_transaction`, `call_preverify` and
 //! `verify_proof_limited`; `callRun` and `callTimer` are in `run_queue.rs`.
-//! Not ported (plan T27, T28): the UI event ring and the history indexer,
-//! usage metering; and a producer's deferral of a transaction whose code is
+//! Not ported (plan T28): usage metering; and a producer's deferral of a transaction whose code is
 //! not compiled yet (`deferUncompiledCode`: this node compiles where it
-//! runs). The counters of events are kept,
-//! because whether a transaction fits a block is objective.
+//! runs). Events (plan T27): the block keeps the events its transactions
+//! emit in a buffer of its own (`events`); the history events are indexed
+//! when the block is complete (`event_indexer.rs`) and the fork database
+//! hands the buffer to the node's event hub when the block is the head
+//! (`ui_events.rs`). The counters of events are kept whether or not the
+//! events are, because whether a transaction fits a block is objective.
 
 use crate::db::{ConstRevisionPtr, Database, OwnedSession, WriterPtr};
 use crate::db_mode::DbMode;
@@ -148,6 +151,12 @@ pub struct BlockContext {
     /// The block being executed, while the callbacks of a transaction
     /// applied in it run; 0 at any other time (see `BlockStamp::in_block`).
     pub reporting_in_block: Cell<BlockNum>,
+    /// C++ `keepUiEvents`: a block of the chain (one the fork database
+    /// builds or applies), whose events are kept: its history events are
+    /// indexed when it is complete. Set before `start`. Node-local: what
+    /// the block is, and whether a transaction fits it, does not depend on
+    /// it.
+    pub keep_ui_events: Cell<bool>,
     /// C++ `indexing`: the block's history events are indexed when it is
     /// complete (`begin_indexing`).
     indexing: Cell<bool>,
@@ -227,6 +236,7 @@ impl BlockContext {
             deferral: RefCell::new(None),
             transaction_traces: RefCell::new(Vec::new()),
             reporting_in_block: Cell::new(0),
+            keep_ui_events: Cell::new(false),
             indexing: Cell::new(false),
             indexer_finished: Cell::new(false),
             this: this.clone(),
@@ -339,6 +349,9 @@ impl BlockContext {
                 .set([config.maxUiEvents, config.maxHistoryEvents]);
             self.event_count.set([0; NUM_EVENT_KINDS as usize]);
             self.events.borrow_mut().clear();
+            if self.keep_ui_events.get() {
+                self.begin_indexing();
+            }
         }
         self.transaction_bytes.set(0);
         self.start_bytes.set(0);
@@ -823,17 +836,23 @@ impl BlockContext {
         if self.indexing.replace(false) {
             let indexer = self.system_context.event_indexer.borrow().clone();
             if let Some(indexer) = indexer {
-                let events = self
+                let events: Vec<_> = self
                     .events
                     .borrow()
                     .iter()
                     .filter(|e| e.kind == crate::event_indexer::EVENT_KIND_HISTORY)
                     .map(|e| (e.service, e.event.clone()))
                     .collect();
-                if let Some(index) =
-                    indexer.index_block(block_num, self.db.get_base_revision(), events)
-                {
-                    self.db.adopt_root(DbId::WriteOnly, &index)?;
+                // (Rust only: a block without history events is not given
+                // to the service at all. The service would store nothing,
+                // and the tree it would return is the base's, which is
+                // what this session has.)
+                if !events.is_empty() {
+                    if let Some(index) =
+                        indexer.index_block(block_num, self.db.get_base_revision(), events)
+                    {
+                        self.db.adopt_root(DbId::WriteOnly, &index)?;
+                    }
                 }
             }
         }
@@ -847,7 +866,8 @@ impl BlockContext {
     /// C++ `beginIndexing` (a tester calls it itself, once the block is
     /// started): the history events of this block are indexed when the
     /// block is complete. Does nothing without an indexer
-    /// (`SystemContext::event_indexer`), and nothing in a node.
+    /// (`SystemContext::event_indexer`). The fork database asks for it
+    /// with `keep_ui_events`, for every block it builds or applies.
     pub fn begin_indexing(&self) {
         if self.indexing.get()
             || self.is_read_only

@@ -174,7 +174,28 @@ pub fn open_database(settings: &Settings) -> Result<(Rc<SystemContext>, SharedDa
         .as_ref()
         .map(psizam::engine::ArtifactCache::in_directory);
     let wasm_cache = WasmCache::new(128, artifacts).map_err(|e| e.to_string())?;
-    let system_context = Rc::new(SystemContext::new(shared.clone(), wasm_cache));
+    let system_context = Rc::new(SystemContext::new(shared.clone(), wasm_cache.clone()));
+    // History events are indexed by the node-local service x-index
+    // (`main.cpp`: `system->eventIndexer`), in a system context of its own
+    // on the same database that keeps no trace. It is made at the first
+    // block that has history events, by when the node has its socket set
+    // and watchdog.
+    {
+        let node_context = Rc::downgrade(&system_context);
+        let database = shared.clone();
+        *system_context.event_indexer.borrow_mut() = Some(Rc::new(
+            psinode_native::event_indexer::EventIndexer::new(Box::new(move || {
+                let mut context = SystemContext::new(database.clone(), wasm_cache.clone());
+                context.trace = false;
+                if let Some(node) = node_context.upgrade() {
+                    *context.watchdog_manager.borrow_mut() = node.watchdog_manager.borrow().clone();
+                    *context.sockets.borrow_mut() = node.sockets.borrow().clone();
+                    context.set_num_memories(node.execution_memories.get());
+                }
+                Ok(context)
+            })),
+        ));
+    }
     Ok((system_context, shared))
 }
 

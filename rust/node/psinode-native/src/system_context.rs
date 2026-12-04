@@ -52,7 +52,7 @@ pub struct SystemContext {
     /// `None` in a node (plan T29); `psitest` sets it.
     pub files: RefCell<Option<Rc<FileStore>>>,
     /// C++ `eventIndexer`: what builds the history index of a block
-    /// (`event_indexer.rs`). `None` in a node (plan T27); `psitest` sets it.
+    /// (`event_indexer.rs`). The node and `psitest` set it.
     pub event_indexer: RefCell<Option<Rc<EventIndexer>>>,
     /// C++ `indexerPort`: set in the system context the indexer's service
     /// runs in, and nowhere else.

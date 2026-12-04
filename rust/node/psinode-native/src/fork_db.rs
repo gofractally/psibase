@@ -672,6 +672,8 @@ pub fn execute_block_state(
             return Err(Error::msg("the block before has not been executed"));
         };
         let ctx = BlockContext::new(system_context, prev_revision.clone(), writer.clone(), false)?;
+        // C++ `ctx.keepUiEvents = true`
+        ctx.keep_ui_events.set(true);
         let claim = validate_block_signature(system_context, prev, &state.info, &block.signature)?;
         ctx.start_block(block.block.clone())?;
         let current = ctx.current.borrow().clone();
@@ -2031,6 +2033,8 @@ impl ForkDb {
             self.writer.clone(),
             true,
         )?;
+        // C++ `blockContext->keepUiEvents = true`
+        bc.keep_ui_events.set(true);
         bc.start(Some(time), producer, term, irreversible)?;
         bc.call_start_block()?;
         self.block_context = Some(bc);
