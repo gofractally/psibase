@@ -720,6 +720,7 @@ fn verify_signatures(
                     producer_signatures.push(Producer {
                         name: sig.account,
                         auth: sig.claim.clone(),
+                        finality: None,
                     });
                 } else {
                     notes.push(format!("Good signature from unverified key {}", key_id(&sig.claim)));

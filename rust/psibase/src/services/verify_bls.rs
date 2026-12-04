@@ -1,0 +1,39 @@
+/// Verifies BLS signatures on BLS12-381, with public keys in G1 (48 bytes)
+/// and signatures in G2 (96 bytes): the IETF scheme
+/// `BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_`. See the C++ declaration
+/// (`packages/system/VerifyBls`) for the encodings.
+///
+/// `verifyAgg` checks one signature against several keys, which is how a
+/// block's finality is proved by one signature (gofractally/psibase#2399).
+#[crate::service(name = "verify-bls", dispatch = false, psibase_mod = "crate")]
+#[allow(non_snake_case, unused_variables)]
+mod service {
+    use crate::{Checksum256, Claim};
+
+    const SERVICE_FLAGS: u64 = crate::CodeRow::IS_VERIFY;
+
+    /// One signature of one key, of the 32 bytes of `transactionHash`
+    #[action]
+    fn verifySys(transactionHash: Checksum256, claim: Claim, proof: Vec<u8>) {
+        unimplemented!()
+    }
+
+    /// One signature of several keys: `proof` is the sum of the signatures
+    /// that the holders of `keys` each made of the 32 bytes of `hash`.
+    #[action]
+    fn verifyAgg(hash: Checksum256, keys: Vec<Vec<u8>>, proof: Vec<u8>) {
+        unimplemented!()
+    }
+
+    /// A proof of possession: the signature of the 48 bytes of `key` by
+    /// `key` itself, under the tag of proofs.
+    #[action]
+    fn verifyPop(key: Vec<u8>, proof: Vec<u8>) {
+        unimplemented!()
+    }
+}
+
+#[test]
+fn verify_schema() {
+    crate::assert_schema_matches_package::<Wrapper>();
+}

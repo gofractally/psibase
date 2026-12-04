@@ -6,12 +6,25 @@
 #![allow(dead_code)]
 #![allow(non_snake_case)]
 
+pub mod bls;
+
 use psibase::{sha256, AccountNumber, Checksum256, Claim, SignedBlock};
 use psinode_net::*;
 
 pub fn path() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../doc/consensus/vectors/peer-messages.json")
+}
+
+/// `doc/consensus/vectors/consensus-finality.json`
+pub fn consensus_finality_path() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../doc/consensus/vectors/consensus-finality.json")
+}
+
+/// `doc/consensus/vectors/bls.json`
+pub fn bls_path() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../doc/consensus/vectors/bls.json")
 }
 
 pub fn hex(bytes: &[u8]) -> String {

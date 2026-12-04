@@ -790,7 +790,8 @@ namespace psibase
          if (!status.consensus.next)
             status.consensus.next =
                 PendingConsensus{{status.consensus.current.data, std::move(modifiedAuthServices),
-                                  std::move(newWasmConfig)},
+                                  std::move(newWasmConfig),
+                                  status.consensus.current.aggregateFinality},
                                  status.current.blockNum};
          else
          {
