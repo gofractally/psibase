@@ -218,12 +218,27 @@ pub fn with_signals_blocked<R>(f: impl FnOnce() -> R) -> R {
 pub struct EngineHandle {
     pub(crate) engine: Engine,
     pub(crate) options: EngineOptions,
+    /// Where the pool's linear memories are, for the node's memory
+    /// statistics (`ranges.rs`); registered while a handle is alive.
+    pub(crate) pool: Option<std::sync::Arc<crate::engine::ranges::PoolRanges>>,
 }
 
 impl EngineHandle {
     pub fn new(options: EngineOptions) -> Result<EngineHandle, String> {
         match with_signals_blocked(|| Engine::new(&engine_config(&options))) {
-            Ok(engine) => Ok(EngineHandle { engine, options }),
+            Ok(engine) => {
+                let pool = (options.pool_instances != 0)
+                    .then(|| {
+                        crate::engine::ranges::PoolRanges::probe(&engine, options.pool_instances)
+                    })
+                    .flatten()
+                    .map(std::sync::Arc::new);
+                Ok(EngineHandle {
+                    engine,
+                    options,
+                    pool,
+                })
+            }
             Err(e) => Err(format!("{e:#}")),
         }
     }

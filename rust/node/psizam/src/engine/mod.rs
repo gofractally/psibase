@@ -29,6 +29,7 @@ pub mod config;
 mod error;
 mod host;
 mod native_stack;
+pub mod ranges;
 mod runtime;
 pub mod stack_meter;
 pub mod testing;

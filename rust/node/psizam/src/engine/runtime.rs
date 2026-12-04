@@ -132,31 +132,45 @@ fn compile_error(error: wasmtime::Error) -> CompileError {
 /// A compiled module and where its entry points are. Shared: any number of
 /// instances of it run at once.
 #[derive(Clone)]
-pub struct Module {
+pub struct Module(pub(crate) Arc<ModuleParts>);
+
+/// Behind one reference count, so that a clone of a [`Module`] writes one
+/// shared count, as a clone of the wasmtime module alone did.
+pub(crate) struct ModuleParts {
     module: wasmtime::Module,
     entries: Entries,
+    /// Where the compiled code is, for the node's memory statistics
+    /// (`ranges.rs`); registered until the last clone is dropped.
+    #[allow(dead_code)] // held for its `Drop`
+    pub(crate) code: crate::engine::ranges::CodeRange,
 }
 
 impl Module {
     fn with_entries(module: wasmtime::Module) -> Result<Module, CompileError> {
         let entries = entries_of(&module).map_err(CompileError::Refused)?;
-        Ok(Module { module, entries })
+        let code = crate::engine::ranges::CodeRange::of(&module);
+        Ok(Module(Arc::new(ModuleParts {
+            module,
+            entries,
+            code,
+        })))
     }
 
     /// The compiled artifact. Valid only for the same engine build, target
     /// and engine options; key any store on all three
     /// ([`crate::engine::cache::artifact_key`]).
     pub fn serialize(&self) -> Result<Vec<u8>, String> {
-        self.module.serialize().map_err(|e| message(&e))
+        self.0.module.serialize().map_err(|e| message(&e))
     }
 
     pub fn has_entry(&self, entry: EntryPoint) -> bool {
-        self.entries[entry as usize].is_some()
+        self.0.entries[entry as usize].is_some()
     }
 
     /// Name and kind of every export, in the module's order.
     pub fn exports(&self) -> Vec<(String, String)> {
-        self.module
+        self.0
+            .module
             .exports()
             .map(|e| {
                 let kind = match e.ty() {
@@ -389,7 +403,7 @@ impl<T: 'static> Runtime<T> {
                 .build(),
             interrupt: Arc::new(AtomicBool::new(false)),
             instance: None,
-            entries: module.entries,
+            entries: module.0.entries,
             entry_funcs: [None; ENTRY_COUNT],
             failure_backtrace: Vec::new(),
         };
@@ -413,7 +427,7 @@ impl<T: 'static> Runtime<T> {
             }
         });
         let outcome = on_native_stack(native_stack, || {
-            self.linker.instantiate(&mut store, &module.module)
+            self.linker.instantiate(&mut store, &module.0.module)
         });
         match outcome {
             Ok(instance) => {
@@ -422,10 +436,20 @@ impl<T: 'static> Runtime<T> {
                 let memory = instance
                     .get_memory(&mut store, "memory")
                     .or_else(|| instance.psizam_memory0(&store).map(|(memory, _)| memory));
+                // A memory outside a pool is mapped for this instance
+                // alone; a pool's slots are known since the engine was made
+                // and nothing is done here for them (`ranges.rs`).
+                let live_memory = match memory {
+                    Some(memory) if self.handle.pool.is_none() => Some(
+                        crate::engine::ranges::LiveMemory::new(memory.data_ptr(&store) as usize),
+                    ),
+                    _ => None,
+                };
                 let data = store.data_mut();
                 data.memory = memory;
                 data.instance = Some(instance);
                 Ok(Instance {
+                    live_memory,
                     store,
                     initialized: false,
                 })
@@ -648,6 +672,9 @@ fn run_start_in<T: 'static>(mut cx: StoreContextMut<'_, StoreData<T>>) -> Result
 /// actions: memory, globals and tables carry over, as in the C++ node. A new
 /// transaction gets new instances.
 pub struct Instance<T: 'static> {
+    /// Before `store`: the memory leaves the statistics, then is unmapped.
+    #[allow(dead_code)] // held for its `Drop`
+    pub(crate) live_memory: Option<crate::engine::ranges::LiveMemory>,
     store: Store<StoreData<T>>,
     initialized: bool,
 }
