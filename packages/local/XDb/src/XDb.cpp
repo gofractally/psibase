@@ -25,9 +25,21 @@ namespace
    //
    // A service opens many tables in one request or transaction, and each
    // open asks the same thing of the same row. What was read of a sender's
-   // code rows is kept for as long as this instance lives (one request,
-   // callback or transaction), so each row is read once
-   // (gofractally/psibase#2402).
+   // code rows is kept for as long as this instance lives: one request,
+   // callback or transaction, whose TransactionContext owns the instance
+   // and frees it at its end (gofractally/psibase#2402).
+   //
+   // What is kept:
+   // - the node-local row, until somebody is handed the node-local native
+   //   tables to write through this service; from then on it is read every
+   //   time. (A privileged local service that opens those tables with the
+   //   node's kvOpen itself, as this one does to read them, is not seen
+   //   here: its change shows in the next request.)
+   // - of the chain's row only "not privileged", which can only refuse. "Privileged" is
+   //   what lets a service that is not local write, and the chain's row
+   //   can change under this instance without it seeing the write (a
+   //   transaction that takes the flag away), so that answer is read
+   //   again every time it is needed.
    struct SenderCode
    {
       AccountNumber sender;
@@ -35,9 +47,8 @@ namespace
       bool haveLocal         = false;
       bool isLocal           = false;
       bool isLocalPrivileged = false;
-      // The chain's code row (native)
-      bool havePrivileged = false;
-      bool isPrivileged   = false;
+      // The chain's code row (native) was read and did not say privileged
+      bool notPrivileged = false;
    };
    std::vector<SenderCode> senders;
    // Set once anybody has been handed the node-local native tables to
@@ -79,13 +90,12 @@ namespace
    bool isPrivileged(AccountNumber sender)
    {
       auto& entry = codeOf(sender);
-      if (!entry.havePrivileged)
-      {
-         auto row = Native::tablesDirect(KvMode::read).open<CodeTable>().get(sender);
-         entry.havePrivileged = true;
-         entry.isPrivileged   = row && (row->flags & CodeRow::isPrivileged);
-      }
-      return entry.isPrivileged;
+      if (entry.notPrivileged)
+         return false;
+      auto row        = Native::tablesDirect(KvMode::read).open<CodeTable>().get(sender);
+      bool privileged = row && (row->flags & CodeRow::isPrivileged);
+      entry.notPrivileged = !privileged;
+      return privileged;
    }
 
 }  // namespace
