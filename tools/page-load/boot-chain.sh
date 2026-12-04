@@ -12,6 +12,10 @@
 # gate on, so a signed-out visit to an app is redirected
 # to the sign-in page as it is on a deployment.
 #
+# REFUSES, before writing anything, a <chain-dir> that exists and is not empty,
+# a host or directory a running psinode has, and a port that is bound: see
+# "NOTHING IN USE IS TOUCHED" below.
+#
 # Prints the chain directory and the node's PID; the node keeps running.
 # Stop it with:  kill <pid>     (the PID is also in <chain-dir>/psinode.pid)
 #
@@ -33,6 +37,29 @@ HOST=${PSIBASE_HOST:-psibase.localhost}
 # PSIBASE_CA: another developer CA's directory (ca.pem, ca.key). The default one signs names under
 # .localhost only; a network under another name (Safari needs one under a real public suffix, such as
 # <name>.lvh.me, which resolves to this machine: gofractally/psibase#2376) has a CA of its own.
+# NOTHING IN USE IS TOUCHED. Before this script writes anything (it once
+# truncated a running node's node.log and replaced its boot.log and
+# psinode.pid before the new psinode failed on the database lock): a chain
+# directory that exists and is not empty, a psinode running with this
+# directory or this host, or a listener on the port each end the run here.
+# There is no flag to go on regardless: every booted chain gets a new name,
+# and removing an old directory is the caller's own act.
+refuse() { echo "boot-chain.sh: $1" >&2; exit 3; }
+if [ -e "$DIR" ] && { [ ! -d "$DIR" ] || [ -n "$(ls -A "$DIR" 2>/dev/null)" ]; }; then
+    refuse "chain directory $DIR exists: choose a new name (every booted chain gets a new one) or remove it yourself"
+fi
+# (Compared with the directory as it is named and as it resolves: /tmp is /private/tmp on a Mac.)
+REAL=$( (cd "$DIR" 2>/dev/null && pwd -P) || echo "$DIR")
+RUNNING=$(ps -axo pid=,command= | awk -v dir="$DIR" -v real="$REAL" -v host="$HOST" '
+    { exe = $2; sub(/.*\//, "", exe); if (exe != "psinode") next
+      for (i = 3; i <= NF; i++) {
+          d = $i; sub(/\/+$/, "", d)
+          if (d == dir || d == real) { print "pid " $1 " runs with the directory " $i; next }
+          if (($i == "--host" && $(i + 1) == host) || $i == "--host=" host) { print "pid " $1 " runs with --host " host; next }
+      } }')
+[ -z "$RUNNING" ] || refuse "a psinode is running for this chain ($(echo "$RUNNING" | head -1)): choose a new name and host, or stop it yourself"
+LISTENING=$(lsof -nP -iTCP:"$PORT" -sTCP:LISTEN 2>/dev/null | awk 'NR > 1 { print $1 " (pid " $2 ")"; exit }')
+[ -z "$LISTENING" ] || refuse "port $PORT is in use by $LISTENING: choose another port, or stop it yourself"
 CA=${PSIBASE_CA:-$HOME/.psibase-dev-ca}
 CERT=${PSIBASE_TLS_CERT:-$CA/$HOST.pem}
 KEY=${PSIBASE_TLS_KEY:-$CA/$HOST.key}
