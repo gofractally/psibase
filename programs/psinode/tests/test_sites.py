@@ -551,7 +551,7 @@ class TestSites(unittest.TestCase):
         with a.get('/common/enter?path=/', 'foo', headers=dict(visit, Host=ported)) as reply:
             self.assertEqual(reply.status_code, 200, reply.text)
             self.assertIn('data-root="%s:8651"' % a.hostname, reply.text)
-            self.assertIn('frame-src vault.%s:8651;' % a.hostname, reply.headers['Content-Security-Policy'])
+            self.assertIn('frame-src vault.%s:8651 supervisor.%s:8651;' % (a.hostname, a.hostname), reply.headers['Content-Security-Policy'])
         vault_ported = {'Host': 'vault.%s:8651' % a.hostname}
         with a.put('/common/transit/key', 'vault', data='v', headers=dict(vault_ported, Origin='https://vault.%s:8651' % a.hostname)) as reply:
             self.assertEqual(reply.status_code, 204, reply.text)
@@ -563,8 +563,8 @@ class TestSites(unittest.TestCase):
         with a.get('/about.html', 'foo', allow_redirects=False) as reply:
             self.assertEqual(reply.status_code, 401)
 
-        policy = ("default-src 'none'; script-src 'self'; frame-src vault.%s; "
-                  "frame-ancestors 'none'; base-uri 'none'; form-action 'none'") % a.hostname
+        policy = ("default-src 'none'; script-src 'self'; frame-src vault.%s supervisor.%s; "
+                  "frame-ancestors 'none'; base-uri 'none'; form-action 'none'") % (a.hostname, a.hostname)
         # The app's own policy does not reach the page
         with a.get('/common/enter?path=%2Fabout.html%3Fx%3D1', 'foo', headers=visit) as reply:
             self.assertEqual(reply.status_code, 200, reply.text)
