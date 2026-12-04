@@ -43,7 +43,7 @@ export const CLIENT_HOST_PAGE = "/host.html" as const;
  * answers for it: "unavailable"), so a newer page works with an older
  * frame and the other way round.
  */
-export const CLIENT_HOST_ANSWERS = ["session", "network-name", "accounts", "sign-out"] as const;
+export const CLIENT_HOST_ANSWERS = ["session", "network-name", "accounts", "sign-out", "switch-intent"] as const;
 export type ClientHostAnswer = (typeof CLIENT_HOST_ANSWERS)[number];
 
 export const isClientHostReady = (
@@ -78,8 +78,14 @@ export const isClientHostReady = (
  *   record that the visitor left this app is made); answered by a
  *   `sign-out` with the same `id` and whether it was done. It names no
  *   app: the frame acts for the app of the origin of the window that
- *   posted, and for no other. Nothing is navigated.
- * The last four are sent only to a frame that said it answers them.
+ *   posted, and for no other. Nothing is navigated;
+ * - `switch-intent`: this page is about to send the visitor to the
+ *   supervisor's switching page for `account`, by the address whose
+ *   one-use value is `n`. The frame notes it for the app of the origin
+ *   that posted; the switching page goes on without its question (where
+ *   the visitor set "Don't ask again" for the app) only for a switch so
+ *   noted. Answered by a `switch-intent` with the same `id`.
+ * The last five are sent only to a frame that said it answers them.
  */
 export type ClientPluginRequest = {
     type: typeof CLIENT_PLUGIN_REQUEST;
@@ -92,6 +98,7 @@ export type ClientPluginRequest = {
     | { action: "network-name"; id: number }
     | { action: "accounts"; id: number }
     | { action: "sign-out"; id: number }
+    | { action: "switch-intent"; id: number; account: string; n: string }
 );
 
 /** Supervisor to page. `json` is JSON text. */
@@ -126,7 +133,9 @@ export type ClientPluginPayload =
     /** The answer to `accounts`: the accounts this app has been entered as in this browser; none where the frame cannot say. */
     | { kind: "accounts"; id: number; accounts: string[] }
     /** The answer to `sign-out`: whether the frame ended this app's session itself. Not done: the page visits the sign-in page, which asks. */
-    | { kind: "sign-out"; id: number; done: boolean };
+    | { kind: "sign-out"; id: number; done: boolean }
+    /** The answer to `switch-intent`: whether the frame noted it. */
+    | { kind: "switch-intent"; id: number; noted: boolean };
 
 export interface ClientPluginMessage {
     type: typeof CLIENT_PLUGIN_MESSAGE;
@@ -145,6 +154,7 @@ export const isClientPluginRequest = (data: any): data is ClientPluginRequest =>
             data.action === "accounts" ||
             data.action === "sign-out") &&
             typeof data.id === "number") ||
+        (data.action === "switch-intent" && typeof data.id === "number" && typeof data.account === "string" && typeof data.n === "string") ||
         (data.action === "call" &&
             typeof data.id === "number" &&
             typeof data.method === "string" &&

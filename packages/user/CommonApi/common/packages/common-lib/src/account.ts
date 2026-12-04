@@ -599,6 +599,9 @@ const byWindow = (name: string, path?: string): Promise<void> | undefined => {
         opened = null;
     }
     if (!opened) return undefined;
+    // (This page's word to the supervisor's frame that it asked for this switch: `askedToSwitch`. Not waited for:
+    // the window looks for the frame's note for a moment, and asks the visitor if none comes.)
+    void askedToSwitch(name, n);
     const popup = opened;
     return new Promise<void>((resolve) => {
         let greeted = false;
@@ -662,6 +665,25 @@ const forget = (key: string) => {
         window.sessionStorage.removeItem(key);
     } catch {
         // Nothing was kept.
+    }
+};
+
+/**
+ * THE APP ITSELF ASKS FOR A SWITCH: said to the supervisor's frame under this page, which knows which app's page
+ * asks (it reads this page's origin) and notes the switch for the switching page. "Don't ask again" for this app
+ * is honoured there only for a switch so noted: the switching page's address, which any page of any site can
+ * write, is not this app asking. Resolves when the frame has answered, or after a moment if it does not.
+ */
+const SWITCH_INTENT_WAIT_MS = 2000;
+const askedToSwitch = async (name: string, n: string): Promise<boolean> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        const { clientPlugin } = await import("./client-plugin");
+        return await Promise.race([clientPlugin().switchIntent(name, n), new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(false), SWITCH_INTENT_WAIT_MS)))]);
+    } catch {
+        return false;
+    } finally {
+        clearTimeout(timer);
     }
 };
 
@@ -810,7 +832,12 @@ export const account: Account = {
         return (pressed ??= (async () => {
             const now = known ? current : await start();
             if (now && name !== now && !listed) await list();
-            const address = now && name !== now && accounts.includes(name) ? switchPage(name, round?.path) : links.switchTo(name, round?.path);
+            const toSwitchPage = !!now && name !== now && accounts.includes(name);
+            const n = oneUse();
+            // (Said to the supervisor's frame first: the switching page skips its question only for a switch this
+            // page asked that frame for. No answer in time: the visit is made all the same, and the page asks.)
+            if (toSwitchPage) await askedToSwitch(name, n);
+            const address = toSwitchPage ? switchPage(name, round?.path, n) : links.switchTo(name, round?.path);
             pressed = undefined;
             return leave(address, { request: true });
         })());

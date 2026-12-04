@@ -295,6 +295,16 @@ export interface ClientPlugin<
      * The page's module for it is `account.signOut()`.
      */
     signOut(): Promise<boolean>;
+    /**
+     * Tells the supervisor's frame that this page is about to send the
+     * visitor to the switching page for `account`, by the address whose
+     * one-use value is `n`: the frame notes it for the app of this page's
+     * origin, and the switching page skips its question (where the visitor
+     * set "Don't ask again" for this app) only for a switch so noted. True
+     * once noted; false where the frame does not answer it. Never rejects.
+     * The page's module for it is `account.switchTo(name)`.
+     */
+    switchIntent(account: string, n: string): Promise<boolean>;
 }
 
 export type ClientPluginSession =
@@ -441,7 +451,8 @@ const connect = (): ClientPlugin => {
             payload.kind === "session" ||
             payload.kind === "network-name" ||
             payload.kind === "accounts" ||
-            payload.kind === "sign-out"
+            payload.kind === "sign-out" ||
+            payload.kind === "switch-intent"
         ) {
             const a = asked.get(payload.id);
             if (a?.of !== payload.kind) return;
@@ -474,7 +485,7 @@ const connect = (): ClientPlugin => {
                 return {
                     frame,
                     origin: new URL(element.src).origin,
-                    answers: ["accounts", "sign-out"],
+                    answers: ["accounts", "sign-out", "switch-intent"],
                 };
             });
 
@@ -565,7 +576,8 @@ const connect = (): ClientPlugin => {
             | { action: "session"; id: number }
             | { action: "network-name"; id: number }
             | { action: "accounts"; id: number }
-            | { action: "sign-out"; id: number },
+            | { action: "sign-out"; id: number }
+            | { action: "switch-intent"; id: number; account: string; n: string },
     ) =>
         target!.frame.postMessage(
             { type: CLIENT_PLUGIN_REQUEST, channel, ...request },
@@ -605,7 +617,7 @@ const connect = (): ClientPlugin => {
      * One request to the frame itself, if it said it answers such; the
      * answer's payload, or undefined: it does not, or cannot be reached.
      */
-    const ask = <P>(action: ClientHostAnswer): Promise<P | undefined> =>
+    const ask = <P>(action: ClientHostAnswer, more: { account: string; n: string } | undefined = undefined): Promise<P | undefined> =>
         opened.then(
             () =>
                 new Promise<P | undefined>((resolve) => {
@@ -613,7 +625,8 @@ const connect = (): ClientPlugin => {
                         return resolve(undefined);
                     const id = ++lastId;
                     asked.set(id, { of: action, answer: resolve });
-                    post({ action, id });
+                    if (action === "switch-intent") post({ action, id, account: more?.account ?? "", n: more?.n ?? "" });
+                    else post({ action, id });
                 }),
             () => undefined,
         );
@@ -662,6 +675,10 @@ const connect = (): ClientPlugin => {
         signOut: async () => {
             const answer = await ask<{ done: unknown }>("sign-out");
             return answer?.done === true;
+        },
+        switchIntent: async (account, n) => {
+            const answer = await ask<{ noted: unknown }>("switch-intent", { account, n });
+            return answer?.noted === true;
         },
         networkName: async () => {
             const answer = await ask<

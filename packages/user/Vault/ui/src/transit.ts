@@ -19,7 +19,7 @@
 // one-time key of a grant, what a passkey unlocked) or is not secret (the
 // note that an account was chosen for an app).
 
-export type Slot = "key" | "chosen" | "pk" | "intent";
+export type Slot = "key" | "chosen" | "pk";
 
 export const MAX_VALUE = 2048;
 const VALUE = /^[A-Za-z0-9._-]+$/;
@@ -64,13 +64,17 @@ export const take = async (slot: Slot): Promise<string | undefined> => {
 //          the app's pages): 256 characters, half an hour
 //   keys   the sealed keys and the sealed one-time key: 1,024, ten minutes
 //   login  the account's signed sign-in for the app: 1,024, five minutes
+//   intent the note of what the vault's passkey page is asked for
+//          (passkey/intent.ts): 256, two minutes. ONE PER VISIT to that
+//          page, not per app: the name after it is made from the visit's
+//          own address, so two tabs on their way there do not meet.
 //
 // THE APP IN THE NAME IS THIS ORIGIN'S OWN WORD: the node only checks that
 // one of the vault's documents asks. A frame names the app from the origin
 // of the page that holds it, as the browser gives it, never from a message.
 
-export type Kind = "otk" | "keys" | "login";
-export const KIND_MAX: Record<Kind, number> = { otk: 256, keys: 1024, login: 1024 };
+export type Kind = "otk" | "keys" | "login" | "intent";
+export const KIND_MAX: Record<Kind, number> = { otk: 256, keys: 1024, login: 1024, intent: 256 };
 const APP = /^[a-z][a-z0-9-]{0,17}$/;
 
 /**

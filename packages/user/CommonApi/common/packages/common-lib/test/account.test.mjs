@@ -778,6 +778,41 @@ const listing = async (whoami) => {
     return p;
 };
 
+test("the page tells the supervisor's frame of the switch it asks for, by the very address it opens: in a window, and by a visit", async () => {
+    // In a window of its own: said as the window is opened, with the address's own one-use value.
+    const p = await listing([{ account: "alice" }]);
+    const said = [];
+    globalThis.__plugin.switchIntent = async (account, n) => (said.push([account, n]), true);
+    void p.account.switchTo("bob");
+    await rest();
+    assert.equal(p.opened.length, 1);
+    assert.deepEqual(said, [["bob", p.opened[0].address.searchParams.get("n")]]);
+    // (The round is ended, as the window would end it.)
+    p.says(p.opened[0].popup, { type: "psibase/switch-outcome", v: 1, n: p.opened[0].address.searchParams.get("n"), outcome: "stayed" });
+    await rest();
+
+    // No window: said before the visit is made, and the address carries the same value.
+    const q = await listing([{ account: "alice" }]);
+    q.win.open = () => null;
+    const told = [];
+    globalThis.__plugin.switchIntent = async (account, n) => (told.push([account, n]), true);
+    const left = q.account.switchTo("bob");
+    // (The frame is told first; the vault's frame is asked for its request after that.)
+    for (let i = 0; i < 200 && !q.frames.length; ++i) await new Promise((later) => setTimeout(later, 5));
+    assert.equal(told.length, 1);
+    q.vaultAnswers({ type: "enter/begun", request: "r" });
+    await left;
+    const to = new URL(q.went.at(-1)[1]);
+    assert.equal(`${to.origin}${to.pathname}`, SWITCH);
+    assert.deepEqual(told, [["bob", to.searchParams.get("n")]]);
+
+    // A frame that does not answer it (an older one) does not stop the visit: the switching page asks there.
+    const r = await listing([{ account: "alice" }]);
+    r.win.open = () => null;
+    const gone = await leaving(r, () => r.account.switchTo("bob"));
+    assert.equal(`${gone.origin}${gone.pathname}`, SWITCH);
+});
+
 test("a switch to another of the app's accounts opens the switching page in a window of its own, in the press, and the page stays", async () => {
     const p = await listing([{ account: "alice" }, { account: "bob" }]);
     const told = [];

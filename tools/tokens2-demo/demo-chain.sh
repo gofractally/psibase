@@ -11,9 +11,12 @@
 # up (100.0000 PSI and fuel) and points the network's bare name at the home
 # page. `give.sh <account>` sends an account more PSI from the treasury.
 #
-# It WIPES <chain-dir> and KILLS whatever listens on <port>, and nothing
-# else. That is why neither has a default: it once had one, and the
-# default became somebody's chain.
+# It WIPES <chain-dir>, and nothing else: that is why it has no default (it
+# once had one, and the default became somebody's chain). It REFUSES, and
+# removes nothing, where a psinode is running with that directory or that
+# host, or anything listens on <port>: it stops no process. Stop your old
+# node yourself (`kill $(cat <chain-dir>/psinode.pid)`) before running it
+# again for the same directory.
 #   BUILD  the build directory (default ~/psibase-tokens2-build)
 #   PSIBASE_HOST  the network's host name (default psibase.localhost); give each
 #                 test network its own, e.g. mynet.localhost, so a browser's
@@ -23,14 +26,35 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 BUILD=${BUILD:-$HOME/psibase-tokens2-build}
 HOST=${PSIBASE_HOST:-psibase.localhost}
 export PSIBASE_HOST=$HOST
-PORT=${1:?usage: demo-chain.sh <port> <chain-dir>  (the port is killed and the directory wiped: name both)}
-CHAIN=${2:?usage: demo-chain.sh <port> <chain-dir>  (the port is killed and the directory wiped: name both)}
+PORT=${1:?usage: demo-chain.sh <port> <chain-dir>  (the directory is wiped: name both)}
+CHAIN=${2:?usage: demo-chain.sh <port> <chain-dir>  (the directory is wiped: name both)}
 case "$PORT" in ''|*[!0-9]*) echo "demo-chain.sh: the port must be a number" >&2; exit 2;; esac
 export PATH=$BUILD:$BUILD/rust/release:$PATH
 
-[ -f "$CHAIN/psinode.pid" ] && kill "$(cat "$CHAIN/psinode.pid")" 2>/dev/null
-lsof -ti "tcp:$PORT" | xargs kill 2>/dev/null
-sleep 2
+# NOTHING IN USE IS TOUCHED, as in boot-chain.sh. This script once killed
+# whatever listened on its port and removed the directory it was given; a
+# port and a directory named by mistake were then somebody's running
+# chain. Before it removes or starts anything: a psinode running with this
+# directory or this host, or a listener on the port, ends the run here.
+# There is no flag to go on regardless: it stops no process (it cannot
+# know that it started one), and it removes the directory only where no
+# node runs in it. Stopping an old node is the caller's own act.
+refuse() { echo "demo-chain.sh: $1" >&2; exit 3; }
+[ ! -e "$CHAIN" ] || [ -d "$CHAIN" ] || refuse "$CHAIN is not a directory"
+# (Compared with the directory as it is named and as it resolves: /tmp is /private/tmp on a Mac.)
+REAL=$( (cd "$CHAIN" 2>/dev/null && pwd -P) || echo "$CHAIN")
+RUNNING=$(ps -axo pid=,command= | awk -v dir="${CHAIN%/}" -v real="$REAL" -v host="$HOST" '
+    { exe = $2; sub(/.*\//, "", exe); if (exe != "psinode") next
+      for (i = 3; i <= NF; i++) {
+          d = $i; sub(/\/+$/, "", d)
+          if (d == dir || d == real) { print "pid " $1 " runs with the directory " $i; next }
+          if (($i == "--host" && $(i + 1) == host) || $i == "--host=" host) { print "pid " $1 " runs with --host " host; next }
+      } }')
+[ -z "$RUNNING" ] || refuse "a psinode is running for this chain ($(echo "$RUNNING" | head -1)): stop it yourself, or choose another directory and host; nothing was removed"
+# (lsof exits 1 when nothing listens, which is the usual case.)
+LISTENING=$( (lsof -nP -iTCP:"$PORT" -sTCP:LISTEN 2>/dev/null || true) | awk 'NR > 1 { print $1 " (pid " $2 ")"; exit }')
+[ -z "$LISTENING" ] || refuse "port $PORT is in use by $LISTENING: stop it yourself, or choose another port; nothing was removed"
+# The directory of a chain that is not running: wiped, as this script says it does.
 rm -rf "$CHAIN"
 bash "$HERE/../page-load/boot-chain.sh" "$BUILD" "$PORT" "$CHAIN" 2>&1 | tail -6
 cd "$BUILD"

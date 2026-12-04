@@ -637,9 +637,14 @@ namespace SystemService
             std::size_t      size;
             bool             peekable;
          };
+         // (`intent`: the vault's note of what its passkey page is asked for,
+         // one per visit to that page: the name after it is that visit's
+         // own, not an app's. Two tabs on their way there at once do not
+         // write over each other's.)
          static constexpr Kind kinds[] = {{"otk", 1800, 256, true},
                                           {"keys", 600, 1024, false},
-                                          {"login", 300, 1024, false}};
+                                          {"login", 300, 1024, false},
+                                          {"intent", 120, 256, false}};
          Kind        kind{"", 120, 2048, false};
          std::string name = "TRANSIT-";
          if (auto slash = rest.find('/'); slash != std::string_view::npos)

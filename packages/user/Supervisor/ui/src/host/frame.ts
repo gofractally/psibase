@@ -50,6 +50,7 @@ import {
 } from "@psibase/common-lib/messaging";
 import { siblingUrl } from "@psibase/common-lib/rpc";
 
+import { noteAsked } from "../asked-list";
 import { loadGuestSession } from "../guest-session";
 import { accountFor } from "../sign-in/device";
 import type { ConsentStores, HostTransaction } from "./consent";
@@ -452,6 +453,12 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             const done = legacy.signOut ? await legacy.signOut(event.origin).catch(() => false) : false;
             if (page.closed) return;
             return post({ kind: "sign-out", id: request.id, done });
+        }
+        if (request.action === "switch-intent") {
+            // THE APP'S OWN PAGE IS ABOUT TO SWITCH, for the app of the origin that posted (nothing in the message
+            // names one): noted for the switching page, which skips its question only for a switch so noted
+            // (../asked-list.ts). Names and a one-use value; nothing is switched here.
+            return post({ kind: "switch-intent", id: request.id, noted: noteAsked(app, request.account, request.n) });
         }
         await entering.get(key);
         if (request.action === "network-name") {
