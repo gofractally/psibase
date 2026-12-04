@@ -29,3 +29,29 @@ export const takeSent = (app: string, account: string): { confirmed: boolean } |
         return undefined;
     }
 };
+
+// THE SIGN-IN PAGE SENDING ITSELF TO LOG AN ACCOUNT IN AGAIN (`relogin=<name>` in its own address): noted here the
+// same way, by the page that sends, because an address cannot say it. `relogin` written by anybody else (an app's
+// page, another site) would have the visitor's passkey asked for and the app entered as an account they never chose
+// for it; it is honoured only with this note, or where the app is entered as that account already. Good once, for
+// the app and account it names, for a few seconds.
+const RELOGIN_KEY = "psibase.sign-in.relogin.v1";
+
+export const noteRelogin = (app: string, account: string): void => {
+    try {
+        window.sessionStorage.setItem(RELOGIN_KEY, JSON.stringify({ app, account, at: Date.now() }));
+    } catch {
+        // Not noted: the visit ends at the accounts, which ask.
+    }
+};
+
+/** Whether this page left the note for this app and account a moment ago; it is taken out either way. */
+export const takeRelogin = (app: string, account: string): boolean => {
+    try {
+        const kept = JSON.parse(window.sessionStorage.getItem(RELOGIN_KEY) ?? "null") as { app?: unknown; account?: unknown; at?: unknown } | null;
+        window.sessionStorage.removeItem(RELOGIN_KEY);
+        return !!kept && kept.app === app && kept.account === account && typeof kept.at === "number" && Math.abs(Date.now() - kept.at) <= GOOD_MS;
+    } catch {
+        return false;
+    }
+};

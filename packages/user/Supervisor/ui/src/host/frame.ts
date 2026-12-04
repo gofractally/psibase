@@ -67,6 +67,10 @@ import { APP_PLACEHOLDER, type FromHost, type HostLike, type ToHost, memoryPorts
 import { HOST_IDENTITY_KEY } from "./storage-keys";
 
 /** What the legacy supervisor does for the host. */
+/** The token of an identity the key store gave, only if it is `user`'s: never another account's for this user's work. */
+export const tokenFor = (identity: { user: string | undefined; token: string | undefined }, user: string): string | undefined =>
+    identity.user === user ? identity.token : undefined;
+
 export type Legacy = {
     /**
      * Who `origin`'s app is entered as, and their token for it. `user` is
@@ -183,7 +187,9 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         const page = serviceFromOrigin(origin);
         /** One GraphQL query of a service, with the user's token; undefined: the node did not answer it. */
         const ask = async (service: string, query: string) => {
-            const { token } = await legacy.identity(origin, user);
+            // (Only the token of the user the check is FOR: after a switch the key store answers for the account the
+            // app is entered as now, and the earlier user's check must not read with that account's token. `tokenFor`.)
+            const token = tokenFor(await legacy.identity(origin, user), user);
             const answer = await fetch(siblingUrl(null, service, "/graphql"), {
                 method: "POST",
                 headers: { "Content-Type": "application/graphql", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
@@ -225,10 +231,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         } as const;
     };
     /** The user's token from the key store, if the key store still has this page's app entered as `user`. */
-    const tokenOf = (origin: string, user: string) => async () => {
-        const now = await legacy.identity(origin, user);
-        return now.user === user ? now.token : undefined;
-    };
+    const tokenOf = (origin: string, user: string) => async () => tokenFor(await legacy.identity(origin, user), user);
     const refusedFrame = (reason: string) => console.error(`client host: the host refused this frame: ${reason}`);
 
     /** A host in this frame: where there is no SharedWorker, or when asked for (`?host=frame` in tests). The same messages, with both ends here. */

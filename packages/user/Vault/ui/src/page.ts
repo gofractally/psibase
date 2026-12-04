@@ -11,6 +11,7 @@
 // Where this page needs the passkey it sends the visitor there and is come
 // back to
 // (`go` names what to carry on with).
+import { noteGo, takeGo } from "./go-mark";
 import { accountNumber } from "./derive";
 import {
     NeedsPasskey,
@@ -68,6 +69,8 @@ const toPasskey = (back: string, fresh: boolean) => {
 
 /** This page again, to carry on with `go` once the passkey has been used. */
 const hereWith = (go: string) => {
+    // (Noted where only this origin writes: the address alone carries nothing on. go-mark.ts.)
+    noteGo(window.sessionStorage, go, account, ticketId);
     const url = new URL(location.href);
     url.searchParams.set("go", go);
     return url.href;
@@ -358,11 +361,16 @@ const start = async () => {
         url.searchParams.delete("go");
         history.replaceState(null, "", url);
     }
-    if (go === "backup" || (go === "import" && taking())) {
+    // ONLY WHAT THIS PAGE WAS DOING when it sent the visitor to their passkey (go-mark.ts): `go` in an address that
+    // anybody wrote carries nothing on.
+    const meant = !!go && takeGo(window.sessionStorage, go, account, ticketId);
+    if (meant && (go === "backup" || (go === "import" && taking()))) {
         if (await isProved(account)) panel = go;
     }
     await render();
-    if ((go === "show" && showing()) || (go === "destroy" && destroying())) await act();
+    if (meant && go === "show" && showing()) await act();
+    // DESTROYING KEYS IS NEVER DONE BY ITSELF: back from the passkey, the visitor presses for it once more, here.
+    if (meant && go === "destroy" && destroying()) say("notice", "Your passkey was used. Press the button again to destroy these keys: that is never done without your press on this page.");
 };
 
 void start().catch((e) => say("notice", e instanceof Error ? e.message : String(e)));

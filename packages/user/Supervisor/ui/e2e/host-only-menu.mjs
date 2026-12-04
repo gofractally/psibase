@@ -310,6 +310,9 @@ const holdBack = (route) => {
 const hold = async (p, on) => {
     if (!!p.holding === on) return;
     p.holding = on;
+    // (Said, so that a request found unanswered can be told from one this script was holding: it holds only the
+    // legacy supervisor's own document, `supervisor.<net>/`, as a frame of the wallet's page, and nothing else.)
+    console.log(`     [hold] the legacy supervisor's frame is ${on ? "HELD BACK from now" : "let through from now"} (${p.label ?? ""})`);
     if (on) await p.context.route(LEGACY_FRAME, holdBack);
     else await p.context.unroute(LEGACY_FRAME, holdBack);
 };
@@ -503,7 +506,11 @@ await step(a, `its Switch account lists ${B}, the other account connected to the
     // loads: until then its "Switch account" is the way to the accounts on the sign-in page, and lists nothing.)
     await until(`the page knows ${B} is connected`, () =>
         page.evaluate(async (b) => (await import("/common/common-lib.js")).account.accounts.includes(b), B).catch(() => false),
-    );
+    ).catch(async (e) => {
+        // What the page knows at that point, for telling a slow answer from none.
+        const knows = await page.evaluate(async () => { const { account } = await import("/common/common-lib.js"); return { current: account.current, accounts: account.accounts }; }).catch((x) => String(x));
+        throw new Error(`${e.message}; the page's account library says ${JSON.stringify(knows)}; holding: ${!!a.holding}`);
+    });
     await openMenu(page);
     await page.click('[role="menuitem"]:has-text("Switch account")');
     const list = page.locator('[data-testid="switch-account"]');
